@@ -282,5 +282,5 @@ No server, no database service, no SaaS account required.
 - Release binaries for Linux/macOS/Windows via GitHub Releases
 - Homebrew tap as a later convenience
 
-Adoption target: from zero to first parallel plan in under 3 minutes using
+Adoption target: from zero to first parallel plan in under 1 minute using
 the GitHub Action or Docker image, with no state migration.
