@@ -519,3 +519,13 @@ Terraform state/provider system appears unoccupied.
 Phase 0 spikes produce the first numbers; TerraDS and public Terraform
 corpora provide realistic configurations. Candidate venues: IaC workshops
 (e.g. CONFLANG) and empirical software engineering tracks.
+
+### Measurement metadata
+The transaction log retains metadata sufficient to compute and publish:
+- block rate, conflict rate, drift repair rate (per Section 15)
+- plan/apply latency per transaction and queue wait avoided
+- footprint sizes (read/write set cardinality), closure widening events
+- actor type (human vs AI agent), PR reference, Terraform/OpenTofu version
+- dry-run findings: planned vs observed API calls, real-ID contention caught
+Metadata stays local by default; any aggregate sharing is opt-in, anonymized,
+and excludes resource names, account IDs, and state contents.
