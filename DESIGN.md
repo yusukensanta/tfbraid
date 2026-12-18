@@ -99,3 +99,115 @@ with dry-run verification as the safety net.
 - How to observe provider API calls reliably across providers?
 - What is the minimal transaction log schema for rollback?
 - Which shared-resource classes must always block?
+
+## 8. Sequence Diagrams
+
+### 8.1 Parallel plan/apply (disjoint ranges)
+
+```mermaid
+sequenceDiagram
+    participant AI1 as AI/PR A
+    participant AI2 as AI/PR B
+    participant TB as tfbraid
+    participant TF as Terraform
+    participant API as Cloud API
+    participant ST as State + Tx Log
+    AI1->>TB: PR diff (tf files)
+    AI2->>TB: PR diff (tf files)
+    TB->>TB: impact range closure (graph + plan JSON)
+    TB->>TB: ranges disjoint -> parallel OK
+    par Plan A
+        TB->>TF: plan vs virtual state (range A)
+        TF-->>TB: plan JSON A
+    and Plan B
+        TB->>TF: plan vs virtual state (range B)
+        TF-->>TB: plan JSON B
+    end
+    TB->>TB: dry-run check: planned API calls touch disjoint real IDs
+    par Apply A
+        TB->>API: apply range A
+        API-->>TB: result A
+    and Apply B
+        TB->>API: apply range B
+        API-->>TB: result B
+    end
+    TB->>ST: record tx A, tx B (per-resource diffs)
+    TB->>ST: three-way merge into state
+    ST-->>TB: merged state (serial+1)
+```
+
+### 8.2 Blocking (overlapping ranges)
+
+```mermaid
+sequenceDiagram
+    participant AI1 as AI/PR A
+    participant AI2 as AI/PR B
+    participant TB as tfbraid
+    AI1->>TB: PR diff
+    TB->>TB: range A in-flight
+    AI2->>TB: PR diff
+    TB->>TB: range B overlaps A or shared resource
+    TB-->>AI2: blocked (queued until A completes)
+    TB->>TB: A completes, merge done
+    TB->>TB: re-plan B vs new virtual state
+    TB-->>AI2: unblocked, plan result
+```
+
+### 8.3 Rollback
+
+```mermaid
+sequenceDiagram
+    participant OP as Operator/AI
+    participant TB as tfbraid
+    participant API as Cloud API
+    participant ST as State + Tx Log
+    OP->>TB: rollback tx X
+    TB->>ST: load tx X inverse diff
+    TB->>TB: check later txs touching same addresses
+    alt no dependent tx
+        TB->>API: partial apply inverse range
+        API-->>TB: result
+        TB->>ST: record rollback tx, merge state
+    else dependent tx exists
+        TB-->>OP: conflict report (dependent tx list)
+    end
+```
+
+### 8.4 Reconciliation
+
+```mermaid
+sequenceDiagram
+    participant TB as tfbraid
+    participant TF as Terraform
+    participant ST as State + Tx Log
+    loop periodic
+        TB->>TF: full plan (refresh all)
+        TF-->>TB: drift diff
+        alt drift found
+            TB->>ST: repair state / open repair tx
+            TB->>TB: attribute drift to tx or external change
+        else clean
+            TB->>TB: mark state verified at serial N
+        end
+    end
+```
+
+## 9. Technology Candidates
+
+| Area | Candidates | Notes |
+|---|---|---|
+| Implementation language | Go, Rust | Go matches Terraform ecosystem and plugin protocol; Rust for safety in merge logic |
+| HCL parsing | hashicorp/hcl (Go), hcl-rs | Diff-to-resource mapping needs HCL AST |
+| Dependency graph | `terraform graph` DOT output, plan JSON `configuration` section | Plan JSON is more stable than DOT |
+| State merge | Custom JSON three-way merge keyed by resource address | Must handle `serial`, `lineage`, instance keys (`count`/`for_each`) |
+| Transaction log store | SQLite (local), Postgres (shared), append-only files in object storage | Start SQLite; shared deployment needs Postgres |
+| Provider call observation | HTTP proxy (mitmproxy-style, custom Go proxy), Terraform plugin protocol interception | Proxy is provider-agnostic; plugin protocol is precise but version-sensitive |
+| Dry-run inference | Plan JSON `resource_changes` + provider schema (`terraform providers schema -json`) | Fallback when proxy observation is unavailable |
+| Queue / coordination | Postgres advisory locks, Redis, etcd | Range-overlap check needs atomic compare-and-register |
+| CI integration | GitHub Actions, Atlantis-style PR comments, Digger-style orchestrator | Start with GitHub Actions |
+| Testing | LocalStack, moto, `terraform-plugin-testing` acceptance framework | Synthetic parallel PRs against emulated AWS |
+| Observability | OpenTelemetry traces per transaction | Essential for attributing drift and failures |
+
+### Recommended starting stack
+Go + hashicorp/hcl + plan JSON + SQLite transaction log + GitHub Actions.
+Add Postgres and proxy observation when moving from prototype to shared use.
