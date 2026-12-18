@@ -360,3 +360,47 @@ planned/observed call sets across in-flight transactions before commit.
 Support Terraform >= 1.6 and OpenTofu >= 1.6 initially. State/plan JSON format
 changes are guarded by contract tests per minor version in CI; unsupported
 versions fail loudly rather than merging incorrectly.
+
+## Appendix: References
+
+### Prior art and tools
+- Stategraph — state as PostgreSQL dependency graph, resource-level locking,
+  parallel applies, multi-state transactions. https://stategraph.com/terraform-saas
+  Docs: https://stategraph.com/docs/get-started/how-it-works
+  OSS: https://github.com/stategraph/stategraph
+  Velocity launch log: https://stategraph.com/blog/engineering-log-velocity-launch-day
+- Atlantis, HCP Terraform, Spacelift, env0, Scalr, Digger, Terrateam — TACOS
+  (Terraform Automation and Collaboration Software): safe serialization of
+  plan/apply. Comparison: https://www.harness.io/blog/best-terraform-cloud-alternatives-and-terraform-automation-tools
+- tfmerge — existing state-file merge tool (name conflict avoided).
+- TerraWeave (PyPI) — existing Terraform Python wrapper (name conflict avoided).
+  https://pypi.org/project/terraweave/
+
+### Research
+- Déjà vu? Redundant Dependencies in Terraform (CONFLANG 2026, ASE 2026).
+  Redundant explicit dependencies in 17% of repositories over-constrain plans.
+  https://conf.researchr.org/details/ase-2026/conflang-2026-papers/2/D-j-vu-Redundant-Dependencies-in-Terraform
+- Prevalence of Cross-File Dependencies in Terraform and Their Resolution by
+  Security Scanners (preprint, Sep 2026). Cross-file/module dependencies in
+  34.7% of repositories; inter-module flow resolution is feasible.
+  https://europepmc.org/article/PPR/PPR1323788
+- TerraDS: A Dataset for Terraform HCL Programs (MSR 2025).
+  https://dl.acm.org/doi/10.1109/MSR66628.2025.00101
+- TerraRepair: A Tool-Grounded LLM Agent for Infrastructure-as-Code Repair
+  (ESEM 2026). Dependency-graph retrieval + provider schema grounding.
+  https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ESEM.2026.68
+- Tracking State Footprints: How Agents Can Transact (PVLDB 2027 vision).
+  Agent read/write footprints and transactional guarantees for multi-agent
+  systems. https://arxiv.org/pdf/2610.03140
+- A Transaction Log for Source Control; Machine-Checked Batch Landing
+  (2026). Transactions with read/write sets, optimistic concurrency,
+  three-way merge, serializability.
+  https://yonedarepo-research.vercel.app/papers/transaction-log-source-control.pdf
+  https://yonedarepo-research.vercel.app/papers/machine-checked-batch-landing.pdf
+- Trustworthy AI in the Agentic Lakehouse (2025). MVCC mental model for
+  agent-first systems. https://arxiv.org/html/2511.16402
+
+### Terraform internals
+- Terraform JSON output format (plan/state): `terraform show -json`,
+  `terraform providers schema -json`.
+- State locking, saved-plan staleness, and `-target` risks: see Sections 1, 4, 5.
