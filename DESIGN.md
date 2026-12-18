@@ -404,3 +404,31 @@ versions fail loudly rather than merging incorrectly.
 - Terraform JSON output format (plan/state): `terraform show -json`,
   `terraform providers schema -json`.
 - State locking, saved-plan staleness, and `-target` risks: see Sections 1, 4, 5.
+
+## 14. Repository Operations
+
+### Visibility and access
+- Repository is public, MIT licensed.
+- Branch protection on main: PR required, CI green, no force push.
+- CODEOWNERS review for DESIGN.md, policy files, and merge logic.
+
+### CI
+- GitHub Actions: build, vet, test, contract tests per Terraform/OpenTofu
+  minor version, Docker image build.
+- CI workflow file must be added by a maintainer with workflow scope.
+
+### Release
+- Semantic versioning; tag `vX.Y.Z` triggers release.
+- Release artifacts: Linux/macOS/Windows binaries, Docker image to GHCR,
+  GitHub Action version tag (`v1` moving tag plus pinned `vX.Y.Z`).
+- Changelog generated from conventional commits; breaking changes called out.
+
+### Security
+- SECURITY.md with private vulnerability reporting.
+- No credentials in repo, issues, or logs; transaction logs redact secrets.
+- Dependency updates via Dependabot; supply-chain checks in CI.
+
+### Community and governance
+- Issue/PR templates; design changes start as issues referencing DESIGN.md.
+- ADRs in docs/adr/ for significant decisions.
+- Name/trademark/domain availability checked before public launch campaigns.
