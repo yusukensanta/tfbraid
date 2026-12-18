@@ -469,3 +469,28 @@ https://www.emergenresearch.com/industry-report/infrastructure-as-code-market
 https://gitnux.org/infrastructure-as-code-industry-statistics/
 https://squareops.com/blog/terraform-state-management-best-practices-team-cicd/
 https://oxid.sh/guides/terraform-state-lock-stuck
+
+### Homegrown workarounds and in-house ingenuity (domestic and international)
+- PKSHA (Japan, Zenn 2026): shared dev environment where parallel branch
+  applies destroyed each other's resources; `-target` could not scope impact
+  tightly enough. Workaround: a verification branch (`develop-preview`) that
+  merges all features into one desired state, plus GitHub Actions
+  `concurrency` groups to serialize applies. Serialization remains.
+  https://zenn.dev/pksha/articles/terraform-multi-user-apply-conflict
+- Terragrunt / Atmos (Gruntwork, since 2016): split into many small states
+  with independent locks and orchestrate them; widely adopted precisely
+  because one state cannot parallelize. Cross-state wiring becomes manual.
+- State splitting by blast radius (common 2026 guidance): stacks per
+  platform/data/app, `terraform_remote_state` or SSM parameters between them;
+  reported ~10x plan-time reduction, at the cost of manual dependency wiring.
+  https://axiointelligence.com/blog/iac_that_survives_the_team
+- One tfstate per stack with parameterized pipelines (2026): pipeline chooses
+  stacks to run; unselected stacks are untouched. More moving parts.
+  https://www.rezendesfelipe.com/en/blog/en-us/2026-11-21/pipeline-parameters-choose-what-to-provision/
+- Oxid: per-resource locking with lock renewal/expiry, built independently.
+  https://oxid.sh/guides/terraform-state-lock-stuck
+- Stategraph engineering logs (2025–2026): argument that state splitting,
+  Terragrunt, CI queues, and full replans are all workarounds for one defect —
+  flat state behind a global lock.
+  https://stategraph.com/blog/terraform-best-practices-are-bullshit
+  https://stategraph.com/blog/stategraph-vs-terragrunt
