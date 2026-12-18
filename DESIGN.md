@@ -494,3 +494,28 @@ https://oxid.sh/guides/terraform-state-lock-stuck
   flat state behind a global lock.
   https://stategraph.com/blog/terraform-best-practices-are-bullshit
   https://stategraph.com/blog/stategraph-vs-terragrunt
+
+## 15. Research Potential
+
+### Novelty hypothesis
+Formalizing parallel IaC editing as transactions with read/write footprints,
+validated by optimistic concurrency control, dry-run verification against
+real provider API calls, and reconciliation-guaranteed eventual consistency.
+Prior work proposes agent footprints conceptually (PVLDB 2027) and
+transactional source control (2026); applying and evaluating this on a real
+Terraform state/provider system appears unoccupied.
+
+### Research questions
+1. Footprint extraction accuracy: over/under-approximation rate of impact
+   closure vs full-plan ground truth.
+2. Conflict-detection completeness: how much real-resource contention dry-run
+   verification catches beyond address-level overlap.
+3. Parallelism gain from treating redundant explicit dependencies as soft
+   (ordering-only) edges, building on CONFLANG 2026 findings.
+4. Operational metrics: block rate, conflict rate, drift repair rate under
+   synthetic parallel AI-generated PR workloads.
+
+### Evaluation plan
+Phase 0 spikes produce the first numbers; TerraDS and public Terraform
+corpora provide realistic configurations. Candidate venues: IaC workshops
+(e.g. CONFLANG) and empirical software engineering tracks.
