@@ -255,3 +255,32 @@ tfbraid is the lightweight, AI-agent-first parallel editing layer for
 Terraform: disjoint changes apply in parallel against one state, consistency
 is guaranteed by merge plus reconciliation, and every change can be rolled
 back per transaction.
+
+## 12. Deployment and Minimal Components
+
+tfbraid is self-hosted by design. Cloud credentials never leave the user's
+environment. It must run anywhere: GitHub Actions runners, a self-hosted
+server, or a long-running Atlantis-style service.
+
+### Minimal components (single team / prototype)
+- tfbraid binary (single static binary, Go)
+- Terraform or OpenTofu CLI on PATH
+- Existing remote state backend (S3/GCS/Azure) — unchanged
+- SQLite transaction log file
+- GitHub Actions workflow (or any CI) invoking the CLI
+
+No server, no database service, no SaaS account required.
+
+### Shared components (multi-team / high concurrency)
+- Postgres for transaction log and atomic range registration
+- Optional long-running coordinator service for queueing and audit
+- Object storage for plan artifacts and dry-run records
+
+### Distribution
+- Docker image: `ghcr.io/yusukensanta/tfbraid` with Terraform/OpenTofu included
+- GitHub Action: `yusukensanta/tfbraid-action` for one-step CI adoption
+- Release binaries for Linux/macOS/Windows via GitHub Releases
+- Homebrew tap as a later convenience
+
+Adoption target: from zero to first parallel plan in under 10 minutes using
+the GitHub Action or Docker image, with no state migration.

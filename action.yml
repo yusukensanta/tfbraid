@@ -1,0 +1,14 @@
+name: tfbraid
+description: Parallel plan/apply layer for Terraform
+inputs:
+  command:
+    description: tfbraid command (plan, apply, rollback, reconcile)
+    required: true
+  working-directory:
+    description: Terraform working directory
+    default: .
+runs:
+  using: docker
+  image: Dockerfile
+  args:
+    - ${{ inputs.command }}
