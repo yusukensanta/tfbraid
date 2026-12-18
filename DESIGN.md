@@ -432,3 +432,14 @@ versions fail loudly rather than merging incorrectly.
 - Issue/PR templates; design changes start as issues referencing DESIGN.md.
 - ADRs in docs/adr/ for significant decisions.
 - Name/trademark/domain availability checked before public launch campaigns.
+
+### CI workflow specification (to be added by maintainer)
+File: `.github/workflows/ci.yml`, triggers: push to main, pull requests.
+Jobs:
+- `build`: checkout, setup-go (stable), `go build ./...`, `go vet ./...`
+- `test`: `go test ./...` with race detector
+- `contract`: matrix over Terraform/OpenTofu minor versions (>= 1.6);
+  state/plan JSON format contract tests
+- `docker`: build Docker image, smoke-test `tfbraid --help`
+Release workflow (separate file): on tag `vX.Y.Z`, build release binaries,
+push Docker image to GHCR, update Action tags.
