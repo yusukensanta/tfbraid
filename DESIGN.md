@@ -529,3 +529,15 @@ The transaction log retains metadata sufficient to compute and publish:
 - dry-run findings: planned vs observed API calls, real-ID contention caught
 Metadata stays local by default; any aggregate sharing is opt-in, anonymized,
 and excludes resource names, account IDs, and state contents.
+
+### Metadata export (bounded scope)
+Export is a thin, optional layer; tfbraid does not become an analytics
+platform.
+- GitHub Actions: emit a JSON summary as a workflow artifact and a PR comment
+  table (block/conflict/drift counts, latency). No external service required.
+- Self-hosted: optional `tfbraid export --format json|prometheus` CLI and a
+  read-only `/metrics` endpoint on the coordinator when it runs; otherwise
+  file export only.
+- No built-in dashboards, no hosted aggregation, no telemetry phone-home.
+  Aggregation and visualization belong to the user's existing stack
+  (e.g. Prometheus/Grafana, BigQuery, spreadsheets).
