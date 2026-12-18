@@ -284,3 +284,79 @@ No server, no database service, no SaaS account required.
 
 Adoption target: from zero to first parallel plan in under 1 minute using
 the GitHub Action or Docker image, with no state migration.
+
+## 13. Detailed Design Decisions
+
+Informed by recent research: redundant explicit dependencies are common in
+Terraform (17% of repositories) and over-constrain plans (CONFLANG 2026);
+cross-file/module dependencies are common (34.7% of repositories) and scanners
+can resolve most inter-module flows (2026 preprint); agent coordination is
+increasingly framed as transactions with read/write footprints and optimistic
+concurrency (PVLDB 2027 vision; transactional source-control model, 2026).
+
+### 13.1 Impact-range closure algorithm
+- Build the dependency graph from plan JSON `configuration` expressions plus
+  HCL AST references; do not rely on DOT graph output alone.
+- Seed set: resources/modules/variables changed in the tf diff.
+- Closure: downstream dependents (values flow) plus upstream providers of
+  changed attributes; traverse module boundaries via input/output bindings.
+- Treat redundant explicit `depends_on` edges as soft: they order execution
+  but do not by themselves expand the write set. Record them as ordering-only
+  edges to avoid over-blocking.
+- Data sources: read-set only, unless the data source reads a resource in
+  another transaction's write set, in which case it joins the read set for
+  conflict detection.
+- Unknown/dynamic references (dynamic blocks, `for_each` over computed values):
+  widen to the enclosing module; if still uncertain, block.
+
+### 13.2 Transaction model and internal representation
+Each change is a transaction with a declared footprint:
+- `read_set`: resource addresses + attribute paths read (incl. data sources)
+- `write_set`: resource addresses created/updated/deleted
+- `ordering_edges`: soft dependencies that do not conflict
+- `base_serial`: state serial the plan was computed against
+- `inverse_diff`: per-resource before/after for rollback
+- `actor`: human or AI agent identity, PR reference, timestamps
+
+Concurrency control is optimistic: transactions execute in parallel and
+validate at commit. Validation fails (block/retry) iff write sets intersect,
+or one transaction's read set intersects another's committed write set since
+its base serial. This mirrors optimistic concurrency in transactional
+source-control models and agent-footprint research.
+
+State representation: resource-address-keyed records derived from tfstate,
+stored alongside the transaction log. The tfstate file remains the exchange
+format with Terraform; tfbraid's log is the source of truth for history,
+rollback, and audit. Merge is three-way at resource-instance granularity
+(address + instance key), then attribute granularity for same-instance
+non-overlapping attribute changes.
+
+### 13.3 Transaction log schema (minimal)
+Tables: `transactions(id, actor, pr_ref, base_serial, status, created_at,
+committed_at)`, `tx_writes(tx_id, address, instance_key, action, before_json,
+after_json)`, `tx_reads(tx_id, address, attribute_path)`,
+`tx_api_calls(tx_id, provider, operation, real_resource_id, observed_at)`.
+SQLite first; identical schema on Postgres for shared coordination, with
+advisory locks for atomic range registration.
+
+### 13.4 Shared-resource classification
+- Always block: IAM policies/roles, VPC/subnet/route tables, DNS zones,
+  KMS keys, state backend resources themselves.
+- Conditional: security groups, load balancer listeners, autoscaling groups —
+  parallel only if dry-run shows disjoint real IDs / rule sets.
+- Parallel by default: leaf resources (instances, buckets, queues, records)
+  with disjoint addresses and disjoint real IDs.
+Classification is data-driven: a versioned policy file, overridable per repo,
+with defaults shipped for AWS/GCP/Azure core resource types.
+
+### 13.5 Provider call observation
+Primary: HTTP proxy observation of provider API calls during apply, recording
+operation + real resource ID per transaction. Fallback: inference from plan
+JSON `resource_changes` plus provider schema. Plugin-protocol interception is
+rejected for v1: precise but version-sensitive. Dry-run validation compares
+planned/observed call sets across in-flight transactions before commit.
+
+### 13.6 Version policy
+Support Terraform >= 1.6 and OpenTofu >= 1.6 initially. State/plan JSON format
+changes are guarded by contract tests per minor version in CI; unsupported
+versions fail loudly rather than merging incorrectly.
