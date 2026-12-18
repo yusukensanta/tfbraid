@@ -211,3 +211,47 @@ sequenceDiagram
 ### Recommended starting stack
 Go + hashicorp/hcl + plan JSON + SQLite transaction log + GitHub Actions.
 Add Postgres and proxy observation when moving from prototype to shared use.
+
+## 10. Prior Art: Stategraph
+
+Stategraph addresses the same core problem: state as a dependency graph in
+PostgreSQL, subgraph-scoped plan/apply, resource-level locking so disjoint
+changes apply in parallel in one state, overlapping changes rejected at commit,
+multi-state atomic transactions, drift detection, and PR orchestration.
+It ships as OSS (MPL-2.0, self-hosted orchestration) plus a Cloud/Enterprise
+offering where Infrastructure as a Database is the paid tier.
+
+This validates the problem and the direction. tfbraid must therefore
+differentiate rather than re-implement the same product.
+
+## 11. Differentiation
+
+1. **Lightweight, self-hosted, OSS-first.** No SaaS dependency, no enterprise
+   tier for the core parallel-apply capability. A single binary plus SQLite for
+   small teams; Postgres only when shared coordination is needed.
+2. **Dry-run verification before real API calls.** Extract planned API
+   operations and touched real resource IDs, and block on real-resource
+   contention, not only on state-address overlap. This catches shared-resource
+   conflicts that graph closure alone can miss, and enables a more aggressive
+   parallelism policy.
+3. **Transaction-level rollback.** Every transaction stores its inverse diff;
+   rollback is a first-class operation with dependent-transaction conflict
+   reporting, and explicit marking of non-rollbackable side effects.
+4. **AI-agent-first workflow.** Designed for many concurrent AI-generated PRs:
+   diff-derived impact ranges with no declaration burden, machine-readable
+   block/conflict reports that agents can act on (rebase, split, retry), and
+   per-agent audit trails in the transaction log.
+5. **Eventual consistency with reconciliation as a stated guarantee.**
+   Partial applies are accepted optimistically; periodic full-plan
+   reconciliation attributes drift to a transaction or external change and
+   repairs state. The consistency model is explicit rather than implied.
+6. **Aggressive parallelism policy.** Blocking is the exception. Where closure
+   is uncertain, dry-run verification and reconciliation carry the risk,
+   trading strict prevention for delivery speed, with the trade-off measured
+   (block rate, conflict rate, drift repair rate) rather than assumed.
+
+### Positioning statement
+tfbraid is the lightweight, AI-agent-first parallel editing layer for
+Terraform: disjoint changes apply in parallel against one state, consistency
+is guaranteed by merge plus reconciliation, and every change can be rolled
+back per transaction.
