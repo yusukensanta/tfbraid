@@ -443,3 +443,29 @@ Jobs:
 - `docker`: build Docker image, smoke-test `tfbraid --help`
 Release workflow (separate file): on tag `vX.Y.Z`, build release binaries,
 push Docker image to GHCR, update Action tags.
+
+### Market research (last 12 months, as of Dec 2026)
+- IaC market: about USD 1.2–1.5B in 2025–2026, CAGR about 22% to 2033–2035
+  (Grand View Research; Emergen Research). Terraform holds an estimated
+  60–70% share of multi-cloud provisioning (UK CMA, 2024) and is used by
+  85% of Fortune 500 companies; IBM acquired HashiCorp for USD 6.4B (Feb 2025).
+- Pain evidence, 2026: team state-management guides list lock contention,
+  concurrent pipelines on one state, and stuck locks among the standard
+  production failure modes (SquareOps, May 2026, 50+ production environments);
+  multiple 2026 guides exist solely for "Error acquiring the state lock"
+  recovery (Medium, Nov 2026; Oxid, 2026). Oxid itself implements per-resource
+  locking, and Stategraph sells parallel applies as an enterprise tier
+  (USD 25,000/year) — independent products converging on the same pain.
+- AI multiplier: agent-footprint and transactional source-control research
+  (2026–2027) frames parallel AI writers as a transaction-coordination
+  problem; IaC is explicitly named as a domain where lost updates are costly.
+- Value hypothesis: delivery-time reduction for teams/agents sharing one
+  state, without state splitting or enterprise SaaS. Willingness-to-pay
+  signal: Stategraph enterprise pricing and TACOS market (Spacelift, env0,
+  Scalr) show budgets exist; tfbraid targets the self-hosted OSS segment
+  those products leave open.
+Sources: https://www.grandviewresearch.com/industry-analysis/infrastructure-as-code-market-report
+https://www.emergenresearch.com/industry-report/infrastructure-as-code-market
+https://gitnux.org/infrastructure-as-code-industry-statistics/
+https://squareops.com/blog/terraform-state-management-best-practices-team-cicd/
+https://oxid.sh/guides/terraform-state-lock-stuck
