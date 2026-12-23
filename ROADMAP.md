@@ -28,8 +28,11 @@ One PR each, in this order; every step is usable or testable alone.
   - [ ] Merging the pull request after the apply; `apply_on: merge`
   - [ ] Encrypting the state that is kept when the backend refuses a push
   - [ ] Copying refreshed data source instances at commit
-- [ ] `tfbraid recover`: shows the journal and releases on request; repairing
-      the state from journalled IDs is missing
+- [x] `tfbraid recover`: reads the resources again, imports what was created
+      with a journalled ID, and commits. Not yet:
+  - [ ] Finding an object whose creation has no recorded end by its natural
+        key; a person has to look for it
+  - [ ] Imports for resource types whose import ID is not their ID
 - [ ] `tfbraid reconcile` and metrics
 - [ ] `tfbraid rollback`
 - [ ] AWS policy file: contention domains, natural keys, rollback classes

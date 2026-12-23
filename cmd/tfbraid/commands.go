@@ -79,18 +79,27 @@ func defaultEngine(binary string) string {
 // run parses the arguments and shows the report of do. args are the arguments
 // that are not options; a command that takes none gets an error for any.
 func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(rest []string) (report.Report, error)) int {
-	if err := c.flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
+	// Options may come after the other arguments, too: "recover <tx> -json".
+	// The flag package stops at the first argument that is not an option.
+	var rest []string
+	for {
+		if err := c.flags.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return exitOK
+			}
+			return exitError
 		}
-		return exitError
+		if c.flags.NArg() == 0 {
+			break
+		}
+		rest, args = append(rest, c.flags.Arg(0)), c.flags.Args()[1:]
 	}
 	var rep report.Report
 	var err error
-	if c.flags.NArg() > maxArgs {
-		err = fmt.Errorf("unexpected argument %q", c.flags.Arg(maxArgs))
+	if len(rest) > maxArgs {
+		err = fmt.Errorf("unexpected argument %q", rest[maxArgs])
 	} else {
-		rep, err = do(c.flags.Args())
+		rep, err = do(rest)
 	}
 	if err != nil {
 		fmt.Fprintf(c.stderr, "tfbraid %s: %v\n", c.name, err)
@@ -197,6 +206,8 @@ request. Until then no other change can touch what this one wrote.`, stdout, std
 	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan is now")
 	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
 	c.flags.StringVar(&opt.TxID, "tx", "", "continue the partial transaction with this `id` (default: the partial one of -pr)")
+	opt.Registry = registry.DefaultOptions()
+	c.flags.DurationVar(&opt.Registry.Lease, "lease", opt.Registry.Lease, "how long this process may be silent before others take it for dead and it needs recover")
 	// Containers often have neither variable; the name is only for the record.
 	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
 	actor := c.flags.String("actor", "human:"+name, "who asks, as `kind:name` with kind human, agent, or system")
@@ -209,6 +220,9 @@ request. Until then no other change can touch what this one wrote.`, stdout, std
 			return report.Report{}, fmt.Errorf("-actor %q: want kind:name, such as agent:claude", *actor)
 		}
 		opt.Actor = registry.Actor{Kind: kind, Name: who}
+		if opt.Registry.Lease < time.Second {
+			return report.Report{}, errors.New("-lease must be at least 1s")
+		}
 		if opt.Digest == "" && !opt.AutoApprove {
 			return report.Report{}, errors.New("give the approved plan with -digest, or -auto-approve")
 		}
@@ -268,17 +282,25 @@ Lists the transactions that hold a reservation or wait for one.`, stdout, stderr
 func recoverTx(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := newCommand("recover", `recover [options] <transaction>
 
-Shows what is known about a transaction that stopped part way: which resources
-finished, and which started without a recorded end. It repairs nothing by
-itself yet. Compare the real resources with the state, repair the state, and
-then release the transaction with -release.`, stdout, stderr)
-	opt := tx.RecoverOptions{}
-	c.flags.BoolVar(&opt.Release, "release", false, "end the transaction and free what it reserved; only after the state is known to match the real resources")
+Deals with a transaction whose process stopped during the apply. It changes no
+real resource: it reads the resources of the transaction again, imports what
+was created with a recorded ID, and writes that to the state. Then the
+transaction is COMMITTED, or PARTIAL if applying its change again has to
+finish it. What may exist without a recorded ID is left to a person.
+
+Run it in the initialized root module. The commits of the transaction must be
+in the repository.`, stdout, stderr)
+	opt := tx.RecoverOptions{Log: stderr}
+	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
+	c.engine(&opt.Engine)
+	c.flags.BoolVar(&opt.Show, "show", false, "only show what is recorded about the transaction")
+	c.flags.BoolVar(&opt.Release, "release", false, "end the transaction and free what it reserved, without looking at anything; only after the state is known to match the real resources")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if len(rest) != 1 {
 			return report.Report{}, errors.New("name the transaction")
 		}
 		opt.TxID = rest[0]
+		opt.Engine = defaultEngine(opt.Engine)
 		store, err := c.coordinator(ctx, false, true)
 		if err != nil {
 			return report.Report{}, err

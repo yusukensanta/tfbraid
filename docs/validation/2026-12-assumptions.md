@@ -93,6 +93,33 @@ were landed, applies of the same changes were blocked, as they must be.
 
 Not real AWS: moto accepts what AWS might refuse, and answers faster.
 
+## End-to-end test
+
+```bash
+AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
+```
+
+Runs in CI against moto, with the AWS provider 6.75.0, the state in an S3
+backend, and the coordinator in S3. It applies two pull requests at the same
+time, checks that a third is blocked, lands, kills the process group of an apply
+while a resource is being created, recovers, and applies again.
+
+What it showed while it was written, all fixed:
+- The first plan against a new S3 coordinator had no digest to approve, because
+  only an apply created the digest key.
+- A change that needs the whole state recorded no written addresses, so
+  recovery and the outputs at landing had nothing to work on.
+- Progress messages of the engine filled the journal.
+- Options after the transaction, as in `recover <tx> -json`, were not read.
+
+What it showed about the engines and the emulator:
+- An engine does not wait for the update of a resource before it destroys
+  something that the resource used to read. Order a test by `depends_on` on a
+  create.
+- The provider refuses to import an SQS queue from the emulator, whose queue
+  URLs do not have the form of AWS. tfbraid then reports the queue as IN_DOUBT
+  with its ID, as it should. The test imports an SNS topic.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform

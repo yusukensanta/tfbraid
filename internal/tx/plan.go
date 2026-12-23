@@ -2,6 +2,7 @@
 package tx
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -66,7 +67,8 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	key, err := opt.Coordinator.DigestKey(ctx)
 	switch {
 	case errors.Is(err, coord.ErrReadOnly):
-		// Without the key there is no digest. The first apply creates it.
+		opt.logf("warning: the plan has no digest to approve: the coordinator has no digest key yet, and this role may not create it. " +
+			"Run tfbraid once with a role that may write to the coordinator")
 	case err != nil:
 		return rep, fmt.Errorf("read the coordinator: %w", err)
 	default:
@@ -190,7 +192,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if err != nil {
 		return p, err
 	}
-	state, err := shared.StatePull(ctx)
+	state, err := pullState(ctx, shared)
 	if err != nil {
 		return p, fmt.Errorf("read the state (is the directory initialized?): %w", err)
 	}
@@ -289,11 +291,44 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if in.Final != nil {
 		p.planFile = filepath.Join(tmp, "final.plan")
 	}
-	p.headState = filepath.Join(head.Path, "terraform.tfstate")
-	if workspace != "default" {
-		p.headState = filepath.Join(head.Path, "terraform.tfstate.d", workspace, "terraform.tfstate")
-	}
+	p.headState = statePath(head.Path, workspace)
 	return p, nil
+}
+
+// pullState reads the shared state. The local backend writes its file in
+// place, so a read during the push of another process can find it empty or cut
+// off. An empty state would look like nothing was ever applied, and the plan
+// would create everything again. So an empty or unreadable state is read
+// again before it is believed.
+func pullState(ctx context.Context, shared *engine.Dir) ([]byte, error) {
+	var data []byte
+	var err error
+	for try := 0; try < 4; try++ {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		data, err = shared.StatePull(ctx)
+		if err == nil && len(bytes.TrimSpace(data)) > 0 && json.Valid(data) {
+			return data, nil
+		}
+	}
+	if err == nil && len(bytes.TrimSpace(data)) > 0 {
+		err = errors.New("the state is not valid JSON")
+	}
+	return data, err
+}
+
+// statePath returns where the local backend of a private workspace keeps the
+// state.
+func statePath(root, workspace string) string {
+	if workspace != "default" {
+		return filepath.Join(root, "terraform.tfstate.d", workspace, "terraform.tfstate")
+	}
+	return filepath.Join(root, "terraform.tfstate")
 }
 
 // private makes root a private workspace: the configuration as it is, but with

@@ -15,6 +15,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
 // hooked is a coordinator in which something happens when the apply of a
@@ -99,6 +100,20 @@ func (f *applyFixture) state() string {
 		}
 	}
 	return strings.Join(out, " ") + " both=" + st.Outputs["both"].Value
+}
+
+// attribute returns a string attribute of a root resource in the shared state.
+func (f *applyFixture) attribute(name, attribute string) string {
+	f.t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.root, "terraform.tfstate"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	value, _, err := state.Attribute(data, "terraform_data."+name, attribute)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return value
 }
 
 func (f *applyFixture) status(id string) registry.Status {
@@ -329,7 +344,7 @@ func TestApplyForeignWriteAndRecover(t *testing.T) {
 		t.Errorf("a quarantined transaction must keep its footprint: %+v", rep)
 	}
 
-	look, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id})
+	look, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id, Show: true})
 	if err != nil || look.Result != report.NeedsAttention || look.Findings[0].Code != "IN_DOUBT" || len(look.Findings[0].Addresses) != 0 {
 		t.Errorf("%+v, %v", look, err)
 	}

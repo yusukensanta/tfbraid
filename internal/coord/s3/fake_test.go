@@ -38,6 +38,7 @@ type fake struct {
 	fault                          func(key string, body []byte) fault // called for each PUT, may be nil
 	afterPut                       func(key string)                    // called without the lock after each stored PUT, may be nil
 	ignoreIfMatch, ignoreNoneMatch bool
+	denyWrites                     bool // answer every PUT with 403
 	pageSize                       int
 }
 
@@ -89,6 +90,8 @@ func (f *fake) put(w http.ResponseWriter, r *http.Request, key string, body []by
 	match := r.Header.Get("If-Match")
 	code, name := 200, ""
 	switch {
+	case f.denyWrites:
+		code, name = 403, "AccessDenied"
 	case what == conflict:
 		code, name = 409, "ConditionalRequestConflict"
 	case match != "" && !exists && !f.ignoreIfMatch:

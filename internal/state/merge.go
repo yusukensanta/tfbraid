@@ -148,6 +148,25 @@ func Serial(data []byte) (int64, error) {
 	return f.Serial, nil
 }
 
+// Attribute returns the value of a top-level string attribute of the current
+// object at an address. found is false if there is no such object or value.
+func Attribute(data []byte, address, name string) (value string, found bool, err error) {
+	f, err := parse(data)
+	if err != nil {
+		return "", false, err
+	}
+	for _, raw := range f.at(address) {
+		var inst struct {
+			Deposed    string
+			Attributes map[string]json.RawMessage
+		}
+		if json.Unmarshal(raw, &inst) == nil && inst.Deposed == "" && json.Unmarshal(inst.Attributes[name], &value) == nil {
+			return value, true, nil
+		}
+	}
+	return "", false, nil
+}
+
 // Same reports whether two states have the same objects at the given addresses.
 func Same(a, b []byte, addresses []string) (bool, error) {
 	x, err := parse(a)

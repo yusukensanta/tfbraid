@@ -225,10 +225,35 @@ func (d *Dir) Apply(ctx context.Context, plan string, event func(ApplyEvent)) er
 				IDValue  string `json:"id_value"`
 			}
 		}
-		if event != nil && json.Unmarshal(line, &m) == nil && strings.HasPrefix(m.Type, "apply_") && m.Hook.Resource.Addr != "" {
+		if event == nil || json.Unmarshal(line, &m) != nil || m.Hook.Resource.Addr == "" {
+			return
+		}
+		switch m.Type { // not apply_progress, which only says that time passes
+		case "apply_start", "apply_complete", "apply_errored":
 			event(ApplyEvent{m.Type, m.Hook.Resource.Addr, m.Hook.Action, m.Hook.IDKey, m.Hook.IDValue})
 		}
 	}, "apply", "-json", lockTimeout, plan)
+	return err
+}
+
+// Refresh reads the real objects at the given addresses and writes what it
+// finds to the state. It changes no real object.
+func (d *Dir) Refresh(ctx context.Context, targets []string) error {
+	if len(targets) == 0 {
+		return errors.New("refresh: empty list of targets")
+	}
+	args := []string{"-refresh-only", "-auto-approve", "-json", lockTimeout}
+	for _, t := range targets {
+		args = append(args, "-target="+t)
+	}
+	_, err := d.run(ctx, "apply", args...)
+	return err
+}
+
+// Import adds the real object with the given ID to the state, at an address
+// that the configuration has and the state has not.
+func (d *Dir) Import(ctx context.Context, address, id string) error {
+	_, err := d.run(ctx, "import", "-input=false", "-no-color", lockTimeout, address, id)
 	return err
 }
 

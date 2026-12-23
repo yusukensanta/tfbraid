@@ -83,12 +83,32 @@ only. Do not expire objects under the prefix.
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
-| 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | compare state and reality, then `tfbraid recover -release <tx>` |
-| 4, `STATE_NOT_COMMITTED` | the backend refused the state | the state of the transaction is saved beside the root module. Do not push it whole: it lacks what others applied meanwhile. Bring the listed resources into the shared state, for example with `import`, then release |
+| 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
+| 4, `STATE_NOT_COMMITTED` | the backend refused the state | `tfbraid recover <tx>` once the backend works again |
+| 4, `IN_DOUBT` | a resource may exist that the state does not know | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 
-A job that dies during an apply leaves its transaction reserved. When its lease
-runs out (5 minutes), `tfbraid recover <tx>` shows which resources finished and
-which may or may not exist. tfbraid does not repair this by itself yet.
+### A job that died
+
+A job that is killed during an apply leaves its transaction reserved, and what
+it changed is in no state. When its lease has run out (5 minutes without a
+sign of life, or the `-lease` of the apply), run in the root module:
+
+```bash
+tfbraid recover <tx>
+```
+
+`tfbraid status` shows the transaction. Recover changes no real resource. It
+reads the resources of the transaction again, which covers updates and deletes,
+and imports what was created by the ID that the apply recorded. Then the
+transaction is COMMITTED, or PARTIAL if the change was not applied completely;
+applying the pull request again finishes it without creating anything twice.
+
+One case is left to a person: a resource whose creation began and has no
+recorded end. It may exist, and nothing knows its ID. Recover reports it as
+`IN_DOUBT` and keeps the reservation, so that nobody creates it a second time.
+
+Recover needs the commits of the transaction. For a pull request whose branch
+is gone: `git fetch origin pull/<number>/head`.
 
 ## GitHub Actions
 

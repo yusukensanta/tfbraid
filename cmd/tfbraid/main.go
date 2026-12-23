@@ -31,7 +31,7 @@ Commands:
   apply      Apply a change beside others that do not conflict
   land       Release a transaction after its pull request is merged
   status     List the transactions that hold or wait for a reservation
-  recover    Look at a transaction that stopped part way, and release it
+  recover    Bring the state up to date after an apply that stopped part way
   help       Show this text
   version    Print the version
 
