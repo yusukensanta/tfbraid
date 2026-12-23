@@ -47,6 +47,9 @@ jobs:
           base64 -d <<<"$payload" |
             jq '{sub, aud, repository, repository_id, repository_owner_id, environment, ref}' | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # The account ID is a secret of the environment, not a variable: the log of a
+  # public repository shows the inputs of every step, and a secret is masked
+  # there.
   run:
     if: inputs.do == 'run'
     runs-on: ubuntu-latest
@@ -79,10 +82,10 @@ jobs:
       - id: plan
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: arn:aws:iam::${{ vars.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}:role/tfbraid-trial-plan
+          role-to-assume: arn:aws:iam::${{ secrets.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}:role/tfbraid-trial-plan
           aws-region: ${{ env.AWS_REGION }}
           mask-aws-account-id: true
-          allowed-account-ids: ${{ vars.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}
+          allowed-account-ids: ${{ secrets.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}
           output-credentials: true
           output-env-credentials: false
       - name: Keep the credentials of the plan role
@@ -98,7 +101,7 @@ jobs:
           } >>"$GITHUB_ENV"
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: arn:aws:iam::${{ vars.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}:role/tfbraid-trial-apply
+          role-to-assume: arn:aws:iam::${{ secrets.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}:role/tfbraid-trial-apply
           aws-region: ${{ env.AWS_REGION }}
           mask-aws-account-id: true
           unset-current-credentials: true
@@ -117,7 +120,7 @@ jobs:
           ENGINE: ${{ inputs.engine }}
       - name: End-to-end test
         env:
-          E2E_REAL_AWS: ${{ vars.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}
+          E2E_REAL_AWS: ${{ secrets.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}
           TFBRAID_ENGINE: ${{ inputs.engine }}
         run: |
           set -o pipefail
@@ -150,7 +153,7 @@ jobs:
           persist-credentials: false
       - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: arn:aws:iam::${{ vars.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}:role/tfbraid-trial-apply
+          role-to-assume: arn:aws:iam::${{ secrets.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}:role/tfbraid-trial-apply
           aws-region: ${{ env.AWS_REGION }}
           mask-aws-account-id: true
       - run: e2e/aws-clean.sh tfbraid-trial-

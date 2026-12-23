@@ -19,7 +19,7 @@ depend on a policy being right.
 | Role for plans, read-only | `tfbraid-trial-plan` |
 | Budget | `tfbraid-trial`, 5 USD a month |
 | GitHub environment | `aws-trial` |
-| Variable of the environment | `TFBRAID_TRIAL_AWS_ACCOUNT_ID` |
+| Secret of the environment | `TFBRAID_TRIAL_AWS_ACCOUNT_ID` |
 | Workflow | `trial-aws` (`.github/workflows/trial-aws.yml`) |
 | Made by a run, removed at its end | buckets `tfbraid-trial-<run>-state` and `-log`; queues `tfbraid-trial-<run>-jobs`, `-mail`, `-dead`, `-slow`; topic `tfbraid-trial-<run>-fresh` |
 
@@ -74,12 +74,34 @@ a name.
    parameters. Add `GitHubSubject=<what step 2 printed>` if it differed.
    Without `AlertEmail` there is no budget alarm.
 
-4. The account ID, as a variable of the environment:
+4. The account ID, as a secret of the environment. An account ID is not a
+   credential, but the log of a public repository shows the inputs of every
+   step, and only a secret is masked there:
 
    ```bash
-   gh variable set TFBRAID_TRIAL_AWS_ACCOUNT_ID -R yusukensanta/tfbraid --env aws-trial \
+   gh secret set TFBRAID_TRIAL_AWS_ACCOUNT_ID -R yusukensanta/tfbraid --env aws-trial \
      --body "$(aws sts get-caller-identity --query Account --output text)"
    ```
+
+## If the job cannot take the role
+
+"The web identity token provided could not be validated" means that AWS could
+not check the token against an identity provider of the account, before any
+role or subject is looked at. See what the account has:
+
+```bash
+aws iam list-open-id-connect-providers
+```
+
+```bash
+aws iam get-open-id-connect-provider --open-id-connect-provider-arn \
+  "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):oidc-provider/token.actions.githubusercontent.com"
+```
+
+The provider must exist under exactly that name, and `ClientIDList` must hold
+`sts.amazonaws.com`. "Not authorized to perform sts:AssumeRoleWithWebIdentity"
+is the other failure: then the subject of the token is not the one the roles
+trust; `do: subject` prints it.
 
 ## Run
 
