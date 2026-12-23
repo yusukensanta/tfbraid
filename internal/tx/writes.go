@@ -35,7 +35,7 @@ func planned(earlier []coord.Write, writes []discover.Write, before map[string]s
 		}
 		r := coord.Write{
 			Address: w.Address, Action: w.Action, BeforeDigest: before[w.Address],
-			ChangedPaths: w.Changed, RollbackClass: rollbackClass(w.Action),
+			ChangedPaths: w.Changed, RollbackClass: rollbackClass(w),
 		}
 		if i := slices.IndexFunc(earlier, func(e coord.Write) bool { return e.Address == w.Address }); i >= 0 {
 			r.BeforeDigest = earlier[i].BeforeDigest
