@@ -540,7 +540,7 @@ configuration writes every file.
 provider configuration or version changes, lock file changes, and
 engine version changes. `removed` and `import` blocks are ordinary writes. The
 same holds for what is not analysed: a changed `terraform` block, a block type
-that tfbraid does not know, and configuration in JSON syntax.
+that tfbraid does not know, such as `action`, and configuration in JSON syntax.
 
 ### 13.2 Transaction model
 
@@ -551,6 +551,7 @@ A footprint is a set of (key, mode) pairs:
 | `addr:` | instance, optionally `#attribute` for reads | `addr:module.net.aws_subnet.a["x"]#id` |
 | `cfg:` | configuration symbol, with module path | `cfg:local.tags`, `cfg:file:templates/app.tpl` |
 | `real:` | real object: provider scope, type, ID | `real:aws/1234/us-east-1/aws_security_group/sg-0abc` |
+| `real:opaque` | everything that an apply does and no plan shows (13.4); one fixed key | |
 | `*` | the whole state | |
 
 Modes are read `r`, shared change `c`, and exclusive write `w`:
@@ -643,6 +644,32 @@ the mode. Two changes to different roles run in parallel; two to one role do not
 This table is data: a versioned policy file ships with the binary for AWS, GCP,
 and Azure core types, and a repository can override entries. A policy change is
 read from the base branch, never from the PR it would affect.
+
+**The opaque domain** does not come from the policy file but from the
+configuration. Its key is `real:opaque`, in mode `w`. No real object can have
+this key, because the key of a real object has slashes. Nobody can tell from a
+plan what a program does, so tfbraid does not try to tell which programs run
+either. A transaction claims the key when:
+- it writes an instance of a resource whose block has a `provisioner`, for every
+  action and for a provisioner of any kind, whether the base or the head
+  configuration has it;
+- it writes an instance of a resource whose `lifecycle` block has an
+  `action_trigger`;
+- it deletes an instance while the head configuration has a `removed` block
+  with a provisioner. The block is not matched with the address;
+- a resource in its evaluated set (13.1) reads a data source of the type
+  `external`, through any chain of locals, variables, module outputs, and other
+  data sources.
+
+Nothing is claimed for a resource with a provisioner that the transaction does
+not write, for a provisioner that is added to a resource whose plan stays a
+no-op, and for an `external` data source that nothing in the evaluated set
+reads. A changed `action` block makes the change exclusive, like every block
+type that tfbraid does not know (13.1), and a change that holds `*` does not
+claim the key beside it. Two transactions that claim the key conflict with the
+code `OPAQUE_EFFECT`. Like every key it is held until the transaction lands.
+Not found: a resource type whose provider itself runs a program. To tfbraid
+that is a resource like any other.
 
 ```yaml
 # .tfbraid/policy.yaml
@@ -878,8 +905,11 @@ only be slow, cannot record an end later.
 | delete | lossy; `irreversible` for data stores | create, empty |
 | opaque effect | irreversible | none |
 
-The class is shown in the plan comment, before apply, when it can still change
-the decision. Lossy rollback needs `--accept-loss=<address>` per address.
+An opaque effect is a write of a resource with a provisioner or an action
+trigger, or a delete beside a `removed` block with a provisioner (13.4): what
+the program did is in no state. The class is shown in the plan comment, before
+apply, when it can still change the decision. Lossy rollback needs
+`--accept-loss=<address>` per address.
 
 ### 13.9 Reconciliation and measurement
 

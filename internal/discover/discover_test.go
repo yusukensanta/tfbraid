@@ -292,6 +292,7 @@ func TestFootprintExclusive(t *testing.T) {
 		"terraform block": in(config(t, "main.tf", skew+`terraform { required_version = ">= 1.6" }`)),
 		"moved block":     in(config(t, "main.tf", skew+"moved {\n from = t.x\n to = t.u\n}")),
 		"unknown block":   in(config(t, "main.tf", skew+`future "x" {}`)),
+		"action block":    in(config(t, "main.tf", skew+`action "aws_lambda_invoke" "x" {}`)),
 		"JSON syntax":     in(config(t, "main.tf", skew, "more.tf.json", "{}")),
 		"lock file":       in(base, ".terraform.lock.hcl"),
 	} {
@@ -309,6 +310,177 @@ func TestFootprintExclusive(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { check(t, input, "") })
 	}
+}
+
+const effects = `
+locals { l = data.external.prog.result.v }
+data "external" "prog" { program = ["true"] }
+data "external" "unread" { program = ["true"] }
+resource "t" "prov" {
+  input = "x"
+  provisioner "local-exec" {
+    command = "true"
+  }
+}
+resource "t" "destroy" {
+  input = "x"
+  provisioner "local-exec" {
+    when    = destroy
+    command = "true"
+  }
+}
+resource "t" "act" {
+  input = "x"
+  lifecycle {
+    action_trigger {
+      events  = [after_create]
+      actions = [action.aws_lambda_invoke.x]
+    }
+  }
+}
+action "aws_lambda_invoke" "x" {}
+resource "t" "plain" { input = "x" }
+resource "t" "local" { input = local.l }
+module "m" {
+  source = "./m"
+}
+resource "t" "output" { input = module.m.out }
+resource "t" "src" { input = "x" }
+resource "t" "evaluated" { input = "${t.src.output} ${data.external.prog.result.v}" }
+`
+
+// What an apply does beside what the plan shows has one key for the whole
+// state (13.4).
+func TestFootprintOpaque(t *testing.T) {
+	const manifest = `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"}]}`
+	const child = `data "external" "inner" { program = ["true"] }
+output "out" { value = data.external.inner.result.v }`
+	load := func(root string) Config {
+		return config(t, "main.tf", root, "m/main.tf", child, ".terraform/modules/modules.json", manifest)
+	}
+	cfg := load(effects)
+	all := []string{"t.prov", "t.destroy", "t.act", "t.plain", "t.local", "t.output", "t.src", "t.evaluated"}
+	old := attrs{"input": "x", "output": "x"}
+	update := func(address string) *tfjson.ResourceChange {
+		c := change(address, old, attrs{"input": "y"})
+		c.Change.AfterUnknown = attrs{"output": true}
+		return c
+	}
+	// input is what a change to one address gives, the others being planned
+	// as they are.
+	input := func(base, head Config, c *tfjson.ResourceChange) Input {
+		rest := slices.DeleteFunc(slices.Clone(all), func(a string) bool { return a == c.Address })
+		in := Input{
+			Base: plan(noop(all...)), Head: plan(one(c), noop(rest...)), Final: plan(one(c)),
+			Delta: Delta{Targets: []string{c.Address}}, BaseConfig: base, HeadConfig: head,
+		}
+		d, err := Diff(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Delta.Exclusive = d.Exclusive
+		return in
+	}
+	// without loads the configuration without a part of it.
+	without := func(part string) Config {
+		if !strings.Contains(effects, part) {
+			t.Fatalf("the configuration has no %q", part)
+		}
+		return load(strings.Replace(effects, part, "", 1))
+	}
+	const provisioner = "  provisioner \"local-exec\" {\n    command = \"true\"\n  }\n"
+	const block = "resource \"t\" \"prov\" {\n  input = \"x\"\n" + provisioner + "}\n"
+	const removed = `
+removed {
+  from = t.gone
+  lifecycle {
+    destroy = true
+  }
+  provisioner "local-exec" {
+    when    = destroy
+    command = "true"
+  }
+}`
+	tests := []struct {
+		name  string
+		in    Input
+		claim string // the reason of the claim; empty: the key is not claimed
+		write bool   // the write itself is opaque
+	}{
+		{"provisioner", input(cfg, cfg, update("t.prov")), "t.prov has a provisioner", true},
+		{"provisioner at destroy time", input(cfg, cfg, update("t.destroy")), "t.destroy has a provisioner", true},
+		{"provisioner of a deleted instance", input(cfg, cfg, change("t.prov", old, nil)), "t.prov has a provisioner", true},
+		{"provisioner that the change removes", input(cfg, without(provisioner), update("t.prov")), "t.prov has a provisioner", true},
+		{"provisioner of a block that the change removes", input(cfg, without(block), change("t.prov", old, nil)),
+			"t.prov has a provisioner", true},
+		{"action trigger", input(cfg, cfg, update("t.act")), "t.act has an action trigger", true},
+		{"provisioners and actions of resources that are not written", input(cfg, cfg, update("t.plain")), "", false},
+		{"external data source through a local", input(cfg, cfg, update("t.local")),
+			"t.local reads data.external.prog, which runs a program", false},
+		{"external data source through a module output", input(cfg, cfg, update("t.output")),
+			"t.output reads module.m.data.external.inner, which runs a program", false},
+		{"external data source of an unchanged reader of a write", input(cfg, cfg, update("t.src")),
+			"t.evaluated reads data.external.prog, which runs a program", false},
+		{"delete beside a removed block with a provisioner", input(cfg, load(effects+removed), change("t.plain", old, nil)),
+			"t.plain is deleted, and a removed block has a provisioner", true},
+		{"update beside a removed block with a provisioner", input(load(effects+removed), load(effects+removed), update("t.plain")), "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.in.Delta.Exclusive != "" {
+				t.Fatalf("exclusive: %s", tt.in.Delta.Exclusive)
+			}
+			res, err := Footprint(tt.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			for _, c := range res.Claims {
+				if c.Key == footprint.Opaque {
+					if c.Mode != footprint.Write {
+						t.Errorf("mode %s", c.Mode)
+					}
+					got = c.Reason
+				}
+			}
+			if got != tt.claim {
+				t.Errorf("claim on %s: %q, want %q", footprint.Opaque, got, tt.claim)
+			}
+			if len(res.Writes) != 1 || res.Writes[0].Opaque != tt.write {
+				t.Errorf("writes: %+v, want opaque %t", res.Writes, tt.write)
+			}
+			if _, err := footprint.New(res.Claims); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+
+	t.Run("several reasons", func(t *testing.T) {
+		in := input(cfg, cfg, update("t.prov"))
+		in.Head.ResourceChanges = append(in.Head.ResourceChanges[1:], update("t.prov"), update("t.act"))
+		in.Final = plan(one(update("t.prov")), one(update("t.act")))
+		in.Delta.Targets = []string{"t.act", "t.prov"}
+		check(t, in, "t.act update diff; t.prov update diff", "w addr:t.act input,output", "w addr:t.prov input,output", "w real:opaque")
+	})
+	t.Run("a provisioner that is added to a resource that stays as it is", func(t *testing.T) {
+		// Nothing is applied, so nothing runs. The definition is claimed.
+		base := without(provisioner)
+		check(t, Input{Base: plan(noop(all...)), Head: plan(noop(all...)), BaseConfig: base, HeadConfig: cfg}, "", "w addr:t.prov")
+	})
+	t.Run("a change that has the whole state needs no second key", func(t *testing.T) {
+		in := input(cfg, load(effects+`provider "aws" {}`), update("t.prov"))
+		res, err := Footprint(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := keys(res.Claims); !slices.Equal(got, []string{"w *", "w addr:t.prov input,output"}) {
+			t.Errorf("claims = %q", got)
+		}
+		// It is still a write that cannot be undone.
+		if !res.Writes[0].Opaque {
+			t.Errorf("writes: %+v", res.Writes)
+		}
+	})
 }
 
 func TestFootprintFiles(t *testing.T) {

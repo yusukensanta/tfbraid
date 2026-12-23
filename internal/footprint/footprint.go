@@ -44,6 +44,7 @@ const (
 	ConfigSymbol    Code = "CONFIG_SYMBOL"
 	RealResource    Code = "REAL_RESOURCE"
 	ExclusiveChange Code = "EXCLUSIVE_CHANGE"
+	OpaqueEffect    Code = "OPAQUE_EFFECT"
 )
 
 // Conflict is a pair of claims that cannot be held together.
@@ -155,6 +156,9 @@ func touchesAttr(w, r parsedClaim) bool {
 func code(a, b parsedClaim) Code {
 	if len(a.key.path) == 0 || len(b.key.path) == 0 {
 		return ExclusiveChange
+	}
+	if a.Key == Opaque && b.Key == Opaque {
+		return OpaqueEffect
 	}
 	switch a.key.path[0] {
 	case "cfg":

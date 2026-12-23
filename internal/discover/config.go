@@ -40,6 +40,10 @@ type Symbol struct {
 	// the called module. Refs and Digest then cover only count, for_each, and
 	// the other arguments that concern the call itself.
 	Args map[string]*Symbol
+	// Opaque names what makes an apply of a resource do things that no plan
+	// shows: a provisioner, or an action that it triggers. Empty for a resource
+	// without one and for every other definition.
+	Opaque string
 }
 
 // Module is the content of one module directory.
@@ -50,6 +54,9 @@ type Module struct {
 	Symbols map[string]*Symbol
 	// Other holds a digest for each other type of block, such as "moved".
 	Other map[string]string
+	// RemovedProvisioner reports a removed block with a provisioner, which runs
+	// when the removed resource is destroyed.
+	RemovedProvisioner bool
 	// JSON reports files in JSON syntax, which are not analysed.
 	JSON bool
 	// Unsupported names a feature in use that tfbraid cannot work with.
@@ -195,6 +202,12 @@ func (l *loader) block(b *hclsyntax.Block) {
 		}
 		for _, nested := range b.Body.Blocks {
 			sym.collect(l, nested)
+			switch {
+			case nested.Type == "provisioner":
+				sym.Opaque = "a provisioner"
+			case nested.Type == "lifecycle" && hasBlock(nested, "action_trigger") && sym.Opaque == "":
+				sym.Opaque = "an action trigger"
+			}
 		}
 	case "module":
 		call := l.add("module."+label(0), b.DefRange())
@@ -234,8 +247,15 @@ func (l *loader) block(b *hclsyntax.Block) {
 				}
 			}
 		}
+		if b.Type == "removed" && hasBlock(b, "provisioner") {
+			l.m.RemovedProvisioner = true
+		}
 		l.m.Other[b.Type] = hash(l.m.Other[b.Type], l.digest(b.Range()))
 	}
+}
+
+func hasBlock(b *hclsyntax.Block, typ string) bool {
+	return slices.ContainsFunc(b.Body.Blocks, func(nested *hclsyntax.Block) bool { return nested.Type == typ })
 }
 
 // add returns the symbol with the given key. A second definition, as in an

@@ -287,7 +287,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 
 	for _, w := range found.Writes {
 		rep.Writes = append(rep.Writes, report.Write{
-			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(w.Action),
+			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(w),
 		})
 	}
 	for _, c := range found.Claims {
@@ -386,11 +386,16 @@ func planAndShow(ctx context.Context, dir *engine.Dir, file string, opt engine.P
 	return dir.Show(ctx, file)
 }
 
-// rollbackClass is the class of DESIGN.md 13.8 as far as the action alone
-// tells. The policy file, which knows the types that hold data, is not
-// implemented yet.
-func rollbackClass(action string) string {
-	switch action {
+// rollbackClass is the class of DESIGN.md 13.8 as far as the action and the
+// configuration tell. The policy file, which knows the types that hold data, is
+// not implemented yet.
+func rollbackClass(w discover.Write) string {
+	if w.Opaque {
+		// What a provisioner or an action did is in no state, so nothing can
+		// take it back.
+		return "irreversible"
+	}
+	switch w.Action {
 	case "replace", "delete", "forget":
 		return "lossy"
 	}
@@ -434,6 +439,7 @@ var messages = map[footprint.Code]string{
 	footprint.ConfigSymbol:    "One transaction changes a definition or file that the other depends on.",
 	footprint.RealResource:    "Another transaction changes the same real object.",
 	footprint.ExclusiveChange: "One of the transactions needs the whole state for itself.",
+	footprint.OpaqueEffect:    "Both transactions run a provisioner, an external program, or an action. No plan shows what these change, so they run one at a time.",
 }
 
 // forecast turns a refused reservation into findings, one for each kind of

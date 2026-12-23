@@ -39,6 +39,10 @@ type Write struct {
 	// Changed are the top-level attributes that an update changes.
 	Changed []string
 	Change  *tfjson.Change
+	// Opaque reports that the apply of this write can do what no plan shows,
+	// because the resource has a provisioner or triggers an action. Such a
+	// write cannot be undone (DESIGN.md 13.4, 13.8).
+	Opaque bool
 }
 
 // Result is the footprint of a change.
@@ -204,6 +208,7 @@ func Footprint(in Input) (Result, error) {
 		return res, err
 	}
 	claims := claimSet{}
+	var opaque []string // why the change has effects that no plan shows
 	if in.Final != nil {
 		for _, rc := range managed(in.Final) {
 			a, err := action(rc)
@@ -221,6 +226,13 @@ func Footprint(in Input) (Result, error) {
 			}
 			if a == "update" {
 				w.Changed = changedAttributes(rc.Change)
+			}
+			why, err := opaqueWrite(in, w)
+			if err != nil {
+				return res, err
+			}
+			if w.Opaque = why != ""; w.Opaque {
+				opaque = append(opaque, why)
 			}
 			res.Writes = append(res.Writes, w)
 			claims.write(footprint.Addr(rc.Address), w.Changed, w.Origin+": "+a)
@@ -331,7 +343,7 @@ func Footprint(in Input) (Result, error) {
 		}
 		for _, address := range addresses {
 			inst, _, _ := splitAddress(address)
-			w.reads, w.seen = map[footprint.Key]bool{}, map[string]bool{}
+			w.reads, w.seen, w.external = map[footprint.Key]bool{}, map[string]bool{}, ""
 			w.follow(inst, name, module.Symbols[name])
 			var reads []footprint.Claim
 			for _, k := range slices.Sorted(maps.Keys(w.reads)) {
@@ -351,10 +363,51 @@ func Footprint(in Input) (Result, error) {
 					claims[claimID{c.Key, c.Mode}] = c
 				}
 			}
+			if w.external != "" {
+				opaque = append(opaque, address+" reads "+w.external+", which runs a program")
+			}
 		}
+	}
+	// One domain for everything that no plan shows (13.4). A change that is
+	// exclusive needs no such claim: it has returned above.
+	if len(opaque) > 0 {
+		slices.Sort(opaque)
+		opaque = slices.Compact(opaque)
+		reason := opaque[0]
+		if more := len(opaque) - 1; more > 0 {
+			reason += fmt.Sprintf(", and %d more", more)
+		}
+		claims.write(footprint.Opaque, nil, reason)
 	}
 	res.Claims = claims.sorted()
 	return res, nil
+}
+
+// opaqueWrite says why applying w can do what no plan shows, or returns "".
+// Which provisioners run depends on the action, on when and on_failure, and on
+// the engine. tfbraid does not guess: a provisioner counts for every action,
+// and whether the base or the head configuration has it.
+func opaqueWrite(in Input, w Write) (string, error) {
+	inst, rest, err := splitAddress(w.Address)
+	if err != nil {
+		return "", err
+	}
+	block := strings.Join(rest[:min(2, len(rest))], ".")
+	for _, cfg := range []Config{in.HeadConfig, in.BaseConfig} {
+		if m := cfg[static(inst)]; m != nil && m.Symbols[block] != nil && m.Symbols[block].Opaque != "" {
+			return w.Address + " has " + m.Symbols[block].Opaque, nil
+		}
+	}
+	if w.Action == "delete" {
+		// The removed block is not matched with the address: it may be in
+		// another module than the resource, and it is rare.
+		for _, path := range slices.Sorted(maps.Keys(in.HeadConfig)) {
+			if in.HeadConfig[path].RemovedProvisioner {
+				return w.Address + " is deleted, and a removed block has a provisioner", nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func variables(plan *tfjson.Plan) map[string]*tfjson.PlanVariable {
@@ -440,6 +493,9 @@ type walker struct {
 
 	reads map[footprint.Key]bool
 	seen  map[string]bool
+	// external is a data source of the type external that the walk has come
+	// through, or "". Reading it runs a program (13.4).
+	external string
 }
 
 func (w *walker) follow(inst []string, key string, sym *Symbol) {
@@ -491,6 +547,9 @@ func (w *walker) ref(inst []string, r Ref) {
 		if key := "data." + name + "." + rest[0]; module.Symbols[key] != nil {
 			// A data source is evaluated like an expression: follow its arguments.
 			w.reads[footprint.Symbol(path, key)] = true
+			if name == "external" {
+				w.external = strings.TrimPrefix(path+"."+key, ".")
+			}
 			w.follow(inst, key, module.Symbols[key])
 		}
 	case "module":

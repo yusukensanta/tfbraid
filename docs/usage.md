@@ -98,10 +98,30 @@ only. Do not expire objects under the prefix.
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
+| 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the backend refused the state | `tfbraid recover <tx>` once the backend works again |
 | 4, `IN_DOUBT` | a resource may exist that the state does not know | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+
+### Provisioners and external programs
+
+No plan shows what a provisioner, an `external` data source, or a provider
+action does, so tfbraid cannot tell whether two of them get in each other's
+way. Changes that run one therefore go one at a time: such a change has the key
+`real:opaque` in its footprint, and while one holds it, the next is blocked
+with `OPAQUE_EFFECT` until the first has landed. Changes without one are not
+held up.
+
+A change counts when it creates, changes, or deletes a resource that has a
+`provisioner` block or an `action_trigger`, or one whose values come from an
+`external` data source. A resource with a provisioner that the change leaves
+alone does not count. To keep other work moving, put such resources into pull
+requests of their own, and land them soon.
+
+The plan lists a resource with a provisioner or an action trigger with the
+rollback class `irreversible`: what the program did is in no state, and nothing
+can take it back.
 
 ### A job that died
 
