@@ -1,11 +1,14 @@
 package tx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -118,6 +121,39 @@ func (f *applyFixture) attribute(name, attribute string) string {
 	return value
 }
 
+// recorded returns what the log says that a transaction wrote, by the name of
+// the resource.
+func (f *applyFixture) recorded(id string) map[string]coord.Write {
+	f.t.Helper()
+	writes, err := f.c.Writes(ctx, id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out := map[string]coord.Write{}
+	for _, w := range writes {
+		out[strings.TrimPrefix(w.Address, "terraform_data.")] = w
+	}
+	return out
+}
+
+// digest returns the digest of a root resource as the shared state has it now.
+func (f *applyFixture) digest(name string) string {
+	f.t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.root, "terraform.tfstate"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	key, err := f.c.DigestKey(ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	digests, err := state.Digests(data, key, []string{"terraform_data." + name})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return digests["terraform_data."+name]
+}
+
 func (f *applyFixture) status(id string) registry.Status {
 	f.t.Helper()
 	reg, _, err := f.c.Load(ctx)
@@ -140,6 +176,7 @@ func (f *applyFixture) land(opt LandOptions) report.Report {
 
 func TestApplyInParallelAndLand(t *testing.T) {
 	f := newApplyFixture(t)
+	before := map[string]string{"d": f.digest("d"), "e": f.digest("e")}
 	reps := make([]report.Report, 2)
 	var wg sync.WaitGroup
 	for i, head := range []string{"d", "e"} {
@@ -159,6 +196,17 @@ func TestApplyInParallelAndLand(t *testing.T) {
 	// Both are in the shared state; the output that combines them is not yet.
 	if got := f.state(); got != "a=a0 b=b0 d=d1 e=e1 both=d0+e0" {
 		t.Errorf("state: %s", got)
+	}
+	// The log says what each wrote, with digests of the object as the shared
+	// state had it before and has it now.
+	for i, name := range []string{"d", "e"} {
+		w := f.recorded(reps[i].Transaction.ID)[name]
+		if w.Action != "update" || w.Outcome != "applied" || w.RollbackClass != "reversible" || !slices.Contains(w.ChangedPaths, "input") {
+			t.Errorf("%s: recorded %+v", name, w)
+		}
+		if w.BeforeDigest == "" || w.BeforeDigest != before[name] || w.AfterDigest != f.digest(name) || w.AfterDigest == w.BeforeDigest {
+			t.Errorf("%s: digests %q and %q; the state had %q and has %q", name, w.BeforeDigest, w.AfterDigest, before[name], f.digest(name))
+		}
 	}
 	st, err := Status(ctx, f.c, time.Now())
 	if err != nil || len(st.Transactions) != 2 || st.Transactions[0].Status != "COMMITTED" || st.Transactions[0].Actor != "agent:test" ||
@@ -315,6 +363,14 @@ func TestApplyPartialAndRetry(t *testing.T) {
 	if err != nil || len(events) != 4 || events[1].Type != "apply_complete" || events[1].IDKey != "id" || events[3].Type != "apply_errored" {
 		t.Errorf("journal: %+v, %v", events, err)
 	}
+	// The log says which write went how. Neither resource was there before.
+	first := f.recorded(rep.Transaction.ID)
+	if w := first["ok"]; len(first) != 2 || w.Action != "create" || w.Outcome != "applied" || w.BeforeDigest != "" || w.AfterDigest != f.digest("ok") {
+		t.Errorf("recorded %+v", first)
+	}
+	if w := first["bad"]; w.Action != "create" || w.Outcome != "failed" || w.BeforeDigest != "" || w.AfterDigest != f.digest("bad") || w.AfterDigest == "" {
+		t.Errorf("recorded %+v", first)
+	}
 
 	// The pull request is fixed and applied again: the same transaction goes on.
 	f.run(f.repo, "git", "checkout", "-q", "bad")
@@ -326,6 +382,72 @@ func TestApplyPartialAndRetry(t *testing.T) {
 	}
 	if got := f.state(); !strings.Contains(got, "bad=ok1 ") {
 		t.Errorf("state: %s", got)
+	}
+	// The retry completes the record of the same transaction. What the first
+	// attempt created stays on it, and "before" stays what was there before
+	// the transaction: nothing, although the retry found the failed object.
+	second := f.recorded(rep.Transaction.ID)
+	if !reflect.DeepEqual(second["ok"], first["ok"]) {
+		t.Errorf("the record of ok changed: %+v, was %+v", second["ok"], first["ok"])
+	}
+	if w := second["bad"]; len(second) != 2 || w.Action != "replace" || w.Outcome != "applied" || w.BeforeDigest != "" ||
+		w.AfterDigest != f.digest("bad") || w.AfterDigest == first["bad"].AfterDigest {
+		t.Errorf("recorded %+v, was %+v", second, first)
+	}
+	// No value of an attribute is anywhere in the log (DESIGN.md 13.10). Both
+	// resources have the value "ok1", which no digest and no ID can spell.
+	if log, err := os.ReadFile(f.db); err != nil || !bytes.Contains(log, []byte("terraform_data.ok")) || bytes.Contains(log, []byte("ok1")) {
+		t.Errorf("the log holds a value of an attribute (%v)", err)
+	}
+}
+
+// forgetful is a coordinator that cannot store what a transaction writes, at
+// the calls with the given numbers.
+type forgetful struct {
+	coord.Coordinator
+	calls int
+	fails []int
+}
+
+func (c *forgetful) RecordWrites(ctx context.Context, id string, writes []coord.Write) error {
+	c.calls++
+	if slices.Contains(c.fails, c.calls) {
+		return errors.New("not reachable")
+	}
+	return c.Coordinator.RecordWrites(ctx, id, writes)
+}
+
+func TestApplyRecordsWhatItWrites(t *testing.T) {
+	f := newApplyFixture(t)
+	before := f.state()
+	// Without the record of what was there, nothing is applied, and nothing
+	// stays reserved.
+	opt := f.options("d")
+	opt.Coordinator = &forgetful{Coordinator: f.c, fails: []int{1}}
+	rep, err := Apply(ctx, opt)
+	if err == nil || !strings.Contains(err.Error(), "record what the transaction writes") || rep.Transaction.Status != "ABORTED" {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	if got := f.state(); got != before {
+		t.Errorf("an apply without a record changed the state: %s", got)
+	}
+	if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+		t.Errorf("something is still held: %+v, %v", st.Transactions, err)
+	}
+
+	// When the apply is done, it is done: a record that cannot be completed
+	// is a warning. What was there before is on record all the same.
+	var log bytes.Buffer
+	opt.Coordinator, opt.Log = &forgetful{Coordinator: f.c, fails: []int{2}}, &log
+	rep = f.apply(opt)
+	if rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || !strings.Contains(f.state(), "d=d1") {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	if !strings.Contains(log.String(), "warning: could not record how the writes") {
+		t.Errorf("no warning: %s", log.String())
+	}
+	if w := f.recorded(rep.Transaction.ID)["d"]; w.BeforeDigest == "" || w.BeforeDigest == f.digest("d") || w.Outcome != "" || w.AfterDigest != "" {
+		t.Errorf("recorded %+v", w)
 	}
 }
 

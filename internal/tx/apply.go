@@ -175,6 +175,14 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	status := func() { rep.Transaction.Status = string(held.status) }
 	status()
 
+	// What will be written goes to the log first, with digests of what is
+	// there now: after a crash nothing else has them.
+	records, err := opt.recordPlanned(ctx, key, tx.ID, p)
+	if err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("record what the transaction writes: %w", err)
+	}
 	crash("apply:reserved")
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.
@@ -186,6 +194,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	status()
 	crash("apply:applying")
 	var failed []string
+	seen := map[string]progress{}
 	var applyErr error
 	if p.planFile != "" {
 		opt.logf("applying %d changes as transaction %s", len(p.found.Writes), tx.ID)
@@ -193,6 +202,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			if e.Type == "apply_errored" {
 				failed = append(failed, e.Address)
 			}
+			seen[e.Address] = seen[e.Address].with(e.Type)
 			event := coord.Event{At: opt.now(), Type: e.Type, Address: e.Address, Action: e.Action, IDKey: e.IDKey, IDValue: e.IDValue}
 			if err := c.AppendEvent(context.WithoutCancel(ctx), tx.ID, event); err != nil {
 				opt.logf("warning: could not record %s of %s: %v", e.Type, e.Address, err)
@@ -220,6 +230,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		}
 	}
 	crash("apply:pushed")
+	opt.recordOutcomes(after, key, tx.ID, p, records, seen, applyErr == nil)
 
 	var foreign *state.ForeignWriteError
 	switch {

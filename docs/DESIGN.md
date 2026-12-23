@@ -620,6 +620,42 @@ normative schema. Its principles:
 - `released_seq` orders transactions; state serials do not. A push can advance
   the serial by more than one, and outside writers advance it too.
 
+**What a transaction wrote.** `tx_writes` has one row for each address that a
+transaction writes: action, changed paths, rollback class, a digest of what the
+state had there before, a digest of what the apply left, and the outcome. The
+holder stores the whole list twice, and each time replaces what is there:
+- Before APPLYING, with the before-digests from the snapshot and no outcome. If
+  this cannot be stored, nothing is applied and the reservation is given up:
+  after a crash only the log knows what was there before, and rollback (13.8)
+  and reconciliation (13.9) need it.
+- After the commit and before the final status, with the after-digests from the
+  private state and an outcome for each address: `applied`; `failed` if the
+  engine reported an error for it, or ran only one half of a replacement;
+  `not_started`; `in_doubt` if it began and no end was seen. If this cannot be
+  stored, the apply is done all the same: it warns, and the outcome stays empty.
+
+A digest is `hmac-sha256:` and the hex HMAC-SHA-256, with the digest key of the
+coordinator (13.10), over the objects that the state has at the address: the
+instance object as the state file holds it, without insignificant space,
+followed by a line break; the current object and deposed ones in the order of
+the state. No object gives the empty digest. So a digest in the log equals the
+digest of an address in any later state exactly if the objects are the same.
+The coordinator refuses anything else in a digest column.
+
+An address has one row, with the action of the current object if a deposed one
+is written beside it. A retry of a PARTIAL transaction continues the list: an
+address keeps the before-digest of the first attempt, which is what was there
+before the transaction, and a row that the new plan no longer changes stays as
+it is. `recover` does not update these rows yet: for a transaction that it
+finishes, they say what the lost process recorded, which is no outcome if it
+died during the apply. A process that lost its transaction to `recover` and
+then wakes up could still store its list; the call is not bound to the epoch.
+
+`verifications` has one row for each log position that reconciliation has proven
+clean. The coordinator stores and returns them, and refuses a second, different
+row for a position; nothing writes them until reconciliation is built.
+`tx_api_calls` is not written: it needs the proxy of 13.5.
+
 ### 13.4 Shared-resource classification
 
 "Always block IAM" would serialize most application changes, since nearly every
@@ -759,6 +795,12 @@ type Coordinator interface {
     DigestKey(ctx context.Context) ([]byte, error)
     AppendEvent(ctx context.Context, txID string, e Event) error
     Events(ctx context.Context, txID string) ([]Event, error)
+    // What the transaction writes (13.3). Each call replaces the whole list.
+    RecordWrites(ctx context.Context, txID string, writes []Write) error
+    Writes(ctx context.Context, txID string) ([]Write, error)
+    // Log positions that reconciliation has proven clean (13.9).
+    RecordVerification(ctx context.Context, v Verification) error
+    Verifications(ctx context.Context) ([]Verification, error)
     Close() error
 }
 ```
@@ -789,12 +831,17 @@ layout gets a version of its own is decided with the format freeze for 1.0:
 | `tx/<id>/lease.json` | by heartbeats |
 | `tx/<id>/events/<n>.json` | one per event, with `If-None-Match: *` |
 | `tx/<id>/record.json` | before a swap that prunes the transaction |
+| `tx/<id>/writes.json` | by the holder, as a whole and without a condition: before the apply and after it (13.3) |
+| `verifications/<seq>.json` | once per log position, with `If-None-Match: *`; `<seq>` has 20 digits |
 
 - **Lost responses.** An SDK repeats a write whose response was lost, and the
   repetition gets 412 because the first attempt succeeded. Taking that for a
   conflict would leave a reservation that nobody knows they hold. So every write
   carries a random ID, and after a 412 the object is read back to look for it.
   The ID also makes every ETag unique, so an old version never matches again.
+  A verification needs no ID: after a 412 it is read back, and the same
+  content counts as stored. The list of writes has no condition, so its
+  repetition stores the same list again.
 - **409.** S3 answers this when writes collide. Nothing was stored and the
   condition may still hold, so the same write is repeated.
 - **Stores that ignore conditions** would void G1. Opening the coordinator sends
@@ -943,7 +990,7 @@ and unknown types exclusive per type. A person switches it back.
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch |
-| Secrets in log or reports | No attribute values stored; paths and keyed digests only. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report |
+| Secrets in log or reports | No attribute values stored; paths and keyed digests only. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
 | Secrets in saved plan or private state | Runner-local, mode 0600, deleted at exit; never uploaded as an artifact |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
@@ -1016,8 +1063,8 @@ local backend. In CI with separate runners, SQLite is refused.
 | `internal/coord/{sqlite,s3,…}` | Coordinator implementations | coord |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/discover` | plan difference, HCL symbols, read set | engine, footprint |
-| `internal/state` | merge of written instances; pure | nothing |
-| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, commit loop, recover | the above |
+| `internal/state` | merge of written instances, digests of instances; pure | nothing |
+| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover | the above |
 | `internal/report` | JSON report, PR comment | — |
 | `internal/verify` | policy file; real IDs are not built | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |
