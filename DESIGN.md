@@ -169,7 +169,7 @@ layer 1 predicts, layer 3 checks, and reconciliation catches when both miss.
 ## 6. Validation Plan
 
 The Terraform behaviours the design depends on are already checked (21 checks,
-four binaries). Remaining spikes, each with a pass criterion:
+eight binaries). Remaining spikes, each with a pass criterion:
 
 | Spike | Method | Pass |
 |---|---|---|
@@ -214,6 +214,7 @@ stateDiagram-v2
     WAITING --> PLANNED: blocker released, re-plan
     WAITING --> ABORTED: wait time over
     RESERVED --> ABORTED: lease expired or cancelled
+    RESERVED --> PARTIAL: same, for a retry
     RESERVED --> APPLYING: apply starts
     APPLYING --> APPLIED: all resources done
     APPLYING --> PARTIAL: some failed, state merged
@@ -533,7 +534,8 @@ No transaction waits while holding, so deadlock cannot occur.
 
 **Fairness.** Waiting transactions hold a ticket. A new transaction may overtake
 a waiting one only until that ticket reaches the age limit (default 10 minutes);
-after that, anything conflicting with it queues behind. Without this, a stream
+after that, anything conflicting with it queues behind. A ticket not renewed for
+2 minutes is dropped, so that a cancelled job does not hold up the queue. Without this, a stream
 of small changes would starve an exclusive one.
 
 **Leases.** The holder renews a lease (default 5 minutes). Expiry in RESERVED
@@ -541,7 +543,9 @@ releases the footprint: nothing has happened yet. Expiry in APPLYING or later
 never does, because cloud APIs do not check who still holds a lease and the
 lost process may still be running. Those become QUARANTINED and need
 `recover`. Entering APPLYING is itself a compare-and-swap on the epoch, so a
-paused process that wakes up late cannot start. Leases compare clocks of
+paused process that wakes up late cannot start. A retry of a PARTIAL transaction
+is the exception to the first rule: its first attempt changed something, so it
+keeps the old footprint too and falls back to PARTIAL, never to ABORTED. Leases compare clocks of
 different machines, but skew can only release or quarantine early; it cannot let
 two conflicting applies run.
 
@@ -559,8 +563,11 @@ commit if permitted. `apply_on: merge` applies from the base branch instead, and
 landing directly follows commit.
 
 ### 13.3 Transaction log schema
-[docs/spec/schema.sql](docs/spec/schema.sql) is the normative schema. Its
-principles:
+[internal/coord/sqlite/schema.sql](internal/coord/sqlite/schema.sql) is the
+normative schema. Its principles:
+- One `registry` value decides everything; the other tables are history, written
+  in the same database transaction. PLANNED and WAITING hold nothing and are not
+  recorded.
 - Footprint keys, written addresses, digests, and events only. **No attribute
   values**: state can contain any secret, and the log is read more widely.
 - `tx_events` is append-only and written before the action it describes.
@@ -635,14 +642,17 @@ version-sensitive.
 ```go
 type Coordinator interface {
     // Load returns the registry and an opaque version for the next Swap.
-    Load(ctx context.Context) (Registry, Version, error)
+    Load(ctx context.Context) (registry.Registry, Version, error)
     // Swap writes next only if the registry is still at v; else ErrConflict.
-    Swap(ctx context.Context, v Version, next Registry) (Version, error)
-    // AppendEvent and Heartbeat touch only this transaction's own records.
-    AppendEvent(ctx context.Context, tx TxID, e Event) error
-    Heartbeat(ctx context.Context, tx TxID, epoch int64, until time.Time) error
+    Swap(ctx context.Context, v Version, next registry.Registry) error
+    // The rest touch only this transaction's own records.
+    Heartbeat(ctx context.Context, txID string, epoch int64, until time.Time) error
+    AppendEvent(ctx context.Context, txID string, e Event) error
+    Events(ctx context.Context, txID string) ([]Event, error)
+    Close() error
 }
 ```
+Every implementation must pass `internal/coord/coordtest`.
 
 The registry holds the sequence number, active reservations, tickets, and
 recently released footprints. All decisions are pure functions of a registry
@@ -824,7 +834,8 @@ local backend. In CI with separate runners, SQLite is refused.
 | `cmd/tfbraid` | CLI | all |
 | `internal/footprint` | keys, modes, conflict function | nothing |
 | `internal/registry` | reservation, fairness, state transitions; pure | footprint |
-| `internal/coord/{sqlite,s3,…}` | Coordinator implementations | registry |
+| `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |
+| `internal/coord/{sqlite,s3,…}` | Coordinator implementations | coord |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/discover` | plan difference, HCL symbols, read set | engine, footprint |
 | `internal/verify` | real IDs, policy file | footprint |
@@ -889,7 +900,7 @@ tests can explore interleavings quickly.
 ### CI
 - GitHub Actions: build, vet, test, contract tests per Terraform/OpenTofu
   minor version, Docker image build.
-- CI workflow file must be added by a maintainer with workflow scope.
+- Third-party actions are pinned to a commit; Dependabot updates them.
 
 ### Release
 - Semantic versioning; tag `vX.Y.Z` triggers release.
@@ -907,13 +918,13 @@ tests can explore interleavings quickly.
 - ADRs in docs/adr/ for significant decisions.
 - Name/trademark/domain availability checked before public launch campaigns.
 
-### CI workflow specification (to be added by maintainer)
+### CI workflow specification
 File: `.github/workflows/ci.yml`, triggers: push to main, pull requests.
 Jobs:
 - `build`: checkout, setup-go (stable), `go build ./...`, `go vet ./...`
 - `test`: `go test ./...` with race detector
-- `contract`: matrix over Terraform/OpenTofu minor versions (>= 1.6);
-  state/plan JSON format contract tests
+- `contract`: `spikes/assumptions/check.sh` on 1.6 and the three newest minors
+  of Terraform and OpenTofu; format contract tests join it with their packages
 - `docker`: build Docker image, smoke-test `tfbraid --help`
 Release workflow (separate file): on tag `vX.Y.Z`, build release binaries,
 push Docker image to GHCR, update Action tags.

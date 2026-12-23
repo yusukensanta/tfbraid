@@ -1,0 +1,188 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+)
+
+var ctx = context.Background()
+
+func open(t *testing.T, path string) coord.Coordinator {
+	t.Helper()
+	c, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func TestCoordinator(t *testing.T) {
+	coordtest.Run(t, func(t *testing.T) func() coord.Coordinator {
+		path := filepath.Join(t.TempDir(), "log.db")
+		return func() coord.Coordinator { return open(t, path) }
+	})
+}
+
+const childEnv = "TFBRAID_TEST_CHILD_DB"
+
+func increment(c coord.Coordinator, n int) error {
+	for range n {
+		if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+			reg.Seq++
+			return reg, nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestMain(m *testing.M) {
+	if path := os.Getenv(childEnv); path != "" {
+		c, err := Open(ctx, path)
+		if err == nil {
+			err = increment(c, 20)
+		}
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// Real processes, which also race to create the file.
+func TestSeparateProcesses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.db")
+	const processes = 5
+	var wg sync.WaitGroup
+	for range processes {
+		wg.Go(func() {
+			cmd := exec.Command(os.Args[0])
+			cmd.Env = append(os.Environ(), childEnv+"="+path)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("%v: %s", err, out)
+			}
+		})
+	}
+	wg.Wait()
+	reg, _, err := open(t, path).Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg.Seq != processes*20 {
+		t.Errorf("seq = %d, want %d", reg.Seq, processes*20)
+	}
+}
+
+func TestHistoryOutlivesPrune(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.db")
+	c := open(t, path)
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if out, err := coordtest.Reserve(ctx, c, coordtest.Tx("A", "t.a"), now); err != nil || out != registry.Granted {
+		t.Fatal(out, err)
+	}
+	update := func(f func(registry.Registry) (registry.Registry, error)) {
+		t.Helper()
+		if _, err := coord.Update(ctx, c, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed, registry.Landed} {
+		update(func(reg registry.Registry) (registry.Registry, error) {
+			return registry.Advance(reg, "A", 1, to, now, registry.DefaultOptions())
+		})
+	}
+	update(func(reg registry.Registry) (registry.Registry, error) {
+		return registry.Prune(reg, now.Add(time.Hour)), nil
+	})
+	reg, _, err := c.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.Txs) != 0 {
+		t.Fatalf("registry still has %+v", reg.Txs)
+	}
+	var got string
+	err = c.(*store).db.QueryRow(`
+		SELECT t.status || ' ' || t.committed_seq || ' ' || t.released_seq || ' ' || k.key || ' ' || k.changed
+		FROM transactions t JOIN tx_keys k ON k.tx_id = t.id WHERE t.id = 'A' AND k.mode = 'w'`).Scan(&got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `LANDED 1 2 addr:t.a ["tags"]`; got != want {
+		t.Errorf("history = %q, want %q", got, want)
+	}
+}
+
+func TestOpenFileNames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a b?c#d%20.db")
+	if err := increment(open(t, path), 1); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Size() == 0 {
+		t.Errorf("data went to another file: %v %v", info, err)
+	} else if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v", info.Mode())
+	}
+}
+
+func TestPragmas(t *testing.T) {
+	c := open(t, filepath.Join(t.TempDir(), "log.db"))
+	for pragma, want := range map[string]string{"journal_mode": "wal", "synchronous": "2", "foreign_keys": "1", "busy_timeout": "10000"} {
+		var got string
+		if err := c.(*store).db.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil || got != want {
+			t.Errorf("%s = %q (%v), want %q", pragma, got, err, want)
+		}
+	}
+}
+
+func TestOpenRefusesOtherFiles(t *testing.T) {
+	tests := map[string]struct{ sql, want string }{
+		"other database": {"CREATE TABLE x (y)", "not a tfbraid log"},
+		"newer schema":   {"PRAGMA user_version = 99", "schema version 99"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "x.db")
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(tt.sql); err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+			if _, err := Open(ctx, path); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+	if _, err := Open(ctx, filepath.Join(t.TempDir(), "missing", "x.db")); err == nil {
+		t.Error("opened a file in a missing directory")
+	}
+}
+
+func TestLoadRefusesNewerRegistryFormat(t *testing.T) {
+	c := open(t, filepath.Join(t.TempDir(), "log.db"))
+	if _, err := c.(*store).db.Exec(`UPDATE registry SET body = '{"version": 2}'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), "format 2") {
+		t.Errorf("err = %v", err)
+	}
+}

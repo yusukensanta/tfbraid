@@ -195,9 +195,9 @@ func TestFirstTryCannotBecomePartialWithoutApplying(t *testing.T) {
 // A stream of small changes must not starve an exclusive one.
 func TestWaitingTransactionIsNotStarved(t *testing.T) {
 	big := newTx("BIG", 0, []footprint.Claim{{Key: footprint.All, Mode: footprint.Write}})
-	reg, now, prev := New(), t0, ""
+	reg, prev := New(), ""
 	for i := range 100 {
-		now = t0.Add(time.Duration(i) * time.Minute)
+		now := t0.Add(time.Duration(i) * time.Minute)
 		id := fmt.Sprintf("S%03d", i)
 		// The next small one starts before the previous one lands.
 		next, d, err := Reserve(reg, newTx(id, reg.Seq, write(id)), true, now, opt)

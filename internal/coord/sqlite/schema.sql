@@ -1,21 +1,29 @@
 -- tfbraid transaction log, schema version 1 (DESIGN.md 13.3).
--- SQLite dialect. The object-storage coordinator stores the same records as
--- JSON; this schema is then the local query index rebuilt from them.
+--
+-- registry holds the value that every decision is made on. The other tables are
+-- history for queries and audit, written in the same database transaction.
+-- The object-storage coordinator will store the same records as JSON.
 -- No column holds a resource attribute value: see DESIGN.md 13.10.
-PRAGMA foreign_keys = ON;
 
-CREATE TABLE meta (
-  key   TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+CREATE TABLE registry (
+  id      INTEGER PRIMARY KEY CHECK (id = 1),
+  version INTEGER NOT NULL,                       -- grows with every swap
+  body    TEXT NOT NULL                           -- JSON
 );
-INSERT INTO meta VALUES ('schema_version', '1'), ('seq', '0');
+
+-- Renewed without a swap. Counts only while the epoch is current.
+CREATE TABLE leases (
+  tx_id TEXT PRIMARY KEY REFERENCES transactions(id),
+  epoch INTEGER NOT NULL,
+  until TEXT NOT NULL
+);
 
 CREATE TABLE transactions (
   id             TEXT PRIMARY KEY,                -- ULID
   kind           TEXT NOT NULL CHECK (kind IN ('change','rollback','repair')),
   status         TEXT NOT NULL CHECK (status IN (
-                   'PLANNED','WAITING','RESERVED','APPLYING','APPLIED',
-                   'COMMITTED','PARTIAL','QUARANTINED','LANDED','ABORTED')),
+                   'RESERVED','APPLYING','APPLIED','COMMITTED',
+                   'PARTIAL','QUARANTINED','LANDED','ABORTED')),
   epoch          INTEGER NOT NULL DEFAULT 1,      -- bumped by every takeover
   actor_kind     TEXT NOT NULL CHECK (actor_kind IN ('human','agent','system')),
   actor          TEXT NOT NULL,
@@ -30,7 +38,7 @@ CREATE TABLE transactions (
   released_seq   INTEGER,                         -- set when the reservation ends
   plan_digest    TEXT NOT NULL,
   engine         TEXT NOT NULL,                   -- e.g. 'opentofu 1.13.11'
-  reverts        TEXT REFERENCES transactions(id),
+  reverts        TEXT,
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL
 );
@@ -39,12 +47,13 @@ CREATE INDEX transactions_released ON transactions(released_seq);
 
 -- The footprint. One row per key; see DESIGN.md 13.2 for the key grammar.
 CREATE TABLE tx_keys (
-  tx_id  TEXT NOT NULL REFERENCES transactions(id),
-  key    TEXT NOT NULL,                           -- 'addr:...', 'cfg:...', 'real:...'
-  mode   TEXT NOT NULL CHECK (mode IN ('r','c','w')),
-  reason TEXT NOT NULL,
-  PRIMARY KEY (tx_id, key, mode)
+  tx_id   TEXT NOT NULL REFERENCES transactions(id),
+  key     TEXT NOT NULL,                          -- '*', 'addr:...', 'cfg:...', 'real:...'
+  mode    TEXT NOT NULL CHECK (mode IN ('r','c','w')),
+  changed TEXT NOT NULL DEFAULT '[]',             -- JSON array of attribute paths, no values
+  reason  TEXT NOT NULL
 );
+CREATE INDEX tx_keys_tx ON tx_keys(tx_id);
 CREATE INDEX tx_keys_key ON tx_keys(key);
 
 CREATE TABLE tx_writes (

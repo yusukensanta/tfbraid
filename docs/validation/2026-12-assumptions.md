@@ -1,7 +1,8 @@
 # Assumption checks, December 2026
 
 What was run to test the Terraform behaviours DESIGN.md depends on. Engines:
-Terraform 1.6.6 and 1.17.3, OpenTofu 1.12.13 and 1.13.11, linux/amd64.
+Terraform 1.6.6, 1.15.9, 1.16.7, 1.17.3 and OpenTofu 1.6.3, 1.11.14, 1.12.13,
+1.13.11, linux/amd64.
 
 ## Reproducible checks
 
@@ -10,7 +11,7 @@ spikes/assumptions/check.sh terraform
 ```
 
 No network, cloud account, or provider download needed. All 21 checks pass on
-all four engines.
+all eight engines.
 
 | Id | Behaviour | Used for |
 |---|---|---|

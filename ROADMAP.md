@@ -6,15 +6,16 @@ Design: complete, see DESIGN.md. Pass criteria for Phase 0 are in Section 6.
 - [x] Terraform/OpenTofu behaviours the design relies on (`spikes/assumptions`)
 - [x] Model of the conflict rule (`spikes/footprint-model`)
 - [ ] Footprint from plan difference; accuracy against full plans
-- [ ] Conflict function and registry, property-tested over random change pairs
+- [x] Conflict function and registry, property-tested over random change groups
 - [ ] Commit protocol under crashes at every state transition
 - [ ] Real-ID prediction for AWS against observed calls (moto)
 
 ## Phase 1: MVP
 One PR each, in this order; every step is usable or testable alone.
-- [ ] CI workflow, Go module, Dockerfile that fails when the build fails
-- [ ] `footprint` and `registry` packages
-- [ ] SQLite coordinator, then object storage (S3)
+- [x] CI workflow, Go module, Dockerfile that fails when the build fails
+- [x] `footprint` and `registry` packages
+- [x] SQLite coordinator
+- [ ] Object storage coordinator (S3)
 - [ ] `tfbraid plan` with JSON report and PR comment
 - [ ] `tfbraid apply` and `land`: private workspace, journal, commit loop
 - [ ] `tfbraid recover`
