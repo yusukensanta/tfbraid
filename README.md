@@ -6,4 +6,5 @@ by merge plus reconciliation; every change can be rolled back per transaction.
 
 See [DESIGN.md](DESIGN.md) for the design document.
 
-Status: design phase. No implementation yet.
+Status: design complete, no implementation yet. Next steps are in
+[ROADMAP.md](ROADMAP.md).
