@@ -22,7 +22,15 @@ env:
   VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
 
 jobs:
+  # A release is published only from a commit that passes every test.
+  verify:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/verify.yml
+
   binaries:
+    needs: verify
+    # Without a tag nothing is published, and verify is skipped.
+    if: always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -67,6 +75,8 @@ jobs:
         run: gh release create "$VERSION" dist/* --verify-tag --generate-notes
 
   image:
+    needs: verify
+    if: always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

@@ -38,28 +38,36 @@ AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests:
+Whoever makes a change runs the tests that cover it, engines included, before it
+is merged. The workflows are kept small so that merging stays fast:
+
+| Workflow | Runs | What it checks |
+|---|---|---|
+| `ci.yml` | on every pull request and push to `main` | `go build`, `go vet`, formatting, `go mod tidy`, and `go test -race ./...` without an engine. About a minute |
+| `codeql.yml` | on the same, and weekly | the Go code and the workflows; the ruleset of `main` requires its results |
+| `verify.yml` | for every release, and when started by hand | everything else, below |
+
+`verify.yml` has these jobs:
 
 | Job | What it checks |
 |---|---|
-| `build` | `go build`, `go vet`, formatting, `go mod tidy` |
-| `test` | `go test -race ./...` |
 | `contract` | the engine behaviours the design relies on (`spikes/assumptions/check.sh`) and every test that runs an engine, on Terraform 1.6 and its three newest minors and the same for OpenTofu |
 | `s3` | the S3 coordinator against RustFS |
 | `e2e` | `e2e/aws.sh` against moto |
 | `action` | the GitHub Action, called the way a user calls it |
 | `docker` | the image builds and starts |
 
-`codeql.yml` analyses the Go code and the workflows, also weekly. The ruleset of
-`main` forbids deleting it and force-pushing to it, and requires the results of
-the code scanning.
+Start it by hand, on the branch of a change that touches what it covers, from
+the Actions page or with `gh workflow run verify.yml --ref <branch>`.
 
-Third-party actions and container images are pinned to a commit or digest.
-Dependabot proposes updates for Go modules, actions, and the Dockerfile.
+The ruleset of `main` forbids deleting it and force-pushing to it. Third-party
+actions and container images are pinned to a commit or digest. Dependabot
+proposes updates for Go modules, actions, and the Dockerfile.
 
 ## Releases
 
-A tag `vX.Y.Z` on `main` starts `.github/workflows/release.yml`:
+A tag `vX.Y.Z` on `main` starts `.github/workflows/release.yml`. It first runs
+all of `verify.yml` on the tagged commit and publishes only if that passes:
 
 ```bash
 git tag v0.1.0

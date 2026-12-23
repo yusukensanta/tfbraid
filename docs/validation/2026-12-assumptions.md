@@ -63,8 +63,8 @@ have nothing to do.
 | OpenTofu 1.13.11 | 400 | 153 | 0 | 111 | 135 |
 
 Skipped cases had an empty change. One case failed because the generator made a
-change that was invalid by itself, which is fixed. CI runs 12 cases on each of
-the eight engines.
+change that was invalid by itself, which is fixed. Before every release, 12
+cases run on each of the eight engines.
 
 Does the test notice a wrong footprint? Removed on purpose, each in turn:
 writes of changed definitions, every read, and the write of a resource whose
@@ -93,13 +93,42 @@ were landed, applies of the same changes were blocked, as they must be.
 
 Not real AWS: moto accepts what AWS might refuse, and answers faster.
 
+## Crashes
+
+```bash
+TFBRAID_TEST_ENGINE=tofu go test -run Crash ./internal/tx
+```
+
+A real process is killed with SIGKILL at a named point, together with the
+engine it runs, as when a runner is lost. Then the lease runs out, `recover`
+runs, and what its report says is done. Every case must end with all of the
+change in the state, no object created twice, nothing held, and a full plan with
+nothing to do.
+
+| Killed | Points | Afterwards |
+|---|---|---|
+| before anything was done | reserved | the lease frees the footprint; a new apply does the work |
+| during the apply | applying; start of an update, a delete, a create; end of a create; engine ended | recover, then PARTIAL and a retry. A create without a recorded end is IN_DOUBT |
+| after the state was pushed | pushed; log says APPLIED | recover finds everything in place: COMMITTED |
+| after the log says COMMITTED | | nothing to recover |
+| after a failed apply was pushed | pushed | recover: PARTIAL. The failed object is in the state, so it is not in doubt |
+| during land | outputs settled | land again |
+| during recover | taken over, refreshed, imported, committed | recover again |
+
+What it showed: a creation that failed and whose state was pushed was reported as
+IN_DOUBT although the state had the object. Fixed.
+
+With built-in resources there is no reality apart from the state, so an update
+that the dead process made is simply not there afterwards. The end-to-end test
+below covers one crash with real objects.
+
 ## End-to-end test
 
 ```bash
 AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
 ```
 
-Runs in CI against moto, with the AWS provider 6.75.0, the state in an S3
+Runs before every release against moto, with the AWS provider 6.75.0, the state in an S3
 backend, and the coordinator in S3. It applies two pull requests at the same
 time, checks that a third is blocked, lands, kills the process group of an apply
 while a resource is being created, recovers, and applies again.

@@ -43,11 +43,12 @@ Built:
 - [x] Tests on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13, random pairs of
       changes checked against the engine, and an end-to-end test with the AWS
       provider against an emulator
+- [x] A crash at every state transition, with a real process killed
+      ([#15](https://github.com/yusukensanta/tfbraid/issues/15))
 
 Left before the tag:
 - [ ] Try the whole flow on a real AWS account ([#14](https://github.com/yusukensanta/tfbraid/issues/14))
-- [ ] Test a crash at every state transition ([#15](https://github.com/yusukensanta/tfbraid/issues/15))
-- [ ] Require the CI jobs in the ruleset of main ([#16](https://github.com/yusukensanta/tfbraid/issues/16))
+- [ ] Require the `check` job in the ruleset of main ([#16](https://github.com/yusukensanta/tfbraid/issues/16))
 - [ ] Make the release and check what only a tag runs ([#17](https://github.com/yusukensanta/tfbraid/issues/17))
 
 ## v0.2.0: Conflicts on real resources
