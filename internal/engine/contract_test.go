@@ -156,6 +156,28 @@ resource "terraform_data" "never" { input = terraform_data.bad.output }`)
 			t.Error("a push with an older serial was accepted")
 		}
 	})
+	t.Run("import", func(t *testing.T) {
+		write(config + `resource "terraform_data" "found" {}`)
+		defer write(config)
+		// An import evaluates the configuration, and the options of a plan
+		// are not passed to it.
+		t.Setenv("TF_CLI_ARGS_import", "-var=n=1")
+		// The built-in resource has no real object: whatever ID is asked for
+		// is found.
+		if err := d.Import(ctx, "terraform_data.found", "some-id"); err != nil {
+			t.Fatal(err)
+		}
+		state, err := d.StatePull(ctx)
+		if err != nil || !strings.Contains(string(state), `"some-id"`) {
+			t.Errorf("state: %v\n%s", err, state)
+		}
+		// Another failure is not taken for an object that does not exist.
+		err = d.Import(ctx, "terraform_data.found", "another-id")
+		var failed *Error
+		if !errors.As(err, &failed) || errors.Is(err, ErrNoObject) || !strings.Contains(failed.Output, "already managed") {
+			t.Errorf("import to an address that the state has: %v", err)
+		}
+	})
 	t.Run("invalid configuration", func(t *testing.T) {
 		write(config + `resource "terraform_data" "c" { input = nope.x }`)
 		err := d.Plan(ctx, filepath.Join(t.TempDir(), "plan"), PlanOptions{})

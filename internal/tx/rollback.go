@@ -1,0 +1,919 @@
+package tx
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/state"
+)
+
+// RollbackOptions says which transaction to roll back, and on whose word.
+type RollbackOptions struct {
+	// Dir is the initialized root module, in a git work tree that has the
+	// commits of the transaction.
+	Dir string
+	// Base is the commit of the base branch as it is now.
+	Base   string
+	Engine string
+	// Inputs are the inputs outside git that the plan needs (PlanOptions.Inputs).
+	Inputs      []string
+	Coordinator coord.Coordinator
+	// TxID is the transaction to roll back.
+	TxID  string
+	Actor registry.Actor
+	// Digest is the digest of the plan of the rollback that was approved, and
+	// AutoApprove applies whatever the plan is: a rollback is an apply.
+	// Without either, the rollback is planned and reported, and nothing is
+	// reserved or applied.
+	Digest      string
+	AutoApprove bool
+	// AcceptLoss names the addresses whose write cannot be undone without a
+	// loss, and whose loss is accepted (DESIGN.md 13.8).
+	AcceptLoss []string
+	// Wait is how long to queue when another transaction is in the way.
+	Wait                time.Duration
+	AllowUntestedEngine bool
+	// Registry holds the time limits and Poll the pause between attempts to
+	// reserve; the zero values stand for the defaults.
+	Registry registry.Options
+	Poll     time.Duration
+	Now      func() time.Time
+	Log      io.Writer
+}
+
+// apply returns the options of the apply that a rollback is. Base and Head
+// are set for each plan.
+func (opt RollbackOptions) apply() ApplyOptions {
+	return ApplyOptions{
+		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log},
+		Actor:       opt.Actor, Wait: opt.Wait, Registry: opt.Registry, Poll: opt.Poll,
+	}
+}
+
+// Rollback undoes what a transaction wrote (DESIGN.md 13.8). An engine can
+// only move toward a configuration, so a rollback is a transaction of its
+// own: it applies the configuration that the base branch has without the
+// change of the transaction, with the footprint, the reservation, and the
+// approval of any apply.
+//
+//   - It refuses while a later transaction builds on what the transaction
+//     wrote, and for writes that cannot be undone.
+//   - If the base branch has the change, the configuration is the base branch
+//     with the change taken out, and the report names the commit that the
+//     base branch then needs. If it does not, the configuration is the base
+//     branch as it is.
+//   - If the transaction still holds its reservation, the rollback takes it
+//     over, and the transaction ends as LANDED.
+//   - Afterwards it compares what the state has at each address that the
+//     transaction wrote with the digest from before the transaction, and
+//     reports what is not as it was.
+//
+// The rollback keeps its reservation until Land, like an apply.
+func Rollback(ctx context.Context, opt RollbackOptions) (report.Report, error) {
+	if opt.Coordinator == nil {
+		return report.Report{}, errors.New("rollback needs a coordinator")
+	}
+	if opt.Registry == (registry.Options{}) {
+		opt.Registry = registry.DefaultOptions()
+	}
+	if opt.Poll == 0 {
+		opt.Poll = 5 * time.Second
+	}
+	key, err := opt.Coordinator.DigestKey(ctx)
+	if err != nil {
+		return report.Report{}, fmt.Errorf("read the coordinator: %w", err)
+	}
+	// One ID for all attempts, so that the place in the queue is kept.
+	id := newID(opt.apply().now())
+	for attempt := 1; ; attempt++ {
+		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale)
+		if !stale {
+			return rep, err
+		}
+		opt.apply().logf("a transaction that conflicts with the rollback landed meanwhile: planning again")
+	}
+}
+
+// attempt is one run from the checks to the comparison. It returns stale if
+// the plan has to be made again on a newer state.
+func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, last bool) (rep report.Report, stale bool, err error) {
+	apply := opt.apply()
+	c, now, logf := opt.Coordinator, apply.now, apply.logf
+	rep = report.New("rollback", now())
+
+	reg, _, err := c.Load(ctx)
+	if err != nil {
+		return rep, false, fmt.Errorf("read the coordinator: %w", err)
+	}
+	reg = registry.Expire(reg, now()) // as the next reservation would see it
+	x, err := find(reg, opt.TxID, "")
+	if err != nil {
+		return rep, false, err
+	}
+	summary := &report.Rollback{Reverts: x.ID, PRRef: x.PRRef}
+	rep.Rollback = summary
+	switch x.Status {
+	case registry.Landed, registry.Committed, registry.Partial:
+	case registry.Aborted:
+		return rep, false, fmt.Errorf("transaction %s was given up before it changed anything: there is nothing to roll back", x.ID)
+	case registry.Quarantined:
+		return rep, false, fmt.Errorf("transaction %s is QUARANTINED: nobody knows yet what it changed. Run \"tfbraid recover %s\" first", x.ID, x.ID)
+	default:
+		return rep, false, fmt.Errorf("transaction %s is %s: it is being applied. Roll it back when it has ended", x.ID, x.Status)
+	}
+	records, err := c.Writes(ctx, x.ID)
+	if err != nil {
+		return rep, false, fmt.Errorf("read what transaction %s wrote: %w", x.ID, err)
+	}
+	if len(records) == 0 {
+		// Nothing says what was there before the transaction, so nothing
+		// could say what a rollback has to undo, or whether it did.
+		rep.Result = report.Unsupported
+		rep.Findings = []report.Finding{{
+			Code: "UNSUPPORTED", Blocking: true, NextActions: []report.Action{{Action: "ask_human"}},
+			Message: "The log has no record of what transaction " + x.ID + " wrote: it wrote nothing, or it was applied before tfbraid " +
+				"recorded writes. Without the digests from before it, a rollback cannot be checked. " +
+				"Write the change that undoes it as a pull request, and apply that like any change.",
+		}}
+		return rep, false, nil
+	}
+
+	// A rollback that failed part way is continued, like an apply.
+	earlier := continued(reg, x.ID)
+	if earlier != nil {
+		id = earlier.ID
+	}
+	probe, err := writeProbe(records)
+	if err != nil {
+		return rep, false, err
+	}
+	// 1. Does anything build on what the transaction wrote?
+	deps, err := dependents(reg, x, probe, id)
+	if err != nil {
+		return rep, false, err
+	}
+	if len(deps) > 0 {
+		rep.Result, rep.Findings = report.Blocked, []report.Finding{dependentTx(x.ID, deps)}
+		return rep, false, nil
+	}
+	// 2. Can every write be undone?
+	irreversible, lossy, err := lossOf(x.ID, records, opt.AcceptLoss)
+	if err != nil {
+		return rep, false, err
+	}
+	if f := notReversible(x.ID, irreversible, lossy); len(f) > 0 {
+		rep.Result, rep.Findings = report.Blocked, f
+		if len(irreversible) > 0 {
+			rep.Result = report.Unsupported // no option makes it possible
+		}
+		return rep, false, nil
+	}
+
+	// 3. The configuration without the change of the transaction.
+	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return rep, false, err
+	}
+	asIs := earlier != nil && earlier.BaseSHA == earlier.HeadSHA // as its first attempt applied
+	target, err := revertTarget(ctx, repo, opt.Base, x, asIs)
+	if err != nil {
+		return rep, false, err
+	}
+	rep.BaseSHA, rep.HeadSHA = target.recordedBase, target.recordedHead
+	if len(target.conflicts) > 0 {
+		rep.Result, rep.Findings = report.Blocked, []report.Finding{revertConflict(x.ID, target.conflicts)}
+		return rep, false, nil
+	}
+	summary.RevertCommit = target.revert
+	if target.revert != "" {
+		logf("the base branch without the change of transaction %s is commit %s", x.ID, target.revert)
+	} else {
+		logf("the base branch does not have the change of transaction %s: applying the base branch as it is", x.ID)
+	}
+
+	// 4. From here on it is an apply of that configuration (DESIGN.md 3.0).
+	tmp, err := os.MkdirTemp("", "tfbraid-")
+	if err != nil {
+		return rep, false, err
+	}
+	defer os.RemoveAll(tmp)
+	apply.Base, apply.Head = target.base, target.head
+	p, err := prepare(ctx, apply.PlanOptions, tmp, "rollback")
+	// The commits that were planned exist only to plan: the report and the
+	// log name the ones that say the same and that others can have.
+	p.rep.BaseSHA, p.rep.HeadSHA, p.rep.Rollback = target.recordedBase, target.recordedHead, summary
+	rep = p.rep
+	if err != nil {
+		// The plans are named as for a change. Say what they are here.
+		sides := `"base" is the base branch, and "head" is the base branch without the change`
+		if target.revert == "" {
+			sides = `"base" is the configuration with the change, and "head" is the base branch as it is`
+		}
+		return rep, false, fmt.Errorf("plan the rollback of transaction %s: %w\n(in this plan, %s)", x.ID, err, sides)
+	}
+	if rep.Result != report.OK {
+		return rep, false, nil
+	}
+	if f := untestedEngine(p.shared, opt.AllowUntestedEngine); f != nil {
+		rep.Result, rep.Findings = report.Unsupported, append(rep.Findings, *f)
+		return rep, false, nil
+	}
+	tx := p.tx(apply.PlanOptions, id)
+	tx.Kind, tx.Reverts, tx.Actor, tx.PlanDigest = "rollback", x.ID, opt.Actor, planDigest(key, p.found.Writes)
+	rep.Transaction = &report.Transaction{
+		ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
+	}
+	if len(tx.Claims) == 0 {
+		// The configuration asks for nothing: what the transaction wrote is
+		// gone already, or the base branch keeps it. Nothing is reserved.
+		rep.Transaction = nil
+		if earlier != nil {
+			// The first run did all of it before it failed. Its transaction
+			// cannot reserve nothing; it ends when it lands.
+			rep.Transaction = &report.Transaction{
+				ID: earlier.ID, Kind: earlier.Kind, Status: string(earlier.Status), BaseSerial: earlier.BaseSerial, PlanDigest: earlier.PlanDigest,
+			}
+			logf("nothing is left to do for the rollback %s: land it to end it", earlier.ID)
+		}
+		err := opt.compare(key, &rep, records, p.snapshot)
+		return rep, false, err
+	}
+	if !opt.AutoApprove && tx.PlanDigest != opt.Digest {
+		message := "The plan of the rollback is not the one that was approved. Review it and approve its digest."
+		if opt.Digest == "" {
+			message = "The rollback is planned, and nothing is reserved or applied. Review what it would write, " +
+				"then run it again with -digest and the digest of this plan."
+		}
+		rep.Result = report.Blocked
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}}, Message: message,
+		})
+		return rep, false, nil
+	}
+
+	// Reserve the whole footprint, or queue for it. A transaction that still
+	// holds what it wrote hands it over in the same step.
+	var decision registry.Decision
+	var late []dependent
+	reserve := func(reg registry.Registry) (registry.Registry, error) {
+		late, decision = nil, registry.Decision{}
+		current, ok := reg.Find(x.ID)
+		if !ok {
+			return reg, fmt.Errorf("transaction %s: %w", x.ID, registry.ErrNotFound)
+		}
+		// Asked again where it counts: a transaction that reserved since the
+		// first look is in this registry.
+		var err error
+		if late, err = dependents(reg, current, probe, tx.ID); err != nil || len(late) > 0 {
+			return reg, err
+		}
+		next, d, err := reserveOver(reg, tx, current, opt.Wait > 0, now(), opt.Registry)
+		if err != nil {
+			return reg, err
+		}
+		decision = d
+		return next, nil
+	}
+	deadline := now().Add(opt.Wait)
+	for {
+		if _, err := coord.Update(ctx, c, reserve); err != nil {
+			return rep, false, fmt.Errorf("reserve: %w", err)
+		}
+		if len(late) > 0 {
+			apply.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
+			rep.Result, rep.Transaction = report.Blocked, nil
+			rep.Findings = append(rep.Findings, dependentTx(x.ID, late))
+			return rep, false, nil
+		}
+		if decision.Outcome != registry.Blocked {
+			break
+		}
+		wait := time.NewTimer(opt.Poll)
+		if !now().Before(deadline) {
+			wait.Reset(0)
+		} else {
+			logf("waiting for %s", blockers(decision))
+		}
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-wait.C:
+		}
+		if err != nil || !now().Before(deadline) {
+			apply.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
+			rep.Result, rep.Transaction.Status = report.Blocked, "WAITING"
+			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+			return rep, false, err
+		}
+	}
+	if decision.Outcome == registry.Stale {
+		if !last {
+			return rep, true, nil
+		}
+		rep.Result = report.Blocked
+		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+		return rep, false, nil
+	}
+
+	held := &holder{opt: apply, id: tx.ID}
+	if err := held.load(ctx); err != nil {
+		return rep, false, err
+	}
+	stop := held.keepAlive()
+	defer stop()
+	status := func() { rep.Transaction.Status = string(held.status) }
+	status()
+
+	// What will be written goes to the log first, as for any apply: the
+	// rollback can be rolled back by it.
+	planned, private, err := apply.recordPlanned(ctx, key, tx.ID, held.epoch, p)
+	if err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("record what the rollback writes: %w", err)
+	}
+	// From here on, cloud APIs are called. Whatever happens, the log and the
+	// state must follow reality, so nothing below stops for a cancelled ctx.
+	took, err := opt.start(held, x.ID)
+	if err != nil {
+		// The lease ran out while we waited. Nothing was done, and the
+		// transaction keeps what it holds.
+		status()
+		return rep, false, fmt.Errorf("the reservation was lost before the apply started: %w", err)
+	}
+	summary.TookOver = took
+	status()
+	var failed []string
+	seen := map[string]progress{}
+	var applyErr error
+	if p.planFile != "" {
+		logf("applying %d changes as transaction %s, the rollback of %s", len(p.found.Writes), tx.ID, x.ID)
+		applyErr = p.head.Apply(ctx, p.planFile, func(e engine.ApplyEvent) {
+			if e.Type == "apply_errored" {
+				failed = append(failed, e.Address)
+			}
+			seen[e.Address] = seen[e.Address].with(e.Type)
+			event := coord.Event{At: now(), Type: e.Type, Address: e.Address, Action: e.Action, IDKey: e.IDKey, IDValue: e.IDValue}
+			if err := c.AppendEvent(context.WithoutCancel(ctx), tx.ID, event); err != nil {
+				logf("warning: could not record %s of %s: %v", e.Type, e.Address, err)
+			}
+		})
+	}
+	after := context.WithoutCancel(ctx)
+
+	written := addresses(p.found.Writes)
+	ours, readErr := os.ReadFile(p.headState)
+	if errors.Is(readErr, os.ErrNotExist) {
+		readErr = nil
+	}
+	commitErr := readErr
+	if commitErr == nil && len(written) > 0 {
+		commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
+	}
+	apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, private, seen, applyErr == nil)
+
+	again := []string{"tfbraid", "rollback", x.ID}
+	var foreign *state.ForeignWriteError
+	switch {
+	case errors.As(commitErr, &foreign):
+		// Someone wrote what we had reserved. Nothing was pushed; a person has
+		// to look at it.
+		err = held.advance(registry.Applied, registry.Quarantined)
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "FOREIGN_WRITE", Blocking: true, Addresses: foreign.Addresses,
+			Message:     "These resources changed in the shared state while the rollback held them. Its changes are applied but not in the state.",
+			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
+		})
+	case commitErr != nil:
+		// The transaction stays as it is and keeps its footprint. Keep our
+		// state, or what the apply created would be known to nobody.
+		kept := filepath.Join(opt.Dir, "tfbraid-"+tx.ID+".tfstate")
+		if readErr != nil || os.WriteFile(kept, ours, 0o600) != nil {
+			kept = "(it could not be saved)"
+		}
+		if applyErr == nil {
+			held.advance(registry.Applied)
+		}
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "STATE_NOT_COMMITTED", Blocking: true, Addresses: written,
+			Message:     fmt.Sprintf("The changes are applied, but the shared state could not be written: %v. The state of the rollback is in %s; it contains secrets.", commitErr, kept),
+			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
+		})
+	case applyErr != nil:
+		// What did happen is committed. The rest needs another run.
+		err = held.advance(registry.Partial)
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "PARTIAL_APPLY", Blocking: true, Addresses: failed,
+			Message: "The rollback failed part way: " + firstLine(applyErr) + ". What was changed is in the state. " +
+				"The rollback keeps its footprint until it is run again or landed.",
+			NextActions: []report.Action{{Action: "retry", Command: again}},
+		})
+	default:
+		err = held.advance(registry.Applied, registry.Committed)
+	}
+	status()
+	if err != nil {
+		rep.Result = report.NeedsAttention
+		return rep, false, fmt.Errorf("the transaction log could not be updated: %w", err)
+	}
+	if rep.Result != report.OK {
+		return rep, false, nil
+	}
+
+	// 5. Is everything as it was before the transaction?
+	if err := opt.compare(key, &rep, records, ours); err != nil {
+		return rep, false, fmt.Errorf("the rollback is applied and committed, but the result could not be compared with what was there before: %w", err)
+	}
+	if target.revert != "" {
+		// As after any apply before its merge: the base branch does not have
+		// what was applied. Here nobody has made the commit yet.
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "CONFIG_DRIFT", Addresses: written,
+			Message: "The base branch still has the change of transaction " + x.ID + ", and these resources are no longer as it wants them. " +
+				"Commit " + target.revert + " is the base branch without that change, and it is in this repository only: " +
+				"put it on the base branch, with a pull request or a push, and land the rollback then (tfbraid land " + tx.ID + "). " +
+				"Until then the rollback holds what it wrote.",
+			NextActions: []report.Action{{
+				Action: "repair_config", Command: []string{"git", "push", "origin", target.revert + ":refs/heads/tfbraid-rollback-" + x.ID},
+			}},
+		})
+	}
+	return rep, false, nil
+}
+
+// reserveOver reserves the footprint of the rollback tx. If the transaction
+// that it rolls back, reverted, still holds its reservation, that reservation
+// is not in the way, and the rollback reserves all of it as well: until the
+// apply starts both hold it, so nothing that the transaction reserved is free
+// in between. Only a transaction that no process is working on can be taken
+// over like this.
+func reserveOver(reg registry.Registry, tx, reverted registry.Tx, queue bool, now time.Time, opt registry.Options) (registry.Registry, registry.Decision, error) {
+	if !reverted.Status.Holds() {
+		return registry.Reserve(reg, tx, queue, now, opt)
+	}
+	at := slices.IndexFunc(reg.Txs, func(t registry.Tx) bool { return t.ID == reverted.ID })
+	if at < 0 {
+		return reg, registry.Decision{}, fmt.Errorf("transaction %s: %w", reverted.ID, registry.ErrNotFound)
+	}
+	if reverted.Status != registry.Committed && reverted.Status != registry.Partial {
+		return reg, registry.Decision{}, fmt.Errorf("transaction %s is %s now: it is being applied. Roll it back when it has ended", reverted.ID, reverted.Status)
+	}
+	view := reg
+	view.Txs = slices.Delete(slices.Clone(reg.Txs), at, at+1)
+	tx.Claims = slices.Concat(tx.Claims, reverted.Claims)
+	next, decision, err := registry.Reserve(view, tx, queue, now, opt)
+	if err != nil {
+		return reg, decision, err
+	}
+	next.Txs = slices.Insert(slices.Clone(next.Txs), at, reverted)
+	return next, decision, nil
+}
+
+// start moves the rollback to APPLYING. In the same step the transaction that
+// it rolls back, if it still holds its reservation, ends as LANDED: from here
+// on the rollback changes what that one wrote, and holds all that it held.
+// Before this step a rollback that gives up leaves the transaction as it was.
+func (opt RollbackOptions) start(held *holder, reverts string) (took bool, err error) {
+	apply := opt.apply()
+	_, err = apply.update(held.id, func(reg registry.Registry) (registry.Registry, error) {
+		took = false
+		var err error
+		if tx, _ := reg.Find(held.id); tx.Status != registry.Applying || tx.Epoch != held.epoch {
+			if reg, err = registry.Advance(reg, held.id, held.epoch, registry.Applying, apply.now(), opt.Registry); err != nil {
+				return reg, err
+			}
+		}
+		old, ok := reg.Find(reverts)
+		if !ok || !old.Status.Holds() {
+			return reg, nil
+		}
+		took = true
+		return registry.Advance(reg, reverts, old.Epoch, registry.Landed, apply.now(), opt.Registry)
+	})
+	if err != nil {
+		return false, err
+	}
+	held.status = registry.Applying
+	return took, nil
+}
+
+// compare says in the report whether each address that the transaction wrote
+// is in the given state as it was before the transaction (DESIGN.md 13.8,
+// step 5). What differs is a note: the rollback is done all the same.
+func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coord.Write, current []byte) error {
+	var written []string
+	for _, r := range records {
+		if r.Outcome != "not_started" {
+			written = append(written, r.Address)
+		}
+	}
+	digests, err := state.Digests(current, key, written)
+	if err != nil {
+		return err
+	}
+	var differing []string
+	for _, r := range records {
+		if slices.Contains(written, r.Address) && digests[r.Address] != r.BeforeDigest {
+			differing = append(differing, r.Address)
+		}
+	}
+	rep.Rollback.Compared = true
+	rep.Rollback.Restored, rep.Rollback.Differing = len(written)-len(differing), len(differing)
+	if len(differing) > 0 {
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "NOT_RESTORED", Addresses: differing,
+			Message: "These resources are not in the state as they were before transaction " + rep.Rollback.Reverts + ". " +
+				"An object that was created again has a new ID, and what its provider computes can differ; " +
+				"an object that the configuration of the base branch keeps is still there.",
+		})
+	}
+	return nil
+}
+
+// continued returns the rollback of the transaction id that failed part way
+// and holds its footprint, if there is one: another run goes on with it.
+func continued(reg registry.Registry, id string) *registry.Tx {
+	for _, tx := range reg.Txs {
+		if tx.Kind == "rollback" && tx.Reverts == id && tx.Status == registry.Partial {
+			return &tx
+		}
+	}
+	return nil
+}
+
+// writeProbe returns a footprint that claims every recorded write of a
+// transaction, as the transaction claimed it.
+func writeProbe(records []coord.Write) (*footprint.Footprint, error) {
+	var claims []footprint.Claim
+	for _, r := range records {
+		if r.Outcome == "not_started" {
+			continue // nothing was written there
+		}
+		claims = append(claims, footprint.Claim{Key: footprint.Addr(r.Address), Mode: footprint.Write, Changed: r.ChangedPaths})
+	}
+	return footprint.New(claims)
+}
+
+// dependent is a transaction that builds on what another one wrote.
+type dependent struct {
+	tx        registry.Tx
+	addresses []string // of the writes that it read or wrote
+}
+
+// dependents returns the transactions that read or wrote what x wrote, after
+// x wrote it: undoing x under them would take away what they were planned
+// from. The newest comes first, which is the order to roll them back in.
+// probe claims the recorded writes of x, and self is the rollback that asks.
+//
+// Later is said by the log, not by a clock: every transaction counts unless
+// it released its footprint before x read the state. One that held a
+// conflicting footprint while x did cannot exist (DESIGN.md 13.2), so what is
+// left came after. Not counted are:
+//   - transactions that were given up, which did nothing;
+//   - the repairs of reconcile, which change no resource: they write to the
+//     state what a real object has become, and build on nothing;
+//   - a later transaction that a rollback has undone, and that rollback with
+//     it: what the one built on the writes of x, the other took away. A
+//     rollback that is itself undone undoes nothing;
+//   - a rollback of a dependent transaction that has not ended: the dependent
+//     one is listed, and rolling that back goes on with it.
+func dependents(reg registry.Registry, x registry.Tx, probe *footprint.Footprint, self string) ([]dependent, error) {
+	later, touched := map[string]bool{}, map[string][]string{}
+	for _, tx := range reg.Txs {
+		earlier := tx.Status == registry.Landed && tx.ReleasedSeq <= x.SnapshotSeq
+		if tx.ID == x.ID || tx.ID == self || tx.Status == registry.Aborted || tx.Kind == "repair" || earlier {
+			continue
+		}
+		later[tx.ID] = true
+		fp, err := footprint.New(tx.Claims)
+		if err != nil {
+			return nil, fmt.Errorf("transaction %s: %w", tx.ID, err)
+		}
+		for _, c := range footprint.Conflicts(probe, fp) {
+			if a := strings.TrimPrefix(string(c.Mine.Key), "addr:"); !slices.Contains(touched[tx.ID], a) {
+				touched[tx.ID] = append(touched[tx.ID], a)
+			}
+		}
+	}
+	var out []dependent
+	undone := map[string]bool{}
+	// The registry keeps transactions in the order in which they reserved.
+	for i := len(reg.Txs) - 1; i >= 0; i-- {
+		tx := reg.Txs[i]
+		if !later[tx.ID] || undone[tx.ID] {
+			continue
+		}
+		if tx.Kind == "rollback" && later[tx.Reverts] {
+			if tx.Status == registry.Committed || tx.Status == registry.Landed {
+				undone[tx.Reverts] = true
+			}
+			if len(touched[tx.Reverts]) > 0 {
+				continue // it mirrors what that one did to the writes of x
+			}
+		}
+		if len(touched[tx.ID]) > 0 {
+			out = append(out, dependent{tx: tx, addresses: touched[tx.ID]})
+		}
+	}
+	return out, nil
+}
+
+// dependentTx is the finding for a rollback that later transactions forbid.
+func dependentTx(id string, deps []dependent) report.Finding {
+	f := report.Finding{
+		Code: "DEPENDENT_TX", Blocking: true,
+		Message: "Later transactions read or changed what transaction " + id + " wrote. Undoing it under them would take away " +
+			"what they were planned from. Roll them back first, the newest first; they are listed in that order.",
+		// The first step only: the next run names the next.
+		NextActions: []report.Action{{Action: "rollback", Command: []string{"tfbraid", "rollback", deps[0].tx.ID}}},
+	}
+	for _, d := range deps {
+		f.ConflictsWith = append(f.ConflictsWith, report.TxRef{Tx: d.tx.ID, Status: string(d.tx.Status), PRRef: d.tx.PRRef})
+		f.Addresses = union(f.Addresses, d.addresses)
+	}
+	return f
+}
+
+// lossOf sorts the recorded writes of a transaction by what undoing them
+// costs (DESIGN.md 13.8): irreversible are those that nothing can undo, and
+// lossy those that can be undone only with a loss that nobody has accepted.
+// A write that never started needs no undoing. An accepted address that is no
+// lossy write of the transaction is an error: it is a slip of the pen, and
+// consent to a loss has to name what is lost.
+func lossOf(id string, records []coord.Write, accepted []string) (irreversible, lossy []string, err error) {
+	classes := map[string]string{}
+	for _, r := range records {
+		if r.Outcome == "not_started" {
+			continue
+		}
+		classes[r.Address] = r.RollbackClass
+		switch {
+		case r.RollbackClass == "irreversible":
+			irreversible = append(irreversible, r.Address)
+		case r.RollbackClass != "reversible" && !slices.Contains(accepted, r.Address):
+			// Any class that this version does not know counts as a loss.
+			lossy = append(lossy, r.Address)
+		}
+	}
+	if len(irreversible) > 0 {
+		return irreversible, lossy, nil // refused whatever was accepted
+	}
+	for _, a := range accepted {
+		if class := classes[a]; class == "" {
+			return nil, nil, fmt.Errorf("-accept-loss %s: transaction %s wrote no such resource", a, id)
+		} else if class == "reversible" {
+			return nil, nil, fmt.Errorf("-accept-loss %s: undoing what transaction %s did there loses nothing", a, id)
+		}
+	}
+	return nil, lossy, nil
+}
+
+// notReversible returns the findings for writes that the rollback refuses.
+func notReversible(id string, irreversible, lossy []string) []report.Finding {
+	var out []report.Finding
+	if len(irreversible) > 0 {
+		out = append(out, report.Finding{
+			Code: "NOT_REVERSIBLE", Blocking: true, Addresses: irreversible, NextActions: []report.Action{{Action: "ask_human"}},
+			Message: "Nothing can undo what transaction " + id + " did to these resources: a program ran whose effect is in no state, " +
+				"or data was deleted that no configuration brings back. tfbraid does not roll this transaction back, with any option. " +
+				"Decide what puts things right, and apply that as a change of its own.",
+		})
+	}
+	if len(lossy) > 0 {
+		out = append(out, report.Finding{
+			Code: "NOT_REVERSIBLE", Blocking: true, Addresses: lossy, NextActions: []report.Action{{Action: "ask_human"}},
+			Message: "Undoing what transaction " + id + " did to these resources loses something: an object that is created again " +
+				"is empty and has a new identity, and one that is deleted takes its data along. " +
+				"To accept that, name each of them with -accept-loss <address>.",
+		})
+	}
+	return out
+}
+
+// revertConflict is the finding for a change that cannot be taken out of the
+// base branch by a merge. Nothing is reserved by then.
+func revertConflict(id string, files []string) report.Finding {
+	f := report.Finding{
+		Code: "MERGE_CONFLICT", Blocking: true, NextActions: []report.Action{{Action: "ask_human"}},
+		// The files are in the keys: a name from the repository is data, and
+		// is kept out of the text (DESIGN.md 13.10).
+		Message: "The change of transaction " + id + " cannot be taken out of the base branch: later commits changed the same lines " +
+			fmt.Sprintf("in %d files, which the keys name. ", len(files)) +
+			"Nothing is reserved or applied. Write the revert by hand as a pull request; it is then applied like any change.",
+	}
+	for _, file := range files {
+		f.Keys = append(f.Keys, report.Key{Key: string(footprint.File(file)), Mode: string(footprint.Write)})
+	}
+	return f
+}
+
+// target is the configuration that a rollback applies, as commits.
+type target struct {
+	// base and head are what is planned: the configuration to apply is head
+	// merged into base, and the plan of base is what the plan of it is
+	// compared with (DESIGN.md 13.1). They can be commits that tfbraid made
+	// for this plan, which no branch has.
+	base, head string
+	// recordedBase and recordedHead are what the transaction records. They
+	// give the same configuration, and recover can find them.
+	recordedBase, recordedHead string
+	// revert is the commit that the base branch needs: the base branch
+	// without the change. It is empty if the base branch does not have the
+	// change, and the configuration to apply is the base branch as it is.
+	revert string
+	// conflicts are the files in which the change cannot be taken out.
+	// Nothing else is set then.
+	conflicts []string
+}
+
+// revertTarget builds the configuration that rolls x back on the base commit
+// (DESIGN.md 13.8, step 3): the base branch with the change of x taken out.
+//
+// The change of x is what it applied, compared with its base commit. Taking
+// it out is a merge with what x applied as the common ancestor: the base
+// branch on one side, the base commit of x on the other. That is what git
+// revert does with one commit.
+//
+//   - If that differs from the base branch, the base branch has the change.
+//     The result is the head, a new commit on top of the base commit, and the
+//     plan of the base branch is what its plan is compared with.
+//   - If it is the base branch itself, the base branch does not have the
+//     change: the transaction was not merged, or the revert is merged
+//     already. The configuration is the base branch as it is. Its plan is
+//     compared with the plan of the configuration that has the change, and
+//     that plays the base: so the difference is what undoes the change, and
+//     nothing else that is pending on the base branch.
+//   - If the merge has conflicts and x still holds its reservation, it counts
+//     as not merged. For a landed one the conflicts are returned.
+//
+// asIs skips the merge: the base branch is known not to have the change.
+//
+// Commits and trees are written as objects that no branch or tag names, as
+// every plan does for its merge. Nothing else in the repository changes. The
+// commits are the same for the same input, whoever makes them.
+func revertTarget(ctx context.Context, repo, base string, x registry.Tx, asIs bool) (target, error) {
+	baseSHA, err := git(ctx, repo, "rev-parse", "--verify", base+"^{commit}")
+	if err != nil {
+		return target{}, err
+	}
+	baseTree, err := git(ctx, repo, "rev-parse", "--verify", baseSHA+"^{tree}")
+	if err != nil {
+		return target{}, err
+	}
+	// The configuration that was applied, as recover builds it.
+	applied, err := mergedTree(ctx, repo, x.BaseSHA, x.HeadSHA)
+	if err != nil {
+		return target{}, fmt.Errorf("the commits of transaction %s are needed (for a pull request: git fetch origin pull/N/head): %w", x.ID, err)
+	}
+	before, err := git(ctx, repo, "rev-parse", "--verify", x.BaseSHA+"^{tree}")
+	if err != nil {
+		return target{}, err
+	}
+	if applied == before {
+		return target{}, fmt.Errorf("transaction %s applied its base commit as it was and has no change of its own that could be taken out. "+
+			"If it is the rollback of another transaction, apply the change of that one again", x.ID)
+	}
+	seconds, err := git(ctx, repo, "show", "-s", "--format=%ct", baseSHA)
+	if err != nil {
+		return target{}, err
+	}
+	object := objects{repo: repo, date: "@" + seconds + " +0000"}
+
+	// What x applied as a commit, for the merges: its change is from its base
+	// commit to this one, whatever the history of the branches is.
+	change, err := object.commit(ctx, applied, "tfbraid: the configuration that transaction "+x.ID+" applied", x.BaseSHA)
+	if err != nil {
+		return target{}, err
+	}
+	if !asIs {
+		tree, conflicts, err := mergeOnto(ctx, repo, baseSHA, change, x.BaseSHA)
+		switch {
+		case err != nil:
+			return target{}, fmt.Errorf("take the change of transaction %s out of the base branch (this needs git 2.40 or newer): %w", x.ID, err)
+		case len(conflicts) > 0 && !x.Status.Holds():
+			return target{conflicts: conflicts}, nil
+		case len(conflicts) == 0 && tree != baseTree:
+			message := "Revert the change of tfbraid transaction " + x.ID + "\n\n" +
+				"Made by tfbraid rollback: " + baseSHA + " without what the transaction changed\n(" + x.BaseSHA + " to " + x.HeadSHA + ")."
+			revert, err := object.commit(ctx, tree, message, baseSHA)
+			if err != nil {
+				return target{}, err
+			}
+			return target{base: baseSHA, head: revert, recordedBase: baseSHA, recordedHead: revert, revert: revert}, nil
+		}
+	}
+
+	// The base branch as it is. What has the change, to compare with: the
+	// change on the base branch of now, or if it does not apply there, what
+	// the transaction applied.
+	with, conflicts, err := mergeOnto(ctx, repo, baseSHA, x.BaseSHA, change)
+	if err != nil || len(conflicts) > 0 {
+		with = applied
+	}
+	// The rules of the plan are read from the commit that plays the base.
+	// They must be those of the base branch, never those of the change
+	// (DESIGN.md 13.10).
+	if with, err = object.withRulesOf(ctx, with, baseSHA); err != nil {
+		return target{}, err
+	}
+	had, err := object.commit(ctx, with, "tfbraid: the base branch with the change of transaction "+x.ID)
+	if err != nil {
+		return target{}, err
+	}
+	has, err := object.commit(ctx, baseTree, "tfbraid: the base branch as it is", had)
+	if err != nil {
+		return target{}, err
+	}
+	return target{base: had, head: has, recordedBase: baseSHA, recordedHead: baseSHA}, nil
+}
+
+// mergeOnto returns the tree of the commit base with the change between two
+// other commits, from and to, made to it as well, or the files in which that
+// change and base disagree. Which commit follows which in the history does
+// not count: the change is what differs between the two.
+func mergeOnto(ctx context.Context, repo, base, from, to string) (tree string, conflicts []string, err error) {
+	out, err := git(ctx, repo, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base="+from, base, to)
+	// The tree comes first, then the files with conflicts, each ended by NUL.
+	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
+	// Status 1 is a conflict only if git still printed a tree: see mergedTree.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && out != "" {
+		files := slices.Clone(fields[1:])
+		slices.Sort(files)
+		return "", slices.Compact(files), nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	return fields[0], nil, nil
+}
+
+// objects writes objects to a repository. They get the name and the date
+// given here, not those of whoever runs tfbraid, so that the same content
+// has the same ID everywhere and no identity has to be configured.
+type objects struct {
+	repo, date string
+}
+
+func (o objects) run(ctx context.Context, input string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", o.repo}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=tfbraid", "GIT_AUTHOR_EMAIL=noreply@tfbraid.invalid", "GIT_AUTHOR_DATE="+o.date,
+		"GIT_COMMITTER_NAME=tfbraid", "GIT_COMMITTER_EMAIL=noreply@tfbraid.invalid", "GIT_COMMITTER_DATE="+o.date)
+	cmd.Stdin = strings.NewReader(input)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// commit writes a commit of a tree. No branch gets it.
+func (o objects) commit(ctx context.Context, tree, message string, parents ...string) (string, error) {
+	args := []string{"commit-tree", "--no-gpg-sign", tree}
+	for _, p := range parents {
+		args = append(args, "-p", p)
+	}
+	return o.run(ctx, message+"\n", args...)
+}
+
+// withRulesOf returns the tree with the directory of tfbraid's files as the
+// commit has it.
+func (o objects) withRulesOf(ctx context.Context, tree, commit string) (string, error) {
+	entries, err := git(ctx, o.repo, "ls-tree", "-z", "--full-tree", tree)
+	if err != nil {
+		return "", err
+	}
+	rules, err := git(ctx, o.repo, "ls-tree", "-z", "--full-tree", commit, "--", policyDir)
+	if err != nil {
+		return "", err
+	}
+	var input strings.Builder
+	for entry := range strings.SplitSeq(entries, "\x00") {
+		// <mode> SP <type> SP <object> TAB <path>
+		if _, name, _ := strings.Cut(entry, "\t"); entry != "" && name != policyDir {
+			input.WriteString(entry + "\x00")
+		}
+	}
+	input.WriteString(rules) // nothing, or the one entry with its NUL
+	return o.run(ctx, input.String(), "mktree", "-z")
+}

@@ -3,6 +3,7 @@ package tx
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -107,35 +108,104 @@ func (g generator) change(id string, files map[string]string, names []string, ta
 	return out
 }
 
+// readersOf lists the resources whose definition reads the resource name.
+func readersOf(files map[string]string, names []string, name string) []string {
+	var out []string
+	for _, reader := range names {
+		if strings.Contains(files[reader+".tf"], "terraform_data."+name+".") {
+			out = append(out, reader)
+		}
+	}
+	return out
+}
+
+// pending returns a change that the base branch has and that is not applied
+// (DESIGN.md 13.1 step 4): a resource gets a value that it never had, so that
+// everything that reads it is planned with a value that is not known yet. It
+// prefers a resource that others read, and returns its name.
+func (g generator) pending(files map[string]string, names []string) (change map[string]string, name string) {
+	candidates := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return len(readersOf(files, names, name)) == 0 })
+	if len(candidates) == 0 {
+		candidates = names
+	}
+	name = candidates[g.r.IntN(len(candidates))]
+	return map[string]string{name + ".tf": resource(name, `"p1"`)}, name
+}
+
+// reader returns a new definition for a resource that reads the resource up,
+// and that reads it afterwards, too. With a pending change of up, base and head
+// both plan the reader with a value that is not known: the two plans show the
+// same, and the results differ.
+func (g generator) reader(files map[string]string, names []string, up string) map[string]string {
+	readers := readersOf(files, names, up)
+	if len(readers) == 0 {
+		return nil
+	}
+	name, out := readers[g.r.IntN(len(readers))], "terraform_data."+up+".output"
+	var input string
+	switch g.r.IntN(3) {
+	case 0:
+		input = fmt.Sprintf(`"${%s}-pr"`, out)
+	case 1:
+		input = fmt.Sprintf(`%s == "p1" ? "NEW" : "old"`, out)
+	default:
+		input = fmt.Sprintf(`"${%s}-pr-${local.l%d}"`, out, g.r.IntN(2))
+	}
+	return map[string]string{name + ".tf": resource(name, input)}
+}
+
 // TestRandomChangesConverge checks the footprints against the engine itself.
 // When the footprints of two changes do not conflict, tfbraid would let both
 // apply from the same state. Then the state merged from their writes must be
 // what the merged configuration asks for: a full plan must have nothing to do.
 // If it has, a conflict was missed.
+//
+// In half of the cases the base branch has a change that is not applied. That
+// change, and what follows from it alone, may be left when both have applied:
+// it is not theirs (13.1 step 4). Nothing may be left that the two changes give
+// another value than the base branch does: it would be a change of theirs
+// that their transactions did not make.
 func TestRandomChangesConverge(t *testing.T) {
 	engineBinary(t)
 	cases := 12
 	if n, err := strconv.Atoi(os.Getenv("TFBRAID_TEST_RANDOM_CASES")); err == nil {
 		cases = n
 	}
-	var parallel, conflicting, skipped atomic.Int32
+	var parallel, conflicting, skipped, waiting, along atomic.Int32
 	t.Run("cases", func(t *testing.T) {
 		for seed := range cases {
 			t.Run(fmt.Sprint(seed), func(t *testing.T) {
 				t.Parallel()
 				g := generator{rand.New(rand.NewPCG(uint64(seed), 7))}
 				files, names := g.config(3 + g.r.IntN(4))
-				first := g.change("n1", files, names, nil)
+				// A stream of its own, so that the cases without a pending
+				// change are the same as before there were any with one.
+				p := generator{rand.New(rand.NewPCG(uint64(seed), 11))}
+				applied, pending, directed := maps.Clone(files), map[string]string{}, map[string]string{}
+				if p.r.IntN(2) == 1 {
+					var up string
+					pending, up = p.pending(files, names)
+					maps.Copy(files, pending)
+					if p.r.IntN(3) > 0 {
+						directed = p.reader(files, names, up)
+					}
+				}
+				first := g.change("n1", files, names, directed)
+				maps.Copy(first, directed)
 				second := g.change("n2", files, names, first)
 				if len(first) == 0 || len(second) == 0 {
 					skipped.Add(1)
 					return
 				}
-				f := newFixture(t, ".", "", files)
+				f := newFixture(t, ".", "", applied)
+				if len(pending) > 0 {
+					f.commit(pending)
+					waiting.Add(1)
+				}
 				f.branch("pr1", first)
 				f.branch("pr2", second)
 				describe := func() string {
-					return fmt.Sprintf("seed %d\nbase: %v\npr1: %v\npr2: %v", seed, files, first, second)
+					return fmt.Sprintf("seed %d\napplied: %v\npending on the base branch: %v\npr1: %v\npr2: %v", seed, applied, pending, first, second)
 				}
 				plans := []report.Report{f.plan("pr1", nil), f.plan("pr2", nil)}
 				if conflicts(t, plans[0], plans[1]) != "" {
@@ -143,23 +213,38 @@ func TestRandomChangesConverge(t *testing.T) {
 					return
 				}
 				parallel.Add(1)
-				if changes := f.applyBoth(plans); len(changes) > 0 {
+				changes := f.applyBoth(plans, len(pending) > 0)
+				if len(changes) > 0 {
 					t.Errorf("no conflict was found, but after both applies the merged configuration still plans %v\n%s\n"+
-						"footprint 1: %+v\nfootprint 2: %+v", changes, describe(), plans[0].Footprint, plans[1].Footprint)
+						"writes 1: %s\nwrites 2: %s\nfootprint 1: %+v\nfootprint 2: %+v",
+						changes, describe(), writes(plans[0]), writes(plans[1]), plans[0].Footprint, plans[1].Footprint)
+				}
+				if slices.ContainsFunc(plans, func(rep report.Report) bool {
+					return slices.ContainsFunc(rep.Writes, func(w report.Write) bool { return w.Origin == "pending" })
+				}) {
+					along.Add(1)
 				}
 			})
 		}
 	})
-	t.Logf("%d pairs ran in parallel, %d conflicted, %d were skipped", parallel.Load(), conflicting.Load(), skipped.Load())
-	if cases >= 12 && (parallel.Load() == 0 || conflicting.Load() == 0) {
-		t.Error("the cases do not exercise both outcomes")
+	t.Logf("%d pairs ran in parallel, %d conflicted, %d were skipped; the base branch had a pending change in %d, and a pair applied it in %d",
+		parallel.Load(), conflicting.Load(), skipped.Load(), waiting.Load(), along.Load())
+	if cases >= 12 && (parallel.Load() == 0 || conflicting.Load() == 0 || along.Load() == 0) {
+		t.Error("the cases do not exercise both outcomes, or none in which a change depends on a pending one")
 	}
 }
 
 // applyBoth applies the branches pr1 and pr2, each limited to its writes and
 // from the state of the fixture, merges their writes into that state, and
 // returns what a plan of the merged configuration would still change.
-func (f *fixture) applyBoth(plans []report.Report) []string {
+//
+// With pending, main has a change that is not applied. What is left may then
+// be what the base branch alone brings about, and only the rest is returned:
+// the resources that one of the two wrote, and those that end with another
+// value when the merged configuration is applied to the merged state than
+// when main is applied to the state of the fixture. Such a value is the doing
+// of the two changes, so one of them had to write it.
+func (f *fixture) applyBoth(plans []report.Report, pending bool) []string {
 	f.t.Helper()
 	snapshot, err := os.ReadFile(filepath.Join(f.root, "terraform.tfstate"))
 	if err != nil {
@@ -197,6 +282,29 @@ func (f *fixture) applyBoth(plans []report.Report) []string {
 			f.t.Fatal(err)
 		}
 		return d
+	}
+	// ends returns the input of every resource once the whole configuration
+	// of a tree is applied to a state.
+	ends := func(tree string, st []byte) map[string]string {
+		d := workspace(tree, st)
+		f.run(d.Path, f.bin, "apply", "-auto-approve")
+		data, err := os.ReadFile(filepath.Join(d.Path, "terraform.tfstate"))
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, r := range decode(data).Resources {
+			var object struct {
+				Instances []struct {
+					Attributes struct{ Input struct{ Value any } }
+				}
+			}
+			if err := json.Unmarshal(r, &object); err != nil || len(object.Instances) != 1 {
+				f.t.Fatalf("%s: %v", r, err)
+			}
+			out[address(r)] = fmt.Sprint(object.Instances[0].Attributes.Input.Value)
+		}
+		return out
 	}
 
 	merged := decode(snapshot)
@@ -237,9 +345,26 @@ func (f *fixture) applyBoth(plans []report.Report) []string {
 	if err != nil {
 		return []string{"an error: " + err.Error()}
 	}
-	var changes []string
+	var left []*tfjson.ResourceChange
 	for _, rc := range plan.ResourceChanges {
 		if rc.Mode == tfjson.ManagedResourceMode && !rc.Change.Actions.NoOp() {
+			left = append(left, rc)
+		}
+	}
+	var base, both map[string]string
+	if pending && len(left) > 0 {
+		base, both = ends("main", snapshot), ends(tree, data)
+	}
+	var changes []string
+	for _, rc := range left {
+		want, inBase := base[rc.Address]
+		got, inBoth := both[rc.Address]
+		// What one of the two wrote must be as the configuration wants it,
+		// whoever else plans it.
+		wrote := slices.ContainsFunc(plans, func(rep report.Report) bool {
+			return slices.ContainsFunc(rep.Writes, func(w report.Write) bool { return w.Address == rc.Address })
+		})
+		if !pending || wrote || inBase != inBoth || got != want {
 			changes = append(changes, fmt.Sprintf("%s %v", rc.Address, rc.Change.Actions))
 		}
 	}

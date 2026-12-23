@@ -66,6 +66,24 @@
         "recorded": { "type": "boolean", "description": "The log has seq as a verified position from this run. False for a dry run and for a position that an earlier run verified." }
       }
     },
+    "rollback": {
+      "type": "object",
+      "description": "For rollback: which transaction is rolled back, and how far the state is as it was before that transaction. The findings name the addresses. Counts are resource instances that the transaction wrote.",
+      "required": ["reverts", "took_over", "compared", "restored", "differing"],
+      "properties": {
+        "reverts": { "type": "string", "description": "The transaction that is rolled back." },
+        "pr_ref": { "type": "string", "description": "Its pull request." },
+        "revert_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40,64}$",
+          "description": "The base branch without the change of the transaction: the configuration that the rollback applies. tfbraid made the commit and put it on no branch; the base branch needs it before the rollback can land. Absent if the base branch does not have the change, and is applied as it is."
+        },
+        "took_over": { "type": "boolean", "description": "True: the transaction still held its reservation. The rollback holds it now, and the transaction is LANDED." },
+        "compared": { "type": "boolean", "description": "True: the rollback is applied, and the state was compared with the digests from before the transaction. False while the rollback is refused, only planned, or not done." },
+        "restored": { "type": "integer", "minimum": 0, "description": "Instances that are in the state as they were before the transaction." },
+        "differing": { "type": "integer", "minimum": 0, "description": "Instances that are not (NOT_RESTORED)." }
+      }
+    },
     "transactions": {
       "type": "array",
       "description": "For status: the transactions that hold or wait for a footprint.",
@@ -104,9 +122,9 @@
             "STALE_SNAPSHOT", "MERGE_CONFLICT", "PLAN_CHANGED", "FOREIGN_WRITE", "STATE_NOT_COMMITTED", "DEPENDENT_TX",
             "DRIFT_IN_RANGE", "OPAQUE_EFFECT", "NOT_REVERSIBLE", "PARTIAL_APPLY",
             "IN_DOUBT", "UNPREDICTED_CALL", "UNSUPPORTED",
-            "STATE_DRIFT", "CONFIG_DRIFT", "NOT_SETTLED"
+            "STATE_DRIFT", "CONFIG_DRIFT", "NOT_SETTLED", "NOT_RESTORED"
           ],
-          "description": "From reconcile: STATE_DRIFT, the state was not as the real object, and is repaired unless the run was a dry run. CONFIG_DRIFT, the real object is not as the configuration of the base branch wants it; never repaired by tfbraid itself. NOT_SETTLED, a difference at an address that a transaction holds, waits for, or released during the run; left alone."
+          "description": "From reconcile: STATE_DRIFT, the state was not as the real object, and is repaired unless the run was a dry run. CONFIG_DRIFT, the real object is not as the configuration of the base branch wants it; never repaired by tfbraid itself. NOT_SETTLED, a difference at an address that a transaction holds, waits for, or released during the run; left alone. From rollback: DEPENDENT_TX, later transactions read or wrote what the transaction wrote; conflicts_with lists them, the newest first, which is the order to roll them back in. NOT_REVERSIBLE, writes of the transaction that cannot be undone (result unsupported), or only with a loss that -accept-loss has to name (result blocked). MERGE_CONFLICT, the change cannot be taken out of the base branch; the keys name the files. NOT_RESTORED, not blocking: after the rollback these addresses are not in the state as they were before the transaction, as with an object that was created again and has a new ID. CONFIG_DRIFT, not blocking: the rollback is applied and the base branch still has the change; the next action names the commit that the base branch needs."
         },
         "blocking": { "type": "boolean" },
         "message": { "type": "string", "description": "For humans. Agents should branch on code, never on this text." },
@@ -152,7 +170,7 @@
             "properties": {
               "action": {
                 "enum": ["wait", "retry", "rebase", "split", "reapprove", "rollback", "recover", "ask_human", "repair_config", "apply_base"],
-                "description": "For CONFIG_DRIFT, one of two: repair_config, open a pull request that changes the configuration of these addresses to what is really there. apply_base, make the real resources follow the configuration of the base branch; tfbraid has no command for it yet."
+                "description": "For CONFIG_DRIFT, one of two: repair_config, open a pull request that changes the configuration of these addresses to what is really there; after a rollback the command pushes the commit that does so. apply_base, make the real resources follow the configuration of the base branch; tfbraid has no command for it yet. For DEPENDENT_TX: rollback, with the command that rolls back the newest dependent transaction."
               },
               "after_tx": { "type": "array", "items": { "type": "string" } },
               "split_addresses": {

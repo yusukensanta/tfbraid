@@ -41,7 +41,7 @@ type planner struct {
 func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discover.Result, read, stale []string, err error) {
 	logf := pl.opt.logf
 	final := filepath.Join(pl.tmp, "final.plan")
-	var targets []string // of the rounds so far
+	var targets, own []string // of the rounds so far
 	for round := 1; ; round++ {
 		if in.Delta, err = discover.Diff(*in); err != nil {
 			return found, nil, nil, err
@@ -49,9 +49,15 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 		// A repeat never drops a target. When the refreshed state makes the
 		// base plan change a resource, what reads it can be planned with a
 		// value that is not known yet in base and head alike, and then a
-		// change of this pull request looks like the base's.
+		// change of this pull request looks like the base's. Diff finds such
+		// a change where the configuration shows that it is this change's
+		// (13.1 step 2); a round that found it by its values is the better
+		// witness. So what any round took for this change's own stays that,
+		// and only the rest is kept for an earlier attempt's sake.
 		targets = union(targets, in.Delta.Targets)
+		own = union(own, slices.DeleteFunc(slices.Clone(in.Delta.Targets), func(a string) bool { return slices.Contains(in.Delta.Kept, a) }))
 		in.Delta.Targets = targets
+		in.Delta.Kept = slices.DeleteFunc(slices.Clone(targets), func(a string) bool { return slices.Contains(own, a) })
 		in.Final = nil
 		switch {
 		case in.Delta.Exclusive != "":

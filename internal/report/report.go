@@ -36,6 +36,32 @@ type Report struct {
 	Transactions []TxInfo `json:"transactions,omitempty"`
 	// Reconciliation is the summary of the reconcile command.
 	Reconciliation *Reconciliation `json:"reconciliation,omitempty"`
+	// Rollback is the summary of the rollback command.
+	Rollback *Rollback `json:"rollback,omitempty"`
+}
+
+// Rollback says what a rollback is of, and how far it restored what was
+// there before (DESIGN.md 13.8). The findings name the addresses.
+type Rollback struct {
+	// Reverts is the transaction that is rolled back, and PRRef its pull
+	// request.
+	Reverts string `json:"reverts"`
+	PRRef   string `json:"pr_ref,omitempty"`
+	// RevertCommit is the base branch without the change of the transaction:
+	// the configuration that the rollback applies. No branch has the commit
+	// until someone puts it there, and the rollback lands after that. Absent
+	// if the base branch does not have the change, and is applied as it is.
+	RevertCommit string `json:"revert_commit,omitempty"`
+	// TookOver says that the transaction still held its reservation, and that
+	// the rollback holds it now. The transaction is LANDED.
+	TookOver bool `json:"took_over"`
+	// Compared says that the state was compared with the digests from before
+	// the transaction. It is false while the rollback is not done. Of the
+	// resource instances that the transaction wrote, Restored are in the
+	// state as they were before it, and Differing are not (NOT_RESTORED).
+	Compared  bool `json:"compared"`
+	Restored  int  `json:"restored"`
+	Differing int  `json:"differing"`
 }
 
 // Reconciliation counts what a run of reconcile looked at (DESIGN.md 13.9).
@@ -205,7 +231,7 @@ func (r Report) Markdown() string {
 	switch {
 	case len(summary) > 0:
 		fmt.Fprintf(&b, "%s.\n\n| Action | Resource | Changes | Why | Rollback |\n|---|---|---|---|---|\n", strings.Join(summary, ", "))
-	case r.Result == OK && (r.Command == "plan" || r.Command == "apply"):
+	case r.Result == OK && (r.Command == "plan" || r.Command == "apply" || r.Command == "rollback"):
 		b.WriteString("No changes to apply.\n")
 	}
 	if rc := r.Reconciliation; rc != nil {
@@ -230,6 +256,24 @@ func (r Report) Markdown() string {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", w.Action, code(w.Address), strings.Join(changed, ", "), why[w.Origin], w.RollbackClass)
 	}
+	if rb := r.Rollback; rb != nil {
+		fmt.Fprintf(&b, "\nRollback of transaction %s", code(rb.Reverts))
+		if rb.PRRef != "" {
+			fmt.Fprintf(&b, " of %s", code(rb.PRRef))
+		}
+		b.WriteString(".")
+		if rb.Compared {
+			fmt.Fprintf(&b, " Of the %d resources that it wrote, %d are in the state as they were before it, and %d are not.",
+				rb.Restored+rb.Differing, rb.Restored, rb.Differing)
+		}
+		if rb.TookOver {
+			b.WriteString(" The rollback took over its reservation.")
+		}
+		if rb.RevertCommit != "" {
+			fmt.Fprintf(&b, " The base branch without its change is commit %s.", code(rb.RevertCommit))
+		}
+		b.WriteString("\n")
+	}
 	for _, f := range r.Findings {
 		kind := "Note"
 		switch {
@@ -242,8 +286,19 @@ func (r Report) Markdown() string {
 		for _, a := range f.Addresses {
 			fmt.Fprintf(&b, "- %s\n", code(a))
 		}
+		if f.Code == "MERGE_CONFLICT" {
+			// The files are named by keys only: a name from the repository
+			// is not put into a message (DESIGN.md 13.10).
+			for _, k := range f.Keys {
+				fmt.Fprintf(&b, "- %s\n", code(strings.TrimPrefix(k.Key, "cfg:file:")))
+			}
+		}
 		for _, c := range f.ConflictsWith {
-			fmt.Fprintf(&b, "- held by transaction %s (%s)", code(c.Tx), c.Status)
+			held := "held by "
+			if f.Code == "DEPENDENT_TX" {
+				held = "" // it built on what was written, and may have ended
+			}
+			fmt.Fprintf(&b, "- %stransaction %s (%s)", held, code(c.Tx), c.Status)
 			if c.PRRef != "" {
 				fmt.Fprintf(&b, " of %s", code(c.PRRef))
 			}

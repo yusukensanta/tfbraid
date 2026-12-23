@@ -119,10 +119,24 @@ func outcome(action string, p progress, left rest, changed bool) string {
 // committed, left says what a plan of that state still changes, and doubt
 // names what recover leaves to a person. The digests from before the
 // transaction stay.
-func recovered(records []coord.Write, events []coord.Event, after map[string]string, left map[string]rest, doubt []string) []coord.Write {
+//
+// found has the creates without a recorded end that recover looked for, and
+// whether their object exists. That stands in for what the journal lacks: an
+// object that exists is an end of the create, and one that does not means
+// that the create never began.
+func recovered(records []coord.Write, events []coord.Event, after map[string]string, left map[string]rest, doubt []string, found map[string]bool) []coord.Write {
 	seen := map[string]progress{}
 	for _, e := range events {
 		seen[e.Address] = seen[e.Address].with(e.Type)
+	}
+	for address, exists := range found {
+		p := seen[address]
+		if exists {
+			p.ended++
+		} else {
+			p.started--
+		}
+		seen[address] = p
 	}
 	out := slices.Clone(records)
 	for i, r := range out {

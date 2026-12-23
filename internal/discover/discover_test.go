@@ -152,6 +152,257 @@ func TestDiff(t *testing.T) {
 	}
 }
 
+const chain = `
+locals { l = "v" }
+variable "x" { default = "d" }
+resource "t" "up" { input = "u1" }
+resource "t" "r" { input = t.up.output }
+resource "t" "far" { input = t.r.output }
+resource "t" "mixed" { input = "${t.up.output}-${local.l}" }
+resource "t" "file" { input = "${t.up.output}-${file("${path.module}/f.txt")}" }
+resource "t" "var" { input = "${t.up.output}-${var.x}" }
+resource "t" "data" { input = data.t.d.out }
+data "t" "d" { in = "${t.up.output}-${local.l}" }
+resource "t" "lone" { input = "x" }
+`
+
+// undecided builds an update whose result the plan does not know.
+func undecided(address string) *tfjson.ResourceChange {
+	c := change(address, attrs{"input": "0"}, attrs{})
+	c.Change.AfterUnknown = attrs{"input": true}
+	return c
+}
+
+// Both plans show the same change, and it can still be this change's: when
+// the plans are alike only because a value is not known yet, and the
+// configuration change can alter that value (DESIGN.md 13.1 step 2).
+func TestDiffOfChangesThatBothPlansShowAlike(t *testing.T) {
+	base := config(t, "main.tf", chain)
+	edit := func(old, new string) Config { return config(t, "main.tf", strings.Replace(chain, old, new, 1)) }
+	// The base branch changes up, and nothing is applied yet. Everything that
+	// reads up is planned with a value that is not known, in base and head.
+	up := change("t.up", attrs{"input": "u0"}, attrs{"input": "u1"})
+	up.Change.AfterUnknown = attrs{"output": true}
+	readers := []string{"t.r", "t.far", "t.mixed", "t.file", "t.var", "t.data"}
+	pending := func() *tfjson.Plan {
+		p := plan(one(up), noop("t.lone"))
+		for _, address := range readers {
+			p.ResourceChanges = append(p.ResourceChanges, undecided(address))
+		}
+		return p
+	}
+	known := func(address string) *tfjson.Plan {
+		p := pending()
+		i := slices.IndexFunc(p.ResourceChanges, func(rc *tfjson.ResourceChange) bool { return rc.Address == address })
+		p.ResourceChanges[i] = change(address, attrs{"input": "0"}, attrs{"input": "1"})
+		return p
+	}
+	value := func(v string) *tfjson.Plan {
+		p := pending()
+		p.Variables = map[string]*tfjson.PlanVariable{"x": {Value: []byte(`"` + v + `"`)}}
+		return p
+	}
+	tests := []struct {
+		name       string
+		base, head *tfjson.Plan
+		config     Config
+		files      []string
+		want       string
+	}{
+		{"nothing differs: all of it waits on the base branch", pending(), pending(), base, nil, ""},
+		{"the block differs, and what reads the resource follows", pending(), pending(),
+			edit(`input = t.up.output }`, `input = "${t.up.output}-pr" }`), nil, "t.far t.r"},
+		{"only layout and comments of the block differ", pending(), pending(),
+			edit(`{ input = t.up.output }`, "{\n  input = t.up.output # as before\n}"), nil, ""},
+		{"a local that is read differs, also where a data source reads it", pending(), pending(),
+			edit(`l = "v"`, `l = "w"`), nil, "t.data t.mixed"},
+		{"a file that is read differs", pending(), pending(), base, []string{"f.txt"}, "t.file"},
+		{"a file that nothing reads differs", pending(), pending(), base, []string{"other.txt"}, ""},
+		{"the default of a variable differs", pending(), pending(), edit(`default = "d"`, `default = "e"`), nil, "t.var"},
+		{"the value of a variable differs", value("a"), value("b"), base, nil, "t.var"},
+		{"the block that the base branch changed differs, too", pending(), pending(),
+			edit(`"u1"`, `upper("u1")`), nil, "t.data t.far t.file t.mixed t.r t.up t.var"},
+		{"a resource that nobody reads differs", pending(), pending(), edit(`input = "x" }`, `input = lower("x") }`), nil, ""},
+		// With every value known, applying gives the same with and without
+		// this change, whatever the configuration says.
+		{"the block differs, and the planned values are known and equal", known("t.r"), known("t.r"),
+			edit(`input = t.up.output }`, `input = "${t.up.output}-pr" }`), nil, "t.far"},
+		{"known and not equal", pending(), known("t.r"), base, nil, "t.r"},
+	}
+	for _, tt := range tests {
+		d, err := Diff(Input{Base: tt.base, Head: tt.head, BaseConfig: base, HeadConfig: tt.config, ChangedFiles: tt.files})
+		if err != nil || strings.Join(d.Targets, " ") != tt.want || len(d.Kept) != 0 || d.Exclusive != "" {
+			t.Errorf("%s: %+v, %v; want the targets %s", tt.name, d, err, tt.want)
+		}
+	}
+
+	t.Run("what is not known is deep in a value", func(t *testing.T) {
+		head := edit(`input = t.up.output }`, `input = "${t.up.output}-pr" }`)
+		for _, unknown := range []any{
+			attrs{"input": attrs{"a": []any{false, attrs{"b": true}}}}, attrs{"list": []any{false, true}}, true,
+		} {
+			r := undecided("t.r")
+			r.Change.AfterUnknown = unknown
+			p := plan(one(up), one(r), noop("t.far"))
+			if d, err := Diff(Input{Base: p, Head: p, BaseConfig: base, HeadConfig: head}); err != nil || strings.Join(d.Targets, " ") != "t.r" {
+				t.Errorf("%v: %+v, %v", unknown, d, err)
+			}
+		}
+		for _, all := range []any{attrs{"input": attrs{"a": []any{false, attrs{"b": false}}}}, attrs{}, false, nil} {
+			r := undecided("t.r")
+			r.Change.AfterUnknown = all
+			p := plan(one(up), one(r), noop("t.far"))
+			if d, err := Diff(Input{Base: p, Head: p, BaseConfig: base, HeadConfig: head}); err != nil || len(d.Targets) != 0 {
+				t.Errorf("%v: %+v, %v", all, d, err)
+			}
+		}
+	})
+
+	t.Run("its origin", func(t *testing.T) {
+		// The change of the base branch comes along because r needs it. It
+		// stays pending; r and far are this change's.
+		in := Input{Base: pending(), Head: pending(), BaseConfig: base, HeadConfig: edit(`input = t.up.output }`, `input = "${t.up.output}-pr" }`)}
+		in.Final = plan(one(up), one(undecided("t.r")), one(undecided("t.far")))
+		if got, want := origins(t, in), "t.far update diff, t.r update diff, t.up update pending"; got != want {
+			t.Errorf("writes = %s, want %s", got, want)
+		}
+	})
+}
+
+const modular = `
+locals {
+  l    = "v"
+  each = { k = "${t.up.output}-e" }
+}
+resource "t" "up" { input = "u1" }
+module "e" {
+  source   = "./m"
+  for_each = local.each
+  v        = each.value
+}
+module "m" {
+  source = "./m"
+  v      = "${t.up.output}-${local.l}"
+}
+module "n" {
+  source = "./m"
+  v      = t.up.output
+}
+resource "t" "reader" { input = module.m.out }
+`
+
+func TestDiffOfChangesThatBothPlansShowAlikeInModules(t *testing.T) {
+	manifest := `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"},{"Key":"n","Dir":"m"},{"Key":"e","Dir":"m"}]}`
+	child := `variable "v" {}
+resource "t" "r" { input = var.v }
+output "out" { value = t.r.output }`
+	load := func(root, child string) Config {
+		return config(t, "main.tf", root, "m/main.tf", child, ".terraform/modules/modules.json", manifest)
+	}
+	base := load(modular, child)
+	up := change("t.up", attrs{"input": "u0"}, attrs{"input": "u1"})
+	up.Change.AfterUnknown = attrs{"output": true}
+	p := plan(one(up), one(undecided("module.m.t.r")), one(undecided("module.n.t.r")), one(undecided("t.reader")), one(undecided(`module.e["k"].t.r`)))
+	for name, tt := range map[string]struct {
+		head Config
+		want string
+	}{
+		"nothing differs":                {base, ""},
+		"a local that an argument reads": {load(strings.Replace(modular, `l    = "v"`, `l    = "w"`, 1), child), "module.m.t.r t.reader"},
+		"the argument of one call":       {load(strings.Replace(modular, `v      = t.up.output`, `v      = upper(t.up.output)`, 1), child), "module.n.t.r"},
+		"the source of one call":         {load(strings.Replace(modular, "module \"n\" {\n  source = \"./m\"", "module \"n\" {\n  source = \"./m/\"", 1), child), "module.n.t.r"},
+		"the block in the module":        {load(modular, strings.Replace(child, "input = var.v", "input = upper(var.v)", 1)), `module.e["k"].t.r module.m.t.r module.n.t.r t.reader`},
+		// each.value in an argument comes from the for_each of the call.
+		"what the for_each of a call reads":  {load(strings.Replace(modular, `-e" }`, `-pr" }`, 1), child), `module.e["k"].t.r`},
+		"the output that the root reads":     {load(modular, strings.Replace(child, "value = t.r.output", "value = upper(t.r.output)", 1)), "t.reader"},
+		"the variable that the module reads": {load(modular, strings.Replace(child, `variable "v" {}`, `variable "v" { type = string }`, 1)), `module.e["k"].t.r module.m.t.r module.n.t.r t.reader`},
+	} {
+		d, err := Diff(Input{Base: p, Head: p, BaseConfig: base, HeadConfig: tt.head})
+		if err != nil || strings.Join(d.Targets, " ") != tt.want {
+			t.Errorf("%s: %+v, %v; want the targets %s", name, d, err, tt.want)
+		}
+	}
+}
+
+// A retry finishes what an earlier attempt of the transaction wrote, whatever
+// the base branch plans there by now (DESIGN.md 13.7).
+func TestDiffKeepsWhatAnEarlierAttemptWrote(t *testing.T) {
+	cfg := config(t, "main.tf", chain)
+	// The earlier attempt left up as an object that every plan replaces.
+	replace := func() *tfjson.ResourceChange {
+		c := change("t.up", attrs{"input": "u1"}, attrs{"input": "u1"})
+		c.Change.Actions, c.Change.AfterUnknown = tfjson.Actions{tfjson.ActionDelete, tfjson.ActionCreate}, attrs{"id": true}
+		return c
+	}
+	both := func() *tfjson.Plan {
+		return plan(one(replace()), one(undecided("t.r")), one(undecided("t.far")), one(change("t.lone", attrs{"input": "0"}, attrs{"input": "x"})), noop("t.mixed"))
+	}
+	tests := []struct {
+		name          string
+		earlier, head []string
+		targets, kept string
+	}{
+		{"not a retry", nil, nil, "", ""},
+		{"what it wrote, and what reads that", []string{"t.up"}, nil, "t.far t.r t.up", "t.far t.r t.up"},
+		{"what it wrote reads nothing of the rest", []string{"t.far"}, nil, "t.far", "t.far"},
+		{"what it wrote and no plan changes any more", []string{"t.mixed", "t.gone"}, nil, "", ""},
+		{"a change with known values that it wrote", []string{"t.lone"}, nil, "t.lone", "t.lone"},
+		// What the head plan changes by other values than the base plan is
+		// this change's own, as ever.
+		{"with a change of its own", []string{"t.up"}, []string{"t.far"}, "t.far t.r t.up", "t.r t.up"},
+	}
+	for _, tt := range tests {
+		head := both()
+		for _, address := range tt.head {
+			i := slices.IndexFunc(head.ResourceChanges, func(rc *tfjson.ResourceChange) bool { return rc.Address == address })
+			head.ResourceChanges[i] = change(address, attrs{"input": "0"}, attrs{"input": "ours"})
+		}
+		d, err := Diff(Input{Base: both(), Head: head, BaseConfig: cfg, HeadConfig: cfg, Earlier: tt.earlier})
+		if err != nil || strings.Join(d.Targets, " ") != tt.targets || strings.Join(d.Kept, " ") != tt.kept {
+			t.Errorf("%s: %+v, %v; want the targets %s, kept %s", tt.name, d, err, tt.targets, tt.kept)
+		}
+	}
+
+	t.Run("origins", func(t *testing.T) {
+		// The configuration change did not cause what is kept: the base branch
+		// plans it alike. Where the configuration shows that the change can
+		// alter the result, it is the change's own all the same.
+		in := Input{Base: both(), Head: both(), BaseConfig: cfg, HeadConfig: cfg, Earlier: []string{"t.up"}}
+		in.Final = plan(one(replace()), one(undecided("t.r")), one(undecided("t.far")))
+		if got, want := origins(t, in), "t.far update pending, t.r update pending, t.up replace pending"; got != want {
+			t.Errorf("writes = %s, want %s", got, want)
+		}
+		in.HeadConfig = config(t, "main.tf", strings.Replace(chain, `input = t.r.output`, `input = upper(t.r.output)`, 1))
+		if got, want := origins(t, in), "t.far update diff, t.r update pending, t.up replace pending"; got != want {
+			t.Errorf("with a block that differs: writes = %s, want %s", got, want)
+		}
+		// An object that an earlier round of planning found changed outside
+		// is drift, also when it is kept.
+		in.Drifted = []string{"t.r"}
+		if got, want := origins(t, in), "t.far update diff, t.r update drift, t.up replace pending"; got != want {
+			t.Errorf("after a refresh: writes = %s, want %s", got, want)
+		}
+	})
+}
+
+// origins returns the writes of in, with what Diff finds as its targets.
+func origins(t *testing.T, in Input) string {
+	t.Helper()
+	var err error
+	if in.Delta, err = Diff(in); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Footprint(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, w := range res.Writes {
+		out = append(out, w.Address+" "+w.Action+" "+w.Origin)
+	}
+	return strings.Join(out, ", ")
+}
+
 const skew = `
 locals { l = "v" }
 resource "t" "a" { input = "a0" }

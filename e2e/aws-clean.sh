@@ -22,7 +22,8 @@ esac
 export AWS_REGION=${AWS_REGION:-ap-northeast-1} AWS_PAGER=
 export AWS_DEFAULT_REGION=$AWS_REGION
 
-queues() { aws sqs list-queues --queue-name-prefix "$prefix" --query 'QueueUrls[]' --output text | tr '\t' '\n' | grep . || true; }
+# With nothing to list, the AWS CLI prints the word None for a text output.
+queues() { aws sqs list-queues --queue-name-prefix "$prefix" --query 'QueueUrls[]' --output text | tr '\t' '\n' | grep -v '^None$' | grep . || true; }
 topics() { aws sns list-topics --query 'Topics[].TopicArn' --output text | tr '\t' '\n' | grep ":$prefix" || true; }
 buckets() { aws s3api list-buckets --query 'Buckets[].Name' --output text | tr '\t' '\n' | grep "^$prefix" || true; }
 

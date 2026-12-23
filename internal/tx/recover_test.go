@@ -2,17 +2,25 @@ package tx
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	tfjson "github.com/hashicorp/terraform-json"
+
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 type fakeEngine bool
@@ -50,12 +58,18 @@ func TestJournal(t *testing.T) {
 		e("apply_start", "replacing", "create", ""),
 		e("apply_start", "created first", "create", ""), e("apply_complete", "created first", "create", "new"),
 		e("apply_start", "created first", "delete", "old"),
+		// A type whose objects have nothing that the engine takes for an ID.
+		e("apply_start", "nameless", "create", ""), e("apply_complete", "nameless", "create", ""),
+		// A retry that began to create again what an earlier attempt created.
+		e("apply_start", "again", "create", ""), e("apply_complete", "again", "create", "first"), e("apply_start", "again", "create", ""),
 	})
 	want := map[string]journalled{
-		"created": {started: true, idKey: "id", id: "new"}, "creating": {started: true, doubt: true},
+		"created": {started: true, idKey: "id", id: "new", created: true}, "creating": {started: true, doubt: true},
 		"failed": {started: true, doubt: true, errored: true}, "updated": {started: true}, "updating": {started: true},
-		"deleted": {started: true}, "replaced": {started: true, idKey: "id", id: "new"},
-		"replacing": {started: true, doubt: true}, "created first": {started: true, idKey: "id", id: "new"},
+		"deleted": {started: true}, "replaced": {started: true, idKey: "id", id: "new", created: true},
+		"replacing": {started: true, doubt: true}, "created first": {started: true, idKey: "id", id: "new", created: true},
+		"nameless": {started: true, doubt: true, created: true},
+		"again":    {started: true, idKey: "id", id: "first", doubt: true},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
@@ -370,6 +384,607 @@ func TestRecoverAfterTheCommit(t *testing.T) {
 	}
 	if _, err := f.recover(id, 10*time.Minute); err == nil {
 		t.Error("recovering a committed transaction succeeded")
+	}
+}
+
+func TestTypeOf(t *testing.T) {
+	for address, want := range map[string]string{
+		"aws_s3_bucket.b": "aws_s3_bucket", `aws_s3_bucket.b["k"]`: "aws_s3_bucket", "aws_s3_bucket.b[0]": "aws_s3_bucket",
+		`module.m["a.b"].module.n[1].aws_iam_role.r["x.y[0]"]`: "aws_iam_role", "module.m.terraform_data.d": "terraform_data",
+		"": "", "b": "", `b["k`: "",
+	} {
+		if got := typeOf(address); got != want {
+			t.Errorf("%s: %q, want %q", address, got, want)
+		}
+	}
+}
+
+// lookupPolicy gives terraform_data a name, as a type has whose objects the
+// cloud tells apart by it, and says by which ID an object is imported.
+func lookupPolicy(template string) string {
+	return "version: 1\nrules:\n  - type: terraform_data\n    natural_key: [input]\n    import_id: \"" + template + "\"\n"
+}
+
+// planOf is a plan with one resource change, as the plan JSON has it.
+func planOf(t *testing.T, change string) func() (*tfjson.Plan, error) {
+	t.Helper()
+	var plan tfjson.Plan
+	plan.UseJSONNumber(true)
+	doc := `{"format_version": "1.2", "resource_changes": [{"address": "aws_s3_object.o", "mode": "managed", "type": "aws_s3_object", "name": "o", "change": ` + change + `}]}`
+	if err := json.Unmarshal([]byte(doc), &plan); err != nil {
+		t.Fatal(err)
+	}
+	return func() (*tfjson.Plan, error) { return &plan, nil }
+}
+
+// The ID that an object is imported by: the journalled one, or the template
+// of its type with planned values, and with what the journal tells.
+func TestImportID(t *testing.T) {
+	policy := func(template string) *verify.Policy {
+		return must(verify.Parse([]byte("version: 1\nrules:\n  - type: aws_s3_object\n    import_id: \"" + template + "\"\n")))
+	}
+	const create = `{"actions": ["create"], "before": null,
+		"after": {"bucket": "b1", "key": "dir/file", "version": 7, "kms": "hunter2", "tags": {"a": "b"}},
+		"after_unknown": {"id": true, "etag": true}, "after_sensitive": {"kms": true}}`
+	made := journalled{started: true, idKey: "id", id: "the-id", created: true}
+	tests := []struct {
+		name, template string
+		j              journalled
+		plan           func() (*tfjson.Plan, error)
+		want, err      string
+	}{
+		{"planned values", "{bucket}/{key}", made, planOf(t, create), "b1/dir/file", ""},
+		{"a number", "{bucket}#{version}", made, planOf(t, create), "b1#7", ""},
+		{"the ID of the journal, which no plan knows", "{bucket}:{id}", made, planOf(t, create), "b1:the-id", ""},
+		{"the journal alone needs no plan", "x/{id}", made, func() (*tfjson.Plan, error) { t.Error("a plan was made"); return nil, nil }, "x/the-id", ""},
+		{"another attribute that the journal names", "{name}", journalled{idKey: "name", id: "n1"}, planOf(t, create), "n1", ""},
+		{"nothing journalled", "{bucket}:{id}", journalled{}, planOf(t, create), "", "id is not known before the apply"},
+		{"not known before the apply", "{bucket}/{etag}", made, planOf(t, create), "", "etag is not known before the apply"},
+		{"sensitive", "{bucket}/{kms}", made, planOf(t, create), "", "kms is sensitive"},
+		{"no such attribute", "{bukket}", made, planOf(t, create), "", "bukket is not an attribute of the planned object"},
+		{"not a single value", "{tags}", made, planOf(t, create), "", "tags is not an attribute of the planned object"},
+		{"the plan fails", "{bucket}", made, func() (*tfjson.Plan, error) { return nil, errors.New("hunter2 is wrong") }, "", "bucket has no value to take: the change could not be planned"},
+		{
+			"the plan does not create it", "{bucket}", made,
+			planOf(t, `{"actions": ["update"], "before": {"bucket": "b0"}, "after": {"bucket": "b1"}, "after_unknown": {}}`),
+			"", "bucket has no value to take: a plan of the change does not create the resource",
+		},
+		{
+			"the plan does not have it", "{bucket}", made,
+			func() (*tfjson.Plan, error) { return &tfjson.Plan{}, nil }, "", "bucket has no value to take: a plan of the change does not have the resource",
+		},
+	}
+	for _, tt := range tests {
+		l := &lookup{policy: policy(tt.template), plan: tt.plan, logf: func(string, ...any) {}}
+		got, err := l.importID("aws_s3_object.o", tt.j)
+		if got != tt.want || (err == nil) != (tt.err == "") || err != nil && err.Error() != tt.err {
+			t.Errorf("%s: %q, %v; want %q, %q", tt.name, got, err, tt.want, tt.err)
+		}
+	}
+	// A type without a template is imported by the journalled ID, as ever.
+	l := &lookup{policy: must(verify.Parse([]byte("version: 1\n"))), plan: func() (*tfjson.Plan, error) { t.Error("a plan was made"); return nil, nil }}
+	if got, err := l.importID("aws_s3_object.o", made); got != "the-id" || err != nil {
+		t.Errorf("without a template: %q, %v", got, err)
+	}
+	if got := l.templated([]string{"aws_s3_object.o"}); len(got) != 0 {
+		t.Errorf("templated without a template: %v", got)
+	}
+	l.policy = policy("{key}")
+	if got := l.templated([]string{"aws_s3_bucket.b", `module.m.aws_s3_object.o["k"]`}); !reflect.DeepEqual(got, []string{`module.m.aws_s3_object.o["k"]`}) {
+		t.Errorf("templated: %v", got)
+	}
+}
+
+// Whether the object that the state has at an address is the one that the
+// configuration names.
+func TestNamed(t *testing.T) {
+	rule := verify.Rule{Type: "aws_x", NaturalKey: []string{"name", "vpc_id"}}
+	change := func(doc string) *tfjson.Change {
+		t.Helper()
+		var c tfjson.Change
+		if err := json.Unmarshal([]byte(doc), &c); err != nil {
+			t.Fatal(err)
+		}
+		return &c
+	}
+	tests := []struct{ name, change, err string }{
+		{"the same name", `{"before": {"name": "n", "vpc_id": "v", "size": 1}, "after": {"name": "n", "vpc_id": "v", "size": 2}}`, ""},
+		{"another name", `{"before": {"name": "old", "vpc_id": "v"}, "after": {"name": "n", "vpc_id": "v"}}`, "its name is not the planned one"},
+		{"another second part", `{"before": {"name": "n", "vpc_id": "v0"}, "after": {"name": "n", "vpc_id": "v"}}`, "its vpc_id is not the planned one"},
+		{"an object that was read without its name", `{"before": {"name": null, "vpc_id": "v"}, "after": {"name": "n", "vpc_id": "v"}}`, "its name has no value"},
+		{"a name that the plan does not know", `{"before": {"name": "n", "vpc_id": "v"}, "after": {"vpc_id": "v"}, "after_unknown": {"name": true}}`, "the planned name is not known before the apply"},
+		{"a sensitive name", `{"before": {"name": "hunter2", "vpc_id": "v"}, "after": {"name": "hunter2", "vpc_id": "v"}, "before_sensitive": {"name": true}, "after_sensitive": {"name": true}}`, "its name is sensitive"},
+		{"an object that the plan deletes", `{"before": {"name": "n", "vpc_id": "v"}, "after": null}`, "the planned name has no value"},
+	}
+	for _, tt := range tests {
+		err := named(change(tt.change), rule)
+		if (err == nil) != (tt.err == "") || err != nil && err.Error() != tt.err {
+			t.Errorf("%s: %v, want %q", tt.name, err, tt.err)
+		}
+	}
+}
+
+// Recover looks only where the policy says that at most one object has the
+// name and how to find it, and not for an object whose creation failed: that
+// one can be incomplete, and an import would bring it back unmarked.
+func TestLookupNeedsARuleAndACreateThatDidNotFail(t *testing.T) {
+	rules := func(fields string) *verify.Policy {
+		return must(verify.Parse([]byte("version: 1\nrules:\n  - type: aws_x\n" + fields)))
+	}
+	begun := journalled{started: true, doubt: true}
+	failed := journalled{started: true, doubt: true, errored: true}
+	tests := []struct {
+		name   string
+		policy *verify.Policy
+		j      journalled
+	}{
+		{"no rule", must(verify.Parse([]byte("version: 1\n"))), begun},
+		{"a natural key and no import ID", rules("    natural_key: [name]\n"), begun},
+		{"an import ID and no natural key", rules("    import_id: \"{name}\"\n"), begun},
+		{"a creation that failed", rules("    natural_key: [name]\n    import_id: \"{name}\"\n"), failed},
+	}
+	for _, tt := range tests {
+		// Without an engine and without a plan: neither may be asked.
+		l := &lookup{policy: tt.policy, plan: func() (*tfjson.Plan, error) {
+			t.Errorf("%s: a plan was made", tt.name)
+			return nil, errors.New("no plan")
+		}}
+		for _, exists := range []bool{false, true} {
+			if seen, why := l.forDoubt("aws_x.a", tt.j, exists); seen != unsure || why != "" {
+				t.Errorf("%s, in the state %t: %d %q", tt.name, exists, seen, why)
+			}
+		}
+	}
+}
+
+// lossy loses the record of the end of some creations, as when the
+// coordinator cannot be reached at that moment, and of others the ID that the
+// end tells, as for a type whose objects have none that the engine knows.
+type lossy struct {
+	coord.Coordinator
+	lost, blank []string
+}
+
+func (l *lossy) AppendEvent(ctx context.Context, id string, e coord.Event) error {
+	if e.Type == "apply_complete" && e.Action == "create" {
+		if slices.Contains(l.lost, e.Address) {
+			return errors.New("not reachable")
+		}
+		if slices.Contains(l.blank, e.Address) {
+			e.IDKey, e.IDValue = "", ""
+		}
+	}
+	return l.Coordinator.AppendEvent(ctx, id, e)
+}
+
+// What the engines print on standard error, before they end with status 1,
+// when the provider of an import has prepared it and then finds no object
+// with the ID. Captured in December 2026 from Terraform 1.6.6 to 1.17.3 and
+// OpenTofu 1.6.3 to 1.13.11, with a provider that was written for the
+// purpose; the tests of package engine have the texts of all of them.
+const (
+	noObjectTerraform = `
+Error: Cannot import non-existent remote object
+
+While attempting to import an existing object to "%s", the
+provider detected that no object exists with the given id. Only pre-existing
+objects can be imported; check that the id is correct and that it is
+associated with the provider's configured region or endpoint, or use
+"terraform apply" to create a new remote object for this resource.
+
+`
+	noObjectOpenTofu = `
+Error: Cannot import non-existent remote object
+
+While attempting to import an existing object to "%s", the
+provider detected that no object exists with the given id or identity. Only
+pre-existing objects can be imported; check that the id or identity is
+correct and that it is associated with the provider's configured region or
+endpoint, or use "tofu apply" to create a new remote object for this
+resource.
+
+`
+)
+
+// noObject is what the engine of the test says about an import at address
+// when no object has the ID.
+func (f *applyFixture) noObject(address string) string {
+	f.t.Helper()
+	d, err := engine.Open(ctx, engineBinary(f.t), f.t.TempDir())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if d.Kind == engine.OpenTofu {
+		return fmt.Sprintf(noObjectOpenTofu, address)
+	}
+	return fmt.Sprintf(noObjectTerraform, address)
+}
+
+// answering puts a program in front of the engine of f. It notes every
+// command and passes it on, except an import at one of the addresses in
+// answers: that ends with status 1 and the given text on standard error, and
+// the engine is not asked. terraform_data has no real object, so the engine
+// itself finds whatever it is asked to import.
+func (f *applyFixture) answering(answers map[string]string) (commands func() []string) {
+	f.t.Helper()
+	dir := f.t.TempDir()
+	log := filepath.Join(dir, "commands")
+	script := "#!/bin/sh\necho \"$*\" >> '" + log + "'\n"
+	n := 0
+	for address, text := range answers {
+		n++
+		file := filepath.Join(dir, fmt.Sprintf("answer%d", n))
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+		script += fmt.Sprintf("if [ \"$1\" = import ]; then for a in \"$@\"; do if [ \"$a\" = '%s' ]; then cat '%s' >&2; exit 1; fi; done; fi\n", address, file)
+	}
+	script += "exec '" + f.bin + "' \"$@\"\n"
+	f.bin = filepath.Join(dir, "engine")
+	if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	return func() []string {
+		data, _ := os.ReadFile(log)
+		os.Remove(log)
+		return strings.Split(strings.TrimSpace(string(data)), "\n")
+	}
+}
+
+// readsOnly fails the test if the engine was asked for anything that can
+// change a real resource. It returns the IDs that objects were imported by,
+// by address, and how many plans were made.
+func readsOnly(t *testing.T, commands []string) (imports map[string]string, plans int) {
+	t.Helper()
+	imports = map[string]string{}
+	for _, line := range commands {
+		switch args := strings.Fields(line); {
+		case len(args) == 0:
+		case args[0] == "import":
+			if _, twice := imports[args[len(args)-2]]; twice {
+				t.Errorf("a second import at one address: %s", line)
+			}
+			imports[args[len(args)-2]] = args[len(args)-1]
+		case args[0] == "plan":
+			plans++
+		case args[0] == "apply" && slices.Contains(args, "-refresh-only"):
+		case args[0] == "state" && (args[1] == "pull" || args[1] == "push"):
+		case slices.Contains([]string{"version", "workspace", "init", "show"}, args[0]):
+		default:
+			t.Errorf("the engine was asked to: %s", line)
+		}
+	}
+	return imports, plans
+}
+
+// recoverLogged runs recover on a dead transaction and returns what it
+// printed, too.
+func (f *applyFixture) recoverLogged(id string) (report.Report, string) {
+	f.t.Helper()
+	var log strings.Builder
+	rep, err := Recover(ctx, RecoverOptions{
+		Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Log: &log, Now: func() time.Time { return time.Now().Add(10 * time.Minute) },
+	})
+	if err != nil {
+		f.t.Fatalf("recover: %v\n%s", err, log.String())
+	}
+	return rep, log.String()
+}
+
+// logged returns what the log has about a transaction: its entry in the
+// registry, its journal, and the records of its writes.
+func (f *applyFixture) logged(id string) (registered, history string) {
+	f.t.Helper()
+	events, err := f.c.Events(ctx, id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	writes, err := f.c.Writes(ctx, id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	reg, _, err := f.c.Load(ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return string(must(json.Marshal(reg))), string(must(json.Marshal([]any{events, writes})))
+}
+
+// DESIGN.md 13.7: a create without a recorded end, of a type that has a
+// natural key and an import ID. The object exists: recover finds it by the ID
+// that the template gives, and nothing is left to a person.
+func TestRecoverLooksForWhatWasBeingCreated(t *testing.T) {
+	f := newApplyFixture(t)
+	f.commit(map[string]string{policyFile: lookupPolicy("found-{input}")})
+	// d is replaced by an object of the same name.
+	f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": `resource "terraform_data" "d" {
+  input            = "d0"
+  triggers_replace = "again"
+}`})
+	opt := f.options("pr")
+	opt.Coordinator = &lossy{Coordinator: f.c, lost: []string{"terraform_data.bad", "terraform_data.d"}}
+	id := f.dies(opt)
+	created := createdID(t, f.c, id, "terraform_data.ok")
+	events, err := f.c.Events(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := journal(events); !j["terraform_data.bad"].doubt || !j["terraform_data.d"].doubt || j["terraform_data.ok"].doubt {
+		t.Fatalf("the journal: %+v", j)
+	}
+
+	commands := f.answering(nil)
+	rep, log := f.recoverLogged(id)
+	if rep.Result != report.NeedsAttention || rep.Transaction.Status != "PARTIAL" || len(rep.Findings) != 1 || rep.Findings[0].Code != "PARTIAL_APPLY" ||
+		f.status(id) != registry.Partial {
+		t.Fatalf("%+v %+v\n%s", rep, rep.Findings, log)
+	}
+	// The object in doubt is in the state, found by the ID of the template.
+	// So is the one whose creation ended: its type is not imported by the ID
+	// that the journal has.
+	if got := f.attribute("bad", "id"); got != "found-bad1" {
+		t.Errorf("bad has ID %q", got)
+	}
+	if got := f.attribute("ok", "id"); got != "found-ok1" || got == created {
+		t.Errorf("ok has ID %q, and the journal has %q", got, created)
+	}
+	// Recover changed no real resource: it read, and it imported.
+	imports, _ := readsOnly(t, commands())
+	if want := map[string]string{"terraform_data.bad": "found-bad1", "terraform_data.ok": "found-ok1"}; !reflect.DeepEqual(imports, want) {
+		t.Errorf("imported %v, want %v", imports, want)
+	}
+	// d has the planned name in the state already: at most one object has
+	// it, so no other can be behind the create.
+	for name, w := range f.recorded(id) {
+		if w.Outcome != "applied" || w.AfterDigest != f.digest(name) || w.AfterDigest == "" {
+			t.Errorf("%s: recorded %+v, the state has %q", name, w, f.digest(name))
+		}
+	}
+	// The journal keeps what it has, and an import ID is in no log, report,
+	// or message.
+	if after, err := f.c.Events(ctx, id); err != nil || !reflect.DeepEqual(after, events) {
+		t.Errorf("the journal changed: %+v, %v", after, err)
+	}
+	registered, history := f.logged(id)
+	for where, text := range map[string]string{"the registry": registered, "the log": history, "the report": string(must(json.Marshal(rep))), "the output": log} {
+		if strings.Contains(text, "found-") {
+			t.Errorf("%s has an import ID: %s", where, text)
+		}
+	}
+	if !strings.Contains(log, "terraform_data.bad exists") {
+		t.Errorf("the output does not say what was found: %s", log)
+	}
+
+	// The retry finishes the same transaction and creates nothing.
+	again := f.apply(f.options("pr"))
+	if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+		t.Fatalf("%+v %+v", again, again.Findings)
+	}
+	for _, w := range again.Writes {
+		if w.Action == "create" {
+			t.Errorf("the retry creates %s", w.Address)
+		}
+	}
+	if got := f.state(); f.attribute("bad", "id") != "found-bad1" || !strings.Contains(got, "ok=ok1") || !strings.Contains(got, "bad=bad1") {
+		t.Errorf("state: %s, bad has ID %q", got, f.attribute("bad", "id"))
+	}
+}
+
+// The object was never created. The engine says of the import that there is
+// no such object, and that is certain: nothing is left to a person, nothing
+// is imported, and the retry creates the object, once.
+func TestRecoverFindsThatNothingWasCreated(t *testing.T) {
+	f := newApplyFixture(t)
+	f.commit(map[string]string{policyFile: lookupPolicy("found-{input}")})
+	f.branch("pr", map[string]string{"new.tf": twoNew})
+	opt := f.options("pr")
+	opt.Coordinator = &lossy{Coordinator: f.c, lost: []string{"terraform_data.bad"}}
+	id := f.dies(opt)
+
+	commands := f.answering(map[string]string{"terraform_data.bad": f.noObject("terraform_data.bad")})
+	rep, log := f.recoverLogged(id)
+	if rep.Transaction.Status != "PARTIAL" || len(rep.Findings) != 1 || rep.Findings[0].Code != "PARTIAL_APPLY" ||
+		!slices.Contains(rep.Findings[0].Addresses, "terraform_data.bad") || f.status(id) != registry.Partial {
+		t.Fatalf("%+v %+v\n%s", rep, rep.Findings, log)
+	}
+	if got := f.attribute("bad", "id"); got != "" {
+		t.Errorf("bad is in the state, with ID %q", got)
+	}
+	if got := f.attribute("ok", "id"); got != "found-ok1" {
+		t.Errorf("ok has ID %q", got)
+	}
+	imports, _ := readsOnly(t, commands())
+	if want := map[string]string{"terraform_data.bad": "found-bad1", "terraform_data.ok": "found-ok1"}; !reflect.DeepEqual(imports, want) {
+		t.Errorf("asked to import %v, want %v", imports, want)
+	}
+	if !strings.Contains(log, "terraform_data.bad does not exist") || strings.Contains(log, "found-") {
+		t.Errorf("the output: %s", log)
+	}
+	// The log says that the write did not happen, not that nobody knows.
+	recorded := f.recorded(id)
+	if w := recorded["bad"]; w.Outcome != "not_started" || w.AfterDigest != "" || w.BeforeDigest != "" {
+		t.Errorf("bad: recorded %+v", w)
+	}
+	if w := recorded["ok"]; w.Outcome != "applied" || w.AfterDigest != f.digest("ok") {
+		t.Errorf("ok: recorded %+v", w)
+	}
+
+	again := f.apply(f.options("pr"))
+	if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+		t.Fatalf("%+v %+v", again, again.Findings)
+	}
+	var creates []string
+	for _, w := range again.Writes {
+		if w.Action == "create" {
+			creates = append(creates, w.Address)
+		}
+	}
+	if !reflect.DeepEqual(creates, []string{"terraform_data.bad"}) {
+		t.Errorf("the retry creates %v", creates)
+	}
+	// The new object has an ID of its own: it was created, not imported.
+	if got := f.attribute("bad", "id"); got == "" || got == "found-bad1" || got != createdID(t, f.c, id, "terraform_data.bad") {
+		t.Errorf("bad has ID %q", got)
+	}
+	if w := f.recorded(id)["bad"]; w.Outcome != "applied" || w.AfterDigest != f.digest("bad") || w.BeforeDigest != "" {
+		t.Errorf("bad after the retry: recorded %+v", w)
+	}
+	for _, line := range commands() {
+		if args := strings.Fields(line); args[0] == "import" {
+			t.Errorf("the retry imports: %s", line)
+		}
+	}
+	// Nothing is left to create: the configuration and the state agree.
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "pr")
+	f.land(LandOptions{PRRef: "o/r#pr"})
+	f.run(f.root, engineBinary(t), "plan", "-detailed-exitcode")
+}
+
+// Whatever is not certain stays with a person. None of these is a reason to
+// believe that the object exists, or that it does not.
+func TestRecoverDoesNotGuess(t *testing.T) {
+	f := newApplyFixture(t)
+	f.commit(map[string]string{policyFile: lookupPolicy("{input}")})
+	taken := f.attribute("e", "id")
+	resource := func(name, input string) string {
+		return `resource "terraform_data" "` + name + `" { input = ` + input + " }\n"
+	}
+	f.branch("pr", map[string]string{"new.tf": resource("ok", `"ok1"`) +
+		// The name is not known before the apply.
+		resource("late", "terraform_data.ok.id") +
+		// The name must not be looked at.
+		resource("secret", `sensitive("s3cr3t-name")`) +
+		// The object of that name is in the state already, as e.
+		resource("twin", `"`+taken+`"`) +
+		// The import fails for another reason.
+		resource("broken", `"broken1"`) +
+		// The engine reports a second error beside the missing object.
+		resource("both", `"both1"`) +
+		// The journal says that the object was created, and none is found.
+		resource("gone", `"gone1"`),
+		// d is replaced by an object of another name, and the state still has
+		// the old one: it is not the object that was being created.
+		"d.tf": `resource "terraform_data" "d" {
+  input            = "d1"
+  triggers_replace = "again"
+}`,
+	})
+	doubtful := []string{
+		"terraform_data.both", "terraform_data.broken", "terraform_data.d", "terraform_data.gone", "terraform_data.late", "terraform_data.secret", "terraform_data.twin",
+	}
+	opt := f.options("pr")
+	opt.Coordinator = &lossy{Coordinator: f.c, lost: slices.DeleteFunc(slices.Clone(doubtful), func(a string) bool { return a == "terraform_data.gone" }), blank: []string{"terraform_data.gone"}}
+	id := f.dies(opt)
+
+	commands := f.answering(map[string]string{
+		"terraform_data.broken": "\nError: reading the object: AccessDenied: broken1 is not yours\n\n",
+		"terraform_data.both":   f.noObject("terraform_data.both") + "\nError: Failed to save state\n\nThe state lock was lost.\n\n",
+		"terraform_data.gone":   f.noObject("terraform_data.gone"),
+	})
+	rep, log := f.recoverLogged(id)
+	if rep.Result != report.NeedsAttention || len(rep.Findings) != 1 || rep.Findings[0].Code != "IN_DOUBT" ||
+		!reflect.DeepEqual(rep.Findings[0].Addresses, doubtful) || rep.Findings[0].NextActions[0].Action != "ask_human" || f.status(id) != registry.Quarantined {
+		t.Fatalf("%+v %+v\n%s", rep, rep.Findings, log)
+	}
+	// The report says for each what stood in the way, without a value.
+	message := rep.Findings[0].Message
+	for _, want := range []string{
+		"terraform_data.late: its creation began and no end is recorded, and looking for the object gave no certain answer: the ID that its type is imported by could not be made: input is not known before the apply",
+		"terraform_data.secret: its creation began and no end is recorded, and looking for the object gave no certain answer: the ID that its type is imported by could not be made: input is sensitive",
+		"terraform_data.twin: its creation began and no end is recorded, and looking for the object gave no certain answer: the object that was found is in the state already, as terraform_data.e",
+		"terraform_data.broken: its creation began and no end is recorded, and looking for the object gave no certain answer: engine import: exit status 1;",
+		"terraform_data.both: its creation began and no end is recorded, and looking for the object gave no certain answer: engine import: exit status 1;",
+		"terraform_data.gone: its creation began and no end is recorded, and looking for the object gave no certain answer: the journal has the end of its creation, and no object was found.",
+		"terraform_data.d: its creation began and no end is recorded, and looking for the object gave no certain answer: the state has an object at the address, and its input is not the planned one;",
+	} {
+		if !strings.Contains(message, want) {
+			t.Errorf("the report does not say %q:\n%s", want, message)
+		}
+	}
+	// What is known was recovered all the same, and nothing else is in the
+	// state: not the object that was found a second time, either.
+	if got := f.attribute("ok", "id"); got != "ok1" {
+		t.Errorf("ok has ID %q", got)
+	}
+	for _, name := range []string{"both", "broken", "gone", "late", "secret", "twin"} {
+		if got := f.attribute(name, "id"); got != "" {
+			t.Errorf("%s is in the state, with ID %q", name, got)
+		}
+	}
+	asked := commands()
+	if strings.Contains(strings.Join(asked, "\n"), "s3cr3t") {
+		t.Errorf("the engine was given the sensitive value: %v", asked)
+	}
+	imports, _ := readsOnly(t, asked)
+	want := map[string]string{
+		"terraform_data.ok": "ok1", "terraform_data.twin": taken, "terraform_data.broken": "broken1", "terraform_data.both": "both1", "terraform_data.gone": "gone1",
+	}
+	if !reflect.DeepEqual(imports, want) {
+		t.Errorf("asked to import %v, want %v", imports, want)
+	}
+	if got := f.state(); !strings.Contains(got, "d=d0") {
+		t.Errorf("state: %s", got)
+	}
+	recorded := f.recorded(id)
+	if len(recorded) != 8 {
+		t.Errorf("recorded %+v", recorded)
+	}
+	for name, w := range recorded {
+		if want := map[bool]string{true: "applied", false: "in_doubt"}[name == "ok"]; w.Outcome != want {
+			t.Errorf("%s: recorded %+v, want %s", name, w, want)
+		}
+	}
+	// No value of a resource is in the report, the output, or the history of
+	// the transaction: not the sensitive one, and not an ID that an import
+	// was asked for. (The names are in the keys of the reservation, as the
+	// natural key of every write is; the sensitive one is not.)
+	registered, history := f.logged(id)
+	for where, text := range map[string]string{"the log": history, "the report": string(must(json.Marshal(rep))), "the output": log} {
+		for _, value := range []string{"s3cr3t", "broken1", "both1", "gone1", taken} {
+			if strings.Contains(text, value) {
+				t.Errorf("%s has the value %s:\n%s", where, value, text)
+			}
+		}
+	}
+	if strings.Contains(registered, "s3cr3t") {
+		t.Errorf("the registry has the sensitive value: %s", registered)
+	}
+}
+
+// A type that is imported by another ID than the one in the journal, and has
+// no natural key: what was created is imported by the ID of the template,
+// and a create without a recorded end is left to a person, as it is for a
+// type without a rule.
+func TestRecoverImportsByTheIDOfTheType(t *testing.T) {
+	f := newApplyFixture(t)
+	f.commit(map[string]string{policyFile: "version: 1\nrules:\n  - type: terraform_data\n    import_id: \"by-{id}\"\n"})
+	f.branch("pr", map[string]string{"new.tf": twoNew})
+	opt := f.options("pr")
+	opt.Coordinator = &lossy{Coordinator: f.c, lost: []string{"terraform_data.bad"}}
+	id := f.dies(opt)
+	created := createdID(t, f.c, id, "terraform_data.ok")
+
+	commands := f.answering(nil)
+	rep, log := f.recoverLogged(id)
+	fd := rep.Findings[0]
+	if rep.Result != report.NeedsAttention || fd.Code != "IN_DOUBT" || strings.Join(fd.Addresses, " ") != "terraform_data.bad" || f.status(id) != registry.Quarantined {
+		t.Fatalf("%+v %+v\n%s", rep, rep.Findings, log)
+	}
+	if !strings.Contains(fd.Message, "terraform_data.bad: its creation began and no end is recorded.") || strings.Contains(fd.Message, "looking for") {
+		t.Errorf("the report: %s", fd.Message)
+	}
+	if got := f.attribute("ok", "id"); got != "by-"+created || f.attribute("bad", "id") != "" {
+		t.Errorf("state: ok has ID %q, the journal has %q; bad has ID %q", got, created, f.attribute("bad", "id"))
+	}
+	// Nothing was looked for, and the template needs no planned value: the
+	// only plan is the one that says what is left of the change.
+	imports, plans := readsOnly(t, commands())
+	if want := map[string]string{"terraform_data.ok": "by-" + created}; !reflect.DeepEqual(imports, want) || plans != 1 {
+		t.Errorf("imported %v, want %v; %d plans", imports, want, plans)
+	}
+	recorded := f.recorded(id)
+	if recorded["bad"].Outcome != "in_doubt" || recorded["ok"].Outcome != "applied" {
+		t.Errorf("recorded %+v", recorded)
 	}
 }
 

@@ -435,6 +435,67 @@ in the repository.`, stdout, stderr)
 	})
 }
 
+func rollback(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	c := newCommand("rollback", `rollback [options] <transaction>
+
+Undoes what a transaction wrote, as a transaction of its own: it applies the
+configuration that the base branch has without the change of the transaction,
+with the reservation and the approval of any apply. Without -digest and
+-auto-approve it plans the rollback and shows it, with the digest to approve.
+
+It refuses while a later transaction reads or changes what the transaction
+wrote: roll those back first, the newest first. It refuses a write that cannot
+be undone, and one that can only be undone with a loss unless -accept-loss
+names it.
+
+If the base branch has the change, the report names a commit, the base branch
+without the change, which the base branch then needs. A transaction that is
+applied and not merged is taken over with its reservation, and the base branch
+is applied as it is. Afterwards the report says what is not in the state as it
+was before the transaction. The rollback keeps its reservation until "tfbraid
+land".
+
+Run it in the initialized root module. The commits of the transaction must be
+in the repository.`, stdout, stderr)
+	opt := tx.RollbackOptions{Log: stderr}
+	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
+	c.flags.StringVar(&opt.Base, "base", "HEAD", "`commit` of the base branch as it is now")
+	c.engine(&opt.Engine)
+	c.inputs(&opt.Inputs, nil)
+	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan of the rollback has this `digest`, as an earlier run printed it: the plan that was approved")
+	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan of the rollback is now")
+	c.flags.Func("accept-loss", "undo the write of this resource `address` although that loses something, such as the data or the ID of an object "+
+		"that is created again; may be given more than once", func(address string) error {
+		opt.AcceptLoss = append(opt.AcceptLoss, address)
+		return nil
+	})
+	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
+	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
+	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
+	actor := c.flags.String("actor", "human:"+name, "who asks, as `kind:name` with kind human, agent, or system")
+	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
+		if len(rest) != 1 {
+			return report.Report{}, errors.New("name the transaction")
+		}
+		opt.TxID = rest[0]
+		kind, who, _ := strings.Cut(*actor, ":")
+		if who == "" {
+			return report.Report{}, fmt.Errorf("-actor %q: want kind:name, such as agent:claude", *actor)
+		}
+		opt.Actor = registry.Actor{Kind: kind, Name: who}
+		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
+			return report.Report{}, err
+		}
+		store, err := c.coordinator(ctx, false, true)
+		if err != nil {
+			return report.Report{}, err
+		}
+		defer store.Close()
+		opt.Coordinator = store
+		return tx.Rollback(ctx, opt)
+	})
+}
+
 func reconcile(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := newCommand("reconcile", `reconcile [options]
 

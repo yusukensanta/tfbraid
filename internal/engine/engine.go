@@ -271,11 +271,45 @@ func (d *Dir) Refresh(ctx context.Context, targets []string) error {
 	return err
 }
 
+// ErrNoObject is the error of an import whose provider found no real object
+// with the given ID.
+var ErrNoObject = errors.New("no real object has this ID")
+
 // Import adds the real object with the given ID to the state, at an address
-// that the configuration has and the state has not.
+// that the configuration has and the state has not. It changes no real
+// object. If the provider reports that there is no such object, the error is
+// ErrNoObject; any other failure says nothing about whether one exists.
 func (d *Dir) Import(ctx context.Context, address, id string) error {
 	_, err := d.run(ctx, "import", "-input=false", "-no-color", lockTimeout, address, id)
+	var failed *Error
+	var exit *exec.ExitError
+	if errors.As(err, &failed) && errors.As(failed.Err, &exit) && exit.ExitCode() == 1 && noObject(failed.Output) {
+		return fmt.Errorf("%w: %w", ErrNoObject, err)
+	}
 	return err
+}
+
+// noObjectSummary is how Terraform and OpenTofu, from 1.6 to the newest
+// tested, head the one error of an import whose provider prepared the import
+// and then, reading the object, found none. The text below it differs between
+// versions and is wrapped to a width, so it is not looked at.
+const noObjectSummary = "Error: Cannot import non-existent remote object"
+
+// noObject reports whether the output of a failed import says that the object
+// does not exist, and nothing else: with a second error beside it, or with
+// any other error, nobody knows.
+func noObject(output string) bool {
+	errors, found := 0, false
+	for line := range strings.Lines(output) {
+		// The engines draw a bar in front of a message when they think that
+		// someone is watching.
+		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "│"))
+		if strings.HasPrefix(line, "Error: ") {
+			errors++
+			found = found || line == noObjectSummary
+		}
+	}
+	return found && errors == 1
 }
 
 // StatePush replaces the state in the backend with the given file. The engine

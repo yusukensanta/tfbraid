@@ -201,28 +201,42 @@ func TestCrashDuringApply(t *testing.T) {
 		// How recover must say the writes went. The engine works on several
 		// resources at once, so only some are certain.
 		outcomes map[string]string
+		// found: the policy says how to look for an object of the type, and
+		// this is the ID under which recover must find the one of ok.
+		found string
 	}{
 		// Nothing was done, so the lease frees the footprint by itself.
-		{"apply:reserved", registry.Reserved, false, "RELEASED", false, nil},
-		{"apply:applying", registry.Applying, false, "PARTIAL", false, all("not_started")},
+		{"apply:reserved", registry.Reserved, false, "RELEASED", false, nil, ""},
+		{"apply:applying", registry.Applying, false, "PARTIAL", false, all("not_started"), ""},
 		// They began, and reading them again shows that they did not get there.
-		{"apply:apply_start:update", registry.Applying, false, "PARTIAL or IN_DOUBT", false, map[string]string{"d": "failed"}},
-		{"apply:apply_start:delete", registry.Applying, false, "PARTIAL or IN_DOUBT", false, map[string]string{"f": "failed"}},
+		{"apply:apply_start:update", registry.Applying, false, "PARTIAL or IN_DOUBT", false, map[string]string{"d": "failed"}, ""},
+		{"apply:apply_start:delete", registry.Applying, false, "PARTIAL or IN_DOUBT", false, map[string]string{"f": "failed"}, ""},
 		// Nobody can tell whether the object exists.
-		{"apply:apply_start:create", registry.Applying, false, "IN_DOUBT", false, map[string]string{"ok": "in_doubt"}},
-		{"apply:apply_complete:create", registry.Applying, false, "PARTIAL", true, map[string]string{"ok": "applied"}},
+		{"apply:apply_start:create", registry.Applying, false, "IN_DOUBT", false, map[string]string{"ok": "in_doubt"}, ""},
+		// Unless the policy tells how to look: the type has a natural key and
+		// an import ID. terraform_data has no real object, so whatever is
+		// looked for is found, and the retry creates nothing.
+		{"apply:apply_start:create", registry.Applying, false, "PARTIAL", false, map[string]string{"ok": "applied"}, "ok1"},
+		{"apply:apply_complete:create", registry.Applying, false, "PARTIAL", true, map[string]string{"ok": "applied"}, ""},
 		// The journal has an end for each of them.
-		{"apply:applied", registry.Applying, false, "PARTIAL", true, all("applied")},
+		{"apply:applied", registry.Applying, false, "PARTIAL", true, all("applied"), ""},
 		// The state has everything; only the log is behind.
-		{"apply:pushed", registry.Applying, true, "COMMITTED", true, all("applied")},
-		{"advance:APPLIED", registry.Applied, true, "COMMITTED", true, all("applied")},
+		{"apply:pushed", registry.Applying, true, "COMMITTED", true, all("applied"), ""},
+		{"advance:APPLIED", registry.Applied, true, "COMMITTED", true, all("applied"), ""},
 		// The log has everything. The footprint stays until the landing.
-		{"advance:COMMITTED", registry.Committed, true, "", true, nil},
+		{"advance:COMMITTED", registry.Committed, true, "", true, nil, ""},
 	}
 	for _, tt := range tests {
-		t.Run(tt.point, func(t *testing.T) {
+		name := tt.point
+		if tt.found != "" {
+			name += ", looked for"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newApplyFixture(t)
+			if tt.found != "" {
+				f.commit(map[string]string{policyFile: lookupPolicy("{input}")})
+			}
 			f.change()
 			before := f.state()
 			f.killedAt(crashRun{Op: "apply", Point: tt.point, Head: "pr", PR: "o/r#pr"})
@@ -250,7 +264,7 @@ func TestCrashDuringApply(t *testing.T) {
 					t.Errorf("%s: recorded %+v, the state has %q", name, w, f.digest(name))
 				}
 			}
-			created := ""
+			created := tt.found
 			if tt.sameObject {
 				created = createdID(t, f.c, tx.ID, "terraform_data.ok")
 			}
@@ -369,4 +383,23 @@ func TestCrashDuringRecover(t *testing.T) {
 			f.check("pr", created)
 		})
 	}
+}
+
+// Recover dies when it has found the object of a create without a recorded
+// end, and before it has committed anything. What it imported was in a
+// private state. The next run looks again.
+func TestCrashWhileRecoverLooksForAnObject(t *testing.T) {
+	f := newApplyFixture(t)
+	f.commit(map[string]string{policyFile: lookupPolicy("{input}")})
+	f.change()
+	f.killedAt(crashRun{Op: "apply", Point: "apply:apply_start:create", Head: "pr", PR: "o/r#pr"})
+	id := f.onlyTx().ID
+	f.killedAt(crashRun{Op: "recover", Point: "recover:imported", TxID: id, Later: later})
+	if tx := f.onlyTx(); tx.Status != registry.Quarantined || tx.Epoch != 2 || f.attribute("ok", "id") != "" {
+		t.Fatalf("after the crash: %s, epoch %d, ok has ID %q", tx.Status, tx.Epoch, f.attribute("ok", "id"))
+	}
+	if w := f.finish(id, "pr", "PARTIAL")["ok"]; w.Outcome != "applied" {
+		t.Errorf("ok after recover: recorded %+v", w)
+	}
+	f.check("pr", "ok1")
 }

@@ -34,6 +34,13 @@ func TestMain(m *testing.M) {
 		fmt.Println(`{"type":"diagnostic","diagnostic":{"severity":"warning","summary":"Old"}}`)
 		fmt.Println(`{"type":"diagnostic","diagnostic":{"severity":"error","summary":"Bad","detail":"Very","range":{"filename":"a.tf","start":{"line":7}}}}`)
 		fmt.Println("panic: oh")
+	case "says":
+		// What an engine prints when an import fails, and how it ends.
+		fmt.Println(`x.y: Importing from ID "the-id"...`)
+		fmt.Fprint(os.Stderr, os.Getenv(fakeEnv+"_SAYS"))
+		if os.Getenv(fakeEnv+"_STATUS") == "2" {
+			os.Exit(2)
+		}
 	case "slow":
 		interrupted := make(chan os.Signal, 1)
 		signal.Notify(interrupted, os.Interrupt)
@@ -168,6 +175,93 @@ func TestCancelLetsTheEngineCleanUp(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(d.Path, "cleaned-up")); err != nil {
 		t.Error("the engine was killed")
+	}
+}
+
+// What the engines print on standard error, before they end with status 1,
+// when the provider of an import has prepared it and then finds no object
+// with the ID. Captured in December 2026 with a provider that was written for
+// the purpose, whose objects are files: `import -input=false -no-color
+// -lock-timeout=5m probe_thing.x alpha`, with no file alpha.
+const (
+	// Terraform 1.6.6, 1.15.9, 1.16.7, and 1.17.3 print the same.
+	noObjectTerraform = `
+Error: Cannot import non-existent remote object
+
+While attempting to import an existing object to "probe_thing.x", the
+provider detected that no object exists with the given id. Only pre-existing
+objects can be imported; check that the id is correct and that it is
+associated with the provider's configured region or endpoint, or use
+"terraform apply" to create a new remote object for this resource.
+
+`
+	// OpenTofu 1.6.3 and 1.11.14.
+	noObjectOpenTofu = `
+Error: Cannot import non-existent remote object
+
+While attempting to import an existing object to "probe_thing.x", the
+provider detected that no object exists with the given id. Only pre-existing
+objects can be imported; check that the id is correct and that it is
+associated with the provider's configured region or endpoint, or use "tofu
+apply" to create a new remote object for this resource.
+
+`
+	// OpenTofu 1.12.13 and 1.13.11.
+	noObjectOpenTofuIdentity = `
+Error: Cannot import non-existent remote object
+
+While attempting to import an existing object to "probe_thing.x", the
+provider detected that no object exists with the given id or identity. Only
+pre-existing objects can be imported; check that the id or identity is
+correct and that it is associated with the provider's configured region or
+endpoint, or use "tofu apply" to create a new remote object for this
+resource.
+
+`
+	// The same engines, for an address that the state has already.
+	alreadyManaged = `
+Error: Resource already managed by Terraform
+
+Terraform is already managing a remote object for probe_thing.y. To import to
+this address you must first remove the existing object from the state.
+
+`
+)
+
+// An import that finds no object says so apart from every other failure:
+// recover takes it for the proof that a create did not happen (DESIGN.md
+// 13.7), so nothing else may pass for it.
+func TestImportReportsThatThereIsNoObject(t *testing.T) {
+	framed := "╷\n│ Error: Cannot import non-existent remote object\n│ \n│ While attempting to import an existing object to \"x.y\", the provider\n│ detected that no object exists with the given id.\n╵\n"
+	tests := []struct {
+		name, says, status string
+		want               bool
+	}{
+		{"Terraform", noObjectTerraform, "1", true},
+		{"OpenTofu", noObjectOpenTofu, "1", true},
+		{"OpenTofu with identities", noObjectOpenTofuIdentity, "1", true},
+		{"with the frame of a terminal", framed, "1", true},
+		{"after a warning", "\nWarning: Provider development overrides are in effect\n\nThe following overrides are set.\n" + noObjectTerraform, "1", true},
+
+		{"the address is in the state", alreadyManaged, "1", false},
+		{"a second error beside it", noObjectTerraform + "\nError: Failed to save the state\n\nThe lock was lost.\n", "1", false},
+		{"twice, which no import of one object prints", noObjectTerraform + noObjectTerraform, "1", false},
+		{"another status", noObjectTerraform, "2", false},
+		{"the words in the text of another error", "\nError: Cannot import\n\nThe provider said: Error: Cannot import non-existent remote object\n", "1", false},
+		{"the words as the start of a longer heading", "\nError: Cannot import non-existent remote object types\n", "1", false},
+		{"an error of the provider", "\nError: reading IAM Role (alpha): couldn't find resource\n\n", "1", false},
+		{"nothing printed", "", "1", false},
+	}
+	for _, tt := range tests {
+		d := openFake(t, "says", fakeEnv+"_SAYS="+tt.says, fakeEnv+"_STATUS="+tt.status)
+		err := d.Import(context.Background(), "x.y", "the-id")
+		var failed *Error
+		if !errors.As(err, &failed) || !strings.Contains(failed.Output, "Importing from ID") {
+			t.Fatalf("%s: err = %#v", tt.name, err)
+		}
+		if got := errors.Is(err, ErrNoObject); got != tt.want {
+			t.Errorf("%s: no object: %t, want %t\n%v", tt.name, got, tt.want, err)
+		}
 	}
 }
 

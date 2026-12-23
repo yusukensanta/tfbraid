@@ -7,15 +7,15 @@ This document describes the design, and not all of it is built. As of December
 
 | Part | Sections | Status |
 |---|---|---|
-| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. Not built: the cache of the base plan. Known gap: a change that the base branch also plans can be left out ([#66](https://github.com/yusukensanta/tfbraid/issues/66)) |
+| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. Not built: the cache of the base plan. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. Not followed: the `depends_on` of a module call |
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
 | Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
-| Recover | 13.7 | Built for what the journal identifies, and it records how each write went. A refused push keeps no state on disk and is recovered like a crash; what only the private state knew is then lost ([#71](https://github.com/yusukensanta/tfbraid/issues/71)). Lookup by natural key is not |
-| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile` |
+| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk and is recovered like a crash; what only the private state knew is then lost ([#71](https://github.com/yusukensanta/tfbraid/issues/71)). The built-in rules name no import IDs yet |
+| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback` |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
-| Rollback | 3.5, 13.8 | Not built. The report and the log carry the rollback class, from the action and the policy (`stores_data`, `one_way`, `rollback`), and `irreversible` for writes with a provisioner |
+| Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. Tested with the built-in resource only. Not built: dependents by real object, undoing side effects, the action |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, reports where the configuration differs, names the likely cause by position in the log, and records a verification. Not built: opening a repair pull request, a command that applies the base branch, settling outputs after a repair, metrics, strict mode |
 | `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is not built |
 | Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Both coordinators store `tx_writes` and `verifications`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`. `tx_api_calls` needs the proxy |
@@ -86,7 +86,8 @@ The diff between base and head is the only declaration. Two sources read it:
   the same state snapshot with `-refresh=false`. Changes in the head plan that
   are not in the base plan belong to this PR **[A3]**. This needs no HCL
   evaluator of our own and sees through modules, `for_each`, and non-tf inputs
-  such as `file()` **[A4]**.
+  such as `file()` **[A4]**. Where both plans leave a value open until the
+  apply, they cannot show whose change it is, and the HCL diff decides (13.1).
 - **HCL diff (authoritative for symbols).** Changed variables, locals, module
   calls, files, and resource blocks. A new reader of a local that another PR is changing is
   invisible to the plan difference but conflicts all the same **[A10]**.
@@ -122,7 +123,9 @@ Rollback is a new transaction whose configuration is the base branch with the
 PR's diff reverted. Terraform can only move toward a configuration, so state
 alone cannot be "put back". It passes through the same footprint, verification,
 and reservation steps. The recorded before-digests then prove whether the
-previous state was actually restored. Details: 13.8.
+previous state was actually restored. tfbraid builds that configuration itself
+and names the commit; putting it on the base branch stays a pull request.
+Details: 13.8.
 
 ### 3.6 Reconciliation
 A periodic full plan compares configuration, state, and reality; attributes each
@@ -208,7 +211,7 @@ are in [validation/2026-12-assumptions.md](validation/2026-12-assumptions.md):
 | Conflict detection | Random change pairs over a generated graph; apply in parallel, then full-plan | 0 residual changes for pairs judged disjoint | Passes: 153 of 400 pairs applied in parallel, none with residual changes. Runs on eight engines before every release |
 | Commit protocol | Kill the process at every state transition; run `recover` | No lost instance, no duplicate create | Passes with built-in resources: the process and its engine are killed at 16 points of apply, land, and recover. With a real provider, one kill during a create in the end-to-end test |
 | Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types | Not done: the keys are derived (13.5), but nothing compares them with observed calls |
-| End to end | Two agent PRs on a non-production AWS state: apply, roll one back, reconcile | Clean full plan at the end | Partly: apply, land, and recover against moto, before every release. Not real AWS, and no rollback or reconcile |
+| End to end | Two agent PRs on a non-production AWS state: apply, roll one back, reconcile | Clean full plan at the end | Partly: apply, land, recover, and reconcile against moto before every release, and once on a real AWS account (docs/validation). Rollback is tested with built-in resources only |
 
 The second row is the design's central claim. A small model of the rule passes
 (`spikes/footprint-model`), and the implementation is tested against the engines
@@ -258,7 +261,7 @@ stateDiagram-v2
     QUARANTINED --> PARTIAL: recover, some missing
     PARTIAL --> RESERVED: retry
     PARTIAL --> LANDED: superseded by rollback
-    COMMITTED --> LANDED: PR merged
+    COMMITTED --> LANDED: PR merged, or superseded by rollback
     LANDED --> [*]
     ABORTED --> [*]
 ```
@@ -334,12 +337,15 @@ sequenceDiagram
     alt dependent tx exists
         TB-->>OP: DEPENDENT_TX (list, newest first)
     else none
-        TB->>TB: config = base branch with PR X reverted
-        TB->>TB: discover, verify, classify
-        alt lossy or irreversible writes
+        TB->>L: rollback classes of the recorded writes of X
+        alt an irreversible write
+            TB-->>OP: NOT_REVERSIBLE (refused, whatever the options)
+        else a lossy write without --accept-loss
             TB-->>OP: NOT_REVERSIBLE (needs explicit consent)
-        else reversible
-            TB->>L: reserve as a new tx
+        else reversible, or every loss accepted
+            TB->>TB: config = base branch with PR X reverted
+            TB->>TB: discover, verify
+            TB->>L: reserve as a new tx, with what X still holds
             TB->>API: apply
             TB->>ST: commit
             TB->>TB: compare result with before-digests of X
@@ -347,6 +353,10 @@ sequenceDiagram
         end
     end
 ```
+
+The classes are those that the apply of X recorded (13.3), so they are known
+before anything is planned. An irreversible write is refused always; a lossy
+one needs consent for its address: 13.8.
 
 ### 8.5 Reconciliation
 
@@ -506,18 +516,63 @@ text merge conflict is reported with `rebase` as the next action.
 **Writes.**
 1. In a private workspace, plan base and head with `-refresh=false`. The base
    plan is cached by commit and log position and shared by all PRs.
-2. Δ = head changes that differ from the base plan's change at that address.
+2. Δ = head changes that differ from the base plan's change at that address,
+   and those that both plans show alike but whose result this change can
+   alter. Below: "Alike in both plans".
 3. Plan head again with refresh, passing Δ as `-target`. Its non-no-op changes
    are the write set W. Refresh is limited to the targets and their upstream.
-4. A write in W but not in Δ is labelled `pending` if it is also in the base
-   plan and `drift` otherwise. If a known transaction owns a pending write, wait
-   for it. Otherwise it joins W, is shown in the plan comment, and is covered by
-   the approval.
+4. A write in Δ is labelled `diff`. A write in W but not in Δ is labelled
+   `pending` if it is also in the base plan and `drift` otherwise. If a known
+   transaction owns a pending write, wait for it. Otherwise it joins W, is
+   shown in the plan comment, and is covered by the approval. A change that
+   both plans show alike and that step 2 puts into Δ is `diff`: it is applied
+   with the values of this change. What a retry keeps (13.7) is a target like
+   Δ and has the label that this step gives it outside Δ.
 5. If the refresh in step 3 changed a value that step 1 had read from cached
    state, repeat from step 1 on the refreshed private state, because a
    downstream resource may now change too. Below: "The repeat of step 5".
 6. A resource whose block changed but whose plan is a no-op also joins W. Its
    definition differs, so another transaction's view of it is out of date.
+
+**Alike in both plans.** Two changes of one address are the same when their
+actions, planned values, the marks of what is not known yet, the paths that
+force a replacement, and the import are equal. Equal plans are not equal
+results: a value that is not known yet compares equal to any other that is not
+known. The base branch can have a change that is not applied, say to `a`. Then
+`b`, which reads `a`, is planned with a value that is not known, by base and
+head alike, also when the pull request rewrote the expression of `b`. Left
+out of Δ, `b` would not be applied, the transaction would end COMMITTED, and
+the report would say that the change is in. So a change that both plans have,
+with equal planned values, is in Δ all the same when
+- a part of its planned values is not known before the apply, and
+- the pull request can have changed what that part will be: the block of the
+  resource differs between base and head, or the resource reads a definition
+  or a file that differs, through any chain of locals, variables, module
+  calls with their arguments and outputs, data sources, and other resources.
+
+"Differs" is what step 6 and the symbol keys go by: the digest of a block or
+definition without comments and layout, the call of a module, the value of a
+root variable, and the files that the pull request changed. The chain is found
+as under "How references are found", and here it goes on through a resource
+into what the block of that resource reads, and from an argument of a module
+call into the `for_each` and `count` of the call, where `each.value` comes
+from.
+- A change whose planned values are all known and equal stays the base
+  branch's, whatever the configuration says: applying it gives the same result
+  with and without the pull request.
+- The rule asks neither which attribute is not known nor whether the part
+  that differs reaches it. So it can take in a change that waits on the base
+  branch for a reason of its own. That is the safe side: the change is applied
+  with the values of the head configuration, the plan lists it as `diff`, and
+  the approval covers it. A change that stays out is applied by whoever
+  applies the base branch.
+- The change of the base branch that such a target depends on, `a` above,
+  comes along through the plan of step 3 and keeps the label `pending`.
+- Nothing leaves Δ by this rule. A change that the base plan lacks, or has
+  with other values, is in Δ as before.
+- Not followed: the `depends_on` of a module call. A data source in such a
+  module is read late, and its result can depend on a resource that nothing
+  refers to otherwise.
 
 **The repeat of step 5.** The plans of step 1 trust the state. The plan of step
 3 reads the real objects, and the engine lists those that differ from the state
@@ -547,7 +602,10 @@ until reconciliation. Then steps 1 to 4 run again on the private state.
 - A later round keeps the targets of the earlier ones. With the refreshed
   state the base plan can change a resource, too; what reads it is then planned
   with a value that is not known yet in base and head alike, and a change of the
-  pull request would look like the base's.
+  pull request would look like the base's. The rule of "Alike in both plans"
+  finds such a change by the configuration. A round that found it by its
+  values is the better witness, so the targets are kept as well, with the
+  label `diff`.
 - A write that brings a changed object back is in the base plan after the
   refresh. It keeps the label `drift`.
 - A whole-state change is not repeated. Its plan of step 3 covers every
@@ -739,6 +797,13 @@ makes once it has read the real objects again:
   event for it;
 - `in_doubt` for what recover reports as IN_DOUBT, whatever the plan says.
 
+Where recover looked for the object of a create without a recorded end and
+got a certain answer (13.7), that answer stands in for what the journal
+lacks. An object that exists counts as the end of the create, so the outcome
+is `applied`. One that does not exist counts as a create that never began: the
+outcome is `not_started`, or `failed` for a replacement whose delete ran,
+which is one half of a replacement. The journal itself keeps what it has.
+
 If the plan cannot be made, the journal decides alone, as it does for an apply:
 a start without an end is then `in_doubt`. The journal of a retried transaction
 has the events of every attempt, so an error of an earlier attempt counts as
@@ -837,6 +902,11 @@ rules:
       - { attributes: [zone_id, name, type], as: aws_route53_record, mode: w }
   - type: aws_iam_role
     natural_key: [name]          # two creates with one name collide
+    import_id: "{name}"          # and recover finds a role by its name
+  - type: aws_iam_role_policy_attachment
+    touches:
+      - { attribute: role, as: aws_iam_role, mode: c }
+    import_id: "{role}/{policy_arn}"   # its id is not what it is imported by
   - type: aws_s3_bucket
     natural_key: [bucket]
     stores_data: true            # a delete loses what the bucket holds
@@ -856,12 +926,40 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
 | `one_way` | Attributes whose update cannot be undone. An update that changes one of them, or may change one, is irreversible |
 | `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
+| `import_id` | The ID by which the engine imports an object of the type, as a template: `{path}` stands for the value of the attribute at that path, and everything else is taken as written, as in `"{name}"` or `"{bucket}/{key}"`. `recover` imports by it (13.7). Without the field an object is imported by the ID that the apply reported for it |
 
 An attribute path is names joined by dots, with a number for an element of a
 list: `vpc_id`, `vpc_config.0.vpc_id`. A path must fit the planned object of
 the type. If the object has no attribute of that name, or has an object where
 the path ends, the write gets no keys and the change takes the whole state
 (13.5): a mistyped path must not pass for a parent that is not set.
+
+**The import ID** is for `recover` alone (13.7), which uses it in two ways.
+An object that an apply created is imported by the template of its type
+instead of the ID in the journal, because many types are not imported by
+their `id`. And for a type that has a `natural_key` too, the template is how
+recover looks for an object whose creation was cut off. The two fields
+together say more than either: that an object which the import ID finds is
+the only one with these values, so it is the one that the create was to make.
+Both must therefore come from what the provider documents for the type: the
+natural key is what the cloud keeps unique, and the import ID finds an object
+by exactly that.
+
+The template is filled in with the values that a plan of the applied
+configuration has for the object, and with the ID from the journal for the
+attribute that the journal names, which is `id` for nearly every type and
+which no plan knows before the object exists. Only a single value that is
+there can stand in a template. A value that the plan does not know, that it
+marks sensitive, or that is null or empty, an attribute that the planned
+object does not have, and a list or an object leave the template unfilled,
+and what recover then does is in 13.7. A template has no way to write a
+brace as text, and it must name at least one attribute: without one, every
+object of the type would have the same ID, which is what a forgotten pair of
+braces looks like.
+
+The field does not change the version of the format. It is optional, and an
+older tfbraid refuses a file that has it, as it refuses every field that it
+does not know.
 
 How an entry becomes a key is in 13.5. Two things follow from it for whoever
 writes rules. `attributes` with one path means the same as `attribute`. And
@@ -905,7 +1003,11 @@ that the repository does not name keep the built-in rule.
 The file is read strictly. An unknown field, a field written twice, a second
 rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
 and a `version` other than 1 are errors that name the line and the rule, and
-the command stops. Skipping a mistyped line, or falling back to the built-in
+the command stops. So is an `import_id` that cannot be read as a template:
+one that is empty or names no attribute, an empty placeholder, something
+other than an attribute path between the braces, a brace that is not closed
+or closes nothing, a dollar sign before a brace, as the configuration
+language writes an expression, and a control character. Skipping a mistyped line, or falling back to the built-in
 policy, would drop a check that the repository relies on without anyone
 noticing. A change of the format that an older tfbraid would misread gets a new
 version number, so that it refuses the file instead.
@@ -946,6 +1048,9 @@ here; what a plan reads is layer 2.
 - The natural key is claimed for every write and not only for a create: an
   update or a delete of the object that has a name must meet a create of that
   name.
+- The natural key has a second use, in `recover` (13.7): because at most one
+  object has its values, an object that is found by them is the one that an
+  interrupted create was to make.
 
 **What the plan does not tell.** A missing key is a conflict that nobody finds,
 so where a key cannot be made, the change takes the whole state (`*`), with a
@@ -1275,17 +1380,123 @@ output's dependencies. If the plan changes no resource, apply it to settle the
 output **[A8b, A8c]**. If it would change one, another transaction is still in
 flight and will settle the output when it lands. Then release.
 
+**Retry.** An apply continues a PARTIAL transaction: the one that it is given
+by ID, and else the PARTIAL one of the pull request. It plans again, on a state
+that has what the earlier attempt did, and Δ of 13.1 alone no longer tells
+what is left to do. A creation that failed left an object that is marked, and
+every plan replaces it, the plan of the base branch too if the base
+configuration has the resource. With that replacement in both plans, what
+reads the object is planned alike in both, with a value that is not known.
+None of it would be in Δ, and the retry would end COMMITTED with the readers
+at their old values. So a retry keeps, as targets beside Δ:
+- every address that an earlier attempt recorded as a write (`tx_writes`,
+  13.3) and that the head plan still changes, also when the base plan has the
+  same change;
+- every address that the head plan changes and that reads such an address,
+  through the chains of 13.1, "Alike in both plans". Whether the value that
+  it reads changes is not asked.
+
+An address that no plan changes any more is done, and its row stays as it is
+(13.3). What is kept has the label of 13.1 step 4: `diff` if it is in Δ, by
+its values or by the rule "Alike in both plans", and else `pending`, because
+the base plan has the same change, or `drift`. A PARTIAL transaction without
+rows is taken by the addresses that it holds for writing. If the rows cannot
+be read, nothing is planned.
+
+`plan` does the same for a pull request that has a PARTIAL transaction, so
+that its digest is the digest of the retry. It cannot for a transaction that
+has no pull request and is named to `apply` by ID only: that apply then
+answers PLAN_CHANGED with the digest to approve.
+
 **Recover.** The private state of a lost process is gone, so `recover` works
-from the journal and from reality, and changes no real resource. In a private
+from the journal and from reality, and changes no real resource: it reads
+objects again and imports them, and an import only reads. In a private
 workspace with the configuration that was applied, it reads the written
 instances that the state knows again, which covers updates and deletes whether
-they finished or not; imports each object whose creation ended, by the ID in the
-journal; and commits the result like an apply. A creation without a recorded
-end, or an import that the provider refuses, is IN_DOUBT: the transaction stays
-QUARANTINED and a person decides. Otherwise it becomes COMMITTED if a plan of
-its writes has nothing left to do, and PARTIAL if a retry has to finish it.
-Recover takes the transaction over first, so that the lost process, should it
-only be slow, cannot record an end later.
+they finished or not; imports each object whose creation ended; and commits
+the result like an apply. A creation without a recorded end that recover
+cannot settle, or an import that the provider refuses, is IN_DOUBT: the
+transaction stays QUARANTINED and a person decides. Otherwise it becomes
+COMMITTED if a plan of its writes has nothing left to do, and PARTIAL if a
+retry has to finish it. Recover takes the transaction over first, so that the
+lost process, should it only be slow, cannot record an end later.
+
+An object whose creation ended is imported by the ID in the journal, or, if
+the rule of its type has an `import_id` (13.4), by that template. The policy
+is the one that the change was planned with: that of its base commit (13.5).
+The planned values come from one plan of the written addresses whose type has
+a template, made in the private workspace without a refresh, and only when a
+value is needed that the journal does not have. If the template cannot be
+filled in, the object is IN_DOUBT: its type is not imported by the journalled
+ID, so that one is not tried in its place.
+
+**A creation without a recorded end** may have left an object, and nothing
+knows its ID. Recover looks for it if the rule of the type has both a
+`natural_key` and an `import_id`: the first says that at most one object has
+these values, the second how to find it. It fills in the template from the
+planned values and tries the import in the private workspace.
+- The import succeeds: the object exists. It is committed with the other
+  instances, and the address is not in doubt.
+- The engine says that there is no such object: the create did not happen.
+  The address is not in doubt and stays out of the state, and a retry creates
+  the object.
+- Anything else is IN_DOUBT, as without the rule, and the report says what
+  stood in the way. Recover never guesses.
+
+"No such object" is read narrowly. Terraform and OpenTofu, from 1.6 to the
+newest tested, end such an import with status 1 and exactly one error, headed
+"Cannot import non-existent remote object": the provider has prepared the
+import and then, reading the object, found none. Only that counts, and the
+text below the heading, which differs between versions, is not read. A second
+error beside it, another status, and a provider that reports a missing object
+in words of its own are failures like any other, and say nothing about
+whether the object exists.
+
+These stay IN_DOUBT:
+- A type whose rule lacks one of the two fields, or that has no rule.
+- A template that cannot be filled in (13.4), a plan that cannot be made or
+  that does not create the resource, and an import that fails for any other
+  reason.
+- A creation that was reported as failed, unless the state has its object,
+  marked. Such an object can be incomplete. The engine marks it for
+  replacement in its own state, and an import would bring it back without the
+  mark.
+- An end in the journal that tells no ID, for an object that is then not
+  found. The journal says that it exists, so recover is looking in the wrong
+  place, such as another account or region.
+- An object that is found and whose `id` the state already has at another
+  address of the same type. It existed before the create and belongs there.
+  It was imported into the private state only, and is not committed.
+- An address at which the state has an object, unless every part of that
+  object's natural key has the planned value. Then it is the object of that
+  name, and nothing is in doubt: this is how a second run of recover finds
+  what the first one imported, and how a replacement is settled for a type
+  whose ID is its name. An old object that waits for its replacement has
+  another name and stays in doubt.
+
+What this relies on, and where it ends:
+- The engine and the provider are believed. If recover runs with other
+  credentials or another region than the apply, or reads so soon after the
+  create that the cloud does not show the object yet, it is told that nothing
+  exists. The retry then creates the object again, and the natural key is
+  what stops a second one: the cloud refuses the create, and the transaction
+  ends PARTIAL with nothing overwritten. That is why the import ID alone is
+  not enough to look.
+- An object of that name that existed before the apply, in no state, is
+  taken for the one that was created. The create would have failed on it; the
+  retry now changes it to what the configuration says. A person who looks has
+  the same question to answer, and can see who made the object.
+- An import ID that is made from a template holds planned values, so it is
+  given to the engine and to nothing else (13.10). A sensitive value never
+  enters one. What the engine prints when such an import fails names the ID,
+  so the report has only the command and its status.
+- The answer is not written to the journal. A later run of recover asks
+  again.
+- The template is believed, too. For an object whose creation ended, recover
+  does not compare what the template finds with the ID in the journal: a
+  wrong template that finds another object puts that one into the state.
+  Not built, because the built-in resource that the tests use takes any ID
+  for its own and could not show it.
 
 An apply whose push of the state is refused for good ends the same way, on
 purpose: its private state has every attribute of what it wrote, secrets
@@ -1313,9 +1524,9 @@ doubt, and then releases; `recover -show` only reads.
 | Failure | Detected by | Result |
 |---|---|---|
 | Crash before APPLYING | lease expiry | released automatically |
-| Crash during apply | lease expiry | QUARANTINED; `recover` refreshes journalled IDs, commits, then records how each write went |
-| Create started, no result journalled | `recover` | IN_DOUBT: look up by natural key, else ask a human. Never re-create blindly |
-| Provider error | exit status | PARTIAL; retry or roll back |
+| Crash during apply | lease expiry | QUARANTINED; `recover` reads the written instances again, imports what was created, commits, then records how each write went |
+| Create started, no result journalled | `recover` | Looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
+| Provider error | exit status | PARTIAL; retry, which keeps what the first attempt wrote, or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
 | State backend unreachable at commit | push error | STATE_NOT_COMMITTED: stays APPLIED and reserved, or APPLYING if the apply failed as well. No copy of the private state is kept (13.10). When the lease has run out, `recover` brings the state up to date as after a crash |
@@ -1324,12 +1535,122 @@ doubt, and then releases; `recover -show` only reads.
 
 1. Refuse if a later transaction read or wrote what X wrote (DEPENDENT_TX), and
    list them newest first so that they can be rolled back in order.
-2. Build the base branch with X's diff reverted. If X has not merged yet, use
+2. Refuse if a write of X cannot be undone (NOT_REVERSIBLE): always for an
+   irreversible one, and for a lossy one unless its address is accepted.
+3. Build the base branch with X's diff reverted. If X has not merged yet, use
    the base branch as is.
-3. Run it as an ordinary transaction with `kind: rollback`. If X still holds its
+4. Run it as an ordinary transaction with `kind: rollback`. If X still holds its
    reservation, the rollback takes it over.
-4. Compare resulting instance digests with X's before-digests. Report
+5. Compare resulting instance digests with X's before-digests. Report
    differences such as a new ID after re-creation.
+
+`tfbraid rollback <tx>` does these steps (13.11). What X wrote is what the log
+recorded for it (13.3): the addresses, the rollback classes, and the digests
+from before it. A transaction without such a record is refused as unsupported,
+because nothing says what was there before it: one that an older version
+applied, or the repair of a reconciliation. For a transaction that is ABORTED,
+QUARANTINED, or still being applied, the command ends with an error that says
+what to do first.
+
+**Dependent transactions.** Later is said by the log, not by a clock. Every
+transaction counts unless it released its footprint at or before the log
+position that X read before its snapshot; one that held a conflicting footprint
+while X did cannot exist (13.2), so what is left came after X. Such a
+transaction depends on X if a claim of its footprint conflicts with a write of
+a recorded address of X, with the changed paths that X recorded: any write
+there, a read of the instance, a read of an attribute that X changed, a claim
+on a module or block that holds the address, or the whole state. Writes of X
+that never started do not count. Not counted either:
+- a transaction that is ABORTED: it did nothing;
+- a repair of reconciliation (13.9): it changes no resource, and writes to the
+  state what a real object has become. What an outside change did to a write
+  of X shows as a difference in step 5;
+- a dependent transaction that a rollback has undone, a rollback that is
+  COMMITTED or LANDED, and that rollback with it. A rollback that is itself
+  rolled back undoes nothing, so what it reverted counts again;
+- the rollback of a dependent transaction while it is not done. The dependent
+  one is listed, and rolling that back goes on with it.
+
+A rollback of X itself that is COMMITTED or LANDED wrote what X wrote: a
+second rollback of X is refused with it in the list. The check is made before
+anything is planned, and again in the compare-and-swap that reserves, so that
+a transaction that reserved in between is seen. Only addresses are compared.
+A later transaction that touched the same real object under another address
+(13.5) is no dependent by this check: while it holds its reservation, the
+rollback waits for it like any transaction, and once it has landed, nothing
+stands between the two but the review of the rollback's plan.
+
+**The configuration.** X's diff is what X applied, which is its head merged
+into its base commit as for its plan (13.1), compared with its base commit.
+Taking it out of the base branch is a three-way merge with what X applied as
+the common ancestor, the base commit `-base` on one side, and the base commit
+of X on the other: what `git revert` does with one commit, for a pull request
+of any number of commits, merged in any way. The history of the branches does
+not enter.
+- If the result differs from the base branch, the base branch has the change.
+  The result becomes a commit on top of `-base`, and the rollback is planned
+  as that commit against the base branch. tfbraid writes the commit as an
+  object that no branch or tag names, as every plan writes the tree of its
+  merge, and changes nothing else in the repository. The report names it
+  (`revert_commit`, and the next action of a note `CONFIG_DRIFT`): the base
+  branch needs it, by a pull request or a push, and the rollback lands after
+  that like any apply (13.7). The commit has a fixed author and the date of
+  `-base`, so the same rollback of the same base commit gives the same commit
+  wherever it is built. `recover` of such a rollback needs the commit.
+- If the result is the base branch itself, the base branch does not have the
+  change: X is not merged, or the revert is merged already. The configuration
+  is the base branch as it is. The plan of it is compared (13.1) with the plan
+  of the configuration that has the change, which plays the base: X's diff on
+  `-base`, or if that no longer applies there, what X applied. So the
+  difference is what undoes X, and nothing else that is pending on the base
+  branch. The commit that plays the base has the `.tfbraid/` directory of
+  `-base`: the rules of a plan never come from the change (13.10). These
+  commits are made for the plan only; the transaction records `-base` as base
+  and as head, which is the configuration that it applied. The configuration
+  with the change is planned for this, so it must still plan: if it does not,
+  the rollback ends with the error of that plan and nothing is reserved.
+- If the merge has conflicts, the change cannot be taken out mechanically. For
+  a transaction that still holds its reservation that counts as not merged,
+  and the base branch is applied as it is. Otherwise the rollback stops before
+  anything is reserved, with `MERGE_CONFLICT` and the files as keys
+  (`cfg:file:`): a person or an agent writes the revert as a pull request,
+  which is then an ordinary change.
+- A transaction whose head adds nothing to its base commit has no diff to take
+  out, and is refused with an error: a rollback that applied the base branch
+  as it was. To undo that one, the change that it took away is applied again.
+
+**The transaction.** From there on a rollback is an apply (3.0): plan
+difference, verification, plan digest, approval, reservation, private
+workspace, record of its writes, commit. It is approved like an apply, by the
+digest of its plan or with `-auto-approve`; without either it is planned and
+reported, with the digest, and nothing is reserved. Its `reverts` names X.
+Because it records its writes, it can be rolled back like any transaction.
+
+**Taking over.** If X is COMMITTED or PARTIAL, it still holds its reservation.
+The rollback then reserves its own footprint together with all claims of X, in
+one compare-and-swap in which X's reservation is not in its way. Until the
+apply starts, both hold what X held, so nothing of it is free in between. X
+becomes LANDED in the same step that makes the rollback APPLYING. A rollback
+that gives up before that, because it was not approved, had to wait too long,
+or lost its lease, leaves X as it was. This is the one case in which two
+transactions hold conflicting footprints at once (G1, 3.8). Only one of them
+has a process: X is at rest, and a retry of X would have to reserve against
+the rollback, which holds all that X holds. Releasing X first would leave what
+it wrote unprotected if the rollback then did not start.
+
+**After the apply.** For each recorded address of X whose write started, the
+digest of what the state of the rollback has there is compared with X's
+before-digest (13.3). Where they differ, the report has the note
+`NOT_RESTORED` with the addresses; the rollback is done all the same. That is
+the case for an object that was created again, which has a new ID, and for an
+address that the configuration of the base branch keeps. Nothing is compared
+while the rollback is PARTIAL or not committed.
+
+**A rollback that failed part way** is PARTIAL and holds its footprint.
+Running the rollback of X again goes on with the same transaction, as an apply
+does for its pull request, with the configuration built again from `-base`.
+If nothing is left to plan, nothing is reserved and the transaction ends when
+it lands.
 
 | Forward action | Class | Undo |
 |---|---|---|
@@ -1361,8 +1682,14 @@ the plan comment. The apply stores it in `tx_writes` (13.3). Like every rule,
 it comes from the policy of the base commit, so a pull request cannot make its
 own deletes look harmless. The plan digest (13.2) does not cover the class: it
 says what the plan does, and a rule that changes on the base branch between
-approval and apply changes what is recorded, not what is applied. Lossy
-rollback needs `--accept-loss=<address>` per address.
+approval and apply changes what is recorded, not what is applied.
+
+A rollback decides by the class that the log recorded for each write of X that
+started. `irreversible` is refused always: no option stands for consent to
+something that cannot be given back. `lossy` needs `--accept-loss <address>`
+for each address, and a class that this version does not know counts as lossy.
+An accepted address that is no lossy write of X is an error, so that a slip of
+the pen does not pass for consent.
 
 ### 13.9 Reconciliation and measurement
 
@@ -1477,7 +1804,7 @@ and unknown types exclusive per type. A person switches it back.
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
-| Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
+| Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. No copy is made, also not when the shared state cannot be written (13.7). A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
@@ -1519,6 +1846,15 @@ the inputs that the transaction recorded, `-show` only reports what the journal 
 matches reality. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
+`tfbraid rollback <tx>` (13.8) runs in the initialized root module, whose
+repository must have the commits of the transaction. `-base` is the base
+branch as it is now, by default `HEAD`: run it in a checkout of the base
+branch. It takes `-dir`, `-engine`, `-coordinator`, `-input`, `-actor`,
+`-wait`, `-json`, and `-markdown` like an apply, `-digest` or `-auto-approve`
+for the plan of the rollback, and `-accept-loss address`, once for each lossy
+write that may be undone. It has no `-head` and no `-pr`: the change is the
+transaction.
+
 `tfbraid reconcile` (13.9) runs in the initialized root module and compares the
 commit `-base`, by default `HEAD`: run it in a checkout of the base branch. It
 takes `-dir`, `-engine`, `-coordinator`, `-input` like a plan, `-json`,
@@ -1529,16 +1865,23 @@ opens the coordinator read-only.
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 (PARTIAL, QUARANTINED, or a difference that `reconcile` found and does not
 repair), 5 unsupported. 2 is unused because Terraform gives it another meaning.
+A rollback that is refused is blocked where something can be done first
+(DEPENDENT_TX, a lossy write that is not accepted, MERGE_CONFLICT, a plan that
+is not approved), and unsupported where nothing can (an irreversible write, a
+transaction without a record of its writes).
 
 A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
 changed and the plan was made from what they are; and the reason of a `blocked`
-plan, when they kept changing while it was made (13.1 step 5).
+plan, when they kept changing while it was made (13.1 step 5). `CONFIG_DRIFT`
+is a difference that `reconcile` found, and a note on a rollback that is
+applied while the base branch still has the change (13.8).
 
 Every command takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
 (examples: [blocked](spec/examples/blocked.json),
-[reconcile](spec/examples/reconcile.json)). A blocked report names the
+[reconcile](spec/examples/reconcile.json),
+[rollback](spec/examples/rollback.json)). A blocked report names the
 conflicting keys, the transaction holding them, and ordered next actions. For
 `split` it lists the addresses to move out, so that an agent can ship the rest
 now.
@@ -1685,9 +2028,9 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/discover` | plan difference, HCL symbols, read set, real keys of the writes | engine, footprint, verify |
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |
-| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover, reconcile | the above |
+| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover, reconcile, rollback | the above |
 | `internal/report` | JSON report, PR comment | — |
-| `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); pure | footprint |
+| `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); the import ID of a type (13.4); pure | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |
 | `e2e/` | end-to-end test against an AWS emulator | the binary |
 
