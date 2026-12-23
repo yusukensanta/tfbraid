@@ -1,15 +1,18 @@
 package tx
 
 import (
-	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -56,19 +59,113 @@ func changedFiles(ctx context.Context, repo, from, to string) ([]string, error) 
 	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), nil
 }
 
-// extract writes the files of a commit or tree to the directory dest. Files
-// marked export-ignore in .gitattributes are left out.
+// extract writes the files of a commit or tree to the directory dest, as git
+// stores them. It does what a checkout with all submodules does, and not what
+// git archive does: a file marked export-ignore is written, and a submodule
+// has the files of the commit that the tree records. repo is the work tree:
+// the repositories of the submodules are found in it.
 func extract(ctx context.Context, repo, tree, dest string) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
 	}
-	// A root keeps every path inside dest, whatever the archive says.
+	// A root keeps every path inside dest, whatever the tree says.
 	root, err := os.OpenRoot(dest)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	cmd := exec.CommandContext(ctx, "git", "-C", repo, "archive", "--format=tar", tree)
+	return checkout(ctx, repo, tree, root, "")
+}
+
+// treeEntry is a file, a link, or a submodule in a tree.
+type treeEntry struct {
+	mode, kind, object, path string
+}
+
+// listTree returns what a tree holds, with the trees below it resolved.
+func listTree(ctx context.Context, repo, tree string) ([]treeEntry, error) {
+	out, err := git(ctx, repo, "ls-tree", "-r", "-z", "--full-tree", tree)
+	if err != nil {
+		return nil, err
+	}
+	var entries []treeEntry
+	for line := range strings.SplitSeq(out, "\x00") {
+		if line == "" {
+			continue
+		}
+		// <mode> SP <type> SP <object> TAB <path>
+		meta, name, _ := strings.Cut(line, "\t")
+		fields := strings.Fields(meta)
+		// Git itself refuses to create such paths, but a tree can be written
+		// by other means.
+		if len(fields) != 3 || !fs.ValidPath(name) || name == "." {
+			return nil, fmt.Errorf("git ls-tree %s: unexpected entry %q", tree, line)
+		}
+		entries = append(entries, treeEntry{mode: fields[0], kind: fields[1], object: fields[2], path: name})
+	}
+	return entries, nil
+}
+
+// checkout writes a tree of the repository in the directory repo below prefix
+// in root, and the trees of its submodules below that.
+func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix string) error {
+	entries, err := listTree(ctx, repo, tree)
+	if err != nil {
+		return err
+	}
+	var blobs, submodules []treeEntry
+	for _, e := range entries {
+		switch e.kind {
+		case "blob":
+			blobs = append(blobs, e)
+		case "commit":
+			submodules = append(submodules, e)
+		default:
+			return fmt.Errorf("git ls-tree %s: %s is a %s", tree, e.path, e.kind)
+		}
+	}
+	err = catFiles(ctx, repo, blobs, func(e treeEntry, content io.Reader) error {
+		name := path.Join(prefix, e.path)
+		if err := writeEntry(root, name, e.mode, content); err != nil {
+			return fmt.Errorf("extract %s: %w", name, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, e := range submodules {
+		// The tree records a commit of another repository. Its work tree is
+		// where a checkout of the submodule puts it.
+		name, dir := path.Join(prefix, e.path), filepath.Join(repo, filepath.FromSlash(e.path))
+		const fix = "run `git submodule update --init --recursive`"
+		// The directory of a submodule that is not checked out is missing, or
+		// it is an empty directory of the repository around it.
+		if at, err := git(ctx, dir, "rev-parse", "--is-inside-work-tree", "--show-prefix"); err != nil || at != "true\n" {
+			return fmt.Errorf("submodule %s is not checked out in the work tree: %s", name, fix)
+		}
+		if _, err := git(ctx, dir, "cat-file", "-e", e.object+"^{commit}"); err != nil {
+			return fmt.Errorf("submodule %s lacks commit %s: %s, or fetch the commit in the submodule", name, e.object, fix)
+		}
+		if err := checkout(ctx, dir, e.object, root, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// catFiles calls write with the content of each blob, in order. One process
+// serves them all.
+func catFiles(ctx context.Context, repo string, blobs []treeEntry, write func(treeEntry, io.Reader) error) error {
+	if len(blobs) == 0 {
+		return nil
+	}
+	var ids strings.Builder
+	for _, e := range blobs {
+		ids.WriteString(e.object + "\n")
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "--batch")
+	cmd.Stdin = strings.NewReader(ids.String())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
@@ -78,45 +175,63 @@ func extract(ctx context.Context, repo, tree, dest string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	err = untar(root, tar.NewReader(stdout))
+	err = func() error {
+		out := bufio.NewReader(stdout)
+		for _, e := range blobs {
+			// <object> SP <type> SP <size> LF <content> LF
+			header, err := out.ReadString('\n')
+			if err != nil {
+				return fmt.Errorf("git cat-file: %w", err)
+			}
+			fields := strings.Fields(header)
+			if len(fields) != 3 || fields[1] != "blob" {
+				return fmt.Errorf("git cat-file: %s: %s", e.path, strings.TrimSpace(header))
+			}
+			size, err := strconv.ParseInt(fields[2], 10, 64)
+			if err != nil {
+				return fmt.Errorf("git cat-file: %s: %w", e.path, err)
+			}
+			content := io.LimitReader(out, size)
+			if err := write(e, content); err != nil {
+				return err
+			}
+			if _, err := io.Copy(io.Discard, content); err != nil {
+				return err
+			}
+			if _, err := out.Discard(1); err != nil {
+				return fmt.Errorf("git cat-file: %w", err)
+			}
+		}
+		return nil
+	}()
 	io.Copy(io.Discard, stdout)
 	if waitErr := cmd.Wait(); waitErr != nil {
-		return fmt.Errorf("git archive: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("git cat-file: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
 	}
 	return err
 }
 
-func untar(root *os.Root, files *tar.Reader) error {
-	for {
-		h, err := files.Next()
-		if err == io.EOF {
-			return nil
-		}
+// writeEntry writes a file or a symbolic link of a tree.
+func writeEntry(root *os.Root, name, mode string, content io.Reader) error {
+	if err := root.MkdirAll(path.Dir(name), 0o700); err != nil {
+		return err
+	}
+	if mode == "120000" {
+		target, err := io.ReadAll(content)
 		if err != nil {
 			return err
 		}
-		name := path.Clean(h.Name)
-		switch h.Typeflag {
-		case tar.TypeDir:
-			err = root.MkdirAll(name, 0o700)
-		case tar.TypeSymlink:
-			if err = root.MkdirAll(path.Dir(name), 0o700); err == nil {
-				err = root.Symlink(h.Linkname, name)
-			}
-		case tar.TypeReg:
-			if err = root.MkdirAll(path.Dir(name), 0o700); err != nil {
-				break
-			}
-			var f *os.File
-			// Keep the executable bit: scripts of external data sources need it.
-			if f, err = root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600|h.FileInfo().Mode().Perm()&0o100); err != nil {
-				break
-			}
-			_, err = io.Copy(f, files)
-			err = errors.Join(err, f.Close())
-		}
-		if err != nil {
-			return fmt.Errorf("extract %s: %w", h.Name, err)
-		}
+		return root.Symlink(string(target), name)
 	}
+	// Keep the executable bit: scripts of external data sources need it.
+	perm := os.FileMode(0o600)
+	if mode == "100755" {
+		perm = 0o700
+	}
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, content)
+	return errors.Join(err, f.Close())
 }
