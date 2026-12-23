@@ -1,0 +1,63 @@
+{
+  "schema_version": "1",
+  "command": "reconcile",
+  "result": "needs_attention",
+  "generated_at": "2026-12-23T03:00:00Z",
+  "engine": "opentofu 1.13.11",
+  "base_sha": "6f1c0e3f6a4c2c9d7f7f3a2b1c0d9e8f7a6b5c4d",
+  "transaction": {
+    "id": "01KD4N0A7T2M9Q4R6S8V0W1X3Y",
+    "kind": "repair",
+    "status": "LANDED",
+    "base_serial": 131,
+    "plan_digest": "sha256:9b2c7d0e4f5a6b1c8d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c"
+  },
+  "reconciliation": {
+    "seq": 46,
+    "last_verified_seq": 40,
+    "serial": 131,
+    "dry_run": false,
+    "checked": 212,
+    "drifted": 2,
+    "repaired": 2,
+    "config_differences": 2,
+    "skipped": 1,
+    "recorded": true
+  },
+  "findings": [
+    {
+      "code": "CONFIG_DRIFT",
+      "blocking": true,
+      "message": "The configuration of the base branch and the real resources differ here. tfbraid does not apply this by itself: change the configuration to what is there with a pull request, or have the base branch applied to these resources.",
+      "addresses": ["aws_sqs_queue.jobs"],
+      "cause": { "kind": "transaction", "tx": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "pr_ref": "example/infra#41", "by": "writes" },
+      "next_actions": [{ "action": "repair_config" }, { "action": "apply_base" }]
+    },
+    {
+      "code": "CONFIG_DRIFT",
+      "blocking": true,
+      "message": "The configuration of the base branch and the real resources differ here. tfbraid does not apply this by itself: change the configuration to what is there with a pull request, or have the base branch applied to these resources.",
+      "addresses": ["aws_security_group.app"],
+      "cause": { "kind": "outside" },
+      "next_actions": [{ "action": "repair_config" }, { "action": "apply_base" }]
+    },
+    {
+      "code": "STATE_DRIFT",
+      "blocking": false,
+      "message": "The state did not have these resources as they really are. It is up to date now; no resource was changed.",
+      "addresses": ["aws_security_group.app", "aws_sqs_queue.mail"],
+      "cause": { "kind": "outside" },
+      "next_actions": []
+    },
+    {
+      "code": "NOT_SETTLED",
+      "blocking": false,
+      "message": "A transaction holds these resources, waits for them, or released them while reconcile ran. What differs here is not settled yet and was left alone. The next run looks at it again.",
+      "addresses": ["aws_sns_topic.alerts"],
+      "conflicts_with": [{ "tx": "01KD4M5Z8Q0V6T3N2B7C9XHJRW", "status": "COMMITTED", "pr_ref": "example/infra#42" }],
+      "next_actions": [
+        { "action": "wait", "after_tx": ["01KD4M5Z8Q0V6T3N2B7C9XHJRW"], "command": ["tfbraid", "reconcile"] }
+      ]
+    }
+  ]
+}

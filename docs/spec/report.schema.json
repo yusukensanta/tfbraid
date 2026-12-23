@@ -49,6 +49,23 @@
       "items": { "$ref": "#/$defs/key" }
     },
     "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "reconciliation": {
+      "type": "object",
+      "description": "For reconcile: what the run compared. The findings name the addresses. Counts are resource instances.",
+      "required": ["seq", "serial", "dry_run", "checked", "drifted", "repaired", "config_differences", "skipped", "recorded"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0, "description": "Log position that the run began at. What was in flight after it was left out." },
+        "last_verified_seq": { "type": "integer", "minimum": 0, "description": "Position verified by the run before. Absent if there was none." },
+        "serial": { "type": "integer", "minimum": 0, "description": "Serial of the state that was compared." },
+        "dry_run": { "type": "boolean", "description": "True: nothing was reserved, written to the state, or recorded." },
+        "checked": { "type": "integer", "minimum": 0, "description": "Instances compared." },
+        "drifted": { "type": "integer", "minimum": 0, "description": "Of those, not in the state as they really are (STATE_DRIFT)." },
+        "repaired": { "type": "integer", "minimum": 0, "description": "Of the drifted ones, brought up to date in the state. No resource is changed for it." },
+        "config_differences": { "type": "integer", "minimum": 0, "description": "Instances that are not as the configuration of the base branch wants them (CONFIG_DRIFT)." },
+        "skipped": { "type": "integer", "minimum": 0, "description": "Instances that differ and were left alone because a transaction is in flight (NOT_SETTLED)." },
+        "recorded": { "type": "boolean", "description": "The log has seq as a verified position from this run. False for a dry run and for a position that an earlier run verified." }
+      }
+    },
     "transactions": {
       "type": "array",
       "description": "For status: the transactions that hold or wait for a footprint.",
@@ -86,8 +103,10 @@
             "WRITE_WRITE", "READ_WRITE", "CONFIG_SYMBOL", "REAL_RESOURCE", "EXCLUSIVE_CHANGE",
             "STALE_SNAPSHOT", "MERGE_CONFLICT", "PLAN_CHANGED", "FOREIGN_WRITE", "STATE_NOT_COMMITTED", "DEPENDENT_TX",
             "DRIFT_IN_RANGE", "OPAQUE_EFFECT", "NOT_REVERSIBLE", "PARTIAL_APPLY",
-            "IN_DOUBT", "UNPREDICTED_CALL", "UNSUPPORTED"
-          ]
+            "IN_DOUBT", "UNPREDICTED_CALL", "UNSUPPORTED",
+            "STATE_DRIFT", "CONFIG_DRIFT", "NOT_SETTLED"
+          ],
+          "description": "From reconcile: STATE_DRIFT, the state was not as the real object, and is repaired unless the run was a dry run. CONFIG_DRIFT, the real object is not as the configuration of the base branch wants it; never repaired by tfbraid itself. NOT_SETTLED, a difference at an address that a transaction holds, waits for, or released during the run; left alone."
         },
         "blocking": { "type": "boolean" },
         "message": { "type": "string", "description": "For humans. Agents should branch on code, never on this text." },
@@ -105,6 +124,25 @@
             }
           }
         },
+        "cause": {
+          "type": "object",
+          "description": "From reconcile: the likely cause of the difference. It is the latest transaction, released since the last verified position, that names the address; not proof.",
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "enum": ["transaction", "outside", "unknown"],
+              "description": "outside: no such transaction, so something else changed it. unknown: the log no longer has the transactions to tell."
+            },
+            "tx": { "type": "string" },
+            "pr_ref": { "type": "string" },
+            "by": {
+              "enum": ["writes", "footprint", "read"],
+              "description": "How the transaction names the address: in its recorded writes, as a write in its footprint, or as a read there."
+            }
+          },
+          "if": { "properties": { "kind": { "const": "transaction" } } },
+          "then": { "required": ["tx", "by"] }
+        },
         "next_actions": {
           "type": "array",
           "description": "Ordered, best first. Empty when no automated step is safe.",
@@ -112,7 +150,10 @@
             "type": "object",
             "required": ["action"],
             "properties": {
-              "action": { "enum": ["wait", "retry", "rebase", "split", "reapprove", "rollback", "recover", "ask_human"] },
+              "action": {
+                "enum": ["wait", "retry", "rebase", "split", "reapprove", "rollback", "recover", "ask_human", "repair_config", "apply_base"],
+                "description": "For CONFIG_DRIFT, one of two: repair_config, open a pull request that changes the configuration of these addresses to what is really there. apply_base, make the real resources follow the configuration of the base branch; tfbraid has no command for it yet."
+              },
               "after_tx": { "type": "array", "items": { "type": "string" } },
               "split_addresses": {
                 "type": "array",

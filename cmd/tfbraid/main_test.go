@@ -58,6 +58,14 @@ func TestRun(t *testing.T) {
 		{"land without a coordinator", []string{"land", "tx1"}, exitError, "", "-coordinator is required"},
 		{"recover without a coordinator", []string{"recover", "tx1"}, exitError, "", "-coordinator is required"},
 		{"status in a directory that does not exist", []string{"status", "-dir", "nowhere"}, exitError, "", "nowhere"},
+		{"help names reconcile", []string{"help"}, exitOK, "reconcile  Compare state", ""},
+		{"reconcile help", []string{"reconcile", "-help"}, exitOK, "", "-dry-run"},
+		{"reconcile help has the inputs", []string{"reconcile", "-help"}, exitOK, "", "-input"},
+		{"reconcile help has the base", []string{"reconcile", "-help"}, exitOK, "", "-base"},
+		{"reconcile without a coordinator", []string{"reconcile"}, exitError, "", "-coordinator is required"},
+		{"reconcile with a stray argument", []string{"reconcile", "now"}, exitError, "", `unexpected argument "now"`},
+		{"reconcile with an unknown option", []string{"reconcile", "-auto-approve"}, exitError, "", "not defined: -auto-approve"},
+		{"reconcile failure as JSON", []string{"reconcile", "-json", "-dry-run", "-coordinator", "x://y"}, exitError, `"command": "reconcile"`, "want s3://bucket/prefix"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,6 +174,31 @@ git commit -q -a -m change`)
 	}
 	sh(`"$TF" plan -detailed-exitcode >/dev/null`)
 	tfbraid(exitError, "recover", "nope")
+
+	// Nothing differs after that. Reconcile says so and records the position.
+	var reconciled struct {
+		Result         string
+		Reconciliation struct {
+			Seq, Checked int
+			Recorded     bool
+			DryRun       bool `json:"dry_run"`
+		}
+	}
+	if err := json.Unmarshal([]byte(tfbraid(exitOK, "reconcile", "-dir", dir, "-json", "-dry-run")), &reconciled); err != nil ||
+		reconciled.Result != "ok" || !reconciled.Reconciliation.DryRun || reconciled.Reconciliation.Recorded {
+		t.Errorf("reconcile -dry-run: %v\n%s", err, stdout.String())
+	}
+	if err := json.Unmarshal([]byte(tfbraid(exitOK, "reconcile", "-dir", dir, "-json")), &reconciled); err != nil ||
+		reconciled.Result != "ok" || reconciled.Reconciliation.Checked != 1 || reconciled.Reconciliation.Seq != 2 || !reconciled.Reconciliation.Recorded {
+		t.Errorf("reconcile: %v\n%s", err, stdout.String())
+	}
+	// A change that nobody applied: the base branch wants what is not there.
+	sh(`echo 'resource "terraform_data" "a" { input = "2" }' > main.tf && git commit -q -a -m ahead`)
+	if got := tfbraid(4, "reconcile", "-dir", dir); !strings.Contains(got, "**Difference: CONFIG_DRIFT.**") ||
+		!strings.Contains(got, "- `terraform_data.a`") || !strings.Contains(got, "repair config, or apply base") {
+		t.Errorf("reconcile: %s", got)
+	}
+	sh("git reset -q --hard HEAD~1")
 	sh("git checkout -q pr")
 
 	stdout.Reset()

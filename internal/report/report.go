@@ -34,6 +34,34 @@ type Report struct {
 	Findings      []Finding    `json:"findings,omitempty"`
 	// Transactions is the answer of the status command.
 	Transactions []TxInfo `json:"transactions,omitempty"`
+	// Reconciliation is the summary of the reconcile command.
+	Reconciliation *Reconciliation `json:"reconciliation,omitempty"`
+}
+
+// Reconciliation counts what a run of reconcile looked at (DESIGN.md 13.9).
+// The findings name the addresses.
+type Reconciliation struct {
+	// Seq is the position of the log that the run began at. What ended up to
+	// there was compared; what was in flight was left out.
+	Seq int64 `json:"seq"`
+	// LastVerifiedSeq is the position that the run before verified. Absent if
+	// there was none.
+	LastVerifiedSeq *int64 `json:"last_verified_seq,omitempty"`
+	// Serial is the serial of the state that was compared.
+	Serial int64 `json:"serial"`
+	DryRun bool  `json:"dry_run"`
+	// Checked are the resource instances that were compared. Of these,
+	// Drifted were not in the state as they really are, and Repaired of those
+	// are now. ConfigDifferences are not as the configuration wants them.
+	Checked           int `json:"checked"`
+	Drifted           int `json:"drifted"`
+	Repaired          int `json:"repaired"`
+	ConfigDifferences int `json:"config_differences"`
+	// Skipped differ, and were left alone because a transaction is in flight.
+	Skipped int `json:"skipped"`
+	// Recorded says that the log now has Seq as a verified position. It is
+	// false for a dry run, and for a position that an earlier run verified.
+	Recorded bool `json:"recorded"`
 }
 
 // TxInfo describes a transaction that holds or waits for a footprint.
@@ -104,7 +132,21 @@ type Finding struct {
 	Keys          []Key    `json:"keys,omitempty"`
 	Addresses     []string `json:"addresses,omitempty"`
 	ConflictsWith []TxRef  `json:"conflicts_with,omitempty"`
-	NextActions   []Action `json:"next_actions"`
+	// Cause is the likely cause of a difference that reconcile found.
+	Cause       *Cause   `json:"cause,omitempty"`
+	NextActions []Action `json:"next_actions"`
+}
+
+// Cause is what a difference is put down to (DESIGN.md 13.9).
+type Cause struct {
+	// Kind is transaction, outside for a change that no transaction made, or
+	// unknown if the log no longer has the transactions to tell.
+	Kind  string `json:"kind"`
+	Tx    string `json:"tx,omitempty"`
+	PRRef string `json:"pr_ref,omitempty"`
+	// By says how the transaction names the address: writes for its recorded
+	// writes, footprint for a write in its footprint, read for a read there.
+	By string `json:"by,omitempty"`
 }
 
 // MarshalJSON writes next_actions as an array even when there is none: the
@@ -166,6 +208,14 @@ func (r Report) Markdown() string {
 	case r.Result == OK && (r.Command == "plan" || r.Command == "apply"):
 		b.WriteString("No changes to apply.\n")
 	}
+	if rc := r.Reconciliation; rc != nil {
+		fmt.Fprintf(&b, "Compared %d resources at log position %d: %d were not in the state as they really are (%d repaired), "+
+			"%d differ from the configuration, %d were left alone because a transaction is in flight.\n",
+			rc.Checked, rc.Seq, rc.Drifted, rc.Repaired, rc.ConfigDifferences, rc.Skipped)
+		if rc.DryRun {
+			b.WriteString("\nDry run: nothing was changed or recorded.\n")
+		}
+	}
 	why := map[string]string{
 		"diff": "this change", "pending": "already on the base branch, not applied yet", "drift": "the real resource differs from the state",
 	}
@@ -182,7 +232,10 @@ func (r Report) Markdown() string {
 	}
 	for _, f := range r.Findings {
 		kind := "Note"
-		if f.Blocking {
+		switch {
+		case f.Blocking && r.Command == "reconcile":
+			kind = "Difference" // nothing is blocked: it is what the run found
+		case f.Blocking:
 			kind = "Blocked"
 		}
 		fmt.Fprintf(&b, "\n**%s: %s.** %s\n", kind, f.Code, f.Message)
@@ -195,6 +248,20 @@ func (r Report) Markdown() string {
 				fmt.Fprintf(&b, " of %s", code(c.PRRef))
 			}
 			b.WriteString("\n")
+		}
+		if c := f.Cause; c != nil {
+			switch c.Kind {
+			case "transaction":
+				fmt.Fprintf(&b, "- likely cause: transaction %s", code(c.Tx))
+				if c.PRRef != "" {
+					fmt.Fprintf(&b, " of %s", code(c.PRRef))
+				}
+				b.WriteString("\n")
+			case "outside":
+				b.WriteString("- likely cause: a change that no transaction made\n")
+			default:
+				b.WriteString("- cause not known\n")
+			}
 		}
 		var next []string
 		for _, a := range f.NextActions {

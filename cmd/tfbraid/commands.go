@@ -397,3 +397,38 @@ in the repository.`, stdout, stderr)
 		return tx.Recover(ctx, opt)
 	})
 }
+
+func reconcile(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	c := newCommand("reconcile", `reconcile [options]
+
+Compares the state, the configuration of the base branch, and the real
+resources with one full plan, at a moment of its own choosing: what a
+transaction holds, or released while the plan was made, is left out.
+
+Where the state is not as a resource really is, it brings the state up to
+date. That changes no resource. Where a resource is not as the configuration
+wants it, it only reports, with exit code 4: change the configuration, or
+apply it. Each difference is reported with its likely cause: a transaction, or
+a change from outside. The log position that was compared is recorded.
+
+Run it in the initialized root module, on a schedule and after a transaction
+was recovered.`, stdout, stderr)
+	opt := tx.ReconcileOptions{Log: stderr}
+	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
+	c.flags.StringVar(&opt.Base, "base", "HEAD", "`commit` of the base branch, whose configuration is compared")
+	c.engine(&opt.Engine)
+	c.inputs(&opt.Inputs)
+	c.flags.BoolVar(&opt.DryRun, "dry-run", false, "only report: reserve nothing, leave the state as it is, and record nothing")
+	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
+		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, nil); err != nil {
+			return report.Report{}, err
+		}
+		store, err := c.coordinator(ctx, opt.DryRun, true)
+		if err != nil {
+			return report.Report{}, err
+		}
+		defer store.Close()
+		opt.Coordinator = store
+		return tx.Reconcile(ctx, opt)
+	})
+}
