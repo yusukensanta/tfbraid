@@ -453,3 +453,44 @@ func TestRecoverAfterARefusedPush(t *testing.T) {
 		t.Errorf("left in the temporary directory: %v", left)
 	}
 }
+
+// What recover cannot rebuild once the private state is gone, after a refused
+// push as after a crash: the replacement of a resource that has no object
+// outside the state, as terraform_data has none. Reading it again finds the
+// object that the state has, which the apply destroyed, and the journal names
+// the new one. Recover does not choose between them: a person does, with the
+// ID in the journal and without the attributes that only the private state had.
+func TestRecoverAfterARefusedPushLeavesAReplacementInDoubt(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("replaced", map[string]string{"d.tf": "resource \"terraform_data\" \"d\" {\n  input            = \"d0\"\n  triggers_replace = \"again\"\n}\n"})
+	old := f.attribute("d", "id")
+	opt := f.options("replaced")
+	var down string
+	opt.Engine, down = f.offline()
+	rep := f.apply(opt)
+	if rep.Result != report.NeedsAttention || rep.Findings[0].Code != "STATE_NOT_COMMITTED" || writes(rep) != "d replace diff" {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	id := rep.Transaction.ID
+	if err := os.Remove(down); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := f.recover(id, 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd := recovered.Findings[0]
+	if recovered.Result != report.NeedsAttention || fd.Code != "IN_DOUBT" || strings.Join(fd.Addresses, " ") != "terraform_data.d" ||
+		fd.NextActions[0].Action != "ask_human" || f.status(id) != registry.Quarantined {
+		t.Fatalf("%+v %+v", recovered, recovered.Findings)
+	}
+	// The state still has the object that is gone. The new one is known by
+	// its ID, which the finding names.
+	created := createdID(t, f.c, id, "terraform_data.d")
+	if got := f.attribute("d", "id"); got != old || created == old || !strings.Contains(fd.Message, created) {
+		t.Errorf("d has ID %q, had %q, and the journal has %q: %s", got, old, created, fd.Message)
+	}
+	if w := f.recorded(id)["d"]; w.Outcome != "in_doubt" {
+		t.Errorf("recorded %+v", w)
+	}
+}
