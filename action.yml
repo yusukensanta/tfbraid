@@ -1,14 +1,129 @@
 name: tfbraid
-description: Parallel plan/apply layer for Terraform
+description: Plan and apply Terraform or OpenTofu changes in parallel against one state
+author: yusukensanta
+branding:
+  icon: git-merge
+  color: purple
+
 inputs:
   command:
-    description: tfbraid command (plan, apply, rollback, reconcile)
+    description: plan, apply, land, or status
     required: true
   working-directory:
-    description: Terraform working directory
+    description: Root module directory. It must be initialized (terraform init) before this action runs.
     default: .
+  coordinator:
+    description: >-
+      Where transactions are registered, the same for every job: s3://bucket/prefix.
+      Defaults to the environment variable TFBRAID_COORDINATOR.
+    default: ""
+  base:
+    description: Commit of the base branch. Defaults to the base of the pull request.
+    default: ""
+  head:
+    description: Commit of the change. Defaults to the head of the pull request, else HEAD.
+    default: ""
+  pr:
+    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event.
+    default: ""
+  digest:
+    description: For apply, the plan digest that was approved, from the output of plan.
+    default: ""
+  auto-approve:
+    description: For apply, "true" applies whatever the plan is now.
+    default: "false"
+  wait:
+    description: For apply, how long to queue while another transaction is in the way, such as 15m.
+    default: ""
+  actor:
+    description: Who asks, as kind:name with kind human, agent, or system. Defaults to the user who started the workflow.
+    default: ""
+  skip-outputs:
+    description: For land, "true" releases without bringing outputs up to date.
+    default: "false"
+  engine:
+    description: The terraform or tofu binary. Defaults to whichever is installed.
+    default: ""
+  comment:
+    description: >-
+      "true" writes the report as a comment on the pull request and replaces the comment of
+      the previous run. Needs the permission pull-requests: write.
+    default: "true"
+  fail-on-blocked:
+    description: >-
+      Whether the step fails when another transaction is in the way.
+      Defaults to "false" for plan, where it is a forecast, and "true" otherwise.
+    default: ""
+  github-token:
+    description: Token for the comment.
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: ok, blocked, needs_attention, unsupported, or error
+    value: ${{ steps.run.outputs.result }}
+  exit-code:
+    description: Exit code of tfbraid. 0 ok, 1 error, 3 blocked, 4 needs attention, 5 unsupported.
+    value: ${{ steps.run.outputs.exit-code }}
+  digest:
+    description: The plan digest, to be approved and passed to apply
+    value: ${{ steps.run.outputs.digest }}
+  transaction:
+    description: ID of the transaction
+    value: ${{ steps.run.outputs.transaction }}
+  report:
+    description: Path of the report as JSON (docs/spec/report.schema.json)
+    value: ${{ steps.run.outputs.report }}
+  comment-file:
+    description: Path of the report as Markdown
+    value: ${{ steps.run.outputs.comment-file }}
+
 runs:
-  using: docker
-  image: Dockerfile
-  args:
-    - ${{ inputs.command }}
+  using: composite
+  steps:
+    # tfbraid is built from the commit that the workflow pins, so the binary is
+    # exactly the reviewed source. A second use in the same job finds it built.
+    - id: binary
+      shell: bash
+      run: |
+        dir="$RUNNER_TEMP/tfbraid-bin"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        if [ -x "$dir/tfbraid" ]; then echo "built=true" >> "$GITHUB_OUTPUT"; fi
+    - if: steps.binary.outputs.built != 'true'
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache-dependency-path: ${{ github.action_path }}/go.sum
+    - if: steps.binary.outputs.built != 'true'
+      shell: bash
+      env:
+        CGO_ENABLED: "0"
+        BIN_DIR: ${{ steps.binary.outputs.dir }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        go build -trimpath -ldflags "-X main.version=${ACTION_REF:-dev}" -o "$BIN_DIR/tfbraid" ./cmd/tfbraid
+    # Inputs reach the script through the environment only: text placed into a
+    # script by ${{ }} would be run as code.
+    - id: run
+      shell: bash
+      env:
+        TFBRAID_BIN: ${{ steps.binary.outputs.dir }}/tfbraid
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_COORDINATOR: ${{ inputs.coordinator }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_PR: ${{ inputs.pr }}
+        INPUT_DIGEST: ${{ inputs.digest }}
+        INPUT_AUTO_APPROVE: ${{ inputs.auto-approve }}
+        INPUT_WAIT: ${{ inputs.wait }}
+        INPUT_ACTOR: ${{ inputs.actor }}
+        INPUT_SKIP_OUTPUTS: ${{ inputs.skip-outputs }}
+        INPUT_ENGINE: ${{ inputs.engine }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_FAIL_ON_BLOCKED: ${{ inputs.fail-on-blocked }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: '"$GITHUB_ACTION_PATH/action/run.sh"'

@@ -74,6 +74,94 @@ jobs:
           "$AWS_ENDPOINT_URL/$TFBRAID_S3_TEST_BUCKET"
       - run: go test -race -count=3 -run TestRealStore -v ./internal/coord/s3
 
+  # The action, called the way a user calls it, on a small repository of its
+  # own: plan, apply what was planned, merge, land.
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # With its wrapper, as most workflows have it: the action must go around it.
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      - name: Make a repository with a change
+        env:
+          GIT_AUTHOR_NAME: ci
+          GIT_AUTHOR_EMAIL: ci@example.invalid
+          GIT_COMMITTER_NAME: ci
+          GIT_COMMITTER_EMAIL: ci@example.invalid
+        run: |
+          mkdir "$RUNNER_TEMP/demo" && cd "$RUNNER_TEMP/demo"
+          git init -q -b main
+          printf '.terraform/\nterraform.tfstate*\n' > .gitignore
+          echo 'resource "terraform_data" "a" { input = "0" }' > main.tf
+          git add -A && git commit -q -m base
+          terraform init -input=false && terraform apply -auto-approve -input=false
+          git checkout -q -b pr
+          echo 'resource "terraform_data" "a" { input = "1" }' > main.tf
+          git commit -q -a -m change
+          echo "TFBRAID_COORDINATOR=sqlite:$RUNNER_TEMP/log.db" >> "$GITHUB_ENV"
+      - id: plan
+        uses: ./
+        with:
+          command: plan
+          working-directory: ${{ runner.temp }}/demo
+          base: main
+          head: pr
+          pr: example/demo#1
+      - id: refused
+        uses: ./
+        continue-on-error: true
+        with:
+          command: apply
+          working-directory: ${{ runner.temp }}/demo
+          base: main
+          head: pr
+          pr: example/demo#1
+          digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+      - id: apply
+        uses: ./
+        with:
+          command: apply
+          working-directory: ${{ runner.temp }}/demo
+          base: main
+          head: pr
+          pr: example/demo#1
+          digest: ${{ steps.plan.outputs.digest }}
+      - name: Merge
+        env:
+          GIT_AUTHOR_NAME: ci
+          GIT_AUTHOR_EMAIL: ci@example.invalid
+          GIT_COMMITTER_NAME: ci
+          GIT_COMMITTER_EMAIL: ci@example.invalid
+        run: cd "$RUNNER_TEMP/demo" && git checkout -q main && git merge -q pr
+      - id: land
+        uses: ./
+        with:
+          command: land
+          working-directory: ${{ runner.temp }}/demo
+          pr: example/demo#1
+      - id: status
+        uses: ./
+        with:
+          command: status
+      - name: Check what the action reported and did
+        env:
+          PLAN: ${{ steps.plan.outputs.result }} ${{ steps.plan.outputs.exit-code }}
+          REFUSED: ${{ steps.refused.outputs.result }} ${{ steps.refused.outputs.exit-code }} ${{ steps.refused.outcome }}
+          APPLY: ${{ steps.apply.outputs.result }} ${{ steps.apply.outputs.transaction == steps.land.outputs.transaction }}
+          LAND: ${{ steps.land.outputs.result }}
+          STATUS_REPORT: ${{ steps.status.outputs.report }}
+        run: |
+          set -x
+          test "$PLAN" = "ok 0"
+          test "$REFUSED" = "blocked 3 failure"
+          test "$APPLY" = "ok true"
+          test "$LAND" = "ok"
+          test "$(jq '.transactions | length' "$STATUS_REPORT")" = 0
+          cd "$RUNNER_TEMP/demo" && terraform plan -detailed-exitcode -input=false
+
   # The Terraform behaviours the design relies on: 1.6 and the three newest
   # minors of each engine (DESIGN.md 13.6).
   contract:
