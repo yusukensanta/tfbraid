@@ -1579,8 +1579,20 @@ value counts as not given. `-allow-untested-engine` and
 `-allow-untested-engine=false` both win over the file. `-engine` and the
 variable take any binary; the file takes only the names `terraform` and `tofu`,
 which are looked up in `PATH`. With `auto` the engine is `terraform` if it is
-installed, else `tofu`. The GitHub Action looks for the engine itself and passes
-it as an option, so `engine` in the file has no effect there.
+installed, else `tofu`.
+
+**The binary behind a name.** An engine that is named without a directory, at
+any level, is looked up in `PATH`. If the directory of the file that `PATH`
+gives also has a file of that name with `-bin` added, which can be run, that
+one is the engine: `terraform-bin` beside `terraform`, `tofu-bin` beside `tofu`.
+`hashicorp/setup-terraform` and `opentofu/setup-opentofu` install the engine
+like that by default, behind a wrapper script that copies what the engine
+prints into outputs of the workflow step, the state included, and changes exit
+codes. tfbraid must not read an engine through it, and says on standard error
+when it goes around one. An engine that is given with a directory is used as
+it is given. Because tfbraid knows this itself, the GitHub Action passes
+`-engine` only when its input `engine` is set, and otherwise the order above
+holds there, too.
 
 **`inputs`** is the exception to that order: the paths of `-input` are added to
 those of the file, because what every plan of a repository needs is still

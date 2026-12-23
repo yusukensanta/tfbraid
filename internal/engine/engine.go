@@ -72,12 +72,8 @@ func Open(ctx context.Context, binary, path string, env ...string) (*Dir, error)
 	if err := checkArgs(append(os.Environ(), env...)); err != nil {
 		return nil, err
 	}
-	found, err := exec.LookPath(binary)
+	found, err := Find(binary)
 	if err != nil {
-		return nil, err
-	}
-	// A relative path would be looked up again from the module directory.
-	if found, err = filepath.Abs(found); err != nil {
 		return nil, err
 	}
 	d := &Dir{Path: path, binary: found, env: env}
@@ -90,6 +86,31 @@ func Open(ctx context.Context, binary, path string, env ...string) (*Dir, error)
 		return nil, fmt.Errorf("%s: %w", found, err)
 	}
 	return d, nil
+}
+
+// Find returns the file that runs for binary, as an absolute path. A bare name
+// is looked up in PATH, and a path is used as it is given.
+//
+// For a bare name, a file beside the one that PATH gives, with "-bin" added to
+// the name, is preferred if it can be run. hashicorp/setup-terraform and
+// opentofu/setup-opentofu install the engine under that name, by default, and
+// put a wrapper script under the name of the engine. The wrapper copies what
+// the engine prints into outputs of the workflow step, the state included,
+// and changes exit codes: tfbraid must not read an engine through it.
+func Find(binary string) (string, error) {
+	found, err := exec.LookPath(binary)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Base(binary) == binary {
+		// LookPath looks at a name with a directory as it is, and checks
+		// that the file can be run.
+		if behind, err := exec.LookPath(filepath.Join(filepath.Dir(found), binary+"-bin")); err == nil {
+			found = behind
+		}
+	}
+	// A relative path would be looked up again from the module directory.
+	return filepath.Abs(found)
 }
 
 var versionLine = regexp.MustCompile(`(?m)^(Terraform|OpenTofu) v(\S+)`)

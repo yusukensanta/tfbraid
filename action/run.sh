@@ -23,20 +23,15 @@ fi
 dir=$INPUT_WORKING_DIRECTORY
 [ -d "$dir" ] || fail "working-directory does not exist"
 
-# hashicorp/setup-terraform and opentofu/setup-opentofu put a wrapper script in
-# front of the binary by default. It rewrites output and exit codes, so go
-# around it: the real binary is beside it, with -bin added to its name.
+# Without the input, tfbraid chooses the engine: TFBRAID_ENGINE, then "engine"
+# in .tfbraid/config.yaml of the base branch, then whichever is installed. It
+# also goes around the wrapper script that hashicorp/setup-terraform and
+# opentofu/setup-opentofu put in front of the binary by default.
 engine=$INPUT_ENGINE
-if [ -z "$engine" ]; then
-  for name in terraform tofu; do
-    if found=$(command -v "$name"); then
-      engine=$found
-      if [ -x "$(dirname "$found")/$name-bin" ]; then engine="$(dirname "$found")/$name-bin"; fi
-      break
-    fi
-  done
+if [ "$cmd" != status ] && [ -z "$engine" ] && [ -z "${TFBRAID_ENGINE:-}" ] &&
+  ! command -v terraform >/dev/null && ! command -v tofu >/dev/null; then
+  fail "neither terraform nor tofu is installed: add hashicorp/setup-terraform or opentofu/setup-opentofu before this action"
 fi
-[ -n "$engine" ] || fail "neither terraform nor tofu is installed: add hashicorp/setup-terraform or opentofu/setup-opentofu before this action"
 
 coordinator=${INPUT_COORDINATOR:-${TFBRAID_COORDINATOR:-}}
 case $coordinator in
@@ -65,7 +60,8 @@ case $cmd in
       fail "the checkout is shallow, so the base branch is missing: set fetch-depth: 0 on actions/checkout"
     fi
     head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
-    args+=(-dir "$dir" -engine "$engine" -base "$base" -head "$head")
+    args+=(-dir "$dir" -base "$base" -head "$head")
+    [ -z "$engine" ] || args+=(-engine "$engine")
     [ -z "$pr" ] || args+=(-pr "$pr")
     # One path on each line, without the space around it. Each is one
     # argument, whatever is in it.
@@ -89,7 +85,8 @@ case $cmd in
     [ -z "$INPUT_WAIT" ] || args+=(-wait "$INPUT_WAIT")
     ;;
   land)
-    args+=(-dir "$dir" -engine "$engine")
+    args+=(-dir "$dir")
+    [ -z "$engine" ] || args+=(-engine "$engine")
     [ -n "$pr" ] || fail "set pr: the pull request whose transaction lands, as owner/repo#number"
     args+=(-pr "$pr")
     [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
@@ -100,8 +97,6 @@ case $cmd in
     ;;
 esac
 
-echo "tfbraid: engine $engine"
-echo "$engine" >"$RUNNER_TEMP/tfbraid-engine"
 report="$RUNNER_TEMP/tfbraid-$cmd-report.json"
 markdown="$RUNNER_TEMP/tfbraid-$cmd-comment.md"
 

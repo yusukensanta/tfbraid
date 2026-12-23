@@ -21,6 +21,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	s3coord "github.com/yusukensanta/tfbraid/internal/coord/s3"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/tx"
@@ -148,6 +149,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	*c.where = set.Coordinator
 	if engine != nil {
 		*engine = defaultEngine(set.Engine)
+		c.sayWrapped(*engine)
 	}
 	if untested != nil {
 		*untested = set.AllowUntestedEngine
@@ -169,6 +171,17 @@ func defaultEngine(binary string) string {
 		return "tofu"
 	}
 	return "terraform"
+}
+
+// sayWrapped tells the user when the file that runs for an engine named
+// without a directory is not the file of that name: engine.Find goes around
+// the wrapper script that the setup actions of GitHub install by default.
+func (c *command) sayWrapped(name string) {
+	found, err := engine.Find(name)
+	if err != nil || filepath.Base(name) != name || !strings.HasPrefix(filepath.Base(found), name+"-bin") {
+		return // not found: the command that needs the engine says so
+	}
+	fmt.Fprintf(c.stderr, "tfbraid %s: engine %s, the binary behind the wrapper script %s\n", c.name, found, name)
 }
 
 // run parses the arguments and shows the report of do. args are the arguments

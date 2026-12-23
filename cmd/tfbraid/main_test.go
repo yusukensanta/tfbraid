@@ -544,6 +544,45 @@ printf 'mode: strict\n' > .tfbraid/config.yaml && git commit -q -a -m strict && 
 		tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", "auto")
 		check(t, f, "terraform", true, false)
 	})
+	// The setup actions of GitHub put a wrapper script under the name of the
+	// engine, and the engine beside it with "-bin" added to its name.
+	t.Run("the engine behind a wrapper script", func(t *testing.T) {
+		f := setup(t)
+		behind := filepath.Join(f.bin, "tofu-bin")
+		script := "#!/bin/sh\necho tofu-bin >> \"$(dirname \"$0\")/behind\"\nexit 1\n"
+		if err := os.WriteFile(behind, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ran := func() bool {
+			defer os.Remove(filepath.Join(f.bin, "behind"))
+			return exists(filepath.Join(f.bin, "behind"))
+		}
+		said := "tfbraid plan: engine " + behind + ", the binary behind the wrapper script tofu\n"
+		// The file of the base says tofu.
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main"); !ran() || !strings.Contains(got, said) {
+			t.Errorf("by the file: the engine behind ran: %t\n%s", ran(), got)
+		}
+		check(t, f, "", true, false)
+		// A name is a name, wherever it comes from.
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", "tofu"); !ran() || !strings.Contains(got, said) {
+			t.Errorf("by the option: %s", got)
+		}
+		t.Setenv("TFBRAID_ENGINE", "tofu")
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main"); !ran() || !strings.Contains(got, said) {
+			t.Errorf("by the variable: %s", got)
+		}
+		check(t, f, "", true, false)
+		// A path is the file that is meant, and an engine without such a
+		// neighbour is itself.
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", filepath.Join(f.bin, "tofu")); ran() || strings.Contains(got, "wrapper") {
+			t.Errorf("by a path: the engine behind ran, or was named: %s", got)
+		}
+		check(t, f, "tofu", true, false)
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", "auto"); ran() || strings.Contains(got, "wrapper") {
+			t.Errorf("terraform, which has none: %s", got)
+		}
+		check(t, f, "terraform,tofu", true, false)
+	})
 	t.Run("an option that is not a coordinator", func(t *testing.T) {
 		f := setup(t)
 		if got := tfbraid(t, exitError, "status", "-dir", f.repo, "-coordinator", "redis://x"); !strings.Contains(got, "want s3://bucket/prefix") {

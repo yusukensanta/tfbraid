@@ -43,7 +43,9 @@ inputs:
     description: For land, "true" releases without bringing outputs up to date.
     default: "false"
   engine:
-    description: The terraform or tofu binary. Defaults to whichever is installed.
+    description: >-
+      The terraform or tofu binary. Defaults to the environment variable TFBRAID_ENGINE,
+      then to "engine" in .tfbraid/config.yaml of the base branch, then to whichever is installed.
     default: ""
   inputs:
     description: >-

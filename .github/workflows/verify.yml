@@ -70,7 +70,8 @@ jobs:
           AWS_ENDPOINT_URL: http://127.0.0.1:5000
 
   # The action, called the way a user calls it, on a small repository of its
-  # own: plan, apply what was planned, merge, land.
+  # own: plan, apply what was planned, merge, land. The engine is named by
+  # .tfbraid/config.yaml of the base branch; one call names it by the input.
   action:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -78,7 +79,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # With its wrapper, as most workflows have it: the action must go around it.
+      # With its wrapper, as most workflows have it: tfbraid must go around it.
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
       - name: Make a repository with a change
         env:
@@ -91,6 +92,7 @@ jobs:
           git init -q -b main
           printf '.terraform/\nterraform.tfstate*\n' > .gitignore
           echo 'resource "terraform_data" "a" { input = "0" }' > main.tf
+          mkdir .tfbraid && printf 'version: 1\nengine: terraform\n' > .tfbraid/config.yaml
           git add -A && git commit -q -m base
           terraform init -input=false && terraform apply -auto-approve -input=false
           git checkout -q -b pr
@@ -120,6 +122,8 @@ jobs:
           pr: example/demo#1
           comment: "false"
           digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+          # By name, as the file has it: the wrapper is in the way here, too.
+          engine: terraform
       - id: apply
         uses: ./
         with:
@@ -148,9 +152,17 @@ jobs:
         uses: ./
         with:
           command: status
+      # The binary that the action built, in the same repository and with the
+      # same PATH, and nothing but the file to name the engine: tfbraid says on
+      # standard error when it goes around a wrapper. Base and head are the
+      # same commit by now, so there is nothing to plan.
       - name: The engine behind the wrapper was used
         run: |
-          grep -q 'terraform-bin$' "$RUNNER_TEMP/tfbraid-engine" || { cat "$RUNNER_TEMP/tfbraid-engine"; exit 1; }
+          cd "$RUNNER_TEMP/demo"
+          test -z "${TFBRAID_ENGINE:-}"
+          "$RUNNER_TEMP/tfbraid-bin/tfbraid" plan -base main -head main 2> "$RUNNER_TEMP/plan.log" || { cat "$RUNNER_TEMP/plan.log"; exit 1; }
+          cat "$RUNNER_TEMP/plan.log"
+          grep '^tfbraid plan: engine .*/terraform-bin, the binary behind the wrapper script terraform$' "$RUNNER_TEMP/plan.log"
       - name: Check what the action reported and did
         env:
           PLAN: ${{ steps.plan.outputs.result }} ${{ steps.plan.outputs.exit-code }}

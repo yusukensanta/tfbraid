@@ -151,7 +151,11 @@ inputs:                                       # what -input names, for every pla
 ```
 
 - `engine`: `terraform` or `tofu`, as found in `PATH`. `auto`, the default,
-  takes `terraform` if it is installed, else `tofu`.
+  takes `terraform` if it is installed, else `tofu`. If a file named
+  `terraform-bin` or `tofu-bin` is beside the one that `PATH` gives, tfbraid
+  runs that: it is the engine behind the wrapper script of
+  `hashicorp/setup-terraform` and `opentofu/setup-opentofu`. The same holds for
+  a name given with `-engine` or `TFBRAID_ENGINE`; a path is used as given.
 - `coordinator`: as `-coordinator` takes it. `auto`, the default, is described
   above.
 - `allow_untested_engine`: what `-allow-untested-engine` sets.
@@ -174,9 +178,8 @@ changes `coordinator` is applied with the old one, so land it with
 
 What wins: an option, then `TFBRAID_ENGINE` and `TFBRAID_COORDINATOR`, then the
 file, then the default. `auto` can be given at every level. `-input` does not
-replace `inputs` of the file: it adds to it. The GitHub Action
-finds the engine itself and passes it as an option, so there the file's `engine`
-has no effect: use the input `engine`.
+replace `inputs` of the file: it adds to it. The GitHub Action follows the same
+order: its inputs are options.
 
 ### Rules for resource types
 
@@ -444,15 +447,16 @@ use of a job and needs no release. Pin a commit, not a branch:
 ```
 
 Before it, check out with `fetch-depth: 0`, set up credentials and Terraform or
-OpenTofu, and run `terraform init`. The action installs Go for its build, which
-replaces a Go version set up earlier in the job.
+OpenTofu, and run `terraform init`. The setup actions may keep their wrapper
+script: tfbraid runs the binary behind it. The action installs Go for its
+build, which replaces a Go version set up earlier in the job.
 
 | Input | For | Meaning |
 |---|---|---|
 | `command` | all | `plan`, `apply`, `land`, or `status` |
 | `working-directory` | all | the root module, default `.` |
 | `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
-| `engine` | plan, apply, land | the binary; default: `terraform` or `tofu`, whichever is installed |
+| `engine` | plan, apply, land | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
 | `digest` | apply | the plan digest that was approved |
@@ -582,7 +586,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7   # the default branch: its HEAD is compared
       # ... credentials that may read the resources and write the state and
-      # the coordinator; setup-terraform with terraform_wrapper: false ...
+      # the coordinator; setup-terraform ...
       - uses: actions/setup-go@v7
         with: { go-version: stable }
       - run: go install github.com/yusukensanta/tfbraid/cmd/tfbraid@<full commit SHA>
