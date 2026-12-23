@@ -51,6 +51,8 @@ Left before the tag:
       `e2e/trial/`
 - [ ] A change that the base branch also plans can be left out of a transaction
       ([#66](https://github.com/yusukensanta/tfbraid/issues/66))
+- [ ] Keep what only the private state knows when a push is refused, where the
+      user allows it ([#71](https://github.com/yusukensanta/tfbraid/issues/71))
 - [ ] Require the `check` job in the ruleset of main ([#16](https://github.com/yusukensanta/tfbraid/issues/16))
 - [ ] Make the release and check what only a tag runs ([#17](https://github.com/yusukensanta/tfbraid/issues/17))
 
@@ -115,7 +117,7 @@ Less to set up and less to wait for in CI.
       ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
 - [ ] Cache the plan of the base branch ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
 - [ ] Per-agent audit trail ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
-- [ ] No unencrypted state file when a push fails ([#44](https://github.com/yusukensanta/tfbraid/issues/44))
+- [x] No unencrypted state file when a push fails ([#44](https://github.com/yusukensanta/tfbraid/issues/44))
 - [x] Checkouts: submodules, export-ignore, inputs outside git ([#45](https://github.com/yusukensanta/tfbraid/issues/45))
 - [ ] A coordinator per workspace when it is derived ([#59](https://github.com/yusukensanta/tfbraid/issues/59))
 - [ ] Remember the inputs of a transaction; name them in the config file and the action
