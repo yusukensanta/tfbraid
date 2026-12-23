@@ -4,11 +4,11 @@ tfbraid lets several pull requests apply to one Terraform or OpenTofu state at
 the same time, as long as they do not touch or depend on the same things. It
 runs the unmodified `terraform` or `tofu` binary and keeps your backend.
 
-Status: plan, apply, land, status, recover, and reconcile work. Tested with the
-built-in `terraform_data` resource on Terraform 1.6 to 1.17 and OpenTofu 1.6 to
-1.13, and once with the AWS provider against an emulator, not yet with a real
-cloud account. Try it on a state you can afford to
-repair.
+Status: plan, apply, land, status, recover, reconcile, and rollback work.
+Tested with the built-in `terraform_data` resource on Terraform 1.6 to 1.17 and
+OpenTofu 1.6 to 1.13, and once with the AWS provider against an emulator, not
+yet with a real cloud account; rollback with the built-in resource only. Try it
+on a state you can afford to repair.
 
 ## Install
 
@@ -73,7 +73,8 @@ branch ──plan──▶ review ──apply──▶ merge ──land
 
 `tfbraid status` shows who holds or waits for what. `tfbraid reconcile` checks,
 apart from any change, that state, configuration, and resources still agree:
-see [Reconcile](#reconcile).
+see [Reconcile](#reconcile). `tfbraid rollback <tx>` undoes a transaction: see
+[Rolling back](#rolling-back).
 
 ## The coordinator
 
@@ -314,6 +315,9 @@ the configuration sets.
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state. Nothing of the state was kept on disk | `tfbraid recover <tx>` once the backend works again and the lease has run out; see [A job that died](#a-job-that-died) |
 | 4, `IN_DOUBT` | a resource may exist that the state does not know, and recover could not find out | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration or the resource: see [Reconcile](#reconcile) |
+| 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
+| 3 or 5, `NOT_REVERSIBLE` | a rollback: a write cannot be undone (5), or only with a loss (3) | for a loss, `-accept-loss <address>`; else decide by hand what puts things right |
+| 3, `MERGE_CONFLICT` from rollback | the change cannot be taken out of the base branch | write the revert as a pull request and apply it like any change |
 
 ### Changes that wait on the base branch
 
@@ -426,6 +430,92 @@ runner. The finding says from when on recover can take the transaction. As
 after a job that died, what cannot be read from the real resources is not in
 the state afterwards: a value that a provider gives only at creation, such as a
 generated secret, has to be made again.
+
+## Rolling back
+
+`tfbraid rollback <tx>` undoes what a transaction wrote. Terraform and OpenTofu
+can only move toward a configuration, so a rollback is a transaction of its
+own: it applies the configuration that the base branch has without the change,
+with the reservation and the approval of any apply. `tfbraid status` and the
+report of the apply give the ID of a transaction. In the initialized root
+module, in a checkout of the base branch:
+
+```bash
+tfbraid rollback <tx>
+```
+
+This plans the rollback and shows it, with exit code 3 and the digest of the
+plan. Nothing is reserved or applied. Then approve it:
+
+```bash
+tfbraid rollback <tx> -digest sha256:... -wait 15m -actor agent:my-bot
+```
+
+`-auto-approve` does both at once. `-base` names the base branch if the
+checkout is another one, and `-input` is as for an apply. `-json` prints the
+report ([example](spec/examples/rollback.json)). The repository needs
+the commits of the transaction; for a pull request whose branch is gone:
+`git fetch origin pull/<number>/head`.
+
+What it does depends on where the change is:
+
+- **Merged.** tfbraid builds the base branch without the change, as a commit
+  on top of it, and applies that. It writes the commit into the repository
+  without putting it on any branch, and the report names it: `revert_commit`
+  in the JSON report, and a note `CONFIG_DRIFT` whose next action is the push
+  that makes a branch of it. Put the commit on the base branch, by a pull
+  request or a push, then run `tfbraid land <rollback>`. Until then the
+  rollback holds what it wrote, like any apply before its merge. In a CI job,
+  push the commit in the same job: it exists only in that checkout.
+- **Applied and not merged.** The base branch never had the change, so it is
+  applied as it is. The rollback takes over the reservation of the
+  transaction, which ends as LANDED. Nothing has to be merged: run
+  `tfbraid land <rollback>`, and close the pull request.
+
+A transaction that is merged and not landed yet is handled like a merged one,
+and its reservation is taken over as well.
+
+A rollback is refused, and nothing is reserved or applied, when:
+
+- **Later transactions build on it** (`DEPENDENT_TX`, exit code 3): they read
+  or changed what the transaction wrote. The report lists them with the newest
+  first, and its next action rolls that one back. Roll them back in that
+  order, then run the rollback again.
+- **A write cannot be undone** (`NOT_REVERSIBLE`). The rollback class of each
+  write was shown by the plan and recorded by the apply. With `irreversible`,
+  such as a resource with a provisioner, tfbraid does not roll the transaction
+  back at all (exit code 5): decide what puts things right, and apply that as
+  a change of its own. With `lossy`, such as a resource that the transaction
+  deleted and that would come back empty and with a new ID, it needs your word
+  for each address (exit code 3):
+
+  ```bash
+  tfbraid rollback <tx> -accept-loss aws_sqs_queue.jobs -accept-loss 'aws_s3_bucket.logs["a"]'
+  ```
+
+- **The change cannot be taken out of the base branch** (`MERGE_CONFLICT`,
+  exit code 3): later commits changed the same lines. The report names the
+  files. Write the revert as a pull request; it is then planned and applied
+  like any change.
+- **The log does not know what the transaction wrote** (exit code 5): it was
+  applied by a version of tfbraid that did not record writes.
+
+When the rollback is applied, tfbraid compares each resource that the
+transaction wrote with the digest that the log has from before the
+transaction. The report says how many are as they were, and lists the others
+in a note `NOT_RESTORED`: a resource that was created again is another object
+with another ID, and a provider can compute other values. The rollback is done
+all the same.
+
+A rollback that fails part way is PARTIAL, like an apply. Run the same command
+again: it goes on with the same transaction. A rollback is a transaction, so
+it can be rolled back, too, which applies the change again.
+
+Limits: the commit that the base branch needs is in the repository where the
+rollback ran, and `tfbraid recover` of that rollback needs it there. Running
+the rollback again on the same base commit makes the same commit again. The
+rollback needs git 2.40 or newer. Side effects outside the state, such as a
+message that was sent, are not undone.
 
 ## Reconcile
 

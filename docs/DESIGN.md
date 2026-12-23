@@ -123,7 +123,9 @@ Rollback is a new transaction whose configuration is the base branch with the
 PR's diff reverted. Terraform can only move toward a configuration, so state
 alone cannot be "put back". It passes through the same footprint, verification,
 and reservation steps. The recorded before-digests then prove whether the
-previous state was actually restored. Details: 13.8.
+previous state was actually restored. tfbraid builds that configuration itself
+and names the commit; putting it on the base branch stays a pull request.
+Details: 13.8.
 
 ### 3.6 Reconciliation
 A periodic full plan compares configuration, state, and reality; attributes each
@@ -259,7 +261,7 @@ stateDiagram-v2
     QUARANTINED --> PARTIAL: recover, some missing
     PARTIAL --> RESERVED: retry
     PARTIAL --> LANDED: superseded by rollback
-    COMMITTED --> LANDED: PR merged
+    COMMITTED --> LANDED: PR merged, or superseded by rollback
     LANDED --> [*]
     ABORTED --> [*]
 ```
@@ -335,12 +337,15 @@ sequenceDiagram
     alt dependent tx exists
         TB-->>OP: DEPENDENT_TX (list, newest first)
     else none
-        TB->>TB: config = base branch with PR X reverted
-        TB->>TB: discover, verify, classify
-        alt lossy or irreversible writes
+        TB->>L: rollback classes of the recorded writes of X
+        alt an irreversible write
+            TB-->>OP: NOT_REVERSIBLE (refused, whatever the options)
+        else a lossy write without --accept-loss
             TB-->>OP: NOT_REVERSIBLE (needs explicit consent)
-        else reversible
-            TB->>L: reserve as a new tx
+        else reversible, or every loss accepted
+            TB->>TB: config = base branch with PR X reverted
+            TB->>TB: discover, verify
+            TB->>L: reserve as a new tx, with what X still holds
             TB->>API: apply
             TB->>ST: commit
             TB->>TB: compare result with before-digests of X
@@ -348,6 +353,10 @@ sequenceDiagram
         end
     end
 ```
+
+The classes are those that the apply of X recorded (13.3), so they are known
+before anything is planned. An irreversible write is refused always; a lossy
+one needs consent for its address: 13.8.
 
 ### 8.5 Reconciliation
 
@@ -1526,12 +1535,122 @@ doubt, and then releases; `recover -show` only reads.
 
 1. Refuse if a later transaction read or wrote what X wrote (DEPENDENT_TX), and
    list them newest first so that they can be rolled back in order.
-2. Build the base branch with X's diff reverted. If X has not merged yet, use
+2. Refuse if a write of X cannot be undone (NOT_REVERSIBLE): always for an
+   irreversible one, and for a lossy one unless its address is accepted.
+3. Build the base branch with X's diff reverted. If X has not merged yet, use
    the base branch as is.
-3. Run it as an ordinary transaction with `kind: rollback`. If X still holds its
+4. Run it as an ordinary transaction with `kind: rollback`. If X still holds its
    reservation, the rollback takes it over.
-4. Compare resulting instance digests with X's before-digests. Report
+5. Compare resulting instance digests with X's before-digests. Report
    differences such as a new ID after re-creation.
+
+`tfbraid rollback <tx>` does these steps (13.11). What X wrote is what the log
+recorded for it (13.3): the addresses, the rollback classes, and the digests
+from before it. A transaction without such a record is refused as unsupported,
+because nothing says what was there before it: one that an older version
+applied, or the repair of a reconciliation. For a transaction that is ABORTED,
+QUARANTINED, or still being applied, the command ends with an error that says
+what to do first.
+
+**Dependent transactions.** Later is said by the log, not by a clock. Every
+transaction counts unless it released its footprint at or before the log
+position that X read before its snapshot; one that held a conflicting footprint
+while X did cannot exist (13.2), so what is left came after X. Such a
+transaction depends on X if a claim of its footprint conflicts with a write of
+a recorded address of X, with the changed paths that X recorded: any write
+there, a read of the instance, a read of an attribute that X changed, a claim
+on a module or block that holds the address, or the whole state. Writes of X
+that never started do not count. Not counted either:
+- a transaction that is ABORTED: it did nothing;
+- a repair of reconciliation (13.9): it changes no resource, and writes to the
+  state what a real object has become. What an outside change did to a write
+  of X shows as a difference in step 5;
+- a dependent transaction that a rollback has undone, a rollback that is
+  COMMITTED or LANDED, and that rollback with it. A rollback that is itself
+  rolled back undoes nothing, so what it reverted counts again;
+- the rollback of a dependent transaction while it is not done. The dependent
+  one is listed, and rolling that back goes on with it.
+
+A rollback of X itself that is COMMITTED or LANDED wrote what X wrote: a
+second rollback of X is refused with it in the list. The check is made before
+anything is planned, and again in the compare-and-swap that reserves, so that
+a transaction that reserved in between is seen. Only addresses are compared.
+A later transaction that touched the same real object under another address
+(13.5) is no dependent by this check: while it holds its reservation, the
+rollback waits for it like any transaction, and once it has landed, nothing
+stands between the two but the review of the rollback's plan.
+
+**The configuration.** X's diff is what X applied, which is its head merged
+into its base commit as for its plan (13.1), compared with its base commit.
+Taking it out of the base branch is a three-way merge with what X applied as
+the common ancestor, the base commit `-base` on one side, and the base commit
+of X on the other: what `git revert` does with one commit, for a pull request
+of any number of commits, merged in any way. The history of the branches does
+not enter.
+- If the result differs from the base branch, the base branch has the change.
+  The result becomes a commit on top of `-base`, and the rollback is planned
+  as that commit against the base branch. tfbraid writes the commit as an
+  object that no branch or tag names, as every plan writes the tree of its
+  merge, and changes nothing else in the repository. The report names it
+  (`revert_commit`, and the next action of a note `CONFIG_DRIFT`): the base
+  branch needs it, by a pull request or a push, and the rollback lands after
+  that like any apply (13.7). The commit has a fixed author and the date of
+  `-base`, so the same rollback of the same base commit gives the same commit
+  wherever it is built. `recover` of such a rollback needs the commit.
+- If the result is the base branch itself, the base branch does not have the
+  change: X is not merged, or the revert is merged already. The configuration
+  is the base branch as it is. The plan of it is compared (13.1) with the plan
+  of the configuration that has the change, which plays the base: X's diff on
+  `-base`, or if that no longer applies there, what X applied. So the
+  difference is what undoes X, and nothing else that is pending on the base
+  branch. The commit that plays the base has the `.tfbraid/` directory of
+  `-base`: the rules of a plan never come from the change (13.10). These
+  commits are made for the plan only; the transaction records `-base` as base
+  and as head, which is the configuration that it applied. The configuration
+  with the change is planned for this, so it must still plan: if it does not,
+  the rollback ends with the error of that plan and nothing is reserved.
+- If the merge has conflicts, the change cannot be taken out mechanically. For
+  a transaction that still holds its reservation that counts as not merged,
+  and the base branch is applied as it is. Otherwise the rollback stops before
+  anything is reserved, with `MERGE_CONFLICT` and the files as keys
+  (`cfg:file:`): a person or an agent writes the revert as a pull request,
+  which is then an ordinary change.
+- A transaction whose head adds nothing to its base commit has no diff to take
+  out, and is refused with an error: a rollback that applied the base branch
+  as it was. To undo that one, the change that it took away is applied again.
+
+**The transaction.** From there on a rollback is an apply (3.0): plan
+difference, verification, plan digest, approval, reservation, private
+workspace, record of its writes, commit. It is approved like an apply, by the
+digest of its plan or with `-auto-approve`; without either it is planned and
+reported, with the digest, and nothing is reserved. Its `reverts` names X.
+Because it records its writes, it can be rolled back like any transaction.
+
+**Taking over.** If X is COMMITTED or PARTIAL, it still holds its reservation.
+The rollback then reserves its own footprint together with all claims of X, in
+one compare-and-swap in which X's reservation is not in its way. Until the
+apply starts, both hold what X held, so nothing of it is free in between. X
+becomes LANDED in the same step that makes the rollback APPLYING. A rollback
+that gives up before that, because it was not approved, had to wait too long,
+or lost its lease, leaves X as it was. This is the one case in which two
+transactions hold conflicting footprints at once (G1, 3.8). Only one of them
+has a process: X is at rest, and a retry of X would have to reserve against
+the rollback, which holds all that X holds. Releasing X first would leave what
+it wrote unprotected if the rollback then did not start.
+
+**After the apply.** For each recorded address of X whose write started, the
+digest of what the state of the rollback has there is compared with X's
+before-digest (13.3). Where they differ, the report has the note
+`NOT_RESTORED` with the addresses; the rollback is done all the same. That is
+the case for an object that was created again, which has a new ID, and for an
+address that the configuration of the base branch keeps. Nothing is compared
+while the rollback is PARTIAL or not committed.
+
+**A rollback that failed part way** is PARTIAL and holds its footprint.
+Running the rollback of X again goes on with the same transaction, as an apply
+does for its pull request, with the configuration built again from `-base`.
+If nothing is left to plan, nothing is reserved and the transaction ends when
+it lands.
 
 | Forward action | Class | Undo |
 |---|---|---|
@@ -1563,8 +1682,14 @@ the plan comment. The apply stores it in `tx_writes` (13.3). Like every rule,
 it comes from the policy of the base commit, so a pull request cannot make its
 own deletes look harmless. The plan digest (13.2) does not cover the class: it
 says what the plan does, and a rule that changes on the base branch between
-approval and apply changes what is recorded, not what is applied. Lossy
-rollback needs `--accept-loss=<address>` per address.
+approval and apply changes what is recorded, not what is applied.
+
+A rollback decides by the class that the log recorded for each write of X that
+started. `irreversible` is refused always: no option stands for consent to
+something that cannot be given back. `lossy` needs `--accept-loss <address>`
+for each address, and a class that this version does not know counts as lossy.
+An accepted address that is no lossy write of X is an error, so that a slip of
+the pen does not pass for consent.
 
 ### 13.9 Reconciliation and measurement
 
@@ -1721,6 +1846,15 @@ the inputs that the transaction recorded, `-show` only reports what the journal 
 matches reality. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
+`tfbraid rollback <tx>` (13.8) runs in the initialized root module, whose
+repository must have the commits of the transaction. `-base` is the base
+branch as it is now, by default `HEAD`: run it in a checkout of the base
+branch. It takes `-dir`, `-engine`, `-coordinator`, `-input`, `-actor`,
+`-wait`, `-json`, and `-markdown` like an apply, `-digest` or `-auto-approve`
+for the plan of the rollback, and `-accept-loss address`, once for each lossy
+write that may be undone. It has no `-head` and no `-pr`: the change is the
+transaction.
+
 `tfbraid reconcile` (13.9) runs in the initialized root module and compares the
 commit `-base`, by default `HEAD`: run it in a checkout of the base branch. It
 takes `-dir`, `-engine`, `-coordinator`, `-input` like a plan, `-json`,
@@ -1731,16 +1865,23 @@ opens the coordinator read-only.
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 (PARTIAL, QUARANTINED, or a difference that `reconcile` found and does not
 repair), 5 unsupported. 2 is unused because Terraform gives it another meaning.
+A rollback that is refused is blocked where something can be done first
+(DEPENDENT_TX, a lossy write that is not accepted, MERGE_CONFLICT, a plan that
+is not approved), and unsupported where nothing can (an irreversible write, a
+transaction without a record of its writes).
 
 A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
 changed and the plan was made from what they are; and the reason of a `blocked`
-plan, when they kept changing while it was made (13.1 step 5).
+plan, when they kept changing while it was made (13.1 step 5). `CONFIG_DRIFT`
+is a difference that `reconcile` found, and a note on a rollback that is
+applied while the base branch still has the change (13.8).
 
 Every command takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
 (examples: [blocked](spec/examples/blocked.json),
-[reconcile](spec/examples/reconcile.json)). A blocked report names the
+[reconcile](spec/examples/reconcile.json),
+[rollback](spec/examples/rollback.json)). A blocked report names the
 conflicting keys, the transaction holding them, and ordered next actions. For
 `split` it lists the addresses to move out, so that an agent can ship the rest
 now.
@@ -1887,7 +2028,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/discover` | plan difference, HCL symbols, read set, real keys of the writes | engine, footprint, verify |
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |
-| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover, reconcile | the above |
+| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover, reconcile, rollback | the above |
 | `internal/report` | JSON report, PR comment | — |
 | `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); the import ID of a type (13.4); pure | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |

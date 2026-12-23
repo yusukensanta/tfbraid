@@ -30,6 +30,7 @@ Commands:
   plan       Show what a change would write and what is in its way
   apply      Apply a change beside others that do not conflict
   land       Release a transaction after its pull request is merged
+  rollback   Undo what a transaction wrote, as a transaction of its own
   status     List the transactions that hold or wait for a reservation
   recover    Bring the state up to date after an apply that stopped part way
   reconcile  Compare state, configuration, and real resources; repair the state
@@ -63,6 +64,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return apply(ctx, args[1:], stdout, stderr)
 	case "land":
 		return land(ctx, args[1:], stdout, stderr)
+	case "rollback":
+		return rollback(ctx, args[1:], stdout, stderr)
 	case "status":
 		return status(ctx, args[1:], stdout, stderr)
 	case "recover":
