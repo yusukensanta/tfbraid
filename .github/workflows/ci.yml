@@ -106,6 +106,12 @@ jobs:
           tofu_version: ~${{ matrix.version }}.0
           tofu_wrapper: false
       - run: spikes/assumptions/check.sh ${{ matrix.engine }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: go test -run TestContract -v ./internal/engine
+        env:
+          TFBRAID_TEST_ENGINE: ${{ matrix.engine }}
 
   docker:
     runs-on: ubuntu-latest

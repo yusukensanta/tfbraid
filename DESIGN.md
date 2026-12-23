@@ -702,6 +702,12 @@ version warns on `plan` and is refused on `apply` unless
 4. HCP Terraform remote execution is not supported in v1: the plan must run where
 tfbraid runs.
 
+**Running the engine.** `TF_CLI_ARGS` and `TF_CLI_ARGS_plan` may only hold options
+that do not change what a plan covers, such as `-var-file`; anything else,
+`-target` above all, is refused. `TF_DATA_DIR` is ignored, because workspaces run
+in parallel. Engines write plan files with mode 0644, so tfbraid creates the file
+first, with 0600.
+
 ### 13.7 Workspace, commit, and landing
 
 **Private workspace.** A checkout of the head configuration plus a generated

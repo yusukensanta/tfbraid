@@ -1,0 +1,221 @@
+// Package engine runs Terraform or OpenTofu and reads what they report.
+//
+// It does not use hashicorp/terraform-exec, which only accepts Terraform.
+package engine
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/hashicorp/go-version"
+	tfjson "github.com/hashicorp/terraform-json"
+)
+
+// Kind is the program behind a binary.
+type Kind string
+
+const (
+	Terraform Kind = "terraform"
+	OpenTofu  Kind = "opentofu"
+)
+
+// Versions from oldest to newestTested are supported (DESIGN.md 13.6). CI runs
+// the contract tests on oldest and on the three newest minors.
+var (
+	oldest       = version.Must(version.NewVersion("1.6.0"))
+	newestTested = map[Kind]*version.Version{
+		Terraform: version.Must(version.NewVersion("1.17")),
+		OpenTofu:  version.Must(version.NewVersion("1.13")),
+	}
+)
+
+// ErrUnsupported means that the binary is too old or not an engine we know.
+var ErrUnsupported = errors.New("unsupported engine")
+
+// stopTime is how long an interrupted command may take to clean up.
+const stopTime = 30 * time.Second
+
+// Dir is a root module directory together with the engine that runs in it.
+type Dir struct {
+	Path    string
+	Kind    Kind
+	Version *version.Version
+
+	binary string
+	env    []string
+}
+
+// Open finds out what binary is. It asks in the directory itself, because
+// version managers choose the version by directory. Variables in env, written
+// as NAME=value, are added to the environment of every command.
+func Open(ctx context.Context, binary, path string, env ...string) (*Dir, error) {
+	if err := checkArgs(append(os.Environ(), env...)); err != nil {
+		return nil, err
+	}
+	found, err := exec.LookPath(binary)
+	if err != nil {
+		return nil, err
+	}
+	// A relative path would be looked up again from the module directory.
+	if found, err = filepath.Abs(found); err != nil {
+		return nil, err
+	}
+	d := &Dir{Path: path, binary: found, env: env}
+	// Not version -json: OpenTofu calls itself terraform there.
+	out, err := d.run(ctx, "version")
+	if err != nil {
+		return nil, err
+	}
+	if d.Kind, d.Version, err = parseVersion(string(out)); err != nil {
+		return nil, fmt.Errorf("%s: %w", found, err)
+	}
+	return d, nil
+}
+
+var versionLine = regexp.MustCompile(`(?m)^(Terraform|OpenTofu) v(\S+)`)
+
+func parseVersion(out string) (Kind, *version.Version, error) {
+	m := versionLine.FindStringSubmatch(out)
+	if m == nil {
+		return "", nil, fmt.Errorf("%w: neither Terraform nor OpenTofu", ErrUnsupported)
+	}
+	v, err := version.NewVersion(m[2])
+	if err != nil {
+		return "", nil, err
+	}
+	if v.Core().LessThan(oldest) {
+		return "", nil, fmt.Errorf("%w: %s %s is older than %s", ErrUnsupported, m[1], v, oldest)
+	}
+	return Kind(strings.ToLower(m[1])), v, nil
+}
+
+// String returns, for example, "opentofu 1.13.11".
+func (d *Dir) String() string { return string(d.Kind) + " " + d.Version.String() }
+
+// Untested reports whether the engine is newer than any minor version that
+// tfbraid was tested with.
+func (d *Dir) Untested() bool {
+	v, tested := d.Version.Segments(), newestTested[d.Kind].Segments()
+	return slices.Compare(v[:2], tested[:2]) > 0
+}
+
+// Init installs the providers and modules.
+func (d *Dir) Init(ctx context.Context) error {
+	_, err := d.run(ctx, "init", "-no-color")
+	return err
+}
+
+// PlanOptions says what to plan.
+type PlanOptions struct {
+	// Refresh reads the real objects first. Otherwise the state is trusted.
+	Refresh bool
+	// Targets limits the plan to these addresses and what they depend on. Nil
+	// plans everything. An empty list is an error, because the engine would
+	// plan everything for it, too.
+	Targets []string
+}
+
+// Plan writes a plan to the new file out. The plan contains secrets.
+func (d *Dir) Plan(ctx context.Context, out string, opt PlanOptions) error {
+	if opt.Targets != nil && len(opt.Targets) == 0 {
+		return errors.New("plan: empty list of targets")
+	}
+	out, err := filepath.Abs(out)
+	if err != nil {
+		return err
+	}
+	// The engine would create the file readable by everyone, but keeps the mode
+	// of a file that exists.
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	args := []string{"-json", "-out=" + out, fmt.Sprintf("-refresh=%t", opt.Refresh)}
+	for _, t := range opt.Targets {
+		args = append(args, "-target="+t)
+	}
+	_, err = d.run(ctx, "plan", args...)
+	return err
+}
+
+// Show reads a plan file.
+func (d *Dir) Show(ctx context.Context, plan string) (*tfjson.Plan, error) {
+	plan, err := filepath.Abs(plan)
+	if err != nil {
+		return nil, err
+	}
+	out, err := d.run(ctx, "show", "-json", plan)
+	if err != nil {
+		return nil, err
+	}
+	var p tfjson.Plan
+	p.UseJSONNumber(true) // two large numbers must not become the same float64
+	if err := json.Unmarshal(out, &p); err != nil {
+		return nil, fmt.Errorf("decode plan: %w", err)
+	}
+	return &p, nil
+}
+
+func (d *Dir) run(ctx context.Context, command string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, d.binary, append([]string{command}, args...)...)
+	cmd.Dir = d.Path
+	// A shared data directory would mix up the workspaces that run in parallel.
+	cmd.Env = slices.DeleteFunc(append(os.Environ(), d.env...), func(v string) bool {
+		return strings.HasPrefix(v, "TF_DATA_DIR=")
+	})
+	cmd.Env = append(cmd.Env, "TF_IN_AUTOMATION=1", "TF_INPUT=0", "CHECKPOINT_DISABLE=1")
+	// Killing the engine would leave its providers running.
+	cmd.Cancel = func() error {
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			return cmd.Process.Kill() // Windows has no interrupt
+		}
+		return nil
+	}
+	cmd.WaitDelay = stopTime
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		return nil, newError(filepath.Base(d.binary)+" "+command, err, stdout.Bytes(), stderr.Bytes())
+	}
+	return stdout.Bytes(), nil
+}
+
+// allowedArgs are the options that users may add to a plan with TF_CLI_ARGS or
+// TF_CLI_ARGS_plan. Others, such as -target, could change which resources a
+// plan covers without tfbraid knowing. New options are refused until checked.
+var allowedArgs = []string{
+	"compact-warnings", "input", "lock", "lock-timeout", "no-color", "parallelism", "var", "var-file",
+}
+
+func checkArgs(env []string) error {
+	for _, v := range env {
+		name, value, _ := strings.Cut(v, "=")
+		if name != "TF_CLI_ARGS" && name != "TF_CLI_ARGS_plan" {
+			continue
+		}
+		for _, arg := range strings.Fields(value) {
+			option, isOption := strings.CutPrefix(strings.Trim(arg, `"'`), "-")
+			option, _, _ = strings.Cut(strings.TrimPrefix(option, "-"), "=")
+			if isOption && !slices.Contains(allowedArgs, option) {
+				return fmt.Errorf("%s contains -%s, which tfbraid does not allow", name, option)
+			}
+		}
+	}
+	return nil
+}

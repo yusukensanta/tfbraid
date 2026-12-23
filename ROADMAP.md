@@ -17,6 +17,9 @@ One PR each, in this order; every step is usable or testable alone.
 - [x] SQLite coordinator
 - [x] Object storage coordinator (S3)
 - [ ] `tfbraid plan` with JSON report and PR comment
+  - [x] Run the engine and read its plans
+  - [ ] Footprint from plan difference in private workspaces
+  - [ ] Report and PR comment
 - [ ] `tfbraid apply` and `land`: private workspace, journal, commit loop
 - [ ] `tfbraid recover`
 - [ ] `tfbraid reconcile` and metrics
