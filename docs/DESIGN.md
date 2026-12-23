@@ -683,7 +683,9 @@ the mode. Two changes to different roles run in parallel; two to one role do not
 
 This table is data: a versioned policy file ships with the binary for AWS, GCP,
 and Azure core types, and a repository can override entries. A policy change is
-read from the base branch, never from the PR it would affect.
+read from the base branch, never from the PR it would affect. The rules for AWS
+are written and listed, type by type, in [policy-aws.md](policy-aws.md); there
+are none for GCP and Azure yet.
 
 **The opaque domain** does not come from the policy file but from the
 configuration. Its key is `real:opaque`, in mode `w`. No real object can have
@@ -746,6 +748,34 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 
 An attribute path is names joined by dots, with a number for an element of a
 list: `vpc_id`, `vpc_config.0.vpc_id`.
+
+**How the built-in rules use the format.** These hold for every rule that
+ships, and [policy-aws.md](policy-aws.md) gives the reasons by type:
+- Mode `c` is written only where each child is a call of its own at the API of
+  the cloud, so that two transactions that add or remove different children
+  leave the same result in either order. Where the provider reads a list or a
+  document of the parent, changes it, and writes it back, the mode is `w`. So
+  it is for a resource that sets the one value a parent has of something, and
+  for one that removes every child that it does not list. In doubt it is `w`,
+  or no entry: a wrong `c` lets two changes run together that must not, and a
+  missing entry only keeps the last row of the table.
+- A domain is named by the type whose instances it tells apart, as in the
+  example: `as: aws_route53_record` for zone, name, and type. It is written
+  where the `id` of the type does not identify the thing at the cloud and a
+  second create succeeds or replaces the first. It may have one attribute:
+  `subnet_id` under the name `aws_network_acl_association` is the one network
+  ACL that a subnet has.
+- A parent is what contains the instance, or one of the two objects that an
+  attachment joins. A reference is not a parent and gets no entry, and no rule
+  uses mode `r`: references come from the configuration (13.1).
+- An attribute that the provider fills in when the configuration leaves it out
+  gets no entry. Its value is unknown in a plan although no transaction creates
+  the parent, so nothing could be claimed for it but everything.
+- A type that is another name for a kind of object, such as `aws_alb` for
+  `aws_lb`, or that manages an object which exists already, such as
+  `aws_default_route_table`, touches the object under the usual type in mode
+  `w`, by its own `id` or `arn`: the children claim that type. This value is
+  unknown in the plan that creates or adopts the object.
 
 A rule of the repository replaces the built-in rule for the same type as a
 whole, not field by field, so that one rule tells everything about its type. A

@@ -1,7 +1,678 @@
 # The policy that ships with tfbraid, in the format of docs/DESIGN.md 13.4.
 # A repository replaces a rule here, by resource type, in .tfbraid/policy.yaml.
 #
-# There are no rules yet: every type gets the default, which is the object
-# itself and nothing else.
+# These are the rules for the core types of the provider hashicorp/aws.
+# docs/policy-aws.md lists them by class and says what is left out. Every type
+# and attribute named here is checked against the schema of the provider by a
+# test (aws_test.go, testdata/aws-schema.json): after a change, run the script
+# that the test names.
+#
+# How the rules are written:
+#
+# - Every write claims the object itself, by `id` and `arn`, in mode w. No rule
+#   says that. A rule with nothing but `type` is here only because DESIGN.md
+#   13.4 names the type as a class.
+#
+# - `touches` names what contains the instance (a rule in its group), or the
+#   two objects that an attachment joins (a role and a policy). It does not
+#   name what an instance merely refers to, such as the target group of a
+#   listener: tfbraid finds references in the configuration (DESIGN.md 13.1).
+#
+# - Mode c is written only where every child is a call of its own at the API
+#   of AWS, so that two transactions that add or remove different children
+#   leave the same result in either order. Where the provider reads a document
+#   or a list from the parent, changes it, and writes it back, and where a
+#   resource sets the one value that a parent has of something, the mode is w.
+#   A resource that manages all children of a parent ("exclusive") is w too.
+#
+# - An entry with several attributes, or whose `as` is the type of the rule
+#   itself, names a domain and not a parent: the values that identify the
+#   instance at AWS where its `id` does not, such as bucket and key of an
+#   object. It is used where a second create of the same thing succeeds in
+#   silence, or replaces the first.
+#
+# - `natural_key` is for names that AWS keeps unique and that are the `id` of
+#   the type. It applies only when the values are known, so a name that the
+#   provider generates collides with nothing.
+#
+# - The attribute of a parent is one that the configuration must set, or that
+#   is empty when it does not. An attribute that the provider fills in when it
+#   is left out (the VPC of a security group) gets no entry: its value would
+#   be unknown in a plan although nobody creates the parent. The exceptions
+#   are marked "another name".
+#
+# - "Another name": some types are a second name for a kind of object, such
+#   as aws_alb for aws_lb, or manage an object that exists already, such as
+#   aws_default_route_table. Their children touch the usual type, so the rule
+#   touches the object under that type too, in mode w.
 version: 1
-rules: []
+rules:
+  # ---- IAM: roles, users, groups, policies -------------------------------
+  # Names are unique in the account, whatever the path.
+  - type: aws_iam_role
+    natural_key: [name]
+  - type: aws_iam_policy
+    natural_key: [name]
+  - type: aws_iam_user
+    natural_key: [name]
+  - type: aws_iam_group
+    natural_key: [name]
+  - type: aws_iam_instance_profile
+    natural_key: [name]
+    touches:
+      - { attribute: role, as: aws_iam_role, mode: c }
+  - type: aws_iam_openid_connect_provider
+    natural_key: [url]
+  - type: aws_iam_saml_provider
+    natural_key: [name]
+  - type: aws_iam_server_certificate
+    natural_key: [name]
+
+  # ---- IAM: attachments and inline policies ------------------------------
+  # `role`, `user`, and `group` hold names, and the name is the `id` of the
+  # parent. `policy_arn` is the `id` and the `arn` of aws_iam_policy.
+  #
+  # An attachment is one call for one pair, and attaching twice succeeds: so
+  # the pair is a domain, and two transactions cannot both own it. The policy
+  # is touched in mode c because it cannot be deleted while it is attached.
+  - type: aws_iam_role_policy_attachment
+    touches:
+      - { attribute: role, as: aws_iam_role, mode: c }
+      - { attribute: policy_arn, as: aws_iam_policy, mode: c }
+      - { attributes: [role, policy_arn], as: aws_iam_role_policy_attachment, mode: w }
+  - type: aws_iam_user_policy_attachment
+    touches:
+      - { attribute: user, as: aws_iam_user, mode: c }
+      - { attribute: policy_arn, as: aws_iam_policy, mode: c }
+      - { attributes: [user, policy_arn], as: aws_iam_user_policy_attachment, mode: w }
+  - type: aws_iam_group_policy_attachment
+    touches:
+      - { attribute: group, as: aws_iam_group, mode: c }
+      - { attribute: policy_arn, as: aws_iam_policy, mode: c }
+      - { attributes: [group, policy_arn], as: aws_iam_group_policy_attachment, mode: w }
+  # An inline policy is a document of its own under the role, written by name
+  # (PutRolePolicy): two with different names commute. Writing one name twice
+  # replaces the first in silence, and the `id` is "role:name".
+  - type: aws_iam_role_policy
+    natural_key: [role, name]
+    touches:
+      - { attribute: role, as: aws_iam_role, mode: c }
+  - type: aws_iam_user_policy
+    natural_key: [user, name]
+    touches:
+      - { attribute: user, as: aws_iam_user, mode: c }
+  - type: aws_iam_group_policy
+    natural_key: [group, name]
+    touches:
+      - { attribute: group, as: aws_iam_group, mode: c }
+  # These remove whatever they do not list: nothing commutes with them.
+  - type: aws_iam_role_policies_exclusive
+    touches:
+      - { attribute: role_name, as: aws_iam_role, mode: w }
+  - type: aws_iam_role_policy_attachments_exclusive
+    touches:
+      - { attribute: role_name, as: aws_iam_role, mode: w }
+      - { attribute: policy_arns, as: aws_iam_policy, mode: c }
+  - type: aws_iam_user_policies_exclusive
+    touches:
+      - { attribute: user_name, as: aws_iam_user, mode: w }
+  - type: aws_iam_user_policy_attachments_exclusive
+    touches:
+      - { attribute: user_name, as: aws_iam_user, mode: w }
+      - { attribute: policy_arns, as: aws_iam_policy, mode: c }
+  - type: aws_iam_group_policies_exclusive
+    touches:
+      - { attribute: group_name, as: aws_iam_group, mode: w }
+  - type: aws_iam_group_policy_attachments_exclusive
+    touches:
+      - { attribute: group_name, as: aws_iam_group, mode: w }
+      - { attribute: policy_arns, as: aws_iam_policy, mode: c }
+  # Detaches the policy from everything that it does not list: the policy is
+  # w. On each role, user, and group it is one attachment among others.
+  - type: aws_iam_policy_attachment
+    touches:
+      - { attribute: policy_arn, as: aws_iam_policy, mode: w }
+      - { attribute: roles, as: aws_iam_role, mode: c }
+      - { attribute: users, as: aws_iam_user, mode: c }
+      - { attribute: groups, as: aws_iam_group, mode: c }
+  # Removes from the group every user that it does not list: the group is w.
+  - type: aws_iam_group_membership
+    touches:
+      - { attribute: group, as: aws_iam_group, mode: w }
+      - { attribute: users, as: aws_iam_user, mode: c }
+  # Adds the user to the listed groups and leaves other memberships alone.
+  - type: aws_iam_user_group_membership
+    touches:
+      - { attribute: user, as: aws_iam_user, mode: c }
+      - { attribute: groups, as: aws_iam_group, mode: c }
+  # What belongs to one user. A user cannot be deleted while it has them.
+  - type: aws_iam_access_key
+    touches:
+      - { attribute: user, as: aws_iam_user, mode: c }
+  - type: aws_iam_user_login_profile
+    touches:
+      - { attribute: user, as: aws_iam_user, mode: c }
+  - type: aws_iam_user_ssh_key
+    touches:
+      - { attribute: username, as: aws_iam_user, mode: c }
+  - type: aws_iam_service_specific_credential
+    touches:
+      - { attribute: user_name, as: aws_iam_user, mode: c }
+  - type: aws_iam_signing_certificate
+    touches:
+      - { attribute: user_name, as: aws_iam_user, mode: c }
+
+  # ---- KMS ---------------------------------------------------------------
+  # A key holds key material. A delete is scheduled, and someone can cancel
+  # it by hand until the waiting period ends; tfbraid cannot, and a key that
+  # is created again is another key: what the old one encrypted stays
+  # unreadable. So the classes are those of a type that stores data.
+  - type: aws_kms_key
+    stores_data: true
+  - type: aws_kms_external_key
+    stores_data: true
+  - type: aws_kms_replica_key
+    stores_data: true
+  - type: aws_kms_replica_external_key
+    stores_data: true
+  # `target_key_id` and `key_id` hold the ID or the ARN of the key; a key is
+  # claimed by both. Aliases and grants are calls of their own. The key
+  # policy is one document of the key, which aws_kms_key writes as well.
+  - type: aws_kms_alias
+    natural_key: [name]
+    touches:
+      - { attribute: target_key_id, as: aws_kms_key, mode: c }
+  - type: aws_kms_grant
+    touches:
+      - { attribute: key_id, as: aws_kms_key, mode: c }
+  - type: aws_kms_key_policy
+    touches:
+      - { attribute: key_id, as: aws_kms_key, mode: w }
+
+  # ---- VPC and what it contains ------------------------------------------
+  - type: aws_vpc
+  - type: aws_subnet
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  - type: aws_route_table
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  - type: aws_network_acl
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  - type: aws_egress_only_internet_gateway
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  - type: aws_vpc_endpoint
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  - type: aws_vpc_ipv4_cidr_block_association
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  - type: aws_vpc_ipv6_cidr_block_association
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  # A peering connection keeps both VPCs from being deleted.
+  - type: aws_vpc_peering_connection
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: peer_vpc_id, as: aws_vpc, mode: c }
+  # A gateway is attached to one VPC at a time: the attachment sets the one
+  # value that the gateway has. To the VPC it is one more thing attached.
+  - type: aws_internet_gateway_attachment
+    touches:
+      - { attribute: internet_gateway_id, as: aws_internet_gateway, mode: w }
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  - type: aws_vpn_gateway_attachment
+    touches:
+      - { attribute: vpn_gateway_id, as: aws_vpn_gateway, mode: w }
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  # A VPC has one set of DHCP options and one main route table. These set it,
+  # and the last one wins: they do not add to the VPC, they change it.
+  - type: aws_vpc_dhcp_options_association
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: w }
+  - type: aws_main_route_table_association
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: w }
+      - { attribute: route_table_id, as: aws_route_table, mode: c }
+  # Another name: the default VPC and a default subnet, which exist already.
+  # The `id` is unknown in the plan that adopts them.
+  - type: aws_default_vpc
+    touches:
+      - { attribute: id, as: aws_vpc, mode: w }
+  - type: aws_default_subnet
+    touches:
+      - { attribute: id, as: aws_subnet, mode: w }
+
+  # ---- Route tables ------------------------------------------------------
+  # A route is a call of its own for one destination (CreateRoute). The routes
+  # that aws_route_table lists itself are covered by the table being w.
+  - type: aws_route
+    touches:
+      - { attribute: route_table_id, as: aws_route_table, mode: c }
+  # A subnet has one route table. The last entry is that place: two
+  # associations of one subnet never run together, whichever tables they name.
+  - type: aws_route_table_association
+    touches:
+      - { attribute: route_table_id, as: aws_route_table, mode: c }
+      - { attribute: subnet_id, as: aws_subnet, mode: c }
+      - { attribute: subnet_id, as: aws_route_table_association, mode: w }
+  - type: aws_vpn_gateway_route_propagation
+    touches:
+      - { attribute: route_table_id, as: aws_route_table, mode: c }
+      - { attribute: vpn_gateway_id, as: aws_vpn_gateway, mode: c }
+  # Adds the table to the endpoint, and a route to the table, in one call
+  # that names only what is added (ModifyVpcEndpoint, AddRouteTableIds).
+  - type: aws_vpc_endpoint_route_table_association
+    touches:
+      - { attribute: route_table_id, as: aws_route_table, mode: c }
+      - { attribute: vpc_endpoint_id, as: aws_vpc_endpoint, mode: c }
+  # Another name: the route table that a VPC is born with. It removes every
+  # route that it does not list.
+  - type: aws_default_route_table
+    touches:
+      - { attribute: default_route_table_id, as: aws_route_table, mode: w }
+
+  # ---- Network ACLs ------------------------------------------------------
+  # An entry is a call of its own, and its number is unique in one direction
+  # of one ACL.
+  - type: aws_network_acl_rule
+    natural_key: [network_acl_id, egress, rule_number]
+    touches:
+      - { attribute: network_acl_id, as: aws_network_acl, mode: c }
+  # A subnet has one network ACL, and associating another replaces it in
+  # silence. The last entry is that place.
+  - type: aws_network_acl_association
+    touches:
+      - { attribute: network_acl_id, as: aws_network_acl, mode: c }
+      - { attribute: subnet_id, as: aws_subnet, mode: c }
+      - { attribute: subnet_id, as: aws_network_acl_association, mode: w }
+  # Another name: the ACL that a VPC is born with.
+  - type: aws_default_network_acl
+    touches:
+      - { attribute: default_network_acl_id, as: aws_network_acl, mode: w }
+
+  # ---- Security groups ---------------------------------------------------
+  # The VPC is not touched: `vpc_id` is filled in by the provider when it is
+  # left out, and DESIGN.md 13.4 gives a group the object only. The name is
+  # unique in its VPC.
+  - type: aws_security_group
+    natural_key: [vpc_id, name]
+  # A rule is a call of its own (AuthorizeSecurityGroupIngress and Egress).
+  # The rules that aws_security_group lists itself are covered by the group
+  # being w.
+  - type: aws_vpc_security_group_ingress_rule
+    touches:
+      - { attribute: security_group_id, as: aws_security_group, mode: c }
+  - type: aws_vpc_security_group_egress_rule
+    touches:
+      - { attribute: security_group_id, as: aws_security_group, mode: c }
+  - type: aws_security_group_rule
+    touches:
+      - { attribute: security_group_id, as: aws_security_group, mode: c }
+  # Removes every rule that it does not list.
+  - type: aws_vpc_security_group_rules_exclusive
+    touches:
+      - { attribute: security_group_id, as: aws_security_group, mode: w }
+  # Another name: the group that a VPC is born with. It removes every rule
+  # that it does not list. The `id` is unknown in the plan that adopts it.
+  - type: aws_default_security_group
+    touches:
+      - { attribute: id, as: aws_security_group, mode: w }
+  # The provider reads the list of groups of the interface, adds one, and
+  # writes the list back: two of these on one interface can lose a group.
+  - type: aws_network_interface_sg_attachment
+    touches:
+      - { attribute: network_interface_id, as: aws_network_interface, mode: w }
+
+  # ---- Load balancers ----------------------------------------------------
+  # ARNs: the `id` of a load balancer, listener, and target group is its ARN.
+  - type: aws_lb
+    natural_key: [name]
+  - type: aws_lb_target_group
+    natural_key: [name]
+  - type: aws_lb_listener
+    touches:
+      - { attribute: load_balancer_arn, as: aws_lb, mode: c }
+  # A rule is a call of its own (CreateRule). Two rules of one listener
+  # cannot have the same priority; a priority that is left out is unknown
+  # in the plan and collides with nothing here.
+  - type: aws_lb_listener_rule
+    natural_key: [listener_arn, priority]
+    touches:
+      - { attribute: listener_arn, as: aws_lb_listener, mode: c }
+  - type: aws_lb_listener_certificate
+    touches:
+      - { attribute: listener_arn, as: aws_lb_listener, mode: c }
+  # Registering a target twice succeeds, so group and target are a domain.
+  # The port is left out of it, because it may be empty: the same target on
+  # two ports of one group waits, which is more than is needed.
+  - type: aws_lb_target_group_attachment
+    touches:
+      - { attribute: target_group_arn, as: aws_lb_target_group, mode: c }
+      - { attributes: [target_group_arn, target_id], as: aws_lb_target_group_attachment, mode: w }
+  # Another name: the aws_alb types are the aws_lb types. The `arn` is
+  # unknown in the plan that creates the object.
+  - type: aws_alb
+    natural_key: [name]
+    touches:
+      - { attribute: arn, as: aws_lb, mode: w }
+  - type: aws_alb_target_group
+    natural_key: [name]
+    touches:
+      - { attribute: arn, as: aws_lb_target_group, mode: w }
+  - type: aws_alb_listener
+    touches:
+      - { attribute: arn, as: aws_lb_listener, mode: w }
+      - { attribute: load_balancer_arn, as: aws_lb, mode: c }
+  - type: aws_alb_listener_rule
+    natural_key: [listener_arn, priority]
+    touches:
+      - { attribute: listener_arn, as: aws_lb_listener, mode: c }
+  - type: aws_alb_listener_certificate
+    touches:
+      - { attribute: listener_arn, as: aws_lb_listener, mode: c }
+  - type: aws_alb_target_group_attachment
+    touches:
+      - { attribute: target_group_arn, as: aws_lb_target_group, mode: c }
+      - { attributes: [target_group_arn, target_id], as: aws_lb_target_group_attachment, mode: w }
+
+  # ---- DNS ---------------------------------------------------------------
+  # Two zones may have one name, so a zone has no natural key.
+  - type: aws_route53_zone
+  # A record set is a change of its own in the zone. With `allow_overwrite`
+  # a create replaces what is there, so zone, name, and type are a domain.
+  # Records that differ only in `set_identifier` wait for each other: that is
+  # more than is needed, and the identifier is empty for most records.
+  - type: aws_route53_record
+    touches:
+      - { attribute: zone_id, as: aws_route53_zone, mode: c }
+      - { attributes: [zone_id, name, type], as: aws_route53_record, mode: w }
+  # Removes every record set that it does not list.
+  - type: aws_route53_records_exclusive
+    touches:
+      - { attribute: zone_id, as: aws_route53_zone, mode: w }
+  - type: aws_route53_zone_association
+    touches:
+      - { attribute: zone_id, as: aws_route53_zone, mode: c }
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  # The VPC belongs to another account and is not changed by this.
+  - type: aws_route53_vpc_association_authorization
+    touches:
+      - { attribute: zone_id, as: aws_route53_zone, mode: c }
+  - type: aws_route53_query_log
+    touches:
+      - { attribute: zone_id, as: aws_route53_zone, mode: c }
+  # Signing is a state of the whole zone, and a key takes part in it.
+  - type: aws_route53_hosted_zone_dnssec
+    touches:
+      - { attribute: hosted_zone_id, as: aws_route53_zone, mode: w }
+  - type: aws_route53_key_signing_key
+    touches:
+      - { attribute: hosted_zone_id, as: aws_route53_zone, mode: w }
+
+  # ---- S3 ----------------------------------------------------------------
+  # `bucket` holds the name, and the name is the `id` of the bucket.
+  - type: aws_s3_bucket
+    natural_key: [bucket]
+    stores_data: true
+  # Another name, for what touches a directory bucket by its name.
+  - type: aws_s3_directory_bucket
+    natural_key: [bucket]
+    stores_data: true
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  # The parts of the configuration of a bucket. DESIGN.md 13.4 makes all of
+  # them w: aws_s3_bucket reads and can write most of them, and S3 refuses
+  # some changes of one bucket while another is in progress.
+  - type: aws_s3_bucket_abac
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_accelerate_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_acl
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_analytics_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_cors_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_intelligent_tiering_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_inventory
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_lifecycle_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_logging
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_metadata_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_metric
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_notification
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_object_lock_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_ownership_controls
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_policy
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_public_access_block
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_replication_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_request_payment_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_server_side_encryption_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_versioning
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  - type: aws_s3_bucket_website_configuration
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: w }
+  # An object is a call of its own, and writing a key again replaces what is
+  # there in silence: bucket and key are a domain, under one name for the
+  # three types that write objects. An object is not marked as data: what it
+  # holds comes from the configuration.
+  - type: aws_s3_object
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: c }
+      - { attributes: [bucket, key], as: aws_s3_object, mode: w }
+  - type: aws_s3_object_copy
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: c }
+      - { attributes: [bucket, key], as: aws_s3_object, mode: w }
+  - type: aws_s3_bucket_object
+    touches:
+      - { attribute: bucket, as: aws_s3_bucket, mode: c }
+      - { attributes: [bucket, key], as: aws_s3_object, mode: w }
+
+  # ---- Types that hold data ----------------------------------------------
+  # A delete loses what they hold (DESIGN.md 13.8). `one_way` is written only
+  # where AWS has no way back: storage that cannot shrink, and versions that
+  # cannot go down without a replacement.
+  - type: aws_dynamodb_table
+    natural_key: [name]
+    stores_data: true
+  - type: aws_db_instance
+    natural_key: [identifier]
+    stores_data: true
+    one_way: [allocated_storage, engine_version]
+  - type: aws_rds_cluster
+    natural_key: [cluster_identifier]
+    stores_data: true
+    one_way: [allocated_storage, engine_version]
+  - type: aws_db_snapshot
+    natural_key: [db_snapshot_identifier]
+    stores_data: true
+  - type: aws_db_cluster_snapshot
+    natural_key: [db_cluster_snapshot_identifier]
+    stores_data: true
+  - type: aws_docdb_cluster
+    natural_key: [cluster_identifier]
+    stores_data: true
+  - type: aws_neptune_cluster
+    natural_key: [cluster_identifier]
+    stores_data: true
+  - type: aws_redshift_cluster
+    natural_key: [cluster_identifier]
+    stores_data: true
+  # ElastiCache: the policy cannot see the engine, and a node of Redis or
+  # Valkey holds data that nothing else has. The provider replaces the
+  # resource to go down a version, so an update of it only goes up.
+  - type: aws_elasticache_replication_group
+    natural_key: [replication_group_id]
+    stores_data: true
+    one_way: [engine_version]
+  - type: aws_elasticache_cluster
+    natural_key: [cluster_id]
+    stores_data: true
+    one_way: [engine_version]
+  - type: aws_elasticache_serverless_cache
+    natural_key: [name]
+    stores_data: true
+  - type: aws_memorydb_cluster
+    natural_key: [name]
+    stores_data: true
+  - type: aws_opensearch_domain
+    natural_key: [domain_name]
+    stores_data: true
+    one_way: [engine_version]
+  - type: aws_elasticsearch_domain
+    natural_key: [domain_name]
+    stores_data: true
+    one_way: [elasticsearch_version]
+  - type: aws_ebs_volume
+    stores_data: true
+    one_way: [size]
+  - type: aws_ebs_snapshot
+    stores_data: true
+  - type: aws_efs_file_system
+    natural_key: [creation_token]
+    stores_data: true
+  - type: aws_fsx_lustre_file_system
+    stores_data: true
+  - type: aws_fsx_windows_file_system
+    stores_data: true
+  - type: aws_fsx_ontap_file_system
+    stores_data: true
+  - type: aws_fsx_ontap_volume
+    stores_data: true
+  - type: aws_fsx_openzfs_file_system
+    stores_data: true
+  - type: aws_fsx_openzfs_volume
+    stores_data: true
+  - type: aws_backup_vault
+    natural_key: [name]
+    stores_data: true
+  - type: aws_glacier_vault
+    natural_key: [name]
+    stores_data: true
+  - type: aws_ecr_repository
+    natural_key: [name]
+    stores_data: true
+  - type: aws_cloudwatch_log_group
+    natural_key: [name]
+    stores_data: true
+  # Like a KMS key: the delete is scheduled, and only a person can restore
+  # the secret before the waiting period ends.
+  - type: aws_secretsmanager_secret
+    natural_key: [name]
+    stores_data: true
+  # Messages and records that were not read yet.
+  - type: aws_kinesis_stream
+    natural_key: [name]
+    stores_data: true
+  - type: aws_sqs_queue
+    natural_key: [name]
+    stores_data: true
+  - type: aws_msk_cluster
+    natural_key: [cluster_name]
+    stores_data: true
+    one_way: [kafka_version]
+  - type: aws_mq_broker
+    natural_key: [broker_name]
+    stores_data: true
+  - type: aws_keyspaces_table
+    natural_key: [keyspace_name, table_name]
+    stores_data: true
+  - type: aws_timestreamwrite_table
+    natural_key: [database_name, table_name]
+    stores_data: true
+  - type: aws_qldb_ledger
+    natural_key: [name]
+    stores_data: true
+  # The users of the pool exist nowhere else.
+  - type: aws_cognito_user_pool
+    stores_data: true
+  # What runs in the cluster is kept by its control plane and is in no
+  # state of Terraform. The Kubernetes version cannot go down.
+  - type: aws_eks_cluster
+    natural_key: [name]
+    stores_data: true
+    one_way: [version]
+
+  # ---- Rollback classes that the action alone gets wrong -----------------
+  # An account that was created cannot be removed, only closed, and its
+  # email address stays used. A delete closes the account, or takes it out
+  # of the organization; a create afterwards makes another account.
+  - type: aws_organizations_account
+    rollback: { create: irreversible, delete: irreversible, replace: irreversible }
+
+  # ---- Names that are unique in an account and region --------------------
+  # Creating some of these twice succeeds and returns the first (a topic, an
+  # ECS cluster); for the others the second create fails. Either way two
+  # transactions must not both plan to create the name.
+  - type: aws_lambda_function
+    natural_key: [function_name]
+  - type: aws_ecs_cluster
+    natural_key: [name]
+  - type: aws_autoscaling_group
+    natural_key: [name]
+  - type: aws_launch_template
+    natural_key: [name]
+  - type: aws_key_pair
+    natural_key: [key_name]
+  - type: aws_sfn_state_machine
+    natural_key: [name]
+  - type: aws_cloudformation_stack
+    natural_key: [name]
+  - type: aws_cloudwatch_metric_alarm
+    natural_key: [alarm_name]
+  - type: aws_sns_topic
+    natural_key: [name]
+  - type: aws_ssm_parameter
+    natural_key: [name]
+  - type: aws_rds_cluster_instance
+    natural_key: [identifier]
+  - type: aws_db_subnet_group
+    natural_key: [name]
+  - type: aws_db_parameter_group
+    natural_key: [name]
+  - type: aws_db_option_group
+    natural_key: [name]
+  - type: aws_rds_cluster_parameter_group
+    natural_key: [name]
+  - type: aws_elasticache_subnet_group
+    natural_key: [name]
+  - type: aws_elasticache_parameter_group
+    natural_key: [name]
