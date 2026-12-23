@@ -1,0 +1,538 @@
+package discover
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+
+	tfjson "github.com/hashicorp/terraform-json"
+
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+)
+
+// maxFiles is the number of changed files up to which each gets its own key.
+const maxFiles = 200
+
+// Delta is what the head configuration plans beyond the base configuration,
+// from the same state.
+type Delta struct {
+	// Targets are the addresses with a change that the base plan lacks.
+	Targets []string
+	// Exclusive is not empty if the change cannot run beside any other. It
+	// says why.
+	Exclusive string
+}
+
+// Write is a change to one resource instance.
+type Write struct {
+	Address string
+	Deposed string
+	Action  string // create, update, delete, replace, forget, or import
+	// Origin is "diff" for a change that this configuration change causes,
+	// "pending" for one that the base configuration already plans, and "drift"
+	// for one that appeared when the real objects were read.
+	Origin string
+	// Changed are the top-level attributes that an update changes.
+	Changed []string
+	Change  *tfjson.Change
+}
+
+// Result is the footprint of a change.
+type Result struct {
+	Writes []Write
+	Claims []footprint.Claim
+	// Drift are the addresses in range whose real object differs from the
+	// state.
+	Drift []string
+}
+
+// Input is what Footprint works from.
+type Input struct {
+	// Base and Head are plans of the two configurations without refresh, from
+	// one state. Base is nil if the base has no such root module.
+	Base, Head *tfjson.Plan
+	// Final is the head plan with refresh, limited to Delta.Targets unless the
+	// change is exclusive. Nil if there was nothing to plan.
+	Final                  *tfjson.Plan
+	Delta                  Delta
+	BaseConfig, HeadConfig Config
+	// ChangedFiles are the files that differ between base and head, relative
+	// to the repository.
+	ChangedFiles []string
+}
+
+func action(rc *tfjson.ResourceChange) (string, error) {
+	switch a := rc.Change.Actions; {
+	case a.Replace(), len(a) == 2 && slices.Contains(a, tfjson.ActionCreate):
+		return "replace", nil
+	case a.Create():
+		return "create", nil
+	case a.Update():
+		return "update", nil
+	case a.Delete():
+		return "delete", nil
+	case a.Forget():
+		return "forget", nil
+	case a.NoOp() && rc.Change.Importing != nil:
+		return "import", nil
+	case a.NoOp(), a.Read():
+		return "", nil
+	default:
+		return "", fmt.Errorf("%s: unsupported actions %v", rc.Address, a)
+	}
+}
+
+func managed(plan *tfjson.Plan) []*tfjson.ResourceChange {
+	if plan == nil {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(plan.ResourceChanges), func(rc *tfjson.ResourceChange) bool {
+		return rc.Mode != tfjson.ManagedResourceMode || rc.Change == nil
+	})
+}
+
+func id(rc *tfjson.ResourceChange) string { return rc.Address + "\x00" + rc.DeposedKey }
+
+// changes returns the changes of a plan that are not no-ops.
+func changes(plan *tfjson.Plan) (map[string]*tfjson.ResourceChange, error) {
+	out := map[string]*tfjson.ResourceChange{}
+	for _, rc := range managed(plan) {
+		a, err := action(rc)
+		if err != nil {
+			return nil, err
+		}
+		if a != "" {
+			out[id(rc)] = rc
+		}
+	}
+	return out, nil
+}
+
+// Diff compares two plans made from one state without refresh.
+func Diff(base, head *tfjson.Plan) (Delta, error) {
+	var d Delta
+	before, err := changes(base)
+	if err != nil {
+		return d, err
+	}
+	after, err := changes(head)
+	if err != nil {
+		return d, err
+	}
+	for _, rc := range managed(head) {
+		if rc.PreviousAddress != "" && rc.PreviousAddress != rc.Address {
+			// While a move is pending, plans limited by -target fail.
+			d.Exclusive = fmt.Sprintf("%s moves to %s", rc.PreviousAddress, rc.Address)
+		}
+	}
+	for key, rc := range after {
+		if b, ok := before[key]; ok && sameChange(b.Change, rc.Change) {
+			continue // planned without this change, too
+		}
+		if !slices.Contains(d.Targets, rc.Address) {
+			d.Targets = append(d.Targets, rc.Address)
+		}
+	}
+	slices.Sort(d.Targets)
+	return d, nil
+}
+
+func sameChange(a, b *tfjson.Change) bool {
+	return reflect.DeepEqual(a.Actions, b.Actions) && reflect.DeepEqual(a.After, b.After) &&
+		reflect.DeepEqual(a.AfterUnknown, b.AfterUnknown) && reflect.DeepEqual(a.ReplacePaths, b.ReplacePaths) &&
+		reflect.DeepEqual(a.Importing, b.Importing)
+}
+
+// changedAttributes returns the top-level attributes that differ or are not
+// known before the apply.
+func changedAttributes(c *tfjson.Change) []string {
+	before, _ := c.Before.(map[string]any)
+	after, _ := c.After.(map[string]any)
+	unknown, _ := c.AfterUnknown.(map[string]any)
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(unknown)) {
+		if !reflect.DeepEqual(unknown[name], false) {
+			out = append(out, name)
+		}
+	}
+	for name := range before {
+		if v, ok := after[name]; !ok || !reflect.DeepEqual(v, before[name]) {
+			out = append(out, name)
+		}
+	}
+	for name := range after {
+		if _, ok := before[name]; !ok {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// Footprint computes what a change writes and reads.
+func Footprint(in Input) (Result, error) {
+	var res Result
+	pending, err := changes(in.Base)
+	if err != nil {
+		return res, err
+	}
+	claims := claimSet{}
+	if in.Final != nil {
+		for _, rc := range managed(in.Final) {
+			a, err := action(rc)
+			if err != nil {
+				return res, err
+			}
+			if a == "" {
+				continue
+			}
+			w := Write{Address: rc.Address, Deposed: rc.DeposedKey, Action: a, Origin: "drift", Change: rc.Change}
+			if slices.Contains(in.Delta.Targets, rc.Address) {
+				w.Origin = "diff"
+			} else if _, ok := pending[id(rc)]; ok {
+				w.Origin = "pending"
+			}
+			if a == "update" {
+				w.Changed = changedAttributes(rc.Change)
+			}
+			res.Writes = append(res.Writes, w)
+			claims.write(footprint.Addr(rc.Address), w.Changed, w.Origin+": "+a)
+		}
+		for _, rc := range in.Final.ResourceDrift {
+			res.Drift = append(res.Drift, rc.Address)
+		}
+		slices.Sort(res.Drift)
+		res.Drift = slices.Compact(res.Drift)
+	}
+	slices.SortFunc(res.Writes, func(a, b Write) int {
+		return cmp.Or(cmp.Compare(a.Address, b.Address), cmp.Compare(a.Deposed, b.Deposed))
+	})
+
+	exclusive := in.Delta.Exclusive
+	instances := map[string][]string{} // static module path + NUL + resource -> addresses
+	w := walker{cfg: in.HeadConfig, known: map[string]bool{}}
+	for _, rc := range managed(in.Head) {
+		inst, rest, err := splitAddress(rc.Address)
+		if err != nil {
+			return res, err
+		}
+		for i := range inst {
+			w.known[strings.Join(inst[:i+1], ".")] = true
+		}
+		key := static(inst) + "\x00" + strings.Join(rest[:min(2, len(rest))], ".")
+		instances[key] = append(instances[key], rc.Address)
+	}
+
+	// Definitions that differ between the two configurations.
+	for _, path := range slices.Sorted(maps.Keys(union(in.BaseConfig, in.HeadConfig))) {
+		base, head := in.BaseConfig[path], in.HeadConfig[path]
+		if base == nil {
+			base = &Module{}
+		}
+		if head == nil {
+			head = &Module{}
+		}
+		if base.JSON || head.JSON {
+			exclusive = cmp.Or(exclusive, "configuration in JSON syntax is not analysed")
+		}
+		for _, typ := range slices.Sorted(maps.Keys(union(base.Other, head.Other))) {
+			// The plan shows what import and removed blocks do. Check blocks
+			// change nothing.
+			if base.Other[typ] != head.Other[typ] && !slices.Contains([]string{"import", "removed", "check"}, typ) {
+				exclusive = cmp.Or(exclusive, typ+" block changed")
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(union(base.Symbols, head.Symbols))) {
+			b, h := base.Symbols[key], head.Symbols[key]
+			differs := b == nil || h == nil || b.Digest != h.Digest
+			kind, name, _ := strings.Cut(key, ".")
+			switch kind {
+			case "local", "var", "output", "data":
+				if differs {
+					claims.write(footprint.Symbol(path, key), nil, "definition changed")
+				}
+			case "module":
+				child := strings.TrimPrefix(path+".module."+name, ".")
+				if differs {
+					claims.write(footprint.Symbol(path, key), nil, "module call changed")
+					continue
+				}
+				for _, arg := range slices.Sorted(maps.Keys(union(b.Args, h.Args))) {
+					if x, y := b.Args[arg], h.Args[arg]; x == nil || y == nil || x.Digest != y.Digest {
+						claims.write(footprint.Symbol(child, "var."+arg), nil, "module argument changed")
+					}
+				}
+			default: // a resource block
+				if differs {
+					// Even if the plan changes nothing, other transactions
+					// have planned with the old definition.
+					for _, address := range instances[path+"\x00"+key] {
+						if _, planned := claims[claimID{footprint.Addr(address), footprint.Write}]; !planned {
+							claims.write(footprint.Addr(address), nil, "definition changed")
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(union(variables(in.Base), variables(in.Head)))) {
+		if !reflect.DeepEqual(variables(in.Base)[name], variables(in.Head)[name]) {
+			claims.write(footprint.Symbol("", "var."+name), nil, "value changed")
+		}
+	}
+	files := 0
+	for _, file := range in.ChangedFiles {
+		if root := in.HeadConfig[""]; root != nil && file == strings.TrimPrefix(root.Dir+"/.terraform.lock.hcl", "./") {
+			exclusive = cmp.Or(exclusive, "provider lock file changed")
+		}
+		if !isConfig(file) {
+			files++
+			claims.write(footprint.File(file), nil, "file changed")
+		}
+	}
+	if files > maxFiles {
+		maps.DeleteFunc(claims, func(c claimID, _ footprint.Claim) bool { return strings.HasPrefix(string(c.key), "cfg:file:") })
+		claims.write(footprint.File(""), nil, fmt.Sprintf("%d files changed", files))
+	}
+
+	if exclusive != "" {
+		res.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write, Reason: exclusive}}
+		return res, nil
+	}
+
+	// What the plan depended on: everything that the written resources read,
+	// and everything read by resources that read what is written (13.1).
+	written, err := footprint.New(claims.sorted())
+	if err != nil {
+		return res, err
+	}
+	for _, key := range slices.Sorted(maps.Keys(instances)) {
+		addresses := slices.Sorted(slices.Values(instances[key]))
+		path, name, _ := strings.Cut(key, "\x00")
+		module := in.HeadConfig[path]
+		if module == nil || module.Symbols[name] == nil {
+			continue // deleted, so it reads nothing
+		}
+		for _, address := range addresses {
+			inst, _, _ := splitAddress(address)
+			w.reads, w.seen = map[footprint.Key]bool{}, map[string]bool{}
+			w.follow(inst, name, module.Symbols[name])
+			var reads []footprint.Claim
+			for _, k := range slices.Sorted(maps.Keys(w.reads)) {
+				reads = append(reads, footprint.Claim{Key: k, Mode: footprint.Read, Reason: "read by " + address})
+			}
+			if _, writes := claims[claimID{footprint.Addr(address), footprint.Write}]; !writes {
+				reading, err := footprint.New(reads)
+				if err != nil {
+					return res, err
+				}
+				if len(footprint.Conflicts(reading, written)) == 0 {
+					continue
+				}
+			}
+			for _, c := range reads {
+				if _, ok := claims[claimID{c.Key, c.Mode}]; !ok {
+					claims[claimID{c.Key, c.Mode}] = c
+				}
+			}
+		}
+	}
+	res.Claims = claims.sorted()
+	return res, nil
+}
+
+func variables(plan *tfjson.Plan) map[string]*tfjson.PlanVariable {
+	if plan == nil {
+		return nil
+	}
+	return plan.Variables
+}
+
+func isConfig(file string) bool {
+	file = strings.TrimSuffix(file, ".json")
+	return strings.HasSuffix(file, ".tf") || strings.HasSuffix(file, ".tofu")
+}
+
+func union[V any](a, b map[string]V) map[string]bool {
+	out := map[string]bool{}
+	for k := range a {
+		out[k] = true
+	}
+	for k := range b {
+		out[k] = true
+	}
+	return out
+}
+
+type claimID struct {
+	key  footprint.Key
+	mode footprint.Mode
+}
+
+type claimSet map[claimID]footprint.Claim
+
+// write adds a write. Two writes of one key combine to a write of unknown
+// extent.
+func (s claimSet) write(key footprint.Key, changed []string, reason string) {
+	id := claimID{key, footprint.Write}
+	if old, ok := s[id]; ok {
+		changed, reason = nil, old.Reason+"; "+reason
+	}
+	s[id] = footprint.Claim{Key: key, Mode: footprint.Write, Changed: changed, Reason: reason}
+}
+
+func (s claimSet) sorted() []footprint.Claim {
+	return slices.SortedFunc(maps.Values(s), func(a, b footprint.Claim) int {
+		return cmp.Or(cmp.Compare(a.Key, b.Key), cmp.Compare(a.Mode, b.Mode))
+	})
+}
+
+// splitAddress splits an instance address into its module instances, such as
+// `module.a["k"]`, and the rest.
+func splitAddress(address string) (inst, rest []string, err error) {
+	tokens, err := footprint.SplitAddress(address)
+	if err != nil {
+		return nil, nil, err
+	}
+	i := 0
+	for i+1 < len(tokens) && tokens[i] == "module" {
+		step := "module." + tokens[i+1]
+		i += 2
+		if i < len(tokens) && strings.HasPrefix(tokens[i], "[") {
+			step += tokens[i]
+			i++
+		}
+		inst = append(inst, step)
+	}
+	return inst, tokens[i:], nil
+}
+
+// static returns the module path of module instances, without their keys.
+func static(inst []string) string {
+	steps := make([]string, len(inst))
+	for i, step := range inst {
+		steps[i], _, _ = strings.Cut(step, "[")
+	}
+	return strings.Join(steps, ".")
+}
+
+// walker collects what a definition reads, through locals, variables, module
+// outputs, and data sources, up to the resources that the values come from.
+type walker struct {
+	cfg   Config
+	known map[string]bool // module instances that have resources
+
+	reads map[footprint.Key]bool
+	seen  map[string]bool
+}
+
+func (w *walker) follow(inst []string, key string, sym *Symbol) {
+	visit := strings.Join(inst, ".") + "\x00" + key
+	if sym == nil || w.seen[visit] {
+		return
+	}
+	w.seen[visit] = true
+	for _, f := range sym.Files {
+		w.reads[footprint.File(f)] = true
+	}
+	for _, r := range sym.Refs {
+		w.ref(inst, r)
+	}
+}
+
+func isIndex(path []string) bool { return len(path) > 0 && strings.HasPrefix(path[0], "[") }
+
+func (w *walker) ref(inst []string, r Ref) {
+	path := static(inst)
+	module := w.cfg[path]
+	if module == nil || len(r.Path) == 0 {
+		return
+	}
+	name, rest := r.Path[0], r.Path[1:]
+	switch r.Root {
+	case "local":
+		if sym := module.Symbols["local."+name]; sym != nil {
+			w.reads[footprint.Symbol(path, "local."+name)] = true
+			w.follow(inst, "local."+name, sym)
+		}
+	case "var":
+		if module.Symbols["var."+name] == nil {
+			return
+		}
+		w.reads[footprint.Symbol(path, "var."+name)] = true
+		if len(inst) == 0 {
+			return // set from outside the configuration
+		}
+		parent := inst[:len(inst)-1]
+		call, _, _ := strings.Cut(inst[len(inst)-1], "[")
+		if p := w.cfg[static(parent)]; p != nil && p.Symbols[call] != nil {
+			w.follow(parent, call+" "+name, p.Symbols[call].Args[name])
+		}
+	case "data":
+		if len(rest) == 0 {
+			return
+		}
+		if key := "data." + name + "." + rest[0]; module.Symbols[key] != nil {
+			// A data source is evaluated like an expression: follow its arguments.
+			w.reads[footprint.Symbol(path, key)] = true
+			w.follow(inst, key, module.Symbols[key])
+		}
+	case "module":
+		call := module.Symbols["module."+name]
+		if call == nil {
+			return
+		}
+		w.follow(inst, "module."+name, call) // count and for_each
+		var children [][]string
+		if isIndex(rest) {
+			children, rest = [][]string{append(slices.Clone(inst), "module."+name+rest[0])}, rest[1:]
+		} else {
+			prefix := strings.TrimPrefix(strings.Join(inst, ".")+".module."+name, ".")
+			for known := range w.known {
+				if tail, ok := strings.CutPrefix(known, prefix); ok && (tail == "" || tail[0] == '[') {
+					if steps, _, err := splitAddress(known); err == nil && len(steps) == len(inst)+1 {
+						children = append(children, steps)
+					}
+				}
+			}
+			if children == nil { // no resources, but its outputs may read others
+				children = [][]string{append(slices.Clone(inst), "module."+name)}
+			}
+		}
+		for _, child := range children {
+			childModule := w.cfg[static(child)]
+			if childModule == nil {
+				continue
+			}
+			for key, sym := range childModule.Symbols {
+				if strings.HasPrefix(key, "output.") && (len(rest) == 0 || key == "output."+rest[0]) {
+					w.reads[footprint.Symbol(static(child), key)] = true
+					w.follow(child, key, sym)
+				}
+			}
+		}
+	default:
+		if module.Symbols[r.Root+"."+name] == nil {
+			return // not a resource: a loop variable, each.key, path.module, …
+		}
+		address := strings.TrimPrefix(strings.Join(inst, ".")+"."+r.Root+"."+name, ".")
+		if isIndex(rest) {
+			address, rest = address+rest[0], rest[1:]
+		}
+		if len(rest) == 0 {
+			w.reads[footprint.Addr(address)] = true
+			return
+		}
+		attribute := rest[0]
+		for _, step := range rest[1:] {
+			if !strings.HasPrefix(step, "[") {
+				attribute += "."
+			}
+			attribute += step
+		}
+		w.reads[footprint.AddrAttr(address, attribute)] = true
+	}
+}

@@ -1,0 +1,307 @@
+// Package discover computes the footprint of a change: what it writes, and what
+// its plan depended on. See DESIGN.md 13.1.
+package discover
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+)
+
+// Ref is a reference in an expression, such as local.tags or aws_vpc.main.id.
+type Ref struct {
+	Root string   // "var", "local", "module", "data", or a resource type
+	Path []string // names and literal index tokens such as ["k"]; ends before anything computed
+}
+
+// Symbol is a definition in a module.
+type Symbol struct {
+	// Digest changes when the definition changes, but not with comments or
+	// layout.
+	Digest string
+	Refs   []Ref
+	// Files are the files and directories that the definition reads, relative
+	// to the repository. An empty entry stands for a path that cannot be told
+	// without evaluating the configuration.
+	Files []string
+	// Args are the arguments of a module call, which define the variables of
+	// the called module. Refs and Digest then cover only count, for_each, and
+	// the other arguments that concern the call itself.
+	Args map[string]*Symbol
+}
+
+// Module is the content of one module directory.
+type Module struct {
+	Dir string // relative to the repository
+	// Symbols are indexed by "local.x", "var.x", "output.x", "module.x",
+	// "data.type.name", and "type.name" for a resource.
+	Symbols map[string]*Symbol
+	// Other holds a digest for each other type of block, such as "moved".
+	Other map[string]string
+	// JSON reports files in JSON syntax, which are not analysed.
+	JSON bool
+}
+
+// Config is the configuration by static module path: "" for the root module,
+// "module.a.module.b" for a module called from module a.
+type Config map[string]*Module
+
+// repoRoot stands for the repository while file paths are evaluated.
+const repoRoot = "/tfbraid-repository"
+
+// Load reads the modules of an initialized root module. repo is the directory
+// of the repository and root the root module directory within it. tofu selects
+// the file name rules of OpenTofu.
+func Load(repo, root string, tofu bool) (Config, error) {
+	var manifest struct{ Modules []struct{ Key, Dir string } }
+	data, err := os.ReadFile(filepath.Join(repo, root, ".terraform", "modules", "modules.json"))
+	switch {
+	case errors.Is(err, os.ErrNotExist): // no module calls
+		manifest.Modules = append(manifest.Modules, struct{ Key, Dir string }{"", "."})
+	case err != nil:
+		return nil, err
+	default:
+		if err := json.Unmarshal(data, &manifest); err != nil {
+			return nil, fmt.Errorf("decode modules.json: %w", err)
+		}
+	}
+	cfg := Config{}
+	for _, entry := range manifest.Modules {
+		static := ""
+		if entry.Key != "" {
+			static = "module." + strings.ReplaceAll(entry.Key, ".", ".module.")
+		}
+		dir := path.Join(filepath.ToSlash(root), filepath.ToSlash(entry.Dir))
+		m, err := loadModule(filepath.Join(repo, filepath.FromSlash(dir)), dir, filepath.ToSlash(root), tofu)
+		if err != nil {
+			return nil, err
+		}
+		cfg[static] = m
+	}
+	return cfg, nil
+}
+
+func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, e := range entries {
+		names[e.Name()] = !e.IsDir()
+	}
+	m := &Module{Dir: dir, Symbols: map[string]*Symbol{}, Other: map[string]string{}}
+	l := loader{m: m, pathVars: cty.ObjectVal(map[string]cty.Value{
+		"module": cty.StringVal(path.Join(repoRoot, dir)),
+		"root":   cty.StringVal(path.Join(repoRoot, root)),
+		"cwd":    cty.StringVal(path.Join(repoRoot, root)),
+	}), cwd: path.Join(repoRoot, root)}
+	for _, name := range slices.Sorted(func(yield func(string) bool) {
+		for name, file := range names {
+			if file && !yield(name) {
+				return
+			}
+		}
+	}) {
+		base, isJSON := strings.CutSuffix(name, ".json")
+		stem, isTF := strings.CutSuffix(base, ".tf")
+		_, isTofu := strings.CutSuffix(base, ".tofu")
+		switch {
+		case strings.HasPrefix(name, "."), strings.HasPrefix(name, "#"), strings.HasSuffix(name, "~"):
+			continue // the engines skip editor files
+		case isTofu && !tofu, !isTF && !isTofu:
+			continue
+		case isTF && tofu && (names[stem+".tofu"] || names[stem+".tofu.json"]):
+			continue // OpenTofu prefers the .tofu file of the same name
+		case isJSON:
+			m.JSON = true
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(abs, name))
+		if err != nil {
+			return nil, err
+		}
+		file, diags := hclsyntax.ParseConfig(src, path.Join(dir, name), hcl.InitialPos)
+		if diags.HasErrors() {
+			return nil, diags
+		}
+		l.src = src
+		for _, b := range file.Body.(*hclsyntax.Body).Blocks {
+			l.block(b)
+		}
+	}
+	return m, nil
+}
+
+type loader struct {
+	m        *Module
+	src      []byte
+	pathVars cty.Value
+	cwd      string
+}
+
+// callArgs are the arguments of a module block that concern the call itself.
+var callArgs = []string{"source", "version", "count", "for_each", "providers", "depends_on"}
+
+func (l *loader) block(b *hclsyntax.Block) {
+	label := func(i int) string {
+		if i < len(b.Labels) {
+			return b.Labels[i]
+		}
+		return ""
+	}
+	switch b.Type {
+	case "locals":
+		for name, attr := range b.Body.Attributes {
+			l.add("local."+name, attr.SrcRange).collect(l, attr.Expr)
+		}
+	case "variable":
+		l.add("var."+label(0), b.Range()).collect(l, b.Body)
+	case "output":
+		l.add("output."+label(0), b.Range()).collect(l, b.Body)
+	case "data":
+		l.add("data."+label(0)+"."+label(1), b.Range()).collect(l, b.Body)
+	case "resource":
+		sym := l.add(label(0)+"."+label(1), b.Range())
+		for name, attr := range b.Body.Attributes {
+			if name != "depends_on" { // orders execution only
+				sym.collect(l, attr.Expr)
+			}
+		}
+		for _, nested := range b.Body.Blocks {
+			sym.collect(l, nested)
+		}
+	case "module":
+		call := l.add("module."+label(0), b.DefRange())
+		if call.Args == nil {
+			call.Args = map[string]*Symbol{}
+		}
+		for _, name := range slices.Sorted(func(yield func(string) bool) {
+			for name := range b.Body.Attributes {
+				if !yield(name) {
+					return
+				}
+			}
+		}) {
+			attr := b.Body.Attributes[name]
+			if slices.Contains(callArgs, name) {
+				call.Digest = hash(call.Digest, l.digest(attr.SrcRange))
+				if name != "depends_on" {
+					call.collect(l, attr.Expr)
+				}
+				continue
+			}
+			arg := &Symbol{Digest: l.digest(attr.SrcRange)}
+			arg.collect(l, attr.Expr)
+			call.Args[name] = arg
+		}
+	default:
+		l.m.Other[b.Type] = hash(l.m.Other[b.Type], l.digest(b.Range()))
+	}
+}
+
+// add returns the symbol with the given key. A second definition, as in an
+// override file, is combined with the first.
+func (l *loader) add(key string, r hcl.Range) *Symbol {
+	sym := l.m.Symbols[key]
+	if sym == nil {
+		sym = &Symbol{}
+		l.m.Symbols[key] = sym
+	}
+	sym.Digest = hash(sym.Digest, l.digest(r))
+	return sym
+}
+
+func hash(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+// digest hashes the tokens in a range, without comments and line breaks.
+func (l *loader) digest(r hcl.Range) string {
+	tokens, _ := hclsyntax.LexConfig(l.src[r.Start.Byte:r.End.Byte], "", hcl.InitialPos)
+	var parts []string
+	for _, t := range tokens {
+		if t.Type != hclsyntax.TokenComment && t.Type != hclsyntax.TokenNewline {
+			parts = append(parts, string(t.Bytes))
+		}
+	}
+	return hash(parts...)
+}
+
+// fileFuncs are the functions that read the path in their first argument.
+var fileFuncs = []string{
+	"file", "filebase64", "filebase64sha256", "filebase64sha512", "filemd5", "filesha1", "filesha256",
+	"filesha512", "fileexists", "fileset", "templatefile",
+}
+
+// collect adds the references and file reads in node. It also finds names that
+// only look like references, such as the variable of a for expression. They are
+// harmless: nothing in the configuration has such a name, or else the claim is
+// merely wider than needed.
+func (s *Symbol) collect(l *loader, node hclsyntax.Node) {
+	hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
+		switch e := n.(type) {
+		case *hclsyntax.ScopeTraversalExpr:
+			s.Refs = append(s.Refs, toRef(e.Traversal))
+		case *hclsyntax.FunctionCallExpr:
+			if slices.Contains(fileFuncs, strings.TrimPrefix(e.Name, "core::")) && len(e.Args) > 0 {
+				s.Files = append(s.Files, l.filePath(e.Args[0]))
+			}
+		}
+		return nil
+	})
+}
+
+func toRef(t hcl.Traversal) Ref {
+	ref := Ref{Root: t.RootName()}
+	for _, step := range t[1:] {
+		switch step := step.(type) {
+		case hcl.TraverseAttr:
+			ref.Path = append(ref.Path, step.Name)
+		case hcl.TraverseIndex:
+			switch step.Key.Type() {
+			case cty.String:
+				ref.Path = append(ref.Path, "["+strconv.Quote(step.Key.AsString())+"]")
+			case cty.Number:
+				ref.Path = append(ref.Path, "["+step.Key.AsBigFloat().Text('f', -1)+"]")
+			default:
+				return ref
+			}
+		default:
+			return ref
+		}
+	}
+	return ref
+}
+
+// filePath evaluates a path that is built from literals and path.module,
+// path.root, or path.cwd. It returns "" for any other path, and for one outside
+// the repository.
+func (l *loader) filePath(expr hclsyntax.Expression) string {
+	value, diags := expr.Value(&hcl.EvalContext{Variables: map[string]cty.Value{"path": l.pathVars}})
+	if diags.HasErrors() || !value.IsKnown() || value.IsNull() || value.Type() != cty.String {
+		return ""
+	}
+	p := value.AsString()
+	if !path.IsAbs(p) {
+		p = path.Join(l.cwd, p)
+	}
+	rel, ok := strings.CutPrefix(path.Clean(p), repoRoot+"/")
+	if !ok {
+		return ""
+	}
+	return rel
+}
