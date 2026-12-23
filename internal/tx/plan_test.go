@@ -233,20 +233,20 @@ func TestPlan(t *testing.T) {
 		}
 	}
 	for pair, want := range map[string]string{
-		"d e":          "",                 // A7: disjoint changes run together
-		"a b":          "READ_WRITE",       // A5: together they change c, which neither writes
-		"a d":          "",                 //
-		"reader local": "CONFIG_SYMBOL",    // A10: a new reader of a local that the other changes
-		"local d":      "",                 //
-		"moved d":      "EXCLUSIVE_CHANGE", // A9
-		"nothing a":    "",                 //
-		"delete e":     "WRITE_WRITE",      //
-		"file d":       "",                 //
+		"d e":          "",                          // A7: disjoint changes run together
+		"a b":          "READ_WRITE",                // A5: together they change c, which neither writes
+		"a d":          "",                          //
+		"reader local": "CONFIG_SYMBOL",             // A10: a new reader of a local that the other changes
+		"local d":      "",                          //
+		"moved d":      "EXCLUSIVE_CHANGE",          // A9
+		"nothing a":    "",                          //
+		"delete e":     "REAL_RESOURCE WRITE_WRITE", // one address is also one real object, by its ID
+		"file d":       "",                          //
 	} {
 		x, y, _ := strings.Cut(pair, " ")
 		got := conflicts(t, plans[x], plans[y])
-		if pair == "a b" && got == "READ_WRITE WRITE_WRITE" {
-			got = "READ_WRITE" // the 1.6 engines: both also write c
+		if pair == "a b" && got == "READ_WRITE REAL_RESOURCE WRITE_WRITE" {
+			got = "READ_WRITE" // the 1.6 engines: both also write c, and so its real object
 		}
 		if got != want {
 			t.Errorf("%s: conflicts %q, want %q", pair, got, want)
@@ -341,8 +341,15 @@ func TestPlanForecast(t *testing.T) {
 		t.Errorf("an unrelated change is blocked: %+v", rep.Findings)
 	}
 	rep := f.plan("ad", c)
-	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 {
+	// Two findings: the address, and the real object behind it, which the
+	// change claims by its ID (13.5).
+	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 2 {
 		t.Fatalf("%+v", rep)
+	}
+	if object := rep.Findings[1]; object.Code != "REAL_RESOURCE" || len(object.Keys) != 1 || object.Keys[0].Mode != "w" ||
+		!strings.HasPrefix(object.Keys[0].Key, "real:terraform/terraform_data/") || len(object.Addresses) != 0 ||
+		len(object.NextActions) != 1 || object.NextActions[0].Action != "wait" {
+		t.Errorf("the finding on the real object: %+v", object)
 	}
 	finding := rep.Findings[0]
 	want := report.Finding{
@@ -543,7 +550,7 @@ resource "terraform_data" "ws" { input = terraform.workspace }
 	if got := writes(module); !strings.HasPrefix(got, `module.m["j"].terraform_data.r update diff`) {
 		t.Errorf("writes %q", got)
 	}
-	if got := conflicts(t, arg, module); got != "CONFIG_SYMBOL READ_WRITE WRITE_WRITE" {
+	if got := conflicts(t, arg, module); got != "CONFIG_SYMBOL READ_WRITE REAL_RESOURCE WRITE_WRITE" {
 		t.Errorf("conflicts %q", got)
 	}
 	if got := conflicts(t, arg, f.plan("root", nil)); got != "" {

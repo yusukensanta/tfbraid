@@ -32,7 +32,14 @@ func change(address string, before, after attrs) *tfjson.ResourceChange {
 	if after != nil {
 		c.After = after
 	}
-	return &tfjson.ResourceChange{Address: address, Mode: tfjson.ManagedResourceMode, Change: c}
+	// A plan names the type and the provider of every resource.
+	typ := "t"
+	if _, rest, err := splitAddress(address); err == nil && len(rest) > 0 {
+		typ = rest[0]
+	}
+	return &tfjson.ResourceChange{
+		Address: address, Mode: tfjson.ManagedResourceMode, Type: typ, ProviderName: "registry.terraform.io/hashicorp/test", Change: c,
+	}
 }
 
 func noop(addresses ...string) []*tfjson.ResourceChange {
@@ -165,7 +172,8 @@ func TestFootprintReadsOfReaders(t *testing.T) {
 		Base: plan(noop("t.a", "t.b", "t.c", "t.g", "t.u")), Head: plan(one(update), noop("t.b", "t.c", "t.g", "t.u")),
 		Final: plan(one(update)), Delta: Delta{Targets: []string{"t.a"}}, BaseConfig: base, HeadConfig: head,
 	}
-	check(t, in, "t.a update diff", "w addr:t.a input,output", "r addr:t.a#output", "r addr:t.b#output")
+	// The write also claims its real object, by the ID that the plan has.
+	check(t, in, "t.a update diff", "w addr:t.a input,output", "r addr:t.a#output", "r addr:t.b#output", "w real:test/t/1")
 }
 
 func TestFootprintSymbols(t *testing.T) {

@@ -203,7 +203,7 @@ are in [validation/2026-12-assumptions.md](validation/2026-12-assumptions.md):
 | Footprint accuracy | Replay commit pairs from public modules; compare predicted writes with the full-plan result | 0 missed writes; extra writes reported | Not done |
 | Conflict detection | Random change pairs over a generated graph; apply in parallel, then full-plan | 0 residual changes for pairs judged disjoint | Passes: 153 of 400 pairs applied in parallel, none with residual changes. Runs on eight engines before every release |
 | Commit protocol | Kill the process at every state transition; run `recover` | No lost instance, no duplicate create | Passes with built-in resources: the process and its engine are killed at 16 points of apply, land, and recover. With a real provider, one kill during a create in the end-to-end test |
-| Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types | Not done: real IDs are not built |
+| Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types | Not done: the keys are derived (13.5), but nothing compares them with observed calls |
 | End to end | Two agent PRs on a non-production AWS state: apply, roll one back, reconcile | Clean full plan at the end | Partly: apply, land, and recover against moto, before every release. Not real AWS, and no rollback or reconcile |
 
 The second row is the design's central claim. A small model of the rule passes
@@ -588,6 +588,8 @@ provider configuration or version changes, lock file changes, and
 engine version changes. `removed` and `import` blocks are ordinary writes. The
 same holds for what is not analysed: a changed `terraform` block, a block type
 that tfbraid does not know, such as `action`, and configuration in JSON syntax.
+A change also gets `*` when the plan does not tell which real object one of its
+writes touches (13.5): a missing key would be a conflict that nobody finds.
 
 ### 13.2 Transaction model
 
@@ -597,9 +599,24 @@ A footprint is a set of (key, mode) pairs:
 |---|---|---|
 | `addr:` | instance, optionally `#attribute` for reads | `addr:module.net.aws_subnet.a["x"]#id` |
 | `cfg:` | configuration symbol, with module path | `cfg:local.tags`, `cfg:file:templates/app.tpl` |
-| `real:` | real object: provider scope, type, ID | `real:aws/1234/us-east-1/aws_security_group/sg-0abc` |
+| `real:` | real object: provider scope, type, ID | `real:aws/aws_security_group/sg-0abc` |
 | `real:opaque` | everything that an apply does and no plan shows (13.4); one fixed key | |
 | `*` | the whole state | |
+
+A `real:` key is `real:<scope>/<type>/<ID>`, and two such keys match only when
+they are equal: an ID has no structure that tfbraid knows of. So two
+transactions must write one object the same way, each from its own plan alone,
+and a key is made of nothing that only one of them could know. The scope is
+the type name of the provider, `aws` for `registry.terraform.io/hashicorp/aws`
+and for `registry.opentofu.org/hashicorp/aws` alike. It is not yet the account
+and region of 13.5: a plan does not tell those reliably, and a key with them
+in one plan and without them in another would be two keys for one object. The
+shorter scope only blocks more, where one ID or name is used in two accounts.
+The first two slashes end scope and type; the ID comes last and keeps its
+slashes, as in an ARN. Control characters in a key are percent-encoded. An ID
+of more than 512 bytes is replaced by `sha256:` and its digest, because keys
+are stored with every reservation. How the keys of a write are found is in
+13.5.
 
 Modes are read `r`, shared change `c`, and exclusive write `w`:
 
@@ -827,7 +844,16 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
 
 An attribute path is names joined by dots, with a number for an element of a
-list: `vpc_id`, `vpc_config.0.vpc_id`.
+list: `vpc_id`, `vpc_config.0.vpc_id`. A path must fit the planned object of
+the type. If the object has no attribute of that name, or has an object where
+the path ends, the write gets no keys and the change takes the whole state
+(13.5): a mistyped path must not pass for a parent that is not set.
+
+How an entry becomes a key is in 13.5. Two things follow from it for whoever
+writes rules. `attributes` with one path means the same as `attribute`. And
+with several paths their names are part of the key, so every rule that touches
+one domain must list the same paths in the same order under the same `as`; the
+natural key of a type has the same form, with the type in the place of `as`.
 
 **How the built-in rules use the format.** These hold for every rule that
 ships, and [policy-aws.md](policy-aws.md) gives the reasons by type:
@@ -872,14 +898,92 @@ version number, so that it refuses the file instead.
 
 ### 13.5 Dry-run verification
 
-**Layer 1, predict (required).** For each write, emit `real:` keys from:
-- its own identity: `before_identity` where the plan has it, else ARN, else ID;
-- parents named by the policy file, resolved from planned attribute values;
-- for creates, the natural key, so two creates of one bucket name collide.
+**Layer 1, predict (required).** For each write, `real:` keys (13.2) are made
+from the planned values and the rule of the type (13.4). The policy is the
+built-in one with the rules of `.tfbraid/policy.yaml` over it, read from the
+base commit (13.10); a file there that cannot be read as a policy stops the
+command.
 
-A parent ID that is unknown because this same transaction creates it needs no
-key; nobody else can refer to it yet. Provider scope is account, project, or
-subscription plus region; if unknown, the provider configuration address.
+| Key for | Made from | ID part | Mode |
+|---|---|---|---|
+| the object itself | the attributes `id` and `arn`, one key each | the value | `w` |
+| a parent: an entry of `touches` with `attribute` | the value at the path; for a list or set, each element | the value, under the type `as` | of the entry |
+| a domain: an entry of `touches` with `attributes` | the values at the paths | `name=value` for each path, joined by commas in the order of the rule, under the type `as` | of the entry |
+| the natural key | the values at the paths of `natural_key` | the same form, under the type of the resource | `w` |
+
+Each is made from the values before the change and from those after it, so a
+write that moves from one parent to another claims both. Only writes get keys
+here; what a plan reads is layer 2.
+
+- The object claims `id` and `arn` both, because a parent is referred to by ID
+  in some types and by ARN in others, and either must meet the reference.
+  `before_identity`, which newer plans carry, is not read yet. An `id` that the
+  plan does not know belongs to an object that the apply creates, and gets no
+  key.
+- A value that is null or empty names nothing and is no reason to take the
+  whole state: a parent that is not set does not exist for this resource. A
+  domain or natural key with such a part does not apply to the object, and
+  there is no key, whatever its other parts are. Null and empty count alike,
+  because what one plan has as null another has as an empty string. Numbers
+  and booleans are written as text, a number without an exponent.
+- In the `name=value` form the characters `%`, `,`, `=`, `/`, and control
+  characters of a value are percent-encoded, so that two different sets of
+  values never read the same.
+- The natural key is claimed for every write and not only for a create: an
+  update or a delete of the object that has a name must meet a create of that
+  name.
+
+**What the plan does not tell.** A missing key is a conflict that nobody finds,
+so where a key cannot be made, the change takes the whole state (`*`), with a
+reason that names the address and the attribute, never a value:
+
+- A value that a rule names is **sensitive** in the plan. Keys are published
+  in reports and stored in the log (13.10), so the value never enters one.
+  The same holds for a sensitive `id` or `arn`.
+- A value that a rule names is **not known before the apply**, unless it comes
+  only from resources that this same plan creates: nobody else can refer to
+  such an object yet, so it needs no key. In a list, the known elements are
+  claimed all the same.
+- The planned object does not fit the path of a rule (13.4), or the plan does
+  not name the provider of the resource.
+
+"Comes only from resources that this plan creates" is decided from the
+configuration, without evaluating it. tfbraid takes the references of the
+argument or nested block that the path starts with, follows them through
+locals, variables, and module outputs to resources (13.1), and looks each
+resource up in the plan. The answer is yes if at least one of them is created
+and nothing else could make the value unknown. It is no, and the change takes
+the whole state, if one of them is updated, replaced, or deleted, or is not in
+the plan; if the value passes through a data source, which may look up an
+object that exists; if the expression reads `each.value`, whose source the
+reference does not name; and if the configuration does not set the argument at
+all, so that the provider fills it in. A resource that the plan leaves alone
+does not count, because all of its values are known. This is the careful
+reading: a replaced parent, a generated name (`name_prefix`), and a default
+that the provider computes all make the change exclusive today.
+
+A rule may name the `id` or `arn` of the resource itself in `touches`, to say
+that its type is another name for the type `as`. The same holds there: the
+value is unknown at a create and the configuration does not set it, so a
+create of such a type takes the whole state. That is on purpose, because a
+plan cannot tell a real create from the adoption of an object that exists, as
+the `aws_default_*` types do it, and it is a known cost: the create of a plain
+alias such as `aws_alb` blocks more than it must.
+
+Two changes of one address now conflict twice, as `WRITE_WRITE` on the address
+and as `REAL_RESOURCE` on the ID behind it, and a blocked report has a finding
+for each. Splitting the address off, as the first finding says, ends both.
+
+One case is let through that should not be: a value taken from an attribute of
+a created resource which the provider fills with the ID of an object that
+exists, such as the default subnet of a new instance. The plan cannot tell it
+from the ID of the new object. Layer 3 and reconciliation are what find it.
+
+**Provider scope.** The design is account, project, or subscription plus
+region, and the provider configuration address if those are unknown. Built is
+the type name of the provider alone (13.2). Its limit: one object that two
+providers manage, such as `google` and `google-beta`, or `aws` and `awscc`,
+gets two keys, and a conflict between them is not found.
 
 **Layer 2, observe reads (optional).** An HTTPS proxy with a per-run CA records
 calls during plan. It widens R with objects read by data sources and refresh.
@@ -1209,7 +1313,7 @@ and unknown types exclusive per type. A person switches it back.
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
-| Secrets in log or reports | No attribute values stored; paths and keyed digests only. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
+| Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted at exit; never uploaded as an artifact |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
@@ -1351,11 +1455,11 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |
 | `internal/coord/{sqlite,s3,…}` | Coordinator implementations | coord |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
-| `internal/discover` | plan difference, HCL symbols, read set | engine, footprint |
+| `internal/discover` | plan difference, HCL symbols, read set, real keys of the writes | engine, footprint, verify |
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |
 | `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover | the above |
 | `internal/report` | JSON report, PR comment | — |
-| `internal/verify` | policy file; real IDs are not built | footprint |
+| `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); pure | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |
 | `e2e/` | end-to-end test against an AWS emulator | the binary |
 

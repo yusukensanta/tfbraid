@@ -28,6 +28,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 // PlanOptions says what to plan.
@@ -124,6 +125,9 @@ type prepared struct {
 	serial       int64
 	lineage      string
 	seq          int64 // log position read before the snapshot
+	// policy is what holds for resource types: the built-in rules and those
+	// of the repository at the base commit.
+	policy *verify.Policy
 }
 
 // tx returns the transaction to register for p.
@@ -180,6 +184,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if dirty, _ := git(ctx, repo, "status", "--porcelain", "--untracked-files=no"); dirty != "" {
 		logf("warning: uncommitted changes are not part of the plan")
 	}
+	if p.policy, err = policyAt(ctx, repo, rep.BaseSHA); err != nil {
+		return p, err
+	}
 	tree, err := mergedTree(ctx, repo, rep.BaseSHA, rep.HeadSHA)
 	if errors.Is(err, errMergeConflict) {
 		rep.Result = report.Blocked
@@ -231,7 +238,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 	}
 
-	in := discover.Input{ChangedFiles: files}
+	in := discover.Input{ChangedFiles: files, Policy: p.policy}
 	var base, head *engine.Dir
 	sides := []struct {
 		name, tree string
@@ -334,6 +341,68 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	p.headState = statePath(head.Path, workspace)
 	return p, nil
+}
+
+// policyFile is where a repository keeps its rules for resource types.
+const (
+	policyDir  = ".tfbraid"
+	policyFile = policyDir + "/policy.yaml"
+)
+
+// policyAt returns the policy that holds for a change on the commit base: the
+// built-in rules, and over them the rules of the repository's file as that
+// commit has it. The file is never read from the change or from the work
+// tree: a pull request must not choose the checks that are run on it
+// (DESIGN.md 13.10). A commit without the file has the built-in rules only.
+//
+// A file that cannot be read as a policy is an error and not a reason to go
+// on with the built-in rules: that would drop checks that the repository
+// relies on without anyone noticing.
+func policyAt(ctx context.Context, repo, base string) (*verify.Policy, error) {
+	builtin, err := verify.Builtin()
+	if err != nil {
+		return nil, err
+	}
+	// With both paths git prints what the directory holds if it is one, and
+	// else what stands in its place.
+	out, err := git(ctx, repo, "ls-tree", "-z", "--full-tree", base, "--", policyDir, policyFile)
+	if err != nil {
+		return nil, err
+	}
+	var content []byte
+	for entry := range strings.SplitSeq(out, "\x00") {
+		if entry == "" {
+			continue
+		}
+		// <mode> SP <type> SP <object> TAB <path>
+		meta, name, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		switch {
+		case len(fields) != 3:
+			return nil, fmt.Errorf("git ls-tree %s: unexpected entry %q", base, entry)
+		case name == policyDir && fields[1] != "tree":
+			// A link is read from a commit as the name that it points to, and
+			// the rules behind it would go unread.
+			return nil, fmt.Errorf("%s at %s: %s is not a directory", policyFile, base, policyDir)
+		case name != policyFile:
+			continue // another file of the directory
+		case fields[0] != "100644" && fields[0] != "100755":
+			return nil, fmt.Errorf("%s at %s is not a regular file", policyFile, base)
+		}
+		text, err := git(ctx, repo, "cat-file", "blob", fields[2])
+		if err != nil {
+			return nil, err
+		}
+		content = []byte(text)
+	}
+	if content == nil {
+		return builtin, nil
+	}
+	repository, err := verify.Parse(content)
+	if err != nil {
+		return nil, fmt.Errorf("%s at %s: %w", policyFile, base, err)
+	}
+	return verify.Merge(builtin, repository), nil
 }
 
 // pullState reads the shared state. The local backend writes its file in

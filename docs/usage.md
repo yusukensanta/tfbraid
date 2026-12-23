@@ -143,6 +143,49 @@ file, then the default. `auto` can be given at every level. The GitHub Action
 finds the engine itself and passes it as an option, so there the file's `engine`
 has no effect: use the input `engine`.
 
+### Rules for resource types
+
+Two resources at different addresses can stand for one real object: two rules
+of one security group, or two pull requests that each create a bucket of the
+same name. tfbraid finds these from the planned values. Every write claims its
+own object, by the attributes `id` and `arn`. What else a type touches is said
+by rules: those that ship with tfbraid, and over them, by resource type, those
+of `.tfbraid/policy.yaml` at the top of the repository:
+
+```yaml
+version: 1
+rules:
+  - type: aws_vpc_security_group_ingress_rule
+    touches:
+      - { attribute: security_group_id, as: aws_security_group, mode: c }
+  - type: aws_s3_bucket
+    natural_key: [bucket]
+```
+
+The first rule says that a rule belongs to the group that `security_group_id`
+names, and that several rules of one group may change together (`c`), but not
+beside a change of the group itself. The second says that two buckets with one
+value of `bucket` are one object, also before either exists. All fields are in
+[DESIGN.md](DESIGN.md), section 13.4.
+
+The claims show in the footprint of the JSON report as keys that begin with
+`real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,
+and the ID or name. Such a key holds an ID or a name as the plan has it. A
+value that the plan marks sensitive is never put into one.
+
+Like `config.yaml`, the file counts as it is on the base branch: a pull request
+that changes it is still planned and applied with the rules of the base
+branch. A file that tfbraid cannot read as a policy stops plan and apply with
+an error that names the line; it does not fall back to the built-in rules.
+
+When a rule names a value that the plan cannot give, the change takes the
+whole state for itself, and the reason is on the key `*` of the footprint. That
+happens when the value is sensitive, when the type has no such attribute, and
+when the value is not known before the apply, unless it comes only from
+resources that the same pull request creates. A rule that names an attribute
+which is often computed makes many changes exclusive: name the attributes that
+the configuration sets.
+
 ## Rules to keep
 
 - **Every apply goes through tfbraid.** A plain `terraform apply` from a branch
@@ -185,6 +228,7 @@ has no effect: use the input `engine`.
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
+| 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed; the finding names the key |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |

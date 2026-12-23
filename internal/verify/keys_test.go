@@ -1,0 +1,579 @@
+package verify
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+)
+
+type object = map[string]any
+
+const awsProvider = "registry.terraform.io/hashicorp/aws"
+
+// testPolicy has a rule for every form that a key can come from.
+const testPolicy = `
+version: 1
+rules:
+  - type: aws_rule
+    touches:
+      - { attribute: group_id, as: aws_group, mode: c }
+  - type: aws_instance
+    touches:
+      - { attribute: group_ids, as: aws_group, mode: c }
+      - { attribute: net.0.subnet_id, as: aws_subnet, mode: r }
+  - type: aws_record
+    touches:
+      - { attribute: zone_id, as: aws_zone, mode: c }
+      - { attributes: [zone_id, name, kind], as: aws_record_name, mode: w }
+  - type: aws_role
+    natural_key: [name]
+  - type: aws_object
+    natural_key: [bucket, key]
+  - type: aws_one
+    touches:
+      - { attributes: [group_id], as: aws_group, mode: c }
+  - type: aws_alias
+    touches:
+      - { attribute: id, as: aws_group, mode: w }
+`
+
+// claimed lists the claims of a write as "mode key", sorted.
+func claimed(t *testing.T, c Change) []string {
+	t.Helper()
+	claims, exclusive := mustParse(t, testPolicy).Keys(c)
+	if exclusive != "" {
+		t.Fatalf("exclusive: %s", exclusive)
+	}
+	if _, err := footprint.New(claims); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, claim := range claims {
+		if claim.Reason == "" || !strings.Contains(claim.Reason, c.Address) {
+			t.Errorf("the reason of %s does not name the address: %q", claim.Key, claim.Reason)
+		}
+		out = append(out, string(claim.Mode)+" "+string(claim.Key))
+	}
+	slices.Sort(out)
+	return out
+}
+
+func wantClaims(t *testing.T, c Change, want ...string) {
+	t.Helper()
+	slices.Sort(want)
+	if got := claimed(t, c); !slices.Equal(got, want) {
+		t.Errorf("claims = %q\n    want   %q", got, want)
+	}
+}
+
+func TestScope(t *testing.T) {
+	for provider, want := range map[string]string{
+		"registry.terraform.io/hashicorp/aws": "aws",
+		"registry.opentofu.org/hashicorp/aws": "aws", // the same object under both engines
+		"registry.example.com/acme/aws":       "aws",
+		"terraform.io/builtin/terraform":      "terraform",
+		"aws":                                 "aws",
+		"":                                    "",
+	} {
+		if got := Scope(provider); got != want {
+			t.Errorf("Scope(%q) = %q, want %q", provider, got, want)
+		}
+	}
+	// A plan without a provider cannot say where an ID is unique.
+	if _, exclusive := (*Policy)(nil).Keys(Change{Address: "aws_x.a", Type: "aws_x", After: object{"id": "1"}}); exclusive == "" {
+		t.Error("a write without a provider got keys")
+	}
+}
+
+// The object itself, by ID and by ARN, before and after the change.
+func TestKeysOfTheObjectItself(t *testing.T) {
+	const arn = "arn:aws:iam::123456789012:role/app/deploy"
+	change := func(before, after, unknown object) Change {
+		c := Change{Address: "aws_x.a", Type: "aws_x", Provider: awsProvider}
+		if before != nil {
+			c.Before = before
+		}
+		if after != nil {
+			c.After, c.AfterUnknown = after, unknown
+		}
+		return c
+	}
+	t.Run("update", func(t *testing.T) {
+		both := object{"id": "x-1", "arn": arn, "name": "n"}
+		wantClaims(t, change(both, both, object{}), "w real:aws/aws_x/x-1", "w real:aws/aws_x/"+arn)
+	})
+	t.Run("a type without an ARN", func(t *testing.T) {
+		wantClaims(t, change(object{"id": "x-1"}, object{"id": "x-1"}, object{}), "w real:aws/aws_x/x-1")
+	})
+	t.Run("create: the apply gives the ID", func(t *testing.T) {
+		wantClaims(t, change(nil, object{"name": "n"}, object{"id": true, "arn": true}))
+	})
+	t.Run("delete: the ID before", func(t *testing.T) {
+		wantClaims(t, change(object{"id": "x-1", "arn": arn}, nil, nil), "w real:aws/aws_x/x-1", "w real:aws/aws_x/"+arn)
+	})
+	t.Run("replace: the old ID, and the new one is not known", func(t *testing.T) {
+		wantClaims(t, change(object{"id": "x-1"}, object{}, object{"id": true}), "w real:aws/aws_x/x-1")
+	})
+	t.Run("an ID that changes: both", func(t *testing.T) {
+		wantClaims(t, change(object{"id": "old", "arn": arn}, object{"id": "new", "arn": arn}, object{}),
+			"w real:aws/aws_x/old", "w real:aws/aws_x/new", "w real:aws/aws_x/"+arn)
+	})
+	t.Run("empty and null", func(t *testing.T) {
+		wantClaims(t, change(object{"id": "", "arn": nil}, object{"id": "", "arn": nil}, object{}))
+	})
+	t.Run("a number", func(t *testing.T) {
+		// It reads like the string that a reference to it holds.
+		wantClaims(t, change(object{"id": json.Number("4.2e1")}, object{"id": float64(42)}, object{}), "w real:aws/aws_x/42")
+	})
+	t.Run("an ID that is no value", func(t *testing.T) {
+		wantClaims(t, change(object{"id": []any{"a"}, "arn": object{"a": "b"}}, nil, nil))
+	})
+	t.Run("no rule and no policy", func(t *testing.T) {
+		claims, exclusive := (*Policy)(nil).Keys(change(object{"id": "x-1"}, nil, nil))
+		if exclusive != "" || len(claims) != 1 || claims[0].Key != "real:aws/aws_x/x-1" || claims[0].Mode != footprint.Write {
+			t.Errorf("%+v, %q", claims, exclusive)
+		}
+	})
+}
+
+func rule(after, unknown object) Change {
+	return Change{Address: "aws_rule.r", Type: "aws_rule", Provider: awsProvider, After: after, AfterUnknown: unknown}
+}
+
+func TestKeysOfParents(t *testing.T) {
+	t.Run("the parent, in the mode of the rule", func(t *testing.T) {
+		wantClaims(t, rule(object{"group_id": "sg-1"}, object{"id": true}), "c real:aws/aws_group/sg-1")
+	})
+	t.Run("meets the key of the parent itself", func(t *testing.T) {
+		group := Change{Address: "aws_group.g", Type: "aws_group", Provider: awsProvider, Before: object{"id": "sg-1"}, After: object{"id": "sg-1"}}
+		wantClaims(t, group, "w real:aws/aws_group/sg-1")
+	})
+	t.Run("before and after", func(t *testing.T) {
+		c := rule(object{"id": "r-1", "group_id": "sg-2"}, object{})
+		c.Before = object{"id": "r-1", "group_id": "sg-1"}
+		wantClaims(t, c, "w real:aws/aws_rule/r-1", "c real:aws/aws_group/sg-1", "c real:aws/aws_group/sg-2")
+	})
+	t.Run("delete", func(t *testing.T) {
+		c := Change{Address: "aws_rule.r", Type: "aws_rule", Provider: awsProvider, Before: object{"id": "r-1", "group_id": "sg-1"}}
+		wantClaims(t, c, "w real:aws/aws_rule/r-1", "c real:aws/aws_group/sg-1")
+	})
+	t.Run("null and empty name nothing", func(t *testing.T) {
+		wantClaims(t, rule(object{"group_id": nil}, object{}))
+		wantClaims(t, rule(object{"group_id": ""}, object{}))
+	})
+	t.Run("one path in attributes is the same as attribute", func(t *testing.T) {
+		c := Change{Address: "aws_one.o", Type: "aws_one", Provider: awsProvider, After: object{"group_id": "sg-1"}}
+		wantClaims(t, c, "c real:aws/aws_group/sg-1")
+	})
+	instance := func(after, unknown object) Change {
+		return Change{Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider, After: after, AfterUnknown: unknown}
+	}
+	t.Run("a list: one key for each element", func(t *testing.T) {
+		wantClaims(t, instance(object{"group_ids": []any{"sg-1", "sg-2", "sg-1", nil, ""}, "net": []any{}}, object{}),
+			"c real:aws/aws_group/sg-1", "c real:aws/aws_group/sg-2")
+	})
+	t.Run("an empty list", func(t *testing.T) {
+		wantClaims(t, instance(object{"group_ids": []any{}, "net": []any{}}, object{}))
+	})
+	t.Run("a nested path", func(t *testing.T) {
+		wantClaims(t, instance(object{"group_ids": nil, "net": []any{object{"subnet_id": "subnet-1"}}}, object{}), "r real:aws/aws_subnet/subnet-1")
+	})
+	t.Run("a nested block that is not there", func(t *testing.T) {
+		wantClaims(t, instance(object{"group_ids": nil, "net": []any{}}, object{}))
+		wantClaims(t, instance(object{"group_ids": nil, "net": nil}, object{}))
+	})
+}
+
+func TestKeysOfDomainsAndNaturalKeys(t *testing.T) {
+	record := func(before, after object) Change {
+		c := Change{Address: "aws_record.r", Type: "aws_record", Provider: awsProvider}
+		if before != nil {
+			c.Before = before
+		}
+		if after != nil {
+			c.After, c.AfterUnknown = after, object{"id": true}
+		}
+		return c
+	}
+	t.Run("several attributes name one domain, in the order of the rule", func(t *testing.T) {
+		wantClaims(t, record(nil, object{"zone_id": "Z1", "name": "www", "kind": "A"}),
+			"c real:aws/aws_zone/Z1", "w real:aws/aws_record_name/zone_id=Z1,name=www,kind=A")
+	})
+	t.Run("the encoding keeps the parts apart", func(t *testing.T) {
+		wantClaims(t, record(nil, object{"zone_id": "Z1", "name": "a,kind=b/c%\n\u0085", "kind": json.Number("1")}),
+			"c real:aws/aws_zone/Z1", "w real:aws/aws_record_name/zone_id=Z1,name=a%2Ckind%3Db%2Fc%25%0A%C2%85,kind=1")
+		// Without it these two would read the same.
+		a := claimed(t, record(nil, object{"zone_id": "Z1", "name": "a,kind=b", "kind": "c"}))
+		b := claimed(t, record(nil, object{"zone_id": "Z1", "name": "a", "kind": "b,kind=c"}))
+		if len(a) != 2 || len(b) != 2 || slices.Equal(a, b) {
+			t.Errorf("different values, one key: %q", a)
+		}
+	})
+	t.Run("a part without a value: the domain does not apply", func(t *testing.T) {
+		wantClaims(t, record(nil, object{"zone_id": "Z1", "name": "www", "kind": nil}), "c real:aws/aws_zone/Z1")
+		// Null in one plan is an empty string in another.
+		wantClaims(t, record(nil, object{"zone_id": "Z1", "name": "www", "kind": ""}), "c real:aws/aws_zone/Z1")
+		wantClaims(t, record(nil, object{"zone_id": nil, "name": "", "kind": nil}))
+	})
+	t.Run("and then no other part matters", func(t *testing.T) {
+		unknown := record(nil, object{"zone_id": "Z1", "kind": nil})
+		unknown.AfterUnknown = object{"id": true, "name": true}
+		wantClaims(t, unknown, "c real:aws/aws_zone/Z1")
+		sensitive := record(nil, object{"zone_id": "Z1", "name": "www", "kind": nil})
+		sensitive.AfterSensitive = object{"name": true}
+		wantClaims(t, sensitive, "c real:aws/aws_zone/Z1")
+	})
+	t.Run("before and after", func(t *testing.T) {
+		wantClaims(t, record(object{"id": "r", "zone_id": "Z1", "name": "old", "kind": "A"}, object{"zone_id": "Z1", "name": "new", "kind": "A"}),
+			"w real:aws/aws_record/r", "c real:aws/aws_zone/Z1",
+			"w real:aws/aws_record_name/zone_id=Z1,name=old,kind=A", "w real:aws/aws_record_name/zone_id=Z1,name=new,kind=A")
+	})
+
+	role := func(before, after object) Change {
+		return Change{Address: "aws_role.r", Type: "aws_role", Provider: awsProvider, Before: before, After: after}
+	}
+	t.Run("natural key of a create", func(t *testing.T) {
+		c := role(nil, object{"name": "deploy"})
+		c.Before = nil
+		wantClaims(t, c, "w real:aws/aws_role/name=deploy")
+	})
+	t.Run("natural key of an update: it must meet a create of the name", func(t *testing.T) {
+		wantClaims(t, role(object{"id": "deploy", "name": "deploy"}, object{"id": "deploy", "name": "deploy"}),
+			"w real:aws/aws_role/deploy", "w real:aws/aws_role/name=deploy")
+	})
+	t.Run("natural key of a delete", func(t *testing.T) {
+		c := role(object{"id": "deploy", "name": "deploy"}, nil)
+		c.After = nil
+		wantClaims(t, c, "w real:aws/aws_role/deploy", "w real:aws/aws_role/name=deploy")
+	})
+	t.Run("natural key of several attributes", func(t *testing.T) {
+		c := Change{Address: "aws_object.o", Type: "aws_object", Provider: awsProvider, After: object{"bucket": "b", "key": "dir/file"}}
+		wantClaims(t, c, "w real:aws/aws_object/bucket=b,key=dir%2Ffile")
+		c.After = object{"bucket": "b", "key": nil}
+		wantClaims(t, c)
+	})
+	t.Run("a name that the object does not have", func(t *testing.T) {
+		c := role(nil, object{"name": nil})
+		c.Before = nil
+		wantClaims(t, c)
+	})
+}
+
+// An ID of any length must not end up in every reservation.
+func TestKeysOfLongIDs(t *testing.T) {
+	long := strings.Repeat("x", maxID+1)
+	claims := claimed(t, rule(object{"group_id": long}, object{}))
+	if len(claims) != 1 || !strings.HasPrefix(claims[0], "c real:aws/aws_group/sha256:") || len(claims[0]) > 120 {
+		t.Errorf("%q", claims)
+	}
+	if again := claimed(t, rule(object{"group_id": long}, object{})); !slices.Equal(again, claims) {
+		t.Errorf("two keys for one ID: %q and %q", claims, again)
+	}
+	if other := claimed(t, rule(object{"group_id": long + "y"}, object{})); slices.Equal(other, claims) {
+		t.Errorf("one key for two IDs: %q", claims)
+	}
+	if short := claimed(t, rule(object{"group_id": long[:maxID]}, object{})); short[0] != "c real:aws/aws_group/"+long[:maxID] {
+		t.Errorf("%q", short)
+	}
+}
+
+// A value that the plan does not know: no key if only the plan's own creates
+// decide it, and the whole state in every other case.
+func TestKeysWithUnknownValues(t *testing.T) {
+	own := func(attributes ...string) func(string) bool {
+		return func(attribute string) bool { return slices.Contains(attributes, attribute) }
+	}
+	tests := []struct {
+		name      string
+		change    Change
+		own       func(string) bool
+		want      []string
+		exclusive string // part of the reason; empty: not exclusive
+	}{
+		{"parent from an own create", rule(object{}, object{"id": true, "group_id": true}), own("group_id"), nil, ""},
+		{"parent unknown otherwise", rule(object{}, object{"id": true, "group_id": true}), own(), nil, "aws_rule.r: group_id is not known"},
+		{"nobody can tell", rule(object{}, object{"id": true, "group_id": true}), nil, nil, "aws_rule.r: group_id is not known"},
+		{
+			"the value before is still claimed",
+			Change{
+				Address: "aws_rule.r", Type: "aws_rule", Provider: awsProvider, Before: object{"id": "r-1", "group_id": "sg-1"},
+				After: object{"id": "r-1"}, AfterUnknown: object{"group_id": true},
+			},
+			own("group_id"), []string{"w real:aws/aws_rule/r-1", "c real:aws/aws_group/sg-1"}, "",
+		},
+		{
+			"a list with one unknown element from an own create",
+			Change{
+				Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider,
+				After: object{"group_ids": []any{nil, "sg-1"}, "net": []any{}}, AfterUnknown: object{"group_ids": []any{true, false}},
+			},
+			own("group_ids"), []string{"c real:aws/aws_group/sg-1"}, "",
+		},
+		{
+			"a list with one unknown element otherwise",
+			Change{
+				Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider,
+				After: object{"group_ids": []any{nil, "sg-1"}, "net": []any{}}, AfterUnknown: object{"group_ids": []any{true, false}},
+			},
+			own(), nil, "aws_instance.i: group_ids is not known",
+		},
+		{
+			"a nested block that is unknown as a whole",
+			Change{
+				Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider,
+				After: object{"group_ids": nil}, AfterUnknown: object{"net": true},
+			},
+			own(), nil, "aws_instance.i: net.0.subnet_id is not known",
+		},
+		{
+			"a nested value that is unknown",
+			Change{
+				Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider,
+				After: object{"group_ids": nil, "net": []any{object{}}}, AfterUnknown: object{"net": []any{object{"subnet_id": true}}},
+			},
+			own("net.0.subnet_id"), nil, "",
+		},
+		{
+			"a domain with a part from an own create: nobody else can name it",
+			Change{
+				Address: "aws_record.r", Type: "aws_record", Provider: awsProvider,
+				After: object{"name": "www", "kind": "A"}, AfterUnknown: object{"zone_id": true},
+			},
+			own("zone_id"), nil, "",
+		},
+		{
+			"a domain with a part that is unknown otherwise",
+			Change{
+				Address: "aws_record.r", Type: "aws_record", Provider: awsProvider,
+				After: object{"zone_id": "Z1", "kind": "A"}, AfterUnknown: object{"name": true},
+			},
+			own("zone_id"), nil, "aws_record.r: name is not known",
+		},
+		{
+			// A rule that says "this type is another name for that type".
+			// A plan cannot tell a create from the adoption of an object
+			// that exists, so the ID of a create is unknown like any other.
+			"a touch on the ID of the object itself, at a create",
+			Change{Address: "aws_alias.a", Type: "aws_alias", Provider: awsProvider, After: object{}, AfterUnknown: object{"id": true}},
+			own(), nil, "aws_alias.a: id is not known",
+		},
+		{
+			"a touch on the ID of the object itself, once it exists",
+			Change{
+				Address: "aws_alias.a", Type: "aws_alias", Provider: awsProvider,
+				Before: object{"id": "sg-1"}, After: object{"id": "sg-1"}, AfterUnknown: object{},
+			},
+			own(), []string{"w real:aws/aws_alias/sg-1", "w real:aws/aws_group/sg-1"}, "",
+		},
+		{
+			"natural key from an own create",
+			Change{Address: "aws_role.r", Type: "aws_role", Provider: awsProvider, After: object{}, AfterUnknown: object{"name": true}},
+			own("name"), nil, "",
+		},
+		{
+			"natural key that the provider makes up",
+			Change{Address: "aws_role.r", Type: "aws_role", Provider: awsProvider, After: object{}, AfterUnknown: object{"name": true}},
+			own(), nil, "aws_role.r: name is not known",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.change.OwnCreate = tt.own
+			claims, exclusive := mustParse(t, testPolicy).Keys(tt.change)
+			if tt.exclusive != "" {
+				if !strings.Contains(exclusive, tt.exclusive) || claims != nil {
+					t.Errorf("exclusive = %q with %d claims, want %q and none", exclusive, len(claims), tt.exclusive)
+				}
+				return
+			}
+			tt.change.OwnCreate = tt.own
+			wantClaims(t, tt.change, tt.want...)
+		})
+	}
+}
+
+// A sensitive value is never part of a key, and never printed.
+func TestKeysWithSensitiveValues(t *testing.T) {
+	const secret = "hunter2-secret"
+	tests := []struct {
+		name   string
+		change Change
+		want   string
+	}{
+		{
+			"a parent",
+			Change{Address: "aws_rule.r", Type: "aws_rule", Provider: awsProvider, After: object{"group_id": secret}, AfterSensitive: object{"group_id": true}},
+			"aws_rule.r: group_id is sensitive",
+		},
+		{
+			"a parent, before the change only",
+			Change{
+				Address: "aws_rule.r", Type: "aws_rule", Provider: awsProvider, Before: object{"group_id": secret}, BeforeSensitive: object{"group_id": true},
+				After: object{"group_id": "sg-1"}, AfterSensitive: object{},
+			},
+			"aws_rule.r: group_id is sensitive",
+		},
+		{
+			"one element of a list",
+			Change{
+				Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider,
+				After: object{"group_ids": []any{"sg-1", secret}, "net": []any{}}, AfterSensitive: object{"group_ids": []any{false, true}},
+			},
+			"aws_instance.i: group_ids is sensitive",
+		},
+		{
+			"what holds the value",
+			Change{
+				Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider,
+				After: object{"group_ids": nil, "net": []any{object{"subnet_id": secret}}}, AfterSensitive: object{"net": true},
+			},
+			"aws_instance.i: net.0.subnet_id is sensitive",
+		},
+		{
+			"a part of a domain",
+			Change{
+				Address: "aws_record.r", Type: "aws_record", Provider: awsProvider,
+				After: object{"zone_id": "Z1", "name": secret, "kind": "A"}, AfterSensitive: object{"name": true},
+			},
+			"aws_record.r: name is sensitive",
+		},
+		{
+			"a natural key",
+			Change{Address: "aws_role.r", Type: "aws_role", Provider: awsProvider, After: object{"name": secret}, AfterSensitive: object{"name": true}},
+			"aws_role.r: name is sensitive",
+		},
+		{
+			"the ID itself",
+			Change{Address: "aws_x.a", Type: "aws_x", Provider: awsProvider, Before: object{"id": secret}, BeforeSensitive: object{"id": true}},
+			"aws_x.a: id is sensitive",
+		},
+		{
+			"a value that is sensitive and unknown",
+			Change{
+				Address: "aws_rule.r", Type: "aws_rule", Provider: awsProvider, After: object{},
+				AfterUnknown: object{"group_id": true}, AfterSensitive: object{"group_id": true},
+				OwnCreate: func(string) bool { return true },
+			},
+			"aws_rule.r: group_id is sensitive",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			claims, exclusive := mustParse(t, testPolicy).Keys(tt.change)
+			if !strings.Contains(exclusive, tt.want) || claims != nil {
+				t.Errorf("exclusive = %q with %d claims, want %q and none", exclusive, len(claims), tt.want)
+			}
+			if strings.Contains(exclusive, secret) {
+				t.Errorf("the reason holds the value: %q", exclusive)
+			}
+		})
+	}
+	t.Run("other sensitive attributes do not matter", func(t *testing.T) {
+		c := Change{
+			Address: "aws_rule.r", Type: "aws_rule", Provider: awsProvider,
+			After: object{"group_id": "sg-1", "password": secret}, AfterSensitive: object{"password": true},
+		}
+		wantClaims(t, c, "c real:aws/aws_group/sg-1")
+	})
+}
+
+// What the policy names and the plan does not have that way: a mistyped rule
+// must not pass as "no parent".
+func TestKeysWithARuleThatDoesNotFit(t *testing.T) {
+	tests := []struct {
+		name   string
+		change Change
+		want   string
+	}{
+		{"no such attribute", rule(object{"group": "sg-1"}, object{}), "aws_rule.r: group_id is named by the policy"},
+		{"an object", rule(object{"group_id": object{"a": "sg-1"}}, object{}), "aws_rule.r: group_id is named by the policy"},
+		{"a list of lists", rule(object{"group_id": []any{[]any{"sg-1"}}}, object{}), "aws_rule.r: group_id is named by the policy"},
+		{
+			"a name where the plan has a list",
+			Change{Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider, After: object{"group_ids": nil, "net": []any{[]any{"x"}}}},
+			"aws_instance.i: net.0.subnet_id is named by the policy",
+		},
+		{
+			"a path through a value",
+			Change{Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider, After: object{"group_ids": nil, "net": "x"}},
+			"aws_instance.i: net.0.subnet_id is named by the policy",
+		},
+		{
+			"a list as a part of a domain",
+			Change{Address: "aws_record.r", Type: "aws_record", Provider: awsProvider, After: object{"zone_id": "Z1", "name": []any{"a"}, "kind": "A"}},
+			"aws_record.r: name is named by the policy with other attributes",
+		},
+		{
+			"a natural key that the type does not have",
+			Change{Address: "aws_role.r", Type: "aws_role", Provider: awsProvider, After: object{"title": "x"}},
+			"aws_role.r: name is named by the policy",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			claims, exclusive := mustParse(t, testPolicy).Keys(tt.change)
+			if !strings.Contains(exclusive, tt.want) || claims != nil {
+				t.Errorf("exclusive = %q with %d claims, want %q and none", exclusive, len(claims), tt.want)
+			}
+		})
+	}
+}
+
+// The property that everything rests on: two plans that mean one object get
+// one key, and the modes decide whether they may run together.
+func TestKeysMeet(t *testing.T) {
+	policy := mustParse(t, testPolicy)
+	keys := func(c Change) *footprint.Footprint {
+		claims, exclusive := policy.Keys(c)
+		if exclusive != "" {
+			t.Fatal(exclusive)
+		}
+		f, err := footprint.New(claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	codes := func(a, b Change) string {
+		var out []string
+		for _, c := range footprint.Conflicts(keys(a), keys(b)) {
+			out = append(out, string(c.Code))
+		}
+		slices.Sort(out)
+		return strings.Join(slices.Compact(out), " ")
+	}
+	rule1 := Change{Address: "aws_rule.one", Type: "aws_rule", Provider: awsProvider, After: object{"group_id": "sg-1"}}
+	// The other plan was made by OpenTofu, in a module.
+	rule2 := Change{Address: "module.m.aws_rule.two", Type: "aws_rule", Provider: "registry.opentofu.org/hashicorp/aws", After: object{"group_id": "sg-1"}}
+	other := Change{Address: "aws_rule.other", Type: "aws_rule", Provider: awsProvider, After: object{"group_id": "sg-2"}}
+	group := Change{Address: "aws_group.g", Type: "aws_group", Provider: awsProvider, Before: object{"id": "sg-1"}, After: object{"id": "sg-1"}}
+	if got := codes(rule1, rule2); got != "" {
+		t.Errorf("two rules of one group: %q", got)
+	}
+	for _, r := range []Change{rule1, rule2} {
+		if got := codes(r, group); got != "REAL_RESOURCE" {
+			t.Errorf("%s and its group: %q", r.Address, got)
+		}
+	}
+	if got := codes(other, group); got != "" {
+		t.Errorf("a rule of another group: %q", got)
+	}
+	create := Change{Address: "aws_role.a", Type: "aws_role", Provider: awsProvider, After: object{"name": "deploy"}, AfterUnknown: object{"id": true}}
+	second := Change{Address: "aws_role.b", Type: "aws_role", Provider: awsProvider, After: object{"name": "deploy"}, AfterUnknown: object{"id": true}}
+	existing := Change{
+		Address: "aws_role.c", Type: "aws_role", Provider: awsProvider,
+		Before: object{"id": "deploy", "name": "deploy"}, After: object{"id": "deploy", "name": "deploy"},
+	}
+	for _, c := range []Change{second, existing} {
+		if got := codes(create, c); got != "REAL_RESOURCE" {
+			t.Errorf("a create and %s of one name: %q", c.Address, got)
+		}
+	}
+	elsewhere := Change{Address: "aws_role.d", Type: "aws_role", Provider: awsProvider, After: object{"name": "other"}}
+	if got := codes(create, elsewhere); got != "" {
+		t.Errorf("creates of two names: %q", got)
+	}
+}

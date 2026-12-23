@@ -32,7 +32,7 @@
       "code": "REAL_RESOURCE",
       "blocking": true,
       "message": "Another transaction is changing rules of the same security group.",
-      "keys": [{ "key": "real:aws/123456789012/us-east-1/aws_security_group/sg-0abc", "mode": "w" }],
+      "keys": [{ "key": "real:aws/aws_security_group/sg-0abc", "mode": "w" }],
       "addresses": ["aws_security_group.app"],
       "conflicts_with": [
         { "tx": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "status": "APPLYING", "pr_ref": "example/infra#41" }

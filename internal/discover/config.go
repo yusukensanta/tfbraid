@@ -40,6 +40,10 @@ type Symbol struct {
 	// the called module. Refs and Digest then cover only count, for_each, and
 	// the other arguments that concern the call itself.
 	Args map[string]*Symbol
+	// Attrs are the references of a resource block by the name of the argument
+	// or nested block that holds them, for the question where one value comes
+	// from. A dynamic block counts under the name of the block it makes.
+	Attrs map[string][]Ref
 	// Opaque names what makes an apply of a resource do things that no plan
 	// shows: a provisioner, or an action that it triggers. Empty for a resource
 	// without one and for every other definition.
@@ -195,13 +199,27 @@ func (l *loader) block(b *hclsyntax.Block) {
 		l.add("data."+label(0)+"."+label(1), b.Range()).collect(l, b.Body)
 	case "resource":
 		sym := l.add(label(0)+"."+label(1), b.Range())
+		if sym.Attrs == nil {
+			sym.Attrs = map[string][]Ref{}
+		}
+		// under notes which references a name holds. A second definition of
+		// the name, as in an override file, adds to the first.
+		under := func(name string, node hclsyntax.Node) {
+			from := len(sym.Refs)
+			sym.collect(l, node)
+			sym.Attrs[name] = append(sym.Attrs[name], sym.Refs[from:]...)
+		}
 		for name, attr := range b.Body.Attributes {
 			if name != "depends_on" { // orders execution only
-				sym.collect(l, attr.Expr)
+				under(name, attr.Expr)
 			}
 		}
 		for _, nested := range b.Body.Blocks {
-			sym.collect(l, nested)
+			name := nested.Type
+			if name == "dynamic" && len(nested.Labels) > 0 {
+				name = nested.Labels[0]
+			}
+			under(name, nested)
 			switch {
 			case nested.Type == "provisioner":
 				sym.Opaque = "a provisioner"

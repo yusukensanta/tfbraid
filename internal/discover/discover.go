@@ -12,6 +12,7 @@ import (
 	tfjson "github.com/hashicorp/terraform-json"
 
 	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 // maxFiles is the number of changed files up to which each gets its own key.
@@ -31,7 +32,10 @@ type Delta struct {
 type Write struct {
 	Address string
 	Deposed string
-	Action  string // create, update, delete, replace, forget, or import
+	// Type is the resource type, and Provider the address of its provider as
+	// the plan writes it.
+	Type, Provider string
+	Action         string // create, update, delete, replace, forget, or import
 	// Origin is "diff" for a change that this configuration change causes,
 	// "pending" for one that the base configuration already plans, and "drift"
 	// for one that appeared when the real objects were read.
@@ -76,6 +80,10 @@ type Input struct {
 	// what was read (DESIGN.md 13.1 step 5). The base plan then has the change
 	// that brings such an object back, and it is a "drift" write all the same.
 	Drifted []string
+	// Policy says which real objects a type touches (DESIGN.md 13.4). It must
+	// come from the base commit, never from the change. Nil has no rules: a
+	// write then claims its own object only.
+	Policy *verify.Policy
 }
 
 func action(rc *tfjson.ResourceChange) (string, error) {
@@ -231,7 +239,10 @@ func Footprint(in Input) (Result, error) {
 			if a == "" {
 				continue
 			}
-			w := Write{Address: rc.Address, Deposed: rc.DeposedKey, Action: a, Origin: "drift", Change: rc.Change}
+			w := Write{
+				Address: rc.Address, Deposed: rc.DeposedKey, Type: rc.Type, Provider: rc.ProviderName,
+				Action: a, Origin: "drift", Change: rc.Change,
+			}
 			if slices.Contains(in.Delta.Targets, rc.Address) {
 				w.Origin = "diff"
 			} else if _, ok := pending[id(rc)]; ok && !slices.Contains(in.Drifted, rc.Address) {
@@ -332,11 +343,17 @@ func Footprint(in Input) (Result, error) {
 		claims.write(footprint.File(""), nil, fmt.Sprintf("%d files changed", files))
 	}
 
-	if in.Delta.Exclusive != "" {
+	// The real objects that the writes touch (13.5, layer 1). A change that
+	// holds the whole state needs no such claims.
+	whole := in.Delta.Exclusive
+	if whole == "" {
+		whole = realKeys(in, &w, res.Writes, claims)
+	}
+	if whole != "" {
 		// The whole state covers every conflict. The addresses are kept beside
 		// it: the record of a transaction must say what it wrote, for the
 		// outputs at landing and for recovery.
-		res.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write, Reason: in.Delta.Exclusive}}
+		res.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write, Reason: whole}}
 		for _, w := range res.Writes {
 			c := claims[claimID{footprint.Addr(w.Address), footprint.Write}]
 			if !slices.ContainsFunc(res.Claims, func(x footprint.Claim) bool { return x.Key == c.Key }) {
@@ -433,6 +450,102 @@ func Stale(res Result) ([]string, error) {
 	return slices.Compact(out), nil
 }
 
+// realKeys adds the claims on the real objects that the writes touch. If the
+// plan does not tell them for a write, it returns why, and the change must
+// hold the whole state: a missing key would be a conflict that nobody finds.
+func realKeys(in Input, w *walker, writes []Write, claims claimSet) string {
+	var whole []string
+	for _, write := range writes {
+		found, why := in.Policy.Keys(verify.Change{
+			Address: write.Address, Type: write.Type, Provider: write.Provider,
+			Before: write.Change.Before, After: write.Change.After, AfterUnknown: write.Change.AfterUnknown,
+			BeforeSensitive: write.Change.BeforeSensitive, AfterSensitive: write.Change.AfterSensitive,
+			OwnCreate: func(attribute string) bool { return w.ownCreate(in.Final, write.Address, attribute) },
+		})
+		if why != "" {
+			whole = append(whole, why)
+			continue
+		}
+		for _, c := range found {
+			claims.add(c)
+		}
+	}
+	if len(whole) == 0 {
+		return ""
+	}
+	slices.Sort(whole)
+	whole = slices.Compact(whole)
+	if more := len(whole) - 1; more > 0 {
+		return fmt.Sprintf("%s, and %d more", whole[0], more)
+	}
+	return whole[0]
+}
+
+// ownCreate reports whether a value of the instance at address, which the
+// plan does not know, comes only from resources that the plan creates. Then
+// it names an object that nobody else can refer to yet (13.5). attribute is a
+// path as the policy writes it; where the value comes from is asked of the
+// whole argument or block that the path starts with, which can only find
+// more sources.
+//
+// The answer is yes only if the expression reads at least one resource that
+// the plan creates, and nothing that could make the value unknown otherwise:
+// no resource that the plan changes in another way, none that the plan does
+// not show, no data source, and no each.value. A resource that the plan
+// leaves alone is fine, since all of its values are known. An argument that
+// the configuration does not set is filled in by the provider, with an object
+// of its choice: that gives no.
+func (w *walker) ownCreate(final *tfjson.Plan, address, attribute string) bool {
+	inst, rest, err := splitAddress(address)
+	if err != nil || len(rest) < 2 {
+		return false
+	}
+	module := w.cfg[static(inst)]
+	if module == nil || module.Symbols[rest[0]+"."+rest[1]] == nil {
+		return false
+	}
+	top, _, _ := strings.Cut(attribute, ".")
+	refs, set := module.Symbols[rest[0]+"."+rest[1]].Attrs[top]
+	if !set {
+		return false
+	}
+	w.reads, w.seen, w.external, w.data, w.each = map[footprint.Key]bool{}, map[string]bool{}, "", false, false
+	for _, r := range refs {
+		w.ref(inst, r)
+	}
+	if w.data || w.each {
+		return false
+	}
+	created := false
+	for key := range w.reads {
+		read, isAddress := strings.CutPrefix(string(key), "addr:")
+		if !isAddress {
+			continue
+		}
+		read, _, _ = strings.Cut(read, "#")
+		planned := false
+		for _, rc := range managed(final) {
+			// The address of an instance, or of a resource with all its instances.
+			if rc.Address != read && !strings.HasPrefix(rc.Address, read+"[") {
+				continue
+			}
+			planned = true
+			switch a, err := action(rc); {
+			case err != nil:
+				return false
+			case a == "create":
+				created = true
+			case a != "":
+				return false
+			}
+		}
+		if !planned {
+			return false
+		}
+	}
+	return created
+}
+
 // opaqueWrite says why applying w can do what no plan shows, or returns "".
 // Which provisioners run depends on the action, on when and on_failure, and on
 // the engine. tfbraid does not guess: a provisioner counts for every action,
@@ -500,6 +613,16 @@ func (s claimSet) write(key footprint.Key, changed []string, reason string) {
 	s[id] = footprint.Claim{Key: key, Mode: footprint.Write, Changed: changed, Reason: reason}
 }
 
+// add adds a claim in any mode. A second read or shared change of one key
+// says nothing new.
+func (s claimSet) add(c footprint.Claim) {
+	if c.Mode == footprint.Write {
+		s.write(c.Key, c.Changed, c.Reason)
+	} else if _, ok := s[claimID{c.Key, c.Mode}]; !ok {
+		s[claimID{c.Key, c.Mode}] = c
+	}
+}
+
 func (s claimSet) sorted() []footprint.Claim {
 	return slices.SortedFunc(maps.Values(s), func(a, b footprint.Claim) int {
 		return cmp.Or(cmp.Compare(a.Key, b.Key), cmp.Compare(a.Mode, b.Mode))
@@ -546,6 +669,9 @@ type walker struct {
 	// external is a data source of the type external that the walk has come
 	// through, or "". Reading it runs a program (13.4).
 	external string
+	// data and each report that the walk has come through a data source, and
+	// that it has met each.value, whose source the reference does not name.
+	data, each bool
 }
 
 func (w *walker) follow(inst []string, key string, sym *Symbol) {
@@ -571,6 +697,9 @@ func (w *walker) ref(inst []string, r Ref) {
 		return
 	}
 	name, rest := r.Path[0], r.Path[1:]
+	if r.Root == "each" && name == "value" {
+		w.each = true
+	}
 	switch r.Root {
 	case "local":
 		if sym := module.Symbols["local."+name]; sym != nil {
@@ -597,6 +726,7 @@ func (w *walker) ref(inst []string, r Ref) {
 		if key := "data." + name + "." + rest[0]; module.Symbols[key] != nil {
 			// A data source is evaluated like an expression: follow its arguments.
 			w.reads[footprint.Symbol(path, key)] = true
+			w.data = true
 			if name == "external" {
 				w.external = strings.TrimPrefix(path+"."+key, ".")
 			}
