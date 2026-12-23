@@ -92,11 +92,51 @@ which may or may not exist. tfbraid does not repair this by itself yet.
 
 ## GitHub Actions
 
-An example to adapt, not a tested product. Plan on every push to a pull request:
+The action in this repository installs tfbraid, runs one command, writes the
+report as a comment on the pull request, and gives the result as outputs. It
+builds tfbraid from the commit you pin, which takes about a minute in the first
+use of a job and needs no release. Pin a commit, not a branch:
+
+```yaml
+- uses: yusukensanta/tfbraid@<full commit SHA>
+  with:
+    command: plan
+```
+
+Before it, check out with `fetch-depth: 0`, set up credentials and Terraform or
+OpenTofu, and run `terraform init`. The action installs Go for its build, which
+replaces a Go version set up earlier in the job.
+
+| Input | For | Meaning |
+|---|---|---|
+| `command` | all | `plan`, `apply`, `land`, or `status` |
+| `working-directory` | all | the root module, default `.` |
+| `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR` |
+| `base`, `head`, `pr` | plan, apply | default: those of the pull request |
+| `digest` | apply | the plan digest that was approved |
+| `auto-approve` | apply | `true` applies whatever the plan is |
+| `wait` | apply | how long to queue, such as `15m` |
+| `actor` | apply | `kind:name`; default: who started the workflow |
+| `comment` | plan, apply, land | `false` writes no comment |
+| `fail-on-blocked` | all | default: `false` for plan, `true` otherwise |
+
+Outputs: `result`, `exit-code`, `digest`, `transaction`, `report` (path of the
+JSON), and `comment-file`.
+
+The action refuses to run on `pull_request_target`: a plan runs code that the
+pull request chooses, and that event would give it your secrets.
+
+These workflows are examples to adapt. The action itself is tested in CI with
+a local coordinator; the workflows below were not run.
+
+Plan on every push to a pull request:
 
 ```yaml
 on: pull_request
-permissions: { contents: read, pull-requests: write, id-token: write }
+permissions:
+  contents: read
+  pull-requests: write   # for the comment
+  id-token: write        # for cloud credentials through OIDC
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -104,33 +144,67 @@ jobs:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }          # the base branch is needed, too
-      # ... credentials (read-only), setup-terraform, go install tfbraid ...
+        with: { fetch-depth: 0 }
+      # ... read-only credentials, setup-terraform ...
+      - run: |
+          mkdir -p "$RUNNER_TEMP/plugins"
+          echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - run: terraform init
-      - run: tfbraid plan -pr "$GITHUB_REPOSITORY#${{ github.event.pull_request.number }}" -markdown comment.md
-      - run: gh pr comment ${{ github.event.pull_request.number }} --body-file comment.md
-        if: always()
-        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: yusukensanta/tfbraid@<full commit SHA>
+        with: { command: plan }
 ```
+
+Apply what a reviewer approved. Started by hand here, with the number of the
+pull request and the digest from the plan comment:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      pr: { description: Number of the pull request, required: true }
+      digest: { description: Plan digest that was approved, required: true }
+permissions: { contents: read, pull-requests: write, id-token: write }
+# Two applies of one pull request must not overlap. Different pull requests may.
+concurrency: tfbraid-apply-${{ inputs.pr }}
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, ref: "refs/pull/${{ inputs.pr }}/head" }
+      # ... credentials that may change resources, setup-terraform ...
+      - run: terraform init
+      - uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: apply
+          base: origin/main
+          pr: ${{ github.repository }}#${{ inputs.pr }}
+          digest: ${{ inputs.digest }}
+          wait: 15m
+```
+
+Do not put all applies into one `concurrency` group: that would run them one
+after the other again, which is what tfbraid is there to avoid.
 
 Land when a pull request is merged:
 
 ```yaml
 on:
   pull_request: { types: [closed] }
+permissions: { contents: read, pull-requests: write, id-token: write }
 jobs:
   land:
     if: github.event.pull_request.merged
     runs-on: ubuntu-latest
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
       - uses: actions/checkout@v7
         with: { ref: "${{ github.event.pull_request.base.ref }}" }
-      # ... credentials, setup-terraform, go install tfbraid ...
+      # ... credentials, setup-terraform ...
       - run: terraform init
-      - run: tfbraid land -pr "$GITHUB_REPOSITORY#${{ github.event.pull_request.number }}"
-        env: { TFBRAID_COORDINATOR: "s3://my-bucket/tfbraid/v1/prod" }
+      - uses: yusukensanta/tfbraid@<full commit SHA>
+        with: { command: land }
 ```
-
-How an apply is triggered and who may approve a digest is yours to decide; a
-`workflow_dispatch` with the pull request number and the digest as inputs is a
-simple start.

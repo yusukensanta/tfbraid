@@ -33,7 +33,9 @@ One PR each, in this order; every step is usable or testable alone.
 - [ ] `tfbraid reconcile` and metrics
 - [ ] `tfbraid rollback`
 - [ ] AWS policy file: contention domains, natural keys, rollback classes
-- [ ] GitHub Action
+- [x] GitHub Action. It builds tfbraid from source; not yet:
+  - [ ] Release binaries to download instead (issue #3)
+  - [ ] A workflow that approves a digest and starts the apply
 
 ## Phase 2: Shared use
 - [ ] GCS, Azure Blob, and Postgres coordinators

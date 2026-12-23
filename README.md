@@ -37,4 +37,10 @@ tfbraid apply -base origin/main -coordinator sqlite:/tmp/tfbraid.db -auto-approv
 ```
 
 After the branch is merged, `tfbraid land` releases what the change reserved.
-[docs/usage.md](docs/usage.md) has the whole flow.
+[docs/usage.md](docs/usage.md) has the whole flow, and the GitHub Action:
+
+```yaml
+- uses: yusukensanta/tfbraid@<full commit SHA>
+  with:
+    command: plan
+```
