@@ -55,14 +55,24 @@ a name.
    gh workflow run trial-aws -R yusukensanta/tfbraid -f do=subject
    ```
 
-3. The stack in the AWS account. First see whether the account already has the
-   identity provider of GitHub, because it can have only one:
+3. The identity provider of GitHub in the AWS account. An account has one for
+   all repositories that use it, so it is made once and on its own, not by the
+   stack below. It costs nothing. See whether the account has it:
 
    ```bash
    aws iam list-open-id-connect-providers --query 'OpenIDConnectProviderList[?contains(Arn, `token.actions.githubusercontent.com`)].Arn' --output text
    ```
 
-   If that prints nothing:
+   If that prints nothing, make it:
+
+   ```bash
+   aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com
+   ```
+
+   The provider alone lets nobody in. Who may take a role is in the trust
+   policy of each role.
+
+4. The stack, with the two roles and the budget alarm:
 
    ```bash
    aws cloudformation deploy --region ap-northeast-1 --stack-name tfbraid-trial \
@@ -70,11 +80,10 @@ a name.
      --parameter-overrides AlertEmail=<your address>
    ```
 
-   If it prints an ARN, add `ExistingOIDCProviderArn=<that ARN>` to the
-   parameters. Add `GitHubSubject=<what step 2 printed>` if it differed.
-   Without `AlertEmail` there is no budget alarm.
+   Add `GitHubSubject=<what step 2 printed>` if it differed. Without
+   `AlertEmail` there is no budget alarm.
 
-4. The account ID, as a secret of the environment. An account ID is not a
+5. The account ID, as a secret of the environment. An account ID is not a
    credential, but the log of a public repository shows the inputs of every
    step, and only a secret is masked there:
 
@@ -117,6 +126,14 @@ steps to the summary of the run. It removes what it made, also when it fails.
 
 ```bash
 aws cloudformation delete-stack --region ap-northeast-1 --stack-name tfbraid-trial
+```
+
+The identity provider stays. Remove it only if nothing else in the account
+uses it:
+
+```bash
+aws iam delete-open-id-connect-provider --open-id-connect-provider-arn \
+  "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):oidc-provider/token.actions.githubusercontent.com"
 ```
 
 ## By hand

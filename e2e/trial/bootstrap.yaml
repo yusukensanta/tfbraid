@@ -2,7 +2,8 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   What the tfbraid trial on real AWS needs in an account: two roles that a
   GitHub Actions job of one repository and one environment can take, and a
-  budget alarm. The trial itself makes and removes its buckets, queues, and
+  budget alarm. The identity provider of GitHub is not part of it: an account
+  has one for all its uses, and it is made once, apart from this stack. The trial itself makes and removes its buckets, queues, and
   topics, all named tfbraid-trial-*. See e2e/trial/README.md.
 
 Parameters:
@@ -13,13 +14,6 @@ Parameters:
       The subject (sub) of the token that GitHub gives the job. Only a job with
       exactly this subject can take the roles. The workflow trial-aws prints it
       with "do: subject"; use what it prints.
-  ExistingOIDCProviderArn:
-    Type: String
-    Default: ""
-    Description: >-
-      An account has at most one identity provider for
-      token.actions.githubusercontent.com. If this account has one, give its
-      ARN; if empty, the stack creates it.
   AlertEmail:
     Type: String
     Default: ""
@@ -29,17 +23,9 @@ Parameters:
     Default: 5
 
 Conditions:
-  CreateProvider: !Equals [!Ref ExistingOIDCProviderArn, ""]
   CreateBudget: !Not [!Equals [!Ref AlertEmail, ""]]
 
 Resources:
-  GitHubOIDC:
-    Type: AWS::IAM::OIDCProvider
-    Condition: CreateProvider
-    Properties:
-      Url: https://token.actions.githubusercontent.com
-      ClientIdList: [sts.amazonaws.com]
-
   # For applies: everything, but only on what is named tfbraid-trial-*.
   ApplyRole:
     Type: AWS::IAM::Role
@@ -52,7 +38,7 @@ Resources:
         Statement:
           - Effect: Allow
             Principal:
-              Federated: !If [CreateProvider, !Ref GitHubOIDC, !Ref ExistingOIDCProviderArn]
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
             Action: sts:AssumeRoleWithWebIdentity
             Condition:
               StringEquals:
@@ -90,7 +76,7 @@ Resources:
         Statement:
           - Effect: Allow
             Principal:
-              Federated: !If [CreateProvider, !Ref GitHubOIDC, !Ref ExistingOIDCProviderArn]
+              Federated: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
             Action: sts:AssumeRoleWithWebIdentity
             Condition:
               StringEquals:

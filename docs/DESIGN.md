@@ -11,7 +11,7 @@ This document describes the design, and not all of it is built. As of December
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
 | Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. Not built: the filters of git (a change that reads a Git LFS pointer is refused), and remembering the inputs of a transaction |
-| Recover | 13.7 | Built for what the journal identifies, and it records how each write went. Lookup by natural key is not |
+| Recover | 13.7 | Built for what the journal identifies, and it records how each write went. A refused push keeps no state on disk and is recovered like a crash; what only the private state knew is then lost ([#71](https://github.com/yusukensanta/tfbraid/issues/71)). Lookup by natural key is not |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile` |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
@@ -1268,6 +1268,19 @@ its writes has nothing left to do, and PARTIAL if a retry has to finish it.
 Recover takes the transaction over first, so that the lost process, should it
 only be slow, cannot record an end later.
 
+An apply whose push of the state is refused for good ends the same way, on
+purpose: its private state has every attribute of what it wrote, secrets
+included, and no copy of it outlives the command (13.10). The journal was
+written to the end, so a creation lacks its recorded end only where the
+coordinator did not take the event. What recover cannot read from reality is
+lost with the private state, as after a crash:
+- A resource that has no object outside the state, such as `terraform_data`,
+  reads again as the state has it. Its update or delete is left to the retry
+  (PARTIAL). Its replacement is IN_DOUBT: the state has the object that is gone,
+  and the journal the ID of the new one.
+- An attribute that the provider gives only when it creates the object, and
+  cannot read again, is not in the state after the import.
+
 Before either end, IN_DOUBT included, recover says in the log how each write
 went and what the state has at its address now (13.3). It makes the plan of the
 writes for that, so the plan is made for a transaction with something in doubt,
@@ -1286,7 +1299,7 @@ doubt, and then releases; `recover -show` only reads.
 | Provider error | exit status | PARTIAL; retry or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
-| State backend unreachable at commit | push error | stays APPLIED and reserved; ours is saved for `recover` (for now unencrypted, beside the root module) |
+| State backend unreachable at commit | push error | STATE_NOT_COMMITTED: stays APPLIED and reserved, or APPLYING if the apply failed as well. No copy of the private state is kept (13.10). When the lease has run out, `recover` brings the state up to date as after a crash |
 
 ### 13.8 Rollback
 
@@ -1446,7 +1459,7 @@ and unknown types exclusive per type. A person switches it back.
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
 | Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
-| Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted at exit; never uploaded as an artifact |
+| Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. No copy is made, also not when the shared state cannot be written (13.7). A process that is killed leaves them in the temporary directory of the runner |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | Forged reservations | Coordinator prefix writable only by the apply role |

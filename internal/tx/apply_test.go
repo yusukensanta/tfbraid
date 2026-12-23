@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -484,6 +485,116 @@ func TestApplyForeignWriteAndRecover(t *testing.T) {
 	}
 	if _, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: "nope"}); !errors.Is(err, registry.ErrNotFound) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// offline returns an engine whose backend takes no state until the file down
+// is removed. It is the engine of the fixture, except that `state push` fails
+// while the file exists.
+func (f *applyFixture) offline() (engine, down string) {
+	f.t.Helper()
+	if runtime.GOOS == "windows" {
+		f.t.Skip("the engine that refuses a push is a shell script")
+	}
+	dir := f.t.TempDir()
+	engine, down = filepath.Join(dir, "engine"), filepath.Join(dir, "down")
+	script := "#!/bin/sh\nif [ \"$1 $2\" = \"state push\" ] && [ -e '" + down + "' ]; then\n" +
+		"  echo 'Error: Failed to save state: the backend does not answer' >&2\n  exit 1\nfi\nexec '" + f.bin + "' \"$@\"\n"
+	if err := os.WriteFile(engine, []byte(script), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(down, nil, 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	return engine, down
+}
+
+// mixed commits a branch that creates ok and bad, updates d, and deletes f.
+func (f *applyFixture) mixed() (head string) {
+	f.t.Helper()
+	f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": `resource "terraform_data" "d" { input = "d1" }`, "f.tf": ""})
+	return "pr"
+}
+
+// holding returns the files under dir that contain the value.
+func holding(t *testing.T, dir, value string) (found []string) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if bytes.Contains(data, []byte(value)) {
+			found = append(found, path)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// The backend refuses the state for good. The changes are applied and stay
+// reserved, and the state of the transaction is nowhere on disk afterwards:
+// neither a copy of it nor the private workspace (DESIGN.md 13.10). The way
+// back is recover: see TestRecoverAfterARefusedPush.
+func TestApplyKeepsNoStateWhenThePushIsRefused(t *testing.T) {
+	f := newApplyFixture(t)
+	head := f.mixed()
+	before := f.state()
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	opt := f.options(head)
+	opt.Engine, _ = f.offline()
+	rep := f.apply(opt)
+	if rep.Result != report.NeedsAttention || rep.ExitCode() != 4 || rep.Transaction.Status != "APPLIED" || len(rep.Findings) != 1 {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	id := rep.Transaction.ID
+	fd := rep.Findings[0]
+	want := "terraform_data.bad terraform_data.d terraform_data.f terraform_data.ok"
+	if fd.Code != "STATE_NOT_COMMITTED" || !fd.Blocking || strings.Join(fd.Addresses, " ") != want ||
+		!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", id}}}) {
+		t.Errorf("%+v", fd)
+	}
+	for _, part := range []string{"The changes are applied", "the shared state was not written", "the backend does not answer",
+		"Nothing of the state of this transaction was kept on disk", "tfbraid recover " + id + " brings the shared state up to date", "lease"} {
+		if !strings.Contains(fd.Message, part) {
+			t.Errorf("the message lacks %q: %s", part, fd.Message)
+		}
+	}
+	if got := f.state(); got != before || f.status(id) != registry.Applied {
+		t.Errorf("status %s, state %s", f.status(id), got)
+	}
+	// The log has what recover needs, and nobody else gets the resources.
+	created := createdID(t, f.c, id, "terraform_data.ok")
+	if w := f.recorded(id); len(w) != 4 || w["ok"].Outcome != "applied" || w["d"].Outcome != "applied" || w["f"].Outcome != "applied" {
+		t.Errorf("recorded %+v", w)
+	}
+	if rep := f.apply(f.options("d")); rep.Result != report.Blocked {
+		t.Errorf("a transaction whose state is not committed must keep its footprint: %+v", rep)
+	}
+	// An apply that ends with an error has a private workspace to remove, too.
+	failing := f.options("e")
+	failing.Coordinator = &forgetful{Coordinator: f.c, fails: []int{1}}
+	if _, err := Apply(ctx, failing); err == nil || !strings.Contains(err.Error(), "record what the transaction writes") {
+		t.Errorf("an apply without a record: %v", err)
+	}
+
+	// Nothing is left where the private workspaces were made, after any of
+	// the three.
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("left in the temporary directory: %v", left)
+	}
+	// Every copy of the private state has the ID of the object that was
+	// created, and nothing else has it but the log. No file in the repository
+	// has it, the root module and its data directory included.
+	if found := holding(t, f.repo, created); len(found) != 0 {
+		t.Errorf("state of the transaction is on disk: %v", found)
+	}
+	if found, _ := filepath.Glob(filepath.Join(f.root, "*"+id+"*")); len(found) != 0 {
+		t.Errorf("files of the transaction beside the root module: %v", found)
 	}
 }
 

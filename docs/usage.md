@@ -249,7 +249,7 @@ the configuration sets.
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
-| 4, `STATE_NOT_COMMITTED` | the backend refused the state | `tfbraid recover <tx>` once the backend works again |
+| 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state. Nothing of the state was kept on disk | `tfbraid recover <tx>` once the backend works again and the lease has run out; see [A job that died](#a-job-that-died) |
 | 4, `IN_DOUBT` | a resource may exist that the state does not know | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration or the resource: see [Reconcile](#reconcile) |
 
@@ -319,6 +319,14 @@ The state is correct by then: run recover again.
 Recover needs the commits of the transaction. For a pull request whose branch
 is gone: `git fetch origin pull/<number>/head`. It also needs the `-input`
 options of the apply, if that had any.
+
+An apply that ends with `STATE_NOT_COMMITTED` is recovered the same way: it
+changed the resources, and the backend did not take the state. The apply keeps
+no copy of its state, because that would leave secrets on the disk of the
+runner. The finding says from when on recover can take the transaction. As
+after a job that died, what cannot be read from the real resources is not in
+the state afterwards: a value that a provider gives only at creation, such as a
+generated secret, has to be made again.
 
 ## Reconcile
 

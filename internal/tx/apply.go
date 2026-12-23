@@ -245,19 +245,22 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
 		})
 	case commitErr != nil:
-		// The transaction stays as it is and keeps its footprint. Keep our
-		// state, or what the apply created would be known to nobody.
-		kept := filepath.Join(opt.Dir, "tfbraid-"+tx.ID+".tfstate")
-		if ours, readErr := os.ReadFile(p.headState); readErr != nil || os.WriteFile(kept, ours, 0o600) != nil {
-			kept = "(it could not be saved)"
-		}
+		// The transaction stays as it is and keeps its footprint. Our state is
+		// not kept: it has every attribute of what was written, secrets
+		// included, and would outlive the command on the disk of a runner
+		// (DESIGN.md 13.10). The journal has the ID of every object that was
+		// created, and recover rebuilds the rest from reality, as after a crash.
 		if applyErr == nil {
 			held.advance(registry.Applied)
 		}
 		rep.Result = report.NeedsAttention
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "STATE_NOT_COMMITTED", Blocking: true, Addresses: written,
-			Message:     fmt.Sprintf("The changes are applied, but the shared state could not be written: %v. The state of this transaction is in %s; it contains secrets.", commitErr, kept),
+			Message: fmt.Sprintf("The changes are applied, but the shared state was not written: %v. "+
+				"Nothing of the state of this transaction was kept on disk. When the backend takes a state again, "+
+				"tfbraid recover %s brings the shared state up to date from the log and the real resources. "+
+				"It can do so once the lease of the transaction has run out, at %s at the latest.",
+				commitErr, tx.ID, opt.now().Add(opt.Registry.Lease).UTC().Format(time.RFC3339)),
 			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
 		})
 	case applyErr != nil:
