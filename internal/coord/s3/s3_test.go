@@ -1,0 +1,338 @@
+package s3
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+)
+
+var (
+	ctx = context.Background()
+	t0  = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
+const prefix = "tfbraid/v1/scope"
+
+func open(t *testing.T, client *s3.Client) *store {
+	t.Helper()
+	c, err := Open(ctx, client, "bucket", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.(*store)
+}
+
+func update(t *testing.T, c coord.Coordinator, f func(registry.Registry) (registry.Registry, error)) {
+	t.Helper()
+	if _, err := coord.Update(ctx, c, f); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func reserve(t *testing.T, c coord.Coordinator, id string) {
+	t.Helper()
+	if out, err := coordtest.Reserve(ctx, c, coordtest.Tx(id, "t."+id), t0); err != nil || out != registry.Granted {
+		t.Fatalf("reserve %s: %v %v", id, out, err)
+	}
+}
+
+func TestCoordinator(t *testing.T) {
+	coordtest.Run(t, func(t *testing.T) func() coord.Coordinator {
+		f, client := newFake(t)
+		f.pageSize = 1
+		return func() coord.Coordinator { return open(t, client) }
+	})
+}
+
+// TestRealStore runs the same checks against the store that the AWS
+// environment variables or profile select. It leaves its objects behind, under
+// tfbraid-test/ in the given bucket.
+func TestRealStore(t *testing.T) {
+	bucket := os.Getenv("TFBRAID_S3_TEST_BUCKET")
+	if bucket == "" {
+		t.Skip("TFBRAID_S3_TEST_BUCKET is not set")
+	}
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.UsePathStyle = os.Getenv("AWS_ENDPOINT_URL") != ""
+	})
+	coordtest.Run(t, func(t *testing.T) func() coord.Coordinator {
+		prefix := "tfbraid-test/" + rand.Text()
+		return func() coord.Coordinator {
+			c, err := Open(ctx, client, bucket, prefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		}
+	})
+}
+
+// The conformance checks must hold when the network keeps failing, too.
+func TestCoordinatorWithFaults(t *testing.T) {
+	coordtest.Run(t, func(t *testing.T) func() coord.Coordinator {
+		f, client := newFake(t)
+		// Only the first attempt at a write fails, so that the SDK never gives up.
+		n, seen := 0, map[string]bool{}
+		f.fault = func(key string, body []byte) fault {
+			attempt := key + string(body)
+			if seen[attempt] {
+				return none
+			}
+			seen[attempt] = true
+			n++
+			return []fault{none, loseResponse, conflict, loseRequest}[n%4]
+		}
+		return func() coord.Coordinator { return open(t, client) }
+	})
+}
+
+func TestSwapWithLostResponse(t *testing.T) {
+	setSeq := func(c coord.Coordinator, v coord.Version, reg registry.Registry, seq int64) error {
+		reg.Seq = seq
+		return c.Swap(ctx, v, reg)
+	}
+	seq := func(t *testing.T, c coord.Coordinator) int64 {
+		t.Helper()
+		reg, _, err := c.Load(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reg.Seq
+	}
+
+	t.Run("our own first attempt is not a conflict", func(t *testing.T) {
+		f, client := newFake(t)
+		c := open(t, client)
+		reg, v, _ := c.Load(ctx)
+		f.next("registry.json", loseResponse)
+		before := f.count("registry.json")
+		if err := setSeq(c, v, reg, 7); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.count("registry.json") - before; n != 2 {
+			t.Errorf("%d attempts, want 2: the SDK no longer repeats, so this test proves nothing", n)
+		}
+		if got := seq(t, c); got != 7 {
+			t.Errorf("seq = %d", got)
+		}
+	})
+
+	t.Run("others swapped after our first attempt", func(t *testing.T) {
+		f, client := newFake(t)
+		a, b := open(t, client), open(t, client)
+		reg, v, _ := a.Load(ctx)
+		f.next("registry.json", loseResponse)
+		first := true
+		f.afterPut = func(key string) {
+			if !first || !strings.HasSuffix(key, "registry.json") {
+				return
+			}
+			first = false
+			for range keepWrites - 1 {
+				update(t, b, func(r registry.Registry) (registry.Registry, error) { r.Seq++; return r, nil })
+			}
+		}
+		if err := setSeq(a, v, reg, 1000); err != nil {
+			t.Fatal(err)
+		}
+		if got := seq(t, a); got != 1000+keepWrites-1 {
+			t.Errorf("seq = %d", got)
+		}
+	})
+
+	t.Run("another process won", func(t *testing.T) {
+		f, client := newFake(t)
+		a, b := open(t, client), open(t, client)
+		reg, v, _ := a.Load(ctx)
+		// b gets in after a's own check of the version, so only If-Match helps.
+		f.fault = func(key string, _ []byte) fault {
+			f.fault = nil
+			env := envelope{Writes: []string{"other"}, Registry: reg}
+			env.Registry.Seq = 5
+			f.objects[key], _ = json.Marshal(env)
+			return none
+		}
+		if err := setSeq(a, v, reg, 7); !errors.Is(err, coord.ErrConflict) {
+			t.Errorf("err = %v, want ErrConflict", err)
+		}
+		if got := seq(t, b); got != 5 {
+			t.Errorf("seq = %d, want 5", got)
+		}
+	})
+
+	t.Run("unknown outcome is not a conflict", func(t *testing.T) {
+		f, client := newFake(t)
+		c := open(t, client)
+		reg, v, _ := c.Load(ctx)
+		f.next("registry.json", loseRequest, loseRequest, loseRequest)
+		if err := setSeq(c, v, reg, 7); err == nil || errors.Is(err, coord.ErrConflict) {
+			t.Errorf("err = %v", err)
+		}
+	})
+
+	t.Run("409 is repeated", func(t *testing.T) {
+		f, client := newFake(t)
+		c := open(t, client)
+		reg, v, _ := c.Load(ctx)
+		f.next("registry.json", conflict, conflict)
+		if err := setSeq(c, v, reg, 7); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestEventWithLostResponseIsStoredOnce(t *testing.T) {
+	f, client := newFake(t)
+	a, b := open(t, client), open(t, client)
+	reserve(t, a, "A")
+	var want []coord.Event
+	for i, c := range []coord.Coordinator{a, b, a, a} { // a does not know about b's event
+		f.next(".json", []fault{loseResponse, none, loseResponse, conflict}[i])
+		e := coord.Event{At: t0, Type: fmt.Sprint("e", i)}
+		if err := c.AppendEvent(ctx, "A", e); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, e)
+	}
+	got, err := b.Events(ctx, "A")
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("events = %v (%v), want %v", got, err, want)
+	}
+}
+
+func TestOpenRefusesStoresWithoutConditions(t *testing.T) {
+	for name, set := range map[string]func(*fake){
+		"If-Match":      func(f *fake) { f.ignoreIfMatch = true },
+		"If-None-Match": func(f *fake) { f.ignoreNoneMatch = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, client := newFake(t)
+			set(f)
+			for range 2 { // the second time, the objects exist
+				_, err := Open(ctx, client, "bucket", prefix)
+				if err == nil || !strings.Contains(err.Error(), "ignores "+name) {
+					t.Errorf("err = %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestDeletedRegistryIsAnError(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	reserve(t, c, "A")
+	delete(f.objects, prefix+"/registry.json")
+	if _, _, err := c.Load(ctx); err == nil {
+		t.Error("Load succeeded")
+	}
+	if _, err := Open(ctx, client, "bucket", prefix); err == nil || !strings.Contains(err.Error(), "was deleted") {
+		t.Errorf("Open: err = %v", err)
+	}
+	delete(f.objects, prefix+"/probe.json")
+	open(t, client)
+}
+
+func TestOpenErrors(t *testing.T) {
+	_, client := newFake(t)
+	if _, err := Open(ctx, client, "missing", prefix); err == nil || !strings.Contains(err.Error(), "NoSuchBucket") {
+		t.Errorf("missing bucket: %v", err)
+	}
+	if _, err := Open(ctx, client, "bucket", "/"); err == nil {
+		t.Error("empty prefix was accepted")
+	}
+}
+
+func TestLoadRefusesNewerRegistryFormat(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	f.objects[prefix+"/registry.json"] = []byte(`{"registry": {"version": 2}}`)
+	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), "format 2") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestHistoryOutlivesPrune(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	reserve(t, c, "A")
+	for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed, registry.Landed} {
+		update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+			return registry.Advance(reg, "A", 1, to, t0, registry.DefaultOptions())
+		})
+	}
+	reg, v, err := c.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := reg.Find("A")
+	pruned := registry.Prune(reg, t0.Add(time.Hour))
+
+	// If the record cannot be stored, the registry must keep the transaction.
+	f.next("record.json", loseRequest, loseRequest, loseRequest)
+	if err := c.Swap(ctx, v, pruned); err == nil {
+		t.Error("swap succeeded without the final record")
+	}
+	if reg, _, _ := c.Load(ctx); len(reg.Txs) != 1 {
+		t.Fatal("transaction was forgotten without a record")
+	}
+
+	if err := c.Swap(ctx, v, pruned); err != nil {
+		t.Fatal(err)
+	}
+	var got registry.Tx
+	if err := json.Unmarshal(f.objects[prefix+"/tx/A/record.json"], &got); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) || got.Status != registry.Landed {
+		t.Errorf("record = %+v\nwant     %+v", got, want)
+	}
+	// Late events, such as those of a repair, are still accepted.
+	if err := open(t, client).AppendEvent(ctx, "A", coord.Event{At: t0, Type: "late"}); err != nil {
+		t.Error(err)
+	}
+}
+
+// A renewal by a process that has lost the transaction must not count for the
+// one that has it now.
+func TestLeaseOfOldEpoch(t *testing.T) {
+	_, client := newFake(t)
+	c := open(t, client)
+	reserve(t, c, "A")
+	if err := c.Heartbeat(ctx, "A", 1, t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+		reg.Txs = slices.Clone(reg.Txs)
+		reg.Txs[0].Epoch, reg.Txs[0].LeaseUntil = 2, t0.Add(time.Minute)
+		return reg, nil
+	})
+	reg, _, err := c.Load(ctx)
+	if err != nil || !reg.Txs[0].LeaseUntil.Equal(t0.Add(time.Minute)) {
+		t.Errorf("lease = %s (%v)", reg.Txs[0].LeaseUntil, err)
+	}
+	if err := c.Heartbeat(ctx, "A", 2, t0.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if reg, _, _ := c.Load(ctx); !reg.Txs[0].LeaseUntil.Equal(t0.Add(2 * time.Minute)) {
+		t.Errorf("lease = %s", reg.Txs[0].LeaseUntil)
+	}
+}

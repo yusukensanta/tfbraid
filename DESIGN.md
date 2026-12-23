@@ -667,10 +667,33 @@ than the oldest retained release, the transaction must re-snapshot.
 | Azure Blob | `If-Match` on the ETag |
 | Postgres | `SELECT … FOR UPDATE` on the registry row |
 
-Object layout: `tfbraid/v1/<scope>/registry.json`, plus
-`tx/<id>/{record.json,lease.json,events/<n>.json}`. S3-compatible stores must
-pass a startup probe that a stale `If-Match` is refused; silent acceptance would
-void G1. The SQLite implementation comes first, S3 second, Postgres in Phase 2.
+**Object storage.** Under `tfbraid/v1/<scope>/`:
+
+| Object | Written |
+|---|---|
+| `registry.json` | only with `If-Match`; also holds the IDs of the last 64 swaps |
+| `probe.json` | once, after the registry |
+| `tx/<id>/lease.json` | by heartbeats |
+| `tx/<id>/events/<n>.json` | one per event, with `If-None-Match: *` |
+| `tx/<id>/record.json` | before a swap that prunes the transaction |
+
+- **Lost responses.** An SDK repeats a write whose response was lost, and the
+  repetition gets 412 because the first attempt succeeded. Taking that for a
+  conflict would leave a reservation that nobody knows they hold. So every write
+  carries a random ID, and after a 412 the object is read back to look for it.
+  The ID also makes every ETag unique, so an old version never matches again.
+- **409.** S3 answers this when writes collide. Nothing was stored and the
+  condition may still hold, so the same write is repeated.
+- **Stores that ignore conditions** would void G1. Opening the coordinator sends
+  two writes that must be refused, and stops if either is accepted. This cannot
+  show that the store checks and writes atomically; the store must promise it.
+- **Deleted registry.** If `probe.json` exists without the registry, opening
+  fails. Starting empty would forget who holds what. Exclude the prefix from
+  lifecycle rules that expire current objects.
+- **Permissions:** `s3:GetObject` and `s3:PutObject` on the prefix, and
+  `s3:ListBucket`. Without the last, S3 reports missing objects as 403.
+
+The SQLite implementation came first, S3 second; Postgres follows in Phase 2.
 
 **Versions.** Terraform >= 1.6 and OpenTofu >= 1.6. CI runs the assumption checks
 and contract tests on 1.6 and the three newest minors of each. An untested newer

@@ -15,7 +15,7 @@ One PR each, in this order; every step is usable or testable alone.
 - [x] CI workflow, Go module, Dockerfile that fails when the build fails
 - [x] `footprint` and `registry` packages
 - [x] SQLite coordinator
-- [ ] Object storage coordinator (S3)
+- [x] Object storage coordinator (S3)
 - [ ] `tfbraid plan` with JSON report and PR comment
 - [ ] `tfbraid apply` and `land`: private workspace, journal, commit loop
 - [ ] `tfbraid recover`
