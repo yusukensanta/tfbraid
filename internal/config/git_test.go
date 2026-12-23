@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -71,7 +72,7 @@ printf '`+s3Backend+`' state-of-the-work-tree > envs/prod/main.tf
 			if err != nil {
 				t.Fatal(err)
 			}
-			if file != tt.file {
+			if !reflect.DeepEqual(file, tt.file) {
 				t.Errorf("file = %+v, want %+v", file, tt.file)
 			}
 			if got, err := commit.Coordinator(ctx, DefaultWorkspace); err != nil || got != tt.coordinator {
@@ -117,7 +118,7 @@ mkdir .tfbraid && echo 'no: such field' > .tfbraid/config.yaml
 
 	t.Run("a commit without the file", func(t *testing.T) {
 		file, commit, err := Load(ctx, repo, "main")
-		if err != nil || file != Defaults() {
+		if err != nil || !reflect.DeepEqual(file, Defaults()) {
 			t.Fatalf("Load = %+v, %v, want the defaults", file, err)
 		}
 		// No backend block: the state is in the directory.
@@ -189,7 +190,7 @@ git add -A && git commit -q -m links`)
 	})
 	t.Run("no repository", func(t *testing.T) {
 		file, commit, err := Load(ctx, t.TempDir(), "main")
-		if !errors.Is(err, ErrNoRepository) || commit != nil || file != Defaults() {
+		if !errors.Is(err, ErrNoRepository) || commit != nil || !reflect.DeepEqual(file, Defaults()) {
 			t.Errorf("Load = %+v, %v, %v", file, commit, err)
 		}
 		if got, err := commit.Coordinator(ctx, DefaultWorkspace); !errors.Is(err, ErrNoRepository) || got != "" {
@@ -198,7 +199,7 @@ git add -A && git commit -q -m links`)
 	})
 	t.Run("a repository without a commit", func(t *testing.T) {
 		empty := repository(t, "mkdir .tfbraid && echo 'engine: tofu' > .tfbraid/config.yaml")
-		if file, _, err := Load(ctx, empty, "HEAD"); !errors.Is(err, ErrNoRepository) || file != Defaults() {
+		if file, _, err := Load(ctx, empty, "HEAD"); !errors.Is(err, ErrNoRepository) || !reflect.DeepEqual(file, Defaults()) {
 			t.Errorf("Load(HEAD) = %+v, %v", file, err)
 		}
 		if _, _, err := Load(ctx, empty, "main"); err == nil || errors.Is(err, ErrNoRepository) {

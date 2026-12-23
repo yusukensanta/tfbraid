@@ -552,6 +552,59 @@ printf 'mode: strict\n' > .tfbraid/config.yaml && git commit -q -a -m strict && 
 		check(t, f, "", false, false)
 	})
 
+	// Inputs: the list of the file of the base, and the option adds to it.
+	t.Run("the inputs of the file and of the option", func(t *testing.T) {
+		f := setup(t)
+		gitScript(t, f.repo, `git checkout -q -f main && git checkout -q -b listed
+printf 'engine: tofu\ncoordinator: sqlite:`+f.a+`\ninputs:\n  - from-file.tfvars\n' > .tfbraid/config.yaml
+git commit -q -a -m 'inputs' && git checkout -q -b other
+printf 'inputs: [of-the-change.tfvars]\n' > .tfbraid/config.yaml && git commit -q -a -m 'other inputs'
+printf 'inputs: [of-the-work-tree.tfvars]\n' > .tfbraid/config.yaml`)
+		commands := [][]string{
+			{"plan", "-dir", f.repo, "-base", "listed", "-head", "other"},
+			{"apply", "-dir", f.repo, "-base", "listed", "-head", "other", "-auto-approve"},
+			{"reconcile", "-dir", f.repo, "-base", "listed", "-dry-run"},
+		}
+		// The file that the base lists is not there: nothing runs.
+		for _, args := range commands {
+			if got := tfbraid(t, exitError, args...); !strings.Contains(got, `input "from-file.tfvars"`) || strings.Contains(got, "of-the-") {
+				t.Errorf("%s: %s", args[0], got)
+			}
+		}
+		check(t, f, "", true, false)
+		// The option adds to the list: both are looked at.
+		gitScript(t, f.repo, "echo 'v = 1' > from-file.tfvars")
+		for _, args := range commands {
+			if got := tfbraid(t, exitError, append(args, "-input", "from-option.tfvars")...); !strings.Contains(got, `input "from-option.tfvars"`) {
+				t.Errorf("%s with the option: %s", args[0], got)
+			}
+		}
+		check(t, f, "", true, false)
+		gitScript(t, f.repo, "echo 'w = 1' > from-option.tfvars && rm from-file.tfvars")
+		for _, args := range commands {
+			if got := tfbraid(t, exitError, append(args, "-input", "from-option.tfvars")...); !strings.Contains(got, `input "from-file.tfvars"`) {
+				t.Errorf("%s with the option, without the file of the list: %s", args[0], got)
+			}
+		}
+		check(t, f, "", true, false)
+		// With everything there, the commands get as far as the engine.
+		gitScript(t, f.repo, "echo 'v = 1' > from-file.tfvars")
+		for _, args := range commands {
+			tfbraid(t, exitError, append(args, "-input", "from-option.tfvars")...)
+		}
+		check(t, f, "tofu", true, false)
+	})
+	t.Run("a list of inputs that is refused", func(t *testing.T) {
+		f := setup(t)
+		gitScript(t, f.repo, `git checkout -q -f main && git checkout -q -b escaping
+printf 'inputs: [../shared.tfvars]\n' > .tfbraid/config.yaml && git commit -q -a -m 'inputs' && git checkout -q pr`)
+		got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "escaping")
+		if !strings.Contains(got, `.tfbraid/config.yaml at escaping: line 1: inputs: input "../shared.tfvars": want the path of a file or directory inside the root module`) {
+			t.Error(got)
+		}
+		check(t, f, "", false, false)
+	})
+
 	// SQLite on a runner that GitHub hosts (DESIGN.md 13.11).
 	t.Run("a hosted runner", func(t *testing.T) {
 		f := setup(t)

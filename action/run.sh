@@ -67,6 +67,13 @@ case $cmd in
     head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
     args+=(-dir "$dir" -engine "$engine" -base "$base" -head "$head")
     [ -z "$pr" ] || args+=(-pr "$pr")
+    # One path on each line, without the space around it. Each is one
+    # argument, whatever is in it.
+    while IFS= read -r path; do
+      path=${path#"${path%%[![:space:]]*}"}
+      path=${path%"${path##*[![:space:]]}"}
+      [ -z "$path" ] || args+=(-input "$path")
+    done <<<"${INPUT_INPUTS:-}"
     ;;&
   apply)
     actor=$INPUT_ACTOR

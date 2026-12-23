@@ -24,6 +24,7 @@ func Tx(id, resource string) registry.Tx {
 	return registry.Tx{
 		ID: id, Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "bot"}, PRRef: "o/r#1",
 		BaseSHA: "b", HeadSHA: "h", Lineage: "l", BaseSerial: 3, PlanDigest: "d", Engine: "opentofu 1.13.11",
+		Inputs: []string{"build/out", "terraform.tfvars"},
 		Claims: []footprint.Claim{
 			{Key: footprint.Addr(resource), Mode: footprint.Write, Changed: []string{"tags"}, Reason: "diff"},
 			{Key: footprint.AddrAttr("t.shared", "id"), Mode: footprint.Read},

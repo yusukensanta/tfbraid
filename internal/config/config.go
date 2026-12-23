@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -36,6 +37,9 @@ type File struct {
 	Mode                string // "aggressive"
 	Proxy               string // "off"
 	AllowUntestedEngine bool
+	// Inputs are files and directories that git does not track and every plan
+	// needs, as -input takes them: relative to the root module.
+	Inputs []string
 }
 
 // Defaults is the file that sets nothing.
@@ -80,6 +84,9 @@ func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
 		return fmt.Errorf("field %q is set twice", name)
 	}
 	seen[name] = true
+	if name == "inputs" {
+		return f.setInputs(value)
+	}
 	// A field without a value is more likely a mistake than a wish for the
 	// default.
 	if value.Kind != yaml.ScalarNode || value.Tag == "!!null" {
@@ -124,7 +131,25 @@ func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
 	return nil
 }
 
-var fields = []string{"version", "engine", "coordinator", "apply_on", "mode", "proxy", "allow_untested_engine"}
+// setInputs reads the list of inputs. Only a list: one path written as a plain
+// value would work, and the second one that someone adds beside it would not.
+func (f *File) setInputs(value *yaml.Node) error {
+	if value.Kind != yaml.SequenceNode {
+		return errors.New("inputs: want a list of paths, such as [terraform.tfvars]")
+	}
+	for _, item := range value.Content {
+		if item.Kind != yaml.ScalarNode || item.Tag == "!!null" {
+			return fmt.Errorf("inputs: line %d: want a path", item.Line)
+		}
+		if err := CheckInput(item.Value); err != nil {
+			return fmt.Errorf("inputs: %w", err)
+		}
+		f.Inputs = append(f.Inputs, item.Value)
+	}
+	return nil
+}
+
+var fields = []string{"version", "engine", "coordinator", "apply_on", "mode", "proxy", "allow_untested_engine", "inputs"}
 
 func unknown(name string) error {
 	return fmt.Errorf("unknown field %q: the fields are %s", name, strings.Join(fields, ", "))
@@ -160,12 +185,32 @@ func CheckCoordinator(where string) error {
 	return fmt.Errorf("%q: want s3://bucket/prefix or sqlite:path", where)
 }
 
+// reservedInputs are the names that a private workspace makes itself in the
+// root module (DESIGN.md 13.7): an input must not bring the real backend or
+// another state with it.
+var reservedInputs = []string{".terraform", "terraform.tfstate", "terraform.tfstate.backup", "terraform.tfstate.d", "tfbraid_override.tf"}
+
+// CheckInput says why a path cannot name an input, as far as its form tells:
+// it must be relative to the root module, stay inside it, and not be a name
+// of the private workspace. What is at the path is for the command to check.
+func CheckInput(given string) error {
+	first, _, _ := strings.Cut(filepath.ToSlash(filepath.Clean(given)), "/")
+	switch {
+	case !filepath.IsLocal(given) || first == ".":
+		return fmt.Errorf("input %q: want the path of a file or directory inside the root module, relative to it", given)
+	case slices.Contains(reservedInputs, first):
+		return fmt.Errorf("input %q: tfbraid makes %s itself in a private workspace", given, first)
+	}
+	return nil
+}
+
 // Options are the options of the command line. An empty string or nil says
 // that the option was not given.
 type Options struct {
 	Engine              string
 	Coordinator         string
 	AllowUntestedEngine *bool
+	Inputs              []string
 }
 
 // Settings are what applies to one run.
@@ -176,16 +221,21 @@ type Settings struct {
 	// backend of the root module: see Derive.
 	Coordinator         string
 	AllowUntestedEngine bool
+	// Inputs are those of the file, then those of the option.
+	Inputs []string
 }
 
 // Resolve decides what applies: an option, then the environment variable, then
 // the file, then the default. "auto" is a value at every level, so an option
-// can say it against a file that names something.
+// can say it against a file that names something. Inputs are the exception:
+// the option adds to the file, because what every plan of a repository needs
+// is still needed by a plan that needs one file more.
 func Resolve(f File, opt Options, getenv func(string) string) Settings {
 	s := Settings{
 		Engine:              cmp.Or(opt.Engine, getenv("TFBRAID_ENGINE"), f.Engine),
 		Coordinator:         cmp.Or(opt.Coordinator, getenv("TFBRAID_COORDINATOR"), f.Coordinator),
 		AllowUntestedEngine: f.AllowUntestedEngine,
+		Inputs:              slices.Concat(f.Inputs, opt.Inputs),
 	}
 	if s.Engine == Auto {
 		s.Engine = ""

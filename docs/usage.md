@@ -146,6 +146,8 @@ version: 1
 engine: tofu                                  # terraform | tofu | auto
 coordinator: s3://my-bucket/tfbraid/v1/prod   # or sqlite:/path/to/log.db, or auto
 allow_untested_engine: false
+inputs:                                       # what -input names, for every plan
+  - terraform.tfvars
 ```
 
 - `engine`: `terraform` or `tofu`, as found in `PATH`. `auto`, the default,
@@ -153,6 +155,9 @@ allow_untested_engine: false
 - `coordinator`: as `-coordinator` takes it. `auto`, the default, is described
   above.
 - `allow_untested_engine`: what `-allow-untested-engine` sets.
+- `inputs`: files and directories that every plan needs and git does not
+  track, as `-input` takes them: a list of paths relative to the root module.
+  See [Name what git ignores](#rules-to-keep).
 - `apply_on`, `mode`, and `proxy` exist with one value each (`pr`, `aggressive`,
   `off`). Their other values are refused as not built yet.
 
@@ -168,7 +173,8 @@ changes `coordinator` is applied with the old one, so land it with
 `-coordinator` and the old value.
 
 What wins: an option, then `TFBRAID_ENGINE` and `TFBRAID_COORDINATOR`, then the
-file, then the default. `auto` can be given at every level. The GitHub Action
+file, then the default. `auto` can be given at every level. `-input` does not
+replace `inputs` of the file: it adds to it. The GitHub Action
 finds the engine itself and passes it as an option, so there the file's `engine`
 has no effect: use the input `engine`.
 
@@ -243,14 +249,23 @@ the configuration sets.
   tfbraid plan -base origin/main -input terraform.tfvars -input build
   ```
 
-  Give the same `-input` options to `plan`, `apply`, and `recover`; `land` needs
-  none. tfbraid copies these files beside both the base and the head
+  What every plan needs can be listed once, as `inputs` in
+  `.tfbraid/config.yaml`; `-input` adds to that list. In a repository with
+  several root modules, each of them needs what the list names. The GitHub
+  Action takes the paths in its input `inputs`, one on each line.
+
+  Give the same inputs to `plan` and `apply`; `land` needs none. A transaction
+  records the paths of its inputs, not their content. `recover`, and an apply
+  that continues a transaction after `PARTIAL_APPLY`, use the recorded paths
+  when you give no `-input`, and say so. If you give others, those are used,
+  with a warning.
+
+  tfbraid copies these files beside both the base and the head
   configuration. So a new value in such a file is never the change of a pull
   request: it shows as `pending` in the plan of a change that depends on it, and
   the digest of that plan changes with it. A path that leaves the root module,
   goes through a symbolic link, does not exist, or is tracked by git is refused.
-  Single values can also come through the environment (`TF_VAR_...`). The
-  GitHub Action has no input for this option yet.
+  Single values can also come through the environment (`TF_VAR_...`).
 - **Check out submodules, with their history.** A module in a submodule is
   planned at the commits that the base branch and the pull request record.
   tfbraid reads both from the checkout of the submodule, so run
@@ -343,8 +358,9 @@ the coordinator cannot store that, recover ends with an error that says so.
 The state is correct by then: run recover again.
 
 Recover needs the commits of the transaction. For a pull request whose branch
-is gone: `git fetch origin pull/<number>/head`. It also needs the `-input`
-options of the apply, if that had any.
+is gone: `git fetch origin pull/<number>/head`. It also needs the files that
+the apply was given as inputs, at the same paths: the transaction recorded the
+paths, so no `-input` is needed.
 
 An apply that ends with `STATE_NOT_COMMITTED` is recovered the same way: it
 changed the resources, and the backend did not take the state. The apply keeps
@@ -437,6 +453,7 @@ replaces a Go version set up earlier in the job.
 | `working-directory` | all | the root module, default `.` |
 | `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
 | `engine` | plan, apply, land | the binary; default: `terraform` or `tofu`, whichever is installed |
+| `inputs` | plan, apply | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
 | `digest` | apply | the plan digest that was approved |
 | `auto-approve` | apply | `true` applies whatever the plan is |
@@ -447,6 +464,17 @@ replaces a Go version set up earlier in the job.
 
 Outputs: `result`, `exit-code`, `digest`, `transaction`, `report` (path of the
 JSON), and `comment-file`.
+
+Files that git ignores and the plan needs, for plan and apply alike:
+
+```yaml
+- uses: yusukensanta/tfbraid@<full commit SHA>
+  with:
+    command: plan
+    inputs: |
+      terraform.tfvars
+      build
+```
 
 The action refuses to run on `pull_request_target`: a plan runs code that the
 pull request chooses, and that event would give it your secrets.

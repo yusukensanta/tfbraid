@@ -71,6 +71,7 @@ type Tx struct {
 	PlanDigest  string            `json:"plan_digest"`
 	Engine      string            `json:"engine"`
 	Reverts     string            `json:"reverts,omitempty"`
+	Inputs      []string          `json:"inputs,omitempty"` // paths of the files outside git that it was planned with (DESIGN.md 13.7); never content
 	Claims      []footprint.Claim `json:"claims"`
 
 	Status Status `json:"status"`

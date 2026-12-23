@@ -36,6 +36,10 @@ type command struct {
 	markdown       *string
 	// underived says why no coordinator follows from the backend.
 	underived error
+	// inputPaths is the option -input of a command that has it, and
+	// inputsByDefault where the command wants to know that nobody gave it.
+	inputPaths      *[]string
+	inputsByDefault *bool
 }
 
 func newCommand(name, usage string, stdout, stderr io.Writer) *command {
@@ -63,14 +67,18 @@ func (c *command) change(opt *tx.PlanOptions) {
 	c.flags.StringVar(&opt.Head, "head", "HEAD", "`commit` of the change")
 	c.engine(&opt.Engine)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "pull request of the change, such as owner/repo#12")
-	c.inputs(&opt.Inputs)
+	c.inputs(&opt.Inputs, &opt.DefaultInputs)
 	opt.Log = c.stderr
 }
 
-// inputs adds the option that names what the plan needs and git does not track.
-func (c *command) inputs(paths *[]string) {
+// inputs adds the option that names what the plan needs and git does not
+// track. configure puts the paths of .tfbraid/config.yaml before those of the
+// option, and tells byDefault, if not nil, that the option was not given: a
+// transaction that is continued or recovered then goes by what it recorded.
+func (c *command) inputs(paths *[]string, byDefault *bool) {
+	c.inputPaths, c.inputsByDefault = paths, byDefault
 	c.flags.Func("input", "also plan with this file or directory of the root module that git does not track, such as terraform.tfvars; "+
-		"a `path` relative to -dir, may be given more than once", func(path string) error {
+		"a `path` relative to -dir, may be given more than once, and adds to \"inputs\" in "+config.Path+" of the base branch", func(path string) error {
 		*paths = append(*paths, path)
 		return nil
 	})
@@ -99,6 +107,9 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	opt := config.Options{Coordinator: *c.where}
 	if engine != nil {
 		opt.Engine = *engine
+	}
+	if c.inputPaths != nil {
+		opt.Inputs = *c.inputPaths
 	}
 	// Given, even with the value of the default, an option wins over the file.
 	c.flags.Visit(func(f *flag.Flag) {
@@ -140,6 +151,12 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	}
 	if untested != nil {
 		*untested = set.AllowUntestedEngine
+	}
+	if c.inputPaths != nil {
+		*c.inputPaths = set.Inputs
+	}
+	if c.inputsByDefault != nil {
+		*c.inputsByDefault = len(opt.Inputs) == 0
 	}
 	return nil
 }
@@ -384,7 +401,7 @@ in the repository.`, stdout, stderr)
 	opt := tx.RecoverOptions{Log: stderr}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.engine(&opt.Engine)
-	c.inputs(&opt.Inputs)
+	c.inputs(&opt.Inputs, &opt.DefaultInputs)
 	c.flags.BoolVar(&opt.Show, "show", false, "only show what is recorded about the transaction")
 	c.flags.BoolVar(&opt.Release, "release", false, "end the transaction and free what it reserved, without looking at anything; only after the state is known to match the real resources")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
@@ -424,7 +441,7 @@ was recovered.`, stdout, stderr)
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.flags.StringVar(&opt.Base, "base", "HEAD", "`commit` of the base branch, whose configuration is compared")
 	c.engine(&opt.Engine)
-	c.inputs(&opt.Inputs)
+	c.inputs(&opt.Inputs, nil)
 	c.flags.BoolVar(&opt.DryRun, "dry-run", false, "only report: reserve nothing, leave the state as it is, and record nothing")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, nil); err != nil {

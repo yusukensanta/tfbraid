@@ -1171,8 +1171,10 @@ checkout has.
 
 **Inputs outside git.** A plan can need files that git does not track, such as
 an ignored `terraform.tfvars` or an artifact that a build made. `plan`, `apply`,
-and `recover` take them with `-input <path>`, once for each: a file or a
-directory of the root module, relative to it.
+`recover`, and `reconcile` take them with `-input <path>`, once for each: a file
+or a directory of the root module, relative to it. `inputs` in
+`.tfbraid/config.yaml` lists those that every plan needs, and the option adds
+to that list (13.11).
 - The inputs are copied once from the work tree, and from that copy into the
   private workspaces of base and head alike, after the checkout and before
   `init`. Files are readable by their owner only, since they may hold secrets,
@@ -1190,8 +1192,25 @@ directory of the root module, relative to it.
   root module, goes through a symbolic link, or does not exist; anything that is
   neither file, directory, nor link; and the names that the private workspace
   makes itself (`.terraform`, `terraform.tfstate*`, `tfbraid_override.tf`).
-- A transaction does not record its inputs. `recover` and a retry must be given
-  the same ones.
+- A transaction records the paths of its inputs when it reserves, as they were
+  given, cleaned and in order: the paths, never the content, which may hold
+  secrets (13.10). A plan with other inputs is a plan of something else, so the
+  retry of a PARTIAL transaction and `recover` go by the record:
+  - If no `-input` is given, the recorded paths are used, and a line of the log
+    says so. The list of the file does not count then: it is read from another
+    commit than the one the transaction was planned at, and may have changed.
+  - If `-input` is given, the paths of the file and of the option are used. If
+    they are not the recorded ones, a warning says so. A retry that reserves
+    records the paths that it used.
+  - A transaction that recorded none, because it had none or was made before
+    paths were recorded, is planned with what is given.
+  - The record is of paths. Whether the content is the same is not checked:
+    the plan digest covers what the plan makes of it, and an apply needs the
+    digest that was approved.
+  - `recover -show` and `recover -release` plan nothing and read no input.
+  - The paths are part of the transaction in the registry value, which is all
+    that a retry and `recover` read. The history table `transactions` of the
+    SQLite coordinator (13.3) has no column for them.
 - `land` runs in the work tree, where the files are, and needs no option.
 
 **Journal.** `apply -json` reports the start and end of each resource, including
@@ -1459,7 +1478,7 @@ and unknown types exclusive per type. A person switches it back.
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
 | Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
-| Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. No copy is made, also not when the shared state cannot be written (13.7). A process that is killed leaves them in the temporary directory of the runner |
+| Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. No copy is made, also not when the shared state cannot be written (13.7). A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | Forged reservations | Coordinator prefix writable only by the apply role |
@@ -1486,16 +1505,16 @@ coordinator read-only.
 `-json` prints the report, and `-markdown file` writes the pull request comment.
 Inputs that git does not track, such as an ignored `terraform.tfvars`, are named
 with `-input path`, which may be repeated; the path is a file or directory of
-the root module (13.7). Values can also come through the environment. A field
-for the inputs in `.tfbraid/config.yaml` is not built.
+the root module (13.7). Values can also come through the environment. `inputs`
+in `.tfbraid/config.yaml` lists the paths that every plan needs.
 
 `tfbraid apply` takes the same options, and `-digest` with the digest that was
 approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
 PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
 continued. `tfbraid land` takes a transaction or `-pr`, and runs in the root
 module at the base branch after the merge. `tfbraid recover <tx>` brings the
-state up to date for a QUARANTINED transaction (13.7); it takes `-input` like
-the apply that it recovers, `-show` only reports what the journal knows, and
+state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
+the inputs that the transaction recorded, `-show` only reports what the journal knows, and
 `-release` ends the transaction once a person has made sure that the state
 matches reality. `apply -lease` sets how long a process may
 be silent before it counts as lost.
@@ -1533,6 +1552,7 @@ apply_on: pr                 # pr | merge
 mode: aggressive             # aggressive | strict
 proxy: off                   # off | observe | enforce
 allow_untested_engine: false
+inputs: []                   # paths relative to the root module, as -input
 ```
 
 **The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
@@ -1561,6 +1581,18 @@ variable take any binary; the file takes only the names `terraform` and `tofu`,
 which are looked up in `PATH`. With `auto` the engine is `terraform` if it is
 installed, else `tofu`. The GitHub Action looks for the engine itself and passes
 it as an option, so `engine` in the file has no effect there.
+
+**`inputs`** is the exception to that order: the paths of `-input` are added to
+those of the file, because what every plan of a repository needs is still
+needed by a plan that needs one file more. There is no variable for inputs.
+Each path of the file is checked when the file is read, like one of the option
+as far as its form goes: relative, inside the root module, and none of the
+names of the private workspace (13.7). What is at the path is checked by the
+command. The paths are relative to the root module, so in a repository with
+several root modules each of them needs what the file lists. The file is read
+from the base commit like the rest of it; for `recover` see 13.7. The GitHub
+Action has the input `inputs`, one path on each line, which it passes on as
+`-input` options to `plan` and `apply`.
 
 **`coordinator: auto`** puts the coordinator beside the state. tfbraid reads the
 backend block of the root module at the same commit as the file:
