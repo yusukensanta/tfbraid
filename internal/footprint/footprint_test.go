@@ -68,6 +68,14 @@ func TestConflicts(t *testing.T) {
 		{"exclusive against address", w(All), r(AddrAttr("aws_x.a", "id")), ExclusiveChange},
 		{"exclusive against real object", w(All), c(Real(sg, "sg", "1")), ExclusiveChange},
 		{"exclusive against exclusive", w(All), w(All), ExclusiveChange},
+
+		{"two opaque effects", w(Opaque), w(Opaque), OpaqueEffect},
+		{"opaque effect against address", w(Opaque), w(Addr("aws_x.a")), ""},
+		{"opaque effect against a read", w(Opaque), r(AddrAttr("aws_x.a", "id")), ""},
+		{"opaque effect against symbol", w(Opaque), w(Symbol("", "local.l")), ""},
+		{"opaque effect against real object", w(Opaque), w(Real(sg, "sg", "1")), ""},
+		{"opaque effect against a real object named like it", w(Opaque), w(Real("opaque", "opaque", "opaque")), ""},
+		{"opaque effect against exclusive", w(Opaque), w(All), ExclusiveChange},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -123,6 +131,7 @@ func TestIndexMatchesPairwiseComparison(t *testing.T) {
 		All, Addr("module.m"), Addr("module.m[0]"), Addr("module.m[0].aws_x.a"), Addr("module.m.aws_x.a"),
 		Addr("aws_x.a"), Addr("aws_x.a[0]"), Addr("aws_x.a[1]"), Addr("aws_x.b"),
 		Symbol("", "local.l"), Symbol("module.m", "local.l"), File("f"), Real("p", "t", "1"), Real("p", "t", "2"),
+		Opaque,
 	}
 	attrs := []string{"id", "tags", "tags.Name"}
 	random := func() []Claim {
@@ -141,7 +150,7 @@ func TestIndexMatchesPairwiseComparison(t *testing.T) {
 		}
 		return claims
 	}
-	found := 0
+	found, opaque := 0, 0
 	for range 20_000 {
 		a, b := mustNew(t, random()...), mustNew(t, random()...)
 		var want, got []string
@@ -154,6 +163,16 @@ func TestIndexMatchesPairwiseComparison(t *testing.T) {
 		}
 		for _, cf := range Conflicts(a, b) {
 			got = append(got, string(cf.Mine.Key)+string(cf.Mine.Mode)+string(cf.Theirs.Key)+string(cf.Theirs.Mode))
+			// The opaque domain conflicts with itself and with the whole
+			// state, and with nothing else.
+			both := cf.Mine.Key == Opaque && cf.Theirs.Key == Opaque
+			if either := cf.Mine.Key == Opaque || cf.Theirs.Key == Opaque; either && !both && cf.Code != ExclusiveChange ||
+				both != (cf.Code == OpaqueEffect) {
+				t.Fatalf("%s for %s and %s", cf.Code, cf.Mine.Key, cf.Theirs.Key)
+			}
+			if both {
+				opaque++
+			}
 		}
 		slices.Sort(want)
 		slices.Sort(got)
@@ -165,8 +184,8 @@ func TestIndexMatchesPairwiseComparison(t *testing.T) {
 			t.Fatal("conflict is not symmetric")
 		}
 	}
-	if found == 0 {
-		t.Fatal("the test generated no conflicts")
+	if found == 0 || opaque == 0 {
+		t.Fatalf("the test generated %d conflicts, %d of them between opaque effects", found, opaque)
 	}
 }
 

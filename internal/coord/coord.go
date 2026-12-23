@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"reflect"
+	"regexp"
+	"slices"
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/registry"
@@ -55,6 +57,88 @@ func (l Lease) Renew(tx registry.Tx) registry.Tx {
 	return tx
 }
 
+// Write is what a transaction does to one resource instance: the record that
+// rollback compares with and that reconciliation attributes drift by
+// (DESIGN.md 13.3). It holds no attribute value, only paths and keyed digests.
+type Write struct {
+	Address string `json:"address"`
+	Action  string `json:"action"` // create, update, delete, replace, forget, or import
+	// BeforeDigest and AfterDigest are keyed digests of the objects at the
+	// address before the transaction and after its apply: "hmac-sha256:" and
+	// hex. Empty means that there was no object.
+	BeforeDigest  string   `json:"before_digest,omitempty"`
+	AfterDigest   string   `json:"after_digest,omitempty"`
+	ChangedPaths  []string `json:"changed_paths,omitempty"`
+	RollbackClass string   `json:"rollback_class"` // reversible, lossy, or irreversible
+	// Outcome is applied, failed, not_started, or in_doubt. It is empty until
+	// the apply has ended.
+	Outcome string `json:"outcome,omitempty"`
+}
+
+var (
+	actions         = []string{"create", "update", "delete", "replace", "forget", "import"}
+	rollbackClasses = []string{"reversible", "lossy", "irreversible"}
+	outcomes        = []string{"", "applied", "failed", "not_started", "in_doubt"}
+	digest          = regexp.MustCompile(`^(hmac-sha256:[0-9a-f]{64})?$`)
+)
+
+// CheckWrites says why a list of writes cannot be recorded. Every
+// implementation calls it, so that all refuse the same. A digest in any other
+// form is refused, too: nothing but a keyed digest may stand for a value in
+// the log (DESIGN.md 13.10).
+func CheckWrites(writes []Write) error {
+	seen := map[string]bool{}
+	for _, w := range writes {
+		switch {
+		case w.Address == "":
+			return errors.New("a write has no address")
+		case seen[w.Address]:
+			return fmt.Errorf("%s is written twice", w.Address)
+		case !slices.Contains(actions, w.Action):
+			return fmt.Errorf("%s: invalid action %q", w.Address, w.Action)
+		case !slices.Contains(rollbackClasses, w.RollbackClass):
+			return fmt.Errorf("%s: invalid rollback class %q", w.Address, w.RollbackClass)
+		case !slices.Contains(outcomes, w.Outcome):
+			return fmt.Errorf("%s: invalid outcome %q", w.Address, w.Outcome)
+		case !digest.MatchString(w.BeforeDigest) || !digest.MatchString(w.AfterDigest):
+			return fmt.Errorf("%s: a digest is not a keyed digest", w.Address)
+		}
+		seen[w.Address] = true
+	}
+	return nil
+}
+
+// Verification says that reconciliation found state and reality to agree up to
+// a position of the log (DESIGN.md 13.9).
+type Verification struct {
+	Seq       int64     `json:"seq"` // log position proven clean
+	Serial    int64     `json:"serial"`
+	CommitSHA string    `json:"commit_sha"`
+	Drifted   int       `json:"drifted"`
+	Repaired  int       `json:"repaired"`
+	At        time.Time `json:"at"`
+}
+
+// Check says why a verification cannot be recorded.
+func (v Verification) Check() error {
+	switch {
+	case v.Seq < 0 || v.Serial < 0 || v.Drifted < 0 || v.Repaired < 0:
+		return fmt.Errorf("verification of position %d: negative number", v.Seq)
+	case v.CommitSHA == "":
+		return fmt.Errorf("verification of position %d has no commit", v.Seq)
+	case v.At.IsZero():
+		return fmt.Errorf("verification of position %d has no time", v.Seq)
+	}
+	return nil
+}
+
+// Same reports whether two verifications say the same.
+func (v Verification) Same(o Verification) bool {
+	at := o.At
+	o.At = v.At
+	return v == o && v.At.Equal(at)
+}
+
 // Coordinator stores the registry and the journals of one coordination scope.
 type Coordinator interface {
 	// Load returns the registry, with leases as last renewed by Heartbeat, and
@@ -75,6 +159,19 @@ type Coordinator interface {
 	DigestKey(ctx context.Context) ([]byte, error)
 	// Events returns the journal of a transaction in order.
 	Events(ctx context.Context, txID string) ([]Event, error)
+	// RecordWrites replaces what is recorded as written by a transaction. The
+	// holder calls it before the apply, with before-digests, and again after
+	// it, with after-digests and outcomes; a repeated call changes nothing. It
+	// fails for a transaction that is not known, and for writes that
+	// CheckWrites refuses.
+	RecordWrites(ctx context.Context, txID string, writes []Write) error
+	// Writes returns what RecordWrites stored, ordered by address.
+	Writes(ctx context.Context, txID string) ([]Write, error)
+	// RecordVerification stores a verification. A position has one: recording
+	// another one for it fails, and the same one again changes nothing.
+	RecordVerification(ctx context.Context, v Verification) error
+	// Verifications returns all verifications, ordered by position.
+	Verifications(ctx context.Context) ([]Verification, error)
 	Close() error
 }
 

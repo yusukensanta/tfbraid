@@ -1,0 +1,197 @@
+// Package verify holds what tfbraid knows about resource types beyond their
+// addresses: which other real objects an instance touches, which attributes
+// name it before it exists, and how a change to it can be undone (DESIGN.md
+// 13.4, 13.5, 13.8).
+//
+// So far it reads the policy and answers questions about it. Turning a plan
+// into `real:` keys with it is not built yet.
+//
+// The policy comes from two places: a file built into the binary, and
+// `.tfbraid/policy.yaml` of the repository, whose rules replace the built-in
+// ones by resource type. This package reads bytes only. The caller must take
+// the repository's file from the base commit, never from the change that is
+// planned or applied: otherwise a pull request could weaken the checks that
+// are run on it (DESIGN.md 13.10).
+package verify
+
+import (
+	_ "embed"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+)
+
+// Version is the only version of the policy format that this package reads.
+const Version = 1
+
+// Self is the mode in which a write claims the object itself. No rule changes
+// it: two writes to one real object always conflict (DESIGN.md 13.2). A rule
+// only adds what else the object touches, and a type without a rule touches
+// nothing else (DESIGN.md 13.4, "Anything not listed").
+const Self = footprint.Write
+
+// Class says how well an action can be undone (DESIGN.md 13.8).
+type Class string
+
+const (
+	Reversible   Class = "reversible"
+	Lossy        Class = "lossy"        // undone, but not to the same object or content
+	Irreversible Class = "irreversible" // cannot be undone
+)
+
+// The actions that `rollback` can name. They are the actions of a plan as
+// package discover writes them; "forget" and "import" have a fixed class.
+var rollbackActions = []string{"create", "update", "replace", "delete"}
+
+// Touch names one other real object, or one domain inside it, that an instance
+// of a type contends on.
+type Touch struct {
+	// Attributes are the paths whose planned values identify the object. One
+	// path is the usual case: the ID of a parent. Several paths name one domain
+	// together, such as zone, name, and type of a DNS record.
+	Attributes []string
+	// As is the type of the object touched, such as aws_security_group. Two
+	// rules that touch one object must use the same name for it.
+	As string
+	// Mode is how the instance uses the object.
+	Mode footprint.Mode
+}
+
+// Rule is what the policy says about one resource type. The zero value, with
+// the type filled in, is the default for a type that the policy does not name.
+// A Rule shares its slices and its map with the Policy: do not change them.
+type Rule struct {
+	Type string
+	// Touches are the objects other than the instance itself.
+	Touches []Touch
+	// NaturalKey lists the attributes that name an object before it exists. Two
+	// creates with equal values for all of them collide. Empty means none.
+	NaturalKey []string
+	// Rollback holds the classes that the policy sets by action, for "create",
+	// "update", "replace", and "delete". Use RollbackClass to ask for a class.
+	Rollback map[string]Class
+	// OneWay lists the attributes whose update cannot be undone.
+	OneWay []string
+	// StoresData says that the type holds data which a delete loses.
+	StoresData bool
+}
+
+// RollbackClass returns the class of DESIGN.md 13.8 for one planned action on
+// an instance of the type. The action is one that package discover writes, and
+// changed holds the attribute paths that an update changes.
+//
+// A class that the policy sets for the action wins over what the action and
+// StoresData give. An update of a one-way attribute is irreversible whatever
+// the policy sets, because that is the narrower statement.
+func (r Rule) RollbackClass(action string, changed []string) Class {
+	if action == "update" && r.changesOneWay(changed) {
+		return Irreversible
+	}
+	if c, ok := r.Rollback[action]; ok {
+		return c
+	}
+	switch action {
+	case "create":
+		// Undone by a delete, which loses what was stored in the meantime.
+		if r.StoresData {
+			return Lossy
+		}
+		return Reversible
+	case "update", "import":
+		return Reversible
+	case "replace", "delete":
+		// A replace contains a delete, so for a type that stores data it
+		// loses that data too.
+		if r.StoresData {
+			return Irreversible
+		}
+		return Lossy
+	case "forget":
+		return Lossy
+	}
+	// An action that this package does not know: nothing says it can be undone.
+	return Irreversible
+}
+
+// changesOneWay reports whether an update may change a one-way attribute. No
+// changed paths means that anything may change. A path above or below a
+// one-way attribute counts, since the doubtful case must be the careful one.
+func (r Rule) changesOneWay(changed []string) bool {
+	if len(r.OneWay) > 0 && len(changed) == 0 {
+		return true
+	}
+	for _, one := range r.OneWay {
+		for _, c := range changed {
+			if within(one, c) || within(c, one) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// within reports whether the attribute path inner is outer or lies below it.
+func within(inner, outer string) bool {
+	return inner == outer || strings.HasPrefix(inner, outer+".")
+}
+
+// Policy is a set of rules by resource type. It is not changed after it is
+// made, so one Policy can be shared. A nil Policy has no rules.
+type Policy struct {
+	rules map[string]Rule
+}
+
+// Rule returns the rule for a resource type, and whether the policy names the
+// type. For a type that it does not name, the rule is the default: the object
+// itself in mode Self, nothing else touched, no natural key, and the rollback
+// classes that the action alone gives.
+func (p *Policy) Rule(typ string) (rule Rule, listed bool) {
+	if p != nil {
+		if r, ok := p.rules[typ]; ok {
+			return r, true
+		}
+	}
+	return Rule{Type: typ}, false
+}
+
+// Types returns the resource types that the policy names, sorted.
+func (p *Policy) Types() []string {
+	if p == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(p.rules))
+}
+
+// Merge returns the policy that applies to a repository. A rule of the
+// repository replaces the built-in rule for the same type as a whole: fields
+// are not combined, so that reading one rule tells everything about its type.
+// Types that the repository does not name keep the built-in rule. Either
+// argument may be nil.
+func Merge(builtin, repository *Policy) *Policy {
+	out := &Policy{rules: map[string]Rule{}}
+	for _, p := range []*Policy{builtin, repository} {
+		if p != nil {
+			maps.Copy(out.rules, p.rules)
+		}
+	}
+	return out
+}
+
+//go:embed builtin.yaml
+var builtinYAML []byte
+
+var builtin = sync.OnceValues(func() (*Policy, error) {
+	p, err := Parse(builtinYAML)
+	if err != nil {
+		// Only a broken build gets here; a test loads the file.
+		return nil, fmt.Errorf("built-in policy: %w", err)
+	}
+	return p, nil
+})
+
+// Builtin returns the policy that ships with the binary.
+func Builtin() (*Policy, error) { return builtin() }

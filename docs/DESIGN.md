@@ -10,15 +10,15 @@ This document describes the design, and not all of it is built. As of December
 | Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built. Not built: the repeat when a refresh changes a value that was read (13.1 step 5), and the cache of the base plan |
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
-| Private workspace, journal, commit, landing | 3.4, 13.7 | Built. Refreshed data source instances are not copied at commit |
+| Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Not built: copying refreshed data source instances at commit, the filters of git (a change that reads a Git LFS pointer is refused), and remembering the inputs of a transaction |
 | Recover | 13.7 | Built for what the journal identifies. Lookup by natural key is not |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover` |
-| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Not built. Conflicts are found by address, configuration symbol, and file only |
+| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | The opaque domain of 13.4 is built: changes that run provisioners or read `external` data sources exclude each other. The policy file is read and checked (`internal/verify`), with no built-in rules, and nothing uses it yet. Apart from the opaque domain, conflicts are found by address, configuration symbol, and file only |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
-| Rollback | 3.5, 13.8 | Not built |
+| Rollback | 3.5, 13.8 | Not built. The report and the log carry a rollback class from the action, and `irreversible` for writes with a provisioner |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | Not built |
-| `.tfbraid/config.yaml`, `export` | 13.11 | Not built. Options and environment variables only |
-| Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Defined, not written yet |
+| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block), and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is not built |
+| Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Both coordinators store `tx_writes` and `verifications`. An apply writes `tx_writes`, with digests before and after; recover does not update them yet. Nothing writes `verifications` until reconcile exists. `tx_api_calls` needs the proxy |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
 far as footprints are complete, and today they miss two changes to one real
@@ -533,14 +533,17 @@ of the module that has resources. Paths given to `file`, `templatefile`,
 `fileset`, and the like are resolved when they consist of literals and
 `path.module`, `path.root`, or `path.cwd`; any other path reads every file
 (`cfg:file:`). A change that touches more than 200 files other than
-configuration writes every file.
+configuration writes every file. A submodule that moves to another commit is
+one changed file, its path, and the key of a path contains every file below it;
+the definitions in the submodule are compared like all others, because both
+checkouts have its files (13.7).
 
 **Whole-state changes.** These get the exclusive key `*`:
 `moved` blocks (while one is pending, unrelated targeted plans fail **[A9]**),
 provider configuration or version changes, lock file changes, and
 engine version changes. `removed` and `import` blocks are ordinary writes. The
 same holds for what is not analysed: a changed `terraform` block, a block type
-that tfbraid does not know, and configuration in JSON syntax.
+that tfbraid does not know, such as `action`, and configuration in JSON syntax.
 
 ### 13.2 Transaction model
 
@@ -551,6 +554,7 @@ A footprint is a set of (key, mode) pairs:
 | `addr:` | instance, optionally `#attribute` for reads | `addr:module.net.aws_subnet.a["x"]#id` |
 | `cfg:` | configuration symbol, with module path | `cfg:local.tags`, `cfg:file:templates/app.tpl` |
 | `real:` | real object: provider scope, type, ID | `real:aws/1234/us-east-1/aws_security_group/sg-0abc` |
+| `real:opaque` | everything that an apply does and no plan shows (13.4); one fixed key | |
 | `*` | the whole state | |
 
 Modes are read `r`, shared change `c`, and exclusive write `w`:
@@ -619,6 +623,42 @@ normative schema. Its principles:
 - `released_seq` orders transactions; state serials do not. A push can advance
   the serial by more than one, and outside writers advance it too.
 
+**What a transaction wrote.** `tx_writes` has one row for each address that a
+transaction writes: action, changed paths, rollback class, a digest of what the
+state had there before, a digest of what the apply left, and the outcome. The
+holder stores the whole list twice, and each time replaces what is there:
+- Before APPLYING, with the before-digests from the snapshot and no outcome. If
+  this cannot be stored, nothing is applied and the reservation is given up:
+  after a crash only the log knows what was there before, and rollback (13.8)
+  and reconciliation (13.9) need it.
+- After the commit and before the final status, with the after-digests from the
+  private state and an outcome for each address: `applied`; `failed` if the
+  engine reported an error for it, or ran only one half of a replacement;
+  `not_started`; `in_doubt` if it began and no end was seen. If this cannot be
+  stored, the apply is done all the same: it warns, and the outcome stays empty.
+
+A digest is `hmac-sha256:` and the hex HMAC-SHA-256, with the digest key of the
+coordinator (13.10), over the objects that the state has at the address: the
+instance object as the state file holds it, without insignificant space,
+followed by a line break; the current object and deposed ones in the order of
+the state. No object gives the empty digest. So a digest in the log equals the
+digest of an address in any later state exactly if the objects are the same.
+The coordinator refuses anything else in a digest column.
+
+An address has one row, with the action of the current object if a deposed one
+is written beside it. A retry of a PARTIAL transaction continues the list: an
+address keeps the before-digest of the first attempt, which is what was there
+before the transaction, and a row that the new plan no longer changes stays as
+it is. `recover` does not update these rows yet: for a transaction that it
+finishes, they say what the lost process recorded, which is no outcome if it
+died during the apply. A process that lost its transaction to `recover` and
+then wakes up could still store its list; the call is not bound to the epoch.
+
+`verifications` has one row for each log position that reconciliation has proven
+clean. The coordinator stores and returns them, and refuses a second, different
+row for a position; nothing writes them until reconciliation is built.
+`tx_api_calls` is not written: it needs the proxy of 13.5.
+
 ### 13.4 Shared-resource classification
 
 "Always block IAM" would serialize most application changes, since nearly every
@@ -644,6 +684,32 @@ This table is data: a versioned policy file ships with the binary for AWS, GCP,
 and Azure core types, and a repository can override entries. A policy change is
 read from the base branch, never from the PR it would affect.
 
+**The opaque domain** does not come from the policy file but from the
+configuration. Its key is `real:opaque`, in mode `w`. No real object can have
+this key, because the key of a real object has slashes. Nobody can tell from a
+plan what a program does, so tfbraid does not try to tell which programs run
+either. A transaction claims the key when:
+- it writes an instance of a resource whose block has a `provisioner`, for every
+  action and for a provisioner of any kind, whether the base or the head
+  configuration has it;
+- it writes an instance of a resource whose `lifecycle` block has an
+  `action_trigger`;
+- it deletes an instance while the head configuration has a `removed` block
+  with a provisioner. The block is not matched with the address;
+- a resource in its evaluated set (13.1) reads a data source of the type
+  `external`, through any chain of locals, variables, module outputs, and other
+  data sources.
+
+Nothing is claimed for a resource with a provisioner that the transaction does
+not write, for a provisioner that is added to a resource whose plan stays a
+no-op, and for an `external` data source that nothing in the evaluated set
+reads. A changed `action` block makes the change exclusive, like every block
+type that tfbraid does not know (13.1), and a change that holds `*` does not
+claim the key beside it. Two transactions that claim the key conflict with the
+code `OPAQUE_EFFECT`. Like every key it is held until the transaction lands.
+Not found: a resource type whose provider itself runs a program. To tfbraid
+that is a resource like any other.
+
 ```yaml
 # .tfbraid/policy.yaml
 version: 1
@@ -651,11 +717,47 @@ rules:
   - type: aws_vpc_security_group_ingress_rule
     touches:
       - { attribute: security_group_id, as: aws_security_group, mode: c }
+  - type: aws_route53_record
+    touches:
+      - { attribute: zone_id, as: aws_route53_zone, mode: c }
+      - { attributes: [zone_id, name, type], as: aws_route53_record, mode: w }
   - type: aws_iam_role
     natural_key: [name]          # two creates with one name collide
+  - type: aws_s3_bucket
+    natural_key: [bucket]
+    stores_data: true            # a delete loses what the bucket holds
   - type: aws_db_instance
+    one_way: [engine_version]    # an update of it cannot be undone
     rollback: { delete: irreversible, replace: irreversible }
 ```
+
+Every write claims the object itself in mode `w`, whatever the policy says. A
+rule says what else holds for a type. All of its fields but `type` are optional:
+
+| Field | Meaning |
+|---|---|
+| `type` | The resource type. There is one rule per type |
+| `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2) |
+| `natural_key` | The attributes that name an object before it exists. Two creates with equal values for all of them collide |
+| `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
+| `one_way` | Attributes whose update cannot be undone. An update that changes one of them, or may change one, is irreversible |
+| `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
+
+An attribute path is names joined by dots, with a number for an element of a
+list: `vpc_id`, `vpc_config.0.vpc_id`.
+
+A rule of the repository replaces the built-in rule for the same type as a
+whole, not field by field, so that one rule tells everything about its type. A
+rule with nothing but `type` gives the type the last row of the table. Types
+that the repository does not name keep the built-in rule.
+
+The file is read strictly. An unknown field, a field written twice, a second
+rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
+and a `version` other than 1 are errors that name the line and the rule, and
+the command stops. Skipping a mistyped line, or falling back to the built-in
+policy, would drop a check that the repository relies on without anyone
+noticing. A change of the format that an older tfbraid would misread gets a new
+version number, so that it refuses the file instead.
 
 ### 13.5 Dry-run verification
 
@@ -696,6 +798,12 @@ type Coordinator interface {
     DigestKey(ctx context.Context) ([]byte, error)
     AppendEvent(ctx context.Context, txID string, e Event) error
     Events(ctx context.Context, txID string) ([]Event, error)
+    // What the transaction writes (13.3). Each call replaces the whole list.
+    RecordWrites(ctx context.Context, txID string, writes []Write) error
+    Writes(ctx context.Context, txID string) ([]Write, error)
+    // Log positions that reconciliation has proven clean (13.9).
+    RecordVerification(ctx context.Context, v Verification) error
+    Verifications(ctx context.Context) ([]Verification, error)
     Close() error
 }
 ```
@@ -726,12 +834,17 @@ layout gets a version of its own is decided with the format freeze for 1.0:
 | `tx/<id>/lease.json` | by heartbeats |
 | `tx/<id>/events/<n>.json` | one per event, with `If-None-Match: *` |
 | `tx/<id>/record.json` | before a swap that prunes the transaction |
+| `tx/<id>/writes.json` | by the holder, as a whole and without a condition: before the apply and after it (13.3) |
+| `verifications/<seq>.json` | once per log position, with `If-None-Match: *`; `<seq>` has 20 digits |
 
 - **Lost responses.** An SDK repeats a write whose response was lost, and the
   repetition gets 412 because the first attempt succeeded. Taking that for a
   conflict would leave a reservation that nobody knows they hold. So every write
   carries a random ID, and after a 412 the object is read back to look for it.
   The ID also makes every ETag unique, so an old version never matches again.
+  A verification needs no ID: after a 412 it is read back, and the same
+  content counts as stored. The list of writes has no condition, so its
+  repetition stores the same list again.
 - **409.** S3 answers this when writes collide. Nothing was stored and the
   condition may still hold, so the same write is repeated.
 - **Stores that ignore conditions** would void G1. Opening the coordinator sends
@@ -748,7 +861,7 @@ The SQLite implementation came first, S3 second; Postgres follows in Phase 2.
 **Versions.** Terraform >= 1.6 and OpenTofu >= 1.6. CI runs the assumption checks
 and contract tests on 1.6 and the three newest minors of each. An untested newer
 version warns on `plan` and is refused on `apply` unless
-`-allow-untested-engine` is given. Merging refuses any state whose `version` is not
+`-allow-untested-engine` is given or the file (13.11) sets `allow_untested_engine`. Merging refuses any state whose `version` is not
 4. HCP Terraform remote execution is not supported in v1: the plan must run where
 tfbraid runs. A configuration with a `cloud` block is refused as unsupported, and
 so is one with an OpenTofu `encryption` block (7).
@@ -766,6 +879,56 @@ override file replacing the backend with a local one, seeded with the snapshot.
 The original workspace name is kept through `TF_WORKSPACE`, so
 `terraform.workspace` keeps its value **[A11]**. Because the plan and the apply both use
 this private state, unrelated commits cannot make the saved plan stale.
+
+**Checkout.** The files come from the objects of git, never from the work tree:
+tfbraid reads the tree (`git ls-tree`) and its files (`git cat-file --batch`)
+and writes them itself, so that the private workspace has what an ordinary
+checkout has.
+- Every file of the tree is written, also one marked `export-ignore`, which
+  `git archive` would leave out. The executable bit is kept, and a symbolic link
+  stays a link.
+- A submodule is written at the commit that the tree records, and the
+  submodules in it likewise. Their objects are read from the checkout of the
+  submodule in the work tree, at the same path. A submodule that is not checked
+  out there, or whose repository lacks the commit, stops the command with an
+  error that names the path and `git submodule update --init --recursive`. Base
+  and head can record different commits: the work tree needs both.
+- No entry of a tree can be written outside the checkout, whatever its path is
+  and whatever links the tree has.
+- The files are as git stores them. The filters of git are not applied: line
+  endings are not converted, and a file kept in Git LFS is its pointer file.
+  Most such files do not matter to a plan. If the configuration reads one, with
+  `file`, `templatefile`, `fileset`, or the like, the plan would be made from
+  the pointer, so the change is refused as unsupported. A path that cannot be
+  told without evaluating the configuration is not checked, and neither is a
+  file that only a provider reads.
+- Uncommitted changes of tracked files are not part of a plan. A warning says
+  so.
+
+**Inputs outside git.** A plan can need files that git does not track, such as
+an ignored `terraform.tfvars` or an artifact that a build made. `plan`, `apply`,
+and `recover` take them with `-input <path>`, once for each: a file or a
+directory of the root module, relative to it.
+- The inputs are copied once from the work tree, and from that copy into the
+  private workspaces of base and head alike, after the checkout and before
+  `init`. Files are readable by their owner only, since they may hold secrets,
+  and are deleted with the workspace. A symbolic link is copied as a link.
+- Because base and head get the same content, a change of an input is never the
+  change of a pull request. It is a pending change, as in 13.1 step 4: it does
+  not appear in the plan of a change that has nothing to do with it, it appears
+  as `pending` where the change depends on what it alters, and the plan digest
+  covers it through the planned values. Inputs add no key to the footprint.
+- Tracked files always come from the commits. Naming one as an input is an
+  error; of a directory, the files that git does not track are copied. An input
+  that meets a file of a commit under the same name is an error, too: the work
+  tree and the commit disagree about who owns it.
+- These are errors before anything runs: a path that is absolute, leaves the
+  root module, goes through a symbolic link, or does not exist; anything that is
+  neither file, directory, nor link; and the names that the private workspace
+  makes itself (`.terraform`, `terraform.tfstate*`, `tfbraid_override.tf`).
+- A transaction does not record its inputs. `recover` and a retry must be given
+  the same ones.
+- `land` runs in the work tree, where the files are, and needs no option.
 
 **Journal.** `apply -json` reports the start and end of each resource, including
 its new ID. Both are appended to the log as they happen.
@@ -837,13 +1000,16 @@ only be slow, cannot record an end later.
 | Forward action | Class | Undo |
 |---|---|---|
 | create | reversible; `lossy` if the type stores data | delete |
-| update | reversible, unless the policy marks the attribute one-way | update |
-| replace | lossy: new identity | replace |
+| update | reversible; `irreversible` if it changes an attribute that the policy marks one-way | update |
+| replace | lossy: new identity; `irreversible` if the type stores data, because a replace contains a delete | replace |
 | delete | lossy; `irreversible` for data stores | create, empty |
 | opaque effect | irreversible | none |
 
-The class is shown in the plan comment, before apply, when it can still change
-the decision. Lossy rollback needs `--accept-loss=<address>` per address.
+An opaque effect is a write of a resource with a provisioner or an action
+trigger, or a delete beside a `removed` block with a provisioner (13.4): what
+the program did is in no state. The class is shown in the plan comment, before
+apply, when it can still change the decision. Lossy rollback needs
+`--accept-loss=<address>` per address.
 
 ### 13.9 Reconciliation and measurement
 
@@ -876,9 +1042,9 @@ and unknown types exclusive per type. A person switches it back.
 |---|---|
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
-| PR weakens its own checks | `.tfbraid/` is read from the base branch |
-| Secrets in log or reports | No attribute values stored; paths and keyed digests only. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report |
-| Secrets in saved plan or private state | Runner-local, mode 0600, deleted at exit; never uploaded as an artifact |
+| PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
+| Secrets in log or reports | No attribute values stored; paths and keyed digests only. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
+| Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted at exit; never uploaded as an artifact |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | Forged reservations | Coordinator prefix writable only by the apply role |
@@ -898,20 +1064,25 @@ and unknown types exclusive per type. A person switches it back.
 
 `tfbraid plan` plans the commit `-head` merged into `-base`, in the root module
 `-dir`, which must be initialized because the state is read through its backend.
-`-coordinator` is `s3://bucket/prefix` or `sqlite:path`; without it, the report
-has no forecast and no transaction. A plan job opens the coordinator read-only.
+`-coordinator` is `s3://bucket/prefix` or `sqlite:path`. If none is given and
+none follows from the backend (see below), the report has no forecast and no
+transaction, and a line on standard error says why. A plan job opens the
+coordinator read-only.
 `-json` prints the report, and `-markdown file` writes the pull request comment.
-Inputs that git does not track, such as an ignored `terraform.tfvars`, are not in
-the private workspace: pass them through the environment.
+Inputs that git does not track, such as an ignored `terraform.tfvars`, are named
+with `-input path`, which may be repeated; the path is a file or directory of
+the root module (13.7). Values can also come through the environment. A field
+for the inputs in `.tfbraid/config.yaml` is not built.
 
 `tfbraid apply` takes the same options, and `-digest` with the digest that was
 approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
 PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
 continued. `tfbraid land` takes a transaction or `-pr`, and runs in the root
 module at the base branch after the merge. `tfbraid recover <tx>` brings the
-state up to date for a QUARANTINED transaction (13.7); `-show` only reports what
-the journal knows, and `-release` ends the transaction once a person has made
-sure that the state matches reality. `apply -lease` sets how long a process may
+state up to date for a QUARANTINED transaction (13.7); it takes `-input` like
+the apply that it recovers, `-show` only reports what the journal knows, and
+`-release` ends the transaction once a person has made sure that the state
+matches reality. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
@@ -929,31 +1100,91 @@ now.
 # .tfbraid/config.yaml — every field is optional
 version: 1
 engine: auto                 # terraform | tofu | auto
-coordinator: auto            # sqlite | s3 | gcs | azblob | postgres | auto
+coordinator: auto            # s3://bucket/prefix | sqlite:path | auto
 apply_on: pr                 # pr | merge
 mode: aggressive             # aggressive | strict
 proxy: off                   # off | observe | enforce
 allow_untested_engine: false
 ```
 
-`auto` picks object storage matching the state backend, and SQLite only for a
-local backend. In CI with separate runners, SQLite is refused.
+**The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
+that tfbraid does not know is an error that names it, and so is a `version`
+other than 1: whoever wrote the field expects something of it. `apply_on:
+merge`, `mode: strict`, and `proxy: observe` or `enforce` are refused as not
+built yet, for the same reason. A link in place of the file is refused.
+
+**Which commit.** The file is read from a commit with git, never from the work
+tree (13.10). For `plan` and `apply` the commit is `-base`. A change to the file
+therefore applies from its merge on, and not to the pull request that makes it.
+`land`, `status`, and `recover` have no base and read `HEAD` of the repository
+that `-dir` is in: run them in a checkout of the base branch, as `land` needs
+anyway. In a checkout of a pull request they read the file of that pull request.
+A pull request that changes `coordinator` is still applied with the old one, and
+lands with the new one after its merge, where its transaction is not: land it
+with `-coordinator` and the old value. Outside a git repository there is no
+file, and `status` also works without git.
+
+**Precedence.** An option, then the environment variable (`TFBRAID_ENGINE`,
+`TFBRAID_COORDINATOR`), then the file, then the default. `auto` is a value at
+every level, so `-engine auto` wins over a file that names an engine. An empty
+value counts as not given. `-allow-untested-engine` and
+`-allow-untested-engine=false` both win over the file. `-engine` and the
+variable take any binary; the file takes only the names `terraform` and `tofu`,
+which are looked up in `PATH`. With `auto` the engine is `terraform` if it is
+installed, else `tofu`. The GitHub Action looks for the engine itself and passes
+it as an option, so `engine` in the file has no effect there.
+
+**`coordinator: auto`** puts the coordinator beside the state. tfbraid reads the
+backend block of the root module at the same commit as the file:
+
+| Backend block | Coordinator |
+|---|---|
+| `s3` with `bucket` and `key` written out | `s3://<bucket>/tfbraid/v1/<key without .tfstate>` |
+| `local` without `path` and `workspace_dir`, or no backend block | `sqlite:<root module>/.terraform/tfbraid.db` |
+| anything else | none |
+
+Whatever is in doubt gives none, because a wrong guess is a coordinator that
+other jobs do not use, and then no change sees another: a `bucket` or `key` that
+is missing or not a literal string (partial configuration with
+`-backend-config`, or a variable in OpenTofu), another backend type, a `cloud`
+block, more than one backend block (an override file, or a `.tf` and a `.tofu`
+file), a configuration file that does not parse or is a link, a root module
+that the commit does not have, and a local backend whose state is not in the
+directory of the root module. With none, `apply`, `land`, `recover`, and
+`status` stop and say to set `coordinator`; `plan` goes on without a forecast.
+
+Limits of `auto`: the S3 coordinator is opened with the region and credentials
+of the environment, not with those that the backend block names. All workspaces
+of a root module get the same coordinator, so changes in different workspaces
+block each other where their addresses are the same; give each workspace its
+own with `-coordinator`.
+
+**SQLite on hosted runners.** tfbraid cannot see how a workflow is laid out. It
+can see a runner that GitHub hosts (`GITHUB_ACTIONS=true` and
+`RUNNER_ENVIRONMENT=github-hosted`), which is a new machine for every job: a
+SQLite file there is empty in every job, and every check would pass without
+meaning anything. So with a SQLite coordinator, given or derived, `apply`,
+`land`, and `recover` stop there with an error, and `plan` and `status` warn.
+A workflow that runs every tfbraid command in one job says so with
+`TFBRAID_ALLOW_LOCAL_COORDINATOR=1`. Self-hosted runners and other CI systems
+are not recognized: there the table of section 12 is for the user to follow.
 
 ### 13.12 Code layout
 
 | Package | Responsibility | Depends on |
 |---|---|---|
 | `cmd/tfbraid` | CLI | all |
+| `internal/config` | `.tfbraid/config.yaml` read from a commit, precedence of settings, coordinator from the backend block; pure but for the git calls | nothing |
 | `internal/footprint` | keys, modes, conflict function | nothing |
 | `internal/registry` | reservation, fairness, state transitions; pure | footprint |
 | `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |
 | `internal/coord/{sqlite,s3,…}` | Coordinator implementations | coord |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/discover` | plan difference, HCL symbols, read set | engine, footprint |
-| `internal/state` | merge of written instances; pure | nothing |
-| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, commit loop, recover | the above |
+| `internal/state` | merge of written instances, digests of instances; pure | nothing |
+| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover | the above |
 | `internal/report` | JSON report, PR comment | — |
-| `internal/verify` | real IDs, policy file; not built | footprint |
+| `internal/verify` | policy file; real IDs are not built | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |
 | `e2e/` | end-to-end test against an AWS emulator | the binary |
 

@@ -14,10 +14,18 @@ import (
 //     cfg:module.net.local.tags              a configuration symbol
 //     cfg:file:templates/app.tpl             a file or directory that the configuration reads
 //     real:aws/1234/us-east-1/aws_vpc/vpc-1  a real object
+//     real:opaque                            what no plan shows (Opaque)
 type Key string
 
 // All is the key of the whole state. It overlaps every other key.
 const All Key = "*"
+
+// Opaque is the key of everything that an apply does and no plan shows: what
+// provisioners, external programs, and provider actions change (DESIGN.md
+// 13.4). Nobody can tell whether two such effects interfere, so a state has one
+// domain for all of them, and a transaction that has such an effect claims this
+// key with Write. It equals no key that Real builds, which all have slashes.
+const Opaque Key = "real:opaque"
 
 // Addr is the key of a module, resource, or resource instance address.
 func Addr(address string) Key { return Key("addr:" + address) }

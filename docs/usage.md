@@ -40,6 +40,9 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    tfbraid plan -base origin/main -coordinator s3://my-bucket/tfbraid/v1/prod -pr owner/repo#12
    ```
 
+   `-coordinator` can be left out in every command when the repository names it
+   or it follows from the backend: see [the coordinator](#the-coordinator).
+
    It prints what the change would do and a plan digest. Exit code 3 means that
    another transaction is in the way; the report says which and what can be
    done. Nothing is reserved.
@@ -81,14 +84,97 @@ Processes find each other through the coordinator.
 The state bucket with its own prefix is a good place. Plan needs read access
 only. Do not expire objects under the prefix.
 
+Without `-coordinator`, `TFBRAID_COORDINATOR`, and `coordinator` in the file
+below, tfbraid puts the coordinator beside the state. It reads the backend block
+of the root module on the base branch:
+
+| Backend block | Coordinator |
+|---|---|
+| `s3` with `bucket` and `key` written out | `s3://<bucket>/tfbraid/v1/<key without .tfstate>` |
+| `local`, or none | `sqlite:<root module>/.terraform/tfbraid.db` |
+| anything else | none: set `coordinator` |
+
+"Anything else" includes a bucket or key that comes from `-backend-config` or a
+variable, a `local` backend with a `path`, and a root module that the base
+branch does not have yet. Apply, land, recover, and status then stop and say so;
+plan goes on without a forecast. The S3 coordinator is opened with the region
+and credentials of the environment, not with those of the backend block. All
+workspaces of a root module get the same coordinator: if you use workspaces,
+give each its own with `-coordinator`.
+
+On a runner that GitHub hosts, every job is a new machine, so a SQLite
+coordinator would be empty in every job. Apply, land, and recover refuse it
+there, and plan and status warn. If one job runs every tfbraid command, set
+`TFBRAID_ALLOW_LOCAL_COORDINATOR=1`.
+
+## Settings in the repository
+
+Settings that every job shares go into `.tfbraid/config.yaml` at the top of the
+repository. Every field is optional:
+
+```yaml
+version: 1
+engine: tofu                                  # terraform | tofu | auto
+coordinator: s3://my-bucket/tfbraid/v1/prod   # or sqlite:/path/to/log.db, or auto
+allow_untested_engine: false
+```
+
+- `engine`: `terraform` or `tofu`, as found in `PATH`. `auto`, the default,
+  takes `terraform` if it is installed, else `tofu`.
+- `coordinator`: as `-coordinator` takes it. `auto`, the default, is described
+  above.
+- `allow_untested_engine`: what `-allow-untested-engine` sets.
+- `apply_on`, `mode`, and `proxy` exist with one value each (`pr`, `aggressive`,
+  `off`). Their other values are refused as not built yet.
+
+An unknown field or another `version` is an error.
+
+**The file counts as it is on the base branch.** Plan and apply read it from
+the commit `-base`, never from the pull request or the work tree, so a pull
+request cannot change the checks that apply to itself. A change to the file
+takes effect when it is merged. Land, status, and recover read it from `HEAD`:
+run them in a checkout of the base branch. One consequence: a pull request that
+changes `coordinator` is applied with the old one, so land it with
+`-coordinator` and the old value.
+
+What wins: an option, then `TFBRAID_ENGINE` and `TFBRAID_COORDINATOR`, then the
+file, then the default. `auto` can be given at every level. The GitHub Action
+finds the engine itself and passes it as an option, so there the file's `engine`
+has no effect: use the input `engine`.
+
 ## Rules to keep
 
 - **Every apply goes through tfbraid.** A plain `terraform apply` from a branch
   does not see reservations and can undo the changes of others.
 - **Land after every merge.** A transaction that is not landed blocks others.
-- **Commit what the plan needs.** tfbraid plans commits, not the work tree.
-  Inputs that git ignores, such as `terraform.tfvars`, must come through the
-  environment (`TF_VAR_...`, or `TF_CLI_ARGS_plan=-var-file=/absolute/path`).
+- **Commit what the plan needs.** tfbraid plans commits, not the work tree:
+  an uncommitted change of a tracked file is left out, with a warning.
+- **Name what git ignores.** A file or directory that the plan needs and git
+  does not track, such as `terraform.tfvars` or a built artifact, is given with
+  `-input`, relative to the root module and once for each path:
+
+  ```bash
+  tfbraid plan -base origin/main -input terraform.tfvars -input build
+  ```
+
+  Give the same `-input` options to `plan`, `apply`, and `recover`; `land` needs
+  none. tfbraid copies these files beside both the base and the head
+  configuration. So a new value in such a file is never the change of a pull
+  request: it shows as `pending` in the plan of a change that depends on it, and
+  the digest of that plan changes with it. A path that leaves the root module,
+  goes through a symbolic link, does not exist, or is tracked by git is refused.
+  Single values can also come through the environment (`TF_VAR_...`). The
+  GitHub Action has no input for this option yet.
+- **Check out submodules, with their history.** A module in a submodule is
+  planned at the commits that the base branch and the pull request record.
+  tfbraid reads both from the checkout of the submodule, so run
+  `git submodule update --init --recursive` and do not clone submodules
+  shallowly. In GitHub Actions: `submodules: recursive` beside `fetch-depth: 0`.
+- Files are planned as git stores them: line endings are not converted, and a
+  file kept in Git LFS is there as its pointer. tfbraid refuses a change whose
+  configuration reads such a file with `file`, `templatefile`, or the like. It
+  cannot see a file that only a provider reads, such as an archive named by
+  path: keep those out of Git LFS, or pass them with `-input`.
 - Run plan with read-only cloud credentials: it runs code from the pull request.
 - Set `TF_PLUGIN_CACHE_DIR`. tfbraid initializes two private copies for each
   plan, and without the cache each one downloads the providers.
@@ -98,10 +184,30 @@ only. Do not expire objects under the prefix.
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
+| 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the backend refused the state | `tfbraid recover <tx>` once the backend works again |
 | 4, `IN_DOUBT` | a resource may exist that the state does not know | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+
+### Provisioners and external programs
+
+No plan shows what a provisioner, an `external` data source, or a provider
+action does, so tfbraid cannot tell whether two of them get in each other's
+way. Changes that run one therefore go one at a time: such a change has the key
+`real:opaque` in its footprint, and while one holds it, the next is blocked
+with `OPAQUE_EFFECT` until the first has landed. Changes without one are not
+held up.
+
+A change counts when it creates, changes, or deletes a resource that has a
+`provisioner` block or an `action_trigger`, or one whose values come from an
+`external` data source. A resource with a provisioner that the change leaves
+alone does not count. To keep other work moving, put such resources into pull
+requests of their own, and land them soon.
+
+The plan lists a resource with a provisioner or an action trigger with the
+rollback class `irreversible`: what the program did is in no state, and nothing
+can take it back.
 
 ### A job that died
 
@@ -124,7 +230,8 @@ recorded end. It may exist, and nothing knows its ID. Recover reports it as
 `IN_DOUBT` and keeps the reservation, so that nobody creates it a second time.
 
 Recover needs the commits of the transaction. For a pull request whose branch
-is gone: `git fetch origin pull/<number>/head`.
+is gone: `git fetch origin pull/<number>/head`. It also needs the `-input`
+options of the apply, if that had any.
 
 ## GitHub Actions
 
@@ -147,7 +254,8 @@ replaces a Go version set up earlier in the job.
 |---|---|---|
 | `command` | all | `plan`, `apply`, `land`, or `status` |
 | `working-directory` | all | the root module, default `.` |
-| `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR` |
+| `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
+| `engine` | plan, apply, land | the binary; default: `terraform` or `tofu`, whichever is installed |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
 | `digest` | apply | the plan digest that was approved |
 | `auto-approve` | apply | `true` applies whatever the plan is |

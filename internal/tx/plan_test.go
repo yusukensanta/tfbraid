@@ -13,6 +13,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -379,6 +380,112 @@ func TestPlanForecast(t *testing.T) {
 	}
 	if rep := f.plan("ad", c); rep.Result != report.OK {
 		t.Errorf("after landing: %+v", rep.Findings)
+	}
+}
+
+// Two changes that run a provisioner do not run at the same time: nobody can
+// tell from a plan what the programs do (DESIGN.md 13.4).
+func TestPlanOpaqueEffect(t *testing.T) {
+	f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
+	provisioner := func(name string) map[string]string {
+		return map[string]string{name + ".tf": `resource "terraform_data" "` + name + `" {
+  input = "` + name + `"
+  provisioner "local-exec" {
+    command = "true"
+  }
+}`}
+	}
+	f.branch("p1", provisioner("p1"))
+	f.branch("p2", provisioner("p2"))
+	f.branch("d", map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d1" }`})
+	p1, p2, d := f.plan("p1", nil), f.plan("p2", nil), f.plan("d", nil)
+	for _, p := range []report.Report{p1, p2} {
+		if p.Result != report.OK || !has(p, "w", "real:opaque") || len(p.Writes) != 1 || p.Writes[0].RollbackClass != "irreversible" {
+			t.Errorf("%+v", p)
+		}
+		if !strings.Contains(p.Markdown(), "| irreversible |") {
+			t.Errorf("comment: %s", p.Markdown())
+		}
+	}
+	if has(d, "w", "real:opaque") || d.Writes[0].RollbackClass != "reversible" {
+		t.Errorf("an ordinary change: %+v", d)
+	}
+	if got := conflicts(t, p1, p2); got != "OPAQUE_EFFECT" {
+		t.Errorf("two changes with a provisioner: conflicts %q", got)
+	}
+	for _, p := range []report.Report{p1, p2} {
+		if got := conflicts(t, p, d); got != "" {
+			t.Errorf("beside an ordinary change: conflicts %q", got)
+		}
+	}
+
+	// The first is being applied. The plan of the second says what is in the
+	// way; the ordinary change goes ahead.
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	held := registry.Tx{
+		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#p1",
+		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e", Claims: claims(t, p1),
+	}
+	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		next, d, err := registry.Reserve(reg, held, false, time.Now(), registry.DefaultOptions())
+		if err == nil && d.Outcome != registry.Granted {
+			t.Fatal(d)
+		}
+		return next, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rep := f.plan("d", c); rep.Result != report.OK || len(rep.Findings) != 0 {
+		t.Errorf("an ordinary change is blocked: %+v", rep.Findings)
+	}
+	rep := f.plan("p2", c)
+	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	finding := rep.Findings[0]
+	want := report.Finding{
+		Code: "OPAQUE_EFFECT", Blocking: true, Message: messages[footprint.OpaqueEffect],
+		Keys:          []report.Key{{Key: "real:opaque", Mode: "w"}},
+		ConflictsWith: []report.TxRef{{Tx: "HELD", Status: "RESERVED", PRRef: "o/r#p1"}},
+		NextActions:   []report.Action{{Action: "wait", AfterTx: []string{"HELD"}}},
+	}
+	if got, _ := json.Marshal(finding); finding.Message == "" || string(got) != string(must(json.Marshal(want))) {
+		t.Errorf("finding = %s\n     want %s", got, must(json.Marshal(want)))
+	}
+}
+
+// Every kind of conflict has a text for the report.
+func TestConflictMessages(t *testing.T) {
+	for _, code := range []footprint.Code{
+		footprint.WriteWrite, footprint.ReadWrite, footprint.ConfigSymbol, footprint.RealResource,
+		footprint.ExclusiveChange, footprint.OpaqueEffect,
+	} {
+		if messages[code] == "" {
+			t.Errorf("%s has no message", code)
+		}
+	}
+}
+
+func TestRollbackClass(t *testing.T) {
+	for _, tt := range []struct {
+		w    discover.Write
+		want string
+	}{
+		{discover.Write{Action: "create"}, "reversible"},
+		{discover.Write{Action: "update"}, "reversible"},
+		{discover.Write{Action: "delete"}, "lossy"},
+		{discover.Write{Action: "replace"}, "lossy"},
+		{discover.Write{Action: "create", Opaque: true}, "irreversible"},
+		{discover.Write{Action: "update", Opaque: true}, "irreversible"},
+		{discover.Write{Action: "delete", Opaque: true}, "irreversible"},
+	} {
+		if got := rollbackClass(tt.w); got != tt.want {
+			t.Errorf("%s, opaque %t: %s, want %s", tt.w.Action, tt.w.Opaque, got, tt.want)
+		}
 	}
 }
 

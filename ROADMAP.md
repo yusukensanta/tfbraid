@@ -58,11 +58,12 @@ either applies: two rules of one security group, two attachments to one role,
 two creates of one bucket name. This is verification layer 1 of the design, and
 it closes the gap in guarantee G3.
 
-- [ ] Policy file: classes of shared resources, natural keys, rollback classes
+- [x] Policy file: classes of shared resources, natural keys, rollback classes.
+      Read and checked; the next item makes use of it
       ([#50](https://github.com/yusukensanta/tfbraid/issues/50))
 - [ ] Claim the real objects that a change writes ([#51](https://github.com/yusukensanta/tfbraid/issues/51))
 - [ ] The policy for AWS core types ([#52](https://github.com/yusukensanta/tfbraid/issues/52))
-- [ ] Provisioners and external programs as one exclusive domain
+- [x] Provisioners and external programs as one exclusive domain
       ([#53](https://github.com/yusukensanta/tfbraid/issues/53))
 - [ ] Rollback classes from the policy ([#54](https://github.com/yusukensanta/tfbraid/issues/54))
 - [ ] Compare predicted real IDs with the calls the provider makes
@@ -78,8 +79,10 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
 
 - [ ] Plan again when the refresh changes a value that was read
       ([#19](https://github.com/yusukensanta/tfbraid/issues/19))
-- [ ] Write what a transaction wrote, with digests, to the log
+- [x] Write what a transaction wrote, with digests, to the log
       ([#20](https://github.com/yusukensanta/tfbraid/issues/20))
+- [ ] Recover: update the recorded writes; bind them to the epoch
+      ([#62](https://github.com/yusukensanta/tfbraid/issues/62))
 - [ ] `tfbraid reconcile` ([#21](https://github.com/yusukensanta/tfbraid/issues/21))
 - [ ] Block rate, conflict rate, drift repair rate; `tfbraid export`
       ([#22](https://github.com/yusukensanta/tfbraid/issues/22))
@@ -98,7 +101,7 @@ it and proves what was restored.
 
 Less to set up and less to wait for in CI.
 
-- [ ] `.tfbraid/config.yaml`, read from the base branch ([#33](https://github.com/yusukensanta/tfbraid/issues/33))
+- [x] `.tfbraid/config.yaml`, read from the base branch ([#33](https://github.com/yusukensanta/tfbraid/issues/33))
 - [ ] Merge the pull request after the apply; `apply_on: merge`
       ([#34](https://github.com/yusukensanta/tfbraid/issues/34))
 - [ ] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36))
@@ -107,7 +110,12 @@ Less to set up and less to wait for in CI.
 - [ ] Cache the plan of the base branch ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
 - [ ] Per-agent audit trail ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
 - [ ] No unencrypted state file when a push fails ([#44](https://github.com/yusukensanta/tfbraid/issues/44))
-- [ ] Checkouts: submodules, export-ignore, inputs outside git ([#45](https://github.com/yusukensanta/tfbraid/issues/45))
+- [x] Checkouts: submodules, export-ignore, inputs outside git ([#45](https://github.com/yusukensanta/tfbraid/issues/45))
+- [ ] A coordinator per workspace when it is derived ([#59](https://github.com/yusukensanta/tfbraid/issues/59))
+- [ ] Remember the inputs of a transaction; name them in the config file and the action
+      ([#60](https://github.com/yusukensanta/tfbraid/issues/60))
+- [ ] Checkouts: apply the filters of git and fetch Git LFS files ([#61](https://github.com/yusukensanta/tfbraid/issues/61))
+- [ ] Action: take the engine from the config file ([#63](https://github.com/yusukensanta/tfbraid/issues/63))
 
 ## v0.6.0: More clouds and coordinators
 

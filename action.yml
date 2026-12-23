@@ -15,7 +15,8 @@ inputs:
   coordinator:
     description: >-
       Where transactions are registered, the same for every job: s3://bucket/prefix.
-      Defaults to the environment variable TFBRAID_COORDINATOR.
+      Defaults to the environment variable TFBRAID_COORDINATOR, then to .tfbraid/config.yaml
+      of the base branch, then to a place beside the state, by the backend block.
     default: ""
   base:
     description: Commit of the base branch. Defaults to the base of the pull request.

@@ -318,6 +318,125 @@ func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) 
 	return events, rows.Err()
 }
 
+func (s *store) RecordWrites(ctx context.Context, txID string, writes []coord.Write) error {
+	if err := coord.CheckWrites(writes); err != nil {
+		return fmt.Errorf("record the writes of transaction %s: %w", txID, err)
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		var known bool
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM transactions WHERE id = ?", txID).Scan(&known); err != nil {
+			return err
+		}
+		if !known {
+			return fmt.Errorf("transaction %s is not known", txID)
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM tx_writes WHERE tx_id = ?", txID); err != nil {
+			return err
+		}
+		insert, err := tx.PrepareContext(ctx, `
+			INSERT INTO tx_writes (tx_id, address, action, before_digest, after_digest, changed_paths, rollback_class, outcome)
+			VALUES (?,?,?,?,?,?,?,?)`)
+		if err != nil {
+			return err
+		}
+		defer insert.Close()
+		for _, w := range writes {
+			paths, err := json.Marshal(append([]string{}, w.ChangedPaths...))
+			if err != nil {
+				return err
+			}
+			if _, err := insert.ExecContext(ctx, txID, w.Address, w.Action, orNull(w.BeforeDigest), orNull(w.AfterDigest),
+				string(paths), w.RollbackClass, orNull(w.Outcome)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *store) Writes(ctx context.Context, txID string) ([]coord.Write, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT address, action, coalesce(before_digest, ''), coalesce(after_digest, ''), changed_paths, rollback_class, coalesce(outcome, '')
+		FROM tx_writes WHERE tx_id = ? ORDER BY address`, txID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var writes []coord.Write
+	for rows.Next() {
+		var w coord.Write
+		var paths string
+		if err := rows.Scan(&w.Address, &w.Action, &w.BeforeDigest, &w.AfterDigest, &paths, &w.RollbackClass, &w.Outcome); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(paths), &w.ChangedPaths); err != nil {
+			return nil, fmt.Errorf("decode the changed paths of %s: %w", w.Address, err)
+		}
+		if len(w.ChangedPaths) == 0 {
+			w.ChangedPaths = nil
+		}
+		writes = append(writes, w)
+	}
+	return writes, rows.Err()
+}
+
+func (s *store) RecordVerification(ctx context.Context, v coord.Verification) error {
+	if err := v.Check(); err != nil {
+		return err
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO verifications (seq, serial, commit_sha, drifted, repaired, at) VALUES (?,?,?,?,?,?)
+			ON CONFLICT (seq) DO NOTHING`, v.Seq, v.Serial, v.CommitSHA, v.Drifted, v.Repaired, stamp(v.At))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 1 {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, verifications+" WHERE seq = ?", v.Seq)
+		if err != nil {
+			return err
+		}
+		old, err := scanVerifications(rows)
+		if err != nil {
+			return err
+		}
+		if len(old) != 1 || !old[0].Same(v) {
+			return fmt.Errorf("position %d has another verification already", v.Seq)
+		}
+		return nil
+	})
+}
+
+const verifications = "SELECT seq, serial, commit_sha, drifted, repaired, at FROM verifications"
+
+func (s *store) Verifications(ctx context.Context) ([]coord.Verification, error) {
+	rows, err := s.db.QueryContext(ctx, verifications+" ORDER BY seq")
+	if err != nil {
+		return nil, err
+	}
+	return scanVerifications(rows)
+}
+
+func scanVerifications(rows *sql.Rows) ([]coord.Verification, error) {
+	defer rows.Close()
+	var out []coord.Verification
+	for rows.Next() {
+		var v coord.Verification
+		var at string
+		err := rows.Scan(&v.Seq, &v.Serial, &v.CommitSHA, &v.Drifted, &v.Repaired, &at)
+		if err == nil {
+			v.At, err = time.Parse(time.RFC3339Nano, at)
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 // orNull stores a zero value as NULL.

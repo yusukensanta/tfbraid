@@ -1,0 +1,216 @@
+// Package config holds the settings of a repository: the file
+// .tfbraid/config.yaml, what wins when an option, the environment, and the file
+// disagree, and which coordinator follows from the backend. See DESIGN.md
+// 13.11.
+//
+// Everything here but git.go is pure. The file is read from a commit, never
+// from the work tree, so that a pull request cannot weaken its own checks
+// (13.10).
+package config
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Path is where the file is, from the top of the repository.
+const Path = ".tfbraid/config.yaml"
+
+// Auto is the value of engine and coordinator that leaves the choice to
+// tfbraid.
+const Auto = "auto"
+
+// File is the content of .tfbraid/config.yaml, with the default for every
+// field that it does not set.
+type File struct {
+	Engine              string // "terraform", "tofu", or Auto
+	Coordinator         string // as -coordinator takes it, or Auto
+	ApplyOn             string // "pr"
+	Mode                string // "aggressive"
+	Proxy               string // "off"
+	AllowUntestedEngine bool
+}
+
+// Defaults is the file that sets nothing.
+func Defaults() File {
+	return File{Engine: Auto, Coordinator: Auto, ApplyOn: "pr", Mode: "aggressive", Proxy: "off"}
+}
+
+// Parse reads the file. No content at all is a valid file. A field that
+// tfbraid does not know is an error, because the person who wrote it expects
+// something of it; so is a value whose feature is not built.
+func Parse(data []byte) (File, error) {
+	f := Defaults()
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var doc yaml.Node
+	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+		return f, nil
+	} else if err != nil {
+		return f, err
+	}
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return f, errors.New("want one YAML document")
+	}
+	root := doc.Content[0]
+	if root.Kind == yaml.ScalarNode && root.Tag == "!!null" {
+		return f, nil
+	}
+	if root.Kind != yaml.MappingNode {
+		return f, fmt.Errorf("line %d: want fields, such as \"engine: tofu\"", root.Line)
+	}
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key, value := root.Content[i], root.Content[i+1]
+		if err := f.set(key.Value, value, seen); err != nil {
+			return f, fmt.Errorf("line %d: %w", key.Line, err)
+		}
+	}
+	return f, nil
+}
+
+func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
+	if seen[name] {
+		return fmt.Errorf("field %q is set twice", name)
+	}
+	seen[name] = true
+	// A field without a value is more likely a mistake than a wish for the
+	// default.
+	if value.Kind != yaml.ScalarNode || value.Tag == "!!null" {
+		if !slices.Contains(fields, name) {
+			return unknown(name)
+		}
+		return fmt.Errorf("%s: want one value", name)
+	}
+	v := value.Value
+	switch name {
+	case "version":
+		if v != "1" {
+			return fmt.Errorf("version: %q is not supported: this tfbraid reads version 1", v)
+		}
+	case "engine":
+		if err := oneOf(name, v, "terraform", "tofu", Auto); err != nil {
+			return err
+		}
+		f.Engine = v
+	case "coordinator":
+		if v != Auto {
+			if err := CheckCoordinator(v); err != nil {
+				return fmt.Errorf("coordinator: %w, or auto", err)
+			}
+		}
+		f.Coordinator = v
+	case "apply_on":
+		return built(name, v, "pr", "merge")
+	case "mode":
+		return built(name, v, "aggressive", "strict")
+	case "proxy":
+		return built(name, v, "off", "observe", "enforce")
+	case "allow_untested_engine":
+		// Only the two words: YAML libraries disagree about "yes" and "on".
+		if value.Tag != "!!bool" || (v != "true" && v != "false") {
+			return fmt.Errorf("allow_untested_engine: %q is not true or false", v)
+		}
+		f.AllowUntestedEngine = v == "true"
+	default:
+		return unknown(name)
+	}
+	return nil
+}
+
+var fields = []string{"version", "engine", "coordinator", "apply_on", "mode", "proxy", "allow_untested_engine"}
+
+func unknown(name string) error {
+	return fmt.Errorf("unknown field %q: the fields are %s", name, strings.Join(fields, ", "))
+}
+
+func oneOf(name, v string, values ...string) error {
+	if !slices.Contains(values, v) {
+		return fmt.Errorf("%s: %q is not one of %s", name, v, strings.Join(values, ", "))
+	}
+	return nil
+}
+
+// built checks a field of which only the first value, the default, is built.
+// Taking another value silently would leave its author believing in a check
+// that does not happen.
+func built(name, v string, values ...string) error {
+	if err := oneOf(name, v, values...); err != nil {
+		return err
+	}
+	if v != values[0] {
+		return fmt.Errorf("%s: %q is not built yet: this tfbraid has only %q", name, v, values[0])
+	}
+	return nil
+}
+
+// CheckCoordinator reports whether where has a form that -coordinator takes.
+func CheckCoordinator(where string) error {
+	scheme, rest, _ := strings.Cut(where, ":")
+	bucket, _, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
+	if (scheme == "sqlite" && rest != "") || (scheme == "s3" && strings.HasPrefix(rest, "//") && bucket != "") {
+		return nil
+	}
+	return fmt.Errorf("%q: want s3://bucket/prefix or sqlite:path", where)
+}
+
+// Options are the options of the command line. An empty string or nil says
+// that the option was not given.
+type Options struct {
+	Engine              string
+	Coordinator         string
+	AllowUntestedEngine *bool
+}
+
+// Settings are what applies to one run.
+type Settings struct {
+	// Engine is the binary, or "" for whichever is installed.
+	Engine string
+	// Coordinator is as -coordinator takes it, or "" when it follows from the
+	// backend of the root module: see Derive.
+	Coordinator         string
+	AllowUntestedEngine bool
+}
+
+// Resolve decides what applies: an option, then the environment variable, then
+// the file, then the default. "auto" is a value at every level, so an option
+// can say it against a file that names something.
+func Resolve(f File, opt Options, getenv func(string) string) Settings {
+	s := Settings{
+		Engine:              cmp.Or(opt.Engine, getenv("TFBRAID_ENGINE"), f.Engine),
+		Coordinator:         cmp.Or(opt.Coordinator, getenv("TFBRAID_COORDINATOR"), f.Coordinator),
+		AllowUntestedEngine: f.AllowUntestedEngine,
+	}
+	if s.Engine == Auto {
+		s.Engine = ""
+	}
+	if s.Coordinator == Auto {
+		s.Coordinator = ""
+	}
+	if opt.AllowUntestedEngine != nil {
+		s.AllowUntestedEngine = *opt.AllowUntestedEngine
+	}
+	return s
+}
+
+// CheckRunner returns an error for a SQLite coordinator on a runner that
+// GitHub hosts. Such a runner is a new machine for every job, so the file
+// would be empty in every job and no change would ever see another: all the
+// checks would pass and mean nothing. tfbraid cannot see how a workflow is
+// laid out, so a workflow that does everything in one job says so with
+// TFBRAID_ALLOW_LOCAL_COORDINATOR=1.
+func CheckRunner(where string, getenv func(string) string) error {
+	if !strings.HasPrefix(where, "sqlite:") || getenv("GITHUB_ACTIONS") != "true" ||
+		getenv("RUNNER_ENVIRONMENT") != "github-hosted" || getenv("TFBRAID_ALLOW_LOCAL_COORDINATOR") == "1" {
+		return nil
+	}
+	return errors.New("a SQLite coordinator is a file on this runner, and a GitHub-hosted runner is a new machine " +
+		"for every job: other jobs would not see what this one reserves. Use object storage, such as " +
+		"s3://bucket/prefix, or set TFBRAID_ALLOW_LOCAL_COORDINATOR=1 if one job runs every tfbraid command")
+}

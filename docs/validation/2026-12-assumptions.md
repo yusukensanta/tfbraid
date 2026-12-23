@@ -168,8 +168,21 @@ Not scripted, because they need provider downloads and an AWS emulator. Terrafor
 - **Crash.** During a running apply, OpenTofu 1.13.11 had a 0-byte local state file
   at 8 and 24 seconds, though one resource was complete. Terraform 1.17.3 had
   recorded it. `apply -json` reported the completed ID on OpenTofu.
+- **Provisioners of `removed` blocks.** Terraform 1.15.9 and OpenTofu 1.13.11 run
+  a destroy provisioner written in a `removed` block when the object is deleted.
+  Terraform 1.6.6 rejects the block. So a delete claims the opaque domain while
+  such a block exists.
+- **Digests of instances.** The digest of an instance in the private state after
+  an apply equals the digest of the same instance in the shared state after
+  `state push` and `state pull`, on Terraform 1.6.6 and 1.17.3 and OpenTofu 1.6.3
+  and 1.13.11, with `terraform_data` only.
 
 ## Not checked
+
+Submodules, `-input`, the config file, and the derived coordinator are tested
+with `terraform_data` and local git repositories, and S3 for them with an
+in-process stand-in only. No engine test uses an `external` data source or a
+provider action: their handling is tested on parsed configurations.
 
 Real cloud accounts, Azure and GCP providers, conditional writes on real object
 stores, a process killed during an apply, encrypted OpenTofu state, and states with thousands of instances.

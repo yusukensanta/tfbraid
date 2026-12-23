@@ -218,6 +218,69 @@ func TestEventWithLostResponseIsStoredOnce(t *testing.T) {
 	}
 }
 
+var someWrites = []coord.Write{
+	{Address: "t.A", Action: "update", BeforeDigest: "hmac-sha256:" + strings.Repeat("0", 64), ChangedPaths: []string{"tags"}, RollbackClass: "reversible"},
+}
+
+// The list of writes has no condition, so a repetition simply stores it again.
+func TestWritesWithFaults(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	reserve(t, c, "A")
+	for name, faults := range map[string][]fault{
+		"lost response": {loseResponse}, "lost request": {loseRequest}, "409 is repeated": {conflict, conflict},
+	} {
+		f.next("writes.json", faults...)
+		before := f.count("writes.json")
+		if err := c.RecordWrites(ctx, "A", someWrites); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if n := f.count("writes.json") - before; n != len(faults)+1 {
+			t.Errorf("%s: %d attempts, want %d", name, n, len(faults)+1)
+		}
+		if got, err := open(t, client).Writes(ctx, "A"); err != nil || len(got) != 1 || got[0].Address != "t.A" {
+			t.Errorf("%s: writes = %+v, %v", name, got, err)
+		}
+	}
+	if _, ok := f.objects[prefix+"/tx/A/writes.json"]; !ok {
+		t.Errorf("the writes are not where DESIGN.md 13.6 says: %v", f.puts)
+	}
+	// When the store stays out of reach, the caller hears of it.
+	f.next("writes.json", loseRequest, loseRequest, loseRequest)
+	if err := c.RecordWrites(ctx, "A", nil); err == nil {
+		t.Error("a list that was not stored was reported as stored")
+	}
+}
+
+func TestVerificationWithLostResponseIsStoredOnce(t *testing.T) {
+	f, client := newFake(t)
+	a, b := open(t, client), open(t, client)
+	v := coord.Verification{Seq: 5, Serial: 3, CommitSHA: "c", Drifted: 1, At: t0}
+	// The SDK repeats the write, and the repetition is refused because of our
+	// own first attempt. That is not another verification.
+	f.next(".json", loseResponse)
+	if err := a.RecordVerification(ctx, v); err != nil {
+		t.Fatal(err)
+	}
+	f.next(".json", conflict, loseRequest)
+	later := coord.Verification{Seq: 12, Serial: 4, CommitSHA: "d", At: t0.Add(time.Hour)}
+	if err := b.RecordVerification(ctx, later); err != nil {
+		t.Fatal(err)
+	}
+	other := v
+	other.Repaired = 1
+	if err := b.RecordVerification(ctx, other); err == nil || !strings.Contains(err.Error(), "position 5") {
+		t.Errorf("a second verification of position 5: %v", err)
+	}
+	got, err := b.Verifications(ctx)
+	if err != nil || !slices.Equal(got, []coord.Verification{v, later}) {
+		t.Errorf("verifications = %+v, %v", got, err)
+	}
+	if _, ok := f.objects[prefix+"/verifications/00000000000000000005.json"]; !ok {
+		t.Errorf("the verification is not where DESIGN.md 13.6 says: %v", f.puts)
+	}
+}
+
 func TestOpenRefusesStoresWithoutConditions(t *testing.T) {
 	for name, set := range map[string]func(*fake){
 		"If-Match":      func(f *fake) { f.ignoreIfMatch = true },
@@ -293,8 +356,32 @@ func TestReadOnly(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// What only reconcile and the holder of a transaction record is refused
+	// before anything is asked of the store.
+	for name, err := range map[string]error{
+		"RecordWrites":        ro.RecordWrites(ctx, "A", someWrites),
+		"RecordWrites, empty": ro.RecordWrites(ctx, "missing", nil),
+		"RecordVerification":  ro.RecordVerification(ctx, coord.Verification{Seq: 1, CommitSHA: "c", At: t0}),
+	} {
+		if !errors.Is(err, coord.ErrReadOnly) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 	if f.count("") != puts {
 		t.Error("a read-only coordinator sent a write")
+	}
+	// Reading them is allowed.
+	if err := rw.RecordWrites(ctx, "A", someWrites); err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.RecordVerification(ctx, coord.Verification{Seq: 1, CommitSHA: "c", At: t0}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ro.Writes(ctx, "A"); err != nil || len(got) != 1 {
+		t.Errorf("Writes: %+v, %v", got, err)
+	}
+	if got, err := ro.Verifications(ctx); err != nil || len(got) != 1 {
+		t.Errorf("Verifications: %+v, %v", got, err)
 	}
 }
 
@@ -326,6 +413,9 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 			return registry.Advance(reg, "A", 1, to, t0, registry.DefaultOptions())
 		})
 	}
+	if err := c.RecordWrites(ctx, "A", someWrites); err != nil {
+		t.Fatal(err)
+	}
 	reg, v, err := c.Load(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -354,6 +444,14 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 	}
 	// Late events, such as those of a repair, are still accepted.
 	if err := open(t, client).AppendEvent(ctx, "A", coord.Event{At: t0, Type: "late"}); err != nil {
+		t.Error(err)
+	}
+	// What it wrote stays known, and can still be completed, as by a repair.
+	late := open(t, client)
+	if got, err := late.Writes(ctx, "A"); err != nil || len(got) != 1 {
+		t.Errorf("writes = %+v, %v", got, err)
+	}
+	if err := late.RecordWrites(ctx, "A", someWrites); err != nil {
 		t.Error(err)
 	}
 }

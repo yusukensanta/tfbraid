@@ -201,6 +201,23 @@ func TestCrashDuringApply(t *testing.T) {
 			if pushed := f.state() != before; pushed != tt.pushed {
 				t.Fatalf("state changed: %t, want %t: %s", pushed, tt.pushed, f.state())
 			}
+			// What the transaction set out to write, and what was there
+			// before, is in the log from the start: after the crash nothing
+			// else knows it. How it went is only there if the apply got that
+			// far.
+			recorded, wantOutcome := f.recorded(tx.ID), ""
+			if strings.HasPrefix(tt.point, "advance:") {
+				wantOutcome = "applied"
+			}
+			for name, action := range map[string]string{"d": "update", "ok": "create", "f": "delete"} {
+				w := recorded[name]
+				if w.Action != action || (w.BeforeDigest == "") != (name == "ok") || w.Outcome != wantOutcome {
+					t.Errorf("%s: recorded %+v, want outcome %q", name, w, wantOutcome)
+				}
+				if wantOutcome != "" && (w.AfterDigest != f.digest(name) || w.AfterDigest == w.BeforeDigest) {
+					t.Errorf("%s: recorded %+v, the state has %q", name, w, f.digest(name))
+				}
+			}
 			created := ""
 			if tt.sameObject {
 				created = createdID(t, f.c, tx.ID, "terraform_data.ok")

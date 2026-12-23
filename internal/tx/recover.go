@@ -36,6 +36,9 @@ type RecoverOptions struct {
 	Release bool
 	Now     func() time.Time
 	Log     io.Writer
+	// Inputs are the inputs outside git that the transaction was planned
+	// with (PlanOptions.Inputs).
+	Inputs []string
 }
 
 // journalled is what the journal says about one address.
@@ -91,9 +94,13 @@ func journal(events []coord.Event) map[string]journalled {
 func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	plan := PlanOptions{Now: opt.Now, Log: opt.Log}
 	now, logf, c := plan.now(), plan.logf, opt.Coordinator
+	inputs, err := findInputs(ctx, opt.Dir, opt.Inputs)
+	if err != nil {
+		return report.Report{}, err
+	}
 	var tx registry.Tx
 	// A dead process is only noticed when its lease is looked at.
-	_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+	_, err = coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
 		reg = registry.Expire(reg, now)
 		var err error
 		tx, err = find(reg, opt.TxID, "")
@@ -189,6 +196,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, err
 	}
 	root := filepath.Join(tmp, "head", filepath.Clean(rootDir))
+	if err := copyInputs(opt.Dir, root, inputs); err != nil {
+		return rep, err
+	}
 	head, err := private(ctx, opt.Engine, root, workspace, snapshot)
 	if err != nil {
 		return rep, err

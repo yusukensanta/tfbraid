@@ -39,7 +39,9 @@ what the change writes and what its plan depended on. Two changes can be
 applied in parallel when their footprints do not conflict.
 
 `plan` changes nothing. To apply changes in parallel, every process needs the
-same coordinator, such as `-coordinator s3://bucket/prefix`:
+same coordinator, such as `-coordinator s3://bucket/prefix`. Without the
+option, tfbraid takes it from `.tfbraid/config.yaml` on the base branch, or
+derives it from the backend block:
 
 ```bash
 tfbraid apply -base origin/main -coordinator sqlite:/tmp/tfbraid.db -auto-approve

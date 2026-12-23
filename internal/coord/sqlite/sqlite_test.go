@@ -102,6 +102,13 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	digest := "hmac-sha256:" + strings.Repeat("0", 64)
+	if err := c.RecordWrites(ctx, "A", []coord.Write{
+		{Address: "t.a", Action: "update", BeforeDigest: digest, AfterDigest: digest, ChangedPaths: []string{"tags"}, RollbackClass: "reversible", Outcome: "applied"},
+		{Address: "t.new", Action: "create", RollbackClass: "reversible"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed, registry.Landed} {
 		update(func(reg registry.Registry) (registry.Registry, error) {
 			return registry.Advance(reg, "A", 1, to, now, registry.DefaultOptions())
@@ -126,6 +133,24 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 	}
 	if want := `LANDED 1 2 addr:t.a ["tags"]`; got != want {
 		t.Errorf("history = %q, want %q", got, want)
+	}
+	// What it wrote is in the table of the schema: no object and no outcome
+	// yet are NULL there, not an empty text.
+	err = c.(*store).db.QueryRow(`
+		SELECT group_concat(address || ' ' || action || ' ' || coalesce(before_digest, 'NULL') || ' ' || coalesce(after_digest, 'NULL')
+			|| ' ' || changed_paths || ' ' || rollback_class || ' ' || coalesce(outcome, 'NULL'), '; ' ORDER BY address)
+		FROM tx_writes WHERE tx_id = 'A'`).Scan(&got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "t.a update " + digest + " " + digest + ` ["tags"] reversible applied; t.new create NULL NULL [] reversible NULL`; got != want {
+		t.Errorf("tx_writes = %q, want %q", got, want)
+	}
+	if writes, err := c.Writes(ctx, "A"); err != nil || len(writes) != 2 {
+		t.Errorf("writes = %+v, %v", writes, err)
+	}
+	if err := c.RecordWrites(ctx, "A", nil); err != nil {
+		t.Errorf("the writes of a pruned transaction can no longer be completed: %v", err)
 	}
 }
 

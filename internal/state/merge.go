@@ -4,6 +4,9 @@ package state
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -181,6 +184,43 @@ func Tainted(data []byte, address string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// Digests returns, for each address, a digest of the objects that a state has
+// there: the current one and deposed ones, in the order of the state. Two
+// states give the same digest for an address exactly if Same holds for it. An
+// address without an object has the empty digest.
+//
+// The log is read more widely than the state, so the digest is keyed: without
+// the key nobody can test a guess of a value against it (DESIGN.md 13.10).
+func Digests(data, key []byte, addresses []string) (map[string]string, error) {
+	if len(key) == 0 {
+		return nil, errors.New("digests need a key")
+	}
+	f, err := parse(data)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(addresses))
+	for _, address := range addresses {
+		objects := f.at(address)
+		if len(objects) == 0 {
+			out[address] = ""
+			continue
+		}
+		sum := hmac.New(sha256.New, key)
+		for _, raw := range objects {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, raw); err != nil {
+				return nil, fmt.Errorf("decode state: instance of %s: %w", address, err)
+			}
+			// Compact JSON has no line break, so this keeps objects apart.
+			compact.WriteByte('\n')
+			sum.Write(compact.Bytes())
+		}
+		out[address] = "hmac-sha256:" + hex.EncodeToString(sum.Sum(nil))
+	}
+	return out, nil
 }
 
 // Same reports whether two states have the same objects at the given addresses.
