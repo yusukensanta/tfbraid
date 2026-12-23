@@ -3,3 +3,5 @@
 .terraform/
 tfplan
 *.db
+/tfbraid
+*.db-journal

@@ -1,0 +1,417 @@
+// Package registry decides which transactions hold their footprints.
+//
+// Every operation is a pure function from one Registry value to the next: no
+// I/O, no clock, and no change to its input. A coordinator makes a decision
+// real by swapping the old value for the new one atomically, and repeats the
+// operation on the current value when that fails. See DESIGN.md 13.2 and 13.6.
+package registry
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+)
+
+// FormatVersion is the version of the serialized Registry.
+const FormatVersion = 1
+
+// Status is the state of a transaction. DESIGN.md 8.1 has the diagram. PLANNED
+// and WAITING are absent because such transactions hold nothing; a waiting one
+// may have a Ticket.
+type Status string
+
+const (
+	Reserved    Status = "RESERVED"
+	Applying    Status = "APPLYING"
+	Applied     Status = "APPLIED"
+	Committed   Status = "COMMITTED"
+	Partial     Status = "PARTIAL"
+	Quarantined Status = "QUARANTINED"
+	Landed      Status = "LANDED"
+	Aborted     Status = "ABORTED"
+)
+
+// Holds reports whether a transaction in this status holds its footprint.
+func (s Status) Holds() bool { return s != Landed && s != Aborted }
+
+// leased reports whether a live process must be behind this status.
+func (s Status) leased() bool { return s == Reserved || s == Applying || s == Applied }
+
+var transitions = map[Status][]Status{
+	Reserved:    {Applying, Aborted, Partial}, // PARTIAL only for a retry, ABORTED only for a first try
+	Applying:    {Applied, Partial},
+	Applied:     {Committed, Quarantined},
+	Quarantined: {Committed, Partial},
+	Partial:     {Landed},
+	Committed:   {Landed},
+}
+
+// Actor is who asked for a transaction.
+type Actor struct {
+	Kind string `json:"kind"` // human, agent, or system
+	Name string `json:"name"`
+}
+
+// Tx is a transaction. The caller fills the first group of fields; the registry
+// maintains the second.
+type Tx struct {
+	ID          string            `json:"id"`
+	Kind        string            `json:"kind"` // change, rollback, or repair
+	Actor       Actor             `json:"actor"`
+	PRRef       string            `json:"pr_ref,omitempty"`
+	BaseSHA     string            `json:"base_sha"`
+	HeadSHA     string            `json:"head_sha"`
+	Lineage     string            `json:"lineage"`
+	BaseSerial  int64             `json:"base_serial"`
+	SnapshotSeq int64             `json:"snapshot_seq"` // Registry.Seq read before the snapshot was taken
+	PlanDigest  string            `json:"plan_digest"`
+	Engine      string            `json:"engine"`
+	Reverts     string            `json:"reverts,omitempty"`
+	Claims      []footprint.Claim `json:"claims"`
+
+	Status Status `json:"status"`
+	// Dirty means that an earlier attempt may have changed something, so the
+	// footprint cannot be released by giving up.
+	Dirty        bool      `json:"dirty,omitempty"`
+	Epoch        int64     `json:"epoch"`
+	LeaseUntil   time.Time `json:"lease_until,omitzero"`
+	CommittedSeq int64     `json:"committed_seq,omitempty"`
+	ReleasedSeq  int64     `json:"released_seq,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// Ticket is a waiting transaction's place in the queue.
+type Ticket struct {
+	TxID   string            `json:"tx_id"`
+	PRRef  string            `json:"pr_ref,omitempty"`
+	Claims []footprint.Claim `json:"claims"`
+	Since  time.Time         `json:"since"`
+	Until  time.Time         `json:"until"` // dropped after this unless renewed
+}
+
+// Registry is the shared state of one coordination scope.
+type Registry struct {
+	Version int `json:"version"`
+	// Seq is the log position. It grows with every commit and release.
+	Seq int64 `json:"seq"`
+	// Floor is the highest released position that Prune has forgotten. A
+	// snapshot older than it cannot be validated.
+	Floor   int64    `json:"floor"`
+	Txs     []Tx     `json:"txs"`
+	Tickets []Ticket `json:"tickets"`
+}
+
+// New returns an empty registry.
+func New() Registry { return Registry{Version: FormatVersion} }
+
+// Options are the time limits of DESIGN.md 13.2.
+type Options struct {
+	Lease        time.Duration // how long a holder may be silent
+	TicketTTL    time.Duration // how long a waiting transaction may be silent
+	OvertakeTime time.Duration // ticket age after which it cannot be overtaken
+}
+
+// DefaultOptions returns the documented defaults.
+func DefaultOptions() Options {
+	return Options{Lease: 5 * time.Minute, TicketTTL: 2 * time.Minute, OvertakeTime: 10 * time.Minute}
+}
+
+var (
+	// ErrStaleEpoch means that another process has taken the transaction over.
+	ErrStaleEpoch = errors.New("transaction was taken over")
+	// ErrNotFound means that the registry does not know the transaction.
+	ErrNotFound = errors.New("transaction not found")
+	// ErrTransition means that the transaction is not in a status that allows
+	// the requested step.
+	ErrTransition = errors.New("status does not allow this step")
+)
+
+// Outcome is the result of Reserve.
+type Outcome string
+
+const (
+	// Granted: the footprint is held.
+	Granted Outcome = "granted"
+	// Blocked: another transaction holds or is queued for part of it. Wait.
+	Blocked Outcome = "blocked"
+	// Stale: a conflicting transaction landed after the snapshot. Take a new
+	// snapshot and plan again; waiting does not help.
+	Stale Outcome = "stale"
+)
+
+// Blocker is a transaction in the way, with the claims that conflict.
+type Blocker struct {
+	TxID      string               `json:"tx"`
+	PRRef     string               `json:"pr_ref,omitempty"`
+	Status    Status               `json:"status,omitempty"` // empty for a queued ticket
+	Conflicts []footprint.Conflict `json:"conflicts"`
+}
+
+// Decision explains the result of Reserve. A Stale decision has no blockers
+// when the snapshot is too old to be checked at all.
+type Decision struct {
+	Outcome  Outcome   `json:"outcome"`
+	Blockers []Blocker `json:"blockers,omitempty"`
+}
+
+// Reserve claims the whole footprint of tx, or nothing. A PARTIAL transaction
+// may reserve again to retry; it then keeps its old claims as well, because its
+// first attempt may already have changed what they name.
+//
+// With queue set, a blocked transaction gets or renews a ticket. It must keep
+// calling Reserve to keep its place.
+func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Registry, Decision, error) {
+	if tx.ID == "" {
+		return reg, Decision{}, errors.New("transaction has no ID")
+	}
+	if !slices.Contains([]string{"change", "rollback", "repair"}, tx.Kind) {
+		return reg, Decision{}, fmt.Errorf("transaction %s: invalid kind %q", tx.ID, tx.Kind)
+	}
+	if !slices.Contains([]string{"human", "agent", "system"}, tx.Actor.Kind) {
+		return reg, Decision{}, fmt.Errorf("transaction %s: invalid actor kind %q", tx.ID, tx.Actor.Kind)
+	}
+	if len(tx.Claims) == 0 {
+		return reg, Decision{}, fmt.Errorf("transaction %s has no claims", tx.ID)
+	}
+	if tx.SnapshotSeq > reg.Seq {
+		return reg, Decision{}, fmt.Errorf("snapshot position %d is ahead of the log at %d", tx.SnapshotSeq, reg.Seq)
+	}
+	reg = Expire(reg, now)
+
+	prev := reg.index(tx.ID)
+	tx.Epoch, tx.CreatedAt, tx.Dirty = 1, now, false
+	if prev >= 0 {
+		old := reg.Txs[prev]
+		if old.Status != Partial {
+			return reg, Decision{}, fmt.Errorf("reserve %s in %s: %w", tx.ID, old.Status, ErrTransition)
+		}
+		tx.Epoch, tx.CreatedAt, tx.Dirty = old.Epoch+1, old.CreatedAt, true
+		tx.Claims = slices.Concat(tx.Claims, old.Claims)
+	}
+	mine, err := footprint.New(tx.Claims)
+	if err != nil {
+		return reg, Decision{}, err
+	}
+
+	var active, landed []Blocker
+	for _, other := range reg.Txs {
+		concurrent := other.Status == Landed && other.ReleasedSeq > tx.SnapshotSeq
+		if other.ID == tx.ID || !other.Status.Holds() && !concurrent {
+			continue
+		}
+		conflicts, err := against(mine, other.ID, other.Claims)
+		if err != nil {
+			return reg, Decision{}, err
+		}
+		if len(conflicts) == 0 {
+			continue
+		}
+		b := Blocker{TxID: other.ID, PRRef: other.PRRef, Status: other.Status, Conflicts: conflicts}
+		if concurrent {
+			landed = append(landed, b)
+		} else {
+			active = append(active, b)
+		}
+	}
+	queued, err := reg.ahead(tx.ID, mine, now, opt)
+	if err != nil {
+		return reg, Decision{}, err
+	}
+
+	switch blockers := append(active, queued...); {
+	case len(blockers) > 0:
+		// Reported before staleness: a new plan could not start yet anyway.
+		if queue {
+			reg = reg.withTicket(tx, now, opt)
+		}
+		return reg, Decision{Outcome: Blocked, Blockers: blockers}, nil
+	case len(landed) > 0 || tx.SnapshotSeq < reg.Floor:
+		if queue {
+			reg = reg.withTicket(tx, now, opt) // keep the place while planning again
+		}
+		return reg, Decision{Outcome: Stale, Blockers: landed}, nil
+	}
+
+	tx.Status, tx.UpdatedAt, tx.LeaseUntil = Reserved, now, now.Add(opt.Lease)
+	tx.CommittedSeq, tx.ReleasedSeq = 0, 0
+	reg = reg.withoutTicket(tx.ID)
+	reg.Txs = slices.Clone(reg.Txs)
+	if prev >= 0 {
+		reg.Txs[prev] = tx
+	} else {
+		reg.Txs = append(reg.Txs, tx)
+	}
+	return reg, Decision{Outcome: Granted}, nil
+}
+
+func against(mine *footprint.Footprint, id string, claims []footprint.Claim) ([]footprint.Conflict, error) {
+	theirs, err := footprint.New(claims)
+	if err != nil {
+		return nil, fmt.Errorf("transaction %s: %w", id, err)
+	}
+	return footprint.Conflicts(mine, theirs), nil
+}
+
+// ahead returns the waiting transactions that id must not overtake: tickets
+// past the age limit that come before its own. Tickets are ordered by time and
+// then ID, so two waiting transactions never wait for each other.
+func (reg Registry) ahead(id string, mine *footprint.Footprint, now time.Time, opt Options) ([]Blocker, error) {
+	own := Ticket{TxID: id, Since: now}
+	for _, t := range reg.Tickets {
+		if t.TxID == id {
+			own = t
+		}
+	}
+	var out []Blocker
+	for _, t := range reg.Tickets {
+		before := cmp.Or(t.Since.Compare(own.Since), cmp.Compare(t.TxID, own.TxID)) < 0
+		if !before || now.Sub(t.Since) < opt.OvertakeTime {
+			continue
+		}
+		conflicts, err := against(mine, t.TxID, t.Claims)
+		if err != nil {
+			return nil, err
+		}
+		if len(conflicts) > 0 {
+			out = append(out, Blocker{TxID: t.TxID, PRRef: t.PRRef, Conflicts: conflicts})
+		}
+	}
+	return out, nil
+}
+
+func (reg Registry) withTicket(tx Tx, now time.Time, opt Options) Registry {
+	ticket := Ticket{TxID: tx.ID, PRRef: tx.PRRef, Claims: tx.Claims, Since: now, Until: now.Add(opt.TicketTTL)}
+	reg.Tickets = slices.Clone(reg.Tickets)
+	for i, t := range reg.Tickets {
+		if t.TxID == tx.ID {
+			ticket.Since = t.Since
+			reg.Tickets[i] = ticket
+			return reg
+		}
+	}
+	reg.Tickets = append(reg.Tickets, ticket)
+	return reg
+}
+
+func (reg Registry) withoutTicket(id string) Registry {
+	reg.Tickets = slices.DeleteFunc(slices.Clone(reg.Tickets), func(t Ticket) bool { return t.TxID == id })
+	return reg
+}
+
+// Leave gives up a place in the queue.
+func Leave(reg Registry, id string) Registry { return reg.withoutTicket(id) }
+
+// Advance moves a transaction to its next status. The caller proves with epoch
+// that it still owns the transaction.
+func Advance(reg Registry, id string, epoch int64, to Status, now time.Time, opt Options) (Registry, error) {
+	i := reg.index(id)
+	if i < 0 {
+		return reg, fmt.Errorf("%s: %w", id, ErrNotFound)
+	}
+	tx := reg.Txs[i]
+	if tx.Epoch != epoch {
+		return reg, fmt.Errorf("%s has epoch %d, not %d: %w", id, tx.Epoch, epoch, ErrStaleEpoch)
+	}
+	allowed := slices.Contains(transitions[tx.Status], to)
+	if tx.Status == Reserved && to != Applying {
+		allowed = to == gaveUp(tx)
+	}
+	if !allowed {
+		return reg, fmt.Errorf("%s from %s to %s: %w", id, tx.Status, to, ErrTransition)
+	}
+	tx.LeaseUntil = time.Time{}
+	if to.leased() {
+		tx.LeaseUntil = now.Add(opt.Lease)
+	}
+	return reg.set(i, tx, to, now), nil
+}
+
+// gaveUp returns the status of a RESERVED transaction that will not start.
+func gaveUp(tx Tx) Status {
+	if tx.Dirty {
+		return Partial
+	}
+	return Aborted
+}
+
+// TakeOver makes the caller the owner of a quarantined transaction and returns
+// its new epoch. The previous owner can no longer advance it.
+func TakeOver(reg Registry, id string, now time.Time) (Registry, int64, error) {
+	i := reg.index(id)
+	if i < 0 {
+		return reg, 0, fmt.Errorf("%s: %w", id, ErrNotFound)
+	}
+	tx := reg.Txs[i]
+	if tx.Status != Quarantined {
+		return reg, 0, fmt.Errorf("take over %s in %s: %w", id, tx.Status, ErrTransition)
+	}
+	tx.Epoch++
+	return reg.set(i, tx, Quarantined, now), tx.Epoch, nil
+}
+
+// Expire applies the lease rules. A silent RESERVED transaction is released,
+// because it has not called any API; a retry goes back to PARTIAL instead. One that may have started is quarantined
+// and keeps its footprint: its process could still be running.
+func Expire(reg Registry, now time.Time) Registry {
+	for i, tx := range reg.Txs {
+		if !tx.Status.leased() || !now.After(tx.LeaseUntil) {
+			continue
+		}
+		tx.LeaseUntil = time.Time{}
+		if tx.Status == Reserved {
+			reg = reg.set(i, tx, gaveUp(tx), now)
+		} else {
+			reg = reg.set(i, tx, Quarantined, now)
+		}
+	}
+	if slices.ContainsFunc(reg.Tickets, func(t Ticket) bool { return now.After(t.Until) }) {
+		reg.Tickets = slices.DeleteFunc(slices.Clone(reg.Tickets), func(t Ticket) bool { return now.After(t.Until) })
+	}
+	return reg
+}
+
+// Prune forgets transactions that finished before the given time.
+func Prune(reg Registry, before time.Time) Registry {
+	var kept []Tx
+	for _, tx := range reg.Txs {
+		if tx.Status.Holds() || !tx.UpdatedAt.Before(before) {
+			kept = append(kept, tx)
+			continue
+		}
+		reg.Floor = max(reg.Floor, tx.ReleasedSeq)
+	}
+	reg.Txs = kept
+	return reg
+}
+
+// Find returns the transaction with the given ID.
+func (reg Registry) Find(id string) (Tx, bool) {
+	if i := reg.index(id); i >= 0 {
+		return reg.Txs[i], true
+	}
+	return Tx{}, false
+}
+
+func (reg Registry) index(id string) int {
+	return slices.IndexFunc(reg.Txs, func(tx Tx) bool { return tx.ID == id })
+}
+
+func (reg Registry) set(i int, tx Tx, to Status, now time.Time) Registry {
+	switch to {
+	case Committed:
+		reg.Seq++
+		tx.CommittedSeq = reg.Seq
+	case Landed, Aborted:
+		reg.Seq++
+		tx.ReleasedSeq = reg.Seq
+	}
+	tx.Status, tx.UpdatedAt = to, now
+	reg.Txs = slices.Clone(reg.Txs)
+	reg.Txs[i] = tx
+	return reg
+}

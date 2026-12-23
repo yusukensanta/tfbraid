@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yusukensanta/tfbraid/blob/main/docs/spec/report.schema.json",
+  "title": "tfbraid report",
+  "description": "Output of every tfbraid command with --json. Consumers must ignore unknown properties.",
+  "type": "object",
+  "required": ["schema_version", "command", "result", "generated_at"],
+  "properties": {
+    "schema_version": { "const": "1" },
+    "command": { "enum": ["plan", "apply", "land", "rollback", "recover", "reconcile", "status"] },
+    "result": { "enum": ["ok", "blocked", "needs_attention", "unsupported", "error"] },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "transaction": {
+      "type": "object",
+      "required": ["id", "kind", "status", "base_serial", "plan_digest"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$" },
+        "kind": { "enum": ["change", "rollback", "repair"] },
+        "status": { "$ref": "#/$defs/status" },
+        "pr_ref": { "type": "string" },
+        "base_serial": { "type": "integer", "minimum": 0 },
+        "plan_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
+    "writes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["address", "action", "origin", "rollback_class"],
+        "properties": {
+          "address": { "type": "string" },
+          "action": { "enum": ["create", "update", "delete", "replace", "forget", "import"] },
+          "origin": {
+            "enum": ["diff", "drift", "pending"],
+            "description": "diff: caused by this change. drift: reality moved. pending: already on the base branch but not applied."
+          },
+          "changed_paths": { "type": "array", "items": { "type": "string" } },
+          "rollback_class": { "enum": ["reversible", "lossy", "irreversible"] }
+        }
+      }
+    },
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "result": { "enum": ["blocked", "needs_attention", "unsupported"] } } },
+      "then": { "required": ["findings"], "properties": { "findings": { "minItems": 1 } } }
+    }
+  ],
+  "$defs": {
+    "status": {
+      "enum": ["PLANNED", "WAITING", "RESERVED", "APPLYING", "APPLIED", "COMMITTED", "PARTIAL", "QUARANTINED", "LANDED", "ABORTED"]
+    },
+    "finding": {
+      "type": "object",
+      "required": ["code", "blocking", "message", "next_actions"],
+      "properties": {
+        "code": {
+          "enum": [
+            "WRITE_WRITE", "READ_WRITE", "CONFIG_SYMBOL", "REAL_RESOURCE", "EXCLUSIVE_CHANGE",
+            "STALE_SNAPSHOT", "PLAN_CHANGED", "FOREIGN_WRITE", "DEPENDENT_TX",
+            "DRIFT_IN_RANGE", "OPAQUE_EFFECT", "NOT_REVERSIBLE", "PARTIAL_APPLY",
+            "IN_DOUBT", "UNPREDICTED_CALL", "UNSUPPORTED"
+          ]
+        },
+        "blocking": { "type": "boolean" },
+        "message": { "type": "string", "description": "For humans. Agents should branch on code, never on this text." },
+        "keys": { "type": "array", "items": { "$ref": "#/$defs/key" } },
+        "addresses": { "type": "array", "items": { "type": "string" } },
+        "conflicts_with": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["tx", "status"],
+            "properties": {
+              "tx": { "type": "string" },
+              "status": { "$ref": "#/$defs/status" },
+              "pr_ref": { "type": "string" }
+            }
+          }
+        },
+        "next_actions": {
+          "type": "array",
+          "description": "Ordered, best first. Empty when no automated step is safe.",
+          "items": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+              "action": { "enum": ["wait", "retry", "rebase", "split", "reapprove", "rollback", "recover", "ask_human"] },
+              "after_tx": { "type": "array", "items": { "type": "string" } },
+              "split_addresses": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "For split: the writes that conflict. The remainder can go ahead as its own PR."
+              },
+              "command": { "type": "array", "items": { "type": "string" }, "description": "argv, not a shell string" }
+            }
+          }
+        }
+      }
+    },
+    "key": {
+      "type": "object",
+      "required": ["key", "mode"],
+      "properties": {
+        "key": { "type": "string", "pattern": "^(\\*$|(addr|cfg|real):.+)" },
+        "mode": { "enum": ["r", "c", "w"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,72 @@
+# Assumption checks, December 2026
+
+What was run to test the Terraform behaviours DESIGN.md depends on. Engines:
+Terraform 1.6.6, 1.15.9, 1.16.7, 1.17.3 and OpenTofu 1.6.3, 1.11.14, 1.12.13,
+1.13.11, linux/amd64.
+
+## Reproducible checks
+
+```bash
+spikes/assumptions/check.sh terraform
+```
+
+No network, cloud account, or provider download needed. All 21 checks pass on
+all eight engines.
+
+| Id | Behaviour | Used for |
+|---|---|---|
+| A1 | A full plan from a branch without another PR's resource deletes it; `-target` does not | Why apply must be scoped |
+| A2 | `-target` skips downstream dependents and includes changed upstream ones | Computing targets, checking the plan against them |
+| A3 | Head plan minus base plan isolates the PR's own change | Discovery |
+| A4 | A changed file read by `file()` appears in the plan | Non-tf inputs |
+| A5 | Two applies with disjoint writes can leave a shared reader unconverged | Read sets |
+| A6 | `state push` refuses a second push from one snapshot, and equal serial with other content | Commit compare-and-swap |
+| A7 | Two targeted applies merged per instance give a clean full plan | Parallel apply |
+| A8 | An output combining both is stale after the merge; a targeted `-refresh=false` apply fixes it | Settling outputs |
+| A9 | A pending `moved` block fails unrelated targeted plans | Exclusive changes |
+| A10 | A changed local and a new reader of it write different resources but conflict | `cfg:` keys |
+| A11 | `TF_WORKSPACE` and a seeded local backend preserve `terraform.workspace` | Private workspace |
+
+## Model of the conflict rule
+
+```bash
+python3 spikes/footprint-model/model.py
+```
+
+Random dependency graphs, 2 to 4 concurrent changes each, 200,000 trials, fixed
+seed. For groups the rule judges conflict-free, merged writes are compared with
+evaluating the merged configuration.
+
+| Rule | Conflict-free groups | Wrong result |
+|---|---|---|
+| Write and read sets (DESIGN.md 13.2) | 22,292 | 0 |
+| Write sets only | 60,645 | 7,387 |
+
+The model has one value per resource and assumes complete footprints. It tests
+the rule, not footprint extraction, and its graphs are far denser than real
+configurations, so its conflict rate says nothing about real use.
+
+## One-off checks
+
+Not scripted, because they need provider downloads and an AWS emulator. Terraform
+1.17.3, AWS provider 6.75.0, moto; not run against real AWS.
+
+- **S3 backend push.** Three concurrent `state push` runs from one snapshot: one
+  succeeded, two were refused.
+- **Parallel apply.** Two transactions changed two rules of one security group
+  from the same snapshot. After both merges, a full refresh plan had no resource
+  changes. Their plans had different addresses and IDs but the same
+  `security_group_id`: real contention that addresses alone do not show.
+- **Requests per plan** for 14 resources with one queue changed, backend
+  requests included: full 36, targeted 8, `-refresh=false` 6.
+- **Proxy.** With `HTTPS_PROXY` and `AWS_CA_BUNDLE`, a TLS-intercepting proxy saw
+  every call. While planning two creates: only `GetCallerIdentity`. `CreateRole`
+  and `CreateQueue` appeared only during apply.
+- **Crash.** During a running apply, OpenTofu 1.13.11 had a 0-byte local state file
+  at 8 and 24 seconds, though one resource was complete. Terraform 1.17.3 had
+  recorded it. `apply -json` reported the completed ID on OpenTofu.
+
+## Not checked
+
+Real cloud accounts, Azure and GCP providers, conditional writes on real object
+stores, encrypted OpenTofu state, and states with thousands of instances.

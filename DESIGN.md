@@ -29,188 +29,329 @@ Non-goals:
 
 ## 3. Design
 
+Claims marked **[Ax]** are Terraform/OpenTofu behaviours checked by
+`spikes/assumptions/check.sh`; see docs/validation/2026-12-assumptions.md.
+
+### 3.0 Overview
+
+A change is a transaction. tfbraid runs unmodified Terraform or OpenTofu in a
+private workspace, so the global state lock is never held while planning or
+applying. Correctness comes from deciding who may write what *before* the apply
+starts, not from checking afterwards: a cloud API call cannot be aborted.
+
+| Step | What happens | Shared resource touched |
+|---|---|---|
+| 1. Snapshot | Read log position, base commit, then state | read only |
+| 2. Discover | Diff two cached-state plans to find the change's footprint | none |
+| 3. Verify | Scoped refresh plan; derive real resource IDs; apply policy | none |
+| 4. Reserve | Register the whole footprint atomically, or wait | log (compare-and-swap) |
+| 5. Apply | Apply the saved plan in the private workspace, journal each resource | cloud APIs |
+| 6. Commit | Merge written instances into the shared state | state lock, for one push |
+| 7. Land | Merge the PR, settle outputs, release the reservation | log, state |
+
+Steps 1–3 run on every PR push and reserve nothing, so an abandoned PR never
+blocks anyone. Steps 4–7 run on apply.
+
 ### 3.1 Impact range from diff
-Parse the PR diff of tf files to find changed resources, modules, and variables.
-Close the impact range over the dependency graph (upstream and downstream) using
-`terraform graph` and plan JSON (`terraform show -json`).
+The diff between base and head is the only declaration. Two sources read it:
+- **Plan difference (authoritative for resources).** Plan base and head against
+  the same state snapshot with `-refresh=false`. Changes in the head plan that
+  are not in the base plan belong to this PR **[A3]**. This needs no HCL
+  evaluator of our own and sees through modules, `for_each`, and non-tf inputs
+  such as `file()` **[A4]**.
+- **HCL diff (authoritative for symbols).** Changed variables, locals, module
+  calls, files, and resource blocks. A new reader of a local that another PR is changing is
+  invisible to the plan difference but conflicts all the same **[A10]**.
+
+Details: 13.1.
 
 ### 3.2 Virtual state plan
-Plan against a virtual state that already includes in-flight parallel changes,
-not only the base state. Range-external resources use cached state; refresh is
-limited to the impact range.
+The virtual state is the latest committed state plus the reservations of
+in-flight transactions. A reservation says *that* an instance is changing, not
+*to what*: values such as new IDs do not exist until the apply finishes. A
+change that reads an in-flight write therefore waits for it and re-plans; it
+does not plan against guessed values. Refresh covers only the impact range.
 
 ### 3.3 Dry-run verification
-Before any real API call, extract the set of planned API operations and the real
-resource IDs they touch. If two in-flight transactions touch the same real
-resource, block one of them. Provider calls are observed via proxy where possible;
-otherwise inferred from plan JSON.
+Terraform sends no write calls while planning, so writes cannot be observed
+before apply. Verification has three layers (13.5):
+1. **Predict**, before reserving: derive the real resource IDs, parent objects,
+   and natural names each planned change will touch. Required; blocks.
+2. **Observe reads**, during plan, through an optional proxy.
+3. **Guard writes**, during apply, through an optional proxy that sees each call
+   before it is forwarded and can refuse one on an ID reserved by someone else.
 
 ### 3.4 Partial apply and state merge
-Apply only the impact range. Record the result as a per-resource diff in a
-transaction log, then three-way merge (base / A / B) into the state at resource
-address granularity. Same-address conflicts are surfaced to a human.
+Apply runs the saved, targeted plan in a workspace with its own copy of the
+state. The result is merged into the shared state per resource instance, and
+written with `state push`, whose serial check acts as a compare-and-swap
+**[A6]**. There is no attribute-level merge: two transactions never write the
+same instance concurrently. Details: 13.7.
 
 ### 3.5 Rollback
-Each transaction stores its inverse diff. Rollback generates a partial apply that
-returns the range to its previous state. Resources whose side effects cannot be
-undone are explicitly marked non-rollbackable.
+Rollback is a new transaction whose configuration is the base branch with the
+PR's diff reverted. Terraform can only move toward a configuration, so state
+alone cannot be "put back". It passes through the same footprint, verification,
+and reservation steps. The recorded before-digests then prove whether the
+previous state was actually restored. Details: 13.8.
 
 ### 3.6 Reconciliation
-A periodic full plan detects drift and missed dependencies from partial applies,
-and repairs state. Eventual consistency rests on this loop.
+A periodic full plan compares configuration, state, and reality; attributes each
+difference to a transaction or to an outside change; repairs state; and opens a
+repair transaction for anything needing an infrastructure change. Eventual
+consistency rests on this loop. Details: 13.9.
 
 ### 3.7 Blocking policy
-Block (serialize) when impact ranges overlap, shared resources (IAM, VPC, DNS)
-are touched, or the dependency closure cannot be computed confidently. Blocking
-is the exception; parallel execution is the default. The design leans aggressive,
-with dry-run verification as the safety net.
+Parallel is the default. A transaction waits only when:
+- its footprint conflicts with an active reservation (13.2);
+- it touches the same contention domain of a shared resource class (13.4); or
+- the footprint cannot be computed, which makes the change exclusive (13.1).
+
+### 3.8 Guarantees and their limits
+Within one coordination scope (one state):
+- **G1 No concurrent conflict.** Two transactions with conflicting footprints
+  are never both between RESERVED and release.
+- **G2 No lost update.** A state push never discards an instance written since
+  the snapshot it was merged from.
+- **G3 Serializable outcome.** Landed transactions give the same result as
+  running them one by one in reservation order, as far as footprints are
+  complete. Model-checked in `spikes/footprint-model`.
+- **G4 Traceable.** Intent is durable before the first API call, so every
+  resource a transaction may have changed can be found after a crash.
+- **G5 Eventual consistency.** If reconciliation keeps running and outside
+  writers stop, configuration, state, and reality converge or the difference is
+  reported.
+
+Not guaranteed: isolation from anyone running plain `terraform apply` or editing
+the console (detected, not prevented), contention invisible to both the plan and
+the policy file, and undoing side effects. G3's condition is exactly what
+layer 1 predicts, layer 3 checks, and reconciliation catches when both miss.
 
 ## 4. Hard Problems and Trade-offs
 
-- Dependency closure accuracy: module outputs, data sources, and implicit
-  references. Conservative closure reduces parallelism; aggressive closure risks
-  incidents. Dry-run verification mitigates but does not eliminate this.
-- Provider side effects: real API calls may contend even when state ranges are
-  disjoint. Shared real resources must be detected.
-- Partial failure: real environment advances while state does not. The
-  transaction log enables retry and rollback decisions.
-- Terraform internal formats: state and plan JSON are internal specifications;
-  version upgrades may break tfbraid. Pin and test per version.
+- **Footprint completeness.** A missed read or real ID breaks G3 silently. The
+  plan difference removes most static-analysis error; what is left is provider
+  behaviour. Measured as drift repair rate, bounded by the threshold in 13.9.
+- **`-target` is documented for exceptional use.** It omits downstream
+  dependents **[A2a]** and pulls in upstream changes **[A2b]**. tfbraid never lets
+  a user pick targets: it computes them, compares the resulting plan with the
+  footprint, and follows with a full plan in reconciliation.
+- **Outputs.** An output that combines two transactions' resources is wrong
+  after both commit, and how wrong differs by version **[A8a]**. Outputs are
+  settled at landing (13.7), so a `terraform_remote_state` consumer can read a
+  stale output between commit and landing.
+- **Partial failure.** Reality can be ahead of state. OpenTofu 1.13 had written
+  nothing to its local state file 24 seconds into an apply, so tfbraid keeps its
+  own event journal and does not rely on the state file for recovery.
+- **Terraform internal formats.** The plan JSON is a documented, versioned
+  format; the state file is not. Merging treats instance objects as opaque,
+  which limits exposure to the outer structure. Guarded by contract tests.
+- **Commit is still serial.** Every commit pulls and pushes the whole state.
+  This caps throughput for very large states; batching commits is the escape
+  hatch if trials show it matters.
 
 ## 5. Alternatives Considered
 
-- State splitting: correct but granularity-limited; complementary, not a substitute.
-- Existing TACOS: safe serialization; does not shorten delivery time.
-- `-target` partial apply alone: bypasses dependency checks; unsafe without the
-  merge, log, and reconciliation layers above.
+- **State splitting**: correct but limited by module boundaries; complementary.
+- **Existing TACOS**: safe serialization; does not shorten delivery time.
+- **`-target` alone**: no conflict detection, log, or reconciliation.
+- **Validate at commit (classic optimistic concurrency)**: rejected. By then the
+  cloud has changed, so "abort and retry" has nothing to abort. Planning stays
+  optimistic; applying is reserved. ADR 0004.
+- **Own HCL evaluator and graph engine**: precise scoping without `-target`, but
+  reimplements Terraform and must track two diverging languages. ADR 0003.
+- **State in a database**: Stategraph's approach. Requires migration, which
+  breaks the under-one-minute adoption target.
+- **GitHub Actions `concurrency` as the coordinator**: groups are fixed strings
+  chosen before the footprint is known, so they can only serialize a whole
+  state.
 
 ## 6. Validation Plan
 
-1. Prototype impact-range extraction on a sample repository; measure closure
-   accuracy against full plan results.
-2. Prototype state three-way merge with synthetic parallel diffs, including
-   same-address conflicts.
-3. Dry-run observation prototype against one provider (AWS) via proxy.
-4. End-to-end trial on a non-production state with two AI-generated PRs touching
-   disjoint resources; verify merge, rollback, and reconciliation.
+The Terraform behaviours the design depends on are already checked (21 checks,
+eight binaries). Remaining spikes, each with a pass criterion:
+
+| Spike | Method | Pass |
+|---|---|---|
+| Footprint accuracy | Replay commit pairs from public modules; compare predicted writes with the full-plan result | 0 missed writes; extra writes reported |
+| Conflict detection | Random change pairs over a generated graph; apply in parallel, then full-plan | 0 residual changes for pairs judged disjoint |
+| Commit protocol | Kill the process at every state transition; run `recover` | No lost instance, no duplicate create |
+| Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types |
+| End to end | Two agent PRs on a non-production AWS state: apply, roll one back, reconcile | Clean full plan at the end |
+
+The second row is the design's central claim. A small model of the rule already
+passes (`spikes/footprint-model`); the real implementation is property-tested
+in CI from Phase 1 on. Thresholds for the live trial are in 13.9.
 
 ## 7. Open Questions
 
-- How to observe provider API calls reliably across providers?
-- What is the minimal transaction log schema for rollback?
-- Which shared-resource classes must always block?
+Resolved here:
+
+| Question | Answer |
+|---|---|
+| How to observe provider API calls reliably across providers? | Do not depend on it. Prediction is required, observation is optional and improves the policy file (13.5) |
+| What is the minimal log schema for rollback? | Git commits, written addresses, before-digests, rollback class; no attribute values (13.3, 13.8) |
+| Which shared-resource classes must always block? | None globally. Each class names a contention domain and access mode (13.4) |
+
+Still open, none blocking Phase 0 or 1:
+1. State push cost at 10k+ instances, and whether commits need batching.
+2. Whether one coordination scope should span several states that touch the
+   same real resources.
+3. OpenTofu state encryption: whether merge and push round-trip encrypted state.
+   Refused as unsupported until tested.
+4. Whether the Docker image may bundle Terraform under its BUSL licence, or
+   should ship OpenTofu only. Needs a licence review before publishing.
 
 ## 8. Sequence Diagrams
 
-### 8.1 Parallel plan/apply (disjoint ranges)
+### 8.1 Transaction states
+
+```mermaid
+stateDiagram-v2
+    [*] --> PLANNED
+    PLANNED --> WAITING: conflict
+    PLANNED --> RESERVED: footprint registered
+    WAITING --> PLANNED: blocker released, re-plan
+    WAITING --> ABORTED: wait time over
+    RESERVED --> ABORTED: lease expired or cancelled
+    RESERVED --> PARTIAL: same, for a retry
+    RESERVED --> APPLYING: apply starts
+    APPLYING --> APPLIED: all resources done
+    APPLYING --> PARTIAL: some failed, state merged
+    APPLYING --> QUARANTINED: process lost
+    APPLIED --> COMMITTED: state pushed
+    APPLIED --> QUARANTINED: foreign write in range
+    QUARANTINED --> COMMITTED: recover, all done
+    QUARANTINED --> PARTIAL: recover, some missing
+    PARTIAL --> RESERVED: retry
+    PARTIAL --> LANDED: superseded by rollback
+    COMMITTED --> LANDED: PR merged
+    LANDED --> [*]
+    ABORTED --> [*]
+```
+
+A reservation is held in RESERVED, APPLYING, APPLIED, COMMITTED, PARTIAL, and
+QUARANTINED. It is released only by LANDED or ABORTED.
+
+### 8.2 Parallel plan/apply (disjoint footprints)
 
 ```mermaid
 sequenceDiagram
-    participant AI1 as AI/PR A
-    participant AI2 as AI/PR B
-    participant TB as tfbraid
-    participant TF as Terraform
+    participant A as tfbraid (PR A)
+    participant B as tfbraid (PR B)
+    participant L as Coordinator (log)
     participant API as Cloud API
-    participant ST as State + Tx Log
-    AI1->>TB: PR diff (tf files)
-    AI2->>TB: PR diff (tf files)
-    TB->>TB: impact range closure (graph + plan JSON)
-    TB->>TB: ranges disjoint -> parallel OK
-    par Plan A
-        TB->>TF: plan vs virtual state (range A)
-        TF-->>TB: plan JSON A
-    and Plan B
-        TB->>TF: plan vs virtual state (range B)
-        TF-->>TB: plan JSON B
+    participant ST as Shared state
+    par A
+        A->>L: read seq
+        A->>ST: state pull (serial N)
+        A->>A: discover and verify
+        A->>L: reserve footprint A (CAS ok)
+        A->>API: apply plan A in private workspace
+    and B
+        B->>L: read seq
+        B->>ST: state pull (serial N)
+        B->>B: discover and verify
+        B->>L: reserve footprint B (CAS ok, disjoint)
+        B->>API: apply plan B in private workspace
     end
-    TB->>TB: dry-run check: planned API calls touch disjoint real IDs
-    par Apply A
-        TB->>API: apply range A
-        API-->>TB: result A
-    and Apply B
-        TB->>API: apply range B
-        API-->>TB: result B
-    end
-    TB->>ST: record tx A, tx B (per-resource diffs)
-    TB->>ST: three-way merge into state
-    ST-->>TB: merged state (serial+1)
+    A->>ST: pull, merge A, push
+    B->>ST: pull, merge B, push (refused, state moved)
+    B->>ST: pull, merge B, push (ok)
+    A->>L: COMMITTED, then LANDED after PR merge
+    B->>L: COMMITTED, then LANDED after PR merge
 ```
 
-### 8.2 Blocking (overlapping ranges)
+### 8.3 Blocking (overlapping footprints)
 
 ```mermaid
 sequenceDiagram
-    participant AI1 as AI/PR A
-    participant AI2 as AI/PR B
-    participant TB as tfbraid
-    AI1->>TB: PR diff
-    TB->>TB: range A in-flight
-    AI2->>TB: PR diff
-    TB->>TB: range B overlaps A or shared resource
-    TB-->>AI2: blocked (queued until A completes)
-    TB->>TB: A completes, merge done
-    TB->>TB: re-plan B vs new virtual state
-    TB-->>AI2: unblocked, plan result
+    participant AI as AI agent (PR B)
+    participant B as tfbraid (PR B)
+    participant L as Coordinator (log)
+    Note over L: tx A holds aws_x.a
+    AI->>B: apply
+    B->>L: reserve footprint B
+    L-->>B: refused, READ_WRITE on aws_x.a with tx A
+    alt within --wait
+        B->>L: queue ticket, poll
+        Note over L: tx A lands and releases
+        B->>B: re-merge base, re-plan
+        alt same plan digest as approved
+            B->>L: reserve (ok), apply
+        else plan changed
+            B-->>AI: PLAN_CHANGED, reapprove
+        end
+    else wait time over
+        B-->>AI: blocked report (split / wait after A)
+    end
 ```
 
-### 8.3 Rollback
+### 8.4 Rollback
 
 ```mermaid
 sequenceDiagram
     participant OP as Operator/AI
     participant TB as tfbraid
+    participant L as Coordinator (log)
     participant API as Cloud API
-    participant ST as State + Tx Log
+    participant ST as Shared state
     OP->>TB: rollback tx X
-    TB->>ST: load tx X inverse diff
-    TB->>TB: check later txs touching same addresses
-    alt no dependent tx
-        TB->>API: partial apply inverse range
-        API-->>TB: result
-        TB->>ST: record rollback tx, merge state
-    else dependent tx exists
-        TB-->>OP: conflict report (dependent tx list)
+    TB->>L: later txs that touch writes of X?
+    alt dependent tx exists
+        TB-->>OP: DEPENDENT_TX (list, newest first)
+    else none
+        TB->>TB: config = base branch with PR X reverted
+        TB->>TB: discover, verify, classify
+        alt lossy or irreversible writes
+            TB-->>OP: NOT_REVERSIBLE (needs explicit consent)
+        else reversible
+            TB->>L: reserve as a new tx
+            TB->>API: apply
+            TB->>ST: commit
+            TB->>TB: compare result with before-digests of X
+            TB-->>OP: restored, or list of differences
+        end
     end
 ```
 
-### 8.4 Reconciliation
+### 8.5 Reconciliation
 
 ```mermaid
 sequenceDiagram
     participant TB as tfbraid
     participant TF as Terraform
-    participant ST as State + Tx Log
-    loop periodic
-        TB->>TF: full plan (refresh all)
-        TF-->>TB: drift diff
-        alt drift found
-            TB->>ST: repair state / open repair tx
-            TB->>TB: attribute drift to tx or external change
-        else clean
-            TB->>TB: mark state verified at serial N
+    participant L as Coordinator (log)
+    participant ST as Shared state
+    loop schedule
+        TB->>L: read seq S
+        TB->>TF: full plan of the base branch (refresh all)
+        TB->>TB: mask addresses reserved now or released after S
+        alt state differs from reality
+            TB->>L: reserve drifted addresses
+            TB->>ST: commit refreshed instances (no cloud writes)
         end
+        alt config differs from reality
+            TB->>TB: attribute to tx or outside change
+            TB->>L: open repair tx (PR), do not apply
+        end
+        TB->>L: record S as verified, with counts
     end
 ```
 
-## 9. Technology Candidates
+## 9. Technology Choices
 
-| Area | Candidates | Notes |
+| Area | Choice | Why |
 |---|---|---|
-| Implementation language | Go, Rust | Go matches Terraform ecosystem and plugin protocol; Rust for safety in merge logic |
-| HCL parsing | hashicorp/hcl (Go), hcl-rs | Diff-to-resource mapping needs HCL AST |
-| Dependency graph | `terraform graph` DOT output, plan JSON `configuration` section | Plan JSON is more stable than DOT |
-| State merge | Custom JSON three-way merge keyed by resource address | Must handle `serial`, `lineage`, instance keys (`count`/`for_each`) |
-| Transaction log store | SQLite (local), Postgres (shared), append-only files in object storage | Start SQLite; shared deployment needs Postgres |
-| Provider call observation | HTTP proxy (mitmproxy-style, custom Go proxy), Terraform plugin protocol interception | Proxy is provider-agnostic; plugin protocol is precise but version-sensitive |
-| Dry-run inference | Plan JSON `resource_changes` + provider schema (`terraform providers schema -json`) | Fallback when proxy observation is unavailable |
-| Queue / coordination | Postgres advisory locks, Redis, etcd | Range-overlap check needs atomic compare-and-register |
-| CI integration | GitHub Actions, Atlantis-style PR comments, Digger-style orchestrator | Start with GitHub Actions |
-| Testing | LocalStack, moto, `terraform-plugin-testing` acceptance framework | Synthetic parallel PRs against emulated AWS |
-| Observability | OpenTelemetry traces per transaction | Essential for attributing drift and failures |
-
-### Recommended starting stack
-Go + hashicorp/hcl + plan JSON + SQLite transaction log + GitHub Actions.
-Add Postgres and proxy observation when moving from prototype to shared use.
+| Language | Go | hashicorp/hcl and terraform-json are Go; single static binary |
+| Engine | Unmodified `terraform` / `tofu` CLI | No fork to maintain; users keep their version |
+| Footprint | Plan JSON, plus hashicorp/hcl for symbols | Plan JSON is documented and versioned; DOT output is not |
+| Coordination and log | Interface with SQLite, object storage, Postgres | 13.6: each fits a deployment; all need only compare-and-swap |
+| State access | `state pull` / `state push` | Works on every backend and respects its lock and encryption |
+| Observation | HTTPS proxy (optional) | Provider-agnostic; checked with the AWS provider |
+| CI integration | GitHub Actions first | Matches the first users |
+| Testing | `terraform_data` for protocol tests, moto for AWS | Protocol tests need no network or credentials |
+| Tracing | OpenTelemetry, one trace per transaction (Phase 2) | Off by default; no phone-home |
 
 ## 10. Prior Art: Stategraph
 
@@ -221,22 +362,28 @@ multi-state atomic transactions, drift detection, and PR orchestration.
 It ships as OSS (MPL-2.0, self-hosted orchestration) plus a Cloud/Enterprise
 offering where Infrastructure as a Database is the paid tier.
 
+As of December 2026 its README lists directory locks and parallel plans across
+directories under the OSS features, and resource-level scoping and parallelism
+under Enterprise. The OSS edition needs a server and PostgreSQL, and leaves
+state in the existing backend. So the open position is specific: parallel apply
+*inside one state*, open source, with no server and no state migration.
+
 This validates the problem and the direction. tfbraid must therefore
 differentiate rather than re-implement the same product.
 
 ## 11. Differentiation
 
 1. **Lightweight, self-hosted, OSS-first.** No SaaS dependency, no enterprise
-   tier for the core parallel-apply capability. A single binary plus SQLite for
-   small teams; Postgres only when shared coordination is needed.
-2. **Dry-run verification before real API calls.** Extract planned API
-   operations and touched real resource IDs, and block on real-resource
-   contention, not only on state-address overlap. This catches shared-resource
+   tier for the core parallel-apply capability. A single binary coordinated
+   through SQLite or the existing state bucket; Postgres only at high
+   concurrency.
+2. **Dry-run verification before real API calls.** Predict from the plan which
+   real resource IDs will be touched, and block on real-resource contention, not only on state-address overlap. This catches shared-resource
    conflicts that graph closure alone can miss, and enables a more aggressive
    parallelism policy.
-3. **Transaction-level rollback.** Every transaction stores its inverse diff;
-   rollback is a first-class operation with dependent-transaction conflict
-   reporting, and explicit marking of non-rollbackable side effects.
+3. **Transaction-level rollback.** Rollback is a first-class operation: a
+   verified transaction that reverts the change, with dependent-transaction
+   reporting, proof of whether the previous state was restored, and explicit marking of non-rollbackable side effects.
 4. **AI-agent-first workflow.** Designed for many concurrent AI-generated PRs:
    diff-derived impact ranges with no declaration burden, machine-readable
    block/conflict reports that agents can act on (rebase, split, retry), and
@@ -257,33 +404,41 @@ is guaranteed by merge plus reconciliation, and every change can be rolled
 back per transaction.
 
 ## 12. Deployment and Minimal Components
-
 tfbraid is self-hosted by design. Cloud credentials never leave the user's
 environment. It must run anywhere: GitHub Actions runners, a self-hosted
 server, or a long-running Atlantis-style service.
 
-### Minimal components (single team / prototype)
+### Minimal components
 - tfbraid binary (single static binary, Go)
 - Terraform or OpenTofu CLI on PATH
 - Existing remote state backend (S3/GCS/Azure) — unchanged
-- SQLite transaction log file
-- GitHub Actions workflow (or any CI) invoking the CLI
+- A coordinator, chosen by where transactions run:
 
-No server, no database service, no SaaS account required.
+| Runs on | Coordinator | New infrastructure |
+|---|---|---|
+| One machine | SQLite file | none |
+| GitHub Actions or any CI with separate runners | Object storage, by default the state bucket under a `tfbraid/` prefix | none |
+| High concurrency, or no object storage | Postgres | a database |
 
-### Shared components (multi-team / high concurrency)
-- Postgres for transaction log and atomic range registration
-- Optional long-running coordinator service for queueing and audit
-- Object storage for plan artifacts and dry-run records
+Separate CI jobs run on separate machines, so they cannot share a SQLite file.
+Object storage closes that gap without adding a service. No server and no SaaS
+account are required in any of the three.
 
 ### Distribution
-- Docker image: `ghcr.io/yusukensanta/tfbraid` with Terraform/OpenTofu included
+- Docker image: `ghcr.io/yusukensanta/tfbraid` (engine bundling: see 7)
 - GitHub Action: `yusukensanta/tfbraid-action` for one-step CI adoption
 - Release binaries for Linux/macOS/Windows via GitHub Releases
 - Homebrew tap as a later convenience
 
 Adoption target: from zero to first parallel plan in under 1 minute using
-the GitHub Action or Docker image, with no state migration.
+the GitHub Action or Docker image, with no state migration. `tfbraid plan` needs
+only read access to the state; the coordinator is created on first apply.
+
+### Living with plain Terraform
+State stays in its backend in its normal format, so removing tfbraid means
+deleting the workflow. A concurrent plain `terraform apply` cannot corrupt
+state, because both sides respect the lock and serial. It can write to an
+address a transaction has reserved; tfbraid reports that as FOREIGN_WRITE.
 
 ## 13. Detailed Design Decisions
 
@@ -294,72 +449,402 @@ can resolve most inter-module flows (2026 preprint); agent coordination is
 increasingly framed as transactions with read/write footprints and optimistic
 concurrency (PVLDB 2027 vision; transactional source-control model, 2026).
 
-### 13.1 Impact-range closure algorithm
-- Build the dependency graph from plan JSON `configuration` expressions plus
-  HCL AST references; do not rely on DOT graph output alone.
-- Seed set: resources/modules/variables changed in the tf diff.
-- Closure: downstream dependents (values flow) plus upstream providers of
-  changed attributes; traverse module boundaries via input/output bindings.
-- Treat redundant explicit `depends_on` edges as soft: they order execution
-  but do not by themselves expand the write set. Record them as ordering-only
-  edges to avoid over-blocking.
-- Data sources: read-set only, unless the data source reads a resource in
-  another transaction's write set, in which case it joins the read set for
-  conflict detection.
-- Unknown/dynamic references (dynamic blocks, `for_each` over computed values):
-  widen to the enclosing module; if still uncertain, block.
+### 13.1 Footprint computation
 
-### 13.2 Transaction model and internal representation
-Each change is a transaction with a declared footprint:
-- `read_set`: resource addresses + attribute paths read (incl. data sources)
-- `write_set`: resource addresses created/updated/deleted
-- `ordering_edges`: soft dependencies that do not conflict
-- `base_serial`: state serial the plan was computed against
-- `inverse_diff`: per-resource before/after for rollback
-- `actor`: human or AI agent identity, PR reference, timestamps
+**Snapshot order.** Read the log position first, then the base branch commit,
+then the state. Any transaction released after that position is treated as
+concurrent. Reading in the other order could miss a transaction that landed
+between the reads and then revert it.
 
-Concurrency control is optimistic: transactions execute in parallel and
-validate at commit. Validation fails (block/retry) iff write sets intersect,
-or one transaction's read set intersects another's committed write set since
-its base serial. This mirrors optimistic concurrency in transactional
-source-control models and agent-footprint research.
+**Head configuration** is always the PR merged into the current base branch. A
+text merge conflict is reported with `rebase` as the next action.
 
-State representation: resource-address-keyed records derived from tfstate,
-stored alongside the transaction log. The tfstate file remains the exchange
-format with Terraform; tfbraid's log is the source of truth for history,
-rollback, and audit. Merge is three-way at resource-instance granularity
-(address + instance key), then attribute granularity for same-instance
-non-overlapping attribute changes.
+**Writes.**
+1. In a private workspace, plan base and head with `-refresh=false`. The base
+   plan is cached by commit and log position and shared by all PRs.
+2. Δ = head changes that differ from the base plan's change at that address.
+3. Plan head again with refresh, passing Δ as `-target`. Its non-no-op changes
+   are the write set W. Refresh is limited to the targets and their upstream.
+4. A write in W but not in Δ is labelled `pending` if it is also in the base
+   plan and `drift` otherwise. If a known transaction owns a pending write, wait
+   for it. Otherwise it joins W, is shown in the plan comment, and is covered by
+   the approval.
+5. If the refresh in step 3 changed a value that step 1 had read from cached
+   state, repeat from step 1 on the refreshed private state, because a
+   downstream resource may now change too.
+6. A resource whose block changed but whose plan is a no-op also joins W. Its
+   definition differs, so another transaction's view of it is out of date.
 
-### 13.3 Transaction log schema (minimal)
-Tables: `transactions(id, actor, pr_ref, base_serial, status, created_at,
-committed_at)`, `tx_writes(tx_id, address, instance_key, action, before_json,
-after_json)`, `tx_reads(tx_id, address, attribute_path)`,
-`tx_api_calls(tx_id, provider, operation, real_resource_id, observed_at)`.
-SQLite first; identical schema on Postgres for shared coordination, with
-advisory locks for atomic range registration.
+**Reads.** A transaction can depend on something without writing it. Two changes
+to `a` and `b` can each leave `c = f(a, b)` unchanged, yet change it together
+**[A5]**. So:
+- Evaluated set E = W plus every resource that references an attribute W
+  changes, following locals, variables, and module inputs and outputs in the
+  plan JSON `configuration`.
+- Read set R = every attribute and symbol referenced by E, including data source
+  arguments.
+- The walk stops at a resource whose planned values did not change: nothing
+  downstream of it can see a difference.
+
+**Edges.** `depends_on` only orders execution. It never adds to W or R, except
+on a data source or a module containing one, where it delays the read.
+
+**References that cannot be resolved** to an instance widen to the resource
+block, then to the module.
+
+**Whole-state changes.** These get the exclusive key `*`:
+`moved` blocks (while one is pending, unrelated targeted plans fail **[A9]**),
+provider configuration or version changes, lock file changes, and
+engine version changes. `removed` and `import` blocks are ordinary writes.
+
+### 13.2 Transaction model
+
+A footprint is a set of (key, mode) pairs:
+
+| Key | Names | Example |
+|---|---|---|
+| `addr:` | instance, optionally `#attribute` for reads | `addr:module.net.aws_subnet.a["x"]#id` |
+| `cfg:` | configuration symbol, with module path | `cfg:local.tags`, `cfg:file:templates/app.tpl` |
+| `real:` | real object: provider scope, type, ID | `real:aws/1234/us-east-1/aws_security_group/sg-0abc` |
+| `*` | the whole state | |
+
+Modes are read `r`, shared change `c`, and exclusive write `w`:
+
+| | r | c | w |
+|---|---|---|---|
+| **r** | ok | ok | conflict |
+| **c** | ok | ok | conflict |
+| **w** | conflict | conflict | conflict |
+
+`c` is for operations on a shared parent that commute, such as adding different
+rules to one security group. Keys match when they are equal or one contains the
+other (`*`, a module, a block, an instance). The exception is attribute reads: an
+instance write conflicts with one only if the write changes that attribute or
+leaves it unknown until apply. Two writes to one instance always conflict, even on
+different attributes, because many provider updates send the whole object.
+
+**Reserve, then apply.** Reservation registers the entire footprint in one
+compare-and-swap, checking it against:
+1. active reservations, and
+2. transactions released since the snapshot. Overlap here means the plan is
+   stale: re-snapshot and re-plan.
+
+All keys are taken at once and never extended, because the saved plan is fixed.
+No transaction waits while holding, so deadlock cannot occur.
+
+**Fairness.** Waiting transactions hold a ticket. A new transaction may overtake
+a waiting one only until that ticket reaches the age limit (default 10 minutes);
+after that, anything conflicting with it queues behind. A ticket not renewed for
+2 minutes is dropped, so that a cancelled job does not hold up the queue. Without this, a stream
+of small changes would starve an exclusive one.
+
+**Leases.** The holder renews a lease (default 5 minutes). Expiry in RESERVED
+releases the footprint: nothing has happened yet. Expiry in APPLYING or later
+never does, because cloud APIs do not check who still holds a lease and the
+lost process may still be running. Those become QUARANTINED and need
+`recover`. Entering APPLYING is itself a compare-and-swap on the epoch, so a
+paused process that wakes up late cannot start. A retry of a PARTIAL transaction
+is the exception to the first rule: its first attempt changed something, so it
+keeps the old footprint too and falls back to PARTIAL, never to ABORTED. Leases compare clocks of
+different machines, but skew can only release or quarantine early; it cannot let
+two conflicting applies run.
+
+**Approval.** Approval binds to the plan digest: a SHA-256 over sorted
+addresses, actions, changed paths, and keyed digests of planned values. Apply
+re-plans and compares. Same digest: proceed, even if unrelated state moved.
+Different: PLAN_CHANGED. Plan files hold secrets, so none is stored between
+jobs.
+
+**When to apply.** `apply_on: pr` (default) applies before merging, so a failed
+apply is fixed in the PR and never reaches the base branch. The reservation is
+held until the PR merges; otherwise another PR, whose configuration does not
+have the change yet, could plan to undo it. tfbraid merges the PR right after
+commit if permitted. `apply_on: merge` applies from the base branch instead, and
+landing directly follows commit.
+
+### 13.3 Transaction log schema
+[internal/coord/sqlite/schema.sql](internal/coord/sqlite/schema.sql) is the
+normative schema. Its principles:
+- One `registry` value decides everything; the other tables are history, written
+  in the same database transaction. PLANNED and WAITING hold nothing and are not
+  recorded.
+- Footprint keys, written addresses, digests, and events only. **No attribute
+  values**: state can contain any secret, and the log is read more widely.
+- `tx_events` is append-only and written before the action it describes.
+- `released_seq` orders transactions; state serials do not. A push can advance
+  the serial by more than one, and outside writers advance it too.
 
 ### 13.4 Shared-resource classification
-- Always block: IAM policies/roles, VPC/subnet/route tables, DNS zones,
-  KMS keys, state backend resources themselves.
-- Conditional: security groups, load balancer listeners, autoscaling groups —
-  parallel only if dry-run shows disjoint real IDs / rule sets.
-- Parallel by default: leaf resources (instances, buckets, queues, records)
-  with disjoint addresses and disjoint real IDs.
-Classification is data-driven: a versioned policy file, overridable per repo,
-with defaults shipped for AWS/GCP/Azure core resource types.
 
-### 13.5 Provider call observation
-Primary: HTTP proxy observation of provider API calls during apply, recording
-operation + real resource ID per transaction. Fallback: inference from plan
-JSON `resource_changes` plus provider schema. Plugin-protocol interception is
-rejected for v1: precise but version-sensitive. Dry-run validation compares
-planned/observed call sets across in-flight transactions before commit.
+"Always block IAM" would serialize most application changes, since nearly every
+one touches a role. Instead each class names the *domain* it contends on and
+the mode. Two changes to different roles run in parallel; two to one role do not.
 
-### 13.6 Version policy
-Support Terraform >= 1.6 and OpenTofu >= 1.6 initially. State/plan JSON format
-changes are guarded by contract tests per minor version in CI; unsupported
-versions fail loudly rather than merging incorrectly.
+| Class | Domain | Mode |
+|---|---|---|
+| IAM role, policy, KMS key | the object | `w` |
+| IAM attachments and inline policies | the role | `c` |
+| VPC, subnet, route table, network ACL | the object, and its VPC | `w`, and `c` |
+| Security group | the object | `w` |
+| Security group rule (separate resource) | the group | `c` |
+| Load balancer listener rule | the listener | `c` |
+| DNS zone | the zone | `w` |
+| DNS record | the zone, and name + type | `c`, and `w` |
+| S3 bucket sub-resources (policy, versioning, …) | the bucket | `w` |
+| State bucket, lock table, coordinator | whole state | `*` |
+| Provisioners, `local-exec`, `external`, provider actions | one "opaque" domain per state | `w` |
+| Anything not listed | the object | `w` |
+
+This table is data: a versioned policy file ships with the binary for AWS, GCP,
+and Azure core types, and a repository can override entries. A policy change is
+read from the base branch, never from the PR it would affect.
+
+```yaml
+# .tfbraid/policy.yaml
+version: 1
+rules:
+  - type: aws_vpc_security_group_ingress_rule
+    touches:
+      - { attribute: security_group_id, as: aws_security_group, mode: c }
+  - type: aws_iam_role
+    natural_key: [name]          # two creates with one name collide
+  - type: aws_db_instance
+    rollback: { delete: irreversible, replace: irreversible }
+```
+
+### 13.5 Dry-run verification
+
+**Layer 1, predict (required).** For each write, emit `real:` keys from:
+- its own identity: `before_identity` where the plan has it, else ARN, else ID;
+- parents named by the policy file, resolved from planned attribute values;
+- for creates, the natural key, so two creates of one bucket name collide.
+
+A parent ID that is unknown because this same transaction creates it needs no
+key; nobody else can refer to it yet. Provider scope is account, project, or
+subscription plus region; if unknown, the provider configuration address.
+
+**Layer 2, observe reads (optional).** An HTTPS proxy with a per-run CA records
+calls during plan. It widens R with objects read by data sources and refresh.
+
+**Layer 3, guard writes (optional).** During apply the same proxy maps each
+write call to a real ID and compares it with the reservation:
+- `observe` (default when the proxy is on): record, and report calls that were
+  not predicted as UNPREDICTED_CALL. These become policy-file fixes.
+- `enforce`: also refuse a call to an ID reserved by another transaction, before
+  it is forwarded. The apply then ends PARTIAL.
+
+Calls the proxy cannot decode are recorded as unknown and never refused. AWS
+comes first; the plugin protocol is not intercepted in v1 because it is
+version-sensitive.
+
+### 13.6 Coordinator and version policy
+
+```go
+type Coordinator interface {
+    // Load returns the registry and an opaque version for the next Swap.
+    Load(ctx context.Context) (registry.Registry, Version, error)
+    // Swap writes next only if the registry is still at v; else ErrConflict.
+    Swap(ctx context.Context, v Version, next registry.Registry) error
+    // The rest touch only this transaction's own records.
+    Heartbeat(ctx context.Context, txID string, epoch int64, until time.Time) error
+    AppendEvent(ctx context.Context, txID string, e Event) error
+    Events(ctx context.Context, txID string) ([]Event, error)
+    Close() error
+}
+```
+Every implementation must pass `internal/coord/coordtest`.
+
+The registry holds the sequence number, active reservations, tickets, and
+recently released footprints. All decisions are pure functions of a registry
+value, so conflict logic is tested without any backend. If a snapshot is older
+than the oldest retained release, the transaction must re-snapshot.
+
+| Implementation | Compare-and-swap |
+|---|---|
+| SQLite | `BEGIN IMMEDIATE` |
+| S3 | `PutObject` with `If-Match`; `If-None-Match: *` to create |
+| GCS | `ifGenerationMatch` |
+| Azure Blob | `If-Match` on the ETag |
+| Postgres | `SELECT … FOR UPDATE` on the registry row |
+
+Object layout: `tfbraid/v1/<scope>/registry.json`, plus
+`tx/<id>/{record.json,lease.json,events/<n>.json}`. S3-compatible stores must
+pass a startup probe that a stale `If-Match` is refused; silent acceptance would
+void G1. The SQLite implementation comes first, S3 second, Postgres in Phase 2.
+
+**Versions.** Terraform >= 1.6 and OpenTofu >= 1.6. CI runs the assumption checks
+and contract tests on 1.6 and the three newest minors of each. An untested newer
+version warns on `plan` and is refused on `apply` unless
+`allow_untested_engine: true`. Merging refuses any state whose `version` is not
+4. HCP Terraform remote execution is not supported in v1: the plan must run where
+tfbraid runs.
+
+### 13.7 Workspace, commit, and landing
+
+**Private workspace.** A checkout of the head configuration plus a generated
+override file replacing the backend with a local one, seeded with the snapshot.
+The original workspace name is kept through `TF_WORKSPACE`, so
+`terraform.workspace` keeps its value **[A11]**. Because the plan and the apply both use
+this private state, unrelated commits cannot make the saved plan stale.
+
+**Journal.** `apply -json` reports the start and end of each resource, including
+its new ID. Both are appended to the log as they happen.
+
+**Commit.**
+```
+loop:
+  theirs = state pull
+  for each instance in W:
+      if theirs[i] != snapshot[i]:  stop, FOREIGN_WRITE -> QUARANTINED
+  merged = theirs with instances of W replaced by ours
+  merged.serial = theirs.serial + 1
+  state push merged       # refused if state moved: loop
+log COMMITTED
+```
+- Instances are keyed by module, mode, type, name, index key, and deposed key,
+  and copied whole.
+- Data source instances refreshed by this plan are copied; they are caches.
+- `check_results` are taken from theirs and recomputed by reconciliation.
+- Outputs are left as theirs.
+- A failed apply commits what did happen, tainted instances included, then
+  becomes PARTIAL. State must always follow reality.
+- A crash between push and log write is harmless: `recover` finds the instances
+  already equal to ours and records COMMITTED.
+
+**Landing.** After the PR merges, if any output's dependencies include an
+address in W, plan the base branch with `-refresh=false`, targeting that
+output's dependencies. If the plan changes no resource, apply it to settle the
+output **[A8b, A8c]**. If it would change one, another transaction is still in
+flight and will settle the output when it lands. Then release.
+
+**Failure modes.**
+
+| Failure | Detected by | Result |
+|---|---|---|
+| Crash before APPLYING | lease expiry | released automatically |
+| Crash during apply | lease expiry | QUARANTINED; `recover` refreshes journalled IDs, then commits |
+| Create started, no result journalled | `recover` | IN_DOUBT: look up by natural key, else ask a human. Never re-create blindly |
+| Provider error | exit status | PARTIAL; retry or roll back |
+| Outside write in range | commit check | FOREIGN_WRITE, quarantined |
+| Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
+| State backend unreachable at commit | push error | stays APPLIED and reserved; ours is saved encrypted for `recover` |
+
+### 13.8 Rollback
+
+1. Refuse if a later transaction read or wrote what X wrote (DEPENDENT_TX), and
+   list them newest first so that they can be rolled back in order.
+2. Build the base branch with X's diff reverted. If X has not merged yet, use
+   the base branch as is.
+3. Run it as an ordinary transaction with `kind: rollback`. If X still holds its
+   reservation, the rollback takes it over.
+4. Compare resulting instance digests with X's before-digests. Report
+   differences such as a new ID after re-creation.
+
+| Forward action | Class | Undo |
+|---|---|---|
+| create | reversible; `lossy` if the type stores data | delete |
+| update | reversible, unless the policy marks the attribute one-way | update |
+| replace | lossy: new identity | replace |
+| delete | lossy; `irreversible` for data stores | create, empty |
+| opaque effect | irreversible | none |
+
+The class is shown in the plan comment, before apply, when it can still change
+the decision. Lossy rollback needs `--accept-loss=<address>` per address.
+
+### 13.9 Reconciliation and measurement
+
+Runs on a schedule (default daily) and after any QUARANTINED or PARTIAL.
+- **State differs from reality**: commit refreshed instances. No cloud writes,
+  so it is automatic.
+- **Config differs from reality**: changes infrastructure, so it opens a repair
+  PR and never applies by itself.
+- **Attribution**: latest transaction since the last verified position that
+  wrote or read the address, else a provider call observed by layer 3, else
+  "outside change".
+
+Metrics, all computed from the log:
+
+| Metric | Definition | Starting threshold |
+|---|---|---|
+| Block rate | applies that waited or were refused / applies | < 20% |
+| Conflict rate | plans invalidated after planning / applies | < 10% |
+| Drift repair rate | landed txs later found responsible for drift / landed txs | < 1% |
+
+These are starting values to be revised with trial data, not measured results.
+This sets the threshold ADR 0002 left open: if the drift repair rate is 1% or
+more over the last 28 days with at least 100 landed transactions, tfbraid
+switches to `mode: strict` and reports it. Strict mode makes `c` behave as `w`
+and unknown types exclusive per type. A person switches it back.
+
+### 13.10 Security
+
+| Threat | Measure |
+|---|---|
+| Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval |
+| Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
+| PR weakens its own checks | `.tfbraid/` is read from the base branch |
+| Secrets in log or reports | No attribute values stored; paths and keyed digests only. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report |
+| Secrets in saved plan or private state | Runner-local, mode 0600, deleted at exit; never uploaded as an artifact |
+| Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
+| Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
+| Forged reservations | Coordinator prefix writable only by the apply role |
+
+### 13.11 Interface
+
+| Command | Effect |
+|---|---|
+| `tfbraid plan` | Steps 1–3. Reserves nothing; forecasts conflicts |
+| `tfbraid apply [--wait 15m]` | Steps 4–6, and 7 if the PR can be merged |
+| `tfbraid land <tx>` | Settle outputs and release, after a merge |
+| `tfbraid rollback <tx>` | 13.8 |
+| `tfbraid recover <tx>` | Resolve QUARANTINED |
+| `tfbraid reconcile` | 13.9 |
+| `tfbraid status [<tx>]` | Active reservations and queue |
+| `tfbraid export` | Metrics (Section 15) |
+
+Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
+(PARTIAL, QUARANTINED), 5 unsupported. 2 is unused because Terraform gives it
+another meaning.
+
+Every command takes `--json` and prints one report following
+[docs/spec/report.schema.json](docs/spec/report.schema.json)
+([example](docs/spec/examples/blocked.json)). A blocked report names the
+conflicting keys, the transaction holding them, and ordered next actions. For
+`split` it lists the addresses to move out, so that an agent can ship the rest
+now.
+
+```yaml
+# .tfbraid/config.yaml — every field is optional
+version: 1
+engine: auto                 # terraform | tofu | auto
+coordinator: auto            # sqlite | s3 | gcs | azblob | postgres | auto
+apply_on: pr                 # pr | merge
+mode: aggressive             # aggressive | strict
+proxy: off                   # off | observe | enforce
+allow_untested_engine: false
+```
+
+`auto` picks object storage matching the state backend, and SQLite only for a
+local backend. In CI with separate runners, SQLite is refused.
+
+### 13.12 Code layout
+
+| Package | Responsibility | Depends on |
+|---|---|---|
+| `cmd/tfbraid` | CLI | all |
+| `internal/footprint` | keys, modes, conflict function | nothing |
+| `internal/registry` | reservation, fairness, state transitions; pure | footprint |
+| `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |
+| `internal/coord/{sqlite,s3,…}` | Coordinator implementations | coord |
+| `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
+| `internal/discover` | plan difference, HCL symbols, read set | engine, footprint |
+| `internal/verify` | real IDs, policy file | footprint |
+| `internal/state` | merge, digests, push loop | engine |
+| `internal/tx` | orchestration of 3.0 | the above |
+| `internal/report` | JSON report, PR comment | — |
+
+`footprint` and `registry` hold the safety argument and do no I/O, so property
+tests can explore interleavings quickly.
 
 ## Appendix: References
 
@@ -415,7 +900,7 @@ versions fail loudly rather than merging incorrectly.
 ### CI
 - GitHub Actions: build, vet, test, contract tests per Terraform/OpenTofu
   minor version, Docker image build.
-- CI workflow file must be added by a maintainer with workflow scope.
+- Third-party actions are pinned to a commit; Dependabot updates them.
 
 ### Release
 - Semantic versioning; tag `vX.Y.Z` triggers release.
@@ -433,14 +918,16 @@ versions fail loudly rather than merging incorrectly.
 - ADRs in docs/adr/ for significant decisions.
 - Name/trademark/domain availability checked before public launch campaigns.
 
-### CI workflow specification (to be added by maintainer)
+### CI workflow specification
 File: `.github/workflows/ci.yml`, triggers: push to main, pull requests.
 Jobs:
 - `build`: checkout, setup-go (stable), `go build ./...`, `go vet ./...`
 - `test`: `go test ./...` with race detector
-- `contract`: matrix over Terraform/OpenTofu minor versions (>= 1.6);
-  state/plan JSON format contract tests
+- `contract`: `spikes/assumptions/check.sh` on 1.6 and the three newest minors
+  of Terraform and OpenTofu; format contract tests join it with their packages
 - `docker`: build Docker image, smoke-test `tfbraid --help`
+CodeQL (separate file): Go and workflow files, on the same triggers and weekly.
+The ruleset of main requires its results.
 Release workflow (separate file): on tag `vX.Y.Z`, build release binaries,
 push Docker image to GHCR, update Action tags.
 
