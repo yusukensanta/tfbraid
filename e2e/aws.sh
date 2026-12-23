@@ -1,27 +1,64 @@
 #!/usr/bin/env bash
-# End-to-end test with a real provider: the AWS provider against an emulator.
-# The state is in an S3 backend and the coordinator in S3, as in real use.
+# End-to-end test with a real provider: the AWS provider against an emulator,
+# or against a real AWS account. The state is in an S3 backend and the
+# coordinator in S3, as in real use.
 #
 #   AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
+#   E2E_REAL_AWS=<account ID> e2e/aws.sh
 #
-# Needs an AWS emulator such as moto at AWS_ENDPOINT_URL, started fresh, and
-# bash, git, jq, go, and terraform or tofu ($TFBRAID_ENGINE). It never talks to
-# real AWS: it refuses to run without AWS_ENDPOINT_URL.
+# Needs bash, git, jq, go, and terraform or tofu ($TFBRAID_ENGINE).
+#
+# With AWS_ENDPOINT_URL it needs an AWS emulator such as moto there, started
+# fresh. It talks to real AWS only when E2E_REAL_AWS names the account, and
+# only if the credentials at hand are of that account: a test must not run in
+# an account by accident. Then it also needs the AWS CLI. Everything it makes
+# there has a name that begins with tfbraid-trial-<run>-, and e2e/aws-clean.sh
+# removes it at the end, also when the run fails. e2e/trial/README.md says how
+# to prepare an account.
 set -euo pipefail
 
-: "${AWS_ENDPOINT_URL:?set it to the address of the emulator}"
-export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1 AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
+if [ -n "${E2E_REAL_AWS:-}" ]; then
+  [ -z "${AWS_ENDPOINT_URL:-}" ] || { echo "E2E_REAL_AWS and AWS_ENDPOINT_URL exclude each other" >&2; exit 2; }
+  export AWS_REGION=${AWS_REGION:-ap-northeast-1}
+  export AWS_DEFAULT_REGION=$AWS_REGION
+  account=$(aws sts get-caller-identity --query Account --output text)
+  [ "$account" = "$E2E_REAL_AWS" ] || { echo "the credentials are not of the account that E2E_REAL_AWS names" >&2; exit 2; }
+  run=${E2E_RUN:-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')}
+  names=tfbraid-trial-$run-
+  state_bucket=${names}state log_bucket=${names}log
+  emulator=
+else
+  : "${AWS_ENDPOINT_URL:?set it to the address of the emulator, or E2E_REAL_AWS to an account ID}"
+  export AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1 AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
+  names=
+  state_bucket=tfbraid-e2e-state log_bucket=tfbraid-e2e-log
+  # What an emulator needs and real AWS must not get.
+  emulator='
+  use_path_style              = true
+  skip_credentials_validation = true
+  skip_requesting_account_id  = true
+  skip_metadata_api_check     = true'
+fi
 export TF_IN_AUTOMATION=1 TF_INPUT=0 CHECKPOINT_DISABLE=1
 export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=e2e GIT_AUTHOR_EMAIL=e2e@example.invalid
 export GIT_COMMITTER_NAME=e2e GIT_COMMITTER_EMAIL=e2e@example.invalid
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
-[ -n "${E2E_KEEP:-}" ] || trap 'rm -rf "$work"' EXIT # E2E_KEEP=1 keeps the files of a failed run
+finish() {
+  code=$?
+  # On real AWS, what the run made is removed whatever happened: it costs money.
+  if [ -n "${E2E_REAL_AWS:-}" ]; then
+    "$repo/e2e/aws-clean.sh" "$names" || code=1
+  fi
+  [ -n "${E2E_KEEP:-}" ] || rm -rf "$work" # E2E_KEEP=1 keeps the files of a failed run
+  exit "$code"
+}
+trap finish EXIT
 export TF_PLUGIN_CACHE_DIR=${TF_PLUGIN_CACHE_DIR:-$work/plugins}
 mkdir -p "$TF_PLUGIN_CACHE_DIR"
 engine=${TFBRAID_ENGINE:-$(command -v terraform || command -v tofu)}
-export TFBRAID_ENGINE=$engine TFBRAID_COORDINATOR=s3://tfbraid-e2e-log/v1/prod
+export TFBRAID_ENGINE=$engine TFBRAID_COORDINATOR=s3://$log_bucket/v1/prod
 tfbraid=$work/tfbraid
 (cd "$repo" && CGO_ENABLED=0 go build -o "$tfbraid" ./cmd/tfbraid)
 
@@ -57,19 +94,15 @@ terraform {
   }
 }
 provider "aws" {
-  region                      = "us-east-1"
-  s3_use_path_style           = true
-  skip_credentials_validation = true
-  skip_requesting_account_id  = true
-  skip_metadata_api_check     = true
+  region = "'$AWS_REGION'"'${emulator//use_path_style /s3_use_path_style}'
 }'
 
 step "buckets for the state and the coordinator"
 mkdir "$work/bootstrap" && cd "$work/bootstrap"
 cat >main.tf <<E
 $provider
-resource "aws_s3_bucket" "state" { bucket = "tfbraid-e2e-state" }
-resource "aws_s3_bucket" "log" { bucket = "tfbraid-e2e-log" }
+resource "aws_s3_bucket" "state" { bucket = "$state_bucket" }
+resource "aws_s3_bucket" "log" { bucket = "$log_bucket" }
 E
 "$engine" init >/dev/null
 "$engine" apply -auto-approve >/dev/null
@@ -81,14 +114,10 @@ printf '.terraform/\n*.tfstate*\n' >.gitignore
 cat >main.tf <<E
 terraform {
   backend "s3" {
-    bucket                      = "tfbraid-e2e-state"
-    key                         = "prod/terraform.tfstate"
-    region                      = "us-east-1"
-    use_path_style              = true
-    use_lockfile                = true
-    skip_credentials_validation = true
-    skip_requesting_account_id  = true
-    skip_metadata_api_check     = true
+    bucket       = "$state_bucket"
+    key          = "prod/terraform.tfstate"
+    region       = "$AWS_REGION"
+    use_lockfile = true$emulator
   }
 }
 $provider
@@ -96,11 +125,11 @@ output "timeouts" {
   value = "\${aws_sqs_queue.jobs.visibility_timeout_seconds}/\${aws_sqs_queue.mail.visibility_timeout_seconds}"
 }
 E
-queue() { printf 'resource "aws_sqs_queue" "%s" {\n  name                       = "%s"\n  visibility_timeout_seconds = %s\n}\n' "$1" "$1" "$2"; }
+queue() { printf 'resource "aws_sqs_queue" "%s" {\n  name                       = "%s"\n  visibility_timeout_seconds = %s\n}\n' "$1" "$names$1" "$2"; }
 queue jobs 30 >jobs.tf
 queue mail 30 >mail.tf
 queue slow 30 >slow.tf
-topic() { printf 'resource "aws_sns_topic" "%s" {\n  name = "%s"\n}\n' "$1" "$1"; }
+topic() { printf 'resource "aws_sns_topic" "%s" {\n  name = "%s"\n}\n' "$1" "$names$1"; }
 git add -A && git commit -q -m base
 "$engine" init >/dev/null
 "$engine" apply -auto-approve >/dev/null
@@ -152,6 +181,19 @@ wait "$second" || { cat "$work/a2"; fail "apply of pr-mail"; }
 step "a change to what is applied but not landed is blocked"
 expect 3 "$tfbraid" apply -base main -head pr-jobs-again -pr e2e/infra#3 -auto-approve -json
 [ "$(jq -r '.findings[0].code' "$work/out")" = WRITE_WRITE ] || fail "blocked: $(cat "$work/out")"
+
+# A plan job has credentials that can read and nothing else, because planning
+# runs code from the pull request. With such credentials given, show that a
+# plan needs no more: it reads the state, the registry, and the key of the
+# digest, and forecasts the conflict.
+if [ -n "${E2E_PLAN_AWS_ACCESS_KEY_ID:-}" ]; then
+  step "a plan with read-only credentials forecasts the conflict"
+  expect 3 env AWS_ACCESS_KEY_ID="$E2E_PLAN_AWS_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$E2E_PLAN_AWS_SECRET_ACCESS_KEY" \
+    AWS_SESSION_TOKEN="${E2E_PLAN_AWS_SESSION_TOKEN:-}" \
+    "$tfbraid" plan -base main -head pr-jobs-again -pr e2e/infra#3 -json
+  [ "$(jq -r '.findings[0].code' "$work/out")" = WRITE_WRITE ] || fail "read-only plan: $(cat "$work/out")"
+  [ -n "$(jq -r '.transaction.plan_digest // empty' "$work/out")" ] || fail "read-only plan has no digest: $(cat "$work/out")"
+fi
 
 step "merge and land; the output that reads both queues follows"
 git merge -q --no-edit pr-jobs && git merge -q --no-edit pr-mail

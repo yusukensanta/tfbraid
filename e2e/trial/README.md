@@ -1,0 +1,108 @@
+# The trial on real AWS
+
+`e2e/aws.sh` runs the whole flow against an emulator in CI. This directory is
+for running the same flow on a real AWS account, from GitHub Actions, without
+any stored key: the job proves to AWS who it is with a token from GitHub
+(OpenID Connect), and gets credentials that last an hour.
+
+Use an account that holds nothing else. The roles below can only touch what is
+named `tfbraid-trial-*`, but an account of its own is the limit that does not
+depend on a policy being right.
+
+## Names
+
+| What | Name |
+|---|---|
+| Region | `ap-northeast-1` |
+| CloudFormation stack | `tfbraid-trial` |
+| Role for applies | `tfbraid-trial-apply` |
+| Role for plans, read-only | `tfbraid-trial-plan` |
+| Budget | `tfbraid-trial`, 5 USD a month |
+| GitHub environment | `aws-trial` |
+| Variable of the environment | `TFBRAID_TRIAL_AWS_ACCOUNT_ID` |
+| Workflow | `trial-aws` (`.github/workflows/trial-aws.yml`) |
+| Made by a run, removed at its end | buckets `tfbraid-trial-<run>-state` and `-log`; queues `tfbraid-trial-<run>-jobs`, `-mail`, `-dead`, `-slow`; topic `tfbraid-trial-<run>-fresh` |
+
+`<run>` is the ID of the workflow run and its attempt, so two runs never share
+a name.
+
+## Set up, once
+
+1. The environment in GitHub, with yourself as the reviewer who must approve
+   each job, and `main` as the only branch that may use it. The roles trust the
+   environment, not a branch, so these two settings are what keeps other
+   branches and pull requests from using the roles.
+
+   ```bash
+   gh api -X PUT repos/yusukensanta/tfbraid/environments/aws-trial --input - <<'JSON'
+   {
+     "reviewers": [{ "type": "User", "id": 4034447 }],
+     "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
+   }
+   JSON
+   ```
+
+   ```bash
+   gh api -X POST repos/yusukensanta/tfbraid/environments/aws-trial/deployment-branch-policies -f name=main -f type=branch
+   ```
+
+2. The subject of the token. Start the workflow with `do: subject`, approve it,
+   and read `sub` in the summary of the run. It should be the default of the
+   parameter `GitHubSubject` in `bootstrap.yaml`; if it differs, pass what was
+   printed in the next step.
+
+   ```bash
+   gh workflow run trial-aws -R yusukensanta/tfbraid -f do=subject
+   ```
+
+3. The stack in the AWS account. First see whether the account already has the
+   identity provider of GitHub, because it can have only one:
+
+   ```bash
+   aws iam list-open-id-connect-providers --query 'OpenIDConnectProviderList[?contains(Arn, `token.actions.githubusercontent.com`)].Arn' --output text
+   ```
+
+   If that prints nothing:
+
+   ```bash
+   aws cloudformation deploy --region ap-northeast-1 --stack-name tfbraid-trial \
+     --template-file e2e/trial/bootstrap.yaml --capabilities CAPABILITY_NAMED_IAM \
+     --parameter-overrides AlertEmail=<your address>
+   ```
+
+   If it prints an ARN, add `ExistingOIDCProviderArn=<that ARN>` to the
+   parameters. Add `GitHubSubject=<what step 2 printed>` if it differed.
+   Without `AlertEmail` there is no budget alarm.
+
+4. The account ID, as a variable of the environment:
+
+   ```bash
+   gh variable set TFBRAID_TRIAL_AWS_ACCOUNT_ID -R yusukensanta/tfbraid --env aws-trial \
+     --body "$(aws sts get-caller-identity --query Account --output text)"
+   ```
+
+## Run
+
+```bash
+gh workflow run trial-aws -R yusukensanta/tfbraid -f do=run -f engine=tofu
+```
+
+The job waits for your approval, runs for about ten minutes, and writes its
+steps to the summary of the run. It removes what it made, also when it fails.
+`do: sweep` removes whatever any earlier run left behind.
+
+## Take it down
+
+```bash
+aws cloudformation delete-stack --region ap-northeast-1 --stack-name tfbraid-trial
+```
+
+## By hand
+
+With credentials of the account in the environment, and the AWS CLI:
+
+```bash
+E2E_REAL_AWS=<account ID> e2e/aws.sh
+```
+
+The script refuses to run if the credentials belong to another account.

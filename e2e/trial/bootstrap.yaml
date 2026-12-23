@@ -1,0 +1,140 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  What the tfbraid trial on real AWS needs in an account: two roles that a
+  GitHub Actions job of one repository and one environment can take, and a
+  budget alarm. The trial itself makes and removes its buckets, queues, and
+  topics, all named tfbraid-trial-*. See e2e/trial/README.md.
+
+Parameters:
+  GitHubSubject:
+    Type: String
+    Default: "repo:yusukensanta@4034447/tfbraid@1501807006:environment:aws-trial"
+    Description: >-
+      The subject (sub) of the token that GitHub gives the job. Only a job with
+      exactly this subject can take the roles. The workflow trial-aws prints it
+      with "do: subject"; use what it prints.
+  ExistingOIDCProviderArn:
+    Type: String
+    Default: ""
+    Description: >-
+      An account has at most one identity provider for
+      token.actions.githubusercontent.com. If this account has one, give its
+      ARN; if empty, the stack creates it.
+  AlertEmail:
+    Type: String
+    Default: ""
+    Description: Where the budget alarm is sent. Empty means no budget.
+  MonthlyBudgetUSD:
+    Type: Number
+    Default: 5
+
+Conditions:
+  CreateProvider: !Equals [!Ref ExistingOIDCProviderArn, ""]
+  CreateBudget: !Not [!Equals [!Ref AlertEmail, ""]]
+
+Resources:
+  GitHubOIDC:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  # For applies: everything, but only on what is named tfbraid-trial-*.
+  ApplyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: tfbraid-trial-apply
+      Description: tfbraid trial, apply jobs. Full access to S3, SQS, and SNS resources named tfbraid-trial-*.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [CreateProvider, !Ref GitHubOIDC, !Ref ExistingOIDCProviderArn]
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubSubject
+      Policies:
+        - PolicyName: tfbraid-trial-apply
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: TrialResources
+                Effect: Allow
+                Action: ["s3:*", "sqs:*", "sns:*"]
+                Resource:
+                  - arn:aws:s3:::tfbraid-trial-*
+                  - arn:aws:s3:::tfbraid-trial-*/*
+                  - !Sub arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:tfbraid-trial-*
+                  - !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:tfbraid-trial-*
+              # Listing cannot be limited to names; the cleanup needs it to
+              # find what is left.
+              - Sid: ListToCleanUp
+                Effect: Allow
+                Action: ["s3:ListAllMyBuckets", "sqs:ListQueues", "sns:ListTopics"]
+                Resource: "*"
+
+  # For plans: reading only, because a plan runs code from the pull request.
+  PlanRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: tfbraid-trial-plan
+      Description: tfbraid trial, plan jobs. Read-only access to S3, SQS, and SNS resources named tfbraid-trial-*.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [CreateProvider, !Ref GitHubOIDC, !Ref ExistingOIDCProviderArn]
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GitHubSubject
+      Policies:
+        - PolicyName: tfbraid-trial-plan
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadTrialResources
+                Effect: Allow
+                Action: ["s3:Get*", "s3:List*", "sqs:Get*", "sqs:List*", "sns:Get*", "sns:List*"]
+                Resource:
+                  - arn:aws:s3:::tfbraid-trial-*
+                  - arn:aws:s3:::tfbraid-trial-*/*
+                  - !Sub arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:tfbraid-trial-*
+                  - !Sub arn:aws:sns:${AWS::Region}:${AWS::AccountId}:tfbraid-trial-*
+
+  Budget:
+    Type: AWS::Budgets::Budget
+    Condition: CreateBudget
+    Properties:
+      Budget:
+        BudgetName: tfbraid-trial
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUSD
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  ApplyRoleArn:
+    Value: !GetAtt ApplyRole.Arn
+  PlanRoleArn:
+    Value: !GetAtt PlanRole.Arn
+  Subject:
+    Value: !Ref GitHubSubject
