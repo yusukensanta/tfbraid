@@ -78,6 +78,11 @@ type Rule struct {
 	OneWay []string
 	// StoresData says that the type holds data which a delete loses.
 	StoresData bool
+	// ImportID is the template of the ID by which the engine imports an object
+	// of the type, with {attribute path} for the value of an attribute, such
+	// as "{bucket}/{key}". Empty means that an object is imported by the ID
+	// that the engine reported when it was created. Use FillImportID.
+	ImportID string
 }
 
 // RollbackClass returns the class of DESIGN.md 13.8 for one planned action on

@@ -739,6 +739,13 @@ makes once it has read the real objects again:
   event for it;
 - `in_doubt` for what recover reports as IN_DOUBT, whatever the plan says.
 
+Where recover looked for the object of a create without a recorded end and
+got a certain answer (13.7), that answer stands in for what the journal
+lacks. An object that exists counts as the end of the create, so the outcome
+is `applied`. One that does not exist counts as a create that never began: the
+outcome is `not_started`, or `failed` for a replacement whose delete ran,
+which is one half of a replacement. The journal itself keeps what it has.
+
 If the plan cannot be made, the journal decides alone, as it does for an apply:
 a start without an end is then `in_doubt`. The journal of a retried transaction
 has the events of every attempt, so an error of an earlier attempt counts as
@@ -837,6 +844,11 @@ rules:
       - { attributes: [zone_id, name, type], as: aws_route53_record, mode: w }
   - type: aws_iam_role
     natural_key: [name]          # two creates with one name collide
+    import_id: "{name}"          # and recover finds a role by its name
+  - type: aws_iam_role_policy_attachment
+    touches:
+      - { attribute: role, as: aws_iam_role, mode: c }
+    import_id: "{role}/{policy_arn}"   # its id is not what it is imported by
   - type: aws_s3_bucket
     natural_key: [bucket]
     stores_data: true            # a delete loses what the bucket holds
@@ -856,12 +868,40 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
 | `one_way` | Attributes whose update cannot be undone. An update that changes one of them, or may change one, is irreversible |
 | `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
+| `import_id` | The ID by which the engine imports an object of the type, as a template: `{path}` stands for the value of the attribute at that path, and everything else is taken as written, as in `"{name}"` or `"{bucket}/{key}"`. `recover` imports by it (13.7). Without the field an object is imported by the ID that the apply reported for it |
 
 An attribute path is names joined by dots, with a number for an element of a
 list: `vpc_id`, `vpc_config.0.vpc_id`. A path must fit the planned object of
 the type. If the object has no attribute of that name, or has an object where
 the path ends, the write gets no keys and the change takes the whole state
 (13.5): a mistyped path must not pass for a parent that is not set.
+
+**The import ID** is for `recover` alone (13.7), which uses it in two ways.
+An object that an apply created is imported by the template of its type
+instead of the ID in the journal, because many types are not imported by
+their `id`. And for a type that has a `natural_key` too, the template is how
+recover looks for an object whose creation was cut off. The two fields
+together say more than either: that an object which the import ID finds is
+the only one with these values, so it is the one that the create was to make.
+Both must therefore come from what the provider documents for the type: the
+natural key is what the cloud keeps unique, and the import ID finds an object
+by exactly that.
+
+The template is filled in with the values that a plan of the applied
+configuration has for the object, and with the ID from the journal for the
+attribute that the journal names, which is `id` for nearly every type and
+which no plan knows before the object exists. Only a single value that is
+there can stand in a template. A value that the plan does not know, that it
+marks sensitive, or that is null or empty, an attribute that the planned
+object does not have, and a list or an object leave the template unfilled,
+and what recover then does is in 13.7. A template has no way to write a
+brace as text, and it must name at least one attribute: without one, every
+object of the type would have the same ID, which is what a forgotten pair of
+braces looks like.
+
+The field does not change the version of the format. It is optional, and an
+older tfbraid refuses a file that has it, as it refuses every field that it
+does not know.
 
 How an entry becomes a key is in 13.5. Two things follow from it for whoever
 writes rules. `attributes` with one path means the same as `attribute`. And
@@ -905,7 +945,11 @@ that the repository does not name keep the built-in rule.
 The file is read strictly. An unknown field, a field written twice, a second
 rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
 and a `version` other than 1 are errors that name the line and the rule, and
-the command stops. Skipping a mistyped line, or falling back to the built-in
+the command stops. So is an `import_id` that cannot be read as a template:
+one that is empty or names no attribute, an empty placeholder, something
+other than an attribute path between the braces, a brace that is not closed
+or closes nothing, a dollar sign before a brace, as the configuration
+language writes an expression, and a control character. Skipping a mistyped line, or falling back to the built-in
 policy, would drop a check that the repository relies on without anyone
 noticing. A change of the format that an older tfbraid would misread gets a new
 version number, so that it refuses the file instead.
@@ -946,6 +990,9 @@ here; what a plan reads is layer 2.
 - The natural key is claimed for every write and not only for a create: an
   update or a delete of the object that has a name must meet a create of that
   name.
+- The natural key has a second use, in `recover` (13.7): because at most one
+  object has its values, an object that is found by them is the one that an
+  interrupted create was to make.
 
 **What the plan does not tell.** A missing key is a conflict that nobody finds,
 so where a key cannot be made, the change takes the whole state (`*`), with a
@@ -1276,16 +1323,89 @@ output **[A8b, A8c]**. If it would change one, another transaction is still in
 flight and will settle the output when it lands. Then release.
 
 **Recover.** The private state of a lost process is gone, so `recover` works
-from the journal and from reality, and changes no real resource. In a private
+from the journal and from reality, and changes no real resource: it reads
+objects again and imports them, and an import only reads. In a private
 workspace with the configuration that was applied, it reads the written
 instances that the state knows again, which covers updates and deletes whether
-they finished or not; imports each object whose creation ended, by the ID in the
-journal; and commits the result like an apply. A creation without a recorded
-end, or an import that the provider refuses, is IN_DOUBT: the transaction stays
-QUARANTINED and a person decides. Otherwise it becomes COMMITTED if a plan of
-its writes has nothing left to do, and PARTIAL if a retry has to finish it.
-Recover takes the transaction over first, so that the lost process, should it
-only be slow, cannot record an end later.
+they finished or not; imports each object whose creation ended; and commits
+the result like an apply. A creation without a recorded end that recover
+cannot settle, or an import that the provider refuses, is IN_DOUBT: the
+transaction stays QUARANTINED and a person decides. Otherwise it becomes
+COMMITTED if a plan of its writes has nothing left to do, and PARTIAL if a
+retry has to finish it. Recover takes the transaction over first, so that the
+lost process, should it only be slow, cannot record an end later.
+
+An object whose creation ended is imported by the ID in the journal, or, if
+the rule of its type has an `import_id` (13.4), by that template. The policy
+is the one that the change was planned with: that of its base commit (13.5).
+The planned values come from one plan of the written addresses whose type has
+a template, made in the private workspace without a refresh, and only when a
+value is needed that the journal does not have. If the template
+cannot be filled in, the object is IN_DOUBT: its type is not imported by the
+journalled ID, so that one is not tried in its place.
+
+**A creation without a recorded end** may have left an object, and nothing
+knows its ID. Recover looks for it if the rule of the type has both a
+`natural_key` and an `import_id`: the first says that at most one object has
+these values, the second how to find it. It fills in the template from the
+planned values and tries the import in the private workspace.
+- The import succeeds: the object exists. It is committed with the other
+  instances, and the address is not in doubt.
+- The engine says that there is no such object: the create did not happen.
+  The address is not in doubt and stays out of the state, and a retry creates
+  the object.
+- Anything else is IN_DOUBT, as without the rule, and the report says what
+  stood in the way. Recover never guesses.
+
+"No such object" is read narrowly. Terraform and OpenTofu, from 1.6 to the
+newest tested, end such an import with status 1 and exactly one error, headed
+"Cannot import non-existent remote object": the provider has prepared the
+import and then, reading the object, found none. Only that counts, and the
+text below the heading, which differs between versions, is not read. A second
+error beside it, another status, and a provider that reports a missing object
+in words of its own are failures like any other, and say nothing about
+whether the object exists.
+
+These stay IN_DOUBT:
+- A type whose rule lacks one of the two fields, or that has no rule.
+- A template that cannot be filled in (13.4), a plan that cannot be made or
+  that does not create the resource, and an import that fails for any other
+  reason.
+- A creation that was reported as failed, unless the state has its object,
+  marked. Such an object can be incomplete. The engine marks it for
+  replacement in its own state, and an import would bring it back without the
+  mark.
+- An end in the journal that tells no ID, for an object that is then not
+  found. The journal says that it exists, so recover is looking in the wrong
+  place, such as another account or region.
+- An object that is found and whose `id` the state already has at another
+  address of the same type. It existed before the create and belongs there.
+  It was imported into the private state only, and is not committed.
+- An address at which the state has an object, unless every part of that
+  object's natural key has the planned value. Then it is the object of that
+  name, and nothing is in doubt: this is how a second run of recover finds
+  what the first one imported, and how a replacement is settled for a type
+  whose ID is its name. An old object that waits for its replacement has
+  another name and stays in doubt.
+
+What this relies on, and where it ends:
+- The engine and the provider are believed. If recover runs with other
+  credentials or another region than the apply, or reads so soon after the
+  create that the cloud does not show the object yet, it is told that nothing
+  exists. The retry then creates the object again, and the natural key is
+  what stops a second one: the cloud refuses the create, and the transaction
+  ends PARTIAL with nothing overwritten. That is why the import ID alone is
+  not enough to look.
+- An object of that name that existed before the apply, in no state, is
+  taken for the one that was created. The create would have failed on it; the
+  retry now changes it to what the configuration says. A person who looks has
+  the same question to answer, and can see who made the object.
+- An import ID holds planned values, so it is given to the engine and to
+  nothing else (13.10). A sensitive value never enters one. What the engine
+  prints when such an import fails names the ID, so the report has only the
+  command and its status.
+- The answer is not written to the journal. A later run of recover asks
+  again.
 
 An apply whose push of the state is refused for good ends the same way, on
 purpose: its private state has every attribute of what it wrote, secrets
@@ -1313,8 +1433,8 @@ doubt, and then releases; `recover -show` only reads.
 | Failure | Detected by | Result |
 |---|---|---|
 | Crash before APPLYING | lease expiry | released automatically |
-| Crash during apply | lease expiry | QUARANTINED; `recover` refreshes journalled IDs, commits, then records how each write went |
-| Create started, no result journalled | `recover` | IN_DOUBT: look up by natural key, else ask a human. Never re-create blindly |
+| Crash during apply | lease expiry | QUARANTINED; `recover` reads the written instances again, imports what was created, commits, then records how each write went |
+| Create started, no result journalled | `recover` | Looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
 | Provider error | exit status | PARTIAL; retry or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
@@ -1477,7 +1597,7 @@ and unknown types exclusive per type. A person switches it back.
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
-| Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
+| Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. No copy is made, also not when the shared state cannot be written (13.7). A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
@@ -1687,7 +1807,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |
 | `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover, reconcile | the above |
 | `internal/report` | JSON report, PR comment | — |
-| `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); pure | footprint |
+| `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); the import ID of a type (13.4); pure | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |
 | `e2e/` | end-to-end test against an AWS emulator | the binary |
 

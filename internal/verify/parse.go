@@ -118,7 +118,7 @@ func quoteIfNeeded(s string) string {
 
 func parseRule(n *yaml.Node, at string) (Rule, error) {
 	var r Rule
-	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data")
+	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id")
 	if err != nil {
 		return r, err
 	}
@@ -159,6 +159,14 @@ func parseRule(n *yaml.Node, at string) (Rule, error) {
 	if v := f["stores_data"]; v != nil {
 		if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!bool" || v.Decode(&r.StoresData) != nil {
 			return r, fail(v, at+": stores_data", "must be true or false")
+		}
+	}
+	if v := f["import_id"]; v != nil {
+		if r.ImportID, err = str(v, at+": import_id"); err != nil {
+			return r, err
+		}
+		if _, err := template(r.ImportID); err != nil {
+			return r, fail(v, at+": import_id", "%v", err)
 		}
 	}
 	return r, nil

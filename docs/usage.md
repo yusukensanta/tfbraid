@@ -229,6 +229,24 @@ are reversible, and a replace and a delete are lossy.
     rollback: { delete: irreversible }
 ```
 
+A rule can also say by which ID an object of a type is imported, where that is
+not the `id` that an apply reports. `tfbraid recover` needs it for what a job
+that died had created, and, together with `natural_key`, it lets recover look
+for an object whose creation was cut off ("A job that died", below):
+
+```yaml
+  - type: aws_iam_role
+    natural_key: [name]
+    import_id: "{name}"            # {attribute} stands for its planned value
+  - type: aws_s3_object
+    import_id: "{bucket}/{key}"
+```
+
+Write both fields only from what the provider documents for the type: the
+natural key must be what the cloud keeps unique, and the import ID must find
+an object by exactly that. Recover takes an object that it finds this way for
+the one that the job was creating.
+
 When a rule names a value that the plan cannot give, the change takes the
 whole state for itself, and the reason is on the key `*` of the footprint. That
 happens when the value is sensitive, when the type has no such attribute, and
@@ -294,7 +312,7 @@ the configuration sets.
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state. Nothing of the state was kept on disk | `tfbraid recover <tx>` once the backend works again and the lease has run out; see [A job that died](#a-job-that-died) |
-| 4, `IN_DOUBT` | a resource may exist that the state does not know | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 4, `IN_DOUBT` | a resource may exist that the state does not know, and recover could not find out | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration or the resource: see [Reconcile](#reconcile) |
 
 ### Resources that were changed outside tfbraid
@@ -348,13 +366,26 @@ tfbraid recover <tx>
 
 `tfbraid status` shows the transaction. Recover changes no real resource. It
 reads the resources of the transaction again, which covers updates and deletes,
-and imports what was created by the ID that the apply recorded. Then the
-transaction is COMMITTED, or PARTIAL if the change was not applied completely;
-applying the pull request again finishes it without creating anything twice.
+and imports what was created: by the ID that the apply recorded, or by the
+`import_id` of the rule for its type, if there is one. Then the transaction is
+COMMITTED, or PARTIAL if the change was not applied completely; applying the
+pull request again finishes it without creating anything twice.
 
-One case is left to a person: a resource whose creation began and has no
-recorded end. It may exist, and nothing knows its ID. Recover reports it as
-`IN_DOUBT` and keeps the reservation, so that nobody creates it a second time.
+One case is special: a resource whose creation began and has no recorded end.
+It may exist, and nothing knows its ID. If the rule for its type has both a
+`natural_key` and an `import_id`, recover looks for the object by the planned
+values. One that exists is imported. If the engine says that there is no such
+object, the creation did not happen, and applying the pull request again
+creates it. Run recover with the credentials and the region of the apply: it
+believes what the provider tells it.
+
+Everything else is left to a person: a type without such a rule, a value of
+the import ID that the plan does not know or marks sensitive, an import that
+fails for another reason, and a creation that was reported as failed. Recover
+reports the resource as `IN_DOUBT`, says what stood in the way, and keeps the
+reservation, so that nobody creates the object a second time. Look for it,
+import or delete what you find, and release the transaction with
+`tfbraid recover -release <tx>`.
 
 Recover also writes into the log how each write of the transaction went. If
 the coordinator cannot store that, recover ends with an error that says so.

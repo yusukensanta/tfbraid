@@ -158,7 +158,7 @@ func TestRecoveredWrites(t *testing.T) {
 	// The plan after the recovery covered all but t.other.
 	left := map[string]rest{"t.created": restNone, "t.creating": restSome, "t.failed": restSome, "t.kept": restSome, "t.updated": restNone}
 	input := slices.Clone(records)
-	got := recovered(records, events, after, left, []string{"t.creating"})
+	got := recovered(records, events, after, left, []string{"t.creating"}, nil)
 	want := []coord.Write{
 		{Address: "t.created", Action: "create", AfterDigest: "c1", RollbackClass: "reversible", Outcome: "applied"},
 		{Address: "t.creating", Action: "create", RollbackClass: "reversible", Outcome: "in_doubt"},
@@ -176,11 +176,40 @@ func TestRecoveredWrites(t *testing.T) {
 	// What recover leaves to a person is in doubt even if a plan finds nothing
 	// to do there, as when an object exists beside the one in the state.
 	left["t.creating"] = restNone
-	if got := recovered(records, events, after, left, []string{"t.creating"}); got[1].Outcome != "in_doubt" {
+	if got := recovered(records, events, after, left, []string{"t.creating"}, nil); got[1].Outcome != "in_doubt" {
 		t.Errorf("got %+v", got[1])
 	}
+	// Recover looked for the object of a create without a recorded end. One
+	// that exists stands for the end, whether the plan has something left to
+	// do there or not; one that does not exist means that nothing began.
+	for _, l := range []rest{restNone, restSome, restUnknown} {
+		left["t.creating"] = l
+		if got := recovered(records, events, after, left, nil, map[string]bool{"t.creating": true}); got[1].Outcome != "applied" {
+			t.Errorf("found, left %d: %+v", l, got[1])
+		}
+	}
+	for _, l := range []rest{restSome, restUnknown} {
+		left["t.creating"] = l
+		if got := recovered(records, events, after, left, nil, map[string]bool{"t.creating": false}); got[1].Outcome != "not_started" {
+			t.Errorf("not found, left %d: %+v", l, got[1])
+		}
+	}
+	// A replacement whose delete ran and whose create did not happen is one
+	// half of a replacement, not a write that never began.
+	half := []coord.Write{{Address: "t.r", Action: "replace", BeforeDigest: "r0", RollbackClass: "lossy"}}
+	halfEvents := []coord.Event{e("apply_start", "t.r"), e("apply_complete", "t.r"), e("apply_start", "t.r")}
+	if got := recovered(half, halfEvents, nil, map[string]rest{"t.r": restSome}, nil, map[string]bool{"t.r": false}); got[0].Outcome != "failed" {
+		t.Errorf("deleted and not created: %+v", got[0])
+	}
+	if got := recovered(half, halfEvents, map[string]string{"t.r": "r1"}, map[string]rest{"t.r": restNone}, nil, map[string]bool{"t.r": true}); got[0].Outcome != "applied" {
+		t.Errorf("deleted and created: %+v", got[0])
+	}
+	// What recover leaves to a person stays in doubt whatever was found.
+	if got := recovered(records, events, after, left, []string{"t.creating"}, map[string]bool{"t.creating": true}); got[1].Outcome != "in_doubt" {
+		t.Errorf("found and in doubt: %+v", got[1])
+	}
 	// Without a plan, what began and has no end stays in doubt.
-	if got := recovered(records, events, after, nil, nil); got[1].Outcome != "in_doubt" || got[5].Outcome != "in_doubt" ||
+	if got := recovered(records, events, after, nil, nil, nil); got[1].Outcome != "in_doubt" || got[5].Outcome != "in_doubt" ||
 		got[0].Outcome != "applied" || got[2].Outcome != "failed" || got[3].Outcome != "not_started" {
 		t.Errorf("without a plan: %+v", got)
 	}

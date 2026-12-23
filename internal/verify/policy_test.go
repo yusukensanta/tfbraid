@@ -450,7 +450,10 @@ func TestDesignExample(t *testing.T) {
 
 	want := []Rule{
 		{Type: "aws_db_instance", OneWay: []string{"engine_version"}, Rollback: map[string]Class{"delete": Irreversible, "replace": Irreversible}},
-		{Type: "aws_iam_role", NaturalKey: []string{"name"}},
+		{Type: "aws_iam_role", NaturalKey: []string{"name"}, ImportID: "{name}"},
+		{Type: "aws_iam_role_policy_attachment", Touches: []Touch{
+			{Attributes: []string{"role"}, As: "aws_iam_role", Mode: footprint.Change},
+		}, ImportID: "{role}/{policy_arn}"},
 		{Type: "aws_route53_record", Touches: []Touch{
 			{Attributes: []string{"zone_id"}, As: "aws_route53_zone", Mode: footprint.Change},
 			{Attributes: []string{"zone_id", "name", "type"}, As: "aws_route53_record", Mode: footprint.Write},
@@ -469,7 +472,7 @@ func TestDesignExample(t *testing.T) {
 		t.Errorf("the example of DESIGN.md 13.4:\n got %+v\nwant %+v", got, want)
 	}
 	// The example shows every field of the format.
-	for _, field := range []string{"version", "rules", "type", "touches", "attribute", "attributes", "as", "mode", "natural_key", "rollback", "one_way", "stores_data"} {
+	for _, field := range []string{"version", "rules", "type", "touches", "attribute", "attributes", "as", "mode", "natural_key", "rollback", "one_way", "stores_data", "import_id"} {
 		if !strings.Contains(example, field+":") {
 			t.Errorf("the example of DESIGN.md 13.4 does not show the field %s", field)
 		}

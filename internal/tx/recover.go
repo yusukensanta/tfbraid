@@ -9,15 +9,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	tfjson "github.com/hashicorp/terraform-json"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 // RecoverOptions says which transaction to recover.
@@ -49,6 +52,9 @@ type journalled struct {
 	started bool
 	// A create that ended tells the ID of the new object.
 	idKey, id string
+	// created: the last create has an end without an error, so its object
+	// exists, whether the end tells an ID or not.
+	created bool
 	// doubt: a create began and no end is recorded, so an object may exist that
 	// nothing knows the ID of.
 	doubt bool
@@ -67,10 +73,10 @@ func journal(events []coord.Event) map[string]journalled {
 		case e.Type == "apply_start":
 			j.started = true
 			if e.Action == "create" {
-				j.doubt, j.errored = true, false
+				j.doubt, j.errored, j.created = true, false, false
 			}
 		case e.Type == "apply_complete" && e.Action == "create":
-			j.idKey, j.id, j.doubt = e.IDKey, e.IDValue, e.IDValue == ""
+			j.idKey, j.id, j.doubt, j.created = e.IDKey, e.IDValue, e.IDValue == "", true
 		case e.Type == "apply_errored" && e.Action == "create":
 			// It can leave an object behind, too. Its ID is only in the state
 			// of the process that applied.
@@ -88,9 +94,12 @@ func journal(events []coord.Event) map[string]journalled {
 //
 //   - What the state knows is read again, which covers updates and deletes,
 //     finished or not.
-//   - What was created with a recorded ID is imported.
-//   - A create without a recorded end is left to a person: the object may
-//     exist, and creating it again blindly could make a second one.
+//   - What was created with a recorded ID is imported, by that ID or by the
+//     one that the policy gives for its type.
+//   - A create without a recorded end is looked for, if the policy tells how:
+//     by the name that the configuration gives the object. Otherwise, and
+//     whenever that gives no certain answer, it is left to a person: the
+//     object may exist, and creating it again blindly could make a second one.
 //
 // Then it says in the log how each write went (DESIGN.md 13.3), and the
 // transaction becomes COMMITTED if the plan of its change has nothing left to
@@ -186,6 +195,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err != nil {
 		return rep, fmt.Errorf("the commits of the transaction are needed (for a pull request: git fetch origin pull/N/head): %w", err)
 	}
+	// The rules that the change was planned with: those of its base commit.
+	policy, err := policyAt(ctx, repo, tx.BaseSHA)
+	if err != nil {
+		return rep, err
+	}
 	shared, err := engine.Open(ctx, opt.Engine, opt.Dir)
 	if err != nil {
 		return rep, err
@@ -239,8 +253,18 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	}
 	crash("recover:refreshed")
 
-	// 2. What was created: import it by the recorded ID.
+	// 2. What was created: import it, by the recorded ID or by the one that
+	// the policy gives for the type. What may have been created: look for it.
+	look := &lookup{ctx: ctx, logf: logf, head: head, policy: policy, ours: ours, before: inState}
+	look.plan = sync.OnceValues(func() (*tfjson.Plan, error) {
+		plan, err := planAndShow(ctx, head, filepath.Join(tmp, "lookup.plan"), engine.PlanOptions{Targets: look.templated(written)})
+		if err != nil {
+			logf("warning: could not plan the change to learn the values that its objects are imported by: %s", firstLine(err))
+		}
+		return plan, err
+	})
 	var doubt, notes []string
+	found := map[string]bool{}
 	for _, a := range written {
 		j := known[a]
 		current, exists, err := state.Attribute(ours(), a, j.idKey)
@@ -256,8 +280,18 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 		switch {
 		case j.doubt && !(j.errored && tainted):
-			doubt = append(doubt, a)
-			notes = append(notes, a+": its creation began and no end is recorded")
+			switch seen, why := look.forDoubt(a, j, slices.Contains(after, a)); seen {
+			case imported:
+				touched = append(touched, a)
+				found[a] = true
+			case held:
+				found[a] = true
+			case absent:
+				found[a] = false
+			default:
+				doubt = append(doubt, a)
+				notes = append(notes, a+": its creation began and no end is recorded"+why)
+			}
 		case j.id == "" || exists && current == j.id:
 			// Nothing was created, or the state has it.
 		case slices.Contains(after, a):
@@ -266,10 +300,16 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			doubt = append(doubt, a)
 			notes = append(notes, fmt.Sprintf("%s: the new object %s exists beside the one in the state", a, j.id))
 		default:
-			logf("importing %s", a)
-			if err := head.Import(ctx, a, j.id); err != nil {
+			id, err := look.importID(a, j)
+			if err != nil {
 				doubt = append(doubt, a)
-				notes = append(notes, fmt.Sprintf("%s: the object %s was created but could not be imported: %s", a, j.id, firstLine(err)))
+				notes = append(notes, fmt.Sprintf("%s: the object %s was created, but the ID that its type is imported by could not be made: %v", a, j.id, err))
+				continue
+			}
+			logf("importing %s", a)
+			if err := head.Import(ctx, a, id); err != nil {
+				doubt = append(doubt, a)
+				notes = append(notes, fmt.Sprintf("%s: the object %s was created but could not be imported: %s", a, j.id, look.failure(a, err)))
 				continue
 			}
 			touched = append(touched, a)
@@ -306,7 +346,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// The state is safe by now. Without this record the log would be silent
 	// about a transaction that looks finished, so a failure stops here, and
 	// recover is run again.
-	if err := opt.recordRecovered(ctx, key, tx, events, committed, left, doubt); err != nil {
+	if err := opt.recordRecovered(ctx, key, tx, events, committed, left, doubt, found); err != nil {
 		return rep, fmt.Errorf("the state is recovered, but how the writes of transaction %s went could not be recorded. Run recover again: %w", tx.ID, err)
 	}
 	crash("recover:recorded")
@@ -340,13 +380,223 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	return rep, nil
 }
 
+// sighting is what looking for the object of a create without a recorded end
+// gave.
+type sighting int
+
+const (
+	// unsure: nothing certain. A person has to look.
+	unsure sighting = iota
+	// held: the state has the object that the configuration names.
+	held
+	// imported: the object exists, and the private state has it now.
+	imported
+	// absent: there is no such object, so the create did not happen.
+	absent
+)
+
+// lookup finds real objects for recover by what the policy says about their
+// type (DESIGN.md 13.4, 13.7): the ID that the type is imported by, made from
+// planned values, and for a create without a recorded end the natural key,
+// which says that at most one object has those values.
+//
+// The values come from a plan of the configuration that was applied, in the
+// private workspace. They go into the import ID, which goes to the engine and
+// nowhere else: not into the log, a report, or a message.
+type lookup struct {
+	ctx    context.Context
+	logf   func(format string, args ...any)
+	head   *engine.Dir
+	policy *verify.Policy
+	ours   func() []byte
+	// before are the addresses that the state had before recover imported
+	// anything.
+	before []string
+	// plan makes the plan when the first value is asked for: most transactions
+	// need none.
+	plan func() (*tfjson.Plan, error)
+}
+
+// typeOf returns the resource type of the instance at an address, or "".
+func typeOf(address string) string {
+	tokens, err := footprint.SplitAddress(address)
+	if n := len(tokens); err == nil && n > 0 && strings.HasPrefix(tokens[n-1], "[") {
+		tokens = tokens[:n-1]
+	}
+	if err != nil || len(tokens) < 2 {
+		return ""
+	}
+	return tokens[len(tokens)-2]
+}
+
+// templated returns the addresses whose type the policy gives an import ID.
+func (l *lookup) templated(addresses []string) []string {
+	var out []string
+	for _, a := range addresses {
+		if rule, _ := l.policy.Rule(typeOf(a)); rule.ImportID != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// change returns what the plan says about the current object at an address.
+func (l *lookup) change(address string) (*tfjson.Change, error) {
+	plan, err := l.plan()
+	if err != nil {
+		return nil, errors.New("the change could not be planned")
+	}
+	for _, rc := range plan.ResourceChanges {
+		if rc.Address == address && rc.Mode == tfjson.ManagedResourceMode && rc.DeposedKey == "" && rc.Change != nil {
+			return rc.Change, nil
+		}
+	}
+	return nil, errors.New("a plan of the change does not have the resource")
+}
+
+// importID returns the ID to import the object at an address by: the one that
+// the journal has, or for a type with a template the template filled in. An
+// attribute that the journal tells comes from there, because the plan cannot
+// know it before the object exists. All others are planned values.
+func (l *lookup) importID(address string, j journalled) (string, error) {
+	rule, _ := l.policy.Rule(typeOf(address))
+	if rule.ImportID == "" {
+		return j.id, nil
+	}
+	return rule.FillImportID(func(attribute string) (string, error) {
+		if attribute == j.idKey && j.id != "" {
+			return j.id, nil
+		}
+		change, err := l.change(address)
+		if err != nil {
+			return "", fmt.Errorf("has no value to take: %w", err)
+		}
+		if !change.Actions.Create() {
+			return "", errors.New("has no value to take: a plan of the change does not create the resource")
+		}
+		return verify.Value(change.After, change.AfterUnknown, change.AfterSensitive, attribute)
+	})
+}
+
+// failure says why an import failed, for a report. What the engine printed
+// names the ID that it was asked for, so for an ID that was made from planned
+// values only the command and how it ended are told.
+func (l *lookup) failure(address string, err error) string {
+	if rule, _ := l.policy.Rule(typeOf(address)); rule.ImportID == "" {
+		return firstLine(err)
+	}
+	var failed *engine.Error
+	if errors.As(err, &failed) {
+		return fmt.Sprintf("%s: %v", failed.Command, failed.Err)
+	}
+	return "the import failed"
+}
+
+// forDoubt looks for the object of a create that has no usable end in the
+// journal. exists says whether the state has an object at the address. Only
+// a certain answer counts; why says, for the report, what stood in the way of
+// one, and holds no value of the resource.
+func (l *lookup) forDoubt(address string, j journalled, exists bool) (seen sighting, why string) {
+	rule, _ := l.policy.Rule(typeOf(address))
+	switch {
+	case len(rule.NaturalKey) == 0 || rule.ImportID == "":
+		// Nothing says that at most one object has these values, or how to
+		// find it.
+		return unsure, ""
+	case j.errored:
+		// A create that failed can leave an object that is not complete. The
+		// engine marks it for replacement in its state, and an import would
+		// bring it back without the mark.
+		return unsure, ""
+	}
+	doubtful := func(format string, args ...any) (sighting, string) {
+		return unsure, ", and looking for the object gave no certain answer: " + fmt.Sprintf(format, args...)
+	}
+	if exists {
+		// As after an earlier run of recover that found it, or when the ID of
+		// the type is its name.
+		change, err := l.change(address)
+		if err == nil {
+			err = named(change, rule)
+		}
+		if err != nil {
+			return doubtful("the state has an object at the address, and %v", err)
+		}
+		return held, ""
+	}
+	id, err := l.importID(address, journalled{})
+	if err != nil {
+		return doubtful("the ID that its type is imported by could not be made: %v", err)
+	}
+	l.logf("looking for %s, whose creation has no recorded end", address)
+	switch err := l.head.Import(l.ctx, address, id); {
+	case errors.Is(err, engine.ErrNoObject) && j.created:
+		return doubtful("the journal has the end of its creation, and no object was found. Does recover run with the account and region of the apply?")
+	case errors.Is(err, engine.ErrNoObject):
+		l.logf("%s does not exist: its creation did not happen", address)
+		return absent, ""
+	case err != nil:
+		return doubtful("%s", l.failure(address, err))
+	}
+	if other := l.twice(address); other != "" {
+		// The private state has it at both addresses now. Only what is
+		// committed counts, and this address is not.
+		return doubtful("the object that was found is in the state already, as %s", other)
+	}
+	l.logf("%s exists: it is imported", address)
+	return imported, ""
+}
+
+// named checks that the object which a plan finds in the state at an address
+// is the one that the configuration names: every part of the natural key has
+// the value that is planned. The natural key is what at most one object has,
+// so no second object can be behind the create. The error holds no value.
+func named(change *tfjson.Change, rule verify.Rule) error {
+	for _, attribute := range rule.NaturalKey {
+		have, err := verify.Value(change.Before, nil, change.BeforeSensitive, attribute)
+		if err != nil {
+			return fmt.Errorf("its %s %w", attribute, err)
+		}
+		want, err := verify.Value(change.After, change.AfterUnknown, change.AfterSensitive, attribute)
+		if err != nil {
+			return fmt.Errorf("the planned %s %w", attribute, err)
+		}
+		if have != want {
+			return fmt.Errorf("its %s is not the planned one", attribute)
+		}
+	}
+	return nil
+}
+
+// twice returns another address at which the state already had the object
+// that was just imported at address, or "". Such an object existed before the
+// create: it is someone else's, and one object must not be at two addresses.
+func (l *lookup) twice(address string) string {
+	ours := l.ours()
+	id, ok, err := state.Attribute(ours, address, "id")
+	if err != nil || !ok || id == "" {
+		return ""
+	}
+	for _, other := range l.before {
+		if other == address || typeOf(other) != typeOf(address) {
+			continue
+		}
+		if have, ok, _ := state.Attribute(ours, other, "id"); ok && have == id {
+			return other
+		}
+	}
+	return ""
+}
+
 // recordRecovered completes the records of what the transaction writes
 // (DESIGN.md 13.3) with what recover found: for each address a digest of what
-// the committed state has there, and how its write went. It writes at the
+// the committed state has there, and how its write went. found says of the
+// creates without a recorded end that recover looked for whether their object
+// exists. It writes at the
 // epoch that recover took the transaction over with, so the process that lost
 // the transaction cannot replace it. A transaction without records gets none:
 // nothing knows what was there before it.
-func (opt RecoverOptions) recordRecovered(ctx context.Context, key []byte, tx registry.Tx, events []coord.Event, committed []byte, left map[string]rest, doubt []string) error {
+func (opt RecoverOptions) recordRecovered(ctx context.Context, key []byte, tx registry.Tx, events []coord.Event, committed []byte, left map[string]rest, doubt []string, found map[string]bool) error {
 	earlier, err := opt.Coordinator.Writes(ctx, tx.ID)
 	if err != nil || len(earlier) == 0 {
 		return err
@@ -359,7 +609,7 @@ func (opt RecoverOptions) recordRecovered(ctx context.Context, key []byte, tx re
 	if err != nil {
 		return err
 	}
-	return opt.Coordinator.RecordWrites(ctx, tx.ID, tx.Epoch, recovered(earlier, events, after, left, doubt))
+	return opt.Coordinator.RecordWrites(ctx, tx.ID, tx.Epoch, recovered(earlier, events, after, left, doubt, found))
 }
 
 // recordReleased completes the records before a person's release ends the
