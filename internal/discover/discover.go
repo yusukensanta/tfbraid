@@ -540,3 +540,55 @@ func (w *walker) ref(inst []string, r Ref) {
 		w.reads[footprint.AddrAttr(address, attribute)] = true
 	}
 }
+
+// OutputTargets returns the resources that the root outputs depending on the
+// written addresses read. A plan limited to them, without refresh, brings those
+// outputs up to date (DESIGN.md 13.7). instances are the addresses in the
+// state.
+func OutputTargets(cfg Config, instances, written []string) ([]string, error) {
+	var claims []footprint.Claim
+	for _, address := range written {
+		claims = append(claims, footprint.Claim{Key: footprint.Addr(address), Mode: footprint.Write})
+	}
+	writes, err := footprint.New(claims)
+	if err != nil {
+		return nil, err
+	}
+	w := walker{cfg: cfg, known: map[string]bool{}}
+	for _, address := range instances {
+		inst, _, err := splitAddress(address)
+		if err != nil {
+			return nil, err
+		}
+		for i := range inst {
+			w.known[strings.Join(inst[:i+1], ".")] = true
+		}
+	}
+	targets := map[string]bool{}
+	root := cmp.Or(cfg[""], &Module{})
+	for key, sym := range root.Symbols {
+		if !strings.HasPrefix(key, "output.") {
+			continue
+		}
+		w.reads, w.seen = map[footprint.Key]bool{}, map[string]bool{}
+		w.follow(nil, key, sym)
+		var reads []footprint.Claim
+		for k := range w.reads {
+			reads = append(reads, footprint.Claim{Key: k, Mode: footprint.Read})
+		}
+		reading, err := footprint.New(reads)
+		if err != nil {
+			return nil, err
+		}
+		if len(footprint.Conflicts(reading, writes)) == 0 {
+			continue
+		}
+		for k := range w.reads {
+			if address, ok := strings.CutPrefix(string(k), "addr:"); ok {
+				address, _, _ = strings.Cut(address, "#")
+				targets[address] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(targets)), nil
+}

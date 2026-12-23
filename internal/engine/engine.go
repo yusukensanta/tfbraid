@@ -40,6 +40,10 @@ var (
 	}
 )
 
+// lockTimeout makes commands wait for the state lock. Transactions take it
+// only for a push, so the wait is short.
+const lockTimeout = "-lock-timeout=5m"
+
 // ErrUnsupported means that the binary is too old or not an engine we know.
 var ErrUnsupported = errors.New("unsupported engine")
 
@@ -168,7 +172,7 @@ func (d *Dir) Plan(ctx context.Context, out string, opt PlanOptions) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	args := []string{"-json", "-out=" + out, fmt.Sprintf("-refresh=%t", opt.Refresh)}
+	args := []string{"-json", "-out=" + out, fmt.Sprintf("-refresh=%t", opt.Refresh), lockTimeout}
 	for _, t := range opt.Targets {
 		args = append(args, "-target="+t)
 	}
@@ -224,7 +228,7 @@ func (d *Dir) Apply(ctx context.Context, plan string, event func(ApplyEvent)) er
 		if event != nil && json.Unmarshal(line, &m) == nil && strings.HasPrefix(m.Type, "apply_") && m.Hook.Resource.Addr != "" {
 			event(ApplyEvent{m.Type, m.Hook.Resource.Addr, m.Hook.Action, m.Hook.IDKey, m.Hook.IDValue})
 		}
-	}, "apply", "-json", plan)
+	}, "apply", "-json", lockTimeout, plan)
 	return err
 }
 
@@ -235,7 +239,7 @@ func (d *Dir) StatePush(ctx context.Context, file string) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.run(ctx, "state", "push", file)
+	_, err = d.run(ctx, "state", "push", lockTimeout, file)
 	return err
 }
 

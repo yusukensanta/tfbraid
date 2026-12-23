@@ -32,6 +32,19 @@ type Report struct {
 	Writes        []Write      `json:"writes,omitempty"`
 	Footprint     []Key        `json:"footprint,omitempty"`
 	Findings      []Finding    `json:"findings,omitempty"`
+	// Transactions is the answer of the status command.
+	Transactions []TxInfo `json:"transactions,omitempty"`
+}
+
+// TxInfo describes a transaction that holds or waits for a footprint.
+type TxInfo struct {
+	ID     string    `json:"id"`
+	Kind   string    `json:"kind,omitempty"`
+	Status string    `json:"status"`
+	PRRef  string    `json:"pr_ref,omitempty"`
+	Actor  string    `json:"actor,omitempty"`
+	Since  time.Time `json:"since"`
+	Writes []string  `json:"writes,omitempty"`
 }
 
 // New returns an empty report of a command.

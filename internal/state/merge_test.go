@@ -198,6 +198,17 @@ func TestMergeErrors(t *testing.T) {
 			t.Errorf("%s: no error", name)
 		}
 	}
+	for _, tt := range []struct {
+		a, b []byte
+		want bool
+	}{
+		{st(1, "t.a=1", "t.b=1"), st(9, "t.a=1", "t.b=2"), true}, {st(1, "t.a=1"), st(1, "t.a=2"), false},
+		{st(1, "t.a=1"), st(1, "t.b=1"), false}, {nil, st(1, "t.b=1"), true}, {nil, nil, true},
+	} {
+		if got, err := Same(tt.a, tt.b, []string{"t.a"}); err != nil || got != tt.want {
+			t.Errorf("Same(%s, %s) = %t, %v", tt.a, tt.b, got, err)
+		}
+	}
 	addresses, err := Addresses(st(1, `module.m["x"].t.r=1`, "t.c[0]=1", "t.e=-"))
 	if err != nil || !slices.Equal(addresses, []string{`module.m["x"].t.r`, "t.c[0]"}) {
 		t.Errorf("%q %v", addresses, err)

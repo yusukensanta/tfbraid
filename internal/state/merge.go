@@ -148,6 +148,24 @@ func Serial(data []byte) (int64, error) {
 	return f.Serial, nil
 }
 
+// Same reports whether two states have the same objects at the given addresses.
+func Same(a, b []byte, addresses []string) (bool, error) {
+	x, err := parse(a)
+	if err != nil {
+		return false, err
+	}
+	y, err := parse(b)
+	if err != nil {
+		return false, err
+	}
+	for _, address := range addresses {
+		if !same(x.at(address), y.at(address)) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // Merge returns theirs, the shared state as it is now, with the instances at
 // the written addresses replaced by those of ours, the private state after the
 // apply. Everything else, outputs included, stays as in theirs. The serial is
