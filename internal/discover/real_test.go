@@ -1,0 +1,340 @@
+package discover
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	tfjson "github.com/hashicorp/terraform-json"
+
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/verify"
+)
+
+// groups is a configuration of "groups" and "rules": the input of a rule
+// names the group that it belongs to, by ID.
+const groups = `
+resource "t" "group" { input = "g" }
+resource "t" "rule" { input = t.group.id }
+resource "t" "other" { input = t.group.id }
+
+resource "t" "new_group" { input = "n" }
+resource "t" "new_rule" { input = t.new_group.id }
+locals { gid = t.new_group.id }
+resource "t" "via_local" { input = local.gid }
+module "m" {
+  source = "./m"
+  gid    = t.new_group.id
+}
+
+resource "t" "set" {
+  count = 2
+  input = "s"
+}
+resource "t" "of_set" { input = t.set[*].id }
+resource "t" "of_both" { list = [t.group.id, t.new_group.id] }
+
+resource "t" "mixed" { input = "${t.new_group.id}-${t.group.output}" }
+data "d" "x" { arg = t.new_group.id }
+resource "t" "via_data" { input = data.d.x.id }
+resource "t" "each" {
+  for_each = { a = t.new_group.id }
+  input    = each.value
+}
+resource "t" "computed" {}
+resource "t" "made_up" { input = uuid() }
+resource "t" "named" { name = uuid() }
+resource "t" "named" { name = "one" }
+`
+
+const groupPolicy = `
+version: 1
+rules:
+  - type: t
+    touches:
+      - { attribute: input, as: t, mode: c }
+      - { attribute: list, as: t, mode: c }
+    natural_key: [name]
+`
+
+func realInput(t *testing.T, policy string, final ...*tfjson.ResourceChange) Input {
+	t.Helper()
+	cfg := config(t, "main.tf", groups, "m/main.tf", "variable \"gid\" {}\nresource \"t\" \"inner\" { input = var.gid }",
+		".terraform/modules/modules.json", `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"}]}`)
+	in := Input{Base: plan(), Head: plan(final), Final: plan(final), BaseConfig: cfg, HeadConfig: cfg}
+	for _, rc := range final {
+		if a, _ := action(rc); a != "" {
+			in.Delta.Targets = append(in.Delta.Targets, rc.Address)
+		}
+	}
+	slices.Sort(in.Delta.Targets)
+	if policy != "" {
+		p, err := verify.Parse([]byte(policy))
+		if err != nil {
+			t.Fatal(err)
+		}
+		in.Policy = p
+	}
+	return in
+}
+
+// values are the attributes of an instance of the test type. What the
+// configuration does not set is null, as in a plan.
+func values(set attrs) attrs {
+	out := attrs{"input": nil, "list": nil, "name": nil}
+	for k, v := range set {
+		out[k] = v
+	}
+	return out
+}
+
+// create is a planned create. Attributes named in unknown are left out of the
+// object and marked, as a plan does it; the ID is always among them.
+func create(address string, set attrs, unknown ...string) *tfjson.ResourceChange {
+	after, marks := values(set), attrs{"id": true}
+	for _, name := range unknown {
+		delete(after, name)
+		marks[name] = true
+	}
+	c := change(address, nil, after)
+	c.Change.AfterUnknown = marks
+	return c
+}
+
+func existing(address, id string, set attrs) *tfjson.ResourceChange {
+	v := values(set)
+	v["id"] = id
+	return change(address, v, v)
+}
+
+func realClaims(t *testing.T, in Input) []string {
+	t.Helper()
+	res, err := Footprint(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := footprint.New(res.Claims); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, c := range res.Claims {
+		if c.Key == footprint.All {
+			t.Fatalf("exclusive: %s", c.Reason)
+		}
+		if strings.HasPrefix(string(c.Key), "real:") {
+			out = append(out, string(c.Mode)+" "+string(c.Key))
+		}
+	}
+	return out
+}
+
+func TestFootprintRealKeys(t *testing.T) {
+	group := existing("t.group", "g-1", attrs{"input": "g"})
+	t.Run("a rule claims its group, in the mode of the policy", func(t *testing.T) {
+		got := realClaims(t, realInput(t, groupPolicy, group, create("t.rule", attrs{"input": "g-1"})))
+		if !slices.Equal(got, []string{"c real:test/t/g-1"}) {
+			t.Errorf("%q", got)
+		}
+	})
+	t.Run("two rules of one group, and the group itself, in one change", func(t *testing.T) {
+		update := change("t.group", values(attrs{"id": "g-1", "input": "g"}), values(attrs{"id": "g-1", "input": "g2"}))
+		got := realClaims(t, realInput(t, groupPolicy, update, create("t.rule", attrs{"input": "g-1"}), create("t.other", attrs{"input": "g-1"})))
+		// The inputs of the group are values like any other to the test policy.
+		want := []string{"c real:test/t/g", "c real:test/t/g-1", "w real:test/t/g-1", "c real:test/t/g2"}
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%q, want %q", got, want)
+		}
+	})
+	t.Run("without a policy a write claims itself only", func(t *testing.T) {
+		update := change("t.rule", values(attrs{"id": "r-1", "input": "g-1"}), values(attrs{"id": "r-1", "input": "g-2"}))
+		if got := realClaims(t, realInput(t, "", group, update)); !slices.Equal(got, []string{"w real:test/t/r-1"}) {
+			t.Errorf("%q", got)
+		}
+	})
+	t.Run("natural key", func(t *testing.T) {
+		got := realClaims(t, realInput(t, groupPolicy, create("t.named", attrs{"name": "one"})))
+		if !slices.Equal(got, []string{"w real:test/t/name=one"}) {
+			t.Errorf("%q", got)
+		}
+	})
+	t.Run("what does not change is not claimed", func(t *testing.T) {
+		if got := realClaims(t, realInput(t, groupPolicy, group, existing("t.rule", "r-1", attrs{"input": "g-1"}))); len(got) != 0 {
+			t.Errorf("%q", got)
+		}
+	})
+}
+
+// A value that the plan does not know needs no key only if nothing but the
+// plan's own creates decides it (13.5). Everything else takes the whole state.
+func TestFootprintRealKeysUnknown(t *testing.T) {
+	group := existing("t.group", "g-1", attrs{"input": "g"})
+	newGroup := create("t.new_group", attrs{"input": "n"})
+	set := []*tfjson.ResourceChange{create("t.set[0]", attrs{"input": "s"}), create("t.set[1]", attrs{"input": "s"})}
+	updated := change("t.group", values(attrs{"id": "g-1", "input": "g", "output": "g"}), values(attrs{"id": "g-1", "input": "g2"}))
+	updated.Change.AfterUnknown = attrs{"output": true}
+	replaced := change("t.new_group", values(attrs{"id": "n-1", "input": "n"}), values(attrs{"input": "n2"}))
+	replaced.Change.Actions = tfjson.Actions{tfjson.ActionDelete, tfjson.ActionCreate}
+	replaced.Change.AfterUnknown = attrs{"id": true}
+	partly := create("t.of_both", attrs{"list": []any{"g-1", nil}})
+	partly.Change.AfterUnknown = attrs{"id": true, "list": []any{false, true}}
+
+	for _, tt := range []struct {
+		name  string
+		final []*tfjson.ResourceChange
+		want  []string // the real keys beside those of t.new_group and t.set
+	}{
+		{"the group is created by the same plan", []*tfjson.ResourceChange{newGroup, create("t.new_rule", nil, "input")}, nil},
+		{"through a local", []*tfjson.ResourceChange{newGroup, create("t.via_local", nil, "input")}, nil},
+		{"through a module variable", []*tfjson.ResourceChange{newGroup, create("module.m.t.inner", nil, "input")}, nil},
+		{"every instance is created", append(slices.Clone(set), create("t.of_set", nil, "input")), nil},
+		{"a list: the known element is claimed", []*tfjson.ResourceChange{group, newGroup, partly}, []string{"c real:test/t/g-1"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := slices.DeleteFunc(realClaims(t, realInput(t, groupPolicy, tt.final...)), func(c string) bool {
+				return c == "c real:test/t/n" || c == "c real:test/t/s"
+			})
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("%q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	for _, tt := range []struct {
+		name  string
+		final []*tfjson.ResourceChange
+		want  string
+	}{
+		{"the source is not in the plan", []*tfjson.ResourceChange{create("t.new_rule", nil, "input")}, "t.new_rule: input is not known"},
+		{"the source exists and is replaced", []*tfjson.ResourceChange{replaced, create("t.new_rule", nil, "input")}, "t.new_rule: input is not known"},
+		{"one source is created, one is updated", []*tfjson.ResourceChange{newGroup, updated, create("t.mixed", nil, "input")}, "t.mixed: input is not known"},
+		{"one instance exists", []*tfjson.ResourceChange{set[0], existing("t.set[1]", "s-1", attrs{"input": "s"}), create("t.of_set", nil, "input")}, ""},
+		{"one instance is deleted", []*tfjson.ResourceChange{set[0], change("t.set[1]", values(attrs{"id": "s-1"}), nil), create("t.of_set", nil, "input")},
+			"t.of_set: input is not known"},
+		{"through a data source", []*tfjson.ResourceChange{newGroup, create("t.via_data", nil, "input")}, "t.via_data: input is not known"},
+		{"through each.value", []*tfjson.ResourceChange{newGroup, create(`t.each["a"]`, nil, "input")}, `t.each["a"]: input is not known`},
+		{"the configuration does not set it", []*tfjson.ResourceChange{newGroup, create("t.computed", nil, "input")}, "t.computed: input is not known"},
+		{"a function makes it up", []*tfjson.ResourceChange{newGroup, create("t.made_up", nil, "input")}, "t.made_up: input is not known"},
+		// The provider makes such a name up, so it is new: no key is needed.
+		{"a natural key that nothing sets", []*tfjson.ResourceChange{create("t.computed", nil, "name")}, ""},
+		{"a natural key that the configuration sets to what nobody knows", []*tfjson.ResourceChange{create("t.named", nil, "name")}, "t.named: name is not known"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := realInput(t, groupPolicy, tt.final...)
+			res, err := Footprint(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.want == "" {
+				// An instance that the plan leaves alone has known values, so
+				// the unknown one comes from the instance that is created.
+				if res.Claims[0].Key == footprint.All {
+					t.Errorf("exclusive: %s", res.Claims[0].Reason)
+				}
+				return
+			}
+			if len(res.Claims) == 0 || res.Claims[0].Key != footprint.All || res.Claims[0].Mode != footprint.Write ||
+				!strings.Contains(res.Claims[0].Reason, tt.want) {
+				t.Fatalf("claims = %+v, want the whole state because %q", res.Claims, tt.want)
+			}
+			// Beside the whole state only the addresses that are written.
+			var rest []string
+			for _, c := range res.Claims[1:] {
+				rest = append(rest, string(c.Key))
+			}
+			slices.Sort(rest)
+			var want []string
+			for _, a := range in.Delta.Targets {
+				want = append(want, "addr:"+a)
+			}
+			if !slices.Equal(rest, want) {
+				t.Errorf("beside the whole state: %q, want %q", rest, want)
+			}
+			if _, err := footprint.New(res.Claims); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// A sensitive value is not made into a key, and the reason does not show it.
+func TestFootprintRealKeysSensitive(t *testing.T) {
+	const secret = "hunter2-secret"
+	rule := create("t.rule", attrs{"input": secret})
+	rule.Change.AfterSensitive = attrs{"input": true}
+	other := create("t.named", attrs{"name": "one"})
+	res, err := Footprint(realInput(t, groupPolicy, rule, other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Claims) != 3 || res.Claims[0].Key != footprint.All || !strings.Contains(res.Claims[0].Reason, "t.rule: input is sensitive") {
+		t.Fatalf("claims = %+v", res.Claims)
+	}
+	for _, c := range res.Claims {
+		if strings.Contains(string(c.Key)+c.Reason, secret) {
+			t.Errorf("the value is in the claim %+v", c)
+		}
+	}
+	// Several writes without keys: one reason, and how many more.
+	second := create("t.other", attrs{"input": secret})
+	second.Change.AfterSensitive = attrs{"input": true}
+	res, err = Footprint(realInput(t, groupPolicy, rule, second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Claims[0].Reason; got != "t.other: input is sensitive, and keys are published, and 1 more" {
+		t.Errorf("reason = %q", got)
+	}
+}
+
+// A change that needs the whole state for another reason gets no real keys.
+func TestFootprintRealKeysBesideExclusive(t *testing.T) {
+	in := realInput(t, groupPolicy, create("t.rule", attrs{"input": "g-1"}))
+	in.Delta.Exclusive = "provider block changed"
+	res, err := Footprint(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keys(res.Claims); !slices.Equal(got, []string{"w *", "w addr:t.rule"}) || res.Claims[0].Reason != "provider block changed" {
+		t.Errorf("%q, %q", got, res.Claims[0].Reason)
+	}
+}
+
+// The references of a resource are kept by argument and block.
+func TestLoadAttributes(t *testing.T) {
+	cfg := config(t, "main.tf", `
+resource "t" "r" {
+  a          = "${t.x.id}-${local.l}"
+  b          = "literal"
+  depends_on = [t.y]
+  nested {
+    c = t.z.id
+  }
+  dynamic "made" {
+    for_each = t.w
+    content {
+      d = made.value.id
+    }
+  }
+}`)
+	sym := cfg[""].Symbols["t.r"]
+	got := map[string]string{}
+	for name, list := range sym.Attrs {
+		var parts []string
+		for _, r := range list {
+			parts = append(parts, r.Root+"."+strings.Join(r.Path, "."))
+		}
+		slices.Sort(parts)
+		got[name] = strings.Join(parts, " ")
+	}
+	want := map[string]string{"a": "local.l t.x.id", "b": "", "nested": "t.z.id", "made": "made.value.id t.w"}
+	if len(got) != len(want) {
+		t.Errorf("attributes = %q, want %q", got, want)
+	}
+	for name, w := range want {
+		if g, ok := got[name]; !ok || g != w {
+			t.Errorf("%s: %q, want %q", name, g, w)
+		}
+	}
+}

@@ -28,6 +28,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 // PlanOptions says what to plan.
@@ -124,6 +125,9 @@ type prepared struct {
 	serial       int64
 	lineage      string
 	seq          int64 // log position read before the snapshot
+	// policy is what holds for resource types: the built-in rules and those
+	// of the repository at the base commit.
+	policy *verify.Policy
 }
 
 // tx returns the transaction to register for p.
@@ -180,6 +184,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if dirty, _ := git(ctx, repo, "status", "--porcelain", "--untracked-files=no"); dirty != "" {
 		logf("warning: uncommitted changes are not part of the plan")
 	}
+	if p.policy, err = policyAt(ctx, repo, rep.BaseSHA); err != nil {
+		return p, err
+	}
 	tree, err := mergedTree(ctx, repo, rep.BaseSHA, rep.HeadSHA)
 	if errors.Is(err, errMergeConflict) {
 		rep.Result = report.Blocked
@@ -231,8 +238,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 	}
 
-	in := discover.Input{ChangedFiles: files}
-	var head *engine.Dir
+	in := discover.Input{ChangedFiles: files, Policy: p.policy}
+	var base, head *engine.Dir
 	sides := []struct {
 		name, tree string
 		plan       **tfjson.Plan
@@ -263,6 +270,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			}
 			if side.name == "head" {
 				head = dir
+			} else {
+				base = dir
 			}
 			if *side.config, err = discover.Load(checkout, rootDir, dir.Kind == engine.OpenTofu); err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
@@ -289,38 +298,42 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, err
 	}
 
-	if in.Delta, err = discover.Diff(in); err != nil {
-		return p, err
-	}
-	switch {
-	case in.Delta.Exclusive != "":
-		logf("planning everything with refresh: %s", in.Delta.Exclusive)
-		in.Final, err = planAndShow(ctx, head, filepath.Join(tmp, "final.plan"), engine.PlanOptions{Refresh: true})
-	case len(in.Delta.Targets) > 0:
-		logf("planning %d resources with refresh", len(in.Delta.Targets))
-		in.Final, err = planAndShow(ctx, head, filepath.Join(tmp, "final.plan"), engine.PlanOptions{Refresh: true, Targets: in.Delta.Targets})
-	}
+	// Steps 2 to 5 of 13.1, again if the real objects are not what the plans
+	// without refresh took them for.
+	found, read, stale, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head}.rounds(ctx, &in)
 	if err != nil {
 		return p, err
 	}
-	found, err := discover.Footprint(in)
-	if err != nil {
-		return p, err
+	if len(stale) > 0 {
+		// Still out of date after the last round: what the plan lists may be
+		// incomplete, so nobody gets to see or apply it.
+		rep.Result = report.Blocked
+		rep.Findings = []report.Finding{{
+			Code: "DRIFT_IN_RANGE", Blocking: true, Addresses: stale, NextActions: []report.Action{{Action: "retry"}},
+			Message: fmt.Sprintf("The real objects that the plan depends on kept changing outside tfbraid while it was made: "+
+				"after %d rounds of planning, the plan was still out of date for these resources. Find out what changes them, then plan again.", maxRounds),
+		}}
+		return p, nil
 	}
 
 	for _, w := range found.Writes {
 		rep.Writes = append(rep.Writes, report.Write{
-			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(w),
+			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(p.policy, w),
 		})
 	}
 	for _, c := range found.Claims {
 		rep.Footprint = append(rep.Footprint, report.Key{Key: string(c.Key), Mode: string(c.Mode), Reason: c.Reason})
 	}
-	if len(found.Drift) > 0 {
+	if len(read) > 0 {
+		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "DRIFT_IN_RANGE", Addresses: found.Drift,
-			Message: "These resources were changed outside the configuration. The plan includes what is needed to bring them back.",
+			Code: "DRIFT_IN_RANGE", Addresses: read,
+			Message: "These resources, which the plan depends on, were changed outside tfbraid. The plan is made from what they are now.",
 		})
+	}
+	rest := slices.DeleteFunc(union(in.Drifted, found.Drift), func(a string) bool { return slices.Contains(read, a) })
+	if len(rest) > 0 {
+		logf("%d resources were changed outside tfbraid, and nothing in this plan depends on them: they are left to reconciliation", len(rest))
 	}
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
 	if in.Final != nil {
@@ -328,6 +341,68 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	p.headState = statePath(head.Path, workspace)
 	return p, nil
+}
+
+// policyFile is where a repository keeps its rules for resource types.
+const (
+	policyDir  = ".tfbraid"
+	policyFile = policyDir + "/policy.yaml"
+)
+
+// policyAt returns the policy that holds for a change on the commit base: the
+// built-in rules, and over them the rules of the repository's file as that
+// commit has it. The file is never read from the change or from the work
+// tree: a pull request must not choose the checks that are run on it
+// (DESIGN.md 13.10). A commit without the file has the built-in rules only.
+//
+// A file that cannot be read as a policy is an error and not a reason to go
+// on with the built-in rules: that would drop checks that the repository
+// relies on without anyone noticing.
+func policyAt(ctx context.Context, repo, base string) (*verify.Policy, error) {
+	builtin, err := verify.Builtin()
+	if err != nil {
+		return nil, err
+	}
+	// With both paths git prints what the directory holds if it is one, and
+	// else what stands in its place.
+	out, err := git(ctx, repo, "ls-tree", "-z", "--full-tree", base, "--", policyDir, policyFile)
+	if err != nil {
+		return nil, err
+	}
+	var content []byte
+	for entry := range strings.SplitSeq(out, "\x00") {
+		if entry == "" {
+			continue
+		}
+		// <mode> SP <type> SP <object> TAB <path>
+		meta, name, _ := strings.Cut(entry, "\t")
+		fields := strings.Fields(meta)
+		switch {
+		case len(fields) != 3:
+			return nil, fmt.Errorf("git ls-tree %s: unexpected entry %q", base, entry)
+		case name == policyDir && fields[1] != "tree":
+			// A link is read from a commit as the name that it points to, and
+			// the rules behind it would go unread.
+			return nil, fmt.Errorf("%s at %s: %s is not a directory", policyFile, base, policyDir)
+		case name != policyFile:
+			continue // another file of the directory
+		case fields[0] != "100644" && fields[0] != "100755":
+			return nil, fmt.Errorf("%s at %s is not a regular file", policyFile, base)
+		}
+		text, err := git(ctx, repo, "cat-file", "blob", fields[2])
+		if err != nil {
+			return nil, err
+		}
+		content = []byte(text)
+	}
+	if content == nil {
+		return builtin, nil
+	}
+	repository, err := verify.Parse(content)
+	if err != nil {
+		return nil, fmt.Errorf("%s at %s: %w", policyFile, base, err)
+	}
+	return verify.Merge(builtin, repository), nil
 }
 
 // pullState reads the shared state. The local backend writes its file in
@@ -410,20 +485,18 @@ func planAndShow(ctx context.Context, dir *engine.Dir, file string, opt engine.P
 	return dir.Show(ctx, file)
 }
 
-// rollbackClass is the class of DESIGN.md 13.8 as far as the action and the
-// configuration tell. The policy file, which knows the types that hold data, is
-// not implemented yet.
-func rollbackClass(w discover.Write) string {
+// rollbackClass is the class of DESIGN.md 13.8 for one write: what the action
+// gives, with what the rule of the type says about data, one-way attributes,
+// and classes of its own. A type without a rule gets what the action alone
+// tells.
+func rollbackClass(policy *verify.Policy, w discover.Write) string {
 	if w.Opaque {
 		// What a provisioner or an action did is in no state, so nothing can
-		// take it back.
-		return "irreversible"
+		// take it back, whatever the policy says about the type.
+		return string(verify.Irreversible)
 	}
-	switch w.Action {
-	case "replace", "delete", "forget":
-		return "lossy"
-	}
-	return "reversible"
+	rule, _ := policy.Rule(w.Type)
+	return string(rule.RollbackClass(w.Action, w.Changed))
 }
 
 // planDigest identifies what a plan would do, so that an approval can be bound

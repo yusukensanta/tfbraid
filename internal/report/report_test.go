@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -53,16 +54,55 @@ func blocked() Report {
 	return r
 }
 
+// reconciled is the report of a reconcile run that found every kind of
+// difference.
+func reconciled() Report {
+	r := New("reconcile", now)
+	r.Result = NeedsAttention
+	last := int64(4)
+	r.Reconciliation = &Reconciliation{
+		Seq: 9, LastVerifiedSeq: &last, Serial: 31, Checked: 12, Drifted: 1, Repaired: 1, ConfigDifferences: 2, Skipped: 1, Recorded: true,
+	}
+	r.Transaction = &Transaction{
+		ID: "01KD4N0A7T2M9Q4R6S8V0W1X3Y", Kind: "repair", Status: "LANDED", BaseSerial: 31,
+		PlanDigest: "sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea",
+	}
+	fix := []Action{{Action: "repair_config"}, {Action: "apply_base"}}
+	r.Findings = []Finding{
+		{
+			Code: "CONFIG_DRIFT", Blocking: true, Message: "They differ.", Addresses: []string{"aws_sqs_queue.jobs"}, NextActions: fix,
+			Cause: &Cause{Kind: "transaction", Tx: "01KD4M2Y1F5G8H0J3K6M9P2R4S", PRRef: "o/r#41", By: "writes"},
+		},
+		{Code: "CONFIG_DRIFT", Blocking: true, Message: "They differ.", Addresses: []string{"aws_x.y"}, NextActions: fix, Cause: &Cause{Kind: "outside"}},
+		{Code: "STATE_DRIFT", Message: "Repaired.", Addresses: []string{"aws_x.y"}, Cause: &Cause{Kind: "unknown"}},
+		{
+			Code: "NOT_SETTLED", Message: "Left alone.", Addresses: []string{"aws_x.z"},
+			ConflictsWith: []TxRef{{Tx: "01KD4M5Z8Q0V6T3N2B7C9XHJRW", Status: "COMMITTED"}},
+			NextActions:   []Action{{Action: "wait", AfterTx: []string{"01KD4M5Z8Q0V6T3N2B7C9XHJRW"}, Command: []string{"tfbraid", "reconcile"}}},
+		},
+	}
+	return r
+}
+
 func TestReportsFollowTheSchema(t *testing.T) {
-	example, err := os.ReadFile("../../docs/spec/examples/blocked.json")
-	if err != nil {
-		t.Fatal(err)
+	// Every published example, so that a new one cannot be left unchecked.
+	examples, err := filepath.Glob("../../docs/spec/examples/*.json")
+	if err != nil || len(examples) < 2 {
+		t.Fatalf("examples: %v, %v", examples, err)
+	}
+	docs := map[string][]byte{}
+	for _, file := range examples {
+		if docs[filepath.Base(file)], err = os.ReadFile(file); err != nil {
+			t.Fatal(err)
+		}
 	}
 	note := New("plan", now)
 	note.Findings = []Finding{{Code: "DRIFT_IN_RANGE", Message: "m"}}
-	docs := map[string][]byte{"example": example}
+	dry := New("reconcile", now)
+	dry.Reconciliation = &Reconciliation{DryRun: true}
 	for name, r := range map[string]Report{
 		"empty": New("plan", now), "blocked": blocked(), "failed": Failed("plan", now, errors.New("boom")), "note": note,
+		"reconciled": reconciled(), "dry run that found nothing": dry,
 	} {
 		if docs[name], err = json.Marshal(r); err != nil {
 			t.Fatal(err)
@@ -89,6 +129,21 @@ func TestSchemaRefusesBrokenReports(t *testing.T) {
 		"key without namespace":    func(r *Report) { r.Footprint[0].Key = "aws_x.y" },
 	} {
 		r := blocked()
+		change(&r)
+		doc, _ := json.Marshal(r)
+		if validate(t, doc) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	for name, change := range map[string]func(*Report){
+		"unknown kind of cause":           func(r *Report) { r.Findings[1].Cause.Kind = "weather" },
+		"a transaction without its ID":    func(r *Report) { r.Findings[0].Cause.Tx = "" },
+		"a transaction without the way":   func(r *Report) { r.Findings[0].Cause.By = "" },
+		"unknown next action":             func(r *Report) { r.Findings[0].NextActions[0].Action = "apply" },
+		"a negative count":                func(r *Report) { r.Reconciliation.Skipped = -1 },
+		"differences without any finding": func(r *Report) { r.Findings = nil },
+	} {
+		r := reconciled()
 		change(&r)
 		doc, _ := json.Marshal(r)
 		if validate(t, doc) == nil {
@@ -141,6 +196,28 @@ func TestMarkdown(t *testing.T) {
 	doc, _ := json.Marshal(st)
 	if err := validate(t, doc); err != nil {
 		t.Error(err)
+	}
+	rec := reconciled().Markdown()
+	for _, want := range []string{
+		"### tfbraid reconcile: needs attention\n",
+		"Compared 12 resources at log position 9: 1 were not in the state as they really are (1 repaired), 2 differ from the configuration, 1 were left alone",
+		"**Difference: CONFIG_DRIFT.** They differ.\n- `aws_sqs_queue.jobs`\n- likely cause: transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` of `o/r#41`\n",
+		"- likely cause: a change that no transaction made\n\nWhat can be done: repair config, or apply base.",
+		"**Note: STATE_DRIFT.** Repaired.\n- `aws_x.y`\n- cause not known\n",
+		"- held by transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (COMMITTED)\n",
+		"Transaction `01KD4N0A7T2M9Q4R6S8V0W1X3Y` is LANDED.",
+	} {
+		if !strings.Contains(rec, want) {
+			t.Errorf("missing %q in:\n%s", want, rec)
+		}
+	}
+	if strings.Contains(rec, "No changes to apply") || strings.Contains(rec, "Dry run") {
+		t.Error(rec)
+	}
+	dry := New("reconcile", now)
+	dry.Reconciliation = &Reconciliation{DryRun: true}
+	if got := dry.Markdown(); !strings.Contains(got, "Dry run: nothing was changed or recorded.") {
+		t.Error(got)
 	}
 	failed := Failed("plan", now, errors.New("bad ``` thing")).Markdown()
 	if strings.Count(failed, "```") != 2 {

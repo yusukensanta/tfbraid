@@ -34,6 +34,8 @@ TFBRAID_S3_TEST_BUCKET=bucket AWS_ENDPOINT_URL=http://127.0.0.1:9000 go test -ru
 AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
 ```
 
+The end-to-end test also needs the AWS CLI.
+
 The same flow runs on a real AWS account from the workflow `trial-aws`, which
 only a person starts and approves; [e2e/trial/](e2e/trial/README.md) says how
 the account is set up.

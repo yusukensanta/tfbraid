@@ -161,11 +161,20 @@ type Coordinator interface {
 	Events(ctx context.Context, txID string) ([]Event, error)
 	// RecordWrites replaces what is recorded as written by a transaction. The
 	// holder calls it before the apply, with before-digests, and again after
-	// it, with after-digests and outcomes; a repeated call changes nothing. It
-	// fails for a transaction that is not known, and for writes that
-	// CheckWrites refuses.
-	RecordWrites(ctx context.Context, txID string, writes []Write) error
-	// Writes returns what RecordWrites stored, ordered by address.
+	// it, with after-digests and outcomes; recover calls it for a transaction
+	// that it took over. A repeated call changes nothing. It fails for a
+	// transaction that is not known, and for writes that CheckWrites refuses.
+	//
+	// epoch is the epoch that the caller holds the transaction at. If the
+	// transaction has another one, the call changes nothing and returns
+	// ErrStaleEpoch: a process that lost the transaction must not replace what
+	// its successor recorded. Where the store cannot compare and write in one
+	// step, a list that a stale caller still gets stored is never returned by
+	// Writes once the successor has stored its own.
+	RecordWrites(ctx context.Context, txID string, epoch int64, writes []Write) error
+	// Writes returns what RecordWrites stored last, ordered by address. After
+	// a take-over that is the list of the earlier holder, until the new one
+	// records its own.
 	Writes(ctx context.Context, txID string) ([]Write, error)
 	// RecordVerification stores a verification. A position has one: recording
 	// another one for it fails, and the same one again changes nothing.

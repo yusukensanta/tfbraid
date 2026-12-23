@@ -318,17 +318,24 @@ func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) 
 	return events, rows.Err()
 }
 
-func (s *store) RecordWrites(ctx context.Context, txID string, writes []coord.Write) error {
+func (s *store) RecordWrites(ctx context.Context, txID string, epoch int64, writes []coord.Write) error {
 	if err := coord.CheckWrites(writes); err != nil {
 		return fmt.Errorf("record the writes of transaction %s: %w", txID, err)
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
-		var known bool
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM transactions WHERE id = ?", txID).Scan(&known); err != nil {
+		// The epoch is compared in the transaction that writes, so a take-over
+		// cannot get in between. The row outlives the registry's memory of the
+		// transaction, and keeps its last epoch.
+		var current int64
+		err := tx.QueryRowContext(ctx, "SELECT epoch FROM transactions WHERE id = ?", txID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("transaction %s is not known", txID)
+		}
+		if err != nil {
 			return err
 		}
-		if !known {
-			return fmt.Errorf("transaction %s is not known", txID)
+		if current != epoch {
+			return fmt.Errorf("record the writes of transaction %s, which has epoch %d, at epoch %d: %w", txID, current, epoch, coord.ErrStaleEpoch)
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM tx_writes WHERE tx_id = ?", txID); err != nil {
 			return err

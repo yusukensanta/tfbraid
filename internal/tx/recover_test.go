@@ -117,6 +117,27 @@ func TestRecoverAfterDeath(t *testing.T) {
 	if _, err := f.recover(id, 0); err == nil || !strings.Contains(err.Error(), "APPLYING") {
 		t.Errorf("recovering a transaction with a live lease: %v", err)
 	}
+	planned := f.recorded(id)
+	for name, w := range planned {
+		if w.Outcome != "" || w.AfterDigest != "" || (w.BeforeDigest == "") != (name != "d") {
+			t.Fatalf("%s: the dead process recorded %+v", name, w)
+		}
+	}
+	// If the log cannot take how the writes went, recover says so and does not
+	// end the transaction: the state is safe, and it is run again.
+	_, err := Recover(ctx, RecoverOptions{
+		Dir: f.root, Engine: f.bin, Coordinator: &forgetful{Coordinator: f.c, fails: []int{1}}, TxID: id,
+		Now: func() time.Time { return time.Now().Add(10 * time.Minute) },
+	})
+	if err == nil || !strings.Contains(err.Error(), "could not be recorded") || f.status(id) != registry.Quarantined {
+		t.Fatalf("recover without a log for the writes: %v, status %s", err, f.status(id))
+	}
+	if got := f.attribute("ok", "id"); got != created {
+		t.Errorf("the state was not made safe first: ok has ID %q, the created object has %q", got, created)
+	}
+	if got := f.recorded(id); !reflect.DeepEqual(got, planned) {
+		t.Errorf("recorded %+v", got)
+	}
 	rep, err := f.recover(id, 10*time.Minute)
 	if err != nil {
 		t.Fatal(err)
@@ -125,6 +146,13 @@ func TestRecoverAfterDeath(t *testing.T) {
 	// that the journal recorded. Their attributes come with the retry.
 	if got := f.attribute("ok", "id"); got != created {
 		t.Errorf("ok has ID %q, the created object has %q", got, created)
+	}
+	// The log says how the writes went, and what the state has there now.
+	// What was there before the transaction stays on record.
+	for name, w := range f.recorded(id) {
+		if w.Outcome != "applied" || w.AfterDigest != f.digest(name) || w.BeforeDigest != planned[name].BeforeDigest {
+			t.Errorf("%s after recover: recorded %+v, the state has %q", name, w, f.digest(name))
+		}
 	}
 	if rep.Transaction.Status != "PARTIAL" || rep.Result != report.NeedsAttention || rep.Findings[0].Code != "PARTIAL_APPLY" ||
 		rep.Findings[0].NextActions[0].Action != "retry" {
@@ -148,6 +176,13 @@ func TestRecoverAfterDeath(t *testing.T) {
 	for _, w := range again.Writes {
 		if w.Action == "create" {
 			t.Errorf("the retry creates %s", w.Address)
+		}
+	}
+	// The retry continues the record. Before the transaction there was no ok
+	// and no bad, whatever recover put into the state.
+	for name, w := range f.recorded(id) {
+		if w.Outcome != "applied" || w.AfterDigest != f.digest(name) || w.BeforeDigest != planned[name].BeforeDigest {
+			t.Errorf("%s after the retry: recorded %+v, the state has %q", name, w, f.digest(name))
 		}
 	}
 }
@@ -192,6 +227,24 @@ func TestRecoverLeavesDoubtToAPerson(t *testing.T) {
 	if got := f.attribute("ok", "id"); got == "" || f.attribute("bad", "id") != "" {
 		t.Errorf("state: ok has ID %q, bad has ID %q", got, f.attribute("bad", "id"))
 	}
+	// The log says which write is in doubt, and how the other one went.
+	inDoubt := func(when string) {
+		t.Helper()
+		recorded := f.recorded(id)
+		if w := recorded["bad"]; w.Outcome != "in_doubt" || w.AfterDigest != "" || w.BeforeDigest != "" {
+			t.Errorf("%s: bad: recorded %+v", when, w)
+		}
+		if w := recorded["ok"]; w.Outcome != "applied" || w.AfterDigest == "" || w.AfterDigest != f.digest("ok") {
+			t.Errorf("%s: ok: recorded %+v, the state has %q", when, w, f.digest("ok"))
+		}
+	}
+	inDoubt("after recover")
+	// The old holder cannot replace that either, with what it believes.
+	believed := []coord.Write{{Address: "terraform_data.bad", Action: "create", RollbackClass: "reversible", Outcome: "applied"}}
+	if err := f.c.RecordWrites(ctx, id, 1, believed); !errors.Is(err, coord.ErrStaleEpoch) {
+		t.Errorf("the old holder can still record its writes: %v", err)
+	}
+	inDoubt("after the old holder woke up")
 	// Nobody else gets the resource while it is in doubt.
 	if rep := f.apply(f.options("pr")); rep.Result != report.Blocked {
 		t.Errorf("%+v", rep)
@@ -199,9 +252,79 @@ func TestRecoverLeavesDoubtToAPerson(t *testing.T) {
 	if rep, err := f.recover(id, 10*time.Minute); err != nil || rep.Findings[0].Code != "IN_DOUBT" {
 		t.Errorf("a second run: %+v, %v", rep, err)
 	}
+	inDoubt("after a second run")
 	released, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id, Release: true})
 	if err != nil || released.Transaction.Status != "LANDED" || f.status(id) != registry.Landed {
 		t.Errorf("%+v, %v", released, err)
+	}
+	// The person has dealt with it. tfbraid has not seen how, so the log goes
+	// on saying that it does not know.
+	inDoubt("after the release")
+}
+
+// epochs notes the epochs at which writes are recorded.
+type epochs struct {
+	coord.Coordinator
+	recorded []int64
+}
+
+func (c *epochs) RecordWrites(ctx context.Context, id string, epoch int64, writes []coord.Write) error {
+	c.recorded = append(c.recorded, epoch)
+	return c.Coordinator.RecordWrites(ctx, id, epoch, writes)
+}
+
+// A person releases a transaction that nobody recovered. Release looks at
+// nothing, so the log says of every write that its end is not known.
+func TestReleaseRecordsWhatIsNotResolved(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": `resource "terraform_data" "d" { input = "d1" }`})
+	id := f.dies(f.options("pr"))
+	planned := f.recorded(id)
+	if len(planned) != 3 || planned["d"].BeforeDigest == "" {
+		t.Fatalf("recorded %+v", planned)
+	}
+	later := func() time.Time { return time.Now().Add(10 * time.Minute) }
+
+	// Looking records nothing.
+	if _, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id, Show: true, Now: later}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.recorded(id); !reflect.DeepEqual(got, planned) || f.status(id) != registry.Quarantined {
+		t.Errorf("after -show: status %s, recorded %+v", f.status(id), got)
+	}
+
+	// Without the record, the transaction is not released.
+	_, err := Recover(ctx, RecoverOptions{Coordinator: &forgetful{Coordinator: f.c, fails: []int{1}}, TxID: id, Release: true, Now: later})
+	if err == nil || !strings.Contains(err.Error(), "not released") || f.status(id) != registry.Quarantined {
+		t.Fatalf("a release without a log for the writes: %v, status %s", err, f.status(id))
+	}
+	if got := f.recorded(id); !reflect.DeepEqual(got, planned) {
+		t.Errorf("recorded %+v", got)
+	}
+
+	store := &epochs{Coordinator: f.c}
+	released, err := Recover(ctx, RecoverOptions{Coordinator: store, TxID: id, Release: true, Now: later})
+	if err != nil || released.Transaction.Status != "LANDED" || f.status(id) != registry.Landed {
+		t.Fatalf("%+v, %v", released, err)
+	}
+	// The process that held it, at epoch 1, was shut out before the record was
+	// written, not only when the transaction ended.
+	if len(store.recorded) != 1 || store.recorded[0] < 2 {
+		t.Errorf("the writes were recorded at the epochs %v", store.recorded)
+	}
+	want := map[string]coord.Write{}
+	for name, w := range planned {
+		w.Outcome = "in_doubt"
+		want[name] = w
+	}
+	if got := f.recorded(id); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the release:\ngot  %+v\nwant %+v", got, want)
+	}
+	if err := f.c.RecordWrites(ctx, id, 1, nil); !errors.Is(err, coord.ErrStaleEpoch) {
+		t.Errorf("the old holder can still record its writes: %v", err)
+	}
+	if got := f.recorded(id); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the old holder woke up: %+v", got)
 	}
 }
 

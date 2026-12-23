@@ -6,12 +6,12 @@
 #   AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
 #   E2E_REAL_AWS=<account ID> e2e/aws.sh
 #
-# Needs bash, git, jq, go, and terraform or tofu ($TFBRAID_ENGINE).
+# Needs bash, git, jq, go, the AWS CLI, and terraform or tofu ($TFBRAID_ENGINE).
 #
 # With AWS_ENDPOINT_URL it needs an AWS emulator such as moto there, started
 # fresh. It talks to real AWS only when E2E_REAL_AWS names the account, and
 # only if the credentials at hand are of that account: a test must not run in
-# an account by accident. Then it also needs the AWS CLI. Everything it makes
+# an account by accident. Everything it makes
 # there has a name that begins with tfbraid-trial-<run>-, and e2e/aws-clean.sh
 # removes it at the end, also when the run fails. e2e/trial/README.md says how
 # to prepare an account.
@@ -246,5 +246,90 @@ expect 0 "$tfbraid" land -pr e2e/infra#4
 expect 0 "$engine" plan -detailed-exitcode
 expect 0 "$tfbraid" status -json
 [ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "transactions are left: $(cat "$work/out")"
+
+step "reconcile finds state, configuration, and resources in agreement"
+expect 0 "$tfbraid" reconcile -json
+[ "$(jq -r '.reconciliation | "\(.config_differences) \(.skipped) \(.recorded)"' "$work/out")" = "0 0 true" ] ||
+  fail "reconcile: $(cat "$work/out")"
+
+step "a queue is changed outside tfbraid; a dry run of reconcile finds it and writes nothing"
+# With an emulator the endpoint is an option here, too: not every AWS CLI reads
+# the variable, and without it the call would go to real AWS.
+sqs() {
+  if [ -n "${AWS_ENDPOINT_URL:-}" ]; then
+    aws --endpoint-url "$AWS_ENDPOINT_URL" sqs "$@"
+  else
+    aws sqs "$@"
+  fi
+}
+dead=$(attribute aws_sqs_queue.dead url)
+timeout_of() { sqs get-queue-attributes --queue-url "$1" --attribute-names VisibilityTimeout --query Attributes.VisibilityTimeout --output text; }
+sqs set-queue-attributes --queue-url "$dead" --attributes VisibilityTimeout=31
+# Real SQS takes up to a minute to show a changed attribute everywhere.
+[ -z "${E2E_REAL_AWS:-}" ] || sleep 60
+differences() { jq -r '[.findings[] | .code + " " + (.addresses | join(",")) + " " + .cause.kind] | join("; ")' "$work/out"; }
+expect 4 "$tfbraid" reconcile -dry-run -json
+[ "$(differences)" = "CONFIG_DRIFT aws_sqs_queue.dead outside; STATE_DRIFT aws_sqs_queue.dead outside" ] || fail "dry run: $(cat "$work/out")"
+[ "$(attribute aws_sqs_queue.dead visibility_timeout_seconds)" = 30 ] || fail "the dry run wrote the state"
+expect 0 "$tfbraid" status -json
+[ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "the dry run reserved: $(cat "$work/out")"
+
+step "reconcile brings the state up to date, changes no resource, and reports what the configuration lacks"
+expect 4 "$tfbraid" reconcile -json
+[ "$(differences)" = "CONFIG_DRIFT aws_sqs_queue.dead outside; STATE_DRIFT aws_sqs_queue.dead outside" ] || fail "reconcile: $(cat "$work/out")"
+[ "$(jq -r '.transaction.kind + " " + .transaction.status + " \(.reconciliation.repaired)"' "$work/out")" = "repair LANDED 1" ] ||
+  fail "reconcile: $(cat "$work/out")"
+[ "$(attribute aws_sqs_queue.dead visibility_timeout_seconds)" = 31 ] || fail "the state does not have what the queue really has"
+[ "$(timeout_of "$dead")" = 31 ] || fail "reconcile changed the queue"
+# A full plan of the base branch now wants exactly this one change.
+"$engine" plan -out="$work/full.plan" >/dev/null
+[ "$("$engine" show -json "$work/full.plan" | jq -r '[.resource_changes[] | select(.change.actions != ["no-op"]) | .address] | join(" ")')" = aws_sqs_queue.dead ] ||
+  fail "the full plan differs from what reconcile reported"
+
+step "the configuration is changed to what is there; nothing differs any more"
+queue dead 31 >dead.tf
+git add -A && git commit -q -m "dead: as the queue is"
+expect 0 "$tfbraid" reconcile -json
+[ "$(jq -r '"\(.findings | length) \(.reconciliation.drifted) \(.reconciliation.recorded)"' "$work/out")" = "0 0 true" ] ||
+  fail "reconcile: $(cat "$work/out")"
+expect 0 "$engine" plan -detailed-exitcode
+expect 0 "$tfbraid" status -json
+[ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "transactions are left: $(cat "$work/out")"
+
+# Two changes to one real object under different addresses (DESIGN.md 13.5),
+# with the built-in rules for AWS. Against the emulator only: the roles of the
+# trial on real AWS cannot make security groups.
+if [ -z "${E2E_REAL_AWS:-}" ]; then
+  step "two pull requests add rules to one security group at the same time"
+  printf 'resource "aws_security_group" "web" {\n  name = "%sweb"\n}\n' "$names" >web.tf
+  git add -A && git commit -q -m "a security group"
+  "$engine" apply -auto-approve >/dev/null
+  rule() { printf 'resource "aws_vpc_security_group_ingress_rule" "%s" {\n  security_group_id = aws_security_group.web.id\n  cidr_ipv4         = "10.0.0.0/8"\n  ip_protocol       = "tcp"\n  from_port         = %s\n  to_port           = %s\n}\n' "$1" "$2" "$2"; }
+  branch pr-http eval 'rule http 80 >http.tf'
+  branch pr-https eval 'rule https 443 >https.tf'
+  branch pr-group eval 'printf "resource \"aws_security_group\" \"web\" {\n  name = \"%sweb\"\n  tags = { owner = \"e2e\" }\n}\n" "$names" >web.tf'
+  group="real:aws/aws_security_group/$(attribute aws_security_group.web id)"
+  expect 0 "$tfbraid" plan -base main -head pr-http -pr e2e/infra#5 -json
+  [ "$(jq -r --arg k "$group" '[.footprint[] | select(.key == $k) | .mode] | join(" ")' "$work/out")" = c ] ||
+    fail "the rule does not claim its group: $(cat "$work/out")"
+  "$tfbraid" apply -base main -head pr-http -pr e2e/infra#5 -auto-approve >"$work/a1" 2>&1 &
+  first=$!
+  "$tfbraid" apply -base main -head pr-https -pr e2e/infra#6 -auto-approve >"$work/a2" 2>&1 &
+  second=$!
+  wait "$first" || { cat "$work/a1"; fail "apply of pr-http"; }
+  wait "$second" || { cat "$work/a2"; fail "apply of pr-https"; }
+
+  step "a change of the group itself waits for both"
+  expect 3 "$tfbraid" apply -base main -head pr-group -pr e2e/infra#7 -auto-approve -json
+  [ "$(jq -r --arg k "$group" '[.findings[] | select(.code == "REAL_RESOURCE") | .keys[] | select(.key == $k)] | length > 0' "$work/out")" = true ] ||
+    fail "blocked: $(cat "$work/out")"
+  git merge -q --no-edit pr-http && git merge -q --no-edit pr-https
+  expect 0 "$tfbraid" land -pr e2e/infra#5
+  expect 0 "$tfbraid" land -pr e2e/infra#6
+  expect 0 "$tfbraid" apply -base main -head pr-group -pr e2e/infra#7 -auto-approve
+  git merge -q --no-edit pr-group
+  expect 0 "$tfbraid" land -pr e2e/infra#7
+  expect 0 "$engine" plan -detailed-exitcode
+fi
 
 printf '\nAll end-to-end checks passed.\n'

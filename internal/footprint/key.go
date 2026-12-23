@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // Key names something a transaction can depend on or change. The grammar is in
@@ -13,7 +14,7 @@ import (
 //     addr:module.net.aws_subnet.a["x"]#id   an instance, or one attribute of it
 //     cfg:module.net.local.tags              a configuration symbol
 //     cfg:file:templates/app.tpl             a file or directory that the configuration reads
-//     real:aws/1234/us-east-1/aws_vpc/vpc-1  a real object
+//     real:aws/aws_vpc/vpc-1                 a real object
 //     real:opaque                            what no plan shows (Opaque)
 type Key string
 
@@ -60,9 +61,39 @@ func SplitAddress(address string) ([]string, error) {
 	return path, nil
 }
 
-// Real is the key of a real object. The scope identifies where its ID is
-// unique, for example "aws/123456789012/us-east-1".
-func Real(scope, typ, id string) Key { return Key("real:" + scope + "/" + typ + "/" + id) }
+// Real is the key of a real object: the scope in which its ID is unique, for
+// example "aws", the type of the object, and its ID. Two callers that mean one
+// object must pass the same three strings, because real keys match only when
+// they are equal.
+//
+// The first two slashes of a key end the scope and the type, so a slash or a
+// percent sign in one of them is percent-encoded. The ID comes last and keeps
+// its slashes, as in an ARN. Control characters are percent-encoded in all
+// three: a key is printed in reports and logs. Two IDs that differ only in
+// that a control character is written out in one of them get one key, which
+// can only block more.
+func Real(scope, typ, id string) Key {
+	return Key("real:" + escape(scope, "/%") + "/" + escape(typ, "/%") + "/" + escape(id, ""))
+}
+
+// escape percent-encodes the control characters in s and the bytes in also.
+func escape(s, also string) string {
+	clean := func(r rune) bool { return !unicode.IsControl(r) && !strings.ContainsRune(also, r) }
+	if strings.IndexFunc(s, func(r rune) bool { return !clean(r) }) < 0 {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if clean(r) {
+			b.WriteRune(r)
+			continue
+		}
+		for _, c := range []byte(string(r)) {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
 
 // parsedKey is a key split into comparable parts. One key contains another
 // when its path is a prefix of the other's path.

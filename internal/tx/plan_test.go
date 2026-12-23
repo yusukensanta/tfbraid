@@ -17,6 +17,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 var ctx = context.Background()
@@ -233,20 +234,20 @@ func TestPlan(t *testing.T) {
 		}
 	}
 	for pair, want := range map[string]string{
-		"d e":          "",                 // A7: disjoint changes run together
-		"a b":          "READ_WRITE",       // A5: together they change c, which neither writes
-		"a d":          "",                 //
-		"reader local": "CONFIG_SYMBOL",    // A10: a new reader of a local that the other changes
-		"local d":      "",                 //
-		"moved d":      "EXCLUSIVE_CHANGE", // A9
-		"nothing a":    "",                 //
-		"delete e":     "WRITE_WRITE",      //
-		"file d":       "",                 //
+		"d e":          "",                          // A7: disjoint changes run together
+		"a b":          "READ_WRITE",                // A5: together they change c, which neither writes
+		"a d":          "",                          //
+		"reader local": "CONFIG_SYMBOL",             // A10: a new reader of a local that the other changes
+		"local d":      "",                          //
+		"moved d":      "EXCLUSIVE_CHANGE",          // A9
+		"nothing a":    "",                          //
+		"delete e":     "REAL_RESOURCE WRITE_WRITE", // one address is also one real object, by its ID
+		"file d":       "",                          //
 	} {
 		x, y, _ := strings.Cut(pair, " ")
 		got := conflicts(t, plans[x], plans[y])
-		if pair == "a b" && got == "READ_WRITE WRITE_WRITE" {
-			got = "READ_WRITE" // the 1.6 engines: both also write c
+		if pair == "a b" && got == "READ_WRITE REAL_RESOURCE WRITE_WRITE" {
+			got = "READ_WRITE" // the 1.6 engines: both also write c, and so its real object
 		}
 		if got != want {
 			t.Errorf("%s: conflicts %q, want %q", pair, got, want)
@@ -341,8 +342,15 @@ func TestPlanForecast(t *testing.T) {
 		t.Errorf("an unrelated change is blocked: %+v", rep.Findings)
 	}
 	rep := f.plan("ad", c)
-	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 {
+	// Two findings: the address, and the real object behind it, which the
+	// change claims by its ID (13.5).
+	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 2 {
 		t.Fatalf("%+v", rep)
+	}
+	if object := rep.Findings[1]; object.Code != "REAL_RESOURCE" || len(object.Keys) != 1 || object.Keys[0].Mode != "w" ||
+		!strings.HasPrefix(object.Keys[0].Key, "real:terraform/terraform_data/") || len(object.Addresses) != 0 ||
+		len(object.NextActions) != 1 || object.NextActions[0].Action != "wait" {
+		t.Errorf("the finding on the real object: %+v", object)
 	}
 	finding := rep.Findings[0]
 	want := report.Finding{
@@ -470,21 +478,75 @@ func TestConflictMessages(t *testing.T) {
 	}
 }
 
+// Every row of the table of DESIGN.md 13.8, and the two actions that it does
+// not list.
 func TestRollbackClass(t *testing.T) {
+	policy, err := verify.Parse([]byte(`version: 1
+rules:
+  - type: t_store
+    stores_data: true
+  - type: t_db
+    one_way: [engine_version]
+    rollback: { delete: irreversible, replace: irreversible }
+  - type: t_cache
+    stores_data: true
+    rollback: { delete: lossy, create: reversible, update: lossy }
+  - type: t_named
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(typ, action string, changed ...string) discover.Write {
+		return discover.Write{Type: typ, Action: action, Changed: changed}
+	}
+	opaque := func(typ, action string) discover.Write {
+		return discover.Write{Type: typ, Action: action, Opaque: true}
+	}
 	for _, tt := range []struct {
 		w    discover.Write
 		want string
 	}{
-		{discover.Write{Action: "create"}, "reversible"},
-		{discover.Write{Action: "update"}, "reversible"},
-		{discover.Write{Action: "delete"}, "lossy"},
-		{discover.Write{Action: "replace"}, "lossy"},
-		{discover.Write{Action: "create", Opaque: true}, "irreversible"},
-		{discover.Write{Action: "update", Opaque: true}, "irreversible"},
-		{discover.Write{Action: "delete", Opaque: true}, "irreversible"},
+		// What the action alone tells: a type without a rule, or with a rule
+		// that says nothing about it.
+		{write("t_plain", "create"), "reversible"},
+		{write("t_plain", "update", "tags"), "reversible"},
+		{write("t_plain", "replace"), "lossy"},
+		{write("t_plain", "delete"), "lossy"},
+		{write("t_plain", "forget"), "lossy"},
+		{write("t_plain", "import"), "reversible"},
+		{write("t_named", "delete"), "lossy"},
+		{write("t_named", "create"), "reversible"},
+		// A type that stores data.
+		{write("t_store", "create"), "lossy"},
+		{write("t_store", "update", "tags"), "reversible"},
+		{write("t_store", "replace"), "irreversible"},
+		{write("t_store", "delete"), "irreversible"},
+		// One-way attributes, and classes that the policy sets by action.
+		{write("t_db", "update", "tags"), "reversible"},
+		{write("t_db", "update", "engine_version", "tags"), "irreversible"},
+		{write("t_db", "update"), "irreversible"}, // nothing says what changes
+		{write("t_db", "create"), "reversible"},
+		{write("t_db", "replace"), "irreversible"},
+		{write("t_db", "delete"), "irreversible"},
+		// A class of the policy stands in place of what stores_data gives.
+		{write("t_cache", "delete"), "lossy"},
+		{write("t_cache", "create"), "reversible"},
+		{write("t_cache", "update", "tags"), "lossy"},
+		{write("t_cache", "replace"), "irreversible"},
+		// An opaque effect cannot be undone, whatever the type.
+		{opaque("t_plain", "create"), "irreversible"},
+		{opaque("t_plain", "update"), "irreversible"},
+		{opaque("t_plain", "delete"), "irreversible"},
+		{opaque("t_cache", "create"), "irreversible"},
 	} {
-		if got := rollbackClass(tt.w); got != tt.want {
-			t.Errorf("%s, opaque %t: %s, want %s", tt.w.Action, tt.w.Opaque, got, tt.want)
+		if got := rollbackClass(policy, tt.w); got != tt.want {
+			t.Errorf("%s %s %v, opaque %t: %s, want %s", tt.w.Type, tt.w.Action, tt.w.Changed, tt.w.Opaque, got, tt.want)
+		}
+	}
+	// No policy at all is the policy without rules.
+	for action, want := range map[string]string{"create": "reversible", "update": "reversible", "replace": "lossy", "delete": "lossy"} {
+		if got := rollbackClass(nil, write("t_store", action, "x")); got != want {
+			t.Errorf("without a policy, %s: %s, want %s", action, got, want)
 		}
 	}
 }
@@ -543,7 +605,7 @@ resource "terraform_data" "ws" { input = terraform.workspace }
 	if got := writes(module); !strings.HasPrefix(got, `module.m["j"].terraform_data.r update diff`) {
 		t.Errorf("writes %q", got)
 	}
-	if got := conflicts(t, arg, module); got != "CONFIG_SYMBOL READ_WRITE WRITE_WRITE" {
+	if got := conflicts(t, arg, module); got != "CONFIG_SYMBOL READ_WRITE REAL_RESOURCE WRITE_WRITE" {
 		t.Errorf("conflicts %q", got)
 	}
 	if got := conflicts(t, arg, f.plan("root", nil)); got != "" {

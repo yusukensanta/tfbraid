@@ -32,13 +32,15 @@ Commands:
   land       Release a transaction after its pull request is merged
   status     List the transactions that hold or wait for a reservation
   recover    Bring the state up to date after an apply that stopped part way
+  reconcile  Compare state, configuration, and real resources; repair the state
   help       Show this text
   version    Print the version
 
 Run "tfbraid <command> -help" for the options of a command.
 
 Exit codes: 0 ok, 1 error, 3 blocked by another transaction (safe to retry),
-4 a transaction needs attention, 5 unsupported.
+4 a transaction needs attention or reconcile found a difference that it does
+not repair, 5 unsupported.
 `
 
 func main() {
@@ -65,6 +67,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return status(ctx, args[1:], stdout, stderr)
 	case "recover":
 		return recoverTx(ctx, args[1:], stdout, stderr)
+	case "reconcile":
+		return reconcile(ctx, args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return exitOK

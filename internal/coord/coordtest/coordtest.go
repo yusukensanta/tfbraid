@@ -294,10 +294,10 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 			}
 		}
 		stored(a, "A", nil)
-		check(t, a.RecordWrites(ctx, "A", planned))
+		check(t, a.RecordWrites(ctx, "A", 1, planned))
 		stored(b, "A", sorted)
 		// The same again, as after a lost answer, changes nothing.
-		check(t, a.RecordWrites(ctx, "A", planned))
+		check(t, a.RecordWrites(ctx, "A", 1, planned))
 		stored(b, "A", sorted)
 		stored(b, "B", nil)
 
@@ -313,15 +313,15 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 			"an unkeyed digest": {Address: "t.d", Action: "create", RollbackClass: "reversible", BeforeDigest: "sha256:" + strings.Repeat("0", 64)},
 		}
 		for name, w := range refused {
-			if err := b.RecordWrites(ctx, "A", append(slices.Clone(planned), w)); err == nil {
+			if err := b.RecordWrites(ctx, "A", 1, append(slices.Clone(planned), w)); err == nil {
 				t.Errorf("%s: a write that is not valid was recorded", name)
 			}
 		}
 		stored(a, "A", sorted)
-		if err := a.RecordWrites(ctx, "missing", planned); err == nil {
+		if err := a.RecordWrites(ctx, "missing", 1, planned); err == nil {
 			t.Error("the writes of an unknown transaction were accepted")
 		}
-		if err := a.RecordWrites(ctx, "missing", nil); err == nil {
+		if err := a.RecordWrites(ctx, "missing", 1, nil); err == nil {
 			t.Error("an empty list for an unknown transaction was accepted")
 		}
 		stored(a, "missing", nil)
@@ -332,17 +332,110 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 			{Address: "t.b", Action: "create", AfterDigest: digest("3"), RollbackClass: "reversible", Outcome: "applied"},
 			{Address: `t.a["x"]`, Action: "update", BeforeDigest: digest("1"), AfterDigest: digest("1"), ChangedPaths: []string{"tags", "name"}, RollbackClass: "reversible", Outcome: "failed"},
 		}
-		check(t, b.RecordWrites(ctx, "A", done))
+		check(t, b.RecordWrites(ctx, "A", 1, done))
 		stored(a, "A", []coord.Write{done[1], done[0]})
 		for _, outcome := range []string{"not_started", "in_doubt"} {
 			done[0].Outcome = outcome
-			check(t, b.RecordWrites(ctx, "A", done[:1]))
+			check(t, b.RecordWrites(ctx, "A", 1, done[:1]))
 			stored(a, "A", done[:1])
 		}
-		check(t, a.RecordWrites(ctx, "B", planned[2:]))
-		check(t, a.RecordWrites(ctx, "A", nil))
+		check(t, a.RecordWrites(ctx, "B", 1, planned[2:]))
+		check(t, a.RecordWrites(ctx, "A", 1, nil))
 		stored(b, "A", nil)
 		stored(b, "B", planned[2:])
+	})
+
+	t.Run("writes are bound to the epoch", func(t *testing.T) {
+		open := newStore(t)
+		lost, heir := open(), open()
+		reserve(t, lost, Tx("A", "t.a"))
+		digest := func(c string) string { return "hmac-sha256:" + strings.Repeat(c, 64) }
+		planned := []coord.Write{{Address: "t.a", Action: "update", BeforeDigest: digest("1"), RollbackClass: "reversible"}}
+		ended := []coord.Write{planned[0]}
+		ended[0].AfterDigest, ended[0].Outcome = digest("2"), "applied"
+		found := []coord.Write{planned[0]}
+		found[0].AfterDigest, found[0].Outcome = digest("1"), "failed"
+		stored := func(want []coord.Write) {
+			t.Helper()
+			for _, c := range []coord.Coordinator{lost, heir} {
+				if got, err := c.Writes(ctx, "A"); err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("writes:\ngot  %+v, %v\nwant %+v", got, err, want)
+				}
+			}
+		}
+		refused := func(c coord.Coordinator, epoch int64, writes []coord.Write) {
+			t.Helper()
+			if err := c.RecordWrites(ctx, "A", epoch, writes); !errors.Is(err, coord.ErrStaleEpoch) {
+				t.Errorf("epoch %d: err = %v, want ErrStaleEpoch", epoch, err)
+			}
+		}
+		update := func(change func(registry.Registry) (registry.Registry, error)) {
+			t.Helper()
+			_, err := coord.Update(ctx, heir, change)
+			check(t, err)
+		}
+		epoch := func(want int64) {
+			t.Helper()
+			reg, _, err := heir.Load(ctx)
+			check(t, err)
+			if tx, _ := reg.Find("A"); tx.Epoch != want {
+				t.Fatalf("epoch = %d, want %d", tx.Epoch, want)
+			}
+		}
+
+		check(t, lost.RecordWrites(ctx, "A", 1, planned))
+		// An epoch that the transaction has not reached is as wrong as one that
+		// it has left.
+		refused(lost, 2, ended)
+		refused(lost, 0, ended)
+		stored(planned)
+
+		// The holder falls silent during the apply, and another process takes
+		// the transaction over. Until that one records, what the first holder
+		// recorded is what is known.
+		later := t0.Add(24 * time.Hour)
+		update(func(reg registry.Registry) (registry.Registry, error) {
+			reg, err := registry.Advance(reg, "A", 1, registry.Applying, t0, registry.DefaultOptions())
+			if err != nil {
+				return reg, err
+			}
+			reg, _, err = registry.TakeOver(registry.Expire(reg, later), "A", later)
+			return reg, err
+		})
+		epoch(2)
+		stored(planned)
+		// The first holder wakes up. It changes nothing, before the new holder
+		// has recorded and after.
+		refused(lost, 1, ended)
+		refused(lost, 1, nil)
+		stored(planned)
+		check(t, heir.RecordWrites(ctx, "A", 2, found))
+		stored(found)
+		refused(lost, 1, ended)
+		refused(lost, 1, nil)
+		stored(found)
+		// The same again, as after a lost answer, changes nothing.
+		check(t, heir.RecordWrites(ctx, "A", 2, found))
+		stored(found)
+
+		// A retry holds the transaction at a new epoch. It finds the list as it
+		// was left, and continues it.
+		update(func(reg registry.Registry) (registry.Registry, error) {
+			return registry.Advance(reg, "A", 2, registry.Partial, later, registry.DefaultOptions())
+		})
+		out, err := Reserve(ctx, lost, Tx("A", "t.a"), later)
+		check(t, err)
+		if out != registry.Granted {
+			t.Fatalf("Reserve = %s", out)
+		}
+		epoch(3)
+		stored(found)
+		refused(heir, 2, ended)
+		stored(found)
+		check(t, lost.RecordWrites(ctx, "A", 3, planned))
+		stored(planned)
+		check(t, lost.RecordWrites(ctx, "A", 3, ended))
+		stored(ended)
 	})
 
 	t.Run("verifications", func(t *testing.T) {

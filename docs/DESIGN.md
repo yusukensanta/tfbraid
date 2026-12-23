@@ -7,23 +7,26 @@ This document describes the design, and not all of it is built. As of December
 
 | Part | Sections | Status |
 |---|---|---|
-| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built. Not built: the repeat when a refresh changes a value that was read (13.1 step 5), and the cache of the base plan |
+| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. Not built: the cache of the base plan. Known gap: a change that the base branch also plans can be left out ([#66](https://github.com/yusukensanta/tfbraid/issues/66)) |
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
-| Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Not built: copying refreshed data source instances at commit, the filters of git (a change that reads a Git LFS pointer is refused), and remembering the inputs of a transaction |
-| Recover | 13.7 | Built for what the journal identifies. Lookup by natural key is not |
-| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover` |
-| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | The opaque domain of 13.4 is built: changes that run provisioners or read `external` data sources exclude each other. The policy file is read and checked (`internal/verify`), with no built-in rules, and nothing uses it yet. Apart from the opaque domain, conflicts are found by address, configuration symbol, and file only |
+| Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. Not built: the filters of git (a change that reads a Git LFS pointer is refused), and remembering the inputs of a transaction |
+| Recover | 13.7 | Built for what the journal identifies, and it records how each write went. Lookup by natural key is not |
+| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile` |
+| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
-| Rollback | 3.5, 13.8 | Not built. The report and the log carry a rollback class from the action, and `irreversible` for writes with a provisioner |
-| Reconciliation, metrics, strict mode | 3.6, 13.9 | Not built |
+| Rollback | 3.5, 13.8 | Not built. The report and the log carry the rollback class, from the action and the policy (`stores_data`, `one_way`, `rollback`), and `irreversible` for writes with a provisioner |
+| Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, reports where the configuration differs, names the likely cause by position in the log, and records a verification. Not built: opening a repair pull request, a command that applies the base branch, settling outputs after a repair, metrics, strict mode |
 | `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block), and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is not built |
-| Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Both coordinators store `tx_writes` and `verifications`. An apply writes `tx_writes`, with digests before and after; recover does not update them yet. Nothing writes `verifications` until reconcile exists. `tx_api_calls` needs the proxy |
+| Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Both coordinators store `tx_writes` and `verifications`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`. `tx_api_calls` needs the proxy |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
-far as footprints are complete, and today they miss two changes to one real
-object under different addresses, such as two rules of one security group. G4
-holds through the journal. G5 depends on reconciliation, which is not built.
+far as footprints are complete. Two changes to one real object under different
+addresses are found where the policy names the relation, as it does for two
+rules of one security group; what the policy does not name, and the limits of
+13.5, remain. G4 holds through the journal. G5 holds for the state against
+reality once `reconcile` has run; differences of the configuration are
+reported, not repaired.
 
 ## 1. Background and Problem
 
@@ -111,7 +114,8 @@ Apply runs the saved, targeted plan in a workspace with its own copy of the
 state. The result is merged into the shared state per resource instance, and
 written with `state push`, whose serial check acts as a compare-and-swap
 **[A6]**. There is no attribute-level merge: two transactions never write the
-same instance concurrently. Details: 13.7.
+same instance concurrently. What the plan read again of data sources goes along
+as a cache, without a check. Details: 13.7.
 
 ### 3.5 Rollback
 Rollback is a new transaction whose configuration is the base branch with the
@@ -122,9 +126,10 @@ previous state was actually restored. Details: 13.8.
 
 ### 3.6 Reconciliation
 A periodic full plan compares configuration, state, and reality; attributes each
-difference to a transaction or to an outside change; repairs state; and opens a
-repair transaction for anything needing an infrastructure change. Eventual
-consistency rests on this loop. Details: 13.9.
+difference to a transaction or to an outside change; repairs state; and reports
+anything needing an infrastructure change, which a repair transaction then
+applies. Eventual consistency rests on this loop. Opening that repair
+transaction is not built: the report names the two ways out. Details: 13.9.
 
 ### 3.7 Blocking policy
 Parallel is the default. A transaction waits only when:
@@ -202,7 +207,7 @@ are in [validation/2026-12-assumptions.md](validation/2026-12-assumptions.md):
 | Footprint accuracy | Replay commit pairs from public modules; compare predicted writes with the full-plan result | 0 missed writes; extra writes reported | Not done |
 | Conflict detection | Random change pairs over a generated graph; apply in parallel, then full-plan | 0 residual changes for pairs judged disjoint | Passes: 153 of 400 pairs applied in parallel, none with residual changes. Runs on eight engines before every release |
 | Commit protocol | Kill the process at every state transition; run `recover` | No lost instance, no duplicate create | Passes with built-in resources: the process and its engine are killed at 16 points of apply, land, and recover. With a real provider, one kill during a create in the end-to-end test |
-| Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types | Not done: real IDs are not built |
+| Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types | Not done: the keys are derived (13.5), but nothing compares them with observed calls |
 | End to end | Two agent PRs on a non-production AWS state: apply, roll one back, reconcile | Clean full plan at the end | Partly: apply, land, and recover against moto, before every release. Not real AWS, and no rollback or reconcile |
 
 The second row is the design's central claim. A small model of the rule passes
@@ -347,6 +352,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
+    participant OP as Operator/AI
     participant TB as tfbraid
     participant TF as Terraform
     participant L as Coordinator (log)
@@ -354,18 +360,24 @@ sequenceDiagram
     loop schedule
         TB->>L: read seq S
         TB->>TF: full plan of the base branch (refresh all)
+        TB->>L: read the registry again
         TB->>TB: mask addresses reserved now or released after S
         alt state differs from reality
-            TB->>L: reserve drifted addresses
-            TB->>ST: commit refreshed instances (no cloud writes)
+            TB->>L: reserve drifted addresses (kind repair)
+            TB->>TF: read them again (refresh only, no cloud writes)
+            TB->>ST: commit refreshed instances
+            TB->>L: LANDED
         end
+        TB->>TB: attribute each difference to a tx or an outside change
         alt config differs from reality
-            TB->>TB: attribute to tx or outside change
-            TB->>L: open repair tx (PR), do not apply
+            TB-->>OP: CONFIG_DRIFT: repair the configuration or apply the base branch
         end
         TB->>L: record S as verified, with counts
     end
 ```
+
+The diagram shows what is built. Opening a repair transaction for a difference
+between configuration and reality is not: 13.9.
 
 ## 9. Technology Choices
 
@@ -503,9 +515,52 @@ text merge conflict is reported with `rebase` as the next action.
    the approval.
 5. If the refresh in step 3 changed a value that step 1 had read from cached
    state, repeat from step 1 on the refreshed private state, because a
-   downstream resource may now change too.
+   downstream resource may now change too. Below: "The repeat of step 5".
 6. A resource whose block changed but whose plan is a no-op also joins W. Its
    definition differs, so another transaction's view of it is out of date.
+
+**The repeat of step 5.** The plans of step 1 trust the state. The plan of step
+3 reads the real objects, and the engine lists those that differ from the state
+(`resource_drift`). The plans of step 1 count as out of date when
+- an object that differs is named by a key `addr:` of the footprint, for
+  writing or for reading, the address itself or a resource or module that
+  contains it. The read set holds what the written resources and their readers
+  depend on, so this is every object whose values the plans used. The attribute
+  is not looked at: any difference at an address that is named counts; or
+- the plan of step 3 changes an address that the head plan of step 1 does not
+  change. Something that the plans read is then not what it was, although no
+  object is listed, such as a data source that returns something new.
+
+An object that differs and that the footprint does not name was reached by the
+refresh, because a target depends on it through other resources, but its values
+did not enter the plan. It causes no repeat and no finding; a line of the log
+counts such objects, and reconciliation deals with them (13.9).
+
+For a repeat, a refresh-only apply with the targets of step 3 writes what the
+real objects are to the private state of the head workspace, and the base
+workspace gets a copy of that state. The objects are read once and not once for
+each side, because the two plans must start from one state (3.1) and the base
+configuration may lack a target. The shared state is not touched: only a commit
+writes it (13.7), and a commit copies the instances that the transaction wrote,
+so an instance that was only refreshed stays in the shared state as it was
+until reconciliation. Then steps 1 to 4 run again on the private state.
+- A later round keeps the targets of the earlier ones. With the refreshed
+  state the base plan can change a resource, too; what reads it is then planned
+  with a value that is not known yet in base and head alike, and a change of the
+  pull request would look like the base's.
+- A write that brings a changed object back is in the base plan after the
+  refresh. It keeps the label `drift`.
+- A whole-state change is not repeated. Its plan of step 3 covers every
+  resource and its footprint is everything, so nothing can be missing. What was
+  found changed is reported all the same.
+- There are three rounds in all. If the third is out of date as well, the real
+  objects change faster than a plan is made, and the result is `blocked` with
+  the finding `DRIFT_IN_RANGE`, the addresses, and `retry` as the next action.
+  Such a report has no writes and no footprint: what the last round found may
+  be incomplete, so nobody gets to approve or apply it.
+- When a round is in line, the report is `ok`. If a round found objects changed
+  that the plan depends on, it carries `DRIFT_IN_RANGE` as a finding that does
+  not block, with those addresses. The plan digest is that of the last plan.
 
 **Reads.** A transaction can depend on something without writing it. Two changes
 to `a` and `b` can each leave `c = f(a, b)` unchanged, yet change it together
@@ -544,6 +599,8 @@ provider configuration or version changes, lock file changes, and
 engine version changes. `removed` and `import` blocks are ordinary writes. The
 same holds for what is not analysed: a changed `terraform` block, a block type
 that tfbraid does not know, such as `action`, and configuration in JSON syntax.
+A change also gets `*` when the plan does not tell which real object one of its
+writes touches (13.5): a missing key would be a conflict that nobody finds.
 
 ### 13.2 Transaction model
 
@@ -553,9 +610,24 @@ A footprint is a set of (key, mode) pairs:
 |---|---|---|
 | `addr:` | instance, optionally `#attribute` for reads | `addr:module.net.aws_subnet.a["x"]#id` |
 | `cfg:` | configuration symbol, with module path | `cfg:local.tags`, `cfg:file:templates/app.tpl` |
-| `real:` | real object: provider scope, type, ID | `real:aws/1234/us-east-1/aws_security_group/sg-0abc` |
+| `real:` | real object: provider scope, type, ID | `real:aws/aws_security_group/sg-0abc` |
 | `real:opaque` | everything that an apply does and no plan shows (13.4); one fixed key | |
 | `*` | the whole state | |
+
+A `real:` key is `real:<scope>/<type>/<ID>`, and two such keys match only when
+they are equal: an ID has no structure that tfbraid knows of. So two
+transactions must write one object the same way, each from its own plan alone,
+and a key is made of nothing that only one of them could know. The scope is
+the type name of the provider, `aws` for `registry.terraform.io/hashicorp/aws`
+and for `registry.opentofu.org/hashicorp/aws` alike. It is not yet the account
+and region of 13.5: a plan does not tell those reliably, and a key with them
+in one plan and without them in another would be two keys for one object. The
+shorter scope only blocks more, where one ID or name is used in two accounts.
+The first two slashes end scope and type; the ID comes last and keeps its
+slashes, as in an ARN. Control characters in a key are percent-encoded. An ID
+of more than 512 bytes is replaced by `sha256:` and its digest, because keys
+are stored with every reservation. How the keys of a write are found is in
+13.5.
 
 Modes are read `r`, shared change `c`, and exclusive write `w`:
 
@@ -649,14 +721,54 @@ An address has one row, with the action of the current object if a deposed one
 is written beside it. A retry of a PARTIAL transaction continues the list: an
 address keeps the before-digest of the first attempt, which is what was there
 before the transaction, and a row that the new plan no longer changes stays as
-it is. `recover` does not update these rows yet: for a transaction that it
-finishes, they say what the lost process recorded, which is no outcome if it
-died during the apply. A process that lost its transaction to `recover` and
-then wakes up could still store its list; the call is not bound to the epoch.
+it is.
 
-`verifications` has one row for each log position that reconciliation has proven
-clean. The coordinator stores and returns them, and refuses a second, different
-row for a position; nothing writes them until reconciliation is built.
+**After a crash.** A process that dies during the apply leaves the rows without
+an outcome. `recover` (13.7) stores the list again, after it has committed what
+it found and before the transaction can end. The before-digests stay. Each
+after-digest is that of the state that recover committed, and each outcome
+comes from the journal and from a plan of the written addresses that recover
+makes once it has read the real objects again:
+- `applied` if that plan has nothing left to do at the address, or the journal
+  has an end without an error for it;
+- `failed` if the plan still changes the address and the journal has an error
+  for it, one half of a replacement, or a start without an end: reading the
+  object again showed that it did not get there, and the state has what
+  happened;
+- `not_started` if the plan still changes the address and the journal has no
+  event for it;
+- `in_doubt` for what recover reports as IN_DOUBT, whatever the plan says.
+
+If the plan cannot be made, the journal decides alone, as it does for an apply:
+a start without an end is then `in_doubt`. The journal of a retried transaction
+has the events of every attempt, so an error of an earlier attempt counts as
+long as the plan has something left to do. A transaction without rows gets
+none: nothing knows what was there before it.
+
+If the list cannot be stored, recover stops with an error and leaves the
+transaction QUARANTINED, so that no transaction looks finished while the log is
+silent about its writes. The state is safe by then, and recover is run again.
+`recover -release` looks at nothing. It gives every row that has no outcome
+`in_doubt` and leaves the others as they are, the `in_doubt` of an earlier
+recover included: a person has dealt with them, and tfbraid has not seen how.
+If that cannot be stored, the transaction is not released. `recover -show`
+records nothing.
+
+**Bound to the epoch.** The list is stored at the epoch at which the caller
+holds the transaction (13.2), and at any other epoch the coordinator refuses it
+and changes nothing. Recover takes the transaction over before it records, and
+so does the release of a QUARANTINED transaction. A process that lost its
+transaction and wakes up can therefore not replace what was recorded after it:
+its second list is refused, it warns, and its final status is refused the same
+way. The journal is not bound to the epoch: an event that such a process still
+appends is accepted.
+
+`verifications` has one row for each log position that reconciliation has
+compared up to: the serial of the state and the commit that were compared, how
+many instances were not in the state as they really are, and how many of those
+were repaired. The coordinator stores and returns them, and refuses a second,
+different row for a position. `reconcile` writes one at the end of every run
+that is not a dry run (13.9).
 `tx_api_calls` is not written: it needs the proxy of 13.5.
 
 ### 13.4 Shared-resource classification
@@ -682,7 +794,9 @@ the mode. Two changes to different roles run in parallel; two to one role do not
 
 This table is data: a versioned policy file ships with the binary for AWS, GCP,
 and Azure core types, and a repository can override entries. A policy change is
-read from the base branch, never from the PR it would affect.
+read from the base branch, never from the PR it would affect. The rules for AWS
+are written and listed, type by type, in [policy-aws.md](policy-aws.md); there
+are none for GCP and Azure yet.
 
 **The opaque domain** does not come from the policy file but from the
 configuration. Its key is `real:opaque`, in mode `w`. No real object can have
@@ -744,7 +858,44 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
 
 An attribute path is names joined by dots, with a number for an element of a
-list: `vpc_id`, `vpc_config.0.vpc_id`.
+list: `vpc_id`, `vpc_config.0.vpc_id`. A path must fit the planned object of
+the type. If the object has no attribute of that name, or has an object where
+the path ends, the write gets no keys and the change takes the whole state
+(13.5): a mistyped path must not pass for a parent that is not set.
+
+How an entry becomes a key is in 13.5. Two things follow from it for whoever
+writes rules. `attributes` with one path means the same as `attribute`. And
+with several paths their names are part of the key, so every rule that touches
+one domain must list the same paths in the same order under the same `as`; the
+natural key of a type has the same form, with the type in the place of `as`.
+
+**How the built-in rules use the format.** These hold for every rule that
+ships, and [policy-aws.md](policy-aws.md) gives the reasons by type:
+- Mode `c` is written only where each child is a call of its own at the API of
+  the cloud, so that two transactions that add or remove different children
+  leave the same result in either order. Where the provider reads a list or a
+  document of the parent, changes it, and writes it back, the mode is `w`. So
+  it is for a resource that sets the one value a parent has of something, and
+  for one that removes every child that it does not list. In doubt it is `w`,
+  or no entry: a wrong `c` lets two changes run together that must not, and a
+  missing entry only keeps the last row of the table.
+- A domain is named by the type whose instances it tells apart, as in the
+  example: `as: aws_route53_record` for zone, name, and type. It is written
+  where the `id` of the type does not identify the thing at the cloud and a
+  second create succeeds or replaces the first. It may have one attribute:
+  `subnet_id` under the name `aws_network_acl_association` is the one network
+  ACL that a subnet has.
+- A parent is what contains the instance, or one of the two objects that an
+  attachment joins. A reference is not a parent and gets no entry, and no rule
+  uses mode `r`: references come from the configuration (13.1).
+- An attribute that the provider fills in when the configuration leaves it out
+  gets no entry. Its value is unknown in a plan although no transaction creates
+  the parent, so nothing could be claimed for it but everything.
+- A type that is another name for a kind of object, such as `aws_alb` for
+  `aws_lb`, or that manages an object which exists already, such as
+  `aws_default_route_table`, touches the object under the usual type in mode
+  `w`, by its own `id` or `arn`: the children claim that type. This value is
+  unknown in the plan that creates or adopts the object.
 
 A rule of the repository replaces the built-in rule for the same type as a
 whole, not field by field, so that one rule tells everything about its type. A
@@ -761,14 +912,109 @@ version number, so that it refuses the file instead.
 
 ### 13.5 Dry-run verification
 
-**Layer 1, predict (required).** For each write, emit `real:` keys from:
-- its own identity: `before_identity` where the plan has it, else ARN, else ID;
-- parents named by the policy file, resolved from planned attribute values;
-- for creates, the natural key, so two creates of one bucket name collide.
+**Layer 1, predict (required).** For each write, `real:` keys (13.2) are made
+from the planned values and the rule of the type (13.4). The policy is the
+built-in one with the rules of `.tfbraid/policy.yaml` over it, read from the
+base commit (13.10); a file there that cannot be read as a policy stops the
+command.
 
-A parent ID that is unknown because this same transaction creates it needs no
-key; nobody else can refer to it yet. Provider scope is account, project, or
-subscription plus region; if unknown, the provider configuration address.
+| Key for | Made from | ID part | Mode |
+|---|---|---|---|
+| the object itself | the attributes `id` and `arn`, one key each | the value | `w` |
+| a parent: an entry of `touches` with `attribute` | the value at the path; for a list or set, each element | the value, under the type `as` | of the entry |
+| a domain: an entry of `touches` with `attributes` | the values at the paths | `name=value` for each path, joined by commas in the order of the rule, under the type `as` | of the entry |
+| the natural key | the values at the paths of `natural_key` | the same form, under the type of the resource | `w` |
+
+Each is made from the values before the change and from those after it, so a
+write that moves from one parent to another claims both. Only writes get keys
+here; what a plan reads is layer 2.
+
+- The object claims `id` and `arn` both, because a parent is referred to by ID
+  in some types and by ARN in others, and either must meet the reference.
+  `before_identity`, which newer plans carry, is not read yet. An `id` that the
+  plan does not know belongs to an object that the apply creates, and gets no
+  key.
+- A value that is null or empty names nothing and is no reason to take the
+  whole state: a parent that is not set does not exist for this resource. A
+  domain or natural key with such a part does not apply to the object, and
+  there is no key, whatever its other parts are. Null and empty count alike,
+  because what one plan has as null another has as an empty string. Numbers
+  and booleans are written as text, a number without an exponent.
+- In the `name=value` form the characters `%`, `,`, `=`, `/`, and control
+  characters of a value are percent-encoded, so that two different sets of
+  values never read the same.
+- The natural key is claimed for every write and not only for a create: an
+  update or a delete of the object that has a name must meet a create of that
+  name.
+
+**What the plan does not tell.** A missing key is a conflict that nobody finds,
+so where a key cannot be made, the change takes the whole state (`*`), with a
+reason that names the address and the attribute, never a value:
+
+- A value that a rule names is **sensitive** in the plan. Keys are published
+  in reports and stored in the log (13.10), so the value never enters one.
+  The same holds for a sensitive `id` or `arn`.
+- A value that a rule names is **not known before the apply**, unless it comes
+  only from resources that this same plan creates: nobody else can refer to
+  such an object yet, so it needs no key. In a list, the known elements are
+  claimed all the same.
+- The planned object does not fit the path of a rule (13.4), or the plan does
+  not name the provider of the resource.
+
+"Comes only from resources that this plan creates" is decided from the
+configuration, without evaluating it. tfbraid takes the references of the
+argument or nested block that the path starts with, follows them through
+locals, variables, and module outputs to resources (13.1), and looks each
+resource up in the plan. The answer is yes if at least one of them is created
+and nothing else could make the value unknown. It is no, and the change takes
+the whole state, if one of them is updated, replaced, or deleted, or is not in
+the plan; if the value passes through a data source, which may look up an
+object that exists; if the expression reads `each.value`, whose source the
+reference does not name; and if the configuration does not set the argument at
+all, so that the provider fills it in. A resource that the plan leaves alone
+does not count, because all of its values are known. This is the careful
+reading: a replaced parent and a default that the provider computes both make
+the change exclusive today.
+
+One case is let through, for the natural key only: a part that is unknown
+because the configuration does not set it, as `name` is with `name_prefix`.
+The provider makes such a name up, so it is new and no other create can ask
+for it: the write gets no key for its natural key and stays as narrow as it
+was. For a parent this does not hold, because what a provider fills in there
+can be an object that exists, such as the default network.
+
+This lets one thing through. In a natural key of several parts, the part that
+is not set can be a default and not a made-up name: a security group without
+`vpc_id` goes to the default network, and two creates of one group name there
+get no key. The plan cannot tell the two kinds of part apart. What follows is
+bounded: a natural key is what the cloud itself keeps unique, so the second
+create is refused there, and that transaction ends PARTIAL with nothing
+overwritten. The other choice, the whole state for every create that leaves a
+part of its natural key to the provider, would block nearly every create that
+uses `name_prefix`.
+
+A rule may name the `id` or `arn` of the resource itself in `touches`, to say
+that its type is another name for the type `as`. The same holds there: the
+value is unknown at a create and the configuration does not set it, so a
+create of such a type takes the whole state. That is on purpose, because a
+plan cannot tell a real create from the adoption of an object that exists, as
+the `aws_default_*` types do it, and it is a known cost: the create of a plain
+alias such as `aws_alb` blocks more than it must.
+
+Two changes of one address now conflict twice, as `WRITE_WRITE` on the address
+and as `REAL_RESOURCE` on the ID behind it, and a blocked report has a finding
+for each. Splitting the address off, as the first finding says, ends both.
+
+One case is let through that should not be: a value taken from an attribute of
+a created resource which the provider fills with the ID of an object that
+exists, such as the default subnet of a new instance. The plan cannot tell it
+from the ID of the new object. Layer 3 and reconciliation are what find it.
+
+**Provider scope.** The design is account, project, or subscription plus
+region, and the provider configuration address if those are unknown. Built is
+the type name of the provider alone (13.2). Its limit: one object that two
+providers manage, such as `google` and `google-beta`, or `aws` and `awscc`,
+gets two keys, and a conflict between them is not found.
 
 **Layer 2, observe reads (optional).** An HTTPS proxy with a per-run CA records
 calls during plan. It widens R with objects read by data sources and refresh.
@@ -798,8 +1044,10 @@ type Coordinator interface {
     DigestKey(ctx context.Context) ([]byte, error)
     AppendEvent(ctx context.Context, txID string, e Event) error
     Events(ctx context.Context, txID string) ([]Event, error)
-    // What the transaction writes (13.3). Each call replaces the whole list.
-    RecordWrites(ctx context.Context, txID string, writes []Write) error
+    // What the transaction writes (13.3). Each call replaces the whole list,
+    // or is refused with ErrStaleEpoch if the transaction is at another epoch.
+    RecordWrites(ctx context.Context, txID string, epoch int64, writes []Write) error
+    // The list that was stored last.
     Writes(ctx context.Context, txID string) ([]Write, error)
     // Log positions that reconciliation has proven clean (13.9).
     RecordVerification(ctx context.Context, v Verification) error
@@ -834,7 +1082,7 @@ layout gets a version of its own is decided with the format freeze for 1.0:
 | `tx/<id>/lease.json` | by heartbeats |
 | `tx/<id>/events/<n>.json` | one per event, with `If-None-Match: *` |
 | `tx/<id>/record.json` | before a swap that prunes the transaction |
-| `tx/<id>/writes.json` | by the holder, as a whole and without a condition: before the apply and after it (13.3) |
+| `tx/<id>/writes-<epoch>.json` | by whoever holds the transaction at that epoch, as a whole and without a condition: before the apply, after it, and by recover (13.3); `<epoch>` has 20 digits |
 | `verifications/<seq>.json` | once per log position, with `If-None-Match: *`; `<seq>` has 20 digits |
 
 - **Lost responses.** An SDK repeats a write whose response was lost, and the
@@ -845,6 +1093,20 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   A verification needs no ID: after a 412 it is read back, and the same
   content counts as stored. The list of writes has no condition, so its
   repetition stores the same list again.
+- **Writes and the epoch.** SQLite compares the epoch in the database
+  transaction that stores the list. Object storage has no write that depends on
+  another object, and the registry is where the epoch is. So the coordinator
+  reads the registry, refuses a list of another epoch than the transaction has,
+  and stores the list in the object of that epoch. A take-over between the look
+  and the write cannot be noticed, but then the late list only replaces the
+  object of the epoch that was lost. The list of a transaction is the object of
+  the highest epoch that has one, up to the epoch in the registry, or in
+  `record.json` once the registry has forgotten the transaction. After a
+  take-over or a retry, that is the list of the earlier holder until the new
+  one stores its own, which it starts from that list. `tx/<id>/writes.json`,
+  the name from before the epoch was part of it, is read as the oldest. All
+  processes of a scope must know the new names: an older tfbraid reads and
+  writes only the old one.
 - **409.** S3 answers this when writes collide. Nothing was stored and the
   condition may still hold, so the same write is repeated.
 - **Stores that ignore conditions** would void G1. Opening the coordinator sends
@@ -878,7 +1140,9 @@ first, with 0600.
 override file replacing the backend with a local one, seeded with the snapshot.
 The original workspace name is kept through `TF_WORKSPACE`, so
 `terraform.workspace` keeps its value **[A11]**. Because the plan and the apply both use
-this private state, unrelated commits cannot make the saved plan stale.
+this private state, unrelated commits cannot make the saved plan stale. When
+the plans are repeated because real objects differ from the state (13.1 step
+5), the private state is refreshed and the shared state is not.
 
 **Checkout.** The files come from the objects of git, never from the work tree:
 tfbraid reads the tree (`git ls-tree`) and its files (`git cat-file --batch`)
@@ -940,14 +1204,44 @@ loop:
   for each instance in W:
       if theirs[i] != snapshot[i]:  stop, FOREIGN_WRITE -> QUARANTINED
   merged = theirs with instances of W replaced by ours
+  merged = merged with the data source instances this plan read again
   merged.serial = theirs.serial + 1
   state push merged       # refused if state moved: loop
 log COMMITTED
 ```
 - Instances are keyed by module, mode, type, name, index key, and deposed key,
   and copied whole.
-- Data source instances refreshed by this plan are copied; they are caches.
-- `check_results` are taken from theirs and recomputed by reconciliation.
+- Data source instances that this plan read again are copied whole, like
+  written instances. They are the instances of mode `data` whose object in the
+  private state after the apply differs from the one in the snapshot, or that
+  the snapshot did not have. One that equals the snapshot was not read again,
+  or was read with the same result, and stays as theirs. With a plan limited by
+  `-target`, the engines read the data sources that the targets depend on, at
+  plan time; the others keep the object of the snapshot.
+  - They are never a conflict. A data source instance is a cache of what the
+    data source returned: every plan reads it again, nobody reserves it, and no
+    check depends on it. If theirs changed such an instance since the snapshot,
+    ours replaces it all the same. The last commit wins, also when it carries
+    the older result of two.
+  - An instance that the private state has no more is removed only if theirs
+    still has it exactly as in the snapshot. If someone changed it since, it
+    stays. The private state loses an instance in two cases: the configuration
+    dropped the data source, which the engines act on only in a plan without
+    `-target`; or its read had to wait for a resource whose apply then failed.
+    In both, an apply without tfbraid leaves the state without the instance,
+    too, and the next plan reads the data source again.
+  - There is no commit for data sources alone. If W is empty, or theirs has
+    every instance of W as ours has it, nothing is pushed, whatever was read
+    again: a cache is not worth a new serial of the shared state. After a
+    refused push, too, only the instances of W decide whether ours is there.
+  - They are not writes: the footprint reserves nothing for them, and
+    `tx_writes` does not list them.
+  - The comparison is of the object as the engine wrote it. An engine that
+    writes instances in another form than the snapshot has them makes every
+    data source instance count as read again. That is harmless for the same
+    reason: the last commit wins.
+- `check_results` are taken from theirs. Reconciliation recomputes them in its
+  private workspace only: nothing writes them to the shared state yet (13.9).
 - Outputs are left as theirs.
 - A failed apply commits what did happen, tainted instances included, then
   becomes PARTIAL. State must always follow reality.
@@ -974,12 +1268,20 @@ its writes has nothing left to do, and PARTIAL if a retry has to finish it.
 Recover takes the transaction over first, so that the lost process, should it
 only be slow, cannot record an end later.
 
+Before either end, IN_DOUBT included, recover says in the log how each write
+went and what the state has at its address now (13.3). It makes the plan of the
+writes for that, so the plan is made for a transaction with something in doubt,
+too. A log that cannot take this record stops recover with an error after the
+state is committed: the transaction stays QUARANTINED, and recover is run
+again. `recover -release` records that the writes without an outcome are in
+doubt, and then releases; `recover -show` only reads.
+
 **Failure modes.**
 
 | Failure | Detected by | Result |
 |---|---|---|
 | Crash before APPLYING | lease expiry | released automatically |
-| Crash during apply | lease expiry | QUARANTINED; `recover` refreshes journalled IDs, then commits |
+| Crash during apply | lease expiry | QUARANTINED; `recover` refreshes journalled IDs, commits, then records how each write went |
 | Create started, no result journalled | `recover` | IN_DOUBT: look up by natural key, else ask a human. Never re-create blindly |
 | Provider error | exit status | PARTIAL; retry or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
@@ -1003,24 +1305,124 @@ only be slow, cannot record an end later.
 | update | reversible; `irreversible` if it changes an attribute that the policy marks one-way | update |
 | replace | lossy: new identity; `irreversible` if the type stores data, because a replace contains a delete | replace |
 | delete | lossy; `irreversible` for data stores | create, empty |
+| forget | lossy: the object stays, and nothing manages it any more | import |
+| import | reversible | forget |
 | opaque effect | irreversible | none |
+
+The class of a write is that of its row, read with the rule of its type in the
+policy (13.4): `stores_data` marks a type that stores data, `one_way` the
+attributes whose update cannot be undone, and `rollback` sets a class for an
+action outright. An update counts as changing a one-way attribute when the
+attribute, something above it, or something below it is among the changed
+paths, or is not known before the apply. A type without a rule gets what the
+action alone tells: the first class of each row. The classes of forget and
+import are fixed.
 
 An opaque effect is a write of a resource with a provisioner or an action
 trigger, or a delete beside a `removed` block with a provisioner (13.4): what
-the program did is in no state. The class is shown in the plan comment, before
-apply, when it can still change the decision. Lossy rollback needs
-`--accept-loss=<address>` per address.
+the program did is in no state, so the write is irreversible whatever the rule
+of its type says.
+
+The class is shown before the apply, when it can still change the decision: as
+`rollback_class` of each write in the report and in the column "Rollback" of
+the plan comment. The apply stores it in `tx_writes` (13.3). Like every rule,
+it comes from the policy of the base commit, so a pull request cannot make its
+own deletes look harmless. The plan digest (13.2) does not cover the class: it
+says what the plan does, and a rule that changes on the base branch between
+approval and apply changes what is recorded, not what is applied. Lossy
+rollback needs `--accept-loss=<address>` per address.
 
 ### 13.9 Reconciliation and measurement
 
-Runs on a schedule (default daily) and after any QUARANTINED or PARTIAL.
-- **State differs from reality**: commit refreshed instances. No cloud writes,
-  so it is automatic.
-- **Config differs from reality**: changes infrastructure, so it opens a repair
-  PR and never applies by itself.
-- **Attribution**: latest transaction since the last verified position that
-  wrote or read the address, else a provider call observed by layer 3, else
-  "outside change".
+`tfbraid reconcile` compares the configuration of the base branch, the state,
+and reality with one full plan. Nothing in tfbraid starts it: run it on a
+schedule, daily to begin with, and after a transaction that ended QUARANTINED or
+PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
+
+1. **Snapshot.** Read the log position S, then the commit `-base`, then the
+   state, in the order of 13.1. Plan that commit with refresh in a private
+   workspace (13.7). `resource_drift` of the plan is where the state differs
+   from reality, and its changes are where the configuration differs from
+   reality.
+2. **Mask.** Read the registry again, and leave out every address that a
+   transaction holds, or released after S. "Holds" is every claim that would
+   refuse a reservation of the address: a write, a read, a module or block that
+   contains it, the whole state. What differs there is not settled. The base
+   branch plans to undo a change that is applied and not merged yet, and a
+   transaction that ended while the plan was made may have changed what the plan
+   saw. Such differences are reported as `NOT_SETTLED`, with the transactions,
+   and the next run looks at them again.
+3. **State differs from reality**: commit refreshed instances. No cloud writes,
+   so it is automatic. The addresses are reserved as a transaction of its own,
+   of kind `repair` and by the actor `system:tfbraid reconcile`, with S as its
+   snapshot position, so that a transaction that landed in between refuses it.
+   The engine reads them again in the private workspace (`apply -refresh-only`
+   with targets), and the instances are merged into the shared state by the
+   commit of 13.7, its check for foreign writes included. Then the transaction
+   lands. It is RESERVED while it reads and enters APPLYING before the push, so
+   a process that lost its lease cannot write what another transaction holds by
+   then.
+   - If the reservation is refused for some addresses, because a transaction
+     came in between or a waiting one may not be overtaken (13.2), those are
+     `NOT_SETTLED`, and the rest is repaired.
+   - If the push fails, the run ends with an error and its transaction is
+     released by way of PARTIAL: nothing was changed. A run that is killed while
+     it pushes leaves its transaction APPLYING and then QUARANTINED;
+     `recover -release` ends it.
+   - The transaction records no `tx_writes` and no journal: it writes no
+     resource.
+4. **Config differs from reality**: changes infrastructure, so reconcile never
+   applies it. It reports `CONFIG_DRIFT` with result `needs_attention` (exit
+   code 4) and two next actions: `repair_config`, a pull request that changes
+   the configuration to what is there, and `apply_base`, making the resources
+   follow the base branch. Not built: opening the repair pull request, since
+   tfbraid has no code that opens pull requests, and a command for `apply_base`,
+   since `apply` applies only what a pull request changes (13.1). Until the
+   repair transaction of 3.6 exists, `apply_base` is done with the engine alone.
+5. **Attribution**: latest transaction since the last verified position that
+   wrote or read the address, else a provider call observed by layer 3, else
+   "outside change". As built: of the transactions that landed after the last
+   verified position and up to S, the latest whose recorded writes (13.3) or
+   footprint write the address; if none wrote it, the latest whose footprint
+   reads it. The finding carries the transaction, its pull request, and which
+   of the three it was. Reconcile's own transactions do not count. If the log
+   has forgotten transactions since the last verified position, a difference
+   without a match has the cause `unknown`. Provider calls need the proxy.
+6. **Record.** Store S in `verifications` (13.3), with the serial and the
+   commit that were compared, the number of instances that were not in the
+   state as they really are, and the number repaired. A run that found nothing
+   records, too. The report has these counts and three more: instances
+   compared, configuration differences, and instances skipped.
+
+`-dry-run` does steps 1, 2, and 5, and reports. It reserves nothing, leaves the
+state as it is, and records nothing; a difference of either kind gives exit
+code 4.
+
+Limits of what is built:
+- **The cause is the likely one, by position, not a proof.** An outside change
+  to an address that a transaction wrote since the last verified position is
+  put down to that transaction. And a difference that stays is put down to its
+  transaction only by the first run that reports it: that run verifies the
+  position, and later runs call the same difference an outside change. The
+  after-digests of `tx_writes` could tell both cases apart; nothing compares
+  them yet.
+- **A position has one verification.** A second run at the same position, when
+  no transaction has ended in between, is not recorded again, and the report
+  says so (`recorded: false`). What such a run repairs changed after the
+  position was verified, so no transaction is its cause.
+- **The record holds two counts.** Configuration differences, skipped
+  instances, and the transactions that differences were put down to are in the
+  report only. The drift repair rate below needs the last of these in the log.
+- **Outputs are left as they are**, as in a commit (13.7). An output that reads
+  a repaired instance keeps its old value until a transaction that writes one of
+  its inputs lands, and a plain plan shows it as a change of the output alone.
+- **`check_results`** are recomputed by the refresh in the private workspace
+  and stay there: the merge copies instances only, so the shared state keeps
+  the check results it had. Refreshed data source instances are not copied
+  either.
+- A repair of the state changes what a plan in flight was made from. If that
+  plan reads or writes a repaired address, the reservation of its change is
+  refused as stale, and it is planned again (13.2).
 
 Metrics, all computed from the log:
 
@@ -1043,7 +1445,7 @@ and unknown types exclusive per type. A person switches it back.
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
-| Secrets in log or reports | No attribute values stored; paths and keyed digests only. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
+| Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted at exit; never uploaded as an artifact |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
@@ -1058,7 +1460,7 @@ and unknown types exclusive per type. A person switches it back.
 | `tfbraid land <tx>` | Settle outputs and release, after a merge |
 | `tfbraid rollback <tx>` | 13.8 |
 | `tfbraid recover <tx>` | Resolve QUARANTINED |
-| `tfbraid reconcile` | 13.9 |
+| `tfbraid reconcile` | Compare configuration, state, and reality; repair the state (13.9) |
 | `tfbraid status [<tx>]` | Active reservations and queue |
 | `tfbraid export` | Metrics ([research.md](research.md)) |
 
@@ -1085,13 +1487,26 @@ the apply that it recovers, `-show` only reports what the journal knows, and
 matches reality. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
+`tfbraid reconcile` (13.9) runs in the initialized root module and compares the
+commit `-base`, by default `HEAD`: run it in a checkout of the base branch. It
+takes `-dir`, `-engine`, `-coordinator`, `-input` like a plan, `-json`,
+`-markdown`, and `-dry-run`, which only reports. It needs the right to write
+the state and the coordinator, and read access to the resources; a dry run
+opens the coordinator read-only.
+
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
-(PARTIAL, QUARANTINED), 5 unsupported. 2 is unused because Terraform gives it
-another meaning.
+(PARTIAL, QUARANTINED, or a difference that `reconcile` found and does not
+repair), 5 unsupported. 2 is unused because Terraform gives it another meaning.
+
+A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
+a plan that is `ok`, when real objects that the plan depends on had been
+changed and the plan was made from what they are; and the reason of a `blocked`
+plan, when they kept changing while it was made (13.1 step 5).
 
 Every command takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
-([example](spec/examples/blocked.json)). A blocked report names the
+(examples: [blocked](spec/examples/blocked.json),
+[reconcile](spec/examples/reconcile.json)). A blocked report names the
 conflicting keys, the transaction holding them, and ordered next actions. For
 `split` it lists the addresses to move out, so that an agent can ship the rest
 now.
@@ -1114,7 +1529,7 @@ merge`, `mode: strict`, and `proxy: observe` or `enforce` are refused as not
 built yet, for the same reason. A link in place of the file is refused.
 
 **Which commit.** The file is read from a commit with git, never from the work
-tree (13.10). For `plan` and `apply` the commit is `-base`. A change to the file
+tree (13.10). For `plan`, `apply`, and `reconcile` the commit is `-base`. A change to the file
 therefore applies from its merge on, and not to the pull request that makes it.
 `land`, `status`, and `recover` have no base and read `HEAD` of the repository
 that `-dir` is in: run them in a checkout of the base branch, as `land` needs
@@ -1180,11 +1595,11 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |
 | `internal/coord/{sqlite,s3,…}` | Coordinator implementations | coord |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
-| `internal/discover` | plan difference, HCL symbols, read set | engine, footprint |
+| `internal/discover` | plan difference, HCL symbols, read set, real keys of the writes | engine, footprint, verify |
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |
-| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover | the above |
+| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover, reconcile | the above |
 | `internal/report` | JSON report, PR comment | — |
-| `internal/verify` | policy file; real IDs are not built | footprint |
+| `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); pure | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |
 | `e2e/` | end-to-end test against an AWS emulator | the binary |
 

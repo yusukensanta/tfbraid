@@ -4,7 +4,7 @@ tfbraid lets several pull requests apply to one Terraform or OpenTofu state at
 the same time, as long as they do not touch or depend on the same things. It
 runs the unmodified `terraform` or `tofu` binary and keeps your backend.
 
-Status: plan, apply, land, status, and recover work. Tested with the
+Status: plan, apply, land, status, recover, and reconcile work. Tested with the
 built-in `terraform_data` resource on Terraform 1.6 to 1.17 and OpenTofu 1.6 to
 1.13, and once with the AWS provider against an emulator, not yet with a real
 cloud account. Try it on a state you can afford to
@@ -56,7 +56,8 @@ branch ──plan──▶ review ──apply──▶ merge ──land
 
    tfbraid plans again and applies only if the digest is the same. It reserves
    what the change writes and reads, applies in a private copy, and merges only
-   what it wrote into the shared state. `-wait` queues instead of giving up.
+   what it wrote into the shared state, with what its plan read again of data
+   sources. `-wait` queues instead of giving up.
 
 3. **Merge** the pull request. Until then the change is applied but not on the
    base branch, so tfbraid keeps the reservation: any plan from the base branch
@@ -70,7 +71,9 @@ branch ──plan──▶ review ──apply──▶ merge ──land
 
    This brings outputs up to date and releases the reservation.
 
-`tfbraid status` shows who holds or waits for what.
+`tfbraid status` shows who holds or waits for what. `tfbraid reconcile` checks,
+apart from any change, that state, configuration, and resources still agree:
+see [Reconcile](#reconcile).
 
 ## The coordinator
 
@@ -132,7 +135,8 @@ An unknown field or another `version` is an error.
 **The file counts as it is on the base branch.** Plan and apply read it from
 the commit `-base`, never from the pull request or the work tree, so a pull
 request cannot change the checks that apply to itself. A change to the file
-takes effect when it is merged. Land, status, and recover read it from `HEAD`:
+takes effect when it is merged. Land, status, and recover read it from `HEAD`,
+and reconcile from its `-base`, which is `HEAD` unless you say otherwise:
 run them in a checkout of the base branch. One consequence: a pull request that
 changes `coordinator` is applied with the old one, so land it with
 `-coordinator` and the old value.
@@ -141,6 +145,62 @@ What wins: an option, then `TFBRAID_ENGINE` and `TFBRAID_COORDINATOR`, then the
 file, then the default. `auto` can be given at every level. The GitHub Action
 finds the engine itself and passes it as an option, so there the file's `engine`
 has no effect: use the input `engine`.
+
+### Rules for resource types
+
+Two resources at different addresses can stand for one real object: two rules
+of one security group, or two pull requests that each create a bucket of the
+same name. tfbraid finds these from the planned values. Every write claims its
+own object, by the attributes `id` and `arn`. What else a type touches is said
+by rules: those that ship with tfbraid, and over them, by resource type, those
+of `.tfbraid/policy.yaml` at the top of the repository:
+
+```yaml
+version: 1
+rules:
+  - type: aws_vpc_security_group_ingress_rule
+    touches:
+      - { attribute: security_group_id, as: aws_security_group, mode: c }
+  - type: aws_s3_bucket
+    natural_key: [bucket]
+```
+
+The first rule says that a rule belongs to the group that `security_group_id`
+names, and that several rules of one group may change together (`c`), but not
+beside a change of the group itself. The second says that two buckets with one
+value of `bucket` are one object, also before either exists. All fields are in
+[DESIGN.md](DESIGN.md), section 13.4.
+
+The claims show in the footprint of the JSON report as keys that begin with
+`real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,
+and the ID or name. Such a key holds an ID or a name as the plan has it. A
+value that the plan marks sensitive is never put into one.
+
+Like `config.yaml`, the file counts as it is on the base branch: a pull request
+that changes it is still planned and applied with the rules of the base
+branch. A file that tfbraid cannot read as a policy stops plan and apply with
+an error that names the line; it does not fall back to the built-in rules.
+
+A rule also says how well a change to a type can be undone, which the plan
+shows for every resource in the column "Rollback" before anything is applied:
+`reversible`, `lossy`, or `irreversible`. Without a rule a create and an update
+are reversible, and a replace and a delete are lossy.
+
+```yaml
+  - type: aws_db_instance
+    stores_data: true              # a delete or replace cannot be undone
+    one_way: [engine_version]      # nor can an update of this attribute
+  - type: aws_sqs_queue
+    rollback: { delete: irreversible }
+```
+
+When a rule names a value that the plan cannot give, the change takes the
+whole state for itself, and the reason is on the key `*` of the footprint. That
+happens when the value is sensitive, when the type has no such attribute, and
+when the value is not known before the apply, unless it comes only from
+resources that the same pull request creates. A rule that names an attribute
+which is often computed makes many changes exclusive: name the attributes that
+the configuration sets.
 
 ## Rules to keep
 
@@ -184,11 +244,34 @@ has no effect: use the input `engine`.
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
+| 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed; the finding names the key |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
+| 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the backend refused the state | `tfbraid recover <tx>` once the backend works again |
 | 4, `IN_DOUBT` | a resource may exist that the state does not know | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration or the resource: see [Reconcile](#reconcile) |
+
+### Resources that were changed outside tfbraid
+
+tfbraid first plans from the state, without reading the real resources, to find
+what a pull request changes. Then it plans those resources again and reads
+them. If one that the plan depends on is not what the state says, because
+someone changed it by hand or with another tool, tfbraid starts over from the
+real values, so that the plan also has the resources that change because of
+them. Only its private copy of the state is brought up to date; the shared
+state changes when a transaction is applied.
+
+- The plan is `ok` and has the note `DRIFT_IN_RANGE` with the resources that
+  were found changed. Changes with the reason "the real resource differs from
+  the state" bring a resource back to its configuration: review them like the
+  rest, since the approval covers them.
+- If the resources are changed again and again while tfbraid plans, it gives up
+  after three rounds: exit code 3 with `DRIFT_IN_RANGE` as the reason. Nothing
+  is reserved or applied. Stop what changes them, then plan again.
+- A resource that was changed outside and that no plan depends on is not
+  reported.
 
 ### Provisioners and external programs
 
@@ -229,9 +312,73 @@ One case is left to a person: a resource whose creation began and has no
 recorded end. It may exist, and nothing knows its ID. Recover reports it as
 `IN_DOUBT` and keeps the reservation, so that nobody creates it a second time.
 
+Recover also writes into the log how each write of the transaction went. If
+the coordinator cannot store that, recover ends with an error that says so.
+The state is correct by then: run recover again.
+
 Recover needs the commits of the transaction. For a pull request whose branch
 is gone: `git fetch origin pull/<number>/head`. It also needs the `-input`
 options of the apply, if that had any.
+
+## Reconcile
+
+tfbraid applies changes side by side and accepts that it can miss something: a
+write that an apply did not record, or a change that someone made in the console
+or with a plain `terraform apply`. `tfbraid reconcile` is what finds it. In the
+initialized root module, in a checkout of the base branch:
+
+```bash
+tfbraid reconcile
+```
+
+It makes one full plan of the base branch, with refresh, in a private copy, and
+compares three things:
+
+- **The state is not as a resource really is** (`STATE_DRIFT`). Reconcile reads
+  the resource again and writes what it read to the state. It reserves the
+  address for that like any transaction, and it changes no resource, so this
+  needs no approval.
+- **A resource is not as the configuration wants it** (`CONFIG_DRIFT`).
+  Repairing that changes infrastructure, so reconcile only reports it, and the
+  exit code is 4. There are two ways out, and the report names both as next
+  actions:
+  - `repair_config`: what is there is right. Open a pull request that changes
+    the configuration to match. Its plan is empty, and after the merge the next
+    run finds no difference.
+  - `apply_base`: the configuration is right. tfbraid has no command for this
+    yet, because `tfbraid apply` applies what a pull request changes and nothing
+    else. Until it has one: `terraform apply -target=<address>` on the base
+    branch, for the reported addresses only, at a moment when `tfbraid status`
+    shows no transaction.
+- **What a transaction holds is left alone** (`NOT_SETTLED`). A change that is
+  applied and not merged yet always differs from the base branch. Reconcile
+  lists such addresses with their transactions and looks again in the next run.
+
+Every difference comes with its likely cause: the latest transaction that
+touched the address since the last run, with its pull request, or `outside` for
+a change that no transaction made. It is the likely cause, not a proof: a
+console change to a resource that a recent transaction also wrote is put down
+to that transaction. A difference that stays is put down to its transaction by
+the first run that reports it, and to `outside` by the runs after.
+
+Each run records how far it compared the log, so that the next one knows which
+transactions are new. `-dry-run` reports and does nothing else: no reservation,
+no write to the state, no record; any difference then gives exit code 4.
+`-json` prints the report ([example](spec/examples/reconcile.json)), and
+`-markdown file` writes it for people. `-base`, `-dir`, `-engine`,
+`-coordinator`, and `-input` are as for a plan; `-base` is `HEAD` by default.
+
+When to run it: on a schedule, daily to begin with ([a workflow](#github-actions)
+is below), and by hand after `tfbraid recover` has dealt with a transaction that
+was QUARANTINED or PARTIAL. tfbraid starts no run by itself. Two runs at the
+same time do no harm: one of them finds the addresses reserved and leaves them.
+
+What it does not do: outputs keep their values, so an output that reads a
+repaired resource shows as a change in a plain plan until a change to one of its
+inputs lands. The results of `check` blocks in the state are not updated.
+
+Reconcile needs credentials that may read every resource and write the state
+and the coordinator. It never needs the right to change a resource.
 
 ## GitHub Actions
 
@@ -351,4 +498,32 @@ jobs:
       - run: terraform init
       - uses: yusukensanta/tfbraid@<full commit SHA>
         with: { command: land }
+```
+
+Reconcile on a schedule. The action has no `reconcile` command yet, so this
+installs tfbraid with Go. Exit code 4 fails the job, which is the notice that
+something differs; the report is the summary of the run:
+
+```yaml
+on:
+  schedule:
+    - cron: "17 3 * * *"   # daily
+  workflow_dispatch: {}     # by hand, after a recover
+permissions: { contents: read, id-token: write }
+# One run at a time is enough.
+concurrency: tfbraid-reconcile
+jobs:
+  reconcile:
+    runs-on: ubuntu-latest
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+    steps:
+      - uses: actions/checkout@v7   # the default branch: its HEAD is compared
+      # ... credentials that may read the resources and write the state and
+      # the coordinator; setup-terraform with terraform_wrapper: false ...
+      - uses: actions/setup-go@v7
+        with: { go-version: stable }
+      - run: go install github.com/yusukensanta/tfbraid/cmd/tfbraid@<full commit SHA>
+      - run: terraform init
+      - run: tfbraid reconcile -markdown "$GITHUB_STEP_SUMMARY"
 ```

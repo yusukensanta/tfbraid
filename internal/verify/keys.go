@@ -1,0 +1,436 @@
+package verify
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math/big"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+)
+
+// This file is layer 1 of DESIGN.md 13.5: it turns one planned write into the
+// `real:` keys of the real objects that the write touches.
+//
+// What it must keep: two transactions derive the same key for one real
+// object, each from its own plan alone. A key that only one of them can
+// compute is a missed conflict. So a key is made of nothing but the type name
+// of the provider, a type name, and planned values, and where a value that a
+// key needs cannot be used, the write gets no narrower key: the change then
+// needs the whole state.
+
+// Change is one planned write as the plan JSON has it.
+type Change struct {
+	Address string
+	// Type is the resource type, and Provider the address of its provider as
+	// the plan writes it, such as registry.terraform.io/hashicorp/aws.
+	Type, Provider string
+	// Before and After are the objects before and after the change. One of
+	// them is nil for a create and for a delete.
+	Before, After any
+	// AfterUnknown marks the values that are not known before the apply, and
+	// the other two the sensitive ones, in the shape of the plan JSON: true in
+	// place of a value, or of anything that holds it.
+	AfterUnknown, BeforeSensitive, AfterSensitive any
+	// OwnCreate reports whether the value of an attribute, which the plan does
+	// not know, comes only from resources that the same plan creates. Nobody
+	// else can refer to such an object yet, so it needs no key. Nil means that
+	// this cannot be told.
+	OwnCreate func(attribute string) bool
+	// Generated reports whether the configuration leaves an attribute unset,
+	// so that an unknown value of it is one that the provider makes up. It
+	// matters for a natural key only: a made-up name is new, so no other
+	// create can have it. Nil means that this cannot be told.
+	Generated func(attribute string) bool
+}
+
+// maxID is the length up to which an ID is part of a key as it is. A longer
+// one is replaced by its digest: keys are stored with every reservation.
+const maxID = 512
+
+// identity are the attributes that hold the ID of the object itself. A parent
+// is referred to by ID in some types and by ARN in others, so a write claims
+// both, and either meets the reference.
+var identity = []string{"id", "arn"}
+
+// Scope returns the scope of the keys of a provider's resources: the type
+// name of the provider, which is the last part of its address in the plan.
+// registry.terraform.io/hashicorp/aws and registry.opentofu.org/hashicorp/aws
+// both give "aws".
+//
+// The design asks for account and region (DESIGN.md 13.5). A plan does not
+// tell them reliably, and two forms of the scope for one object would be two
+// keys. The type name alone only blocks more: one ID in two accounts.
+func Scope(provider string) string {
+	return provider[strings.LastIndex(provider, "/")+1:]
+}
+
+// Keys returns the claims on real objects for one write: the object itself by
+// ID and by ARN, the objects that the rule of its type says it touches, and
+// its natural key. Each comes from the values before the change and from
+// those after it.
+//
+// If exclusive is not empty, no such claims can stand for the write, and the
+// change must hold the whole state. It says why, and names the address and
+// the attribute, never a value.
+func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
+	scope := Scope(c.Provider)
+	if scope == "" || c.Type == "" {
+		return nil, c.Address + ": the plan does not name the provider or the type of the resource"
+	}
+	rule, _ := p.Rule(c.Type)
+	k := keys{change: c, scope: scope}
+	for _, s := range []side{
+		{values: c.Before, sensitive: c.BeforeSensitive},
+		{values: c.After, unknown: c.AfterUnknown, sensitive: c.AfterSensitive},
+	} {
+		if s.values == nil {
+			continue // a create has nothing before, a delete nothing after
+		}
+		for _, attribute := range identity {
+			k.own(s, attribute)
+		}
+		for _, t := range rule.Touches {
+			if len(t.Attributes) == 1 {
+				k.parent(s, t)
+			} else {
+				k.domain(s, t.Attributes, t.As, t.Mode, false, strings.Join(t.Attributes, ", ")+" of "+c.Address)
+			}
+		}
+		if len(rule.NaturalKey) > 0 {
+			k.domain(s, rule.NaturalKey, c.Type, Self, true, "natural key of "+c.Address)
+		}
+	}
+	if k.exclusive != "" {
+		return nil, k.exclusive
+	}
+	return k.claims, ""
+}
+
+// keys collects the claims of one write.
+type keys struct {
+	change    Change
+	scope     string
+	claims    []footprint.Claim
+	exclusive string // the first reason why no keys can stand for the write
+}
+
+func (k *keys) add(typ, id string, mode footprint.Mode, reason string) {
+	if len(id) > maxID {
+		sum := sha256.Sum256([]byte(id))
+		id = "sha256:" + hex.EncodeToString(sum[:])
+	}
+	claim := footprint.Claim{Key: footprint.Real(k.scope, typ, id), Mode: mode, Reason: reason}
+	for _, have := range k.claims {
+		if have.Key == claim.Key && have.Mode == claim.Mode {
+			return // the same before and after the change
+		}
+	}
+	k.claims = append(k.claims, claim)
+}
+
+func (k *keys) fail(attribute, why string) {
+	if k.exclusive == "" {
+		k.exclusive = fmt.Sprintf("%s: %s %s", k.change.Address, attribute, why)
+	}
+}
+
+// Why a value cannot be part of a key.
+const (
+	whySensitive = "is sensitive, and keys are published"
+	whyUnknown   = "is not known before the apply, so the plan does not tell which real object it names"
+	whyAbsent    = "is named by the policy, and the planned object does not fit that path"
+	whyShape     = "is named by the policy and is neither a value nor a list of values"
+	whyNotOne    = "is named by the policy with other attributes and is not a single value"
+)
+
+// own claims the object itself by one of its identity attributes. A type
+// need not have the attribute. A value that is not known yet belongs to an
+// object that the apply creates or gives a new identity, which nobody else
+// can refer to before that.
+func (k *keys) own(s side, attribute string) {
+	switch v := s.look(attribute); v.state {
+	case isSensitive:
+		k.fail(attribute, whySensitive)
+	case isKnown:
+		if id, ok := text(v.value); ok && id != "" {
+			k.add(k.change.Type, id, Self, attribute+" of "+k.change.Address)
+		}
+	}
+}
+
+// parent claims the objects that one attribute names: one for a value, one
+// for each element of a list or set.
+func (k *keys) parent(s side, t Touch) {
+	attribute := t.Attributes[0]
+	v := s.look(attribute)
+	switch v.state {
+	case isSensitive:
+		k.fail(attribute, whySensitive)
+		return
+	case isAbsent:
+		k.fail(attribute, whyAbsent)
+		return
+	case isUnknown:
+		k.unknown(attribute)
+		return
+	case isNull:
+		return
+	}
+	values, isList := v.value.([]any)
+	if !isList {
+		values = []any{v.value}
+	}
+	unknown := false
+	for i, value := range values {
+		if isList && anyTrue(child(v.unknown, strconv.Itoa(i))) {
+			unknown = true // the others still name their objects
+			continue
+		}
+		if value == nil {
+			continue
+		}
+		id, ok := text(value)
+		if !ok {
+			k.fail(attribute, whyShape)
+			return
+		}
+		if id != "" {
+			k.add(t.As, id, t.Mode, attribute+" of "+k.change.Address)
+		}
+	}
+	if unknown {
+		k.unknown(attribute)
+	}
+}
+
+// unknown decides about a value that the plan does not know.
+func (k *keys) unknown(attribute string) {
+	if k.change.OwnCreate == nil || !k.change.OwnCreate(attribute) {
+		k.fail(attribute, whyUnknown)
+	}
+}
+
+// domain claims what several attributes name together, or the natural key of
+// the object: the ID is name=value for each attribute, in the order of the
+// rule. If one of them has no value, null or empty, the domain does not apply
+// to the object, and nothing is claimed, whatever the other parts are. Null
+// and empty count alike, because what one plan has as null another has as an
+// empty string.
+//
+// natural says that the attributes are the natural key. Then a part that is
+// unknown because the configuration does not set it is a name that the
+// provider makes up (as with name_prefix): it is new, nobody else can ask for
+// it, and no key is needed. For a parent this does not hold: what a provider
+// fills in there can be an object that exists, such as the default network.
+func (k *keys) domain(s side, attributes []string, typ string, mode footprint.Mode, natural bool, reason string) {
+	found := make([]looked, len(attributes))
+	for i, attribute := range attributes {
+		found[i] = s.look(attribute)
+		if found[i].state == isAbsent {
+			k.fail(attribute, whyAbsent)
+			return
+		}
+	}
+	parts := make([]string, len(attributes))
+	for i, attribute := range attributes {
+		switch found[i].state {
+		case isNull:
+			return
+		case isKnown:
+			value, ok := text(found[i].value)
+			if !ok {
+				k.fail(attribute, whyNotOne)
+				return
+			}
+			if value == "" {
+				return
+			}
+			parts[i] = attribute + "=" + encode(value)
+		}
+	}
+	// Every part has a value. Those that cannot be used decide now.
+	unknown := false
+	for i, attribute := range attributes {
+		switch found[i].state {
+		case isSensitive:
+			k.fail(attribute, whySensitive)
+			return
+		case isUnknown:
+			// With a part that only this plan's own creates decide, nobody
+			// else can name the same domain yet.
+			if !natural || k.change.Generated == nil || !k.change.Generated(attribute) {
+				k.unknown(attribute)
+			}
+			unknown = true
+		}
+	}
+	if !unknown {
+		k.add(typ, strings.Join(parts, ","), mode, reason)
+	}
+}
+
+// encode makes a value safe as one part of a joined ID: the characters that
+// separate the parts, the slash, and control characters are percent-encoded,
+// and so is the percent sign, so that two different values never read the
+// same.
+func encode(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune("%,=/", r) || unicode.IsControl(r) {
+			for _, c := range []byte(string(r)) {
+				fmt.Fprintf(&b, "%%%02X", c)
+			}
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// text renders a single value for a key. A number is written without an
+// exponent, so that 42 reads the same wherever it comes from. Lists and
+// objects have no such form.
+func text(v any) (string, bool) {
+	switch v := v.(type) {
+	case string:
+		return v, true
+	case bool:
+		return strconv.FormatBool(v), true
+	case json.Number:
+		if f, _, err := big.ParseFloat(v.String(), 10, 512, big.ToNearestEven); err == nil {
+			return f.Text('f', -1), true
+		}
+		return v.String(), true
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), true
+	}
+	return "", false
+}
+
+// side is the object before or after a change, with the marks of the plan.
+type side struct {
+	values, unknown, sensitive any
+}
+
+const (
+	isNull      = iota // no value: null, or a block that is not there
+	isKnown            // value holds it; for a list, unknown marks its elements
+	isUnknown          // not known before the apply
+	isSensitive        // must not be looked at
+	isAbsent           // the object has no such attribute, or another shape than the path
+)
+
+type looked struct {
+	state   int
+	value   any
+	unknown any
+}
+
+// look finds the value at an attribute path: names joined by dots, with a
+// number for an element of a list (DESIGN.md 13.4).
+func (s side) look(path string) looked {
+	steps := strings.Split(path, ".")
+	// First of all: a sensitive value is not read, whatever else holds.
+	marks := s.sensitive
+	for _, step := range steps {
+		if marks == true {
+			break
+		}
+		marks = child(marks, step)
+	}
+	if anyTrue(marks) {
+		return looked{state: isSensitive}
+	}
+	v, unknown := s.values, s.unknown
+	for _, step := range steps {
+		if unknown == true {
+			return looked{state: isUnknown}
+		}
+		unknown = child(unknown, step)
+		switch node := v.(type) {
+		case map[string]any:
+			next, ok := node[step]
+			switch {
+			case ok:
+				v = next
+			case anyTrue(unknown):
+				// The plan leaves a value that it does not know out of the object.
+				return looked{state: isUnknown}
+			default:
+				return looked{state: isAbsent}
+			}
+		case []any:
+			i, err := strconv.Atoi(step)
+			switch {
+			case err != nil || i < 0:
+				return looked{state: isAbsent}
+			case i >= len(node):
+				return looked{state: isNull}
+			}
+			v = node[i]
+		case nil:
+			if anyTrue(unknown) {
+				return looked{state: isUnknown}
+			}
+			return looked{state: isNull}
+		default:
+			return looked{state: isAbsent} // a value where the path goes on
+		}
+	}
+	if unknown == true {
+		return looked{state: isUnknown}
+	}
+	switch v.(type) {
+	case []any:
+		return looked{state: isKnown, value: v, unknown: unknown}
+	case map[string]any:
+		return looked{state: isAbsent} // an object names nothing
+	}
+	if anyTrue(unknown) {
+		return looked{state: isUnknown}
+	}
+	if v == nil {
+		return looked{state: isNull}
+	}
+	return looked{state: isKnown, value: v}
+}
+
+// child returns the marks below one step of a path. Marks have the shape of
+// the value, and what is not marked may be left out.
+func child(marks any, step string) any {
+	switch node := marks.(type) {
+	case map[string]any:
+		return node[step]
+	case []any:
+		if i, err := strconv.Atoi(step); err == nil && i >= 0 && i < len(node) {
+			return node[i]
+		}
+	}
+	return nil
+}
+
+// anyTrue reports whether anything at or below marks is marked.
+func anyTrue(marks any) bool {
+	switch node := marks.(type) {
+	case bool:
+		return node
+	case map[string]any:
+		for _, m := range node {
+			if anyTrue(m) {
+				return true
+			}
+		}
+	case []any:
+		for _, m := range node {
+			if anyTrue(m) {
+				return true
+			}
+		}
+	}
+	return false
+}

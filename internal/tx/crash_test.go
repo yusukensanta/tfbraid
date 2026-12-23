@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -88,8 +91,9 @@ func (f *applyFixture) killedAt(run crashRun) {
 const later = 10 * time.Minute // more than a lease
 
 // finish brings a transaction that died to its end, the way a person would
-// who follows the reports: recover, then what the report says.
-func (f *applyFixture) finish(id, head string, wantRecover string) {
+// who follows the reports: recover, then what the report says. It returns what
+// the log says about the writes when recover has ended, if it did anything.
+func (f *applyFixture) finish(id, head string, wantRecover string) map[string]coord.Write {
 	f.t.Helper()
 	rep, err := f.recover(id, later)
 	got := ""
@@ -108,11 +112,30 @@ func (f *applyFixture) finish(id, head string, wantRecover string) {
 	if got != wantRecover && !(wantRecover == "PARTIAL or IN_DOUBT" && (got == "PARTIAL" || got == "IN_DOUBT")) {
 		f.t.Fatalf("after recover: %s, want %s\n%+v %+v", got, wantRecover, rep, rep.Findings)
 	}
+	var recorded map[string]coord.Write
+	if got != "RELEASED" {
+		// Recover has said in the log how every write went, and what the
+		// state has at its address now.
+		recorded = f.recorded(id)
+		if len(recorded) != 3 {
+			f.t.Errorf("recorded after recover: %+v", recorded)
+		}
+		for name, w := range recorded {
+			doubt := got == "IN_DOUBT" && slices.Contains(rep.Findings[0].Addresses, w.Address)
+			if w.Outcome == "" || (w.Outcome == "in_doubt") != doubt || w.AfterDigest != f.digest(name) {
+				f.t.Errorf("%s after recover: recorded %+v, the state has %q, in doubt: %t", name, w, f.digest(name), doubt)
+			}
+		}
+	}
 	switch got {
 	case "IN_DOUBT":
 		// The person finds nothing: these resources have no real object.
 		if _, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id, Release: true}); err != nil {
 			f.t.Fatal(err)
+		}
+		// Nobody told tfbraid, so the log still says that it does not know.
+		if after := f.recorded(id); !reflect.DeepEqual(after, recorded) {
+			f.t.Errorf("the release changed the records:\ngot  %+v\nwant %+v", after, recorded)
 		}
 		fallthrough
 	case "RELEASED", "PARTIAL":
@@ -124,6 +147,7 @@ func (f *applyFixture) finish(id, head string, wantRecover string) {
 			f.t.Errorf("the retry is another transaction")
 		}
 	}
+	return recorded
 }
 
 // check requires the end that every crash must lead to: all of the change is
@@ -165,27 +189,35 @@ func (f *applyFixture) onlyTx() registry.Tx {
 
 func TestCrashDuringApply(t *testing.T) {
 	engineBinary(t)
+	all := func(outcome string) map[string]string {
+		return map[string]string{"d": outcome, "ok": outcome, "f": outcome}
+	}
 	tests := []struct {
 		point       string
 		status      registry.Status // right after the crash
 		pushed      bool            // whether the state has the change already
 		wantRecover string
 		sameObject  bool // whether the created object must be the one of the first attempt
+		// How recover must say the writes went. The engine works on several
+		// resources at once, so only some are certain.
+		outcomes map[string]string
 	}{
 		// Nothing was done, so the lease frees the footprint by itself.
-		{"apply:reserved", registry.Reserved, false, "RELEASED", false},
-		{"apply:applying", registry.Applying, false, "PARTIAL", false},
-		{"apply:apply_start:update", registry.Applying, false, "PARTIAL or IN_DOUBT", false},
-		{"apply:apply_start:delete", registry.Applying, false, "PARTIAL or IN_DOUBT", false},
+		{"apply:reserved", registry.Reserved, false, "RELEASED", false, nil},
+		{"apply:applying", registry.Applying, false, "PARTIAL", false, all("not_started")},
+		// They began, and reading them again shows that they did not get there.
+		{"apply:apply_start:update", registry.Applying, false, "PARTIAL or IN_DOUBT", false, map[string]string{"d": "failed"}},
+		{"apply:apply_start:delete", registry.Applying, false, "PARTIAL or IN_DOUBT", false, map[string]string{"f": "failed"}},
 		// Nobody can tell whether the object exists.
-		{"apply:apply_start:create", registry.Applying, false, "IN_DOUBT", false},
-		{"apply:apply_complete:create", registry.Applying, false, "PARTIAL", true},
-		{"apply:applied", registry.Applying, false, "PARTIAL", true},
+		{"apply:apply_start:create", registry.Applying, false, "IN_DOUBT", false, map[string]string{"ok": "in_doubt"}},
+		{"apply:apply_complete:create", registry.Applying, false, "PARTIAL", true, map[string]string{"ok": "applied"}},
+		// The journal has an end for each of them.
+		{"apply:applied", registry.Applying, false, "PARTIAL", true, all("applied")},
 		// The state has everything; only the log is behind.
-		{"apply:pushed", registry.Applying, true, "COMMITTED", true},
-		{"advance:APPLIED", registry.Applied, true, "COMMITTED", true},
+		{"apply:pushed", registry.Applying, true, "COMMITTED", true, all("applied")},
+		{"advance:APPLIED", registry.Applied, true, "COMMITTED", true, all("applied")},
 		// The log has everything. The footprint stays until the landing.
-		{"advance:COMMITTED", registry.Committed, true, "", true},
+		{"advance:COMMITTED", registry.Committed, true, "", true, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.point, func(t *testing.T) {
@@ -230,7 +262,17 @@ func TestCrashDuringApply(t *testing.T) {
 				}
 			}
 			if tt.wantRecover != "" {
-				f.finish(tx.ID, "pr", tt.wantRecover)
+				after := f.finish(tx.ID, "pr", tt.wantRecover)
+				for name, want := range tt.outcomes {
+					w := after[name]
+					// What was there before the transaction stays on record.
+					if w.Outcome != want || w.BeforeDigest != recorded[name].BeforeDigest || w.Action != recorded[name].Action {
+						t.Errorf("%s after recover: recorded %+v, want outcome %q and the rest of %+v", name, w, want, recorded[name])
+					}
+					if tt.pushed && w.AfterDigest == w.BeforeDigest {
+						t.Errorf("%s after recover: recorded %+v, and the state has the change", name, w)
+					}
+				}
 			}
 			f.check("pr", created)
 		})
@@ -252,6 +294,13 @@ func TestCrashAfterAFailedApply(t *testing.T) {
 	rep, err := f.recover(tx.ID, later)
 	if err != nil || rep.Transaction.Status != "PARTIAL" || rep.Findings[0].Code != "PARTIAL_APPLY" {
 		t.Fatalf("%+v %+v, %v", rep, rep.Findings, err)
+	}
+	// The log says what the dead process could not say any more: what went
+	// through, what failed, and what the state has there now.
+	for name, want := range map[string]string{"d": "applied", "f": "applied", "ok": "applied", "bad": "failed"} {
+		if w := f.recorded(tx.ID)[name]; w.Outcome != want || w.AfterDigest != f.digest(name) || w.AfterDigest == w.BeforeDigest {
+			t.Errorf("%s after recover: recorded %+v, want outcome %q, the state has %q", name, w, want, f.digest(name))
+		}
 	}
 	f.run(f.repo, "git", "checkout", "-q", "pr")
 	f.commit(map[string]string{"new.tf": strings.Replace(failing, "%d", "0", 1)})
@@ -297,7 +346,7 @@ func TestCrashDuringLand(t *testing.T) {
 
 func TestCrashDuringRecover(t *testing.T) {
 	engineBinary(t)
-	for _, point := range []string{"recover:taken-over", "recover:refreshed", "recover:imported", "recover:committed"} {
+	for _, point := range []string{"recover:taken-over", "recover:refreshed", "recover:imported", "recover:committed", "recover:recorded"} {
 		t.Run(point, func(t *testing.T) {
 			t.Parallel()
 			f := newApplyFixture(t)
@@ -307,6 +356,13 @@ func TestCrashDuringRecover(t *testing.T) {
 			f.killedAt(crashRun{Op: "recover", Point: point, TxID: id, Later: later})
 			if tx := f.onlyTx(); tx.Status != registry.Quarantined || tx.Epoch != 2 {
 				t.Fatalf("after the crash: %s, epoch %d", tx.Status, tx.Epoch)
+			}
+			// The log says how the writes went only from the point where
+			// recover has recorded it, and then for all of them.
+			for name, w := range f.recorded(id) {
+				if (w.Outcome != "") != (point == "recover:recorded") {
+					t.Errorf("%s after the crash: recorded %+v", name, w)
+				}
 			}
 			// Recover can simply be run again.
 			f.finish(id, "pr", "PARTIAL")

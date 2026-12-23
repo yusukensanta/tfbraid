@@ -34,6 +34,7 @@ type file struct {
 type resource struct {
 	fields    map[string]json.RawMessage
 	id        string // module, mode, type, and name
+	data      bool   // a data source: its instances are what it returned last
 	instances []instance
 	emptied   bool
 }
@@ -83,7 +84,7 @@ func parse(data []byte) (*file, error) {
 		if r.Module != "" {
 			block = r.Module + "." + block
 		}
-		res := resource{fields: fields, id: block}
+		res := resource{fields: fields, id: block, data: r.Mode == "data"}
 		for _, raw := range r.Instances {
 			var key struct {
 				IndexKey json.RawMessage `json:"index_key"`
@@ -188,8 +189,13 @@ func Tainted(data []byte, address string) (bool, error) {
 
 // Digests returns, for each address, a digest of the objects that a state has
 // there: the current one and deposed ones, in the order of the state. Two
-// states give the same digest for an address exactly if Same holds for it. An
-// address without an object has the empty digest.
+// states give the same digest for an address if Same holds for it. An address
+// without an object has the empty digest.
+//
+// The digest is of the content, not of the bytes: the order of the keys of an
+// object and the space between them do not count. An engine writes the whole
+// state file again whenever it saves it, and nothing promises that every
+// version writes an untouched instance byte for byte as it found it.
 //
 // The log is read more widely than the state, so the digest is keyed: without
 // the key nobody can test a guess of a value against it (DESIGN.md 13.10).
@@ -210,17 +216,28 @@ func Digests(data, key []byte, addresses []string) (map[string]string, error) {
 		}
 		sum := hmac.New(sha256.New, key)
 		for _, raw := range objects {
-			var compact bytes.Buffer
-			if err := json.Compact(&compact, raw); err != nil {
+			canonical, err := canonical(raw)
+			if err != nil {
 				return nil, fmt.Errorf("decode state: instance of %s: %w", address, err)
 			}
-			// Compact JSON has no line break, so this keeps objects apart.
-			compact.WriteByte('\n')
-			sum.Write(compact.Bytes())
+			// The canonical form has no line break, so this keeps objects apart.
+			sum.Write(append(canonical, '\n'))
 		}
 		out[address] = "hmac-sha256:" + hex.EncodeToString(sum.Sum(nil))
 	}
 	return out, nil
+}
+
+// canonical returns JSON in one form for one content: keys sorted, no space,
+// numbers as they were written.
+func canonical(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return json.Marshal(v) // maps are written with sorted keys
 }
 
 // Same reports whether two states have the same objects at the given addresses.
@@ -241,15 +258,51 @@ func Same(a, b []byte, addresses []string) (bool, error) {
 	return true, nil
 }
 
+// readAgain returns the addresses of the data source instances that a
+// transaction brings to the shared state (DESIGN.md 13.7): those that ours has
+// and the snapshot has not, or has with another object, because the plan read
+// the data source again and got something else; and those that ours has no
+// more while theirs still has them as in the snapshot, because the
+// configuration dropped them or an apply failed before it read them.
+//
+// An instance that ours has as the snapshot had it was not read again, or was
+// read with the same result: theirs is as good or newer. What theirs has made
+// of the others since the snapshot is not asked. They are caches of what a
+// data source returned, every plan reads them again, and nobody reserves
+// them, so the last one to commit wins.
+func readAgain(snap, theirs, ours *file) []string {
+	var out []string
+	for _, r := range ours.Resources {
+		for _, i := range r.instances {
+			if r.data && !slices.Contains(out, i.address) && !same(ours.at(i.address), snap.at(i.address)) {
+				out = append(out, i.address)
+			}
+		}
+	}
+	if ours.fields == nil {
+		return out // no private state at all says nothing about what it dropped
+	}
+	for _, r := range snap.Resources {
+		for _, i := range r.instances {
+			if r.data && len(ours.at(i.address)) == 0 && same(theirs.at(i.address), snap.at(i.address)) {
+				out = append(out, i.address)
+			}
+		}
+	}
+	return out
+}
+
 // Merge returns theirs, the shared state as it is now, with the instances at
 // the written addresses replaced by those of ours, the private state after the
-// apply. Everything else, outputs included, stays as in theirs. The serial is
-// one higher, so that a push fails if the shared state moves again.
+// apply, and with the data source instances that the transaction read again
+// (see readAgain). Everything else, outputs included, stays as in theirs. The
+// serial is one higher, so that a push fails if the shared state moves again.
 //
-// snapshot is the shared state that the transaction started from. If an
+// snapshot is the shared state that the transaction started from. If a written
 // instance to replace differs from it, someone else wrote what was reserved,
 // and Merge returns a ForeignWriteError. An instance that already equals ours
-// is fine: an earlier push got through although it reported an error.
+// is fine: an earlier push got through although it reported an error. A data
+// source instance is never a reason for that error.
 func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 	snap, err := parse(snapshot)
 	if err != nil {
@@ -284,10 +337,11 @@ func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 		delete(t.fields, "check_results")
 	}
 
+	replaced := slices.Concat(written, readAgain(snap, t, o))
 	for i := range t.Resources {
 		r := &t.Resources[i]
 		before := len(r.instances)
-		r.instances = slices.DeleteFunc(r.instances, func(i instance) bool { return slices.Contains(written, i.address) })
+		r.instances = slices.DeleteFunc(r.instances, func(i instance) bool { return slices.Contains(replaced, i.address) })
 		r.emptied = before > 0 && len(r.instances) == 0
 	}
 	for _, r := range o.Resources {
@@ -299,7 +353,7 @@ func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 		}
 		t.Resources[into].emptied = false
 		for _, i := range r.instances {
-			if slices.Contains(written, i.address) {
+			if slices.Contains(replaced, i.address) {
 				t.Resources[into].instances = append(t.Resources[into].instances, i)
 			}
 		}

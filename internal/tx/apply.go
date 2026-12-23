@@ -177,7 +177,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 
 	// What will be written goes to the log first, with digests of what is
 	// there now: after a crash nothing else has them.
-	records, err := opt.recordPlanned(ctx, key, tx.ID, p)
+	records, private, err := opt.recordPlanned(ctx, key, tx.ID, held.epoch, p)
 	if err != nil {
 		held.giveUp()
 		status()
@@ -230,7 +230,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		}
 	}
 	crash("apply:pushed")
-	opt.recordOutcomes(after, key, tx.ID, p, records, seen, applyErr == nil)
+	opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, private, seen, applyErr == nil)
 
 	var foreign *state.ForeignWriteError
 	switch {
@@ -324,7 +324,12 @@ func (opt ApplyOptions) update(id string, change func(registry.Registry) (regist
 }
 
 // commit merges the written instances into the shared state and pushes it,
-// again if the shared state moves in between (DESIGN.md 13.7).
+// again if the shared state moves in between (DESIGN.md 13.7). The data source
+// instances that the transaction read again go with them, in state.Merge, and
+// only with them: whether there is something to push, and whether an earlier
+// push got through, is asked of the written instances alone. What a data
+// source returned is a cache. It is not worth a push of its own, and another
+// transaction may replace it at any time.
 func commit(ctx context.Context, shared *engine.Dir, tmp string, snapshot, ours []byte, written []string) error {
 	for {
 		theirs, err := pullState(ctx, shared)

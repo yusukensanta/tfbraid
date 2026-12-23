@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -85,21 +86,26 @@ func TestRealStore(t *testing.T) {
 	})
 }
 
+// flaky makes the first attempt at every write fail in one of the ways that a
+// network fails, so that the SDK never gives up.
+func flaky(f *fake) {
+	n, seen := 0, map[string]bool{}
+	f.fault = func(key string, body []byte) fault {
+		attempt := key + string(body)
+		if seen[attempt] {
+			return none
+		}
+		seen[attempt] = true
+		n++
+		return []fault{none, loseResponse, conflict, loseRequest}[n%4]
+	}
+}
+
 // The conformance checks must hold when the network keeps failing, too.
 func TestCoordinatorWithFaults(t *testing.T) {
 	coordtest.Run(t, func(t *testing.T) func() coord.Coordinator {
 		f, client := newFake(t)
-		// Only the first attempt at a write fails, so that the SDK never gives up.
-		n, seen := 0, map[string]bool{}
-		f.fault = func(key string, body []byte) fault {
-			attempt := key + string(body)
-			if seen[attempt] {
-				return none
-			}
-			seen[attempt] = true
-			n++
-			return []fault{none, loseResponse, conflict, loseRequest}[n%4]
-		}
+		flaky(f)
 		return func() coord.Coordinator { return open(t, client) }
 	})
 }
@@ -227,28 +233,152 @@ func TestWritesWithFaults(t *testing.T) {
 	f, client := newFake(t)
 	c := open(t, client)
 	reserve(t, c, "A")
+	const object = "/tx/A/writes-00000000000000000001.json"
 	for name, faults := range map[string][]fault{
 		"lost response": {loseResponse}, "lost request": {loseRequest}, "409 is repeated": {conflict, conflict},
 	} {
-		f.next("writes.json", faults...)
-		before := f.count("writes.json")
-		if err := c.RecordWrites(ctx, "A", someWrites); err != nil {
+		f.next(object, faults...)
+		before := f.count(object)
+		if err := c.RecordWrites(ctx, "A", 1, someWrites); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if n := f.count("writes.json") - before; n != len(faults)+1 {
+		if n := f.count(object) - before; n != len(faults)+1 {
 			t.Errorf("%s: %d attempts, want %d", name, n, len(faults)+1)
 		}
 		if got, err := open(t, client).Writes(ctx, "A"); err != nil || len(got) != 1 || got[0].Address != "t.A" {
 			t.Errorf("%s: writes = %+v, %v", name, got, err)
 		}
 	}
-	if _, ok := f.objects[prefix+"/tx/A/writes.json"]; !ok {
+	if _, ok := f.objects[prefix+object]; !ok {
 		t.Errorf("the writes are not where DESIGN.md 13.6 says: %v", f.puts)
 	}
 	// When the store stays out of reach, the caller hears of it.
-	f.next("writes.json", loseRequest, loseRequest, loseRequest)
-	if err := c.RecordWrites(ctx, "A", nil); err == nil {
+	f.next(object, loseRequest, loseRequest, loseRequest)
+	if err := c.RecordWrites(ctx, "A", 1, nil); err == nil {
 		t.Error("a list that was not stored was reported as stored")
+	}
+}
+
+// takeOver moves a reserved transaction to the next epoch, the way recover
+// does when its holder has stopped.
+func takeOver(t *testing.T, c coord.Coordinator, id string) {
+	t.Helper()
+	later := t0.Add(24 * time.Hour)
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+		tx, _ := reg.Find(id)
+		if tx.Status == registry.Reserved {
+			var err error
+			if reg, err = registry.Advance(reg, id, tx.Epoch, registry.Applying, t0, registry.DefaultOptions()); err != nil {
+				return reg, err
+			}
+		}
+		reg, _, err := registry.TakeOver(registry.Expire(reg, later), id, later)
+		return reg, err
+	})
+}
+
+// S3 cannot compare the epoch and store the list in one step, so each epoch
+// has an object of its own, and the registry says which one counts.
+func TestWritesOfEachEpoch(t *testing.T) {
+	list := func(outcome string) []coord.Write {
+		w := someWrites[0]
+		w.Outcome = outcome
+		return []coord.Write{w}
+	}
+	object := func(epoch int64) string { return fmt.Sprintf("%s/tx/A/writes-%020d.json", prefix, epoch) }
+	for name, faults := range map[string]func(*fake){"": func(*fake) {}, "with faults": flaky} {
+		t.Run(name, func(t *testing.T) {
+			f, client := newFake(t)
+			faults(f)
+			lost, heir := open(t, client), open(t, client)
+			reserve(t, lost, "A")
+			stored := func(want string) {
+				t.Helper()
+				for _, c := range []coord.Coordinator{lost, heir} {
+					got, err := c.Writes(ctx, "A")
+					if err != nil || len(got) != 1 || got[0].Outcome != want {
+						t.Errorf("writes = %+v, %v, want the list with outcome %q", got, err, want)
+					}
+				}
+			}
+			if got, err := heir.Writes(ctx, "A"); err != nil || len(got) != 0 {
+				t.Errorf("writes of a new transaction = %+v, %v", got, err)
+			}
+
+			// A version of tfbraid from before the epochs were in the names
+			// recorded under one name. That list is still found, as the oldest.
+			body, err := json.Marshal(written{list("")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			f.objects[prefix+"/tx/A/writes.json"] = body
+			// What only looks like such an object is not read.
+			f.objects[prefix+"/tx/A/writes-1.json"] = []byte("not a list")
+			f.objects[prefix+"/tx/A/writes.json.bak"] = []byte("not a list")
+			f.objects[prefix+"/tx/AB/writes.json"] = []byte("not a list")
+			f.mu.Unlock()
+			stored("")
+			if err := lost.RecordWrites(ctx, "A", 1, list("not_started")); err != nil {
+				t.Fatal(err)
+			}
+			stored("not_started")
+			if _, ok := f.objects[object(1)]; !ok {
+				t.Errorf("the writes are not where DESIGN.md 13.6 says: %v", f.puts)
+			}
+
+			// The holder has looked at the registry and is about to store its
+			// list when it loses the transaction, and the new holder records
+			// first. Nothing can stop that write any more. It must not count.
+			var taken atomic.Bool
+			f.mu.Lock()
+			f.beforePut = func(key string) {
+				if key != object(1) || !taken.CompareAndSwap(false, true) {
+					return
+				}
+				takeOver(t, heir, "A")
+				stored("not_started") // what the lost holder recorded, until now
+				if err := heir.RecordWrites(ctx, "A", 2, list("failed")); err != nil {
+					t.Error(err)
+				}
+			}
+			f.mu.Unlock()
+			if err := lost.RecordWrites(ctx, "A", 1, list("applied")); err != nil {
+				t.Fatal(err) // it cannot know
+			}
+			var late written
+			if err := json.Unmarshal(f.objects[object(1)], &late); err != nil || late.Writes[0].Outcome != "applied" {
+				t.Fatalf("the late write did not arrive, so this tests nothing: %+v, %v", late, err)
+			}
+			stored("failed")
+			// From now on the registry stops it before it writes.
+			puts := f.count(object(1))
+			if err := lost.RecordWrites(ctx, "A", 1, list("in_doubt")); !errors.Is(err, coord.ErrStaleEpoch) {
+				t.Errorf("err = %v, want ErrStaleEpoch", err)
+			}
+			if f.count(object(1)) != puts {
+				t.Error("a stale holder wrote although the registry told it")
+			}
+			stored("failed")
+
+			// An object of an epoch that the transaction never reached is not
+			// its list, wherever it came from.
+			body, _ = json.Marshal(written{list("in_doubt")})
+			f.mu.Lock()
+			f.objects[object(9)] = body
+			f.mu.Unlock()
+			stored("failed")
+
+			// After another take-over, the list of the last epoch that recorded
+			// one is what the next holder continues.
+			takeOver(t, heir, "A")
+			takeOver(t, heir, "A")
+			stored("failed")
+			if err := heir.RecordWrites(ctx, "A", 4, list("applied")); err != nil {
+				t.Fatal(err)
+			}
+			stored("applied")
+		})
 	}
 }
 
@@ -359,8 +489,8 @@ func TestReadOnly(t *testing.T) {
 	// What only reconcile and the holder of a transaction record is refused
 	// before anything is asked of the store.
 	for name, err := range map[string]error{
-		"RecordWrites":        ro.RecordWrites(ctx, "A", someWrites),
-		"RecordWrites, empty": ro.RecordWrites(ctx, "missing", nil),
+		"RecordWrites":        ro.RecordWrites(ctx, "A", 1, someWrites),
+		"RecordWrites, empty": ro.RecordWrites(ctx, "missing", 1, nil),
 		"RecordVerification":  ro.RecordVerification(ctx, coord.Verification{Seq: 1, CommitSHA: "c", At: t0}),
 	} {
 		if !errors.Is(err, coord.ErrReadOnly) {
@@ -371,7 +501,7 @@ func TestReadOnly(t *testing.T) {
 		t.Error("a read-only coordinator sent a write")
 	}
 	// Reading them is allowed.
-	if err := rw.RecordWrites(ctx, "A", someWrites); err != nil {
+	if err := rw.RecordWrites(ctx, "A", 1, someWrites); err != nil {
 		t.Fatal(err)
 	}
 	if err := rw.RecordVerification(ctx, coord.Verification{Seq: 1, CommitSHA: "c", At: t0}); err != nil {
@@ -413,7 +543,7 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 			return registry.Advance(reg, "A", 1, to, t0, registry.DefaultOptions())
 		})
 	}
-	if err := c.RecordWrites(ctx, "A", someWrites); err != nil {
+	if err := c.RecordWrites(ctx, "A", 1, someWrites); err != nil {
 		t.Fatal(err)
 	}
 	reg, v, err := c.Load(ctx)
@@ -451,8 +581,15 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 	if got, err := late.Writes(ctx, "A"); err != nil || len(got) != 1 {
 		t.Errorf("writes = %+v, %v", got, err)
 	}
-	if err := late.RecordWrites(ctx, "A", someWrites); err != nil {
+	if err := late.RecordWrites(ctx, "A", 1, someWrites); err != nil {
 		t.Error(err)
+	}
+	// The final record keeps the epoch, so the binding to it outlives the registry.
+	if err := late.RecordWrites(ctx, "A", 2, nil); !errors.Is(err, coord.ErrStaleEpoch) {
+		t.Errorf("another epoch than the last one of a pruned transaction: %v", err)
+	}
+	if got, err := late.Writes(ctx, "A"); err != nil || len(got) != 1 {
+		t.Errorf("writes = %+v, %v", got, err)
 	}
 }
 

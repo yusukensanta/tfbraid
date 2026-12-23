@@ -3,8 +3,8 @@
 // name it before it exists, and how a change to it can be undone (DESIGN.md
 // 13.4, 13.5, 13.8).
 //
-// So far it reads the policy and answers questions about it. Turning a plan
-// into `real:` keys with it is not built yet.
+// It reads the policy, answers questions about it, and turns a planned write
+// into the `real:` keys of the objects that the write touches (keys.go).
 //
 // The policy comes from two places: a file built into the binary, and
 // `.tfbraid/policy.yaml` of the repository, whose rules replace the built-in

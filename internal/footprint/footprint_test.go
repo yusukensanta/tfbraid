@@ -21,7 +21,7 @@ func c(k Key) Claim                    { return Claim{Key: k, Mode: Change} }
 func w(k Key, changed ...string) Claim { return Claim{Key: k, Mode: Write, Changed: changed} }
 
 func TestConflicts(t *testing.T) {
-	const sg = "aws/1/us-east-1"
+	const sg = "aws"
 	tests := []struct {
 		name string
 		a, b Claim
@@ -120,6 +120,34 @@ func TestNewRejectsInvalidClaims(t *testing.T) {
 	} {
 		if _, err := New([]Claim{claim}); err == nil {
 			t.Errorf("New(%+v) succeeded, want an error", claim)
+		}
+	}
+}
+
+// The three parts of a real key can always be told apart, and nothing in a
+// key breaks a line of a report.
+func TestRealKey(t *testing.T) {
+	for _, tt := range []struct {
+		scope, typ, id string
+		want           Key
+	}{
+		{"aws", "aws_security_group", "sg-0abc", "real:aws/aws_security_group/sg-0abc"},
+		{"aws", "aws_iam_role", "arn:aws:iam::1234:role/path/name", "real:aws/aws_iam_role/arn:aws:iam::1234:role/path/name"},
+		{"aws", "aws_s3_object", "100% of/it", "real:aws/aws_s3_object/100% of/it"},
+		{"a/b", "c", "1", "real:a%2Fb/c/1"},
+		{"a", "b/c", "1", "real:a/b%2Fc/1"},
+		{"a%2Fb", "c", "1", "real:a%252Fb/c/1"},
+		{"aws", "t", "line\nbreak\x00\x7f\u0085", "real:aws/t/line%0Abreak%00%7F%C2%85"},
+	} {
+		got := Real(tt.scope, tt.typ, tt.id)
+		if got != tt.want {
+			t.Errorf("Real(%q, %q, %q) = %q, want %q", tt.scope, tt.typ, tt.id, got, tt.want)
+		}
+		if _, err := New([]Claim{w(got)}); err != nil {
+			t.Error(err)
+		}
+		if got == Opaque {
+			t.Errorf("Real(%q, %q, %q) is the opaque key", tt.scope, tt.typ, tt.id)
 		}
 	}
 }

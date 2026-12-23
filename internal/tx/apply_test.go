@@ -409,12 +409,12 @@ type forgetful struct {
 	fails []int
 }
 
-func (c *forgetful) RecordWrites(ctx context.Context, id string, writes []coord.Write) error {
+func (c *forgetful) RecordWrites(ctx context.Context, id string, epoch int64, writes []coord.Write) error {
 	c.calls++
 	if slices.Contains(c.fails, c.calls) {
 		return errors.New("not reachable")
 	}
-	return c.Coordinator.RecordWrites(ctx, id, writes)
+	return c.Coordinator.RecordWrites(ctx, id, epoch, writes)
 }
 
 func TestApplyRecordsWhatItWrites(t *testing.T) {
