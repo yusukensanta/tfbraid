@@ -41,6 +41,11 @@ type Change struct {
 	// else can refer to such an object yet, so it needs no key. Nil means that
 	// this cannot be told.
 	OwnCreate func(attribute string) bool
+	// Generated reports whether the configuration leaves an attribute unset,
+	// so that an unknown value of it is one that the provider makes up. It
+	// matters for a natural key only: a made-up name is new, so no other
+	// create can have it. Nil means that this cannot be told.
+	Generated func(attribute string) bool
 }
 
 // maxID is the length up to which an ID is part of a key as it is. A longer
@@ -93,11 +98,11 @@ func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
 			if len(t.Attributes) == 1 {
 				k.parent(s, t)
 			} else {
-				k.domain(s, t.Attributes, t.As, t.Mode, strings.Join(t.Attributes, ", ")+" of "+c.Address)
+				k.domain(s, t.Attributes, t.As, t.Mode, false, strings.Join(t.Attributes, ", ")+" of "+c.Address)
 			}
 		}
 		if len(rule.NaturalKey) > 0 {
-			k.domain(s, rule.NaturalKey, c.Type, Self, "natural key of "+c.Address)
+			k.domain(s, rule.NaturalKey, c.Type, Self, true, "natural key of "+c.Address)
 		}
 	}
 	if k.exclusive != "" {
@@ -216,7 +221,13 @@ func (k *keys) unknown(attribute string) {
 // to the object, and nothing is claimed, whatever the other parts are. Null
 // and empty count alike, because what one plan has as null another has as an
 // empty string.
-func (k *keys) domain(s side, attributes []string, typ string, mode footprint.Mode, reason string) {
+//
+// natural says that the attributes are the natural key. Then a part that is
+// unknown because the configuration does not set it is a name that the
+// provider makes up (as with name_prefix): it is new, nobody else can ask for
+// it, and no key is needed. For a parent this does not hold: what a provider
+// fills in there can be an object that exists, such as the default network.
+func (k *keys) domain(s side, attributes []string, typ string, mode footprint.Mode, natural bool, reason string) {
 	found := make([]looked, len(attributes))
 	for i, attribute := range attributes {
 		found[i] = s.look(attribute)
@@ -252,7 +263,9 @@ func (k *keys) domain(s side, attributes []string, typ string, mode footprint.Mo
 		case isUnknown:
 			// With a part that only this plan's own creates decide, nobody
 			// else can name the same domain yet.
-			k.unknown(attribute)
+			if !natural || k.change.Generated == nil || !k.change.Generated(attribute) {
+				k.unknown(attribute)
+			}
 			unknown = true
 		}
 	}

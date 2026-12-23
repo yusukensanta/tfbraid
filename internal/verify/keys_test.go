@@ -374,9 +374,26 @@ func TestKeysWithUnknownValues(t *testing.T) {
 			own("name"), nil, "",
 		},
 		{
-			"natural key that the provider makes up",
+			"natural key that comes from somewhere else",
 			Change{Address: "aws_role.r", Type: "aws_role", Provider: awsProvider, After: object{}, AfterUnknown: object{"name": true}},
 			own(), nil, "aws_role.r: name is not known",
+		},
+		{
+			"natural key that the provider makes up: it is new, so nobody else has it",
+			Change{
+				Address: "aws_role.r", Type: "aws_role", Provider: awsProvider, After: object{}, AfterUnknown: object{"name": true},
+				Generated: func(attribute string) bool { return attribute == "name" },
+			},
+			own(), nil, "",
+		},
+		{
+			"a parent that the provider fills in may exist: that it is not set does not help",
+			func() Change {
+				c := rule(object{}, object{"id": true, "group_id": true})
+				c.Generated = func(string) bool { return true }
+				return c
+			}(),
+			own(), nil, "aws_rule.r: group_id is not known",
 		},
 	}
 	for _, tt := range tests {

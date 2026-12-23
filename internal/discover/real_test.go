@@ -43,6 +43,7 @@ resource "t" "each" {
 }
 resource "t" "computed" {}
 resource "t" "made_up" { input = uuid() }
+resource "t" "named" { name = uuid() }
 resource "t" "named" { name = "one" }
 `
 
@@ -215,7 +216,9 @@ func TestFootprintRealKeysUnknown(t *testing.T) {
 		{"through each.value", []*tfjson.ResourceChange{newGroup, create(`t.each["a"]`, nil, "input")}, `t.each["a"]: input is not known`},
 		{"the configuration does not set it", []*tfjson.ResourceChange{newGroup, create("t.computed", nil, "input")}, "t.computed: input is not known"},
 		{"a function makes it up", []*tfjson.ResourceChange{newGroup, create("t.made_up", nil, "input")}, "t.made_up: input is not known"},
-		{"a natural key that nothing sets", []*tfjson.ResourceChange{create("t.computed", nil, "name")}, "t.computed: name is not known"},
+		// The provider makes such a name up, so it is new: no key is needed.
+		{"a natural key that nothing sets", []*tfjson.ResourceChange{create("t.computed", nil, "name")}, ""},
+		{"a natural key that the configuration sets to what nobody knows", []*tfjson.ResourceChange{create("t.named", nil, "name")}, "t.named: name is not known"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			in := realInput(t, groupPolicy, tt.final...)

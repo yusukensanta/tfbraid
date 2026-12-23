@@ -461,6 +461,7 @@ func realKeys(in Input, w *walker, writes []Write, claims claimSet) string {
 			Before: write.Change.Before, After: write.Change.After, AfterUnknown: write.Change.AfterUnknown,
 			BeforeSensitive: write.Change.BeforeSensitive, AfterSensitive: write.Change.AfterSensitive,
 			OwnCreate: func(attribute string) bool { return w.ownCreate(in.Final, write.Address, attribute) },
+			Generated: func(attribute string) bool { return w.unset(write.Address, attribute) },
 		})
 		if why != "" {
 			whole = append(whole, why)
@@ -479,6 +480,23 @@ func realKeys(in Input, w *walker, writes []Write, claims claimSet) string {
 		return fmt.Sprintf("%s, and %d more", whole[0], more)
 	}
 	return whole[0]
+}
+
+// unset reports whether the configuration of the resource at address leaves
+// the argument that an attribute path starts with unset. It is false when the
+// resource is not found in the configuration: then nothing can be told.
+func (w *walker) unset(address, attribute string) bool {
+	inst, rest, err := splitAddress(address)
+	if err != nil || len(rest) < 2 {
+		return false
+	}
+	module := w.cfg[static(inst)]
+	if module == nil || module.Symbols[rest[0]+"."+rest[1]] == nil {
+		return false
+	}
+	top, _, _ := strings.Cut(attribute, ".")
+	_, set := module.Symbols[rest[0]+"."+rest[1]].Attrs[top]
+	return !set
 }
 
 // ownCreate reports whether a value of the instance at address, which the

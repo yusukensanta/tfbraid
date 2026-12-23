@@ -959,8 +959,15 @@ object that exists; if the expression reads `each.value`, whose source the
 reference does not name; and if the configuration does not set the argument at
 all, so that the provider fills it in. A resource that the plan leaves alone
 does not count, because all of its values are known. This is the careful
-reading: a replaced parent, a generated name (`name_prefix`), and a default
-that the provider computes all make the change exclusive today.
+reading: a replaced parent and a default that the provider computes both make
+the change exclusive today.
+
+One case is let through, for the natural key only: a part that is unknown
+because the configuration does not set it, as `name` is with `name_prefix`.
+The provider makes such a name up, so it is new and no other create can ask
+for it: the write gets no key for its natural key and stays as narrow as it
+was. For a parent this does not hold, because what a provider fills in there
+can be an object that exists, such as the default network.
 
 A rule may name the `id` or `arn` of the resource itself in `touches`, to say
 that its type is another name for the type `as`. The same holds there: the
