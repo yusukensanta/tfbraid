@@ -1,4 +1,64 @@
 # Contributing
 
-Design first: read DESIGN.md. Open an issue before large changes.
-Small PRs, tests included, conventional commit messages.
+Read [docs/DESIGN.md](docs/DESIGN.md) first: it says what tfbraid is meant to do
+and why, and its first section says what is built. Open an issue before a large
+change. A change to the design lands as an update of DESIGN.md or as a new
+record in [docs/adr/](docs/adr/).
+
+- Small pull requests, one concern each, with tests.
+- Never weaken a check to make a test pass.
+- Commit messages say what changed and why.
+
+## Tests
+
+```bash
+go test -race ./...
+```
+
+Tests that run Terraform or OpenTofu are skipped unless an engine is named. They
+use the built-in `terraform_data` resource and need no network:
+
+```bash
+TFBRAID_TEST_ENGINE=tofu go test ./internal/engine ./internal/tx ./cmd/tfbraid
+```
+
+The S3 coordinator against a real server, such as RustFS, and the whole flow
+with the AWS provider against an emulator, such as moto:
+
+```bash
+TFBRAID_S3_TEST_BUCKET=bucket AWS_ENDPOINT_URL=http://127.0.0.1:9000 go test -run TestRealStore ./internal/coord/s3
+AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
+```
+
+[docs/validation/](docs/validation/) records what was checked and what was not.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests:
+
+| Job | What it checks |
+|---|---|
+| `build` | `go build`, `go vet`, formatting, `go mod tidy` |
+| `test` | `go test -race ./...` |
+| `contract` | the engine behaviours the design relies on (`spikes/assumptions/check.sh`) and every test that runs an engine, on Terraform 1.6 and its three newest minors and the same for OpenTofu |
+| `s3` | the S3 coordinator against RustFS |
+| `e2e` | `e2e/aws.sh` against moto |
+| `action` | the GitHub Action, called the way a user calls it |
+| `docker` | the image builds and starts |
+
+`codeql.yml` analyses the Go code and the workflows, also weekly. The ruleset of
+`main` forbids deleting it and force-pushing to it, and requires the results of
+the code scanning.
+
+Third-party actions and container images are pinned to a commit or digest.
+Dependabot proposes updates for Go modules, actions, and the Dockerfile.
+
+## Releases
+
+There are none yet. Planned: a tag `vX.Y.Z` builds binaries for Linux, macOS,
+and Windows and an image for `ghcr.io/yusukensanta/tfbraid`.
+
+## Security
+
+See [SECURITY.md](SECURITY.md). Never put credentials, state files, or
+transaction logs into issues, pull requests, or test data.

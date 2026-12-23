@@ -1,6 +1,7 @@
 # Roadmap
 
-Design: complete, see DESIGN.md. Pass criteria for Phase 0 are in Section 6.
+Design: see [docs/DESIGN.md](docs/DESIGN.md); its first section says what is built.
+Pass criteria for Phase 0 are in its Section 6.
 
 ## Phase 0: Validation spikes
 - [x] Terraform/OpenTofu behaviours the design relies on (`spikes/assumptions`)

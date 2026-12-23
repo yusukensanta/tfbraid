@@ -4,7 +4,7 @@ tfbraid lets several pull requests apply to one Terraform or OpenTofu state at
 the same time, as long as they do not touch or depend on the same things. It
 runs the unmodified `terraform` or `tofu` binary and keeps your backend.
 
-Status: plan, apply, land, status, and a manual recover work. Tested with the
+Status: plan, apply, land, status, and recover work. Tested with the
 built-in `terraform_data` resource on Terraform 1.6 to 1.17 and OpenTofu 1.6 to
 1.13, and once with the AWS provider against an emulator, not yet with a real
 cloud account. Try it on a state you can afford to
