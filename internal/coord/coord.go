@@ -36,13 +36,29 @@ type Event struct {
 	IDValue string    `json:"id_value,omitempty"`
 }
 
+// Lease is a renewal by Heartbeat, stored apart from the registry.
+type Lease struct {
+	Epoch int64     `json:"epoch"`
+	Until time.Time `json:"until"`
+}
+
+// Renew returns tx with its lease extended by l. A renewal counts only for the
+// epoch it was made in, and only while tx still has a lease.
+func (l Lease) Renew(tx registry.Tx) registry.Tx {
+	if l.Epoch == tx.Epoch && !tx.LeaseUntil.IsZero() && l.Until.After(tx.LeaseUntil) {
+		tx.LeaseUntil = l.Until
+	}
+	return tx
+}
+
 // Coordinator stores the registry and the journals of one coordination scope.
 type Coordinator interface {
 	// Load returns the registry, with leases as last renewed by Heartbeat, and
 	// the version to pass to Swap. A new store holds an empty registry.
 	Load(ctx context.Context) (registry.Registry, Version, error)
 	// Swap replaces the registry if it is still at version v, durably and
-	// atomically. Otherwise it changes nothing and returns ErrConflict.
+	// atomically. Otherwise it changes nothing and returns ErrConflict. After
+	// any other error, next may or may not have been stored.
 	Swap(ctx context.Context, v Version, next registry.Registry) error
 	// Heartbeat extends a lease without a Swap, so that it never makes other
 	// processes retry. It returns ErrStaleEpoch if the lease is already lost.

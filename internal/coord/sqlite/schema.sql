@@ -2,7 +2,7 @@
 --
 -- registry holds the value that every decision is made on. The other tables are
 -- history for queries and audit, written in the same database transaction.
--- The object-storage coordinator will store the same records as JSON.
+-- The object-storage coordinator stores the same records as JSON.
 -- No column holds a resource attribute value: see DESIGN.md 13.10.
 
 CREATE TABLE registry (

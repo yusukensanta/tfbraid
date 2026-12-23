@@ -127,11 +127,6 @@ func decode(body string) (registry.Registry, error) {
 	return reg, nil
 }
 
-type lease struct {
-	Epoch int64     `json:"epoch"`
-	Until time.Time `json:"until"`
-}
-
 func (s *store) Load(ctx context.Context) (registry.Registry, coord.Version, error) {
 	// One statement, so that the registry and the leases belong together.
 	var version int64
@@ -147,15 +142,12 @@ func (s *store) Load(ctx context.Context) (registry.Registry, coord.Version, err
 	if err != nil {
 		return registry.Registry{}, "", err
 	}
-	var leases map[string]lease
+	var leases map[string]coord.Lease
 	if err := json.Unmarshal([]byte(leasesJSON), &leases); err != nil {
 		return registry.Registry{}, "", fmt.Errorf("decode leases: %w", err)
 	}
 	for i, tx := range reg.Txs {
-		l, ok := leases[tx.ID]
-		if ok && l.Epoch == tx.Epoch && !tx.LeaseUntil.IsZero() && l.Until.After(tx.LeaseUntil) {
-			reg.Txs[i].LeaseUntil = l.Until
-		}
+		reg.Txs[i] = leases[tx.ID].Renew(tx)
 	}
 	return reg, coord.Version(strconv.FormatInt(version, 10)), nil
 }

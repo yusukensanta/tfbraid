@@ -42,6 +42,31 @@ jobs:
           go-version: stable
       - run: go test -race ./...
 
+  # The S3 coordinator against a server that we did not write.
+  s3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      AWS_ENDPOINT_URL: http://127.0.0.1:7070
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test # of the local server below
+      AWS_SECRET_ACCESS_KEY: test-secret
+      TFBRAID_S3_TEST_BUCKET: bucket
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: go install github.com/versity/versitygw/cmd/versitygw@v1.12.0
+      - run: |
+          mkdir -p "$RUNNER_TEMP/s3/bucket"
+          ROOT_ACCESS_KEY="$AWS_ACCESS_KEY_ID" ROOT_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" \
+            "$(go env GOPATH)/bin/versitygw" --port 127.0.0.1:7070 posix "$RUNNER_TEMP/s3" &
+          curl -s --retry 20 --retry-connrefused --retry-delay 1 -o /dev/null "$AWS_ENDPOINT_URL"
+          go test -race -count=3 -run TestRealStore -v ./internal/coord/s3
+
   # The Terraform behaviours the design relies on: 1.6 and the three newest
   # minors of each engine (DESIGN.md 13.6).
   contract:

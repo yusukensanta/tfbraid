@@ -1,0 +1,437 @@
+// Package s3 is a coordinator for processes that share nothing but a bucket,
+// such as CI jobs. It needs a store with conditional writes and strongly
+// consistent reads, and the permissions s3:GetObject, s3:PutObject, and
+// s3:ListBucket.
+//
+// Objects under the prefix (DESIGN.md 13.6):
+//
+//	registry.json              every decision; replaced with If-Match only
+//	probe.json                 written once, see probe
+//	tx/<id>/lease.json         renewed without touching the registry
+//	tx/<id>/events/<n>.json    journal, one object per event
+//	tx/<id>/record.json        final state of a transaction the registry forgot
+package s3
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"golang.org/x/sync/errgroup"
+
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+)
+
+const (
+	// keepWrites is how many swaps may follow ours before we can no longer
+	// tell that it succeeded.
+	keepWrites = 64
+	// parallel limits concurrent requests for small objects.
+	parallel = 16
+	// maxBusy is how often a write is attempted while others get in the way.
+	maxBusy = 20
+)
+
+var (
+	errMissing = errors.New("object does not exist")
+	// errCondition means that a conditional write was refused. If the SDK sent
+	// it more than once, an earlier attempt may still have succeeded.
+	errCondition = errors.New("write condition failed")
+)
+
+type store struct {
+	client         *s3.Client
+	bucket, prefix string
+
+	mu       sync.Mutex
+	journals map[string]int // number of the last event, for transactions known to exist
+}
+
+var _ coord.Coordinator = (*store)(nil)
+
+// envelope is the content of registry.json.
+type envelope struct {
+	// Writes are the IDs of the latest swaps. They show whether a swap whose
+	// response was lost succeeded. They also make every body, and with it
+	// every ETag, unique, so an old version can never match again.
+	Writes   []string          `json:"writes"`
+	Registry registry.Registry `json:"registry"`
+}
+
+// entry is the content of an event object.
+type entry struct {
+	Write string `json:"write"` // tells our event from one with the same content
+	coord.Event
+}
+
+// Open opens the coordinator whose objects start with prefix, and creates it if
+// needed. It fails if the store does not honor conditional writes.
+func Open(ctx context.Context, client *s3.Client, bucket, prefix string) (coord.Coordinator, error) {
+	s := &store{
+		client: client, bucket: bucket, prefix: strings.Trim(prefix, "/") + "/",
+		journals: map[string]int{},
+	}
+	if s.prefix == "/" {
+		return nil, errors.New("open S3 coordinator: empty prefix")
+	}
+	err := s.init(ctx)
+	if err == nil {
+		err = s.probe(ctx)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open s3://%s/%s: %w", bucket, s.prefix, err)
+	}
+	return s, nil
+}
+
+const probeKey = "probe.json"
+
+func (s *store) init(ctx context.Context) error {
+	_, _, err := s.get(ctx, "registry.json")
+	if !errors.Is(err, errMissing) {
+		return err
+	}
+	// The probe is only written after the registry. If it exists, the registry
+	// was deleted. Starting empty would forget who holds what.
+	_, _, err = s.get(ctx, probeKey)
+	if err == nil {
+		// Look again: another process may have created both in the meantime.
+		if _, _, err = s.get(ctx, "registry.json"); errors.Is(err, errMissing) {
+			return errors.New("registry.json was deleted; restore it, or delete " + probeKey +
+				" to start empty when no transaction is active")
+		}
+		return err
+	}
+	if !errors.Is(err, errMissing) {
+		return err
+	}
+	err = s.put(ctx, "registry.json", envelope{Writes: []string{rand.Text()}, Registry: registry.New()}, "")
+	if errors.Is(err, errCondition) {
+		return nil // another process created it
+	}
+	return err
+}
+
+// probe checks that the store refuses writes whose condition is false. Some
+// S3-compatible stores ignore the condition, which would let two transactions
+// hold the same footprint. It cannot show that checking and writing are atomic.
+func (s *store) probe(ctx context.Context) error {
+	content := map[string]string{"purpose": "checks that this store honors conditional writes"}
+	err := s.put(ctx, probeKey, content, "")
+	if err == nil {
+		err = s.put(ctx, probeKey, content, "")
+	}
+	if err == nil {
+		return errors.New("this store ignores If-None-Match and cannot be used")
+	}
+	if !errors.Is(err, errCondition) {
+		return err
+	}
+	err = s.put(ctx, probeKey, content, `"00000000000000000000000000000000"`)
+	if err == nil {
+		return errors.New("this store ignores If-Match and cannot be used")
+	}
+	if !errors.Is(err, errCondition) {
+		return err
+	}
+	return nil
+}
+
+func (s *store) Close() error { return nil }
+
+func (s *store) get(ctx context.Context, key string) ([]byte, string, error) {
+	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key)})
+	if status(err) == 404 && !isNoSuchBucket(err) {
+		return nil, "", fmt.Errorf("%s: %w", key, errMissing)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	defer out.Body.Close()
+	body, err := io.ReadAll(out.Body)
+	if err != nil {
+		return nil, "", fmt.Errorf("read %s: %w", key, err)
+	}
+	if aws.ToString(out.ETag) == "" {
+		return nil, "", fmt.Errorf("%s has no ETag", key)
+	}
+	return body, *out.ETag, nil
+}
+
+func (s *store) getJSON(ctx context.Context, key string, v any) (etag string, err error) {
+	body, etag, err := s.get(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return "", fmt.Errorf("decode %s: %w", key, err)
+	}
+	return etag, nil
+}
+
+// put stores v if the object still has the given ETag, or does not exist if
+// etag is empty. Otherwise it returns errCondition.
+func (s *store) put(ctx context.Context, key string, v any, etag string) error {
+	in := &s3.PutObjectInput{}
+	if etag == "" {
+		in.IfNoneMatch = aws.String("*")
+	} else {
+		in.IfMatch = &etag
+	}
+	for try := 1; ; try++ {
+		err := s.send(ctx, key, v, in)
+		switch code := status(err); {
+		case code == 412:
+			return fmt.Errorf("%s: %w", key, errCondition)
+		case code != 409 || try == maxBusy:
+			return err
+		}
+		// 409: another write of this object got in the way. Nothing was stored
+		// and the condition may still be true. The SDK does not repeat these.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func (s *store) send(ctx context.Context, key string, v any, in *s3.PutObjectInput) error {
+	body, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	in.Bucket, in.Key, in.Body = &s.bucket, aws.String(s.prefix+key), bytes.NewReader(body)
+	in.ContentType = aws.String("application/json")
+	_, err = s.client.PutObject(ctx, in)
+	return err
+}
+
+// status returns the HTTP status of a failed request, or 0.
+func status(err error) int {
+	var response interface{ HTTPStatusCode() int }
+	if errors.As(err, &response) {
+		return response.HTTPStatusCode()
+	}
+	return 0
+}
+
+func isNoSuchBucket(err error) bool {
+	var api interface{ ErrorCode() string }
+	return errors.As(err, &api) && api.ErrorCode() == "NoSuchBucket"
+}
+
+func (s *store) registry(ctx context.Context) (envelope, string, error) {
+	var env envelope
+	etag, err := s.getJSON(ctx, "registry.json", &env)
+	if err != nil {
+		return env, "", err
+	}
+	if v := env.Registry.Version; v != registry.FormatVersion {
+		return env, "", fmt.Errorf("registry format %d is not supported by this tfbraid", v)
+	}
+	return env, etag, nil
+}
+
+func leaseKey(txID string) string  { return "tx/" + txID + "/lease.json" }
+func recordKey(txID string) string { return "tx/" + txID + "/record.json" }
+func eventsKey(txID string) string { return "tx/" + txID + "/events/" }
+
+func (s *store) Load(ctx context.Context) (registry.Registry, coord.Version, error) {
+	env, etag, err := s.registry(ctx)
+	if err != nil {
+		return registry.Registry{}, "", err
+	}
+	reg := env.Registry
+	leases := make([]coord.Lease, len(reg.Txs))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(parallel)
+	for i, tx := range reg.Txs {
+		if tx.LeaseUntil.IsZero() {
+			continue
+		}
+		g.Go(func() error {
+			_, err := s.getJSON(gctx, leaseKey(tx.ID), &leases[i])
+			if errors.Is(err, errMissing) {
+				return nil // not renewed yet
+			}
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return registry.Registry{}, "", err
+	}
+	for i, l := range leases {
+		reg.Txs[i] = l.Renew(reg.Txs[i])
+	}
+	return reg, coord.Version(etag), nil
+}
+
+func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registry) error {
+	env, etag, err := s.registry(ctx)
+	if err != nil {
+		return err
+	}
+	if etag != string(v) {
+		return coord.ErrConflict
+	}
+	// While the registry has a transaction, it is the record of it. Store the
+	// final record before the registry forgets the transaction, so that a crash
+	// in between loses nothing. It stays correct if the swap fails, because a
+	// finished transaction does not change.
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(parallel)
+	for _, tx := range env.Registry.Txs {
+		if _, kept := next.Find(tx.ID); !kept {
+			g.Go(func() error { return s.send(gctx, recordKey(tx.ID), tx, &s3.PutObjectInput{}) })
+		}
+	}
+	if err := g.Wait(); err != nil {
+		return fmt.Errorf("store final records: %w", err)
+	}
+
+	id := rand.Text()
+	writes := append(env.Writes, id)
+	writes = writes[max(0, len(writes)-keepWrites):]
+	err = s.put(ctx, "registry.json", envelope{Writes: writes, Registry: next}, etag)
+	if !errors.Is(err, errCondition) {
+		return err
+	}
+	// The SDK repeats a request whose response was lost. The repetition is
+	// refused because of our own first attempt, so look for its ID.
+	current, _, err := s.registry(ctx)
+	if err != nil {
+		return fmt.Errorf("find out whether the swap succeeded: %w", err)
+	}
+	if !slices.Contains(current.Writes, id) {
+		return coord.ErrConflict
+	}
+	return nil
+}
+
+func (s *store) Heartbeat(ctx context.Context, txID string, epoch int64, until time.Time) error {
+	env, _, err := s.registry(ctx)
+	if err != nil {
+		return err
+	}
+	if tx, ok := env.Registry.Find(txID); !ok || tx.Epoch != epoch || tx.LeaseUntil.IsZero() {
+		return coord.ErrStaleEpoch
+	}
+	for {
+		var old coord.Lease
+		etag, err := s.getJSON(ctx, leaseKey(txID), &old)
+		switch {
+		case err != nil && !errors.Is(err, errMissing):
+			return err
+		case old.Epoch > epoch:
+			return coord.ErrStaleEpoch
+		case old.Epoch == epoch && !until.After(old.Until):
+			return nil
+		}
+		err = s.put(ctx, leaseKey(txID), coord.Lease{Epoch: epoch, Until: until}, etag)
+		if !errors.Is(err, errCondition) {
+			return err
+		}
+	}
+}
+
+func eventKey(txID string, n int) string { return fmt.Sprintf("%s%08d.json", eventsKey(txID), n) }
+
+func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) error {
+	s.mu.Lock() // keeps the order of events, and one process rarely competes with itself
+	defer s.mu.Unlock()
+	last, ok := s.journals[txID]
+	if !ok {
+		if err := s.exists(ctx, txID); err != nil {
+			return err
+		}
+		keys, err := s.list(ctx, eventsKey(txID))
+		if err != nil {
+			return err
+		}
+		if len(keys) > 0 {
+			if _, err := fmt.Sscanf(keys[len(keys)-1], eventsKey(txID)+"%d.json", &last); err != nil {
+				return fmt.Errorf("unexpected object %s: %w", keys[len(keys)-1], err)
+			}
+		}
+	}
+	mine := entry{Write: rand.Text(), Event: e}
+	for n := last + 1; ; n++ {
+		err := s.put(ctx, eventKey(txID, n), mine, "")
+		if errors.Is(err, errCondition) {
+			var found entry
+			_, err = s.getJSON(ctx, eventKey(txID, n), &found)
+			if err == nil && found.Write != mine.Write {
+				continue // from another process, or an earlier call that reported an error
+			}
+		}
+		if err != nil {
+			return err
+		}
+		s.journals[txID] = n
+		return nil
+	}
+}
+
+func (s *store) exists(ctx context.Context, txID string) error {
+	env, _, err := s.registry(ctx)
+	if err != nil {
+		return err
+	}
+	if _, ok := env.Registry.Find(txID); ok {
+		return nil
+	}
+	if _, _, err := s.get(ctx, recordKey(txID)); err != nil {
+		return fmt.Errorf("transaction %s: %w", txID, err)
+	}
+	return nil
+}
+
+// list returns the keys that start with prefix, in order and without s.prefix.
+func (s *store) list(ctx context.Context, prefix string) ([]string, error) {
+	var keys []string
+	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
+		Bucket: &s.bucket, Prefix: aws.String(s.prefix + prefix),
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range page.Contents {
+			keys = append(keys, strings.TrimPrefix(aws.ToString(o.Key), s.prefix))
+		}
+	}
+	slices.Sort(keys) // S3 Express One Zone does not list in order
+	return keys, nil
+}
+
+func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) {
+	keys, err := s.list(ctx, eventsKey(txID))
+	if err != nil || len(keys) == 0 {
+		return nil, err
+	}
+	events := make([]coord.Event, len(keys))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(parallel)
+	for i, key := range keys {
+		g.Go(func() error {
+			var e entry
+			_, err := s.getJSON(gctx, key, &e)
+			events[i] = e.Event
+			return err
+		})
+	}
+	return events, g.Wait()
+}
