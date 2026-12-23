@@ -1,9 +1,14 @@
 package state
 
 import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -224,5 +229,87 @@ func TestMergeErrors(t *testing.T) {
 	addresses, err := Addresses(st(1, `module.m["x"].t.r=1`, "t.c[0]=1", "t.e=-"))
 	if err != nil || !slices.Equal(addresses, []string{`module.m["x"].t.r`, "t.c[0]"}) {
 		t.Errorf("%q %v", addresses, err)
+	}
+}
+
+func TestDigests(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	digests := func(data, key []byte, addresses ...string) map[string]string {
+		t.Helper()
+		got, err := Digests(data, key, addresses)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	state := st(5, "t.a=hunter2", "t.b=b0", `t.c["k"]=c0`, "t.c[0]=c0", "t.dep=new+old", "t.none=-")
+	all := []string{"t.a", "t.b", `t.c["k"]`, "t.c[0]", "t.dep", "t.none", "t.missing"}
+	got := digests(state, key, all...)
+
+	// The definition, which every version of tfbraid has to agree on: the
+	// object as the state has it, without insignificant space, and a line
+	// break after each object.
+	object := `{"attributes":{"big":9007199254740993,"v":"hunter2"},"schema_version":0}` + "\n"
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(object))
+	if want := "hmac-sha256:" + hex.EncodeToString(mac.Sum(nil)); got["t.a"] != want {
+		t.Errorf("digest of t.a = %s, want %s", got["t.a"], want)
+	}
+	seen := map[string]string{}
+	for _, address := range all[:5] {
+		d := got[address]
+		if len(d) != len("hmac-sha256:")+64 || seen[d] != "" {
+			t.Errorf("%s: digest %q, the same as for %q", address, d, seen[d])
+		}
+		seen[d] = address
+	}
+	if got["t.none"] != "" || got["t.missing"] != "" || len(got) != len(all) {
+		t.Errorf("addresses without an object: %q", got)
+	}
+
+	// The same objects give the same digests, however the file is laid out
+	// and whatever else it holds.
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, state, " ", "\t"); err != nil {
+		t.Fatal(err)
+	}
+	for name, other := range map[string][]byte{
+		"indented": indented.Bytes(),
+		"moved on": st(9, "t.new=n", "t.dep=new+old", "t.b=b0", "t.a=hunter2", `t.c["k"]=c0`, "t.c[0]=c0"),
+	} {
+		if again := digests(other, key, all...); !reflect.DeepEqual(again, got) {
+			t.Errorf("%s:\ngot  %v\nwant %v", name, again, got)
+		}
+	}
+	// A digest differs exactly where Same says that the objects differ.
+	changed := st(5, "t.a=hunter3", "t.b=b0", `t.c["k"]=c0`, "t.dep=new", "t.none=n")
+	after := digests(changed, key, all...)
+	for _, address := range all {
+		same, err := Same(state, changed, []string{address})
+		if err != nil || same != (after[address] == got[address]) {
+			t.Errorf("%s: Same = %t (%v), digests %q and %q", address, same, err, got[address], after[address])
+		}
+	}
+	if d := digests(nil, key, "t.a"); d["t.a"] != "" {
+		t.Errorf("an empty state has an object: %q", d)
+	}
+
+	// No value in the log (DESIGN.md 13.10): the digest does not contain it,
+	// and without the key a guess of the value cannot be checked against it.
+	if doc, _ := json.Marshal(got); strings.Contains(string(doc), "hunter2") {
+		t.Errorf("a value is in the digests: %s", doc)
+	}
+	otherKey := digests(state, []byte("another key of thirty-two bytes!"), "t.a")
+	plain := sha256.Sum256([]byte(object))
+	if otherKey["t.a"] == got["t.a"] || strings.HasSuffix(got["t.a"], hex.EncodeToString(plain[:])) {
+		t.Error("the digest does not depend on the key")
+	}
+	for name, key := range map[string][]byte{"nil": nil, "empty": {}} {
+		if _, err := Digests(state, key, all); err == nil {
+			t.Errorf("%s key: a digest that anyone can compute was made", name)
+		}
+	}
+	if _, err := Digests([]byte(`{"version": 3}`), key, all); err == nil {
+		t.Error("a state of another format was accepted")
 	}
 }

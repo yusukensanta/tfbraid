@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -269,5 +271,123 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		if err := a.AppendEvent(ctx, "missing", want[0]); err == nil {
 			t.Error("an event of an unknown transaction was accepted")
 		}
+	})
+
+	t.Run("writes", func(t *testing.T) {
+		open := newStore(t)
+		a, b := open(), open()
+		reserve(t, a, Tx("A", "t.a"))
+		reserve(t, a, Tx("B", "t.b"))
+		digest := func(c string) string { return "hmac-sha256:" + strings.Repeat(c, 64) }
+		planned := []coord.Write{
+			{Address: "t.b", Action: "create", RollbackClass: "reversible"},
+			{Address: `t.a["x"]`, Action: "update", BeforeDigest: digest("1"), ChangedPaths: []string{"tags", "name"}, RollbackClass: "reversible"},
+			{Address: "t.c", Action: "delete", BeforeDigest: digest("2"), RollbackClass: "lossy"},
+		}
+		sorted := []coord.Write{planned[1], planned[0], planned[2]}
+		stored := func(c coord.Coordinator, txID string, want []coord.Write) {
+			t.Helper()
+			got, err := c.Writes(ctx, txID)
+			check(t, err)
+			if len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
+				t.Errorf("writes of %s:\ngot  %+v\nwant %+v", txID, got, want)
+			}
+		}
+		stored(a, "A", nil)
+		check(t, a.RecordWrites(ctx, "A", planned))
+		stored(b, "A", sorted)
+		// The same again, as after a lost answer, changes nothing.
+		check(t, a.RecordWrites(ctx, "A", planned))
+		stored(b, "A", sorted)
+		stored(b, "B", nil)
+
+		// What cannot be recorded is refused as a whole, and nothing changes.
+		refused := map[string]coord.Write{
+			"no address":     {Action: "create", RollbackClass: "reversible"},
+			"twice":          planned[0],
+			"action":         {Address: "t.d", Action: "read", RollbackClass: "reversible"},
+			"rollback class": {Address: "t.d", Action: "create", RollbackClass: "easy"},
+			"outcome":        {Address: "t.d", Action: "create", RollbackClass: "reversible", Outcome: "done"},
+			// Anything but a keyed digest could be a value, or let one be guessed.
+			"a value as digest": {Address: "t.d", Action: "create", RollbackClass: "reversible", AfterDigest: "secret"},
+			"an unkeyed digest": {Address: "t.d", Action: "create", RollbackClass: "reversible", BeforeDigest: "sha256:" + strings.Repeat("0", 64)},
+		}
+		for name, w := range refused {
+			if err := b.RecordWrites(ctx, "A", append(slices.Clone(planned), w)); err == nil {
+				t.Errorf("%s: a write that is not valid was recorded", name)
+			}
+		}
+		stored(a, "A", sorted)
+		if err := a.RecordWrites(ctx, "missing", planned); err == nil {
+			t.Error("the writes of an unknown transaction were accepted")
+		}
+		if err := a.RecordWrites(ctx, "missing", nil); err == nil {
+			t.Error("an empty list for an unknown transaction was accepted")
+		}
+		stored(a, "missing", nil)
+
+		// After the apply the holder stores the list again, with what happened.
+		// It replaces the first one: a write that is not named is gone.
+		done := []coord.Write{
+			{Address: "t.b", Action: "create", AfterDigest: digest("3"), RollbackClass: "reversible", Outcome: "applied"},
+			{Address: `t.a["x"]`, Action: "update", BeforeDigest: digest("1"), AfterDigest: digest("1"), ChangedPaths: []string{"tags", "name"}, RollbackClass: "reversible", Outcome: "failed"},
+		}
+		check(t, b.RecordWrites(ctx, "A", done))
+		stored(a, "A", []coord.Write{done[1], done[0]})
+		for _, outcome := range []string{"not_started", "in_doubt"} {
+			done[0].Outcome = outcome
+			check(t, b.RecordWrites(ctx, "A", done[:1]))
+			stored(a, "A", done[:1])
+		}
+		check(t, a.RecordWrites(ctx, "B", planned[2:]))
+		check(t, a.RecordWrites(ctx, "A", nil))
+		stored(b, "A", nil)
+		stored(b, "B", planned[2:])
+	})
+
+	t.Run("verifications", func(t *testing.T) {
+		open := newStore(t)
+		a, b := open(), open()
+		if got, err := a.Verifications(ctx); err != nil || len(got) != 0 {
+			t.Fatalf("a new store has verifications: %+v, %v", got, err)
+		}
+		want := []coord.Verification{
+			{Seq: 2, Serial: 7, CommitSHA: "c2", At: t0},
+			{Seq: 5, Serial: 9, CommitSHA: "c5", Drifted: 3, Repaired: 2, At: t0.Add(time.Hour)},
+			{Seq: 10, Serial: 9, CommitSHA: "c5", At: t0.Add(2 * time.Hour)},
+		}
+		// Positions are ordered as numbers, in whatever order they arrive.
+		for _, i := range []int{2, 0, 1} {
+			check(t, a.RecordVerification(ctx, want[i]))
+		}
+		stored := func() {
+			t.Helper()
+			got, err := b.Verifications(ctx)
+			check(t, err)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("got  %+v\nwant %+v", got, want)
+			}
+		}
+		stored()
+		// The same again, as after a lost answer, is fine. Another one for a
+		// position that has one is not: what was proven does not change.
+		again := want[1]
+		again.At = again.At.In(time.FixedZone("", 3600))
+		check(t, b.RecordVerification(ctx, again))
+		other := want[1]
+		other.Drifted = 0
+		if err := b.RecordVerification(ctx, other); err == nil {
+			t.Error("a second verification of one position was accepted")
+		}
+		for name, v := range map[string]coord.Verification{
+			"no commit":       {Seq: 11, Serial: 9, At: t0},
+			"no time":         {Seq: 11, Serial: 9, CommitSHA: "c"},
+			"negative number": {Seq: 11, Serial: 9, CommitSHA: "c", Drifted: -1, At: t0},
+		} {
+			if err := a.RecordVerification(ctx, v); err == nil {
+				t.Errorf("%s: a verification that is not valid was recorded", name)
+			}
+		}
+		stored()
 	})
 }

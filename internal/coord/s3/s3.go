@@ -11,10 +11,13 @@
 //	tx/<id>/lease.json         renewed without touching the registry
 //	tx/<id>/events/<n>.json    journal, one object per event
 //	tx/<id>/record.json        final state of a transaction the registry forgot
+//	tx/<id>/writes.json        what the transaction writes, replaced as a whole
+//	verifications/<seq>.json   written once per log position by reconciliation
 package s3
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -203,6 +206,18 @@ func (s *store) put(ctx context.Context, key string, v any, etag string) error {
 	} else {
 		in.IfMatch = &etag
 	}
+	return s.patiently(ctx, key, v, in)
+}
+
+// replace stores v whatever the object holds. It is for objects that only the
+// holder of a transaction writes.
+func (s *store) replace(ctx context.Context, key string, v any) error {
+	return s.patiently(ctx, key, v, &s3.PutObjectInput{})
+}
+
+// patiently sends a write again while the store answers that another write
+// is in its way.
+func (s *store) patiently(ctx context.Context, key string, v any, in *s3.PutObjectInput) error {
 	for try := 1; ; try++ {
 		err := s.send(ctx, key, v, in)
 		switch code := status(err); {
@@ -270,6 +285,7 @@ func (s *store) registry(ctx context.Context) (envelope, string, error) {
 
 func leaseKey(txID string) string  { return "tx/" + txID + "/lease.json" }
 func recordKey(txID string) string { return "tx/" + txID + "/record.json" }
+func writesKey(txID string) string { return "tx/" + txID + "/writes.json" }
 func eventsKey(txID string) string { return "tx/" + txID + "/events/" }
 
 func (s *store) Load(ctx context.Context) (registry.Registry, coord.Version, error) {
@@ -485,4 +501,82 @@ func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) 
 		})
 	}
 	return events, g.Wait()
+}
+
+// written is the content of writes.json.
+type written struct {
+	Writes []coord.Write `json:"writes"`
+}
+
+func (s *store) RecordWrites(ctx context.Context, txID string, writes []coord.Write) error {
+	if s.readOnly {
+		return coord.ErrReadOnly
+	}
+	if err := coord.CheckWrites(writes); err != nil {
+		return fmt.Errorf("record the writes of transaction %s: %w", txID, err)
+	}
+	if err := s.exists(ctx, txID); err != nil {
+		return err
+	}
+	// No condition: only the holder writes this object, and it writes the whole
+	// list, so a repetition after a lost response stores the same again.
+	return s.replace(ctx, writesKey(txID), written{writes})
+}
+
+func (s *store) Writes(ctx context.Context, txID string) ([]coord.Write, error) {
+	var w written
+	if _, err := s.getJSON(ctx, writesKey(txID), &w); err != nil && !errors.Is(err, errMissing) {
+		return nil, err
+	}
+	slices.SortFunc(w.Writes, func(a, b coord.Write) int { return strings.Compare(a.Address, b.Address) })
+	return w.Writes, nil
+}
+
+const verificationsKey = "verifications/"
+
+func (s *store) RecordVerification(ctx context.Context, v coord.Verification) error {
+	if s.readOnly {
+		return coord.ErrReadOnly
+	}
+	if err := v.Check(); err != nil {
+		return err
+	}
+	// Twenty digits hold every position, so the keys sort like the positions.
+	key := fmt.Sprintf("%s%020d.json", verificationsKey, v.Seq)
+	v.At = v.At.UTC()
+	err := s.put(ctx, key, v, "")
+	if !errors.Is(err, errCondition) {
+		return err
+	}
+	// It is there: from our own first attempt, whose response was lost, or
+	// from someone else.
+	var old coord.Verification
+	if _, err := s.getJSON(ctx, key, &old); err != nil {
+		return err
+	}
+	if !old.Same(v) {
+		return fmt.Errorf("position %d has another verification already", v.Seq)
+	}
+	return nil
+}
+
+func (s *store) Verifications(ctx context.Context) ([]coord.Verification, error) {
+	keys, err := s.list(ctx, verificationsKey)
+	if err != nil || len(keys) == 0 {
+		return nil, err
+	}
+	out := make([]coord.Verification, len(keys))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(parallel)
+	for i, key := range keys {
+		g.Go(func() error {
+			_, err := s.getJSON(gctx, key, &out[i])
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(out, func(a, b coord.Verification) int { return cmp.Compare(a.Seq, b.Seq) })
+	return out, nil
 }

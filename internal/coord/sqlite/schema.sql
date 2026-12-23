@@ -62,15 +62,17 @@ CREATE TABLE tx_keys (
 CREATE INDEX tx_keys_tx ON tx_keys(tx_id);
 CREATE INDEX tx_keys_key ON tx_keys(key);
 
+-- What a transaction writes. Replaced as a whole before the apply, with
+-- before-digests, and after it, with after-digests and outcomes.
 CREATE TABLE tx_writes (
   tx_id           TEXT NOT NULL REFERENCES transactions(id),
   address         TEXT NOT NULL,                  -- full instance address
   action          TEXT NOT NULL CHECK (action IN ('create','update','delete','replace','forget','import')),
-  before_digest   TEXT,                           -- HMAC-SHA-256 of the instance object
+  before_digest   TEXT,                           -- 'hmac-sha256:' and hex, keyed; NULL: no object
   after_digest    TEXT,
   changed_paths   TEXT NOT NULL DEFAULT '[]',     -- JSON array of attribute paths, no values
   rollback_class  TEXT NOT NULL CHECK (rollback_class IN ('reversible','lossy','irreversible')),
-  outcome         TEXT CHECK (outcome IN ('applied','failed','not_started','in_doubt')),
+  outcome         TEXT CHECK (outcome IN ('applied','failed','not_started','in_doubt')),  -- NULL until the apply ends
   PRIMARY KEY (tx_id, address)
 );
 
@@ -87,6 +89,7 @@ CREATE TABLE tx_events (
   PRIMARY KEY (tx_id, n)
 );
 
+-- Not written yet: it needs the proxy (DESIGN.md 13.5).
 CREATE TABLE tx_api_calls (
   tx_id            TEXT NOT NULL REFERENCES transactions(id),
   phase            TEXT NOT NULL CHECK (phase IN ('plan','apply')),
@@ -97,6 +100,7 @@ CREATE TABLE tx_api_calls (
   observed_at      TEXT NOT NULL
 );
 
+-- Written by reconciliation (DESIGN.md 13.9). One per position.
 CREATE TABLE verifications (
   seq        INTEGER PRIMARY KEY,                 -- log position proven clean
   serial     INTEGER NOT NULL,
