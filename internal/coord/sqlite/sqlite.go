@@ -48,8 +48,13 @@ func Open(ctx context.Context, path string) (coord.Coordinator, error) {
 		"_txlock": {"immediate"},
 		"_pragma": {
 			"busy_timeout(10000)",
-			"journal_mode(WAL)",
-			"synchronous(FULL)", // the journal must survive a power loss
+			// Not WAL: switching a new file to WAL fails with SQLITE_BUSY,
+			// ignoring the timeout, when processes start together. WAL is
+			// about throughput, which this log does not need.
+			"journal_mode(DELETE)",
+			// Intent must survive a power loss before any API is called. In
+			// DELETE mode only EXTRA promises that for a finished commit.
+			"synchronous(EXTRA)",
 			"foreign_keys(ON)",
 		},
 	}

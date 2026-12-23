@@ -4,5 +4,4 @@
 tfplan
 *.db
 /tfbraid
-*.db-shm
-*.db-wal
+*.db-journal

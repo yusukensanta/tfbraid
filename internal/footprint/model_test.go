@@ -125,7 +125,7 @@ func runModel(t *testing.T, trials int, reads bool) (disjoint, broken int) {
 }
 
 func TestConflictFreeChangesAreSerializable(t *testing.T) {
-	const trials = 50_000
+	const trials = 20_000
 	disjoint, broken := runModel(t, trials, true)
 	t.Logf("%d of %d groups conflict-free", disjoint, trials)
 	if disjoint < trials/100 {

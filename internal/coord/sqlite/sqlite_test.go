@@ -143,7 +143,7 @@ func TestOpenFileNames(t *testing.T) {
 
 func TestPragmas(t *testing.T) {
 	c := open(t, filepath.Join(t.TempDir(), "log.db"))
-	for pragma, want := range map[string]string{"journal_mode": "wal", "synchronous": "2", "foreign_keys": "1", "busy_timeout": "10000"} {
+	for pragma, want := range map[string]string{"journal_mode": "delete", "synchronous": "3", "foreign_keys": "1", "busy_timeout": "10000"} {
 		var got string
 		if err := c.(*store).db.QueryRow("PRAGMA " + pragma).Scan(&got); err != nil || got != want {
 			t.Errorf("%s = %q (%v), want %q", pragma, got, err, want)
