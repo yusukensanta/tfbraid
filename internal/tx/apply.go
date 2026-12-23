@@ -324,7 +324,12 @@ func (opt ApplyOptions) update(id string, change func(registry.Registry) (regist
 }
 
 // commit merges the written instances into the shared state and pushes it,
-// again if the shared state moves in between (DESIGN.md 13.7).
+// again if the shared state moves in between (DESIGN.md 13.7). The data source
+// instances that the transaction read again go with them, in state.Merge, and
+// only with them: whether there is something to push, and whether an earlier
+// push got through, is asked of the written instances alone. What a data
+// source returned is a cache. It is not worth a push of its own, and another
+// transaction may replace it at any time.
 func commit(ctx context.Context, shared *engine.Dir, tmp string, snapshot, ours []byte, written []string) error {
 	for {
 		theirs, err := pullState(ctx, shared)

@@ -111,7 +111,8 @@ Apply runs the saved, targeted plan in a workspace with its own copy of the
 state. The result is merged into the shared state per resource instance, and
 written with `state push`, whose serial check acts as a compare-and-swap
 **[A6]**. There is no attribute-level merge: two transactions never write the
-same instance concurrently. Details: 13.7.
+same instance concurrently. What the plan read again of data sources goes along
+as a cache, without a check. Details: 13.7.
 
 ### 3.5 Rollback
 Rollback is a new transaction whose configuration is the base branch with the
@@ -940,13 +941,42 @@ loop:
   for each instance in W:
       if theirs[i] != snapshot[i]:  stop, FOREIGN_WRITE -> QUARANTINED
   merged = theirs with instances of W replaced by ours
+  merged = merged with the data source instances this plan read again
   merged.serial = theirs.serial + 1
   state push merged       # refused if state moved: loop
 log COMMITTED
 ```
 - Instances are keyed by module, mode, type, name, index key, and deposed key,
   and copied whole.
-- Data source instances refreshed by this plan are copied; they are caches.
+- Data source instances that this plan read again are copied whole, like
+  written instances. They are the instances of mode `data` whose object in the
+  private state after the apply differs from the one in the snapshot, or that
+  the snapshot did not have. One that equals the snapshot was not read again,
+  or was read with the same result, and stays as theirs. With a plan limited by
+  `-target`, the engines read the data sources that the targets depend on, at
+  plan time; the others keep the object of the snapshot.
+  - They are never a conflict. A data source instance is a cache of what the
+    data source returned: every plan reads it again, nobody reserves it, and no
+    check depends on it. If theirs changed such an instance since the snapshot,
+    ours replaces it all the same. The last commit wins, also when it carries
+    the older result of two.
+  - An instance that the private state has no more is removed only if theirs
+    still has it exactly as in the snapshot. If someone changed it since, it
+    stays. The private state loses an instance in two cases: the configuration
+    dropped the data source, which the engines act on only in a plan without
+    `-target`; or its read had to wait for a resource whose apply then failed.
+    In both, an apply without tfbraid leaves the state without the instance,
+    too, and the next plan reads the data source again.
+  - There is no commit for data sources alone. If W is empty, or theirs has
+    every instance of W as ours has it, nothing is pushed, whatever was read
+    again: a cache is not worth a new serial of the shared state. After a
+    refused push, too, only the instances of W decide whether ours is there.
+  - They are not writes: the footprint reserves nothing for them, and
+    `tx_writes` does not list them.
+  - The comparison is of the object as the engine wrote it. An engine that
+    writes instances in another form than the snapshot has them makes every
+    data source instance count as read again. That is harmless for the same
+    reason: the last commit wins.
 - `check_results` are taken from theirs and recomputed by reconciliation.
 - Outputs are left as theirs.
 - A failed apply commits what did happen, tainted instances included, then

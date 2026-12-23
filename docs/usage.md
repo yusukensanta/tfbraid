@@ -56,7 +56,8 @@ branch ──plan──▶ review ──apply──▶ merge ──land
 
    tfbraid plans again and applies only if the digest is the same. It reserves
    what the change writes and reads, applies in a private copy, and merges only
-   what it wrote into the shared state. `-wait` queues instead of giving up.
+   what it wrote into the shared state, with what its plan read again of data
+   sources. `-wait` queues instead of giving up.
 
 3. **Merge** the pull request. Until then the change is applied but not on the
    base branch, so tfbraid keeps the reservation: any plan from the base branch

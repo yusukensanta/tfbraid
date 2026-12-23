@@ -15,7 +15,8 @@ import (
 )
 
 // st builds a state from "address=value" pairs. A value of "-" gives a
-// resource without instances; "a+b" a current object and a deposed one.
+// resource without instances; "a+b" a current object and a deposed one. An
+// address like data.t.name is an instance of a data source.
 func st(serial int, pairs ...string) []byte {
 	type res struct {
 		Module    string           `json:"module,omitempty"`
@@ -33,13 +34,16 @@ func st(serial int, pairs ...string) []byte {
 		if i := strings.LastIndex(address, ".t."); i >= 0 {
 			r.Module, rest = address[:i], address[i+1:]
 		}
+		if module, ok := strings.CutSuffix(r.Module, "data"); ok && (module == "" || strings.HasSuffix(module, ".")) {
+			r.Module, r.Mode = strings.TrimSuffix(module, "."), "data"
+		}
 		var key any
 		if name, index, ok := strings.Cut(rest, "["); ok {
 			rest = name
 			json.Unmarshal([]byte(strings.TrimSuffix(index, "]")), &key)
 		}
 		r.Type, r.Name, _ = strings.Cut(rest, ".")
-		if i := slices.IndexFunc(resources, func(x *res) bool { return x.Module == r.Module && x.Name == r.Name }); i >= 0 {
+		if i := slices.IndexFunc(resources, func(x *res) bool { return x.Module == r.Module && x.Mode == r.Mode && x.Name == r.Name }); i >= 0 {
 			r = resources[i]
 		} else {
 			resources = append(resources, r)
@@ -166,6 +170,101 @@ func TestMergeRefusesForeignWrites(t *testing.T) {
 	}
 	if _, err := Merge(snapshot, st(6, "t.a=a0", "t.b=bX"), ours, []string{"t.a"}); err != nil {
 		t.Errorf("a change outside the written addresses is not ours to judge: %v", err)
+	}
+}
+
+// What a data source returned is a cache: the transaction that read it again
+// brings its copy, and nobody is asked (DESIGN.md 13.7).
+func TestMergeDataSources(t *testing.T) {
+	snapshot := st(5, "t.a=a0", "t.b=b0", "data.t.read=r0", "data.t.kept=k0", `data.t.each["x"]=x0`, `data.t.each["y"]=y0`,
+		"module.m.data.t.in=m0", "data.t.gone=g0")
+	// The transaction wrote t.a. Its plan read some data sources again.
+	ours := st(6, "t.a=a1", "t.b=b0", "data.t.read=r1", "data.t.kept=k0", `data.t.each["x"]=x0`, `data.t.each["y"]=y1`,
+		"module.m.data.t.in=m1", "data.t.gone=g0")
+	tests := []struct {
+		name               string
+		theirs, ours       []byte
+		written, want, why string
+	}{
+		{"read again", snapshot, ours, "t.a",
+			`data.t.each["x"]=x0 data.t.each["y"]=y1 data.t.gone=g0 data.t.kept=k0 data.t.read=r1 module.m.data.t.in=m1 t.a=a1 t.b=b0`,
+			"what was read again is copied, in a module and one instance of several, too"},
+		{"not read again", st(9, "t.a=a0", "t.b=b9", "data.t.read=r0", "data.t.kept=k9", `data.t.each["x"]=x9`, `data.t.each["y"]=y0`,
+			"module.m.data.t.in=m0", "data.t.gone=g9", "data.t.theirs=t9"), ours, "t.a",
+			`data.t.each["x"]=x9 data.t.each["y"]=y1 data.t.gone=g9 data.t.kept=k9 data.t.read=r1 data.t.theirs=t9 module.m.data.t.in=m1 t.a=a1 t.b=b9`,
+			"an instance that is as in the snapshot stays as the shared state has it"},
+		{"changed by others meanwhile", st(9, "t.a=a0", "t.b=b0", "data.t.read=r9", "data.t.kept=k0", `data.t.each["x"]=x0`, `data.t.each["y"]=y9+y8`,
+			"data.t.gone=g0"), ours, "t.a",
+			`data.t.each["x"]=x0 data.t.each["y"]=y1 data.t.gone=g0 data.t.kept=k0 data.t.read=r1 module.m.data.t.in=m1 t.a=a1 t.b=b0`,
+			"ours wins without an error, also over one that others removed"},
+		{"new", st(9, "t.a=a0", "t.b=b0", "data.t.read=r0", "data.t.both=n9"),
+			st(6, "t.a=a1", "data.t.read=r0", "data.t.new=n1", "data.t.both=n1", `module.m["k"].data.t.in=m1`, "data.t.none=-"), "t.a",
+			`data.t.both=n1 data.t.new=n1 data.t.none=- data.t.read=r0 module.m["k"].data.t.in=m1 t.a=a1 t.b=b0`,
+			"an instance that the snapshot did not have is copied"},
+		{"dropped", snapshot, st(6, "t.a=a1", "t.b=b0", "data.t.read=r0", `data.t.each["x"]=x0`), "t.a",
+			`data.t.each["x"]=x0 data.t.read=r0 t.a=a1 t.b=b0`,
+			"what the private state has no more goes, with its resource if that is empty"},
+		{"dropped, changed by others", st(9, "t.a=a0", "t.b=b0", "data.t.read=r0", "data.t.kept=k9", `data.t.each["y"]=y9`, "data.t.gone=g0"),
+			st(6, "t.a=a1", "t.b=b0", "data.t.read=r0"), "t.a",
+			`data.t.each["y"]=y9 data.t.kept=k9 data.t.read=r0 t.a=a1 t.b=b0`,
+			"what others changed since the snapshot is left to them"},
+		{"count goes to zero", snapshot, st(6, "t.a=a1", "data.t.each=-"), "t.a",
+			`data.t.each=- t.a=a1 t.b=b0`, "the resource stays without instances"},
+		{"no private state", snapshot, nil, "",
+			`data.t.each["x"]=x0 data.t.each["y"]=y0 data.t.gone=g0 data.t.kept=k0 data.t.read=r0 module.m.data.t.in=m0 t.a=a0 t.b=b0`,
+			"a state that does not exist dropped nothing"},
+		{"nothing written", snapshot, ours, "",
+			`data.t.each["x"]=x0 data.t.each["y"]=y1 data.t.gone=g0 data.t.kept=k0 data.t.read=r1 module.m.data.t.in=m1 t.a=a0 t.b=b0`,
+			"only data sources and the written addresses are taken from ours"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			merged, err := Merge(snapshot, tt.theirs, tt.ours, strings.Fields(tt.written))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := show(t, merged); got != tt.want {
+				t.Errorf("%s:\ngot  %s\nwant %s", tt.why, got, tt.want)
+			}
+			var head struct {
+				Serial  int
+				Outputs map[string]struct{ Value string }
+			}
+			json.Unmarshal(merged, &head)
+			if theirs, _ := Serial(tt.theirs); head.Serial != int(theirs)+1 || head.Outputs["o"].Value != fmt.Sprint("out", theirs) {
+				t.Errorf("the rest must be theirs with the next serial: %+v", head)
+			}
+			// The instance is copied whole, with the mode of its resource.
+			var doc struct {
+				Resources []struct {
+					Mode, Name string
+					Instances  []json.RawMessage
+				}
+			}
+			if err := json.Unmarshal(merged, &doc); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range doc.Resources {
+				if data := slices.Contains([]string{"read", "kept", "each", "in", "gone", "theirs", "new", "both", "none"}, r.Name); data != (r.Mode == "data") {
+					t.Errorf("%s has the mode %q", r.Name, r.Mode)
+				}
+			}
+		})
+	}
+
+	// A data source instance is never a foreign write. A written instance that
+	// others changed still is, whatever happened to the data sources.
+	theirs := st(9, "t.a=aX", "t.b=b0", "data.t.read=r9", "data.t.kept=k9")
+	_, err := Merge(snapshot, theirs, ours, []string{"t.a"})
+	var foreign *ForeignWriteError
+	if !errors.As(err, &foreign) || !slices.Equal(foreign.Addresses, []string{"t.a"}) {
+		t.Errorf("err = %v", err)
+	}
+
+	// The first apply ever brings its data sources along.
+	merged, err := Merge(nil, nil, st(1, "t.a=a1", "data.t.read=r1"), []string{"t.a"})
+	if err != nil || show(t, merged) != "data.t.read=r1 t.a=a1" {
+		t.Errorf("%v %s", err, merged)
 	}
 }
 
