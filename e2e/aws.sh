@@ -296,4 +296,40 @@ expect 0 "$engine" plan -detailed-exitcode
 expect 0 "$tfbraid" status -json
 [ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "transactions are left: $(cat "$work/out")"
 
+# Two changes to one real object under different addresses (DESIGN.md 13.5),
+# with the built-in rules for AWS. Against the emulator only: the roles of the
+# trial on real AWS cannot make security groups.
+if [ -z "${E2E_REAL_AWS:-}" ]; then
+  step "two pull requests add rules to one security group at the same time"
+  printf 'resource "aws_security_group" "web" {\n  name = "%sweb"\n}\n' "$names" >web.tf
+  git add -A && git commit -q -m "a security group"
+  "$engine" apply -auto-approve >/dev/null
+  rule() { printf 'resource "aws_vpc_security_group_ingress_rule" "%s" {\n  security_group_id = aws_security_group.web.id\n  cidr_ipv4         = "10.0.0.0/8"\n  ip_protocol       = "tcp"\n  from_port         = %s\n  to_port           = %s\n}\n' "$1" "$2" "$2"; }
+  branch pr-http eval 'rule http 80 >http.tf'
+  branch pr-https eval 'rule https 443 >https.tf'
+  branch pr-group eval 'printf "resource \"aws_security_group\" \"web\" {\n  name = \"%sweb\"\n  tags = { owner = \"e2e\" }\n}\n" "$names" >web.tf'
+  group="real:aws/aws_security_group/$(attribute aws_security_group.web id)"
+  expect 0 "$tfbraid" plan -base main -head pr-http -pr e2e/infra#5 -json
+  [ "$(jq -r --arg k "$group" '[.footprint[] | select(.key == $k) | .mode] | join(" ")' "$work/out")" = c ] ||
+    fail "the rule does not claim its group: $(cat "$work/out")"
+  "$tfbraid" apply -base main -head pr-http -pr e2e/infra#5 -auto-approve >"$work/a1" 2>&1 &
+  first=$!
+  "$tfbraid" apply -base main -head pr-https -pr e2e/infra#6 -auto-approve >"$work/a2" 2>&1 &
+  second=$!
+  wait "$first" || { cat "$work/a1"; fail "apply of pr-http"; }
+  wait "$second" || { cat "$work/a2"; fail "apply of pr-https"; }
+
+  step "a change of the group itself waits for both"
+  expect 3 "$tfbraid" apply -base main -head pr-group -pr e2e/infra#7 -auto-approve -json
+  [ "$(jq -r --arg k "$group" '[.findings[] | select(.code == "REAL_RESOURCE") | .keys[] | select(.key == $k)] | length > 0' "$work/out")" = true ] ||
+    fail "blocked: $(cat "$work/out")"
+  git merge -q --no-edit pr-http && git merge -q --no-edit pr-https
+  expect 0 "$tfbraid" land -pr e2e/infra#5
+  expect 0 "$tfbraid" land -pr e2e/infra#6
+  expect 0 "$tfbraid" apply -base main -head pr-group -pr e2e/infra#7 -auto-approve
+  git merge -q --no-edit pr-group
+  expect 0 "$tfbraid" land -pr e2e/infra#7
+  expect 0 "$engine" plan -detailed-exitcode
+fi
+
 printf '\nAll end-to-end checks passed.\n'

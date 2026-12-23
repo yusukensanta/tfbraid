@@ -980,6 +980,16 @@ for it: the write gets no key for its natural key and stays as narrow as it
 was. For a parent this does not hold, because what a provider fills in there
 can be an object that exists, such as the default network.
 
+This lets one thing through. In a natural key of several parts, the part that
+is not set can be a default and not a made-up name: a security group without
+`vpc_id` goes to the default network, and two creates of one group name there
+get no key. The plan cannot tell the two kinds of part apart. What follows is
+bounded: a natural key is what the cloud itself keeps unique, so the second
+create is refused there, and that transaction ends PARTIAL with nothing
+overwritten. The other choice, the whole state for every create that leaves a
+part of its natural key to the provider, would block nearly every create that
+uses `name_prefix`.
+
 A rule may name the `id` or `arn` of the resource itself in `touches`, to say
 that its type is another name for the type `as`. The same holds there: the
 value is unknown at a create and the configuration does not set it, so a
