@@ -50,8 +50,8 @@ Built:
       ([#15](https://github.com/yusukensanta/tfbraid/issues/15))
 
 Left before the tag:
-- [ ] Try the whole flow on a real AWS account ([#14](https://github.com/yusukensanta/tfbraid/issues/14)). Prepared:
-      `e2e/trial/`
+- [x] Try the whole flow on a real AWS account ([#14](https://github.com/yusukensanta/tfbraid/issues/14)): one run,
+      recorded in docs/validation
 - [x] A change that the base branch also plans can be left out of a transaction
       ([#66](https://github.com/yusukensanta/tfbraid/issues/66))
 - [ ] Keep what only the private state knows when a push is refused, where the

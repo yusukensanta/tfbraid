@@ -91,7 +91,7 @@ took about 15 seconds, most of it starting the provider five times.
 An earlier run that was cut off had left two transactions COMMITTED. Until they
 were landed, applies of the same changes were blocked, as they must be.
 
-Not real AWS: moto accepts what AWS might refuse, and answers faster.
+Moto accepts what AWS might refuse, and answers faster. The same flow has run on real AWS once: see "On a real AWS account".
 
 ## Crashes
 
@@ -148,6 +148,55 @@ What it showed about the engines and the emulator:
 - The provider refuses to import an SQS queue from the emulator, whose queue
   URLs do not have the form of AWS. tfbraid then reports the queue as IN_DOUBT
   with its ID, as it should. The test imports an SNS topic.
+
+## On a real AWS account
+
+```bash
+gh workflow run trial-aws -f do=run -f engine=tofu
+```
+
+The same script, `e2e/aws.sh`, on a real account, started by hand from the
+workflow `trial-aws` ([e2e/trial/](../../e2e/trial/README.md)). One run so far:
+23 December 2026, region ap-northeast-1, OpenTofu 1.13.13, AWS provider 6.75.0,
+Go 1.27.5, on a GitHub-hosted runner, commit 1508009. The job took its
+credentials through OpenID Connect, with no stored key.
+
+Every step passed, in eight and a half minutes:
+- The state in a real S3 backend with `use_lockfile`, and the coordinator in S3:
+  the compare-and-swap of the registry with `If-Match` and `If-None-Match`
+  works on real S3 as it does on the stand-ins.
+- Two pull requests applied at the same time; a third that writes what one of
+  them wrote was refused as WRITE_WRITE; both landed.
+- A plan with the credentials of a role that can only read forecast that
+  conflict, with a digest. A plan job needs no more than reading.
+- The process group of an apply was killed while a resource was being created.
+  Recover read the queue's update back from SQS, imported the SNS topic that the
+  dead apply had created, by the ARN in the journal, and left the resource
+  without a recorded end IN_DOUBT. After the release, the retry created only
+  that one.
+- Reconcile found nothing; then a queue attribute was changed with the AWS CLI,
+  and reconcile brought the state up to date without a call that changes the
+  queue, and reported the difference to the configuration.
+- Everything the run made was removed: four queues, a topic, two buckets.
+
+Differences from the emulator:
+- None in what tfbraid does. The run needed no change to tfbraid.
+- The job itself ended with an error, wrongly: the cleanup took the word `None`,
+  which the AWS CLI prints for an empty list, for a queue that was left. Fixed
+  in `e2e/aws-clean.sh`.
+- Real SQS takes up to a minute to show a changed attribute. The script waits
+  where it changes one from outside.
+- Before that run, two runs failed before anything was created, on the setup
+  and not on tfbraid: the account had no identity provider for GitHub yet
+  ("The web identity token provided could not be validated"), and the account
+  ID was not set ("Request ARN is invalid"). The workflow now checks the second
+  itself.
+- The subject of the token has the form with immutable IDs for this
+  repository: `repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:<name>`.
+
+Not part of that run: Terraform as the engine, the steps with security groups
+(the roles of the trial cannot make them), rollback, and more than one run at a
+time.
 
 ## One-off checks
 
@@ -208,5 +257,7 @@ with `terraform_data` and local git repositories, and S3 for them with an
 in-process stand-in only. No engine test uses an `external` data source or a
 provider action: their handling is tested on parsed configurations.
 
-Real cloud accounts, Azure and GCP providers, conditional writes on real object
-stores, a process killed during an apply, encrypted OpenTofu state, and states with thousands of instances.
+Azure and GCP providers and accounts, conditional writes on object stores other
+than S3, encrypted OpenTofu state, and states with thousands of instances. On
+real AWS: more than the one run above, Terraform as the engine, security
+groups, and rollback.

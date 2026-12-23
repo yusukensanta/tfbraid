@@ -211,7 +211,7 @@ are in [validation/2026-12-assumptions.md](validation/2026-12-assumptions.md):
 | Conflict detection | Random change pairs over a generated graph; apply in parallel, then full-plan | 0 residual changes for pairs judged disjoint | Passes: 153 of 400 pairs applied in parallel, none with residual changes. Runs on eight engines before every release |
 | Commit protocol | Kill the process at every state transition; run `recover` | No lost instance, no duplicate create | Passes with built-in resources: the process and its engine are killed at 16 points of apply, land, and recover. With a real provider, one kill during a create in the end-to-end test |
 | Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types | Not done: the keys are derived (13.5), but nothing compares them with observed calls |
-| End to end | Two agent PRs on a non-production AWS state: apply, roll one back, reconcile | Clean full plan at the end | Partly: apply, land, and recover against moto, before every release. Not real AWS, and no rollback or reconcile |
+| End to end | Two agent PRs on a non-production AWS state: apply, roll one back, reconcile | Clean full plan at the end | Partly: apply, land, recover, and reconcile against moto before every release, and once on a real AWS account (docs/validation). Rollback is tested with built-in resources only |
 
 The second row is the design's central claim. A small model of the rule passes
 (`spikes/footprint-model`), and the implementation is tested against the engines
