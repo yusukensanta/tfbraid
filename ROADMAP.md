@@ -37,8 +37,10 @@ One PR each, in this order; every step is usable or testable alone.
 - [ ] `tfbraid reconcile` and metrics
 - [ ] `tfbraid rollback`
 - [ ] AWS policy file: contention domains, natural keys, rollback classes
+- [x] Release workflow: binaries and an image without an engine, built by a
+      tag. No release has been made yet
 - [x] GitHub Action. It builds tfbraid from source; not yet:
-  - [ ] Release binaries to download instead (issue #3)
+  - [ ] Downloading a release binary instead, once there is a release
   - [ ] A workflow that approves a digest and starts the apply
 
 ## Phase 2: Shared use

@@ -55,8 +55,29 @@ Dependabot proposes updates for Go modules, actions, and the Dockerfile.
 
 ## Releases
 
-There are none yet. Planned: a tag `vX.Y.Z` builds binaries for Linux, macOS,
-and Windows and an image for `ghcr.io/yusukensanta/tfbraid`.
+A tag `vX.Y.Z` on `main` starts `.github/workflows/release.yml`:
+
+```bash
+git tag v0.1.0
+```
+
+```bash
+git push origin v0.1.0
+```
+
+It creates a GitHub release with binaries for Linux, macOS, and Windows on amd64
+and arm64, their checksums, and generated notes, and pushes the image
+`ghcr.io/yusukensanta/tfbraid` for amd64 and arm64 with the tags `X.Y.Z`, `X.Y`,
+and `latest`. Binaries and image carry a signed record of where they were built,
+which `gh attestation verify` checks.
+
+On a pull request that changes the release workflow or the Dockerfile, the same
+workflow builds everything and publishes nothing.
+
+The image has no engine in it. Which engine and version to use is the user's
+choice, and Terraform's licence does not allow everyone to pass it on.
+
+No release has been made yet, so the publishing steps have not run.
 
 ## Security
 
