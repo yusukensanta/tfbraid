@@ -224,6 +224,82 @@ func TestFootprintOrigins(t *testing.T) {
 	if !slices.Equal(res.Drift, []string{"t.u"}) {
 		t.Errorf("drift = %q", res.Drift)
 	}
+	// The head plan without refresh, as this test has it, changes nothing.
+	if !slices.Equal(res.Unforeseen, []string{"t.a", "t.b", "t.u"}) {
+		t.Errorf("unforeseen = %q", res.Unforeseen)
+	}
+}
+
+// When the private state was brought up to a real object that had changed,
+// the base plan has the change that brings it back. It is still drift, and not
+// a change that waits on the base branch.
+func TestFootprintOriginAfterARefresh(t *testing.T) {
+	cfg := config(t, "main.tf", skew)
+	back := one(change("t.u", attrs{"input": "moved"}, attrs{"input": "unrelated"}))
+	ours := one(change("t.a", attrs{"input": "a0"}, attrs{"input": "a1"}))
+	in := Input{
+		Base: plan(back, noop("t.a")), Head: plan(back, ours), Final: plan(back, ours),
+		Delta: Delta{Targets: []string{"t.a"}}, BaseConfig: cfg, HeadConfig: cfg,
+	}
+	for drifted, want := range map[string]string{"": "t.a update diff, t.u update pending", "t.u": "t.a update diff, t.u update drift"} {
+		in.Drifted = strings.Fields(drifted)
+		res, err := Footprint(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, w := range res.Writes {
+			got = append(got, w.Address+" "+w.Action+" "+w.Origin)
+		}
+		if strings.Join(got, ", ") != want {
+			t.Errorf("drifted %q: writes = %q, want %s", drifted, got, want)
+		}
+		if len(res.Unforeseen) != 0 {
+			t.Errorf("drifted %q: the head plan has every change, but unforeseen = %q", drifted, res.Unforeseen)
+		}
+	}
+}
+
+func TestStale(t *testing.T) {
+	claim := func(mode footprint.Mode, key string) footprint.Claim {
+		return footprint.Claim{Key: footprint.Key(key), Mode: mode}
+	}
+	claims := []footprint.Claim{
+		{Key: "addr:t.w", Mode: footprint.Write, Changed: []string{"input"}},
+		claim(footprint.Read, "addr:t.r#output"),
+		claim(footprint.Read, "addr:t.each"),
+		claim(footprint.Read, "addr:module.m"),
+		claim(footprint.Write, "cfg:local.l"),
+		claim(footprint.Read, "cfg:file:t.u"),
+		claim(footprint.Write, "real:opaque"),
+	}
+	tests := []struct {
+		name              string
+		drift, unforeseen []string
+		claims            []footprint.Claim
+		want              string
+	}{
+		{"nothing differs", nil, nil, claims, ""},
+		{"an object that is written", []string{"t.w"}, nil, claims, "t.w"},
+		{"an object of which one attribute is read", []string{"t.r"}, nil, claims, "t.r"},
+		{"an instance of a resource that is read whole", []string{`t.each["k"]`}, nil, claims, `t.each["k"]`},
+		{"an object in a module that is read whole", []string{"module.m.t.x[0]"}, nil, claims, "module.m.t.x[0]"},
+		{"an object that nothing names", []string{"t.u", "t.wr", "module.m2.t.x", "local.l"}, nil, claims, ""},
+		{"some named, some not", []string{"t.r", "t.u", "t.w"}, nil, claims, "t.r t.w"},
+		{"a change that only the plan with refresh has", nil, []string{"t.new"}, claims, "t.new"},
+		{"both, once each", []string{"t.w"}, []string{"t.w", "t.new"}, claims, "t.new t.w"},
+		{"no footprint", []string{"t.u"}, nil, nil, ""},
+		{"the whole state names everything", []string{"t.u"}, nil, []footprint.Claim{claim(footprint.Write, "*")}, "t.u"},
+	}
+	for _, tt := range tests {
+		got, err := Stale(Result{Claims: tt.claims, Drift: tt.drift, Unforeseen: tt.unforeseen})
+		if err != nil || strings.Join(got, " ") != tt.want {
+			t.Errorf("%s: %q, %v; want %q", tt.name, got, err, tt.want)
+		}
+	}
+	if _, err := Stale(Result{Drift: []string{"not an address["}}); err == nil {
+		t.Error("an address that cannot be read was accepted")
+	}
 }
 
 const modules = `

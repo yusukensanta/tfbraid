@@ -52,6 +52,10 @@ type Result struct {
 	// Drift are the addresses in range whose real object differs from the
 	// state.
 	Drift []string
+	// Unforeseen are the addresses that the plan with refresh changes and the
+	// head plan without refresh does not: something that the plans read has
+	// changed since they were made.
+	Unforeseen []string
 }
 
 // Input is what Footprint works from.
@@ -67,6 +71,11 @@ type Input struct {
 	// ChangedFiles are the files that differ between base and head, relative
 	// to the repository.
 	ChangedFiles []string
+	// Drifted are the addresses whose real object an earlier round of planning
+	// found to differ from the state, before the plans were made again from
+	// what was read (DESIGN.md 13.1 step 5). The base plan then has the change
+	// that brings such an object back, and it is a "drift" write all the same.
+	Drifted []string
 }
 
 func action(rc *tfjson.ResourceChange) (string, error) {
@@ -207,6 +216,10 @@ func Footprint(in Input) (Result, error) {
 	if err != nil {
 		return res, err
 	}
+	foreseen, err := changes(in.Head)
+	if err != nil {
+		return res, err
+	}
 	claims := claimSet{}
 	var opaque []string // why the change has effects that no plan shows
 	if in.Final != nil {
@@ -221,8 +234,11 @@ func Footprint(in Input) (Result, error) {
 			w := Write{Address: rc.Address, Deposed: rc.DeposedKey, Action: a, Origin: "drift", Change: rc.Change}
 			if slices.Contains(in.Delta.Targets, rc.Address) {
 				w.Origin = "diff"
-			} else if _, ok := pending[id(rc)]; ok {
+			} else if _, ok := pending[id(rc)]; ok && !slices.Contains(in.Drifted, rc.Address) {
 				w.Origin = "pending"
+			}
+			if _, ok := foreseen[id(rc)]; !ok {
+				res.Unforeseen = append(res.Unforeseen, rc.Address)
 			}
 			if a == "update" {
 				w.Changed = changedAttributes(rc.Change)
@@ -242,6 +258,8 @@ func Footprint(in Input) (Result, error) {
 		}
 		slices.Sort(res.Drift)
 		res.Drift = slices.Compact(res.Drift)
+		slices.Sort(res.Unforeseen)
+		res.Unforeseen = slices.Compact(res.Unforeseen)
 	}
 	slices.SortFunc(res.Writes, func(a, b Write) int {
 		return cmp.Or(cmp.Compare(a.Address, b.Address), cmp.Compare(a.Deposed, b.Deposed))
@@ -381,6 +399,38 @@ func Footprint(in Input) (Result, error) {
 	}
 	res.Claims = claims.sorted()
 	return res, nil
+}
+
+// Stale returns the addresses which show that the plans without refresh were
+// made from values that are out of date (DESIGN.md 13.1 step 5): those whose
+// real object differs from the state and which the footprint names, for reading
+// or for writing, and those with a change that only the plan with refresh has.
+// What these plans gave may then be incomplete, because another resource can
+// change with the new values.
+//
+// An object that differs but that the footprint does not name was not read to
+// make the plan. It is not returned: reconciliation deals with it (13.9).
+func Stale(res Result) ([]string, error) {
+	named, err := footprint.New(slices.DeleteFunc(slices.Clone(res.Claims), func(c footprint.Claim) bool {
+		return c.Key != footprint.All && !strings.HasPrefix(string(c.Key), "addr:")
+	}))
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(res.Unforeseen)
+	for _, address := range res.Drift {
+		// A write of the whole object overlaps every claim on the address, on
+		// one of its attributes, or on a resource or module that contains it.
+		object, err := footprint.New([]footprint.Claim{{Key: footprint.Addr(address), Mode: footprint.Write}})
+		if err != nil {
+			return nil, err
+		}
+		if len(footprint.Conflicts(object, named)) > 0 {
+			out = append(out, address)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // opaqueWrite says why applying w can do what no plan shows, or returns "".

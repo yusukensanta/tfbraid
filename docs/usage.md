@@ -186,10 +186,31 @@ has no effect: use the input `engine`.
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
+| 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the backend refused the state | `tfbraid recover <tx>` once the backend works again |
 | 4, `IN_DOUBT` | a resource may exist that the state does not know | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+
+### Resources that were changed outside tfbraid
+
+tfbraid first plans from the state, without reading the real resources, to find
+what a pull request changes. Then it plans those resources again and reads
+them. If one that the plan depends on is not what the state says, because
+someone changed it by hand or with another tool, tfbraid starts over from the
+real values, so that the plan also has the resources that change because of
+them. Only its private copy of the state is brought up to date; the shared
+state changes when a transaction is applied.
+
+- The plan is `ok` and has the note `DRIFT_IN_RANGE` with the resources that
+  were found changed. Changes with the reason "the real resource differs from
+  the state" bring a resource back to its configuration: review them like the
+  rest, since the approval covers them.
+- If the resources are changed again and again while tfbraid plans, it gives up
+  after three rounds: exit code 3 with `DRIFT_IN_RANGE` as the reason. Nothing
+  is reserved or applied. Stop what changes them, then plan again.
+- A resource that was changed outside and that no plan depends on is not
+  reported.
 
 ### Provisioners and external programs
 

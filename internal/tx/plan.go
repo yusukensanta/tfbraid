@@ -232,7 +232,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 
 	in := discover.Input{ChangedFiles: files}
-	var head *engine.Dir
+	var base, head *engine.Dir
 	sides := []struct {
 		name, tree string
 		plan       **tfjson.Plan
@@ -263,6 +263,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			}
 			if side.name == "head" {
 				head = dir
+			} else {
+				base = dir
 			}
 			if *side.config, err = discover.Load(checkout, rootDir, dir.Kind == engine.OpenTofu); err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
@@ -289,23 +291,22 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, err
 	}
 
-	if in.Delta, err = discover.Diff(in); err != nil {
-		return p, err
-	}
-	switch {
-	case in.Delta.Exclusive != "":
-		logf("planning everything with refresh: %s", in.Delta.Exclusive)
-		in.Final, err = planAndShow(ctx, head, filepath.Join(tmp, "final.plan"), engine.PlanOptions{Refresh: true})
-	case len(in.Delta.Targets) > 0:
-		logf("planning %d resources with refresh", len(in.Delta.Targets))
-		in.Final, err = planAndShow(ctx, head, filepath.Join(tmp, "final.plan"), engine.PlanOptions{Refresh: true, Targets: in.Delta.Targets})
-	}
+	// Steps 2 to 5 of 13.1, again if the real objects are not what the plans
+	// without refresh took them for.
+	found, read, stale, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head}.rounds(ctx, &in)
 	if err != nil {
 		return p, err
 	}
-	found, err := discover.Footprint(in)
-	if err != nil {
-		return p, err
+	if len(stale) > 0 {
+		// Still out of date after the last round: what the plan lists may be
+		// incomplete, so nobody gets to see or apply it.
+		rep.Result = report.Blocked
+		rep.Findings = []report.Finding{{
+			Code: "DRIFT_IN_RANGE", Blocking: true, Addresses: stale, NextActions: []report.Action{{Action: "retry"}},
+			Message: fmt.Sprintf("The real objects that the plan depends on kept changing outside tfbraid while it was made: "+
+				"after %d rounds of planning, the plan was still out of date for these resources. Find out what changes them, then plan again.", maxRounds),
+		}}
+		return p, nil
 	}
 
 	for _, w := range found.Writes {
@@ -316,11 +317,16 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	for _, c := range found.Claims {
 		rep.Footprint = append(rep.Footprint, report.Key{Key: string(c.Key), Mode: string(c.Mode), Reason: c.Reason})
 	}
-	if len(found.Drift) > 0 {
+	if len(read) > 0 {
+		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "DRIFT_IN_RANGE", Addresses: found.Drift,
-			Message: "These resources were changed outside the configuration. The plan includes what is needed to bring them back.",
+			Code: "DRIFT_IN_RANGE", Addresses: read,
+			Message: "These resources, which the plan depends on, were changed outside tfbraid. The plan is made from what they are now.",
 		})
+	}
+	rest := slices.DeleteFunc(union(in.Drifted, found.Drift), func(a string) bool { return slices.Contains(read, a) })
+	if len(rest) > 0 {
+		logf("%d resources were changed outside tfbraid, and nothing in this plan depends on them: they are left to reconciliation", len(rest))
 	}
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
 	if in.Final != nil {

@@ -504,9 +504,52 @@ text merge conflict is reported with `rebase` as the next action.
    the approval.
 5. If the refresh in step 3 changed a value that step 1 had read from cached
    state, repeat from step 1 on the refreshed private state, because a
-   downstream resource may now change too.
+   downstream resource may now change too. Below: "The repeat of step 5".
 6. A resource whose block changed but whose plan is a no-op also joins W. Its
    definition differs, so another transaction's view of it is out of date.
+
+**The repeat of step 5.** The plans of step 1 trust the state. The plan of step
+3 reads the real objects, and the engine lists those that differ from the state
+(`resource_drift`). The plans of step 1 count as out of date when
+- an object that differs is named by a key `addr:` of the footprint, for
+  writing or for reading, the address itself or a resource or module that
+  contains it. The read set holds what the written resources and their readers
+  depend on, so this is every object whose values the plans used. The attribute
+  is not looked at: any difference at an address that is named counts; or
+- the plan of step 3 changes an address that the head plan of step 1 does not
+  change. Something that the plans read is then not what it was, although no
+  object is listed, such as a data source that returns something new.
+
+An object that differs and that the footprint does not name was reached by the
+refresh, because a target depends on it through other resources, but its values
+did not enter the plan. It causes no repeat and no finding; a line of the log
+counts such objects, and reconciliation deals with them (13.9).
+
+For a repeat, a refresh-only apply with the targets of step 3 writes what the
+real objects are to the private state of the head workspace, and the base
+workspace gets a copy of that state. The objects are read once and not once for
+each side, because the two plans must start from one state (3.1) and the base
+configuration may lack a target. The shared state is not touched: only a commit
+writes it (13.7), and a commit copies the instances that the transaction wrote,
+so an instance that was only refreshed stays in the shared state as it was
+until reconciliation. Then steps 1 to 4 run again on the private state.
+- A later round keeps the targets of the earlier ones. With the refreshed
+  state the base plan can change a resource, too; what reads it is then planned
+  with a value that is not known yet in base and head alike, and a change of the
+  pull request would look like the base's.
+- A write that brings a changed object back is in the base plan after the
+  refresh. It keeps the label `drift`.
+- A whole-state change is not repeated. Its plan of step 3 covers every
+  resource and its footprint is everything, so nothing can be missing. What was
+  found changed is reported all the same.
+- There are three rounds in all. If the third is out of date as well, the real
+  objects change faster than a plan is made, and the result is `blocked` with
+  the finding `DRIFT_IN_RANGE`, the addresses, and `retry` as the next action.
+  Such a report has no writes and no footprint: what the last round found may
+  be incomplete, so nobody gets to approve or apply it.
+- When a round is in line, the report is `ok`. If a round found objects changed
+  that the plan depends on, it carries `DRIFT_IN_RANGE` as a finding that does
+  not block, with those addresses. The plan digest is that of the last plan.
 
 **Reads.** A transaction can depend on something without writing it. Two changes
 to `a` and `b` can each leave `c = f(a, b)` unchanged, yet change it together
@@ -909,7 +952,9 @@ first, with 0600.
 override file replacing the backend with a local one, seeded with the snapshot.
 The original workspace name is kept through `TF_WORKSPACE`, so
 `terraform.workspace` keeps its value **[A11]**. Because the plan and the apply both use
-this private state, unrelated commits cannot make the saved plan stale.
+this private state, unrelated commits cannot make the saved plan stale. When
+the plans are repeated because real objects differ from the state (13.1 step
+5), the private state is refreshed and the shared state is not.
 
 **Checkout.** The files come from the objects of git, never from the work tree:
 tfbraid reads the tree (`git ls-tree`) and its files (`git cat-file --batch`)
@@ -1148,6 +1193,11 @@ be silent before it counts as lost.
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 (PARTIAL, QUARANTINED), 5 unsupported. 2 is unused because Terraform gives it
 another meaning.
+
+A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
+a plan that is `ok`, when real objects that the plan depends on had been
+changed and the plan was made from what they are; and the reason of a `blocked`
+plan, when they kept changing while it was made (13.1 step 5).
 
 Every command takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
