@@ -51,6 +51,8 @@ func TestRun(t *testing.T) {
 		{"apply help", []string{"apply", "-help"}, exitOK, "", "-wait"},
 		{"options after the transaction", []string{"recover", "tx1", "-json", "-coordinator", "x://y"}, exitError, `"result": "error"`, "want s3://bucket/prefix"},
 		{"two transactions", []string{"land", "tx1", "-skip-outputs", "tx2"}, exitError, "", `unexpected argument "tx2"`},
+		{"plan with an input outside the root module", []string{"plan", "-base", "main", "-input", "../terraform.tfvars"}, exitError, "", `input "../terraform.tfvars"`},
+		{"recover help", []string{"recover", "-help"}, exitOK, "", "-input"},
 		{"apply with a short lease", []string{"apply", "-base", "main", "-auto-approve", "-lease", "10ms"}, exitError, "", "at least 1s"},
 		{"apply without a coordinator names the file", []string{"apply", "-base", "main", "-auto-approve"}, exitError, "", `"coordinator" in .tfbraid/config.yaml`},
 		{"land without a coordinator", []string{"land", "tx1"}, exitError, "", "-coordinator is required"},
@@ -173,6 +175,18 @@ git commit -q -a -m change`)
 	// Applied and merged: nothing is left to do.
 	if got := stdout.String(); !strings.HasPrefix(got, "### tfbraid plan: ok") || !strings.Contains(got, "No changes to apply.") {
 		t.Errorf("stdout = %s", got)
+	}
+
+	// What git ignores is named, each path with its own -input.
+	sh(`printf '*.auto.tfvars\ngen/\n' >> .gitignore; git commit -q -a -m ignore
+echo 'v = "x"' > ignored.auto.tfvars; mkdir gen; echo y > gen/y.txt`)
+	inputs := []string{"plan", "-dir", dir, "-base", "main", "-input", "ignored.auto.tfvars", "-input"}
+	if code := run(context.Background(), append(inputs, "gen"), &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit code %d\n%s", code, stderr.String())
+	}
+	stderr.Reset()
+	if code := run(context.Background(), append(inputs, "gen/none"), &stdout, &stderr); code != exitError || !strings.Contains(stderr.String(), `input "gen/none"`) {
+		t.Errorf("an input that is not there: exit code %d\n%s", code, stderr.String())
 	}
 }
 

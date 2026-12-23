@@ -147,9 +147,31 @@ has no effect: use the input `engine`.
 - **Every apply goes through tfbraid.** A plain `terraform apply` from a branch
   does not see reservations and can undo the changes of others.
 - **Land after every merge.** A transaction that is not landed blocks others.
-- **Commit what the plan needs.** tfbraid plans commits, not the work tree.
-  Inputs that git ignores, such as `terraform.tfvars`, must come through the
-  environment (`TF_VAR_...`, or `TF_CLI_ARGS_plan=-var-file=/absolute/path`).
+- **Commit what the plan needs.** tfbraid plans commits, not the work tree:
+  an uncommitted change of a tracked file is left out, with a warning.
+- **Name what git ignores.** A file or directory that the plan needs and git
+  does not track, such as `terraform.tfvars` or a built artifact, is given with
+  `-input`, relative to the root module and once for each path:
+
+  ```bash
+  tfbraid plan -base origin/main -input terraform.tfvars -input build
+  ```
+
+  Give the same `-input` options to `plan`, `apply`, and `recover`; `land` needs
+  none. tfbraid copies these files beside both the base and the head
+  configuration. So a new value in such a file is never the change of a pull
+  request: it shows as `pending` in the plan of a change that depends on it, and
+  the digest of that plan changes with it. A path that leaves the root module,
+  goes through a symbolic link, does not exist, or is tracked by git is refused.
+  Single values can also come through the environment (`TF_VAR_...`). The
+  GitHub Action has no input for this option yet.
+- **Check out submodules, with their history.** A module in a submodule is
+  planned at the commits that the base branch and the pull request record.
+  tfbraid reads both from the checkout of the submodule, so run
+  `git submodule update --init --recursive` and do not clone submodules
+  shallowly. In GitHub Actions: `submodules: recursive` beside `fetch-depth: 0`.
+- Files are planned as git stores them. A file kept in Git LFS is planned as
+  its pointer file, and line endings are not converted.
 - Run plan with read-only cloud credentials: it runs code from the pull request.
 - Set `TF_PLUGIN_CACHE_DIR`. tfbraid initializes two private copies for each
   plan, and without the cache each one downloads the providers.
@@ -205,7 +227,8 @@ recorded end. It may exist, and nothing knows its ID. Recover reports it as
 `IN_DOUBT` and keeps the reservation, so that nobody creates it a second time.
 
 Recover needs the commits of the transaction. For a pull request whose branch
-is gone: `git fetch origin pull/<number>/head`.
+is gone: `git fetch origin pull/<number>/head`. It also needs the `-input`
+options of the apply, if that had any.
 
 ## GitHub Actions
 

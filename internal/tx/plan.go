@@ -41,6 +41,11 @@ type PlanOptions struct {
 	// Engine is the terraform or tofu binary.
 	Engine string
 	PRRef  string
+	// Inputs are files or directories of the root module that git does not
+	// track and that the plan needs, such as an ignored terraform.tfvars. They
+	// are copied from the work tree into the private workspaces of base and
+	// head alike, so a change to one is never taken for the change of Head.
+	Inputs []string
 	// Coordinator is asked which transactions are in the way. Nil plans without
 	// a forecast.
 	Coordinator coord.Coordinator
@@ -134,7 +139,19 @@ func (p *prepared) tx(opt PlanOptions, id string) registry.Tx {
 func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepared, error) {
 	p := &prepared{rep: report.New(command, opt.now())}
 	rep, logf := &p.rep, opt.logf
-	var err error
+	// Copy the inputs once, so that base and head get the same content even
+	// if a file changes while they are planned.
+	inputs, err := findInputs(ctx, opt.Dir, opt.Inputs)
+	if err != nil {
+		return p, err
+	}
+	staged := filepath.Join(tmp, "inputs")
+	if err := os.Mkdir(staged, 0o700); err != nil {
+		return p, err
+	}
+	if err := copyInputs(opt.Dir, staged, inputs); err != nil {
+		return p, err
+	}
 
 	// The order matters: log position, then base commit, then state. A
 	// transaction that lands in between then counts as concurrent (13.1).
@@ -231,6 +248,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			root := filepath.Join(checkout, rootDir)
 			if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) && side.name == "base" {
 				return nil // the change adds this root module
+			}
+			if err := copyInputs(staged, root, inputs); err != nil {
+				return fmt.Errorf("%s: %w", side.name, err)
 			}
 			if why, err := discover.Unsupported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
@@ -349,7 +369,8 @@ func statePath(root, workspace string) string {
 }
 
 // private makes root a private workspace: the configuration as it is, but with
-// a local backend that starts from the given state (DESIGN.md 13.7).
+// a local backend that starts from the given state (DESIGN.md 13.7). Inputs
+// outside git must be in root already: init and the plans read them.
 func private(ctx context.Context, binary, root, workspace string, state []byte) (*engine.Dir, error) {
 	override := "terraform {\n  backend \"local\" {}\n}\n"
 	if err := os.WriteFile(filepath.Join(root, "tfbraid_override.tf"), []byte(override), 0o600); err != nil {

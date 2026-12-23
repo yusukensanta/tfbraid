@@ -63,7 +63,17 @@ func (c *command) change(opt *tx.PlanOptions) {
 	c.flags.StringVar(&opt.Head, "head", "HEAD", "`commit` of the change")
 	c.engine(&opt.Engine)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "pull request of the change, such as owner/repo#12")
+	c.inputs(&opt.Inputs)
 	opt.Log = c.stderr
+}
+
+// inputs adds the option that names what the plan needs and git does not track.
+func (c *command) inputs(paths *[]string) {
+	c.flags.Func("input", "also plan with this file or directory of the root module that git does not track, such as terraform.tfvars; "+
+		"a `path` relative to -dir, may be given more than once", func(path string) error {
+		*paths = append(*paths, path)
+		return nil
+	})
 }
 
 func (c *command) engine(binary *string) {
@@ -367,6 +377,7 @@ in the repository.`, stdout, stderr)
 	opt := tx.RecoverOptions{Log: stderr}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.engine(&opt.Engine)
+	c.inputs(&opt.Inputs)
 	c.flags.BoolVar(&opt.Show, "show", false, "only show what is recorded about the transaction")
 	c.flags.BoolVar(&opt.Release, "release", false, "end the transaction and free what it reserved, without looking at anything; only after the state is known to match the real resources")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {

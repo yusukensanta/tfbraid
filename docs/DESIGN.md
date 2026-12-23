@@ -533,7 +533,10 @@ of the module that has resources. Paths given to `file`, `templatefile`,
 `fileset`, and the like are resolved when they consist of literals and
 `path.module`, `path.root`, or `path.cwd`; any other path reads every file
 (`cfg:file:`). A change that touches more than 200 files other than
-configuration writes every file.
+configuration writes every file. A submodule that moves to another commit is
+one changed file, its path, and the key of a path contains every file below it;
+the definitions in the submodule are compared like all others, because both
+checkouts have its files (13.7).
 
 **Whole-state changes.** These get the exclusive key `*`:
 `moved` blocks (while one is pending, unrelated targeted plans fail **[A9]**),
@@ -877,6 +880,52 @@ The original workspace name is kept through `TF_WORKSPACE`, so
 `terraform.workspace` keeps its value **[A11]**. Because the plan and the apply both use
 this private state, unrelated commits cannot make the saved plan stale.
 
+**Checkout.** The files come from the objects of git, never from the work tree:
+tfbraid reads the tree (`git ls-tree`) and its files (`git cat-file --batch`)
+and writes them itself, so that the private workspace has what an ordinary
+checkout has.
+- Every file of the tree is written, also one marked `export-ignore`, which
+  `git archive` would leave out. The executable bit is kept, and a symbolic link
+  stays a link.
+- A submodule is written at the commit that the tree records, and the
+  submodules in it likewise. Their objects are read from the checkout of the
+  submodule in the work tree, at the same path. A submodule that is not checked
+  out there, or whose repository lacks the commit, stops the command with an
+  error that names the path and `git submodule update --init --recursive`. Base
+  and head can record different commits: the work tree needs both.
+- No entry of a tree can be written outside the checkout, whatever its path is
+  and whatever links the tree has.
+- The files are as git stores them. The filters of git are not applied: line
+  endings are not converted, and a file kept in Git LFS is its pointer file.
+  This is not solved.
+- Uncommitted changes of tracked files are not part of a plan. A warning says
+  so.
+
+**Inputs outside git.** A plan can need files that git does not track, such as
+an ignored `terraform.tfvars` or an artifact that a build made. `plan`, `apply`,
+and `recover` take them with `-input <path>`, once for each: a file or a
+directory of the root module, relative to it.
+- The inputs are copied once from the work tree, and from that copy into the
+  private workspaces of base and head alike, after the checkout and before
+  `init`. Files are readable by their owner only, since they may hold secrets,
+  and are deleted with the workspace. A symbolic link is copied as a link.
+- Because base and head get the same content, a change of an input is never the
+  change of a pull request. It is a pending change, as in 13.1 step 4: it does
+  not appear in the plan of a change that has nothing to do with it, it appears
+  as `pending` where the change depends on what it alters, and the plan digest
+  covers it through the planned values. Inputs add no key to the footprint.
+- Tracked files always come from the commits. Naming one as an input is an
+  error; of a directory, the files that git does not track are copied. An input
+  that meets a file of a commit under the same name is an error, too: the work
+  tree and the commit disagree about who owns it.
+- These are errors before anything runs: a path that is absolute, leaves the
+  root module, goes through a symbolic link, or does not exist; anything that is
+  neither file, directory, nor link; and the names that the private workspace
+  makes itself (`.terraform`, `terraform.tfstate*`, `tfbraid_override.tf`).
+- A transaction does not record its inputs. `recover` and a retry must be given
+  the same ones.
+- `land` runs in the work tree, where the files are, and needs no option.
+
 **Journal.** `apply -json` reports the start and end of each resource, including
 its new ID. Both are appended to the log as they happen.
 
@@ -991,7 +1040,7 @@ and unknown types exclusive per type. A person switches it back.
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
 | Secrets in log or reports | No attribute values stored; paths and keyed digests only. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
-| Secrets in saved plan or private state | Runner-local, mode 0600, deleted at exit; never uploaded as an artifact |
+| Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted at exit; never uploaded as an artifact |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | Forged reservations | Coordinator prefix writable only by the apply role |
@@ -1016,17 +1065,20 @@ none follows from the backend (see below), the report has no forecast and no
 transaction, and a line on standard error says why. A plan job opens the
 coordinator read-only.
 `-json` prints the report, and `-markdown file` writes the pull request comment.
-Inputs that git does not track, such as an ignored `terraform.tfvars`, are not in
-the private workspace: pass them through the environment.
+Inputs that git does not track, such as an ignored `terraform.tfvars`, are named
+with `-input path`, which may be repeated; the path is a file or directory of
+the root module (13.7). Values can also come through the environment. A field
+for the inputs in `.tfbraid/config.yaml` is not built.
 
 `tfbraid apply` takes the same options, and `-digest` with the digest that was
 approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
 PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
 continued. `tfbraid land` takes a transaction or `-pr`, and runs in the root
 module at the base branch after the merge. `tfbraid recover <tx>` brings the
-state up to date for a QUARANTINED transaction (13.7); `-show` only reports what
-the journal knows, and `-release` ends the transaction once a person has made
-sure that the state matches reality. `apply -lease` sets how long a process may
+state up to date for a QUARANTINED transaction (13.7); it takes `-input` like
+the apply that it recovers, `-show` only reports what the journal knows, and
+`-release` ends the transaction once a person has made sure that the state
+matches reality. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
