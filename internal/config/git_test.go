@@ -74,7 +74,7 @@ printf '`+s3Backend+`' state-of-the-work-tree > envs/prod/main.tf
 			if file != tt.file {
 				t.Errorf("file = %+v, want %+v", file, tt.file)
 			}
-			if got, err := commit.Coordinator(ctx); err != nil || got != tt.coordinator {
+			if got, err := commit.Coordinator(ctx, DefaultWorkspace); err != nil || got != tt.coordinator {
 				t.Errorf("Coordinator = %q, %v, want %q", got, err, tt.coordinator)
 			}
 		})
@@ -85,7 +85,7 @@ printf '`+s3Backend+`' state-of-the-work-tree > envs/prod/main.tf
 	if err != nil || file.Engine != "tofu" {
 		t.Errorf("Load at the top = %+v, %v", file, err)
 	}
-	if got, err := commit.Coordinator(ctx); err == nil || !strings.Contains(err.Error(), "no configuration at that commit") {
+	if got, err := commit.Coordinator(ctx, DefaultWorkspace); err == nil || !strings.Contains(err.Error(), "no configuration at that commit") {
 		t.Errorf("Coordinator at the top = %q, %v", got, err)
 	}
 }
@@ -122,7 +122,7 @@ mkdir .tfbraid && echo 'no: such field' > .tfbraid/config.yaml
 		}
 		// No backend block: the state is in the directory.
 		want := "sqlite:" + filepath.Join(repo, ".terraform", "tfbraid.db")
-		if got, err := commit.Coordinator(ctx); err != nil || got != want {
+		if got, err := commit.Coordinator(ctx, DefaultWorkspace); err != nil || got != want {
 			t.Errorf("Coordinator = %q, %v, want %q", got, err, want)
 		}
 	})
@@ -152,7 +152,7 @@ git add -A && git commit -q -m links`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := commit.Coordinator(ctx); err == nil || !strings.Contains(err.Error(), "linked.tf is not a regular file") {
+		if got, err := commit.Coordinator(ctx, DefaultWorkspace); err == nil || !strings.Contains(err.Error(), "linked.tf is not a regular file") {
 			t.Errorf("Coordinator = %q, %v", got, err)
 		}
 	})
@@ -170,7 +170,7 @@ git add -A && git commit -q -m links`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := commit.Coordinator(ctx); err == nil || !strings.Contains(err.Error(), "no configuration at that commit") {
+		if got, err := commit.Coordinator(ctx, DefaultWorkspace); err == nil || !strings.Contains(err.Error(), "no configuration at that commit") {
 			t.Errorf("Coordinator = %q, %v", got, err)
 		}
 	})
@@ -192,7 +192,7 @@ git add -A && git commit -q -m links`)
 		if !errors.Is(err, ErrNoRepository) || commit != nil || file != Defaults() {
 			t.Errorf("Load = %+v, %v, %v", file, commit, err)
 		}
-		if got, err := commit.Coordinator(ctx); !errors.Is(err, ErrNoRepository) || got != "" {
+		if got, err := commit.Coordinator(ctx, DefaultWorkspace); !errors.Is(err, ErrNoRepository) || got != "" {
 			t.Errorf("Coordinator = %q, %v", got, err)
 		}
 	})

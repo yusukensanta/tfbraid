@@ -235,7 +235,7 @@ resource "terraform_data" "a" {}`), "s3://my-state/tfbraid/v1/prod/network/terra
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Derive(tt.files, filepath.Join("envs", "prod"))
+			got, err := Derive(tt.files, filepath.Join("envs", "prod"), DefaultWorkspace)
 			switch {
 			case tt.err == "" && err != nil:
 				t.Fatalf("Derive: %v", err)

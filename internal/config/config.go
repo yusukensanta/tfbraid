@@ -3,9 +3,9 @@
 // disagree, and which coordinator follows from the backend. See DESIGN.md
 // 13.11.
 //
-// Everything here but git.go is pure. The file is read from a commit, never
-// from the work tree, so that a pull request cannot weaken its own checks
-// (13.10).
+// Everything here is pure but git.go and Workspace, which reads what the
+// engine keeps in the root module. The file is read from a commit, never from
+// the work tree, so that a pull request cannot weaken its own checks (13.10).
 package config
 
 import (

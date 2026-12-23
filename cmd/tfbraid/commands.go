@@ -109,7 +109,14 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	set := config.Resolve(file, opt, os.Getenv)
 	derived := set.Coordinator == ""
 	if derived {
-		if set.Coordinator, err = commit.Coordinator(ctx); err != nil {
+		// A workspace has a state of its own, so its transactions have nothing
+		// to do with those of another one. A coordinator that was given is
+		// used as it is, whatever is selected.
+		workspace, err := config.Workspace(dir, os.Getenv)
+		if err == nil {
+			set.Coordinator, err = commit.Coordinator(ctx, workspace)
+		}
+		if err != nil {
 			c.underived = err
 		}
 	}

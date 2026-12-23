@@ -101,9 +101,35 @@ of the root module on the base branch:
 variable, a `local` backend with a `path`, and a root module that the base
 branch does not have yet. Apply, land, recover, and status then stop and say so;
 plan goes on without a forecast. The S3 coordinator is opened with the region
-and credentials of the environment, not with those of the backend block. All
-workspaces of a root module get the same coordinator: if you use workspaces,
-give each its own with `-coordinator`.
+and credentials of the environment, not with those of the backend block.
+
+**Workspaces.** A coordinator is for one state. When tfbraid derives it, every
+workspace but `default` gets its own, so that changes to different workspaces
+do not wait for each other and `land -pr` finds the transaction of the selected
+workspace:
+
+| Backend block | Coordinator of the workspace `<name>` |
+|---|---|
+| `s3` | `s3://<bucket>/tfbraid/v1/<key without .tfstate>/workspaces/<name>` |
+| `local`, or none | `sqlite:<root module>/.terraform/tfbraid-<name>.db` |
+
+The workspace is the one that the engine would use: `TF_WORKSPACE`, else what
+`terraform workspace select` chose in the root module, else `default`. A name
+with two dots in a row gives no coordinator: set `coordinator`.
+
+A coordinator that you name, with `-coordinator`, `TFBRAID_COORDINATOR`, or
+`coordinator` in the file below, is used as it is, whichever workspace is
+selected. **If you use workspaces and name the coordinator, give each workspace
+its own**, for example `TFBRAID_COORDINATOR=s3://my-bucket/tfbraid/v1/app/$TF_WORKSPACE`.
+With one for all, changes to different workspaces block each other where their
+addresses are the same, and `-pr` can pick the transaction of another
+workspace.
+
+Upgrading: earlier versions derived one coordinator for all workspaces of a
+root module. Before you upgrade, land or recover the transactions of every
+workspace but `default` (`tfbraid status` lists them). One that is left is not
+found at the new place: pass the old one, as in the first table, with
+`-coordinator` to land or recover it.
 
 On a runner that GitHub hosts, every job is a new machine, so a SQLite
 coordinator would be empty in every job. Apply, land, and recover refuse it

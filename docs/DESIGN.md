@@ -1581,11 +1581,42 @@ that the commit does not have, and a local backend whose state is not in the
 directory of the root module. With none, `apply`, `land`, `recover`, and
 `status` stop and say to set `coordinator`; `plan` goes on without a forecast.
 
-Limits of `auto`: the S3 coordinator is opened with the region and credentials
-of the environment, not with those that the backend block names. All workspaces
-of a root module get the same coordinator, so changes in different workspaces
-block each other where their addresses are the same; give each workspace its
-own with `-coordinator`.
+**Workspaces.** A workspace has a state of its own, and a coordinator is for
+one state (3.8). So with `auto`, every workspace but `default` gets its own
+coordinator, and `default` keeps the place of the table:
+
+| Derived for `default` | For the workspace `<name>` |
+|---|---|
+| `s3://<bucket>/tfbraid/v1/<key without .tfstate>` | `s3://<bucket>/tfbraid/v1/<key without .tfstate>/workspaces/<name>` |
+| `sqlite:<root module>/.terraform/tfbraid.db` | `sqlite:<root module>/.terraform/tfbraid-<name>.db` |
+
+Changes to different workspaces then do not block each other, and a pull
+request that is applied to two workspaces has one transaction in each registry,
+so `land -pr` and the retry of a PARTIAL transaction find the one of the
+selected workspace.
+- The coordinator is chosen before an engine runs, so tfbraid finds the
+  selected workspace itself, by the rule of the engines: the environment
+  variable `TF_WORKSPACE`, else the file `.terraform/environment` of the root
+  module in the work tree, else `default`. The private workspaces (13.7) get
+  the name from the engine, with `workspace show`. Both read the same variable
+  and the same file, because tfbraid runs the engine in the root module without
+  `TF_DATA_DIR`; a test compares them. A file that cannot be read gives no
+  coordinator, where the engines would go on with `default`.
+- The name becomes part of a file name or of an object key. The engines allow
+  what needs no escaping as one segment of a URL path. tfbraid takes that and
+  refuses two dots in a row; a name it refuses gives no coordinator.
+- A coordinator that is given, by option, variable, or a URL in the file, is
+  used as it is for every workspace. Whoever sets it gives each workspace its
+  own, or accepts that changes to different workspaces block each other where
+  their addresses are the same, and that `-pr` cannot tell their transactions
+  apart.
+- Earlier versions derived one coordinator for all workspaces. Transactions of
+  another workspace than `default` that are still in it are not found at the
+  new place: they are landed or recovered first, or afterwards with
+  `-coordinator` and the old place. Nothing is moved.
+
+Limit of `auto`: the S3 coordinator is opened with the region and credentials
+of the environment, not with those that the backend block names.
 
 **SQLite on hosted runners.** tfbraid cannot see how a workflow is laid out. It
 can see a runner that GitHub hosts (`GITHUB_ACTIONS=true` and
@@ -1602,7 +1633,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | Package | Responsibility | Depends on |
 |---|---|---|
 | `cmd/tfbraid` | CLI | all |
-| `internal/config` | `.tfbraid/config.yaml` read from a commit, precedence of settings, coordinator from the backend block; pure but for the git calls | nothing |
+| `internal/config` | `.tfbraid/config.yaml` read from a commit, precedence of settings, coordinator from the backend block and the selected workspace; pure but for the git calls and the file that names the workspace | nothing |
 | `internal/footprint` | keys, modes, conflict function | nothing |
 | `internal/registry` | reservation, fairness, state transitions; pure | footprint |
 | `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |

@@ -57,8 +57,8 @@ func Load(ctx context.Context, dir, rev string) (File, *Commit, error) {
 }
 
 // Coordinator returns the coordinator that follows from the backend of the
-// root module as it is at the commit: see Derive.
-func (c *Commit) Coordinator(ctx context.Context) (string, error) {
+// root module as it is at the commit, for the given workspace: see Derive.
+func (c *Commit) Coordinator(ctx context.Context, workspace string) (string, error) {
 	if c == nil {
 		return "", ErrNoRepository
 	}
@@ -66,7 +66,7 @@ func (c *Commit) Coordinator(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return Derive(files, c.dir)
+	return Derive(files, c.dir, workspace)
 }
 
 // files returns the content of files at the commit by their name: the file at
