@@ -99,6 +99,25 @@ func parseVersion(out string) (Kind, *version.Version, error) {
 	return Kind(strings.ToLower(m[1])), v, nil
 }
 
+// With returns a copy of d whose commands get more environment variables.
+func (d *Dir) With(env ...string) *Dir {
+	c := *d
+	c.env = slices.Concat(d.env, env)
+	return &c
+}
+
+// Workspace returns the name of the selected workspace.
+func (d *Dir) Workspace(ctx context.Context) (string, error) {
+	out, err := d.run(ctx, "workspace", "show")
+	return strings.TrimSpace(string(out)), err
+}
+
+// StatePull returns the state in the backend, which contains secrets. The
+// result is empty if nothing was ever applied.
+func (d *Dir) StatePull(ctx context.Context) ([]byte, error) {
+	return d.run(ctx, "state", "pull")
+}
+
 // String returns, for example, "opentofu 1.13.11".
 func (d *Dir) String() string { return string(d.Kind) + " " + d.Version.String() }
 

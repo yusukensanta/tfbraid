@@ -1,4 +1,4 @@
--- tfbraid transaction log, schema version 1 (DESIGN.md 13.3).
+-- tfbraid transaction log, schema version 2 (DESIGN.md 13.3).
 --
 -- registry holds the value that every decision is made on. The other tables are
 -- history for queries and audit, written in the same database transaction.
@@ -9,6 +9,12 @@ CREATE TABLE registry (
   id      INTEGER PRIMARY KEY CHECK (id = 1),
   version INTEGER NOT NULL,                       -- grows with every swap
   body    TEXT NOT NULL                           -- JSON
+);
+
+-- Keys for digests. Never a resource attribute value.
+CREATE TABLE secrets (
+  name  TEXT PRIMARY KEY,
+  value BLOB NOT NULL
 );
 
 -- Renewed without a swap. Counts only while the epoch is current.

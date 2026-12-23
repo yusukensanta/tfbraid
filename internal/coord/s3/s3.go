@@ -7,6 +7,7 @@
 //
 //	registry.json              every decision; replaced with If-Match only
 //	probe.json                 written once, see probe
+//	digest-key.json            written once, see DigestKey
 //	tx/<id>/lease.json         renewed without touching the registry
 //	tx/<id>/events/<n>.json    journal, one object per event
 //	tx/<id>/record.json        final state of a transaction the registry forgot
@@ -54,6 +55,8 @@ type store struct {
 	client         *s3.Client
 	bucket, prefix string
 
+	readOnly bool
+
 	mu       sync.Mutex
 	journals map[string]int // number of the last event, for transactions known to exist
 }
@@ -93,6 +96,17 @@ func Open(ctx context.Context, client *s3.Client, bucket, prefix string) (coord.
 		return nil, fmt.Errorf("open s3://%s/%s: %w", bucket, s.prefix, err)
 	}
 	return s, nil
+}
+
+// OpenReadOnly opens the coordinator for a process that may only read, such as
+// a plan job (DESIGN.md 13.10). A coordinator that does not exist yet reads as
+// empty. Nothing shows whether the store honors conditional writes; processes
+// that write find that out.
+func OpenReadOnly(client *s3.Client, bucket, prefix string) (coord.Coordinator, error) {
+	if strings.Trim(prefix, "/") == "" {
+		return nil, errors.New("open S3 coordinator: empty prefix")
+	}
+	return &store{client: client, bucket: bucket, prefix: strings.Trim(prefix, "/") + "/", readOnly: true}, nil
 }
 
 const probeKey = "probe.json"
@@ -208,6 +222,9 @@ func (s *store) put(ctx context.Context, key string, v any, etag string) error {
 }
 
 func (s *store) send(ctx context.Context, key string, v any, in *s3.PutObjectInput) error {
+	if s.readOnly {
+		return coord.ErrReadOnly
+	}
 	body, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -235,6 +252,9 @@ func isNoSuchBucket(err error) bool {
 func (s *store) registry(ctx context.Context) (envelope, string, error) {
 	var env envelope
 	etag, err := s.getJSON(ctx, "registry.json", &env)
+	if s.readOnly && errors.Is(err, errMissing) {
+		return envelope{Registry: registry.New()}, "", nil
+	}
 	if err != nil {
 		return env, "", err
 	}
@@ -342,6 +362,24 @@ func (s *store) Heartbeat(ctx context.Context, txID string, epoch int64, until t
 		err = s.put(ctx, leaseKey(txID), coord.Lease{Epoch: epoch, Until: until}, etag)
 		if !errors.Is(err, errCondition) {
 			return err
+		}
+	}
+}
+
+func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
+	for {
+		var stored struct{ Key []byte }
+		_, err := s.getJSON(ctx, "digest-key.json", &stored)
+		if err == nil && len(stored.Key) < 32 {
+			err = errors.New("digest-key.json is damaged")
+		}
+		if !errors.Is(err, errMissing) {
+			return stored.Key, err
+		}
+		stored.Key = make([]byte, 32)
+		rand.Read(stored.Key)
+		if err := s.put(ctx, "digest-key.json", stored, ""); !errors.Is(err, errCondition) {
+			return stored.Key, err // errCondition: another process created it
 		}
 	}
 }

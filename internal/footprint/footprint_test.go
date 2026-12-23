@@ -52,7 +52,11 @@ func TestConflicts(t *testing.T) {
 		{"symbol", w(Symbol("", "local.l")), r(Symbol("", "local.l")), ConfigSymbol},
 		{"same symbol name in another module", w(Symbol("", "local.l")), r(Symbol("module.m", "local.l")), ""},
 		{"file", w(File("a/b.tpl")), r(File("a/b.tpl")), ConfigSymbol},
-		{"file names have no containment", w(File("a")), r(File("a.b")), ""},
+		{"shared file name prefix is not containment", w(File("a")), r(File("a.b")), ""},
+		{"directory contains file", r(File("a")), w(File("a/b.tpl")), ConfigSymbol},
+		{"other directory", r(File("a/c")), w(File("a/b.tpl")), ""},
+		{"every file", r(File("")), w(File("a/b.tpl")), ConfigSymbol},
+		{"every file is not every symbol", r(File("")), w(Symbol("", "local.l")), ""},
 
 		{"commuting changes of one real object", c(Real(sg, "sg", "1")), c(Real(sg, "sg", "1")), ""},
 		{"exclusive write against a commuting change", w(Real(sg, "sg", "1")), c(Real(sg, "sg", "1")), RealResource},
