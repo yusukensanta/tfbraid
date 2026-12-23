@@ -461,7 +461,7 @@ in the repository.`, stdout, stderr)
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.flags.StringVar(&opt.Base, "base", "HEAD", "`commit` of the base branch as it is now")
 	c.engine(&opt.Engine)
-	c.inputs(&opt.Inputs)
+	c.inputs(&opt.Inputs, nil)
 	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan of the rollback has this `digest`, as an earlier run printed it: the plan that was approved")
 	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan of the rollback is now")
 	c.flags.Func("accept-loss", "undo the write of this resource `address` although that loses something, such as the data or the ID of an object "+

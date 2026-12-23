@@ -467,8 +467,8 @@ func (f *applyFixture) rollback(opt RollbackOptions) report.Report {
 	return rep
 }
 
-// landed applies a branch, merges it, and lands its transaction.
-func (f *applyFixture) landed(branch string) (id string) {
+// appliedAndLanded applies a branch, merges it, and lands its transaction.
+func (f *applyFixture) appliedAndLanded(branch string) (id string) {
 	f.t.Helper()
 	rep := f.apply(f.options(branch))
 	if rep.Result != report.OK || rep.Transaction == nil || rep.Transaction.Status != "COMMITTED" {
@@ -511,7 +511,7 @@ const resourceN = `resource "terraform_data" "n" { input = "n1" }`
 func TestRollbackOfALandedTransaction(t *testing.T) {
 	f := newApplyFixture(t)
 	f.branch("x", map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d1" }`, "n.tf": resourceN})
-	x := f.landed("x")
+	x := f.appliedAndLanded("x")
 	if got := f.state(); got != "a=a0 b=b0 d=d1 e=e0 both=d1+e0" || f.digest("n") == "" {
 		t.Fatalf("state: %s", got)
 	}
@@ -637,11 +637,11 @@ func TestRollbackOfALandedTransaction(t *testing.T) {
 
 func TestRollbackRefusesWhileLaterTransactionsDepend(t *testing.T) {
 	f := newApplyFixture(t)
-	x := f.landed("d")
+	x := f.appliedAndLanded("d")
 	// Two that read what it wrote, one landed and one not, and one that has
 	// nothing to do with it.
 	f.branch("r1", map[string]string{"r1.tf": `resource "terraform_data" "r1" { input = terraform_data.d.output }`})
-	first := f.landed("r1")
+	first := f.appliedAndLanded("r1")
 	f.branch("r2", map[string]string{"r2.tf": `resource "terraform_data" "r2" { input = terraform_data.d.output }`})
 	second := f.apply(f.options("r2")).Transaction.ID
 	other := f.apply(f.options("e")).Transaction.ID
@@ -767,7 +767,7 @@ func TestRollbackRefusesWhatCannotBeUndone(t *testing.T) {
 	// The resource with the provisioner ran a program: nothing takes that
 	// back. Deleting f can be undone only with a loss.
 	f.branch("x", map[string]string{"bad.tf": strings.Replace(failing, "%d", "0", 1), "f.tf": ""})
-	x := f.landed("x")
+	x := f.appliedAndLanded("x")
 	if w := f.recorded(x); w["bad"].RollbackClass != "irreversible" || w["f"].RollbackClass != "lossy" || w["ok"].RollbackClass != "reversible" {
 		t.Fatalf("recorded %+v", w)
 	}
@@ -795,7 +795,7 @@ func TestRollbackRefusesWhatCannotBeUndone(t *testing.T) {
 
 func TestRollbackStopsWhenTheRevertDoesNotApply(t *testing.T) {
 	f := newApplyFixture(t)
-	x := f.landed("d")
+	x := f.appliedAndLanded("d")
 	// A later commit changes the same line, without changing any resource.
 	f.commit(map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d1" } # checked`})
 	before, main := f.state(), f.run(f.repo, "git", "rev-parse", "main")
@@ -823,7 +823,7 @@ func (silent) Writes(context.Context, string) ([]coord.Write, error) { return ni
 
 func TestRollbackNeedsTheRecordOfWrites(t *testing.T) {
 	f := newApplyFixture(t)
-	x := f.landed("d")
+	x := f.appliedAndLanded("d")
 	opt := f.rollbackOptions(x)
 	opt.Coordinator = silent{f.c}
 	rep := f.rollback(opt)
@@ -875,7 +875,7 @@ func TestRollbackNeedsTheRecordOfWrites(t *testing.T) {
 func TestRollbackWaitsForWhatIsInItsWay(t *testing.T) {
 	f := newApplyFixture(t)
 	f.branch("l", map[string]string{"l.tf": "locals { l = \"v1\" }\nresource \"terraform_data\" \"g\" { input = local.l }"})
-	x := f.landed("l")
+	x := f.appliedAndLanded("l")
 	// A later change uses the local value. It touches no resource that the
 	// transaction wrote, so it does not depend on it: but its plan was made
 	// with the value that the rollback changes.
@@ -940,7 +940,7 @@ func TestRollbackPartialAndAgain(t *testing.T) {
 	t.Cleanup(func() { c.Close() })
 	f := &applyFixture{fixture: fx, c: c}
 	f.branch("x", map[string]string{"p.tf": "", "d.tf": `resource "terraform_data" "d" { input = "d1" }`})
-	x := f.landed("x")
+	x := f.appliedAndLanded("x")
 
 	if err := os.WriteFile(flag, nil, 0o600); err != nil {
 		t.Fatal(err)
