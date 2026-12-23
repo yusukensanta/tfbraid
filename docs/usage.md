@@ -251,6 +251,10 @@ One case is left to a person: a resource whose creation began and has no
 recorded end. It may exist, and nothing knows its ID. Recover reports it as
 `IN_DOUBT` and keeps the reservation, so that nobody creates it a second time.
 
+Recover also writes into the log how each write of the transaction went. If
+the coordinator cannot store that, recover ends with an error that says so.
+The state is correct by then: run recover again.
+
 Recover needs the commits of the transaction. For a pull request whose branch
 is gone: `git fetch origin pull/<number>/head`. It also needs the `-input`
 options of the apply, if that had any.

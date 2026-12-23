@@ -2,6 +2,7 @@ package tx
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
@@ -52,33 +53,48 @@ func TestPlannedWrites(t *testing.T) {
 func TestOutcome(t *testing.T) {
 	start, end, fail := "apply_start", "apply_complete", "apply_errored"
 	tests := []struct {
-		name      string
-		action    string
-		events    []string
-		succeeded bool
-		changed   bool
-		want      string
+		name    string
+		action  string
+		events  []string
+		left    rest
+		changed bool
+		want    string
 	}{
-		{"the whole plan was applied", "update", []string{start, end}, true, true, "applied"},
+		// An apply: the engine applied the whole plan, or nobody has looked.
+		{"the whole plan was applied", "update", []string{start, end}, restNone, true, "applied"},
 		// Not every action reports events, so success of the whole is enough.
-		{"applied without events", "forget", nil, true, true, "applied"},
-		{"ended although the apply failed elsewhere", "create", []string{start, end}, false, true, "applied"},
-		{"errored", "create", []string{start, fail}, false, true, "failed"},
-		{"errored and left nothing", "update", []string{start, fail}, false, false, "failed"},
-		{"never begun", "create", nil, false, false, "not_started"},
-		{"begun and not ended", "create", []string{start}, false, false, "in_doubt"},
-		{"replaced", "replace", []string{start, end, start, end}, false, true, "applied"},
-		{"deleted, creation errored", "replace", []string{start, end, start, fail}, false, true, "failed"},
-		{"deleted, creation begun", "replace", []string{start, end, start}, false, true, "in_doubt"},
-		{"deleted, creation never begun", "replace", []string{start, end}, false, true, "failed"},
-		{"no events, but the state shows it", "import", nil, false, true, "applied"},
+		{"applied without events", "forget", nil, restNone, true, "applied"},
+		{"ended although the apply failed elsewhere", "create", []string{start, end}, restUnknown, true, "applied"},
+		{"errored", "create", []string{start, fail}, restUnknown, true, "failed"},
+		{"errored and left nothing", "update", []string{start, fail}, restUnknown, false, "failed"},
+		{"never begun", "create", nil, restUnknown, false, "not_started"},
+		{"begun and not ended", "create", []string{start}, restUnknown, false, "in_doubt"},
+		{"replaced", "replace", []string{start, end, start, end}, restUnknown, true, "applied"},
+		{"deleted, creation errored", "replace", []string{start, end, start, fail}, restUnknown, true, "failed"},
+		{"deleted, creation begun", "replace", []string{start, end, start}, restUnknown, true, "in_doubt"},
+		{"deleted, creation never begun", "replace", []string{start, end}, restUnknown, true, "failed"},
+		{"no events, but the state shows it", "import", nil, restUnknown, true, "applied"},
+
+		// Recover: the real objects were read again, and a plan says what is left.
+		{"read again: as planned, whatever the journal has", "update", []string{start}, restNone, true, "applied"},
+		{"read again: as planned although an error was reported", "update", []string{start, fail}, restNone, true, "applied"},
+		{"read again: as planned without events", "forget", nil, restNone, true, "applied"},
+		{"read again: ended, and something is left all the same", "update", []string{start, end}, restSome, false, "applied"},
+		{"read again: errored and not as planned", "create", []string{start, fail}, restSome, true, "failed"},
+		// Reading it took the doubt away: it is not what was planned.
+		{"read again: begun, not ended, not as planned", "update", []string{start}, restSome, false, "failed"},
+		{"read again: begun, not ended, changed in part", "update", []string{start}, restSome, true, "failed"},
+		{"read again: never begun", "delete", nil, restSome, false, "not_started"},
+		// The before-digest of a retry is from before the first attempt.
+		{"read again: never begun in this attempt", "update", nil, restSome, true, "not_started"},
+		{"read again: one half of a replacement", "replace", []string{start, end}, restSome, true, "failed"},
 	}
 	for _, tt := range tests {
 		var p progress
 		for _, e := range tt.events {
 			p = p.with(e)
 		}
-		if got := outcome(tt.action, p, tt.succeeded, tt.changed); got != tt.want {
+		if got := outcome(tt.action, p, tt.left, tt.changed); got != tt.want {
 			t.Errorf("%s: %s, want %s", tt.name, got, tt.want)
 		}
 	}
@@ -87,5 +103,76 @@ func TestOutcome(t *testing.T) {
 		if err := coord.CheckWrites([]coord.Write{{Address: "t.a", Action: "create", RollbackClass: "reversible", Outcome: o}}); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+func TestRecoveredWrites(t *testing.T) {
+	e := func(typ, address string) coord.Event { return coord.Event{Type: typ, Address: address} }
+	records := []coord.Write{
+		{Address: "t.created", Action: "create", RollbackClass: "reversible"},
+		{Address: "t.creating", Action: "create", RollbackClass: "reversible"},
+		{Address: "t.failed", Action: "update", BeforeDigest: "f0", ChangedPaths: []string{"tags"}, RollbackClass: "reversible"},
+		{Address: "t.kept", Action: "delete", BeforeDigest: "k0", RollbackClass: "lossy"},
+		{Address: "t.other", Action: "update", BeforeDigest: "o0", RollbackClass: "reversible"},
+		// What the lost process said, if it said anything, does not count: it
+		// is the state that recover committed that is there now.
+		{Address: "t.updated", Action: "update", BeforeDigest: "u0", AfterDigest: "lost", RollbackClass: "reversible", Outcome: "in_doubt"},
+	}
+	events := []coord.Event{
+		e("apply_start", "t.created"), e("apply_complete", "t.created"),
+		e("apply_start", "t.creating"),
+		e("apply_start", "t.failed"), e("apply_errored", "t.failed"),
+		e("apply_start", "t.updated"),
+	}
+	after := map[string]string{"t.created": "c1", "t.creating": "", "t.failed": "f0", "t.kept": "k0", "t.other": "o0", "t.updated": "u1"}
+	// The plan after the recovery covered all but t.other.
+	left := map[string]rest{"t.created": restNone, "t.creating": restSome, "t.failed": restSome, "t.kept": restSome, "t.updated": restNone}
+	input := slices.Clone(records)
+	got := recovered(records, events, after, left, []string{"t.creating"})
+	want := []coord.Write{
+		{Address: "t.created", Action: "create", AfterDigest: "c1", RollbackClass: "reversible", Outcome: "applied"},
+		{Address: "t.creating", Action: "create", RollbackClass: "reversible", Outcome: "in_doubt"},
+		{Address: "t.failed", Action: "update", BeforeDigest: "f0", AfterDigest: "f0", ChangedPaths: []string{"tags"}, RollbackClass: "reversible", Outcome: "failed"},
+		{Address: "t.kept", Action: "delete", BeforeDigest: "k0", AfterDigest: "k0", RollbackClass: "lossy", Outcome: "not_started"},
+		{Address: "t.other", Action: "update", BeforeDigest: "o0", AfterDigest: "o0", RollbackClass: "reversible", Outcome: "not_started"},
+		{Address: "t.updated", Action: "update", BeforeDigest: "u0", AfterDigest: "u1", RollbackClass: "reversible", Outcome: "applied"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+	if !reflect.DeepEqual(records, input) {
+		t.Error("the records that were passed in were changed")
+	}
+	// What recover leaves to a person is in doubt even if a plan finds nothing
+	// to do there, as when an object exists beside the one in the state.
+	left["t.creating"] = restNone
+	if got := recovered(records, events, after, left, []string{"t.creating"}); got[1].Outcome != "in_doubt" {
+		t.Errorf("got %+v", got[1])
+	}
+	// Without a plan, what began and has no end stays in doubt.
+	if got := recovered(records, events, after, nil, nil); got[1].Outcome != "in_doubt" || got[5].Outcome != "in_doubt" ||
+		got[0].Outcome != "applied" || got[2].Outcome != "failed" || got[3].Outcome != "not_started" {
+		t.Errorf("without a plan: %+v", got)
+	}
+}
+
+func TestReleasedWrites(t *testing.T) {
+	records := []coord.Write{
+		{Address: "t.a", Action: "update", BeforeDigest: "a0", AfterDigest: "a1", RollbackClass: "reversible", Outcome: "applied"},
+		{Address: "t.b", Action: "create", RollbackClass: "reversible", Outcome: "in_doubt"},
+		{Address: "t.c", Action: "delete", BeforeDigest: "c0", RollbackClass: "lossy"},
+	}
+	got, changed := released(records)
+	want := slices.Clone(records)
+	want[2].Outcome = "in_doubt"
+	if !changed || !reflect.DeepEqual(got, want) || records[2].Outcome != "" {
+		t.Errorf("got %+v, changed %t", got, changed)
+	}
+	// With an outcome for everything there is nothing to record.
+	if again, changed := released(got); changed || !reflect.DeepEqual(again, want) {
+		t.Errorf("again: %+v, changed %t", again, changed)
+	}
+	if got, changed := released(nil); changed || len(got) != 0 {
+		t.Errorf("no records: %+v, changed %t", got, changed)
 	}
 }

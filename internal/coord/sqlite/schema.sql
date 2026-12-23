@@ -63,7 +63,8 @@ CREATE INDEX tx_keys_tx ON tx_keys(tx_id);
 CREATE INDEX tx_keys_key ON tx_keys(key);
 
 -- What a transaction writes. Replaced as a whole before the apply, with
--- before-digests, and after it, with after-digests and outcomes.
+-- before-digests, and after it, with after-digests and outcomes; by recover
+-- with what it found. Only at the epoch that transactions has.
 CREATE TABLE tx_writes (
   tx_id           TEXT NOT NULL REFERENCES transactions(id),
   address         TEXT NOT NULL,                  -- full instance address

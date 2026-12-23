@@ -67,19 +67,42 @@ func (p progress) with(event string) progress {
 	return p
 }
 
-// outcome says how the apply of one address went. succeeded: the engine
-// applied the whole plan. changed: the objects at the address are not those of
-// the snapshot any more.
-func outcome(action string, p progress, succeeded, changed bool) string {
+// rest is what is known to be left of the plan at one address.
+type rest int
+
+const (
+	// restUnknown: nobody has looked since the apply stopped.
+	restUnknown rest = iota
+	// restNone: the engine applied the whole plan, or a new plan of the address
+	// changes nothing.
+	restNone
+	// restSome: the real object was read again, and a new plan still changes
+	// it.
+	restSome
+)
+
+// outcome says how the apply of one address went. left: what is known to be
+// left of the plan there. changed: the objects at the address are not those
+// from before.
+//
+// An apply knows the events that it saw, and whether the engine succeeded.
+// Recover knows the journal, which has the events of every attempt, and what
+// a plan says once the real objects have been read again; what it leaves to a
+// person is in doubt whatever this says.
+func outcome(action string, p progress, left rest, changed bool) string {
 	switch {
-	case succeeded:
+	case left == restNone:
 		return "applied"
 	case p.errored > 0:
+		return "failed"
+	case p.started > p.ended && left == restSome:
+		// It began, no end was seen, and what there is now was read: it is not
+		// what was planned. The state has what happened.
 		return "failed"
 	case p.started > p.ended:
 		// It began and no end was seen: nobody knows what there is.
 		return "in_doubt"
-	case p.started == 0 && !changed:
+	case p.started == 0 && (left == restSome || !changed):
 		return "not_started"
 	case action == "replace" && p.ended < 2:
 		// Only one half of the replacement ran. The state has what happened.
@@ -88,6 +111,41 @@ func outcome(action string, p progress, succeeded, changed bool) string {
 	// An end without an error, or, for what the engine reports no events of,
 	// such as taking an object out of the state, a state that shows it.
 	return "applied"
+}
+
+// recovered completes the records of a transaction with what recover found.
+// events is the journal, after has the digests of the state that recover
+// committed, left says what a plan of that state still changes, and doubt
+// names what recover leaves to a person. The digests from before the
+// transaction stay.
+func recovered(records []coord.Write, events []coord.Event, after map[string]string, left map[string]rest, doubt []string) []coord.Write {
+	seen := map[string]progress{}
+	for _, e := range events {
+		seen[e.Address] = seen[e.Address].with(e.Type)
+	}
+	out := slices.Clone(records)
+	for i, r := range out {
+		out[i].AfterDigest = after[r.Address]
+		out[i].Outcome = outcome(r.Action, seen[r.Address], left[r.Address], after[r.Address] != r.BeforeDigest)
+		if slices.Contains(doubt, r.Address) {
+			// The real object may exist without the state knowing it.
+			out[i].Outcome = "in_doubt"
+		}
+	}
+	return out
+}
+
+// released completes the records of a transaction that a person releases.
+// Nothing is looked at then, so what has no outcome yet stays unknown: it is
+// in doubt, with the digests that it has.
+func released(records []coord.Write) (out []coord.Write, changed bool) {
+	out = slices.Clone(records)
+	for i, r := range out {
+		if r.Outcome == "" {
+			out[i].Outcome, changed = "in_doubt", true
+		}
+	}
+	return out, changed
 }
 
 func addresses(writes []discover.Write) []string {
@@ -102,7 +160,7 @@ func addresses(writes []discover.Write) []string {
 // Until this has succeeded nothing may be applied: the before-digests are
 // what a rollback is checked against (DESIGN.md 13.8), and after a crash only
 // the log has them.
-func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string, p *prepared) ([]coord.Write, error) {
+func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string, epoch int64, p *prepared) ([]coord.Write, error) {
 	earlier, err := opt.Coordinator.Writes(ctx, id)
 	if err != nil {
 		return nil, err
@@ -112,14 +170,15 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 		return nil, err
 	}
 	records := planned(earlier, p.found.Writes, before)
-	return records, opt.Coordinator.RecordWrites(ctx, id, records)
+	return records, opt.Coordinator.RecordWrites(ctx, id, epoch, records)
 }
 
 // recordOutcomes completes the records when the apply has ended, from the
 // private state and the events that were seen. The apply is done whatever
 // happens here, so a failure is only a warning: the records then keep their
-// before-digests and have no outcome.
-func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, p *prepared, records []coord.Write, seen map[string]progress, succeeded bool) {
+// before-digests and have no outcome. That is also how it ends for a process
+// that lost the transaction: the epoch shuts it out, and recover records.
+func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, epoch int64, p *prepared, records []coord.Write, seen map[string]progress, succeeded bool) {
 	err := func() error {
 		ours, err := os.ReadFile(p.headState)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -134,14 +193,18 @@ func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id strin
 		if err != nil {
 			return err
 		}
+		left := restUnknown
+		if succeeded {
+			left = restNone
+		}
 		for i, r := range records {
 			if !slices.Contains(written, r.Address) {
 				continue // of an earlier attempt, and not touched by this one
 			}
 			records[i].AfterDigest = after[r.Address]
-			records[i].Outcome = outcome(r.Action, seen[r.Address], succeeded, after[r.Address] != before[r.Address])
+			records[i].Outcome = outcome(r.Action, seen[r.Address], left, after[r.Address] != before[r.Address])
 		}
-		return opt.Coordinator.RecordWrites(ctx, id, records)
+		return opt.Coordinator.RecordWrites(ctx, id, epoch, records)
 	}()
 	if err != nil {
 		opt.logf("warning: could not record how the writes of transaction %s went: %v", id, err)

@@ -693,10 +693,47 @@ An address has one row, with the action of the current object if a deposed one
 is written beside it. A retry of a PARTIAL transaction continues the list: an
 address keeps the before-digest of the first attempt, which is what was there
 before the transaction, and a row that the new plan no longer changes stays as
-it is. `recover` does not update these rows yet: for a transaction that it
-finishes, they say what the lost process recorded, which is no outcome if it
-died during the apply. A process that lost its transaction to `recover` and
-then wakes up could still store its list; the call is not bound to the epoch.
+it is.
+
+**After a crash.** A process that dies during the apply leaves the rows without
+an outcome. `recover` (13.7) stores the list again, after it has committed what
+it found and before the transaction can end. The before-digests stay. Each
+after-digest is that of the state that recover committed, and each outcome
+comes from the journal and from a plan of the written addresses that recover
+makes once it has read the real objects again:
+- `applied` if that plan has nothing left to do at the address, or the journal
+  has an end without an error for it;
+- `failed` if the plan still changes the address and the journal has an error
+  for it, one half of a replacement, or a start without an end: reading the
+  object again showed that it did not get there, and the state has what
+  happened;
+- `not_started` if the plan still changes the address and the journal has no
+  event for it;
+- `in_doubt` for what recover reports as IN_DOUBT, whatever the plan says.
+
+If the plan cannot be made, the journal decides alone, as it does for an apply:
+a start without an end is then `in_doubt`. The journal of a retried transaction
+has the events of every attempt, so an error of an earlier attempt counts as
+long as the plan has something left to do. A transaction without rows gets
+none: nothing knows what was there before it.
+
+If the list cannot be stored, recover stops with an error and leaves the
+transaction QUARANTINED, so that no transaction looks finished while the log is
+silent about its writes. The state is safe by then, and recover is run again.
+`recover -release` looks at nothing. It gives every row that has no outcome
+`in_doubt` and leaves the others as they are, the `in_doubt` of an earlier
+recover included: a person has dealt with them, and tfbraid has not seen how.
+If that cannot be stored, the transaction is not released. `recover -show`
+records nothing.
+
+**Bound to the epoch.** The list is stored at the epoch at which the caller
+holds the transaction (13.2), and at any other epoch the coordinator refuses it
+and changes nothing. Recover takes the transaction over before it records, and
+so does the release of a QUARANTINED transaction. A process that lost its
+transaction and wakes up can therefore not replace what was recorded after it:
+its second list is refused, it warns, and its final status is refused the same
+way. The journal is not bound to the epoch: an event that such a process still
+appends is accepted.
 
 `verifications` has one row for each log position that reconciliation has proven
 clean. The coordinator stores and returns them, and refuses a second, different
@@ -872,8 +909,10 @@ type Coordinator interface {
     DigestKey(ctx context.Context) ([]byte, error)
     AppendEvent(ctx context.Context, txID string, e Event) error
     Events(ctx context.Context, txID string) ([]Event, error)
-    // What the transaction writes (13.3). Each call replaces the whole list.
-    RecordWrites(ctx context.Context, txID string, writes []Write) error
+    // What the transaction writes (13.3). Each call replaces the whole list,
+    // or is refused with ErrStaleEpoch if the transaction is at another epoch.
+    RecordWrites(ctx context.Context, txID string, epoch int64, writes []Write) error
+    // The list that was stored last.
     Writes(ctx context.Context, txID string) ([]Write, error)
     // Log positions that reconciliation has proven clean (13.9).
     RecordVerification(ctx context.Context, v Verification) error
@@ -908,7 +947,7 @@ layout gets a version of its own is decided with the format freeze for 1.0:
 | `tx/<id>/lease.json` | by heartbeats |
 | `tx/<id>/events/<n>.json` | one per event, with `If-None-Match: *` |
 | `tx/<id>/record.json` | before a swap that prunes the transaction |
-| `tx/<id>/writes.json` | by the holder, as a whole and without a condition: before the apply and after it (13.3) |
+| `tx/<id>/writes-<epoch>.json` | by whoever holds the transaction at that epoch, as a whole and without a condition: before the apply, after it, and by recover (13.3); `<epoch>` has 20 digits |
 | `verifications/<seq>.json` | once per log position, with `If-None-Match: *`; `<seq>` has 20 digits |
 
 - **Lost responses.** An SDK repeats a write whose response was lost, and the
@@ -919,6 +958,20 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   A verification needs no ID: after a 412 it is read back, and the same
   content counts as stored. The list of writes has no condition, so its
   repetition stores the same list again.
+- **Writes and the epoch.** SQLite compares the epoch in the database
+  transaction that stores the list. Object storage has no write that depends on
+  another object, and the registry is where the epoch is. So the coordinator
+  reads the registry, refuses a list of another epoch than the transaction has,
+  and stores the list in the object of that epoch. A take-over between the look
+  and the write cannot be noticed, but then the late list only replaces the
+  object of the epoch that was lost. The list of a transaction is the object of
+  the highest epoch that has one, up to the epoch in the registry, or in
+  `record.json` once the registry has forgotten the transaction. After a
+  take-over or a retry, that is the list of the earlier holder until the new
+  one stores its own, which it starts from that list. `tx/<id>/writes.json`,
+  the name from before the epoch was part of it, is read as the oldest. All
+  processes of a scope must know the new names: an older tfbraid reads and
+  writes only the old one.
 - **409.** S3 answers this when writes collide. Nothing was stored and the
   condition may still hold, so the same write is repeated.
 - **Stores that ignore conditions** would void G1. Opening the coordinator sends
@@ -1079,12 +1132,20 @@ its writes has nothing left to do, and PARTIAL if a retry has to finish it.
 Recover takes the transaction over first, so that the lost process, should it
 only be slow, cannot record an end later.
 
+Before either end, IN_DOUBT included, recover says in the log how each write
+went and what the state has at its address now (13.3). It makes the plan of the
+writes for that, so the plan is made for a transaction with something in doubt,
+too. A log that cannot take this record stops recover with an error after the
+state is committed: the transaction stays QUARANTINED, and recover is run
+again. `recover -release` records that the writes without an outcome are in
+doubt, and then releases; `recover -show` only reads.
+
 **Failure modes.**
 
 | Failure | Detected by | Result |
 |---|---|---|
 | Crash before APPLYING | lease expiry | released automatically |
-| Crash during apply | lease expiry | QUARANTINED; `recover` refreshes journalled IDs, then commits |
+| Crash during apply | lease expiry | QUARANTINED; `recover` refreshes journalled IDs, commits, then records how each write went |
 | Create started, no result journalled | `recover` | IN_DOUBT: look up by natural key, else ask a human. Never re-create blindly |
 | Provider error | exit status | PARTIAL; retry or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |

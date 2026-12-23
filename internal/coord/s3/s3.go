@@ -11,7 +11,7 @@
 //	tx/<id>/lease.json         renewed without touching the registry
 //	tx/<id>/events/<n>.json    journal, one object per event
 //	tx/<id>/record.json        final state of a transaction the registry forgot
-//	tx/<id>/writes.json        what the transaction writes, replaced as a whole
+//	tx/<id>/writes-<epoch>.json  what the transaction writes, replaced as a whole
 //	verifications/<seq>.json   written once per log position by reconciliation
 package s3
 
@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -285,7 +286,6 @@ func (s *store) registry(ctx context.Context) (envelope, string, error) {
 
 func leaseKey(txID string) string  { return "tx/" + txID + "/lease.json" }
 func recordKey(txID string) string { return "tx/" + txID + "/record.json" }
-func writesKey(txID string) string { return "tx/" + txID + "/writes.json" }
 func eventsKey(txID string) string { return "tx/" + txID + "/events/" }
 
 func (s *store) Load(ctx context.Context) (registry.Registry, coord.Version, error) {
@@ -452,17 +452,25 @@ func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) err
 }
 
 func (s *store) exists(ctx context.Context, txID string) error {
+	_, err := s.transaction(ctx, txID)
+	return err
+}
+
+// transaction returns a transaction as the registry has it, or, for one that
+// the registry has forgotten, its final record.
+func (s *store) transaction(ctx context.Context, txID string) (registry.Tx, error) {
 	env, _, err := s.registry(ctx)
 	if err != nil {
-		return err
+		return registry.Tx{}, err
 	}
-	if _, ok := env.Registry.Find(txID); ok {
-		return nil
+	if tx, ok := env.Registry.Find(txID); ok {
+		return tx, nil
 	}
-	if _, _, err := s.get(ctx, recordKey(txID)); err != nil {
-		return fmt.Errorf("transaction %s: %w", txID, err)
+	var tx registry.Tx
+	if _, err := s.getJSON(ctx, recordKey(txID), &tx); err != nil {
+		return registry.Tx{}, fmt.Errorf("transaction %s: %w", txID, err)
 	}
-	return nil
+	return tx, nil
 }
 
 // list returns the keys that start with prefix, in order and without s.prefix.
@@ -503,29 +511,78 @@ func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) 
 	return events, g.Wait()
 }
 
-// written is the content of writes.json.
+// written is the content of an object with writes.
 type written struct {
 	Writes []coord.Write `json:"writes"`
 }
 
-func (s *store) RecordWrites(ctx context.Context, txID string, writes []coord.Write) error {
+// The writes of a transaction have one object for each epoch that recorded
+// any. Twenty digits hold every epoch, so the keys sort like the epochs.
+func writesPrefix(txID string) string { return "tx/" + txID + "/writes" }
+func writesKey(txID string, epoch int64) string {
+	return fmt.Sprintf("%s-%020d.json", writesPrefix(txID), epoch)
+}
+
+// writesEpoch returns the epoch that an object with writes belongs to. The
+// name without an epoch is the one that older versions of tfbraid wrote: it
+// counts as older than every epoch.
+func writesEpoch(txID, key string) (epoch int64, ok bool) {
+	if key == writesPrefix(txID)+".json" {
+		return 0, true
+	}
+	digits := strings.TrimSuffix(strings.TrimPrefix(key, writesPrefix(txID)+"-"), ".json")
+	epoch, err := strconv.ParseInt(digits, 10, 64)
+	return epoch, err == nil && epoch > 0 && key == writesKey(txID, epoch)
+}
+
+func (s *store) RecordWrites(ctx context.Context, txID string, epoch int64, writes []coord.Write) error {
 	if s.readOnly {
 		return coord.ErrReadOnly
 	}
 	if err := coord.CheckWrites(writes); err != nil {
 		return fmt.Errorf("record the writes of transaction %s: %w", txID, err)
 	}
-	if err := s.exists(ctx, txID); err != nil {
+	tx, err := s.transaction(ctx, txID)
+	if err != nil {
 		return err
 	}
-	// No condition: only the holder writes this object, and it writes the whole
-	// list, so a repetition after a lost response stores the same again.
-	return s.replace(ctx, writesKey(txID), written{writes})
+	if tx.Epoch != epoch {
+		return fmt.Errorf("record the writes of transaction %s, which has epoch %d, at epoch %d: %w", txID, tx.Epoch, epoch, coord.ErrStaleEpoch)
+	}
+	// The transaction can be taken over between that look and this write, and
+	// no condition on this object could tell. So every epoch writes an object
+	// of its own: a holder that lost the transaction can at worst replace the
+	// list of its own epoch, which Writes passes over once a later one exists.
+	// Within an epoch only its holder writes, and it writes the whole list, so
+	// a repetition after a lost response stores the same again.
+	return s.replace(ctx, writesKey(txID, epoch), written{writes})
 }
 
 func (s *store) Writes(ctx context.Context, txID string) ([]coord.Write, error) {
+	tx, err := s.transaction(ctx, txID)
+	if errors.Is(err, errMissing) {
+		return nil, nil // not known: nothing was recorded
+	}
+	if err != nil {
+		return nil, err
+	}
+	keys, err := s.list(ctx, writesPrefix(txID))
+	if err != nil {
+		return nil, err
+	}
+	// The list of the latest epoch that recorded one. The registry says how far
+	// the transaction got: an object beyond that is not of this transaction.
+	newest, at := "", int64(-1)
+	for _, key := range keys {
+		if epoch, ok := writesEpoch(txID, key); ok && epoch > at && epoch <= tx.Epoch {
+			newest, at = key, epoch
+		}
+	}
+	if newest == "" {
+		return nil, nil
+	}
 	var w written
-	if _, err := s.getJSON(ctx, writesKey(txID), &w); err != nil && !errors.Is(err, errMissing) {
+	if _, err := s.getJSON(ctx, newest, &w); err != nil {
 		return nil, err
 	}
 	slices.SortFunc(w.Writes, func(a, b coord.Write) int { return strings.Compare(a.Address, b.Address) })

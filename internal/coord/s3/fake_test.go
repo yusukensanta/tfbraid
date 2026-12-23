@@ -36,6 +36,7 @@ type fake struct {
 	puts    []string // keys, including refused attempts
 
 	fault                          func(key string, body []byte) fault // called for each PUT, may be nil
+	beforePut                      func(key string)                    // called without the lock when a PUT arrives, may be nil
 	afterPut                       func(key string)                    // called without the lock after each stored PUT, may be nil
 	ignoreIfMatch, ignoreNoneMatch bool
 	denyWrites                     bool // answer every PUT with 403
@@ -80,6 +81,12 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fake) put(w http.ResponseWriter, r *http.Request, key string, body []byte) {
+	f.mu.Lock()
+	before := f.beforePut
+	f.mu.Unlock()
+	if before != nil {
+		before(key)
+	}
 	f.mu.Lock()
 	f.puts = append(f.puts, key)
 	what := none

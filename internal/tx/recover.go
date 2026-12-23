@@ -32,7 +32,8 @@ type RecoverOptions struct {
 	Show bool
 	// Release ends the transaction and frees its footprint without looking at
 	// anything. It is for a person who has made sure that the state matches
-	// the real resources.
+	// the real resources. The log then says of every write whose end nobody
+	// recorded that it is in doubt.
 	Release bool
 	Now     func() time.Time
 	Log     io.Writer
@@ -89,8 +90,9 @@ func journal(events []coord.Event) map[string]journalled {
 //   - A create without a recorded end is left to a person: the object may
 //     exist, and creating it again blindly could make a second one.
 //
-// Then the transaction becomes COMMITTED if the plan of its change has nothing
-// left to do, and PARTIAL if a retry has to finish it.
+// Then it says in the log how each write went (DESIGN.md 13.3), and the
+// transaction becomes COMMITTED if the plan of its change has nothing left to
+// do, and PARTIAL if a retry has to finish it.
 func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	plan := PlanOptions{Now: opt.Now, Log: opt.Log}
 	now, logf, c := plan.now(), plan.logf, opt.Coordinator
@@ -147,8 +149,15 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, nil
 	}
 	if opt.Release {
+		if err := opt.recordReleased(ctx, tx); err != nil {
+			return rep, fmt.Errorf("record how the writes of transaction %s went; it is not released: %w", tx.ID, err)
+		}
 		err := opt.finish(ctx, &rep, tx, registry.Landed)
 		return rep, err
+	}
+	key, err := c.DigestKey(ctx)
+	if err != nil {
+		return rep, fmt.Errorf("read the coordinator: %w", err)
 	}
 
 	// Shut out the process that held it, should it still run.
@@ -274,6 +283,31 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 	}
 	crash("recover:committed")
+	committed := ours()
+
+	// 4. What is left of the change? The plan of its own writes says so.
+	check, planErr := planAndShow(ctx, head, filepath.Join(tmp, "check.plan"), engine.PlanOptions{Targets: written})
+	pending := pendingChanges(check)
+	left := map[string]rest{}
+	if planErr != nil {
+		logf("warning: could not plan the change again, so a retry has to find out what is left of it: %s", firstLine(planErr))
+	} else {
+		for _, a := range written {
+			left[a] = restNone
+			if slices.Contains(pending, a) {
+				left[a] = restSome
+			}
+		}
+	}
+
+	// 5. Say in the log how the writes went, before the transaction can end.
+	// The state is safe by now. Without this record the log would be silent
+	// about a transaction that looks finished, so a failure stops here, and
+	// recover is run again.
+	if err := opt.recordRecovered(ctx, key, tx, events, committed, left, doubt); err != nil {
+		return rep, fmt.Errorf("the state is recovered, but how the writes of transaction %s went could not be recorded. Run recover again: %w", tx.ID, err)
+	}
+	crash("recover:recorded")
 	if len(doubt) > 0 {
 		rep.Result = report.NeedsAttention
 		rep.Transaction.Status = string(registry.Quarantined)
@@ -286,14 +320,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, nil
 	}
 
-	// 4. Is the change done? The plan of its own writes says so.
+	// 6. Is the change done?
 	final := registry.Partial
-	check, err := planAndShow(ctx, head, filepath.Join(tmp, "check.plan"), engine.PlanOptions{Targets: written})
-	if pending := pendingChanges(check); err != nil {
-		logf("warning: could not plan the change again, so a retry has to: %s", firstLine(err))
-	} else if len(pending) == 0 {
+	if planErr == nil && len(pending) == 0 {
 		final = registry.Committed
-	} else {
+	} else if planErr == nil {
 		rep.Result = report.NeedsAttention
 		rep.Findings = []report.Finding{{
 			Code: "PARTIAL_APPLY", Blocking: true, Addresses: pending,
@@ -305,6 +336,54 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, err
 	}
 	return rep, nil
+}
+
+// recordRecovered completes the records of what the transaction writes
+// (DESIGN.md 13.3) with what recover found: for each address a digest of what
+// the committed state has there, and how its write went. It writes at the
+// epoch that recover took the transaction over with, so the process that lost
+// the transaction cannot replace it. A transaction without records gets none:
+// nothing knows what was there before it.
+func (opt RecoverOptions) recordRecovered(ctx context.Context, key []byte, tx registry.Tx, events []coord.Event, committed []byte, left map[string]rest, doubt []string) error {
+	earlier, err := opt.Coordinator.Writes(ctx, tx.ID)
+	if err != nil || len(earlier) == 0 {
+		return err
+	}
+	var recorded []string
+	for _, r := range earlier {
+		recorded = append(recorded, r.Address)
+	}
+	after, err := state.Digests(committed, key, recorded)
+	if err != nil {
+		return err
+	}
+	return opt.Coordinator.RecordWrites(ctx, tx.ID, tx.Epoch, recovered(earlier, events, after, left, doubt))
+}
+
+// recordReleased completes the records before a person's release ends the
+// transaction. A quarantined one is taken over first, as recover does, so that
+// the process that held it cannot replace them should it wake up.
+func (opt RecoverOptions) recordReleased(ctx context.Context, tx registry.Tx) error {
+	c := opt.Coordinator
+	earlier, err := c.Writes(ctx, tx.ID)
+	if err != nil {
+		return err
+	}
+	records, changed := released(earlier)
+	if !changed {
+		return nil
+	}
+	epoch := tx.Epoch
+	if tx.Status == registry.Quarantined {
+		now := PlanOptions{Now: opt.Now}.now()
+		if _, err := coord.Update(ctx, c, func(reg registry.Registry) (next registry.Registry, err error) {
+			next, epoch, err = registry.TakeOver(reg, tx.ID, now)
+			return next, err
+		}); err != nil {
+			return err
+		}
+	}
+	return c.RecordWrites(ctx, tx.ID, epoch, records)
 }
 
 // pendingChanges returns the addresses among targets that a plan without

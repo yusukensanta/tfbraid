@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -103,7 +104,7 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 		}
 	}
 	digest := "hmac-sha256:" + strings.Repeat("0", 64)
-	if err := c.RecordWrites(ctx, "A", []coord.Write{
+	if err := c.RecordWrites(ctx, "A", 1, []coord.Write{
 		{Address: "t.a", Action: "update", BeforeDigest: digest, AfterDigest: digest, ChangedPaths: []string{"tags"}, RollbackClass: "reversible", Outcome: "applied"},
 		{Address: "t.new", Action: "create", RollbackClass: "reversible"},
 	}); err != nil {
@@ -149,7 +150,14 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 	if writes, err := c.Writes(ctx, "A"); err != nil || len(writes) != 2 {
 		t.Errorf("writes = %+v, %v", writes, err)
 	}
-	if err := c.RecordWrites(ctx, "A", nil); err != nil {
+	// The history keeps the epoch, so the binding to it outlives the registry.
+	if err := c.RecordWrites(ctx, "A", 2, nil); !errors.Is(err, coord.ErrStaleEpoch) {
+		t.Errorf("another epoch than the last one of a pruned transaction: %v", err)
+	}
+	if writes, err := c.Writes(ctx, "A"); err != nil || len(writes) != 2 {
+		t.Errorf("writes = %+v, %v", writes, err)
+	}
+	if err := c.RecordWrites(ctx, "A", 1, nil); err != nil {
 		t.Errorf("the writes of a pruned transaction can no longer be completed: %v", err)
 	}
 }
