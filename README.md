@@ -9,13 +9,14 @@ tfbraid runs the unmodified `terraform` or `tofu` binary and keeps your backend
 and your state as they are. It needs no server: jobs find each other through a
 prefix in an S3 bucket.
 
-**Status.** `plan`, `apply`, `land`, `status`, `recover`, and `reconcile` work.
+**Status.** `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, and
+`rollback` work.
 They are tested on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13, with
 built-in resources and with the AWS provider against an emulator, not yet with
 a real cloud account. Two changes to one real object under different
 addresses, such as two rules of one security group, are told apart from two
 changes that collide, with [rules for AWS types](docs/policy-aws.md). Not built
-yet: rollback, and rules for other clouds.
+yet: rules for other clouds, and the measurements of a trial.
 
 - [docs/usage.md](docs/usage.md): how to use it, and the GitHub Action
 - [docs/DESIGN.md](docs/DESIGN.md): the design; its first section says what is built
