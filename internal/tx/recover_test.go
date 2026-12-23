@@ -3,6 +3,7 @@ package tx
 import (
 	"context"
 	"errors"
+	"os"
 	"reflect"
 	"runtime"
 	"strings"
@@ -369,5 +370,86 @@ func TestRecoverAfterTheCommit(t *testing.T) {
 	}
 	if _, err := f.recover(id, 10*time.Minute); err == nil {
 		t.Error("recovering a committed transaction succeeded")
+	}
+}
+
+// The backend refused the state, and the apply kept none of its own
+// (TestApplyKeepsNoStateWhenThePushIsRefused). Recover needs none: it works as
+// after the death of the process, from the journal and from reality, for what
+// was created, updated, and deleted.
+func TestRecoverAfterARefusedPush(t *testing.T) {
+	f := newApplyFixture(t)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	opt := f.options(f.mixed())
+	var down string
+	opt.Engine, down = f.offline()
+	rep := f.apply(opt)
+	if rep.Result != report.NeedsAttention || rep.Findings[0].Code != "STATE_NOT_COMMITTED" {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	id := rep.Transaction.ID
+	created := map[string]string{"ok": createdID(t, f.c, id, "terraform_data.ok"), "bad": createdID(t, f.c, id, "terraform_data.bad")}
+	planned := f.recorded(id)
+
+	// Until its lease runs out, the process that applied may still be at work.
+	if _, err := f.recover(id, 0); err == nil || !strings.Contains(err.Error(), "APPLIED") {
+		t.Errorf("recovering a transaction with a live lease: %v", err)
+	}
+	// While the backend refuses, recover cannot commit either. It says so, and
+	// the transaction stays to be recovered.
+	later := func() time.Time { return time.Now().Add(10 * time.Minute) }
+	_, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: opt.Engine, Coordinator: f.c, TxID: id, Now: later})
+	if err == nil || !strings.Contains(err.Error(), "commit the recovered state") || f.status(id) != registry.Quarantined {
+		t.Fatalf("recover without a backend: %v, status %s", err, f.status(id))
+	}
+	if err := os.Remove(down); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := f.recover(id, 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nothing is in doubt. The objects that were created are in the shared
+	// state under the IDs of the journal. terraform_data has no object outside
+	// the state, so reading d and f again finds what the state had: their
+	// update and delete are left to the retry, like the attributes of what was
+	// imported. A resource with a real object is read as it is now.
+	if recovered.Result != report.NeedsAttention || len(recovered.Findings) != 1 || recovered.Findings[0].Code != "PARTIAL_APPLY" ||
+		recovered.Findings[0].NextActions[0].Action != "retry" || recovered.Transaction.Status != "PARTIAL" || f.status(id) != registry.Partial {
+		t.Fatalf("%+v %+v", recovered, recovered.Findings)
+	}
+	for name, want := range created {
+		if got := f.attribute(name, "id"); got != want {
+			t.Errorf("%s has ID %q, the created object has %q", name, got, want)
+		}
+	}
+	for name, w := range f.recorded(id) {
+		if w.Outcome != "applied" || w.BeforeDigest != planned[name].BeforeDigest || w.AfterDigest != f.digest(name) {
+			t.Errorf("%s after recover: recorded %+v, the state has %q", name, w, f.digest(name))
+		}
+	}
+
+	// The retry finishes the same transaction, and creates nothing twice.
+	again := f.apply(f.options("pr"))
+	if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+		t.Fatalf("%+v %+v", again, again.Findings)
+	}
+	for _, w := range again.Writes {
+		if w.Action == "create" {
+			t.Errorf("the retry creates %s", w.Address)
+		}
+	}
+	for name, want := range created {
+		if got := f.attribute(name, "id"); got != want {
+			t.Errorf("%s was created again: ID %q, was %q", name, got, want)
+		}
+	}
+	if got := f.state(); got != "a=a0 b=b0 bad=bad1 d=d1 e=e0 ok=ok1 both=d0+e0" || f.attribute("f", "id") != "" {
+		t.Errorf("state: %s, f has ID %q", got, f.attribute("f", "id"))
+	}
+	// Recover and the retry had the state in private workspaces, too.
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("left in the temporary directory: %v", left)
 	}
 }
