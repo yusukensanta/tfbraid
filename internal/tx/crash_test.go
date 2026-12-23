@@ -1,0 +1,299 @@
+//go:build unix
+
+package tx
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
+)
+
+// The tests in this file kill a real process at a named point, together with
+// the engine it runs, as when a runner is lost. The process is this test
+// binary, started again with crashEnv set.
+const crashEnv = "TFBRAID_TEST_CRASH"
+
+type crashRun struct {
+	Op, Point       string // apply, land, or recover; and where to die
+	Dir, Engine, DB string
+	Head, PR, TxID  string
+	Later           time.Duration // how far ahead the clock of recover is
+}
+
+func TestMain(m *testing.M) {
+	raw, ok := os.LookupEnv(crashEnv)
+	if !ok {
+		os.Exit(m.Run())
+	}
+	var run crashRun
+	if err := json.Unmarshal([]byte(raw), &run); err != nil {
+		panic(err)
+	}
+	c, err := sqlite.Open(ctx, run.DB)
+	if err != nil {
+		panic(err)
+	}
+	crashPoint = func(point string) {
+		if point == run.Point {
+			// The whole group: the engine and its providers die with us.
+			syscall.Kill(-syscall.Getpgrp(), syscall.SIGKILL)
+			select {}
+		}
+	}
+	plan := PlanOptions{Dir: run.Dir, Base: "main", Head: run.Head, Engine: run.Engine, Coordinator: c, PRRef: run.PR}
+	switch run.Op {
+	case "apply":
+		_, err = Apply(ctx, ApplyOptions{PlanOptions: plan, Actor: registry.Actor{Kind: "agent", Name: "victim"}, AutoApprove: true})
+	case "land":
+		_, err = Land(ctx, LandOptions{Dir: run.Dir, Engine: run.Engine, Coordinator: c, PRRef: run.PR})
+	case "recover":
+		_, err = Recover(ctx, RecoverOptions{
+			Dir: run.Dir, Engine: run.Engine, Coordinator: c, TxID: run.TxID,
+			Now: func() time.Time { return time.Now().Add(run.Later) },
+		})
+	}
+	fmt.Println("ended without reaching the point:", err)
+	os.Exit(0)
+}
+
+// killedAt runs an operation in a process of its own and requires that it is
+// killed at the point.
+func (f *applyFixture) killedAt(run crashRun) {
+	f.t.Helper()
+	run.Dir, run.Engine, run.DB = f.root, f.bin, f.db
+	raw, err := json.Marshal(run)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), crashEnv+"="+string(raw))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+		f.t.Fatalf("%s was not killed at %s: %v\n%s", run.Op, run.Point, err, out)
+	}
+}
+
+const later = 10 * time.Minute // more than a lease
+
+// finish brings a transaction that died to its end, the way a person would
+// who follows the reports: recover, then what the report says.
+func (f *applyFixture) finish(id, head string, wantRecover string) {
+	f.t.Helper()
+	rep, err := f.recover(id, later)
+	got := ""
+	switch {
+	case err != nil && strings.Contains(err.Error(), "nothing to recover"):
+		got = "RELEASED" // the lease ran out before anything was done
+	case err != nil:
+		f.t.Fatalf("recover: %v", err)
+	case rep.Result == report.NeedsAttention && rep.Findings[0].Code == "IN_DOUBT":
+		got = "IN_DOUBT"
+	default:
+		got = rep.Transaction.Status
+	}
+	// The engine works on several resources at once. If the creation of
+	// another resource had begun when the process died, that one is in doubt.
+	if got != wantRecover && !(wantRecover == "PARTIAL or IN_DOUBT" && (got == "PARTIAL" || got == "IN_DOUBT")) {
+		f.t.Fatalf("after recover: %s, want %s\n%+v %+v", got, wantRecover, rep, rep.Findings)
+	}
+	switch got {
+	case "IN_DOUBT":
+		// The person finds nothing: these resources have no real object.
+		if _, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id, Release: true}); err != nil {
+			f.t.Fatal(err)
+		}
+		fallthrough
+	case "RELEASED", "PARTIAL":
+		again := f.apply(f.options(head))
+		if again.Result != report.OK || again.Transaction.Status != "COMMITTED" {
+			f.t.Fatalf("the second apply: %+v %+v", again, again.Findings)
+		}
+		if got == "PARTIAL" && again.Transaction.ID != id {
+			f.t.Errorf("the retry is another transaction")
+		}
+	}
+}
+
+// check requires the end that every crash must lead to: all of the change is
+// in the state, nothing was created twice, and nothing is held.
+func (f *applyFixture) check(head, created string) {
+	f.t.Helper()
+	if got := f.state(); !strings.Contains(got, "d=d1") || !strings.Contains(got, "ok=ok1") {
+		f.t.Errorf("an instance is missing from the state: %s", got)
+	}
+	if f.attribute("f", "id") != "" {
+		f.t.Error("the deleted resource is still in the state")
+	}
+	if created != "" && f.attribute("ok", "id") != created {
+		f.t.Errorf("ok was created twice: ID %q, the first was %q", f.attribute("ok", "id"), created)
+	}
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", head)
+	f.land(LandOptions{PRRef: "o/r#" + head})
+	f.run(f.root, f.bin, "plan", "-detailed-exitcode")
+	if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+		f.t.Errorf("something is still held: %+v, %v", st.Transactions, err)
+	}
+}
+
+// change is a pull request that updates d, creates ok, and deletes f.
+func (f *applyFixture) change() {
+	f.branch("pr", map[string]string{
+		"d.tf": `resource "terraform_data" "d" { input = "d1" }`, "new.tf": `resource "terraform_data" "ok" { input = "ok1" }`, "f.tf": "",
+	})
+}
+
+func (f *applyFixture) onlyTx() registry.Tx {
+	f.t.Helper()
+	reg, _, err := f.c.Load(ctx)
+	if err != nil || len(reg.Txs) != 1 {
+		f.t.Fatalf("registry: %+v, %v", reg.Txs, err)
+	}
+	return reg.Txs[0]
+}
+
+func TestCrashDuringApply(t *testing.T) {
+	engineBinary(t)
+	tests := []struct {
+		point       string
+		status      registry.Status // right after the crash
+		pushed      bool            // whether the state has the change already
+		wantRecover string
+		sameObject  bool // whether the created object must be the one of the first attempt
+	}{
+		// Nothing was done, so the lease frees the footprint by itself.
+		{"apply:reserved", registry.Reserved, false, "RELEASED", false},
+		{"apply:applying", registry.Applying, false, "PARTIAL", false},
+		{"apply:apply_start:update", registry.Applying, false, "PARTIAL or IN_DOUBT", false},
+		{"apply:apply_start:delete", registry.Applying, false, "PARTIAL or IN_DOUBT", false},
+		// Nobody can tell whether the object exists.
+		{"apply:apply_start:create", registry.Applying, false, "IN_DOUBT", false},
+		{"apply:apply_complete:create", registry.Applying, false, "PARTIAL", true},
+		{"apply:applied", registry.Applying, false, "PARTIAL", true},
+		// The state has everything; only the log is behind.
+		{"apply:pushed", registry.Applying, true, "COMMITTED", true},
+		{"advance:APPLIED", registry.Applied, true, "COMMITTED", true},
+		// The log has everything. The footprint stays until the landing.
+		{"advance:COMMITTED", registry.Committed, true, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.point, func(t *testing.T) {
+			t.Parallel()
+			f := newApplyFixture(t)
+			f.change()
+			before := f.state()
+			f.killedAt(crashRun{Op: "apply", Point: tt.point, Head: "pr", PR: "o/r#pr"})
+			tx := f.onlyTx()
+			if tx.Status != tt.status {
+				t.Fatalf("status after the crash: %s, want %s", tx.Status, tt.status)
+			}
+			if pushed := f.state() != before; pushed != tt.pushed {
+				t.Fatalf("state changed: %t, want %t: %s", pushed, tt.pushed, f.state())
+			}
+			created := ""
+			if tt.sameObject {
+				created = createdID(t, f.c, tx.ID, "terraform_data.ok")
+			}
+			// While it is not recovered, the footprint is held, unless nothing
+			// had been done.
+			if tt.status != registry.Reserved && tt.status != registry.Committed {
+				if rep := f.apply(f.options("pr")); rep.Result != report.Blocked {
+					t.Errorf("a second apply was not blocked: %+v", rep)
+				}
+			}
+			if tt.wantRecover != "" {
+				f.finish(tx.ID, "pr", tt.wantRecover)
+			}
+			f.check("pr", created)
+		})
+	}
+}
+
+func TestCrashAfterAFailedApply(t *testing.T) {
+	// The apply fails part way, what happened is pushed, and then the process
+	// dies before the log says PARTIAL.
+	f := newApplyFixture(t)
+	f.branch("pr", map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d1" }`, "f.tf": "", "new.tf": strings.Replace(failing, "%d", "3", 1)})
+	f.killedAt(crashRun{Op: "apply", Point: "apply:pushed", Head: "pr", PR: "o/r#pr"})
+	tx := f.onlyTx()
+	created := createdID(t, f.c, tx.ID, "terraform_data.ok")
+	if got := f.state(); tx.Status != registry.Applying || !strings.Contains(got, "bad=ok1tainted") {
+		t.Fatalf("status %s, state %s", tx.Status, got)
+	}
+	// The failed object is in the state, so it is not in doubt.
+	rep, err := f.recover(tx.ID, later)
+	if err != nil || rep.Transaction.Status != "PARTIAL" || rep.Findings[0].Code != "PARTIAL_APPLY" {
+		t.Fatalf("%+v %+v, %v", rep, rep.Findings, err)
+	}
+	f.run(f.repo, "git", "checkout", "-q", "pr")
+	f.commit(map[string]string{"new.tf": strings.Replace(failing, "%d", "0", 1)})
+	f.run(f.repo, "git", "checkout", "-q", "main")
+	if again := f.apply(f.options("pr")); again.Result != report.OK || again.Transaction.ID != tx.ID {
+		t.Fatalf("%+v %+v", again, again.Findings)
+	}
+	if got := f.state(); !strings.Contains(got, "bad=ok1 ") {
+		t.Errorf("state: %s", got)
+	}
+	f.check("pr", created)
+}
+
+func TestCrashDuringLand(t *testing.T) {
+	f := newApplyFixture(t)
+	f.change()
+	// The fixture has a branch e that changes e, which the output reads, too.
+	for _, head := range []string{"pr", "e"} {
+		if rep := f.apply(f.options(head)); rep.Result != report.OK {
+			t.Fatalf("%+v", rep.Findings)
+		}
+		f.run(f.repo, "git", "merge", "-q", "--no-edit", head)
+	}
+	// The outputs are brought up to date, and then the process dies before
+	// the footprint is released.
+	f.killedAt(crashRun{Op: "land", Point: "land:settled", PR: "o/r#pr"})
+	if got := f.state(); !strings.HasSuffix(got, "both=d1+e1") {
+		t.Errorf("state: %s", got)
+	}
+	if st, _ := Status(ctx, f.c, time.Now()); len(st.Transactions) != 2 {
+		t.Errorf("status: %+v", st.Transactions)
+	}
+	for _, head := range []string{"pr", "e"} {
+		if rep := f.land(LandOptions{PRRef: "o/r#" + head}); rep.Transaction.Status != "LANDED" {
+			t.Errorf("%+v", rep)
+		}
+	}
+	f.run(f.root, f.bin, "plan", "-detailed-exitcode")
+	if st, _ := Status(ctx, f.c, time.Now()); len(st.Transactions) != 0 {
+		t.Errorf("status: %+v", st.Transactions)
+	}
+}
+
+func TestCrashDuringRecover(t *testing.T) {
+	engineBinary(t)
+	for _, point := range []string{"recover:taken-over", "recover:refreshed", "recover:imported", "recover:committed"} {
+		t.Run(point, func(t *testing.T) {
+			t.Parallel()
+			f := newApplyFixture(t)
+			f.change()
+			id := f.dies(f.options("pr"))
+			created := createdID(t, f.c, id, "terraform_data.ok")
+			f.killedAt(crashRun{Op: "recover", Point: point, TxID: id, Later: later})
+			if tx := f.onlyTx(); tx.Status != registry.Quarantined || tx.Epoch != 2 {
+				t.Fatalf("after the crash: %s, epoch %d", tx.Status, tx.Epoch)
+			}
+			// Recover can simply be run again.
+			f.finish(id, "pr", "PARTIAL")
+			f.check("pr", created)
+		})
+	}
+}

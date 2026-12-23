@@ -175,6 +175,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	status := func() { rep.Transaction.Status = string(held.status) }
 	status()
 
+	crash("apply:reserved")
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.
 	if err := held.advance(registry.Applying); err != nil {
@@ -183,6 +184,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		return rep, false, fmt.Errorf("the reservation was lost before the apply started: %w", err)
 	}
 	status()
+	crash("apply:applying")
 	var failed []string
 	var applyErr error
 	if p.planFile != "" {
@@ -195,8 +197,10 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			if err := c.AppendEvent(context.WithoutCancel(ctx), tx.ID, event); err != nil {
 				opt.logf("warning: could not record %s of %s: %v", e.Type, e.Address, err)
 			}
+			crash("apply:" + e.Type + ":" + e.Action)
 		})
 	}
+	crash("apply:applied")
 	if opt.died != nil {
 		opt.died()
 	}
@@ -215,6 +219,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 		}
 	}
+	crash("apply:pushed")
 
 	var foreign *state.ForeignWriteError
 	switch {
@@ -406,8 +411,20 @@ func (h *holder) advance(path ...registry.Status) error {
 		if tx, ok := reg.Find(h.id); ok {
 			h.status = tx.Status
 		}
+		crash("advance:" + string(to))
 	}
 	return nil
+}
+
+// crashPoint is nil except in tests, which set it to kill the process at a
+// named point. The points are where a crash must leave things recoverable:
+// DESIGN.md 6, "Commit protocol".
+var crashPoint func(point string)
+
+func crash(point string) {
+	if crashPoint != nil {
+		crashPoint(point)
+	}
 }
 
 // writtenAddresses returns the addresses that a transaction holds for writing.

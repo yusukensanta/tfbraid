@@ -35,7 +35,8 @@ func (h *hooked) AppendEvent(ctx context.Context, id string, e coord.Event) erro
 
 type applyFixture struct {
 	*fixture
-	c coord.Coordinator
+	c  coord.Coordinator
+	db string // the file of c, for another process
 }
 
 func newApplyFixture(t *testing.T) *applyFixture {
@@ -43,7 +44,8 @@ func newApplyFixture(t *testing.T) *applyFixture {
 	files := base("a0", "b0", "d0", "e0")
 	files["out.tf"] = `output "both" { value = "${terraform_data.d.output}+${terraform_data.e.output}" }`
 	f := newFixture(t, ".", "", files)
-	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	db := filepath.Join(t.TempDir(), "log.db")
+	c, err := sqlite.Open(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +53,7 @@ func newApplyFixture(t *testing.T) *applyFixture {
 	for _, name := range []string{"a", "b", "d", "e"} {
 		f.branch(name, map[string]string{name + ".tf": `resource "terraform_data" "` + name + `" { input = "` + name + `1" }`})
 	}
-	return &applyFixture{f, c}
+	return &applyFixture{f, c, db}
 }
 
 func (f *applyFixture) options(head string) ApplyOptions {

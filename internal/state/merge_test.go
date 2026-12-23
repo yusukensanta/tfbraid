@@ -215,6 +215,12 @@ func TestMergeErrors(t *testing.T) {
 			t.Errorf("Attribute(%s) = %q, %t, %v", address, got, found, err)
 		}
 	}
+	marked := []byte(strings.Replace(string(st(1, "t.a=a1", "t.b=b1")), `"schema_version":0`, `"schema_version":0,"status":"tainted"`, 1))
+	for address, want := range map[string]bool{"t.a": true, "t.b": false, "t.none": false} {
+		if got, err := Tainted(marked, address); err != nil || got != want {
+			t.Errorf("Tainted(%s) = %t, %v", address, got, err)
+		}
+	}
 	addresses, err := Addresses(st(1, `module.m["x"].t.r=1`, "t.c[0]=1", "t.e=-"))
 	if err != nil || !slices.Equal(addresses, []string{`module.m["x"].t.r`, "t.c[0]"}) {
 		t.Errorf("%q %v", addresses, err)

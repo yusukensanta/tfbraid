@@ -92,6 +92,7 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 			return rep, fmt.Errorf("settle outputs (-skip-outputs lands without): %w", err)
 		}
 	}
+	crash("land:settled")
 	_, err = coord.Update(ctx, opt.Coordinator, func(reg registry.Registry) (registry.Registry, error) {
 		if now, ok := reg.Find(tx.ID); ok && now.Status == registry.Landed {
 			return reg, nil
