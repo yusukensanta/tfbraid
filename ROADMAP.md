@@ -119,11 +119,11 @@ Less to set up and less to wait for in CI.
 - [ ] Per-agent audit trail ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
 - [x] No unencrypted state file when a push fails ([#44](https://github.com/yusukensanta/tfbraid/issues/44))
 - [x] Checkouts: submodules, export-ignore, inputs outside git ([#45](https://github.com/yusukensanta/tfbraid/issues/45))
-- [ ] A coordinator per workspace when it is derived ([#59](https://github.com/yusukensanta/tfbraid/issues/59))
-- [ ] Remember the inputs of a transaction; name them in the config file and the action
+- [x] A coordinator per workspace when it is derived ([#59](https://github.com/yusukensanta/tfbraid/issues/59))
+- [x] Remember the inputs of a transaction; name them in the config file and the action
       ([#60](https://github.com/yusukensanta/tfbraid/issues/60))
 - [ ] Checkouts: apply the filters of git and fetch Git LFS files ([#61](https://github.com/yusukensanta/tfbraid/issues/61))
-- [ ] Action: take the engine from the config file ([#63](https://github.com/yusukensanta/tfbraid/issues/63))
+- [x] Action: take the engine from the config file ([#63](https://github.com/yusukensanta/tfbraid/issues/63))
 
 ## v0.6.0: More clouds and coordinators
 
