@@ -1,0 +1,156 @@
+name: trial-aws
+
+# The end-to-end test on a real AWS account. It runs only when a person starts
+# it, and its jobs wait for the approval that the environment aws-trial asks
+# for. e2e/trial/README.md says how the account and the environment are set up.
+on:
+  workflow_dispatch:
+    inputs:
+      do:
+        description: "subject: print the subject of the token. run: the test. sweep: remove what earlier runs left."
+        type: choice
+        options: [run, subject, sweep]
+        default: run
+      engine:
+        type: choice
+        options: [tofu, terraform]
+        default: tofu
+
+permissions: {}
+
+concurrency:
+  group: trial-aws
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-northeast-1
+
+jobs:
+  # The roles of the account trust exactly one subject. GitHub has more than
+  # one form of it, so this prints what a job of this environment really gets.
+  # The token itself is not printed.
+  subject:
+    if: inputs.do == 'subject'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: aws-trial
+    permissions:
+      id-token: write
+    steps:
+      - name: Print the claims that a trust policy can use
+        run: |
+          token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          echo "::add-mask::$token"
+          payload=$(cut -d. -f2 <<<"$token" | tr '_-' '/+')
+          while [ $((${#payload} % 4)) -ne 0 ]; do payload="$payload="; done
+          base64 -d <<<"$payload" |
+            jq '{sub, aud, repository, repository_id, repository_owner_id, environment, ref}' | tee -a "$GITHUB_STEP_SUMMARY"
+
+  run:
+    if: inputs.do == 'run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: aws-trial
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      E2E_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - if: inputs.engine == 'terraform'
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ~1.17.0
+          terraform_wrapper: false
+      - if: inputs.engine == 'tofu'
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ~1.13.0
+          tofu_wrapper: false
+      # The credentials of the plan role go to the test under other names: it
+      # uses them for one plan, to show that a plan needs no more than reading.
+      - id: plan
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}:role/tfbraid-trial-plan
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+          allowed-account-ids: ${{ vars.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}
+          output-credentials: true
+          output-env-credentials: false
+      - name: Keep the credentials of the plan role
+        env:
+          KEY: ${{ steps.plan.outputs.aws-access-key-id }}
+          SECRET: ${{ steps.plan.outputs.aws-secret-access-key }}
+          TOKEN: ${{ steps.plan.outputs.aws-session-token }}
+        run: |
+          {
+            echo "E2E_PLAN_AWS_ACCESS_KEY_ID=$KEY"
+            echo "E2E_PLAN_AWS_SECRET_ACCESS_KEY=$SECRET"
+            echo "E2E_PLAN_AWS_SESSION_TOKEN=$TOKEN"
+          } >>"$GITHUB_ENV"
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}:role/tfbraid-trial-apply
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+          unset-current-credentials: true
+      - name: Versions
+        run: |
+          {
+            echo "### Trial on real AWS, run $E2E_RUN"
+            echo '```'
+            go version
+            "$ENGINE" version | head -n 1
+            aws --version
+            echo "region $AWS_REGION, commit $GITHUB_SHA"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          ENGINE: ${{ inputs.engine }}
+      - name: End-to-end test
+        env:
+          E2E_REAL_AWS: ${{ vars.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}
+          TFBRAID_ENGINE: ${{ inputs.engine }}
+        run: |
+          set -o pipefail
+          TFBRAID_ENGINE=$(command -v "$TFBRAID_ENGINE") e2e/aws.sh 2>&1 | tee "$RUNNER_TEMP/trial.log"
+      - name: Result
+        if: always()
+        run: |
+          {
+            echo '```'
+            grep -E '^(== |FAILED|All end-to-end)' "$RUNNER_TEMP/trial.log" || echo "the test did not start"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      # The test removes what it made when it ends. This is for a run that was
+      # cancelled or lost before it could.
+      - name: Remove what is left
+        if: always()
+        run: e2e/aws-clean.sh "tfbraid-trial-$E2E_RUN-"
+
+  sweep:
+    if: inputs.do == 'sweep'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: aws-trial
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}:role/tfbraid-trial-apply
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - run: e2e/aws-clean.sh tfbraid-trial-
