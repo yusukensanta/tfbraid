@@ -207,6 +207,10 @@ func TestPlan(t *testing.T) {
 	f.branch("moved", map[string]string{"e.tf": "resource \"terraform_data\" \"e2\" { input = \"e0\" }\nmoved {\n  from = terraform_data.e\n  to   = terraform_data.e2\n}"})
 	f.branch("nothing", change("README.md", "hello"))
 	f.branch("delete", change("e.tf", ""))
+	f.branch("cloud", change("cloud.tf", "terraform {\n  cloud {\n    organization = \"o\"\n  }\n}"))
+	if rep := f.plan("cloud", nil); rep.Result != report.Unsupported || rep.ExitCode() != 5 || rep.Findings[0].Code != "UNSUPPORTED" {
+		t.Errorf("a cloud block: %+v", rep)
+	}
 	plans := map[string]report.Report{}
 	for _, name := range []string{"a", "b", "d", "e", "reader", "local", "file", "moved", "nothing", "delete"} {
 		plans[name] = f.plan(name, nil)

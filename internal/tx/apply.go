@@ -29,6 +29,9 @@ type ApplyOptions struct {
 	AutoApprove bool
 	// Wait is how long to queue when another transaction is in the way.
 	Wait time.Duration
+	// AllowUntestedEngine applies with an engine that is newer than any that
+	// tfbraid was tested with.
+	AllowUntestedEngine bool
 	// TxID continues the PARTIAL transaction with this ID. Without it, a PARTIAL
 	// transaction of the same pull request is continued.
 	TxID string
@@ -89,6 +92,10 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	rep = p.rep
 	if err != nil || rep.Result != report.OK {
 		return rep, false, err
+	}
+	if f := untestedEngine(p.shared, opt.AllowUntestedEngine); f != nil {
+		rep.Result, rep.Findings = report.Unsupported, append(rep.Findings, *f)
+		return rep, false, nil
 	}
 	tx := p.tx(opt.PlanOptions, id)
 	tx.Actor, tx.PlanDigest = opt.Actor, planDigest(key, p.found.Writes)
@@ -255,6 +262,22 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		return rep, false, fmt.Errorf("the transaction log could not be updated: %w", err)
 	}
 	return rep, false, nil
+}
+
+// untestedEngine refuses an engine that tfbraid was not tested with: what it
+// plans, prints, or writes to the state may have changed (DESIGN.md 13.6). A
+// plan only warns.
+func untestedEngine(e interface {
+	Untested() bool
+	String() string
+}, allow bool) *report.Finding {
+	if allow || !e.Untested() {
+		return nil
+	}
+	return &report.Finding{
+		Code: "UNSUPPORTED", Blocking: true,
+		Message: "tfbraid was not tested with " + e.String() + ". To apply with it all the same, allow untested engines.",
+	}
 }
 
 func cmpOr(a, b string) string {

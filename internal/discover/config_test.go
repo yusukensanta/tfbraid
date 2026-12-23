@@ -140,6 +140,20 @@ func TestLoadFileRules(t *testing.T) {
 	}
 }
 
+func TestUnsupported(t *testing.T) {
+	for src, want := range map[string]string{
+		`terraform { required_version = ">= 1.6" }`:                            "",
+		"terraform {\n  backend \"s3\" {}\n}":                                  "",
+		"terraform {\n  cloud {\n    organization = \"o\"\n  }\n}":             "HCP Terraform",
+		"terraform {\n  encryption {\n    key_provider \"x\" \"y\" {}\n  }\n}": "state encryption",
+	} {
+		got, err := Unsupported(tree(t, "env/main.tf", src), "env", true)
+		if err != nil || (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("%s: %q, %v", src, got, err)
+		}
+	}
+}
+
 func TestDigest(t *testing.T) {
 	load := func(src string) map[string]*Symbol {
 		cfg, err := Load(tree(t, "main.tf", src), ".", false)
