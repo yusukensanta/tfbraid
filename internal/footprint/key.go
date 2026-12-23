@@ -1,6 +1,7 @@
 package footprint
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -11,7 +12,7 @@ import (
 //   - the whole state
 //     addr:module.net.aws_subnet.a["x"]#id   an instance, or one attribute of it
 //     cfg:module.net.local.tags              a configuration symbol
-//     cfg:file:templates/app.tpl             a file read by the configuration
+//     cfg:file:templates/app.tpl             a file or directory that the configuration reads
 //     real:aws/1234/us-east-1/aws_vpc/vpc-1  a real object
 type Key string
 
@@ -33,8 +34,23 @@ func Symbol(module, symbol string) Key {
 	return Key("cfg:" + symbol)
 }
 
-// File is the key of a file that the configuration reads.
+// File is the key of a file that the configuration reads, or of a directory
+// and everything below it. The path is relative to the repository and uses
+// slashes. The empty path stands for every file.
 func File(path string) Key { return Key("cfg:file:" + path) }
+
+// SplitAddress splits an address such as `module.m["a.b"].aws_x.y[0]` into
+// names and index tokens. An index token keeps its brackets.
+func SplitAddress(address string) ([]string, error) {
+	path, attr, err := tokenize(address)
+	if err == nil && attr != nil {
+		err = errors.New("unexpected attribute")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("invalid address %q: %w", address, err)
+	}
+	return path, nil
+}
 
 // Real is the key of a real object. The scope identifies where its ID is
 // unique, for example "aws/123456789012/us-east-1".
@@ -56,9 +72,18 @@ func (k Key) parse() (parsedKey, error) {
 		return parsedKey{}, fmt.Errorf("invalid key %q", k)
 	}
 	switch {
-	case ns == "real", ns == "cfg" && strings.HasPrefix(rest, "file:"):
-		// IDs and file names have no structure that we know of.
+	case ns == "real":
+		// IDs have no structure that we know of.
 		return parsedKey{path: []string{ns, rest}}, nil
+	case ns == "cfg" && strings.HasPrefix(rest, "file:"):
+		// "file:" cannot be the name of a symbol, so the two never mix.
+		path := []string{ns, "file:"}
+		for part := range strings.SplitSeq(strings.TrimPrefix(rest, "file:"), "/") {
+			if part != "" && part != "." {
+				path = append(path, part)
+			}
+		}
+		return parsedKey{path: path}, nil
 	case ns == "cfg", ns == "addr":
 		path, attr, err := tokenize(rest)
 		if err != nil {

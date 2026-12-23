@@ -3,6 +3,7 @@ package sqlite
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -25,7 +26,7 @@ import (
 var schema string
 
 // schemaVersion is stored in PRAGMA user_version.
-const schemaVersion = 1
+const schemaVersion = 2
 
 type store struct{ db *sql.DB }
 
@@ -258,6 +259,19 @@ func (s *store) Heartbeat(ctx context.Context, txID string, epoch int64, until t
 			txID, epoch, stamp(until))
 		return err
 	})
+}
+
+func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
+	fresh := make([]byte, 32)
+	rand.Read(fresh)
+	var key []byte
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO secrets VALUES ('digest_key', ?)", fresh); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, "SELECT value FROM secrets WHERE name = 'digest_key'").Scan(&key)
+	})
+	return key, err
 }
 
 func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) error {

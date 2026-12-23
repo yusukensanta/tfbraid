@@ -224,6 +224,31 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		}
 	})
 
+	t.Run("digest key", func(t *testing.T) {
+		const processes = 6
+		open := newStore(t)
+		keys := make([][]byte, processes)
+		var wg sync.WaitGroup
+		for i := range processes {
+			c := open()
+			wg.Go(func() {
+				var err error
+				if keys[i], err = c.DigestKey(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		for _, k := range keys {
+			if len(k) != 32 || !reflect.DeepEqual(k, keys[0]) {
+				t.Fatalf("keys differ or are short: %x", keys)
+			}
+		}
+		if other, err := newStore(t)().DigestKey(ctx); err != nil || reflect.DeepEqual(other, keys[0]) {
+			t.Errorf("another store has the same key (%v)", err)
+		}
+	})
+
 	t.Run("journal", func(t *testing.T) {
 		open := newStore(t)
 		a, b := open(), open()

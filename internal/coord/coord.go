@@ -25,6 +25,9 @@ var (
 	// ErrStaleEpoch means that the transaction is no longer held at the given
 	// epoch: its lease ran out, or another process took it over.
 	ErrStaleEpoch = errors.New("transaction is no longer held at this epoch")
+	// ErrReadOnly means that the coordinator was opened without the right to
+	// write, and the call would have to write.
+	ErrReadOnly = errors.New("coordinator is read-only")
 )
 
 // Event is an entry in a transaction's journal.
@@ -65,6 +68,10 @@ type Coordinator interface {
 	Heartbeat(ctx context.Context, txID string, epoch int64, until time.Time) error
 	// AppendEvent durably adds to the journal of a transaction.
 	AppendEvent(ctx context.Context, txID string, e Event) error
+	// DigestKey returns the secret of this scope that keys digests of attribute
+	// values, so that a published digest does not allow guessing a value
+	// (DESIGN.md 13.10). The first call creates it.
+	DigestKey(ctx context.Context) ([]byte, error)
 	// Events returns the journal of a transaction in order.
 	Events(ctx context.Context, txID string) ([]Event, error)
 	Close() error

@@ -492,10 +492,23 @@ on a data source or a module containing one, where it delays the read.
 **References that cannot be resolved** to an instance widen to the resource
 block, then to the module.
 
+**How references are found.** tfbraid parses the configuration with the HCL
+library and takes every reference in a definition, without evaluating anything.
+A name that only looks like a reference, such as the variable of a `for`
+expression, matches no definition and is dropped. A reference with a computed
+index reads the whole resource. A module output is followed into every instance
+of the module that has resources. Paths given to `file`, `templatefile`,
+`fileset`, and the like are resolved when they consist of literals and
+`path.module`, `path.root`, or `path.cwd`; any other path reads every file
+(`cfg:file:`). A change that touches more than 200 files other than
+configuration writes every file.
+
 **Whole-state changes.** These get the exclusive key `*`:
 `moved` blocks (while one is pending, unrelated targeted plans fail **[A9]**),
 provider configuration or version changes, lock file changes, and
-engine version changes. `removed` and `import` blocks are ordinary writes.
+engine version changes. `removed` and `import` blocks are ordinary writes. The
+same holds for what is not analysed: a changed `terraform` block, a block type
+that tfbraid does not know, and configuration in JSON syntax.
 
 ### 13.2 Transaction model
 
@@ -702,6 +715,12 @@ version warns on `plan` and is refused on `apply` unless
 4. HCP Terraform remote execution is not supported in v1: the plan must run where
 tfbraid runs.
 
+**Running the engine.** `TF_CLI_ARGS` and `TF_CLI_ARGS_plan` may only hold options
+that do not change what a plan covers, such as `-var-file`; anything else,
+`-target` above all, is refused. `TF_DATA_DIR` is ignored, because workspaces run
+in parallel. Engines write plan files with mode 0644, so tfbraid creates the file
+first, with 0600.
+
 ### 13.7 Workspace, commit, and landing
 
 **Private workspace.** A checkout of the head configuration plus a generated
@@ -824,6 +843,14 @@ and unknown types exclusive per type. A person switches it back.
 | `tfbraid reconcile` | 13.9 |
 | `tfbraid status [<tx>]` | Active reservations and queue |
 | `tfbraid export` | Metrics (Section 15) |
+
+`tfbraid plan` plans the commit `-head` merged into `-base`, in the root module
+`-dir`, which must be initialized because the state is read through its backend.
+`-coordinator` is `s3://bucket/prefix` or `sqlite:path`; without it, the report
+has no forecast and no transaction. A plan job opens the coordinator read-only.
+`-json` prints the report, and `-markdown file` writes the pull request comment.
+Inputs that git does not track, such as an ignored `terraform.tfvars`, are not in
+the private workspace: pass them through the environment.
 
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 (PARTIAL, QUARANTINED), 5 unsupported. 2 is unused because Terraform gives it

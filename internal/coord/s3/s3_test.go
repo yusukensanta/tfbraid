@@ -251,6 +251,46 @@ func TestDeletedRegistryIsAnError(t *testing.T) {
 	open(t, client)
 }
 
+func TestReadOnly(t *testing.T) {
+	f, client := newFake(t)
+	ro, err := OpenReadOnly(client, "bucket", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, v, err := ro.Load(ctx)
+	if err != nil || len(reg.Txs) != 0 || reg.Version != registry.FormatVersion {
+		t.Fatalf("missing coordinator: %+v, %v", reg, err)
+	}
+	if _, err := ro.DigestKey(ctx); !errors.Is(err, coord.ErrReadOnly) {
+		t.Errorf("DigestKey: %v", err)
+	}
+	rw := open(t, client)
+	reserve(t, rw, "A")
+	key, err := rw.DigestKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	puts := f.count("")
+	if reg, _, err := ro.Load(ctx); err != nil || len(reg.Txs) != 1 {
+		t.Errorf("Load: %+v, %v", reg, err)
+	}
+	if got, err := ro.DigestKey(ctx); err != nil || !slices.Equal(got, key) {
+		t.Errorf("DigestKey: %v", err)
+	}
+	for name, err := range map[string]error{
+		"Swap":        ro.Swap(ctx, v, reg),
+		"Heartbeat":   ro.Heartbeat(ctx, "A", 1, t0.Add(time.Hour)),
+		"AppendEvent": ro.AppendEvent(ctx, "A", coord.Event{At: t0, Type: "x"}),
+	} {
+		if !errors.Is(err, coord.ErrReadOnly) && !errors.Is(err, coord.ErrConflict) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if f.count("") != puts {
+		t.Error("a read-only coordinator sent a write")
+	}
+}
+
 func TestOpenErrors(t *testing.T) {
 	_, client := newFake(t)
 	if _, err := Open(ctx, client, "missing", prefix); err == nil || !strings.Contains(err.Error(), "NoSuchBucket") {

@@ -155,6 +155,7 @@ func TestOpenRefusesOtherFiles(t *testing.T) {
 	tests := map[string]struct{ sql, want string }{
 		"other database": {"CREATE TABLE x (y)", "not a tfbraid log"},
 		"newer schema":   {"PRAGMA user_version = 99", "schema version 99"},
+		"older schema":   {"PRAGMA user_version = 1", "schema version 1"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

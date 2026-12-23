@@ -5,7 +5,8 @@ Design: complete, see DESIGN.md. Pass criteria for Phase 0 are in Section 6.
 ## Phase 0: Validation spikes
 - [x] Terraform/OpenTofu behaviours the design relies on (`spikes/assumptions`)
 - [x] Model of the conflict rule (`spikes/footprint-model`)
-- [ ] Footprint from plan difference; accuracy against full plans
+- [x] Footprint from plan difference, checked against the engine: random pairs
+      of changes that are judged conflict-free are both applied and must converge
 - [x] Conflict function and registry, property-tested over random change groups
 - [ ] Commit protocol under crashes at every state transition
 - [ ] Real-ID prediction for AWS against observed calls (moto)
@@ -16,7 +17,13 @@ One PR each, in this order; every step is usable or testable alone.
 - [x] `footprint` and `registry` packages
 - [x] SQLite coordinator
 - [x] Object storage coordinator (S3)
-- [ ] `tfbraid plan` with JSON report and PR comment
+- [x] `tfbraid plan` with JSON report and PR comment text. Not yet:
+  - [ ] Plan again when the refresh changes a value that the first plans read
+        (13.1 step 5); for now the report says DRIFT_IN_RANGE
+  - [ ] Real IDs and the policy file, so no `real:` keys and rollback classes
+        from the action alone
+  - [ ] `.tfbraid/config.yaml`; options and environment variables only
+  - [ ] HCP Terraform `cloud` blocks, git submodules, files marked export-ignore
 - [ ] `tfbraid apply` and `land`: private workspace, journal, commit loop
 - [ ] `tfbraid recover`
 - [ ] `tfbraid reconcile` and metrics

@@ -1,0 +1,451 @@
+package tx
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
+)
+
+var ctx = context.Background()
+
+// fixture is a git repository with a root module whose base configuration is
+// applied. The tests need a real engine, which TFBRAID_TEST_ENGINE names, and
+// only the built-in terraform_data resource, so no network.
+type fixture struct {
+	t                 *testing.T
+	repo, root, bin   string
+	workspace, subdir string
+}
+
+func engineBinary(t *testing.T) string {
+	t.Helper()
+	bin := os.Getenv("TFBRAID_TEST_ENGINE")
+	if bin == "" {
+		t.Skip("TFBRAID_TEST_ENGINE is not set")
+	}
+	path, err := exec.LookPath(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func (f *fixture) run(dir, name string, args ...string) string {
+	f.t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TF_IN_AUTOMATION=1", "TF_INPUT=0", "CHECKPOINT_DISABLE=1",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	if f.workspace != "" && name != "git" {
+		cmd.Env = append(cmd.Env, "TF_WORKSPACE="+f.workspace)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		f.t.Fatalf("%s %v: %v\n%s", name, args, err, out)
+	}
+	return string(out)
+}
+
+// write changes files in the work tree. Empty content deletes a file.
+func (f *fixture) write(files map[string]string) {
+	f.t.Helper()
+	for name, content := range files {
+		path := filepath.Join(f.repo, name)
+		if content == "" {
+			os.Remove(path)
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+func (f *fixture) commit(files map[string]string) {
+	f.t.Helper()
+	f.write(files)
+	f.run(f.repo, "git", "add", "-A")
+	f.run(f.repo, "git", "commit", "-q", "--allow-empty", "-m", "change")
+}
+
+// branch commits a change on a new branch that starts at main.
+func (f *fixture) branch(name string, files map[string]string) {
+	f.t.Helper()
+	f.run(f.repo, "git", "checkout", "-q", "-b", name, "main")
+	f.commit(files)
+	f.run(f.repo, "git", "checkout", "-q", "main")
+}
+
+func newFixture(t *testing.T, subdir, workspace string, files map[string]string) *fixture {
+	t.Helper()
+	f := &fixture{t: t, repo: t.TempDir(), bin: engineBinary(t), subdir: subdir}
+	f.root = filepath.Join(f.repo, subdir)
+	f.run(f.repo, "git", "init", "-q", "-b", "main")
+	files[".gitignore"] = ".terraform/\nterraform.tfstate*\n"
+	f.commit(files)
+	f.run(f.root, f.bin, "init")
+	if workspace != "" {
+		f.run(f.root, f.bin, "workspace", "new", workspace)
+		f.workspace = workspace
+	}
+	f.run(f.root, f.bin, "apply", "-auto-approve")
+	return f
+}
+
+func (f *fixture) plan(head string, c coord.Coordinator) report.Report {
+	f.t.Helper()
+	if f.workspace != "" {
+		f.t.Setenv("TF_WORKSPACE", f.workspace)
+	}
+	rep, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: head, Engine: f.bin, Coordinator: c, PRRef: "o/r#" + head})
+	if err != nil {
+		f.t.Fatalf("plan %s: %v", head, err)
+	}
+	doc, err := json.Marshal(rep)
+	if err != nil || !json.Valid(doc) {
+		f.t.Fatal(err)
+	}
+	return rep
+}
+
+func writes(rep report.Report) string {
+	var out []string
+	for _, w := range rep.Writes {
+		out = append(out, strings.TrimPrefix(w.Address, "terraform_data.")+" "+w.Action+" "+w.Origin)
+	}
+	return strings.Join(out, ", ")
+}
+
+func claims(t *testing.T, rep report.Report) []footprint.Claim {
+	t.Helper()
+	var out []footprint.Claim
+	for _, k := range rep.Footprint {
+		c := footprint.Claim{Key: footprint.Key(k.Key), Mode: footprint.Mode(k.Mode)}
+		if k.Mode == "w" {
+			for _, w := range rep.Writes {
+				if "addr:"+w.Address == k.Key {
+					c.Changed = w.ChangedPaths
+				}
+			}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// conflicts returns the codes of the conflicts between two plans.
+func conflicts(t *testing.T, a, b report.Report) string {
+	t.Helper()
+	fa, err := footprint.New(claims(t, a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb, err := footprint.New(claims(t, b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var codes []string
+	for _, c := range footprint.Conflicts(fa, fb) {
+		codes = append(codes, string(c.Code))
+	}
+	slices.Sort(codes)
+	return strings.Join(slices.Compact(codes), " ")
+}
+
+func has(rep report.Report, mode, key string) bool {
+	return slices.ContainsFunc(rep.Footprint, func(k report.Key) bool { return k.Mode == mode && k.Key == key })
+}
+
+// base is the configuration of spikes/assumptions/check.sh.
+func base(a, b, d, e string) map[string]string {
+	return map[string]string{
+		"a.tf": `resource "terraform_data" "a" { input = "` + a + `" }`,
+		"b.tf": `resource "terraform_data" "b" { input = "` + b + `" }`,
+		"c.tf": `resource "terraform_data" "c" {
+  input = terraform_data.a.output == "a1" && terraform_data.b.output == "b1" ? "BOTH" : "ok"
+}`,
+		"d.tf": `resource "terraform_data" "d" { input = "` + d + `" }`,
+		"e.tf": `resource "terraform_data" "e" { input = "` + e + `" }`,
+		"l.tf": "locals { l = \"v0\" }\nresource \"terraform_data\" \"g\" { input = local.l }",
+		"f.tf": `resource "terraform_data" "f" { input = file("${path.module}/f.txt") }`, "f.txt": "v1",
+	}
+}
+
+func TestPlan(t *testing.T) {
+	f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	change := func(name string, content ...string) map[string]string {
+		if len(content) == 1 {
+			return map[string]string{name: content[0]}
+		}
+		return map[string]string{name + ".tf": `resource "terraform_data" "` + name + `" { input = "` + name + `1" }`}
+	}
+	f.branch("a", change("a"))
+	f.branch("b", change("b"))
+	f.branch("d", change("d"))
+	f.branch("e", change("e"))
+	f.branch("reader", change("n.tf", `resource "terraform_data" "n" { input = local.l }`))
+	f.branch("local", change("l.tf", "locals { l = \"v1\" }\nresource \"terraform_data\" \"g\" { input = local.l }"))
+	f.branch("file", change("f.txt", "v2"))
+	f.branch("moved", map[string]string{"e.tf": "resource \"terraform_data\" \"e2\" { input = \"e0\" }\nmoved {\n  from = terraform_data.e\n  to   = terraform_data.e2\n}"})
+	f.branch("nothing", change("README.md", "hello"))
+	f.branch("delete", change("e.tf", ""))
+	plans := map[string]report.Report{}
+	for _, name := range []string{"a", "b", "d", "e", "reader", "local", "file", "moved", "nothing", "delete"} {
+		plans[name] = f.plan(name, nil)
+		if plans[name].Result != report.OK || plans[name].Engine == "" || len(plans[name].HeadSHA) < 40 {
+			t.Errorf("%s: %+v", name, plans[name])
+		}
+	}
+
+	for name, want := range map[string]string{
+		"a": "a update diff", "d": "d update diff", "reader": "n create diff", "local": "g update diff",
+		"file": "f update diff", "moved": "", "nothing": "", "delete": "e delete diff",
+	} {
+		// The 1.6 engines do not decide "unknown && false", so c, which reads
+		// a, is planned as an update whose result is not known. That is wider
+		// but equally correct.
+		got := strings.Replace(writes(plans[name]), "a update diff, c update diff", "a update diff", 1)
+		if got != want {
+			t.Errorf("%s writes %q, want %q", name, got, want)
+		}
+	}
+	for pair, want := range map[string]string{
+		"d e":          "",                 // A7: disjoint changes run together
+		"a b":          "READ_WRITE",       // A5: together they change c, which neither writes
+		"a d":          "",                 //
+		"reader local": "CONFIG_SYMBOL",    // A10: a new reader of a local that the other changes
+		"local d":      "",                 //
+		"moved d":      "EXCLUSIVE_CHANGE", // A9
+		"nothing a":    "",                 //
+		"delete e":     "WRITE_WRITE",      //
+		"file d":       "",                 //
+	} {
+		x, y, _ := strings.Cut(pair, " ")
+		got := conflicts(t, plans[x], plans[y])
+		if pair == "a b" && got == "READ_WRITE WRITE_WRITE" {
+			got = "READ_WRITE" // the 1.6 engines: both also write c
+		}
+		if got != want {
+			t.Errorf("%s: conflicts %q, want %q", pair, got, want)
+		}
+	}
+	if p := plans["file"]; !has(p, "w", "cfg:file:f.txt") || !has(p, "r", "cfg:file:f.txt") {
+		t.Errorf("file: %+v", p.Footprint)
+	}
+	if p := plans["nothing"]; len(p.Footprint) != 1 || !has(p, "w", "cfg:file:README.md") {
+		t.Errorf("nothing: %+v", p.Footprint)
+	}
+	if w := plans["a"].Writes[0]; !slices.Equal(w.ChangedPaths, []string{"input", "output"}) || w.RollbackClass != "reversible" {
+		t.Errorf("a: %+v", w)
+	}
+
+	t.Run("pending change on the base branch", func(t *testing.T) {
+		// A3: main gets a commit that is not applied yet. It is not ours.
+		f.commit(change("d"))
+		defer f.run(f.repo, "git", "reset", "-q", "--hard", "HEAD~1")
+		if got := writes(f.plan("e", nil)); got != "e update diff" {
+			t.Errorf("writes %q", got)
+		}
+	})
+	t.Run("merge conflict", func(t *testing.T) {
+		f.commit(change("a.tf", `resource "terraform_data" "a" { input = "other" }`))
+		defer f.run(f.repo, "git", "reset", "-q", "--hard", "HEAD~1")
+		rep := f.plan("a", nil)
+		if rep.Result != report.Blocked || rep.Findings[0].Code != "MERGE_CONFLICT" || rep.Findings[0].NextActions[0].Action != "rebase" {
+			t.Errorf("%+v", rep)
+		}
+	})
+	t.Run("nothing is left behind", func(t *testing.T) {
+		if out := f.run(f.repo, "git", "status", "--porcelain"); out != "" {
+			t.Errorf("work tree changed: %s", out)
+		}
+		if out := f.run(f.repo, "git", "branch", "--show-current"); out != "main\n" {
+			t.Errorf("branch = %s", out)
+		}
+		if left, _ := os.ReadDir(tmp); len(left) != 0 {
+			t.Errorf("temporary directories with state: %v", left)
+		}
+	})
+}
+
+func TestPlanForecast(t *testing.T) {
+	f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
+	edit := func(name string) map[string]string {
+		return map[string]string{name + ".tf": `resource "terraform_data" "` + name + `" { input = "` + name + `1" }`}
+	}
+	f.branch("a", edit("a"))
+	f.branch("b", edit("b"))
+	f.branch("d", edit("d"))
+	f.branch("ad", map[string]string{"a.tf": edit("a")["a.tf"], "d.tf": edit("d")["d.tf"]})
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	free := f.plan("d", c)
+	tx := free.Transaction
+	if free.Result != report.OK || tx == nil || tx.Status != "PLANNED" || tx.PRRef != "o/r#d" || tx.BaseSerial < 1 {
+		t.Fatalf("%+v", free)
+	}
+	if again := f.plan("d", c); again.Transaction.PlanDigest != tx.PlanDigest || again.Transaction.ID == tx.ID {
+		t.Error("the same plan must have the same digest and a new ID")
+	}
+	if other := f.plan("b", c); other.Transaction.PlanDigest == tx.PlanDigest {
+		t.Error("another plan has the same digest")
+	}
+	if reg, _, _ := c.Load(ctx); len(reg.Txs) != 0 || len(reg.Tickets) != 0 {
+		t.Fatalf("plan stored something: %+v", reg)
+	}
+
+	// The change to d is being applied.
+	held := registry.Tx{
+		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#d",
+		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e", Claims: claims(t, free),
+	}
+	now := time.Now()
+	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		next, d, err := registry.Reserve(reg, held, false, now, registry.DefaultOptions())
+		if err == nil && d.Outcome != registry.Granted {
+			t.Fatal(d)
+		}
+		return next, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if rep := f.plan("b", c); rep.Result != report.OK || len(rep.Findings) != 0 {
+		t.Errorf("an unrelated change is blocked: %+v", rep.Findings)
+	}
+	rep := f.plan("ad", c)
+	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 {
+		t.Fatalf("%+v", rep)
+	}
+	finding := rep.Findings[0]
+	want := report.Finding{
+		Code: "WRITE_WRITE", Blocking: true, Message: finding.Message,
+		Keys:          []report.Key{{Key: "addr:terraform_data.d", Mode: "w"}},
+		Addresses:     []string{"terraform_data.d"},
+		ConflictsWith: []report.TxRef{{Tx: "HELD", Status: "RESERVED", PRRef: "o/r#d"}},
+		NextActions: []report.Action{
+			{Action: "split", SplitAddresses: []string{"terraform_data.d"}}, {Action: "wait", AfterTx: []string{"HELD"}},
+		},
+	}
+	if got, _ := json.Marshal(finding); string(got) != string(must(json.Marshal(want))) {
+		t.Errorf("finding = %s\n     want %s", got, must(json.Marshal(want)))
+	}
+	if d := f.plan("d", c).Findings[0]; len(d.NextActions) != 1 || d.NextActions[0].Action != "wait" {
+		t.Errorf("splitting cannot help when every write is in the way: %+v", d.NextActions)
+	}
+
+	// It lands. A plan whose snapshot is older must be made again.
+	advance := func(to registry.Status) {
+		t.Helper()
+		if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+			return registry.Advance(reg, "HELD", 1, to, now, registry.DefaultOptions())
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed} {
+		advance(to)
+	}
+	old := landing{Coordinator: c, after: func() { advance(registry.Landed) }}
+	rep = f.plan("ad", &old)
+	if rep.Result != report.Blocked || rep.Findings[0].Code != "STALE_SNAPSHOT" || rep.Findings[0].NextActions[0].Action != "retry" {
+		t.Errorf("%+v", rep)
+	}
+	if rep := f.plan("ad", c); rep.Result != report.OK {
+		t.Errorf("after landing: %+v", rep.Findings)
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+// landing is a coordinator in which something happens right after the first
+// Load, which is when Plan reads the log position.
+type landing struct {
+	coord.Coordinator
+	after func()
+}
+
+func (l *landing) Load(ctx context.Context) (registry.Registry, coord.Version, error) {
+	reg, v, err := l.Coordinator.Load(ctx)
+	if l.after != nil {
+		l.after()
+		l.after = nil
+	}
+	return reg, v, err
+}
+
+func TestPlanInSubdirectoryWithModulesAndWorkspace(t *testing.T) {
+	const call = `
+module "m" {
+  source   = "../../modules/m"
+  for_each = toset(["k", "j"])
+  v        = "%s"
+}
+resource "terraform_data" "reader" { input = module.m["k"].out }
+resource "terraform_data" "ws" { input = terraform.workspace }
+`
+	files := map[string]string{
+		"env/prod/main.tf":  strings.Replace(call, "%s", "v0", 1),
+		"modules/m/main.tf": "variable \"v\" {}\nresource \"terraform_data\" \"r\" { input = var.v }\noutput \"out\" { value = terraform_data.r.output }",
+	}
+	f := newFixture(t, "env/prod", "prod", files)
+	f.branch("arg", map[string]string{"env/prod/main.tf": strings.Replace(call, "%s", "v1", 1)})
+	f.branch("module", map[string]string{"modules/m/main.tf": strings.Replace(files["modules/m/main.tf"], "var.v", "upper(var.v)", 1)})
+	f.branch("root", map[string]string{"env/prod/new.tf": `resource "terraform_data" "new" { input = "x" }`})
+
+	arg := f.plan("arg", nil)
+	// The name of the workspace must survive, or ws would change, too.
+	if got, want := writes(arg), `module.m["j"].terraform_data.r update diff, module.m["k"].terraform_data.r update diff, reader update diff`; got != want {
+		t.Errorf("writes %q", got)
+	}
+	if !has(arg, "w", "cfg:module.m.var.v") || !has(arg, "r", `addr:module.m["k"].terraform_data.r#output`) {
+		t.Errorf("footprint: %+v", arg.Footprint)
+	}
+	module := f.plan("module", nil)
+	if got := writes(module); !strings.HasPrefix(got, `module.m["j"].terraform_data.r update diff`) {
+		t.Errorf("writes %q", got)
+	}
+	if got := conflicts(t, arg, module); got != "CONFIG_SYMBOL READ_WRITE WRITE_WRITE" {
+		t.Errorf("conflicts %q", got)
+	}
+	if got := conflicts(t, arg, f.plan("root", nil)); got != "" {
+		t.Errorf("conflicts %q", got)
+	}
+}
+
+func TestNewID(t *testing.T) {
+	early, late := newID(time.UnixMilli(1)), newID(time.UnixMilli(2))
+	if len(early) != 26 || early >= late || newID(time.UnixMilli(1)) == early {
+		t.Errorf("%s %s", early, late)
+	}
+	if id := newID(time.UnixMilli(0)); !strings.HasPrefix(id, "0000000000") || strings.HasPrefix(id, "00000000000000") {
+		t.Errorf("%s: the first ten characters are the time", id)
+	}
+}

@@ -1,0 +1,198 @@
+// Package report is the output of tfbraid commands: one JSON document that
+// follows docs/spec/report.schema.json, and its rendering for a pull request.
+package report
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Results of a command, with their exit codes (DESIGN.md 13.11).
+const (
+	OK             = "ok"
+	Blocked        = "blocked"
+	NeedsAttention = "needs_attention"
+	Unsupported    = "unsupported"
+	Error          = "error"
+)
+
+// Report is what one command did or found.
+type Report struct {
+	SchemaVersion string       `json:"schema_version"`
+	Command       string       `json:"command"`
+	Result        string       `json:"result"`
+	GeneratedAt   time.Time    `json:"generated_at"`
+	Error         string       `json:"error,omitempty"`
+	Engine        string       `json:"engine,omitempty"`
+	BaseSHA       string       `json:"base_sha,omitempty"`
+	HeadSHA       string       `json:"head_sha,omitempty"`
+	Transaction   *Transaction `json:"transaction,omitempty"`
+	Writes        []Write      `json:"writes,omitempty"`
+	Footprint     []Key        `json:"footprint,omitempty"`
+	Findings      []Finding    `json:"findings,omitempty"`
+}
+
+// New returns an empty report of a command.
+func New(command string, now time.Time) Report {
+	return Report{SchemaVersion: "1", Command: command, Result: OK, GeneratedAt: now.UTC().Truncate(time.Second)}
+}
+
+// Failed returns the report of a command that ended with an error.
+func Failed(command string, now time.Time, err error) Report {
+	r := New(command, now)
+	r.Result, r.Error = Error, err.Error()
+	return r
+}
+
+// ExitCode returns the exit code that belongs to the result.
+func (r Report) ExitCode() int {
+	switch r.Result {
+	case OK:
+		return 0
+	case Blocked:
+		return 3
+	case NeedsAttention:
+		return 4
+	case Unsupported:
+		return 5
+	}
+	return 1
+}
+
+type Transaction struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+	PRRef      string `json:"pr_ref,omitempty"`
+	BaseSerial int64  `json:"base_serial"`
+	PlanDigest string `json:"plan_digest"`
+}
+
+type Write struct {
+	Address       string   `json:"address"`
+	Action        string   `json:"action"`
+	Origin        string   `json:"origin"`
+	ChangedPaths  []string `json:"changed_paths,omitempty"`
+	RollbackClass string   `json:"rollback_class"`
+}
+
+type Key struct {
+	Key    string `json:"key"`
+	Mode   string `json:"mode"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type Finding struct {
+	Code          string   `json:"code"`
+	Blocking      bool     `json:"blocking"`
+	Message       string   `json:"message"`
+	Keys          []Key    `json:"keys,omitempty"`
+	Addresses     []string `json:"addresses,omitempty"`
+	ConflictsWith []TxRef  `json:"conflicts_with,omitempty"`
+	NextActions   []Action `json:"next_actions"`
+}
+
+// MarshalJSON writes next_actions as an array even when there is none: the
+// schema requires it, and an agent can then iterate without a check.
+func (f Finding) MarshalJSON() ([]byte, error) {
+	type plain Finding
+	if f.NextActions == nil {
+		f.NextActions = []Action{}
+	}
+	return json.Marshal(plain(f))
+}
+
+type TxRef struct {
+	Tx     string `json:"tx"`
+	Status string `json:"status"`
+	PRRef  string `json:"pr_ref,omitempty"`
+}
+
+type Action struct {
+	Action         string   `json:"action"`
+	AfterTx        []string `json:"after_tx,omitempty"`
+	SplitAddresses []string `json:"split_addresses,omitempty"`
+	Command        []string `json:"command,omitempty"`
+}
+
+// Marker starts a comment of tfbraid, so that it can be found and replaced.
+const Marker = "<!-- tfbraid -->"
+
+// maxRows limits the table of a comment. GitHub refuses very long comments.
+const maxRows = 100
+
+// code renders text from the pull request, such as an address, so that it
+// cannot act as Markdown or HTML.
+func code(s string) string {
+	s = strings.NewReplacer("`", "'", "|", "¦", "\n", " ", "\r", " ").Replace(s)
+	return "`" + s + "`"
+}
+
+// Markdown renders the report as a comment for a pull request.
+func (r Report) Markdown() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n### tfbraid %s: %s\n\n", Marker, r.Command, strings.ReplaceAll(r.Result, "_", " "))
+	if r.Error != "" {
+		fmt.Fprintf(&b, "```\n%s\n```\n", strings.ReplaceAll(r.Error, "```", "'''"))
+	}
+	count := map[string]int{}
+	for _, w := range r.Writes {
+		count[w.Action]++
+	}
+	var summary []string
+	for _, action := range []string{"create", "update", "replace", "delete", "forget", "import"} {
+		if count[action] > 0 {
+			summary = append(summary, fmt.Sprintf("%d to %s", count[action], action))
+		}
+	}
+	switch {
+	case len(summary) > 0:
+		fmt.Fprintf(&b, "%s.\n\n| Action | Resource | Changes | Why | Rollback |\n|---|---|---|---|---|\n", strings.Join(summary, ", "))
+	case r.Result == OK:
+		b.WriteString("No changes to apply.\n")
+	}
+	why := map[string]string{
+		"diff": "this change", "pending": "already on the base branch, not applied yet", "drift": "the real resource differs from the state",
+	}
+	for i, w := range r.Writes {
+		if i == maxRows {
+			fmt.Fprintf(&b, "\n%d more are in the JSON report.\n", len(r.Writes)-maxRows)
+			break
+		}
+		changed := make([]string, len(w.ChangedPaths))
+		for i, p := range w.ChangedPaths {
+			changed[i] = code(p)
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", w.Action, code(w.Address), strings.Join(changed, ", "), why[w.Origin], w.RollbackClass)
+	}
+	for _, f := range r.Findings {
+		kind := "Note"
+		if f.Blocking {
+			kind = "Blocked"
+		}
+		fmt.Fprintf(&b, "\n**%s: %s.** %s\n", kind, f.Code, f.Message)
+		for _, a := range f.Addresses {
+			fmt.Fprintf(&b, "- %s\n", code(a))
+		}
+		for _, c := range f.ConflictsWith {
+			fmt.Fprintf(&b, "- held by transaction %s (%s)", code(c.Tx), c.Status)
+			if c.PRRef != "" {
+				fmt.Fprintf(&b, " of %s", code(c.PRRef))
+			}
+			b.WriteString("\n")
+		}
+		var next []string
+		for _, a := range f.NextActions {
+			next = append(next, strings.ReplaceAll(a.Action, "_", " "))
+		}
+		if len(next) > 0 {
+			fmt.Fprintf(&b, "\nWhat can be done: %s.\n", strings.Join(next, ", or "))
+		}
+	}
+	if t := r.Transaction; t != nil {
+		fmt.Fprintf(&b, "\nPlan digest: %s\n", code(t.PlanDigest))
+	}
+	return b.String()
+}
