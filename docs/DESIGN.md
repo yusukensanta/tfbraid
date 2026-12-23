@@ -1340,9 +1340,9 @@ the rule of its type has an `import_id` (13.4), by that template. The policy
 is the one that the change was planned with: that of its base commit (13.5).
 The planned values come from one plan of the written addresses whose type has
 a template, made in the private workspace without a refresh, and only when a
-value is needed that the journal does not have. If the template
-cannot be filled in, the object is IN_DOUBT: its type is not imported by the
-journalled ID, so that one is not tried in its place.
+value is needed that the journal does not have. If the template cannot be
+filled in, the object is IN_DOUBT: its type is not imported by the journalled
+ID, so that one is not tried in its place.
 
 **A creation without a recorded end** may have left an object, and nothing
 knows its ID. Recover looks for it if the rule of the type has both a
@@ -1400,12 +1400,17 @@ What this relies on, and where it ends:
   taken for the one that was created. The create would have failed on it; the
   retry now changes it to what the configuration says. A person who looks has
   the same question to answer, and can see who made the object.
-- An import ID holds planned values, so it is given to the engine and to
-  nothing else (13.10). A sensitive value never enters one. What the engine
-  prints when such an import fails names the ID, so the report has only the
-  command and its status.
+- An import ID that is made from a template holds planned values, so it is
+  given to the engine and to nothing else (13.10). A sensitive value never
+  enters one. What the engine prints when such an import fails names the ID,
+  so the report has only the command and its status.
 - The answer is not written to the journal. A later run of recover asks
   again.
+- The template is believed, too. For an object whose creation ended, recover
+  does not compare what the template finds with the ID in the journal: a
+  wrong template that finds another object puts that one into the state.
+  Not built, because the built-in resource that the tests use takes any ID
+  for its own and could not show it.
 
 An apply whose push of the state is refused for good ends the same way, on
 purpose: its private state has every attribute of what it wrote, secrets
