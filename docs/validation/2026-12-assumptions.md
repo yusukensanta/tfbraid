@@ -46,6 +46,36 @@ The model has one value per resource and assumes complete footprints. It tests
 the rule, not footprint extraction, and its graphs are far denser than real
 configurations, so its conflict rate says nothing about real use.
 
+## Footprints against the engine
+
+```bash
+TFBRAID_TEST_ENGINE=tofu TFBRAID_TEST_RANDOM_CASES=400 go test -run TestRandomChangesConverge ./internal/tx
+```
+
+Random configurations of `terraform_data` resources, locals, and conditionals,
+with two random changes each. When `tfbraid plan` finds no conflict between the
+two footprints, both changes are applied from the same state, each limited to its
+writes, and their writes are merged. A plan of the merged configuration must then
+have nothing to do.
+
+| Engine | Cases | Applied in parallel | Did not converge | Conflicts | Skipped |
+|---|---|---|---|---|---|
+| OpenTofu 1.13.11 | 400 | 153 | 0 | 111 | 135 |
+
+Skipped cases had an empty change. One case failed because the generator made a
+change that was invalid by itself, which is fixed. CI runs 12 cases on each of
+the eight engines.
+
+Does the test notice a wrong footprint? Removed on purpose, each in turn:
+writes of changed definitions, every read, and the write of a resource whose
+definition changed without a planned change. Random cases failed for all three.
+Without the reads of unchanged readers (A5), 110 random cases still passed; the
+fixed scenario for A5 in `TestPlan` failed.
+
+Terraform 1.6.6 and OpenTofu 1.6.3 do not decide `unknown && false`; the newer engines tested do. A resource whose condition
+reads a changing attribute is then planned as an update, so the footprint is
+wider there, and equally correct.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
