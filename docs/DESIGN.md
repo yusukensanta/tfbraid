@@ -651,11 +651,47 @@ rules:
   - type: aws_vpc_security_group_ingress_rule
     touches:
       - { attribute: security_group_id, as: aws_security_group, mode: c }
+  - type: aws_route53_record
+    touches:
+      - { attribute: zone_id, as: aws_route53_zone, mode: c }
+      - { attributes: [zone_id, name, type], as: aws_route53_record, mode: w }
   - type: aws_iam_role
     natural_key: [name]          # two creates with one name collide
+  - type: aws_s3_bucket
+    natural_key: [bucket]
+    stores_data: true            # a delete loses what the bucket holds
   - type: aws_db_instance
+    one_way: [engine_version]    # an update of it cannot be undone
     rollback: { delete: irreversible, replace: irreversible }
 ```
+
+Every write claims the object itself in mode `w`, whatever the policy says. A
+rule says what else holds for a type. All of its fields but `type` are optional:
+
+| Field | Meaning |
+|---|---|
+| `type` | The resource type. There is one rule per type |
+| `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2) |
+| `natural_key` | The attributes that name an object before it exists. Two creates with equal values for all of them collide |
+| `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
+| `one_way` | Attributes whose update cannot be undone. An update that changes one of them, or may change one, is irreversible |
+| `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
+
+An attribute path is names joined by dots, with a number for an element of a
+list: `vpc_id`, `vpc_config.0.vpc_id`.
+
+A rule of the repository replaces the built-in rule for the same type as a
+whole, not field by field, so that one rule tells everything about its type. A
+rule with nothing but `type` gives the type the last row of the table. Types
+that the repository does not name keep the built-in rule.
+
+The file is read strictly. An unknown field, a field written twice, a second
+rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
+and a `version` other than 1 are errors that name the line and the rule, and
+the command stops. Skipping a mistyped line, or falling back to the built-in
+policy, would drop a check that the repository relies on without anyone
+noticing. A change of the format that an older tfbraid would misread gets a new
+version number, so that it refuses the file instead.
 
 ### 13.5 Dry-run verification
 
@@ -953,7 +989,7 @@ local backend. In CI with separate runners, SQLite is refused.
 | `internal/state` | merge of written instances; pure | nothing |
 | `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, commit loop, recover | the above |
 | `internal/report` | JSON report, PR comment | — |
-| `internal/verify` | real IDs, policy file; not built | footprint |
+| `internal/verify` | policy file; real IDs are not built | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |
 | `e2e/` | end-to-end test against an AWS emulator | the binary |
 

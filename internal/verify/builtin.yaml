@@ -1,0 +1,7 @@
+# The policy that ships with tfbraid, in the format of docs/DESIGN.md 13.4.
+# A repository replaces a rule here, by resource type, in .tfbraid/policy.yaml.
+#
+# There are no rules yet: every type gets the default, which is the object
+# itself and nothing else.
+version: 1
+rules: []
