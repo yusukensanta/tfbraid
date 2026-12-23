@@ -926,6 +926,8 @@ Jobs:
 - `contract`: `spikes/assumptions/check.sh` on 1.6 and the three newest minors
   of Terraform and OpenTofu; format contract tests join it with their packages
 - `docker`: build Docker image, smoke-test `tfbraid --help`
+CodeQL (separate file): Go and workflow files, on the same triggers and weekly.
+The ruleset of main requires its results.
 Release workflow (separate file): on tag `vX.Y.Z`, build release binaries,
 push Docker image to GHCR, update Action tags.
 
