@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -111,22 +112,17 @@ func changes(plan *tfjson.Plan) (map[string]*tfjson.ResourceChange, error) {
 	return out, nil
 }
 
-// Diff compares two plans made from one state without refresh.
-func Diff(base, head *tfjson.Plan) (Delta, error) {
-	var d Delta
-	before, err := changes(base)
+// Diff compares the two plans and configurations of in. It does not use
+// in.Final and in.Delta.
+func Diff(in Input) (Delta, error) {
+	d := Delta{Exclusive: exclusive(in)}
+	before, err := changes(in.Base)
 	if err != nil {
 		return d, err
 	}
-	after, err := changes(head)
+	after, err := changes(in.Head)
 	if err != nil {
 		return d, err
-	}
-	for _, rc := range managed(head) {
-		if rc.PreviousAddress != "" && rc.PreviousAddress != rc.Address {
-			// While a move is pending, plans limited by -target fail.
-			d.Exclusive = fmt.Sprintf("%s moves to %s", rc.PreviousAddress, rc.Address)
-		}
 	}
 	for key, rc := range after {
 		if b, ok := before[key]; ok && sameChange(b.Change, rc.Change) {
@@ -138,6 +134,34 @@ func Diff(base, head *tfjson.Plan) (Delta, error) {
 	}
 	slices.Sort(d.Targets)
 	return d, nil
+}
+
+// exclusive says why a change cannot run beside any other, or returns "". These
+// are the changes whose effect on other resources is not analysed.
+func exclusive(in Input) string {
+	for _, rc := range managed(in.Head) {
+		if rc.PreviousAddress != "" && rc.PreviousAddress != rc.Address {
+			// While a move is pending, plans limited by -target fail.
+			return fmt.Sprintf("%s moves to %s", rc.PreviousAddress, rc.Address)
+		}
+	}
+	for _, mod := range slices.Sorted(maps.Keys(union(in.BaseConfig, in.HeadConfig))) {
+		base, head := cmp.Or(in.BaseConfig[mod], &Module{}), cmp.Or(in.HeadConfig[mod], &Module{})
+		if base.JSON || head.JSON {
+			return "configuration in JSON syntax is not analysed"
+		}
+		for _, typ := range slices.Sorted(maps.Keys(union(base.Other, head.Other))) {
+			// The plan shows what import and removed blocks do. Check blocks
+			// change nothing.
+			if base.Other[typ] != head.Other[typ] && !slices.Contains([]string{"import", "removed", "check"}, typ) {
+				return typ + " block changed"
+			}
+		}
+	}
+	if root := in.HeadConfig[""]; root != nil && slices.Contains(in.ChangedFiles, path.Join(root.Dir, ".terraform.lock.hcl")) {
+		return "provider lock file changed"
+	}
+	return ""
 }
 
 func sameChange(a, b *tfjson.Change) bool {
@@ -211,7 +235,6 @@ func Footprint(in Input) (Result, error) {
 		return cmp.Or(cmp.Compare(a.Address, b.Address), cmp.Compare(a.Deposed, b.Deposed))
 	})
 
-	exclusive := in.Delta.Exclusive
 	instances := map[string][]string{} // static module path + NUL + resource -> addresses
 	w := walker{cfg: in.HeadConfig, known: map[string]bool{}}
 	for _, rc := range managed(in.Head) {
@@ -228,23 +251,7 @@ func Footprint(in Input) (Result, error) {
 
 	// Definitions that differ between the two configurations.
 	for _, path := range slices.Sorted(maps.Keys(union(in.BaseConfig, in.HeadConfig))) {
-		base, head := in.BaseConfig[path], in.HeadConfig[path]
-		if base == nil {
-			base = &Module{}
-		}
-		if head == nil {
-			head = &Module{}
-		}
-		if base.JSON || head.JSON {
-			exclusive = cmp.Or(exclusive, "configuration in JSON syntax is not analysed")
-		}
-		for _, typ := range slices.Sorted(maps.Keys(union(base.Other, head.Other))) {
-			// The plan shows what import and removed blocks do. Check blocks
-			// change nothing.
-			if base.Other[typ] != head.Other[typ] && !slices.Contains([]string{"import", "removed", "check"}, typ) {
-				exclusive = cmp.Or(exclusive, typ+" block changed")
-			}
-		}
+		base, head := cmp.Or(in.BaseConfig[path], &Module{}), cmp.Or(in.HeadConfig[path], &Module{})
 		for _, key := range slices.Sorted(maps.Keys(union(base.Symbols, head.Symbols))) {
 			b, h := base.Symbols[key], head.Symbols[key]
 			differs := b == nil || h == nil || b.Digest != h.Digest
@@ -285,9 +292,6 @@ func Footprint(in Input) (Result, error) {
 	}
 	files := 0
 	for _, file := range in.ChangedFiles {
-		if root := in.HeadConfig[""]; root != nil && file == strings.TrimPrefix(root.Dir+"/.terraform.lock.hcl", "./") {
-			exclusive = cmp.Or(exclusive, "provider lock file changed")
-		}
 		if !isConfig(file) {
 			files++
 			claims.write(footprint.File(file), nil, "file changed")
@@ -298,8 +302,8 @@ func Footprint(in Input) (Result, error) {
 		claims.write(footprint.File(""), nil, fmt.Sprintf("%d files changed", files))
 	}
 
-	if exclusive != "" {
-		res.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write, Reason: exclusive}}
+	if in.Delta.Exclusive != "" {
+		res.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write, Reason: in.Delta.Exclusive}}
 		return res, nil
 	}
 

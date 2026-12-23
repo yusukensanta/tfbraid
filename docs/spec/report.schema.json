@@ -10,6 +10,10 @@
     "command": { "enum": ["plan", "apply", "land", "rollback", "recover", "reconcile", "status"] },
     "result": { "enum": ["ok", "blocked", "needs_attention", "unsupported", "error"] },
     "generated_at": { "type": "string", "format": "date-time" },
+    "error": { "type": "string", "description": "Why the command failed, when result is error. For humans." },
+    "engine": { "type": "string", "description": "For example: opentofu 1.13.11" },
+    "base_sha": { "type": "string" },
+    "head_sha": { "type": "string" },
     "transaction": {
       "type": "object",
       "required": ["id", "kind", "status", "base_serial", "plan_digest"],
@@ -39,6 +43,11 @@
         }
       }
     },
+    "footprint": {
+      "type": "array",
+      "description": "What the change writes and what its plan depended on. Two changes can run together if no key of one conflicts with a key of the other.",
+      "items": { "$ref": "#/$defs/key" }
+    },
     "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } }
   },
   "allOf": [
@@ -58,7 +67,7 @@
         "code": {
           "enum": [
             "WRITE_WRITE", "READ_WRITE", "CONFIG_SYMBOL", "REAL_RESOURCE", "EXCLUSIVE_CHANGE",
-            "STALE_SNAPSHOT", "PLAN_CHANGED", "FOREIGN_WRITE", "DEPENDENT_TX",
+            "STALE_SNAPSHOT", "MERGE_CONFLICT", "PLAN_CHANGED", "FOREIGN_WRITE", "DEPENDENT_TX",
             "DRIFT_IN_RANGE", "OPAQUE_EFFECT", "NOT_REVERSIBLE", "PARTIAL_APPLY",
             "IN_DOUBT", "UNPREDICTED_CALL", "UNSUPPORTED"
           ]
@@ -104,7 +113,8 @@
       "required": ["key", "mode"],
       "properties": {
         "key": { "type": "string", "pattern": "^(\\*$|(addr|cfg|real):.+)" },
-        "mode": { "enum": ["r", "c", "w"] }
+        "mode": { "enum": ["r", "c", "w"] },
+        "reason": { "type": "string", "description": "For humans." }
       }
     }
   }

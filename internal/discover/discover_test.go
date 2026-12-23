@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -72,6 +73,17 @@ func keys(claims []footprint.Claim) []string {
 
 func check(t *testing.T, in Input, wantWrites string, wantClaims ...string) {
 	t.Helper()
+	d, err := Diff(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Delta.Targets == nil {
+		in.Delta.Targets = d.Targets
+	}
+	if !slices.Equal(d.Targets, in.Delta.Targets) {
+		t.Errorf("targets = %q, the test assumes %q", d.Targets, in.Delta.Targets)
+	}
+	in.Delta.Exclusive = cmp.Or(in.Delta.Exclusive, d.Exclusive)
 	res, err := Footprint(in)
 	if err != nil {
 		t.Fatal(err)
@@ -108,27 +120,27 @@ func TestDiff(t *testing.T) {
 		{"dropping the pending change needs no apply", "", plan(noop("t.d", "t.e"))},
 	}
 	for _, tt := range tests {
-		d, err := Diff(base, tt.head)
+		d, err := Diff(Input{Base: base, Head: tt.head})
 		if err != nil || strings.Join(d.Targets, " ") != tt.want || d.Exclusive != "" {
 			t.Errorf("%s: %+v, %v", tt.name, d, err)
 		}
 	}
-	if d, _ := Diff(nil, plan(one(change("t.d", nil, d1)))); strings.Join(d.Targets, " ") != "t.d" {
+	if d, _ := Diff(Input{Head: plan(one(change("t.d", nil, d1)))}); strings.Join(d.Targets, " ") != "t.d" {
 		t.Errorf("no base: %+v", d)
 	}
 	moved := noop("t.new")[0]
 	moved.PreviousAddress = "t.old"
-	if d, _ := Diff(base, plan(one(moved))); d.Exclusive == "" {
+	if d, _ := Diff(Input{Base: base, Head: plan(one(moved))}); d.Exclusive == "" {
 		t.Error("a pending move must be exclusive")
 	}
 	data := change("data.t.x", nil, d1)
 	data.Mode, data.Change.Actions = tfjson.DataResourceMode, tfjson.Actions{tfjson.ActionRead}
-	if d, _ := Diff(base, plan(one(data))); len(d.Targets) != 0 {
+	if d, _ := Diff(Input{Base: base, Head: plan(one(data))}); len(d.Targets) != 0 {
 		t.Errorf("a data source is not a write: %+v", d)
 	}
 	strange := change("t.d", old, d1)
 	strange.Change.Actions = tfjson.Actions{"invent"}
-	if _, err := Diff(base, plan(one(strange))); err == nil {
+	if _, err := Diff(Input{Base: base, Head: plan(one(strange))}); err == nil {
 		t.Error("an unknown action was accepted")
 	}
 }
@@ -282,7 +294,6 @@ func TestFootprintExclusive(t *testing.T) {
 		"unknown block":   in(config(t, "main.tf", skew+`future "x" {}`)),
 		"JSON syntax":     in(config(t, "main.tf", skew, "more.tf.json", "{}")),
 		"lock file":       in(base, ".terraform.lock.hcl"),
-		"pending move":    {Base: plan(), Head: plan(), Delta: Delta{Exclusive: "t.a moves to t.b"}, BaseConfig: base, HeadConfig: base},
 	} {
 		t.Run(name, func(t *testing.T) { check(t, input, "", "w *") })
 	}
