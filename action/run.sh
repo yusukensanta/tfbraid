@@ -87,6 +87,10 @@ case $cmd in
     args+=(-pr "$pr")
     [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
     ;;
+  status)
+    # Without a coordinator, tfbraid takes it from the backend of the root module.
+    args+=(-dir "$dir")
+    ;;
 esac
 
 echo "tfbraid: engine $engine"

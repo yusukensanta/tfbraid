@@ -1,0 +1,263 @@
+package config
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestParse(t *testing.T) {
+	with := func(change func(*File)) File {
+		f := Defaults()
+		change(&f)
+		return f
+	}
+	tests := []struct {
+		name, in string
+		want     File
+		err      string // part of the error; "" for none
+	}{
+		{"no content", "", Defaults(), ""},
+		{"comments only", "# nothing yet\n", Defaults(), ""},
+		{"an empty document", "---\n", Defaults(), ""},
+		{"the defaults written out", "version: 1\nengine: auto\ncoordinator: auto\napply_on: pr\nmode: aggressive\nproxy: off\nallow_untested_engine: false\n", Defaults(), ""},
+		{"quoted values", "version: \"1\"\nproxy: \"off\"\nengine: 'tofu'\n", with(func(f *File) { f.Engine = "tofu" }), ""},
+		{"engine terraform", "engine: terraform", with(func(f *File) { f.Engine = "terraform" }), ""},
+		{"engine tofu", "engine: tofu", with(func(f *File) { f.Engine = "tofu" }), ""},
+		{"coordinator s3", "coordinator: s3://bucket/tfbraid/v1/prod", with(func(f *File) { f.Coordinator = "s3://bucket/tfbraid/v1/prod" }), ""},
+		{"coordinator sqlite", "coordinator: sqlite:/var/lib/tfbraid/log.db", with(func(f *File) { f.Coordinator = "sqlite:/var/lib/tfbraid/log.db" }), ""},
+		{"untested engines allowed", "allow_untested_engine: true", with(func(f *File) { f.AllowUntestedEngine = true }), ""},
+
+		{"an unknown field", "engine: tofu\nengin: tofu\n", File{}, `line 2: unknown field "engin"`},
+		{"an unknown field with a list", "policies: [a, b]", File{}, `unknown field "policies"`},
+		{"a field twice", "engine: tofu\nengine: terraform\n", File{}, `line 2: field "engine" is set twice`},
+		{"version 2", "version: 2", File{}, `version: "2" is not supported`},
+		{"version as text", "version: one", File{}, `version: "one" is not supported`},
+		{"an engine that is a path", "engine: /usr/bin/tofu", File{}, `engine: "/usr/bin/tofu" is not one of terraform, tofu, auto`},
+		{"an engine without a value", "engine:", File{}, "engine: want one value"},
+		{"an engine that is a list", "engine: [tofu]", File{}, "engine: want one value"},
+		{"a coordinator by kind only", "coordinator: s3", File{}, `coordinator: "s3": want s3://bucket/prefix or sqlite:path, or auto`},
+		{"a coordinator of an unknown kind", "coordinator: redis://host", File{}, "want s3://bucket/prefix"},
+		{"an s3 coordinator without a bucket", "coordinator: s3://", File{}, "want s3://bucket/prefix"},
+		{"a sqlite coordinator without a path", "coordinator: 'sqlite:'", File{}, "want s3://bucket/prefix"},
+		{"apply_on merge", "apply_on: merge", File{}, `apply_on: "merge" is not built yet`},
+		{"apply_on unknown", "apply_on: push", File{}, `apply_on: "push" is not one of pr, merge`},
+		{"mode strict", "mode: strict", File{}, `mode: "strict" is not built yet`},
+		{"mode unknown", "mode: careful", File{}, `mode: "careful" is not one of aggressive, strict`},
+		{"proxy observe", "proxy: observe", File{}, `proxy: "observe" is not built yet`},
+		{"proxy enforce", "proxy: enforce", File{}, `proxy: "enforce" is not built yet`},
+		{"proxy as a boolean", "proxy: false", File{}, `proxy: "false" is not one of off, observe, enforce`},
+		{"allow_untested_engine as a word", "allow_untested_engine: yes", File{}, `allow_untested_engine: "yes" is not true or false`},
+		{"allow_untested_engine as text", "allow_untested_engine: \"true\"", File{}, "is not true or false"},
+		{"a list", "- engine: tofu", File{}, "want fields"},
+		{"text", "tofu", File{}, "want fields"},
+		{"two documents", "engine: tofu\n---\nengine: terraform\n", File{}, "want one YAML document"},
+		{"not YAML", "engine: [", File{}, "yaml:"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Parse([]byte(tt.in))
+			switch {
+			case tt.err == "" && err != nil:
+				t.Fatalf("Parse: %v", err)
+			case tt.err == "":
+				if got != tt.want {
+					t.Errorf("Parse = %+v, want %+v", got, tt.want)
+				}
+			case err == nil || !strings.Contains(err.Error(), tt.err):
+				t.Errorf("Parse: error %v, want one with %q", err, tt.err)
+			}
+		})
+	}
+}
+
+func TestResolve(t *testing.T) {
+	yes, no := true, false
+	file := func(engine, coordinator string, untested bool) File {
+		f := Defaults()
+		f.Engine, f.Coordinator, f.AllowUntestedEngine = engine, coordinator, untested
+		return f
+	}
+	tests := []struct {
+		name string
+		file File
+		opt  Options
+		env  map[string]string
+		want Settings
+	}{
+		{"nothing set: the defaults", Defaults(), Options{}, nil, Settings{}},
+		{"a file made of nothing", File{}, Options{}, nil, Settings{}},
+		{"the file wins over the default", file("tofu", "s3://file/p", true), Options{}, nil,
+			Settings{Engine: "tofu", Coordinator: "s3://file/p", AllowUntestedEngine: true}},
+		{"the environment wins over the file", file("tofu", "s3://file/p", false), Options{},
+			map[string]string{"TFBRAID_ENGINE": "/env/terraform", "TFBRAID_COORDINATOR": "s3://env/p"},
+			Settings{Engine: "/env/terraform", Coordinator: "s3://env/p"}},
+		{"the environment wins over the default", Defaults(), Options{},
+			map[string]string{"TFBRAID_ENGINE": "/env/terraform", "TFBRAID_COORDINATOR": "s3://env/p"},
+			Settings{Engine: "/env/terraform", Coordinator: "s3://env/p"}},
+		{"an option wins over the environment and the file", file("tofu", "s3://file/p", false),
+			Options{Engine: "/opt/tofu", Coordinator: "sqlite:opt.db"},
+			map[string]string{"TFBRAID_ENGINE": "/env/terraform", "TFBRAID_COORDINATOR": "s3://env/p"},
+			Settings{Engine: "/opt/tofu", Coordinator: "sqlite:opt.db"}},
+		{"an option wins over the file", file("tofu", "s3://file/p", false),
+			Options{Engine: "/opt/tofu", Coordinator: "sqlite:opt.db"}, nil,
+			Settings{Engine: "/opt/tofu", Coordinator: "sqlite:opt.db"}},
+		{"each setting on its own: engine by option, coordinator by file", file("tofu", "s3://file/p", false),
+			Options{Engine: "/opt/tofu"}, nil, Settings{Engine: "/opt/tofu", Coordinator: "s3://file/p"}},
+		{"each setting on its own: engine by file, coordinator by environment", file("tofu", "s3://file/p", false),
+			Options{}, map[string]string{"TFBRAID_COORDINATOR": "s3://env/p"}, Settings{Engine: "tofu", Coordinator: "s3://env/p"}},
+		{"an option says the default against the file", file("tofu", "s3://file/p", true),
+			Options{Engine: "auto", Coordinator: "auto", AllowUntestedEngine: &no}, nil, Settings{}},
+		{"an option says the default against the environment", Defaults(), Options{Engine: "auto", Coordinator: "auto"},
+			map[string]string{"TFBRAID_ENGINE": "/env/terraform", "TFBRAID_COORDINATOR": "s3://env/p"}, Settings{}},
+		{"the environment says the default against the file", file("tofu", "s3://file/p", false), Options{},
+			map[string]string{"TFBRAID_ENGINE": "auto", "TFBRAID_COORDINATOR": "auto"}, Settings{}},
+		{"an option allows untested engines against the file", Defaults(), Options{AllowUntestedEngine: &yes}, nil,
+			Settings{AllowUntestedEngine: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Resolve(tt.file, tt.opt, func(name string) string { return tt.env[name] })
+			if got != tt.want {
+				t.Errorf("Resolve = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCheckRunner(t *testing.T) {
+	hosted := map[string]string{"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
+	with := func(name, value string) map[string]string {
+		env := map[string]string{name: value}
+		for k, v := range hosted {
+			if _, set := env[k]; !set {
+				env[k] = v
+			}
+		}
+		return env
+	}
+	tests := []struct {
+		name    string
+		where   string
+		env     map[string]string
+		refused bool
+	}{
+		{"SQLite on a hosted runner", "sqlite:/tmp/log.db", hosted, true},
+		{"SQLite by a relative path on a hosted runner", "sqlite:.terraform/tfbraid.db", hosted, true},
+		{"SQLite on a hosted runner, one job", "sqlite:/tmp/log.db", with("TFBRAID_ALLOW_LOCAL_COORDINATOR", "1"), false},
+		{"SQLite on a hosted runner, the way out misspelt", "sqlite:/tmp/log.db", with("TFBRAID_ALLOW_LOCAL_COORDINATOR", "true"), true},
+		{"S3 on a hosted runner", "s3://bucket/prefix", hosted, false},
+		{"no coordinator on a hosted runner", "", hosted, false},
+		{"SQLite on a self-hosted runner", "sqlite:/tmp/log.db", with("RUNNER_ENVIRONMENT", "self-hosted"), false},
+		{"SQLite outside GitHub Actions", "sqlite:/tmp/log.db", nil, false},
+		{"SQLite in another CI that sets the runner variable", "sqlite:/tmp/log.db", with("GITHUB_ACTIONS", ""), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := CheckRunner(tt.where, func(name string) string { return tt.env[name] })
+			if (err != nil) != tt.refused {
+				t.Fatalf("CheckRunner = %v, want refused %t", err, tt.refused)
+			}
+			// The error must name the way out and the alternative.
+			if err != nil && (!strings.Contains(err.Error(), "TFBRAID_ALLOW_LOCAL_COORDINATOR=1") || !strings.Contains(err.Error(), "s3://")) {
+				t.Errorf("CheckRunner = %v", err)
+			}
+		})
+	}
+}
+
+func TestDerive(t *testing.T) {
+	local := "sqlite:" + filepath.Join("envs", "prod", ".terraform", "tfbraid.db")
+	// backend is a terraform block with a backend block of the given lines.
+	backend := func(kind string, lines ...string) string {
+		return "terraform {\n  backend \"" + kind + "\" {\n" + strings.Join(lines, "\n") + "\n  }\n}\n"
+	}
+	tf := func(src string) map[string][]byte { return map[string][]byte{"main.tf": []byte(src)} }
+	tests := []struct {
+		name  string
+		files map[string][]byte
+		want  string
+		err   string
+	}{
+		{"s3 with a literal bucket and key",
+			tf(`terraform {
+  required_version = ">= 1.6"
+  backend "s3" {
+    bucket = "my-state"
+    key    = "prod/network/terraform.tfstate"
+    region = "eu-west-1"
+  }
+}
+resource "terraform_data" "a" {}`), "s3://my-state/tfbraid/v1/prod/network/terraform", ""},
+		{"s3 with a key that has no suffix", tf(backend("s3", `bucket = "b"`, `key = "state/prod"`)), "s3://b/tfbraid/v1/state/prod", ""},
+		{"s3 in a second terraform block of another file", map[string][]byte{
+			"main.tf":     []byte(`terraform { required_version = ">= 1.6" }`),
+			"backend.tf":  []byte(backend("s3", `bucket = "b"`, `key = "k.tfstate"`)),
+			"versions.tf": []byte("terraform {\n  required_providers {\n    aws = { source = \"hashicorp/aws\" }\n  }\n}\n"),
+		}, "s3://b/tfbraid/v1/k", ""},
+		{"s3 in JSON syntax", map[string][]byte{
+			"backend.tf.json": []byte(`{"terraform": {"backend": {"s3": {"bucket": "b", "key": "k.tfstate"}}}}`),
+		}, "s3://b/tfbraid/v1/k", ""},
+		{"s3 in a .tofu file", map[string][]byte{
+			"backend.tofu": []byte(backend("s3", `bucket = "b"`, `key = "k.tfstate"`)),
+		}, "s3://b/tfbraid/v1/k", ""},
+		{"local backend", tf(backend("local")), local, ""},
+		{"no backend block", tf(`resource "terraform_data" "a" {}`), local, ""},
+		{"no backend block, with a terraform block", tf(`terraform { required_version = ">= 1.6" }`), local, ""},
+
+		// Partial configuration: the rest comes with -backend-config.
+		{"s3 without a bucket", tf(backend("s3", `key = "k.tfstate"`)), "", `does not set "bucket"`},
+		{"s3 without a key", tf(backend("s3", `bucket = "b"`)), "", `does not set "key"`},
+		{"s3 with nothing", tf(backend("s3")), "", `does not set "bucket"`},
+		{"s3 with a variable for the bucket", tf(backend("s3", `bucket = var.state_bucket`, `key = "k.tfstate"`)), "",
+			`"bucket" of the s3 backend is not a literal string`},
+		{"s3 with a template for the key", tf(backend("s3", `bucket = "b"`, `key = "${var.env}/terraform.tfstate"`)), "",
+			`"key" of the s3 backend is not a literal string`},
+		{"s3 with a function for the key", tf(backend("s3", `bucket = "b"`, `key = lower("K")`)), "",
+			`"key" of the s3 backend is not a literal string`},
+		{"s3 with a template in JSON syntax", map[string][]byte{
+			"backend.tf.json": []byte(`{"terraform": {"backend": {"s3": {"bucket": "${var.b}", "key": "k"}}}}`),
+		}, "", `"bucket" of the s3 backend is not a literal string`},
+		{"s3 with a number for the key", tf(backend("s3", `bucket = "b"`, `key = 1`)), "", "not a literal string"},
+		{"s3 with an empty bucket", tf(backend("s3", `bucket = ""`, `key = "k"`)), "", "not a literal string"},
+		{"s3 with a key that is only the suffix", tf(backend("s3", `bucket = "b"`, `key = ".tfstate"`)), "", "no place for a coordinator"},
+		{"another backend", tf(backend("gcs", `bucket = "b"`)), "", `no coordinator for the backend "gcs"`},
+		{"a cloud block", tf("terraform {\n  cloud {\n    organization = \"o\"\n  }\n}\n"), "", "cloud block"},
+		{"local backend with a path", tf(backend("local", `path = "/srv/state/terraform.tfstate"`)), "", `sets "path"`},
+		{"local backend with a workspace directory", tf(backend("local", `workspace_dir = "/srv/state"`)), "", `sets "workspace_dir"`},
+		{"two backend blocks", map[string][]byte{
+			"backend.tf":          []byte(backend("s3")),
+			"backend_override.tf": []byte(backend("local")),
+		}, "", "more than one backend block (backend.tf and backend_override.tf)"},
+		{"a file that does not parse", tf(`terraform { backend "s3" {`), "", "main.tf does not parse"},
+		{"a backend without a type", tf("terraform {\n  backend {\n  }\n}\n"), "", "main.tf:"},
+		{"no configuration", nil, "", "no configuration at that commit"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Derive(tt.files, filepath.Join("envs", "prod"))
+			switch {
+			case tt.err == "" && err != nil:
+				t.Fatalf("Derive: %v", err)
+			case tt.err == "":
+				if got != tt.want {
+					t.Errorf("Derive = %q, want %q", got, tt.want)
+				}
+			case err == nil || !strings.Contains(err.Error(), tt.err) || got != "":
+				t.Errorf("Derive = %q, %v, want an error with %q", got, err, tt.err)
+			}
+		})
+	}
+}
+
+func TestIsConfiguration(t *testing.T) {
+	for name, want := range map[string]bool{
+		"main.tf": true, "main.tofu": true, "main.tf.json": true, "main.tofu.json": true, "backend_override.tf": true,
+		".main.tf": false, "#main.tf#": false, "main.tf~": false, "main.tfvars": false, "README.md": false, "tf": false,
+		"terraform.tfstate": false, "data.json": false,
+	} {
+		if got := IsConfiguration(name); got != want {
+			t.Errorf("IsConfiguration(%q) = %t, want %t", name, got, want)
+		}
+	}
+}

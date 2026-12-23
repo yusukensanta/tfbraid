@@ -97,6 +97,9 @@ jobs:
           echo 'resource "terraform_data" "a" { input = "1" }' > main.tf
           git commit -q -a -m change
           echo "TFBRAID_COORDINATOR=sqlite:$RUNNER_TEMP/log.db" >> "$GITHUB_ENV"
+          # tfbraid refuses a SQLite coordinator on a hosted runner, where every
+          # job is a new machine. Here one job runs every command.
+          echo "TFBRAID_ALLOW_LOCAL_COORDINATOR=1" >> "$GITHUB_ENV"
       - id: plan
         uses: ./
         with:

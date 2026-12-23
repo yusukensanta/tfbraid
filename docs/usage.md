@@ -40,6 +40,9 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    tfbraid plan -base origin/main -coordinator s3://my-bucket/tfbraid/v1/prod -pr owner/repo#12
    ```
 
+   `-coordinator` can be left out in every command when the repository names it
+   or it follows from the backend: see [the coordinator](#the-coordinator).
+
    It prints what the change would do and a plan digest. Exit code 3 means that
    another transaction is in the way; the report says which and what can be
    done. Nothing is reserved.
@@ -80,6 +83,64 @@ Processes find each other through the coordinator.
 
 The state bucket with its own prefix is a good place. Plan needs read access
 only. Do not expire objects under the prefix.
+
+Without `-coordinator`, `TFBRAID_COORDINATOR`, and `coordinator` in the file
+below, tfbraid puts the coordinator beside the state. It reads the backend block
+of the root module on the base branch:
+
+| Backend block | Coordinator |
+|---|---|
+| `s3` with `bucket` and `key` written out | `s3://<bucket>/tfbraid/v1/<key without .tfstate>` |
+| `local`, or none | `sqlite:<root module>/.terraform/tfbraid.db` |
+| anything else | none: set `coordinator` |
+
+"Anything else" includes a bucket or key that comes from `-backend-config` or a
+variable, a `local` backend with a `path`, and a root module that the base
+branch does not have yet. Apply, land, recover, and status then stop and say so;
+plan goes on without a forecast. The S3 coordinator is opened with the region
+and credentials of the environment, not with those of the backend block. All
+workspaces of a root module get the same coordinator: if you use workspaces,
+give each its own with `-coordinator`.
+
+On a runner that GitHub hosts, every job is a new machine, so a SQLite
+coordinator would be empty in every job. Apply, land, and recover refuse it
+there, and plan and status warn. If one job runs every tfbraid command, set
+`TFBRAID_ALLOW_LOCAL_COORDINATOR=1`.
+
+## Settings in the repository
+
+Settings that every job shares go into `.tfbraid/config.yaml` at the top of the
+repository. Every field is optional:
+
+```yaml
+version: 1
+engine: tofu                                  # terraform | tofu | auto
+coordinator: s3://my-bucket/tfbraid/v1/prod   # or sqlite:/path/to/log.db, or auto
+allow_untested_engine: false
+```
+
+- `engine`: `terraform` or `tofu`, as found in `PATH`. `auto`, the default,
+  takes `terraform` if it is installed, else `tofu`.
+- `coordinator`: as `-coordinator` takes it. `auto`, the default, is described
+  above.
+- `allow_untested_engine`: what `-allow-untested-engine` sets.
+- `apply_on`, `mode`, and `proxy` exist with one value each (`pr`, `aggressive`,
+  `off`). Their other values are refused as not built yet.
+
+An unknown field or another `version` is an error.
+
+**The file counts as it is on the base branch.** Plan and apply read it from
+the commit `-base`, never from the pull request or the work tree, so a pull
+request cannot change the checks that apply to itself. A change to the file
+takes effect when it is merged. Land, status, and recover read it from `HEAD`:
+run them in a checkout of the base branch. One consequence: a pull request that
+changes `coordinator` is applied with the old one, so land it with
+`-coordinator` and the old value.
+
+What wins: an option, then `TFBRAID_ENGINE` and `TFBRAID_COORDINATOR`, then the
+file, then the default. `auto` can be given at every level. The GitHub Action
+finds the engine itself and passes it as an option, so there the file's `engine`
+has no effect: use the input `engine`.
 
 ## Rules to keep
 
@@ -167,7 +228,8 @@ replaces a Go version set up earlier in the job.
 |---|---|---|
 | `command` | all | `plan`, `apply`, `land`, or `status` |
 | `working-directory` | all | the root module, default `.` |
-| `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR` |
+| `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
+| `engine` | plan, apply, land | the binary; default: `terraform` or `tofu`, whichever is installed |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
 | `digest` | apply | the plan digest that was approved |
 | `auto-approve` | apply | `true` applies whatever the plan is |

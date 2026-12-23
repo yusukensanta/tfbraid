@@ -10,12 +10,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	s3coord "github.com/yusukensanta/tfbraid/internal/coord/s3"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
@@ -32,6 +34,8 @@ type command struct {
 	where          *string
 	asJSON         *bool
 	markdown       *string
+	// underived says why no coordinator follows from the backend.
+	underived error
 }
 
 func newCommand(name, usage string, stdout, stderr io.Writer) *command {
@@ -41,8 +45,8 @@ func newCommand(name, usage string, stdout, stderr io.Writer) *command {
 		fmt.Fprintf(stderr, "Usage:\n  tfbraid %s\n\nOptions:\n", usage)
 		c.flags.PrintDefaults()
 	}
-	c.where = c.flags.String("coordinator", os.Getenv("TFBRAID_COORDINATOR"),
-		"where transactions are registered: s3://bucket/prefix or sqlite:`path` (default: $TFBRAID_COORDINATOR)")
+	c.where = c.flags.String("coordinator", "",
+		"where transactions are registered: s3://bucket/prefix or sqlite:`path` (default: $TFBRAID_COORDINATOR, else "+config.Path+" of the base branch, else beside the state)")
 	c.asJSON = c.flags.Bool("json", false, "print the report as JSON (docs/spec/report.schema.json)")
 	c.markdown = c.flags.String("markdown", "", "also write the report as a pull request comment to `file`")
 	return c
@@ -63,7 +67,64 @@ func (c *command) change(opt *tx.PlanOptions) {
 }
 
 func (c *command) engine(binary *string) {
-	c.flags.StringVar(binary, "engine", os.Getenv("TFBRAID_ENGINE"), "terraform or tofu `binary` (default: $TFBRAID_ENGINE, else whichever is installed)")
+	c.flags.StringVar(binary, "engine", "", "terraform or tofu `binary` (default: $TFBRAID_ENGINE, else "+config.Path+" of the base branch, else whichever is installed)")
+}
+
+// configure settles what the options leave open: the environment, then
+// .tfbraid/config.yaml, then the defaults (DESIGN.md 13.11). The file is read
+// from the commit rev of the repository that dir is in, never from the work
+// tree: a pull request must not choose its own checks (13.10). engine and
+// untested are the options -engine and -allow-untested-engine of a command
+// that has them.
+func (c *command) configure(ctx context.Context, dir, rev string, engine *string, untested *bool) error {
+	file, commit, err := config.Load(ctx, dir, rev)
+	switch {
+	case errors.Is(err, config.ErrNoRepository):
+		// Nothing to read. A command that needs the repository says so itself.
+	case c.name == "status" && errors.Is(err, exec.ErrNotFound):
+		// status needs git for nothing else.
+	case err != nil:
+		return err
+	}
+	opt := config.Options{Coordinator: *c.where}
+	if engine != nil {
+		opt.Engine = *engine
+	}
+	// Given, even with the value of the default, an option wins over the file.
+	c.flags.Visit(func(f *flag.Flag) {
+		if f.Name == "allow-untested-engine" {
+			opt.AllowUntestedEngine = untested
+		}
+	})
+	set := config.Resolve(file, opt, os.Getenv)
+	derived := set.Coordinator == ""
+	if derived {
+		if set.Coordinator, err = commit.Coordinator(ctx); err != nil {
+			c.underived = err
+		}
+	}
+	if err := config.CheckRunner(set.Coordinator, os.Getenv); err != nil {
+		// A plan and a list reserve nothing, so they only mislead.
+		if c.name != "plan" && c.name != "status" {
+			return err
+		}
+		fmt.Fprintf(c.stderr, "tfbraid %s: warning: %v\n", c.name, err)
+	}
+	if path, local := strings.CutPrefix(set.Coordinator, "sqlite:"); derived && local {
+		// The file is in .terraform, which an engine only makes when it has
+		// something of its own to put there.
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+	}
+	*c.where = set.Coordinator
+	if engine != nil {
+		*engine = defaultEngine(set.Engine)
+	}
+	if untested != nil {
+		*untested = set.AllowUntestedEngine
+	}
+	return nil
 }
 
 func defaultEngine(binary string) string {
@@ -134,14 +195,15 @@ func (c *command) coordinator(ctx context.Context, readOnly, required bool) (coo
 	scheme, rest, _ := strings.Cut(where, ":")
 	switch {
 	case where == "" && required:
-		return nil, errors.New("-coordinator is required: s3://bucket/prefix or sqlite:path")
+		return nil, fmt.Errorf("-coordinator is required: s3://bucket/prefix or sqlite:path, here or as \"coordinator\" in %s of the base branch. None follows from the backend: %w", config.Path, c.underived)
 	case where == "":
+		fmt.Fprintf(c.stderr, "tfbraid %s: no coordinator, so no conflicts are forecast. None follows from the backend: %v\n", c.name, c.underived)
 		return nil, nil
 	case scheme == "sqlite" && rest != "":
 		return sqlite.Open(ctx, rest)
 	case scheme == "s3" && strings.HasPrefix(rest, "//"):
 		bucket, prefix, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
-		cfg, err := config.LoadDefaultConfig(ctx)
+		cfg, err := awsconfig.LoadDefaultConfig(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -161,7 +223,6 @@ func checkChange(opt *tx.PlanOptions) error {
 	if opt.Base == "" {
 		return errors.New("-base is required: the commit of the base branch, such as origin/main")
 	}
-	opt.Engine = defaultEngine(opt.Engine)
 	return nil
 }
 
@@ -177,6 +238,9 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 	c.change(&opt)
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
 		if err := checkChange(&opt); err != nil {
+			return report.Report{}, err
+		}
+		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}
 		store, err := c.coordinator(ctx, true, false)
@@ -227,6 +291,9 @@ request. Until then no other change can touch what this one wrote.`, stdout, std
 		if opt.Digest == "" && !opt.AutoApprove {
 			return report.Report{}, errors.New("give the approved plan with -digest, or -auto-approve")
 		}
+		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
+			return report.Report{}, err
+		}
 		store, err := c.coordinator(ctx, false, true)
 		if err != nil {
 			return report.Report{}, err
@@ -255,7 +322,9 @@ root module, checked out at the base branch with the merge.`, stdout, stderr)
 		if opt.TxID == "" && opt.PRRef == "" {
 			return report.Report{}, errors.New("name the transaction, or its pull request with -pr")
 		}
-		opt.Engine = defaultEngine(opt.Engine)
+		if err := c.configure(ctx, opt.Dir, "HEAD", &opt.Engine, nil); err != nil {
+			return report.Report{}, err
+		}
 		store, err := c.coordinator(ctx, false, true)
 		if err != nil {
 			return report.Report{}, err
@@ -270,7 +339,11 @@ func status(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := newCommand("status", `status [options]
 
 Lists the transactions that hold a reservation or wait for one.`, stdout, stderr)
+	dir := c.flags.String("dir", ".", "root module `directory`: without -coordinator, its repository and backend say where the coordinator is")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
+		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {
+			return report.Report{}, err
+		}
 		store, err := c.coordinator(ctx, true, true)
 		if err != nil {
 			return report.Report{}, err
@@ -301,7 +374,9 @@ in the repository.`, stdout, stderr)
 			return report.Report{}, errors.New("name the transaction")
 		}
 		opt.TxID = rest[0]
-		opt.Engine = defaultEngine(opt.Engine)
+		if err := c.configure(ctx, opt.Dir, "HEAD", &opt.Engine, nil); err != nil {
+			return report.Report{}, err
+		}
 		store, err := c.coordinator(ctx, false, true)
 		if err != nil {
 			return report.Report{}, err

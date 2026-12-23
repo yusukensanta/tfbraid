@@ -858,7 +858,7 @@ The SQLite implementation came first, S3 second; Postgres follows in Phase 2.
 **Versions.** Terraform >= 1.6 and OpenTofu >= 1.6. CI runs the assumption checks
 and contract tests on 1.6 and the three newest minors of each. An untested newer
 version warns on `plan` and is refused on `apply` unless
-`-allow-untested-engine` is given. Merging refuses any state whose `version` is not
+`-allow-untested-engine` is given or the file (13.11) sets `allow_untested_engine`. Merging refuses any state whose `version` is not
 4. HCP Terraform remote execution is not supported in v1: the plan must run where
 tfbraid runs. A configuration with a `cloud` block is refused as unsupported, and
 so is one with an OpenTofu `encryption` block (7).
@@ -989,7 +989,7 @@ and unknown types exclusive per type. A person switches it back.
 |---|---|
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
-| PR weakens its own checks | `.tfbraid/` is read from the base branch |
+| PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
 | Secrets in log or reports | No attribute values stored; paths and keyed digests only. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
 | Secrets in saved plan or private state | Runner-local, mode 0600, deleted at exit; never uploaded as an artifact |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
@@ -1011,8 +1011,10 @@ and unknown types exclusive per type. A person switches it back.
 
 `tfbraid plan` plans the commit `-head` merged into `-base`, in the root module
 `-dir`, which must be initialized because the state is read through its backend.
-`-coordinator` is `s3://bucket/prefix` or `sqlite:path`; without it, the report
-has no forecast and no transaction. A plan job opens the coordinator read-only.
+`-coordinator` is `s3://bucket/prefix` or `sqlite:path`. If none is given and
+none follows from the backend (see below), the report has no forecast and no
+transaction, and a line on standard error says why. A plan job opens the
+coordinator read-only.
 `-json` prints the report, and `-markdown file` writes the pull request comment.
 Inputs that git does not track, such as an ignored `terraform.tfvars`, are not in
 the private workspace: pass them through the environment.
@@ -1042,21 +1044,81 @@ now.
 # .tfbraid/config.yaml — every field is optional
 version: 1
 engine: auto                 # terraform | tofu | auto
-coordinator: auto            # sqlite | s3 | gcs | azblob | postgres | auto
+coordinator: auto            # s3://bucket/prefix | sqlite:path | auto
 apply_on: pr                 # pr | merge
 mode: aggressive             # aggressive | strict
 proxy: off                   # off | observe | enforce
 allow_untested_engine: false
 ```
 
-`auto` picks object storage matching the state backend, and SQLite only for a
-local backend. In CI with separate runners, SQLite is refused.
+**The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
+that tfbraid does not know is an error that names it, and so is a `version`
+other than 1: whoever wrote the field expects something of it. `apply_on:
+merge`, `mode: strict`, and `proxy: observe` or `enforce` are refused as not
+built yet, for the same reason. A link in place of the file is refused.
+
+**Which commit.** The file is read from a commit with git, never from the work
+tree (13.10). For `plan` and `apply` the commit is `-base`. A change to the file
+therefore applies from its merge on, and not to the pull request that makes it.
+`land`, `status`, and `recover` have no base and read `HEAD` of the repository
+that `-dir` is in: run them in a checkout of the base branch, as `land` needs
+anyway. In a checkout of a pull request they read the file of that pull request.
+A pull request that changes `coordinator` is still applied with the old one, and
+lands with the new one after its merge, where its transaction is not: land it
+with `-coordinator` and the old value. Outside a git repository there is no
+file, and `status` also works without git.
+
+**Precedence.** An option, then the environment variable (`TFBRAID_ENGINE`,
+`TFBRAID_COORDINATOR`), then the file, then the default. `auto` is a value at
+every level, so `-engine auto` wins over a file that names an engine. An empty
+value counts as not given. `-allow-untested-engine` and
+`-allow-untested-engine=false` both win over the file. `-engine` and the
+variable take any binary; the file takes only the names `terraform` and `tofu`,
+which are looked up in `PATH`. With `auto` the engine is `terraform` if it is
+installed, else `tofu`. The GitHub Action looks for the engine itself and passes
+it as an option, so `engine` in the file has no effect there.
+
+**`coordinator: auto`** puts the coordinator beside the state. tfbraid reads the
+backend block of the root module at the same commit as the file:
+
+| Backend block | Coordinator |
+|---|---|
+| `s3` with `bucket` and `key` written out | `s3://<bucket>/tfbraid/v1/<key without .tfstate>` |
+| `local` without `path` and `workspace_dir`, or no backend block | `sqlite:<root module>/.terraform/tfbraid.db` |
+| anything else | none |
+
+Whatever is in doubt gives none, because a wrong guess is a coordinator that
+other jobs do not use, and then no change sees another: a `bucket` or `key` that
+is missing or not a literal string (partial configuration with
+`-backend-config`, or a variable in OpenTofu), another backend type, a `cloud`
+block, more than one backend block (an override file, or a `.tf` and a `.tofu`
+file), a configuration file that does not parse or is a link, a root module
+that the commit does not have, and a local backend whose state is not in the
+directory of the root module. With none, `apply`, `land`, `recover`, and
+`status` stop and say to set `coordinator`; `plan` goes on without a forecast.
+
+Limits of `auto`: the S3 coordinator is opened with the region and credentials
+of the environment, not with those that the backend block names. All workspaces
+of a root module get the same coordinator, so changes in different workspaces
+block each other where their addresses are the same; give each workspace its
+own with `-coordinator`.
+
+**SQLite on hosted runners.** tfbraid cannot see how a workflow is laid out. It
+can see a runner that GitHub hosts (`GITHUB_ACTIONS=true` and
+`RUNNER_ENVIRONMENT=github-hosted`), which is a new machine for every job: a
+SQLite file there is empty in every job, and every check would pass without
+meaning anything. So with a SQLite coordinator, given or derived, `apply`,
+`land`, and `recover` stop there with an error, and `plan` and `status` warn.
+A workflow that runs every tfbraid command in one job says so with
+`TFBRAID_ALLOW_LOCAL_COORDINATOR=1`. Self-hosted runners and other CI systems
+are not recognized: there the table of section 12 is for the user to follow.
 
 ### 13.12 Code layout
 
 | Package | Responsibility | Depends on |
 |---|---|---|
 | `cmd/tfbraid` | CLI | all |
+| `internal/config` | `.tfbraid/config.yaml` read from a commit, precedence of settings, coordinator from the backend block; pure but for the git calls | nothing |
 | `internal/footprint` | keys, modes, conflict function | nothing |
 | `internal/registry` | reservation, fairness, state transitions; pure | footprint |
 | `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |
