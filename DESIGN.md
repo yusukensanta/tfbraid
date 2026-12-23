@@ -761,6 +761,18 @@ output's dependencies. If the plan changes no resource, apply it to settle the
 output **[A8b, A8c]**. If it would change one, another transaction is still in
 flight and will settle the output when it lands. Then release.
 
+**Recover.** The private state of a lost process is gone, so `recover` works
+from the journal and from reality, and changes no real resource. In a private
+workspace with the configuration that was applied, it reads the written
+instances that the state knows again, which covers updates and deletes whether
+they finished or not; imports each object whose creation ended, by the ID in the
+journal; and commits the result like an apply. A creation without a recorded
+end, or an import that the provider refuses, is IN_DOUBT: the transaction stays
+QUARANTINED and a person decides. Otherwise it becomes COMMITTED if a plan of
+its writes has nothing left to do, and PARTIAL if a retry has to finish it.
+Recover takes the transaction over first, so that the lost process, should it
+only be slow, cannot record an end later.
+
 **Failure modes.**
 
 | Failure | Detected by | Result |
@@ -858,9 +870,11 @@ the private workspace: pass them through the environment.
 approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
 PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
 continued. `tfbraid land` takes a transaction or `-pr`, and runs in the root
-module at the base branch after the merge. `tfbraid recover <tx>` shows what the
-journal knows, and `-release` ends the transaction once a person has made sure
-that the state matches reality.
+module at the base branch after the merge. `tfbraid recover <tx>` brings the
+state up to date for a QUARANTINED transaction (13.7); `-show` only reports what
+the journal knows, and `-release` ends the transaction once a person has made
+sure that the state matches reality. `apply -lease` sets how long a process may
+be silent before it counts as lost.
 
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 (PARTIAL, QUARANTINED), 5 unsupported. 2 is unused because Terraform gives it

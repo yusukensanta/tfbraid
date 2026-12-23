@@ -74,6 +74,32 @@ jobs:
           "$AWS_ENDPOINT_URL/$TFBRAID_S3_TEST_BUCKET"
       - run: go test -race -count=3 -run TestRealStore -v ./internal/coord/s3
 
+  # The whole flow with a real provider, the AWS provider against an emulator:
+  # applies at the same time, a process killed during an apply, recover, retry,
+  # and land. The state and the coordinator are in S3, as in real use.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      moto:
+        image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+        ports:
+          - 127.0.0.1:5000:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ~1.17.0
+          terraform_wrapper: false
+      - run: e2e/aws.sh
+        env:
+          AWS_ENDPOINT_URL: http://127.0.0.1:5000
+
   # The action, called the way a user calls it, on a small repository of its
   # own: plan, apply what was planned, merge, land.
   action:
