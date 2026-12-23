@@ -189,8 +189,13 @@ func Tainted(data []byte, address string) (bool, error) {
 
 // Digests returns, for each address, a digest of the objects that a state has
 // there: the current one and deposed ones, in the order of the state. Two
-// states give the same digest for an address exactly if Same holds for it. An
-// address without an object has the empty digest.
+// states give the same digest for an address if Same holds for it. An address
+// without an object has the empty digest.
+//
+// The digest is of the content, not of the bytes: the order of the keys of an
+// object and the space between them do not count. An engine writes the whole
+// state file again whenever it saves it, and nothing promises that every
+// version writes an untouched instance byte for byte as it found it.
 //
 // The log is read more widely than the state, so the digest is keyed: without
 // the key nobody can test a guess of a value against it (DESIGN.md 13.10).
@@ -211,17 +216,28 @@ func Digests(data, key []byte, addresses []string) (map[string]string, error) {
 		}
 		sum := hmac.New(sha256.New, key)
 		for _, raw := range objects {
-			var compact bytes.Buffer
-			if err := json.Compact(&compact, raw); err != nil {
+			canonical, err := canonical(raw)
+			if err != nil {
 				return nil, fmt.Errorf("decode state: instance of %s: %w", address, err)
 			}
-			// Compact JSON has no line break, so this keeps objects apart.
-			compact.WriteByte('\n')
-			sum.Write(compact.Bytes())
+			// The canonical form has no line break, so this keeps objects apart.
+			sum.Write(append(canonical, '\n'))
 		}
 		out[address] = "hmac-sha256:" + hex.EncodeToString(sum.Sum(nil))
 	}
 	return out, nil
+}
+
+// canonical returns JSON in one form for one content: keys sorted, no space,
+// numbers as they were written.
+func canonical(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return json.Marshal(v) // maps are written with sorted keys
 }
 
 // Same reports whether two states have the same objects at the given addresses.

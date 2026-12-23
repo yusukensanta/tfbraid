@@ -160,17 +160,30 @@ func addresses(writes []discover.Write) []string {
 // Until this has succeeded nothing may be applied: the before-digests are
 // what a rollback is checked against (DESIGN.md 13.8), and after a crash only
 // the log has them.
-func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string, epoch int64, p *prepared) ([]coord.Write, error) {
+//
+// private are the digests of the same addresses in the private state as it is
+// now, before the apply. They differ from the before-digests where planning
+// read an object again (DESIGN.md 13.1 step 5), and they are what tells
+// afterwards whether the apply changed anything.
+func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string, epoch int64, p *prepared) (records []coord.Write, private map[string]string, err error) {
 	earlier, err := opt.Coordinator.Writes(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	before, err := state.Digests(p.snapshot, key, addresses(p.found.Writes))
+	written := addresses(p.found.Writes)
+	before, err := state.Digests(p.snapshot, key, written)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	records := planned(earlier, p.found.Writes, before)
-	return records, opt.Coordinator.RecordWrites(ctx, id, epoch, records)
+	ours, err := os.ReadFile(p.headState)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
+	}
+	if private, err = state.Digests(ours, key, written); err != nil {
+		return nil, nil, err
+	}
+	records = planned(earlier, p.found.Writes, before)
+	return records, private, opt.Coordinator.RecordWrites(ctx, id, epoch, records)
 }
 
 // recordOutcomes completes the records when the apply has ended, from the
@@ -178,17 +191,13 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 // happens here, so a failure is only a warning: the records then keep their
 // before-digests and have no outcome. That is also how it ends for a process
 // that lost the transaction: the epoch shuts it out, and recover records.
-func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, epoch int64, p *prepared, records []coord.Write, seen map[string]progress, succeeded bool) {
+func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, epoch int64, p *prepared, records []coord.Write, private map[string]string, seen map[string]progress, succeeded bool) {
 	err := func() error {
 		ours, err := os.ReadFile(p.headState)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		written := addresses(p.found.Writes)
-		before, err := state.Digests(p.snapshot, key, written)
-		if err != nil {
-			return err
-		}
 		after, err := state.Digests(ours, key, written)
 		if err != nil {
 			return err
@@ -202,7 +211,7 @@ func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id strin
 				continue // of an earlier attempt, and not touched by this one
 			}
 			records[i].AfterDigest = after[r.Address]
-			records[i].Outcome = outcome(r.Action, seen[r.Address], left, after[r.Address] != before[r.Address])
+			records[i].Outcome = outcome(r.Action, seen[r.Address], left, after[r.Address] != private[r.Address])
 		}
 		return opt.Coordinator.RecordWrites(ctx, id, epoch, records)
 	}()

@@ -537,6 +537,49 @@ func TestPlanAgainBringsBackWhatWasChangedOutside(t *testing.T) {
 	}
 }
 
+// Planning read a again and wrote what it found to the private state. The
+// apply then fails before it reaches a. The record must say that the write of
+// a was not started: that the private state differs from the snapshot is what
+// planning did, not the apply.
+func TestApplyAfterARepeatRecordsWhatItDidNotStart(t *testing.T) {
+	f := newFixture(t, ".", "", map[string]string{
+		"a.tf": `resource "terraform_data" "a" { input = "a0" }`,
+		"t.tf": `resource "terraform_data" "t" { input = "${terraform_data.a.output}-t0" }`,
+	})
+	f.branch("change", map[string]string{
+		"bad.tf": "resource \"terraform_data\" \"bad\" {\n  provisioner \"local-exec\" {\n    command = \"exit 1\"\n  }\n}",
+		"a.tf":   "resource \"terraform_data\" \"a\" {\n  input      = \"a0\"\n  depends_on = [terraform_data.bad]\n}",
+		"t.tf":   `resource "terraform_data" "t" { input = "${terraform_data.a.output}-t1" }`,
+	})
+	f.outside(map[string]map[string]string{"terraform_data.a": {"input": "other", "output": "other"}})
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	applied, err := Apply(ctx, ApplyOptions{
+		PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, Coordinator: c, PRRef: "o/r#change"},
+		Actor:       registry.Actor{Kind: "agent", Name: "test"}, AutoApprove: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.Transaction.Status != "PARTIAL" {
+		t.Fatalf("apply: %+v", applied)
+	}
+	records, err := c.Writes(ctx, applied.Transaction.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range records {
+		got = append(got, r.Address+" "+r.Outcome)
+	}
+	if want := "terraform_data.a not_started, terraform_data.bad failed, terraform_data.t not_started"; strings.Join(got, ", ") != want {
+		t.Errorf("outcomes: %s, want %s", strings.Join(got, ", "), want)
+	}
+}
+
 // A change that needs the whole state is not planned again: its plan with
 // refresh covers every resource, and its footprint is everything. The note
 // still says what was found changed.

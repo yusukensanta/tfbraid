@@ -412,3 +412,34 @@ func TestDigests(t *testing.T) {
 		t.Error("a state of another format was accepted")
 	}
 }
+
+// An engine writes the whole state again when it saves it. An instance that it
+// did not touch must keep its digest, however the engine orders its keys.
+func TestDigestsAreOfTheContent(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	state := func(instance string) []byte {
+		return []byte(`{"version":4,"serial":1,"lineage":"l","resources":[{"mode":"managed","type":"t","name":"a","provider":"p","instances":[` + instance + `]}]}`)
+	}
+	digest := func(instance string) string {
+		t.Helper()
+		got, err := Digests(state(instance), key, []string{"t.a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got["t.a"]
+	}
+	one := digest(`{"schema_version":0,"attributes":{"id":"1","size":10.50,"tags":{"b":"2","a":"1"}}}`)
+	if other := digest(`{ "attributes": {"tags": {"a": "1", "b": "2"}, "size": 10.50, "id": "1"}, "schema_version": 0 }`); other != one {
+		t.Error("the order of keys and the space between them changed the digest")
+	}
+	for name, instance := range map[string]string{
+		"a value":             `{"schema_version":0,"attributes":{"id":"2","size":10.50,"tags":{"b":"2","a":"1"}}}`,
+		"a number as written": `{"schema_version":0,"attributes":{"id":"1","size":10.5,"tags":{"b":"2","a":"1"}}}`,
+		"a key":               `{"schema_version":0,"attributes":{"id":"1","size":10.50,"tags":{"b":"2","c":"1"}}}`,
+		"the order of a list": `{"schema_version":0,"attributes":{"id":"1","size":10.50,"tags":{"b":"2","a":"1"}},"dependencies":["x"]}`,
+	} {
+		if digest(instance) == one {
+			t.Errorf("%s changed and the digest did not", name)
+		}
+	}
+}

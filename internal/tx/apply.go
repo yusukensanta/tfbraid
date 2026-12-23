@@ -177,7 +177,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 
 	// What will be written goes to the log first, with digests of what is
 	// there now: after a crash nothing else has them.
-	records, err := opt.recordPlanned(ctx, key, tx.ID, held.epoch, p)
+	records, private, err := opt.recordPlanned(ctx, key, tx.ID, held.epoch, p)
 	if err != nil {
 		held.giveUp()
 		status()
@@ -230,7 +230,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		}
 	}
 	crash("apply:pushed")
-	opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, seen, applyErr == nil)
+	opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, private, seen, applyErr == nil)
 
 	var foreign *state.ForeignWriteError
 	switch {
