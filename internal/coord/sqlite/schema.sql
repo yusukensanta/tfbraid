@@ -1,4 +1,4 @@
--- tfbraid transaction log, schema version 2 (DESIGN.md 13.3).
+-- tfbraid transaction log, schema version 3 (DESIGN.md 13.3).
 --
 -- registry holds the value that every decision is made on. The other tables are
 -- history for queries and audit, written in the same database transaction.
@@ -81,6 +81,7 @@ CREATE TABLE tx_events (
   at       TEXT NOT NULL,
   type     TEXT NOT NULL,
   address  TEXT,
+  action   TEXT,
   id_key   TEXT,
   id_value TEXT,
   PRIMARY KEY (tx_id, n)

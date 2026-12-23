@@ -3,7 +3,6 @@ package tx
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -131,7 +130,7 @@ func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
 	if err != nil {
 		return err
 	}
-	current, err := shared.StatePull(ctx)
+	current, err := pullState(ctx, shared)
 	if err != nil {
 		return err
 	}
@@ -193,93 +192,5 @@ func Status(ctx context.Context, c coord.Coordinator, now time.Time) (report.Rep
 		rep.Transactions = append(rep.Transactions, report.TxInfo{ID: t.TxID, Status: "WAITING", PRRef: t.PRRef, Since: t.Since})
 	}
 	slices.SortFunc(rep.Transactions, func(a, b report.TxInfo) int { return cmp.Compare(a.ID, b.ID) })
-	return rep, nil
-}
-
-// RecoverOptions says which transaction needs a decision.
-type RecoverOptions struct {
-	Coordinator coord.Coordinator
-	TxID        string
-	// Release ends the transaction and frees its footprint. It is for a person
-	// who has made sure that the state matches the real resources.
-	Release bool
-	Now     func() time.Time
-}
-
-// Recover shows what is known about a transaction that stopped part way, and
-// releases it on request. It does not repair anything by itself yet.
-func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
-	now := PlanOptions{Now: opt.Now}.now()
-	c := opt.Coordinator
-	var tx registry.Tx
-	// A dead process is only noticed when its lease is looked at.
-	_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
-		reg = registry.Expire(reg, now)
-		var err error
-		tx, err = find(reg, opt.TxID, "")
-		return reg, err
-	})
-	if err != nil {
-		return report.Report{}, err
-	}
-	rep := txReport("recover", now, tx)
-	if tx.Status != registry.Quarantined && tx.Status != registry.Partial {
-		return rep, fmt.Errorf("transaction %s is %s: there is nothing to recover. "+
-			"One that stops being renewed becomes QUARANTINED when its lease runs out, at %s",
-			tx.ID, tx.Status, tx.LeaseUntil.Format(time.RFC3339))
-	}
-	events, err := c.Events(ctx, tx.ID)
-	if err != nil {
-		return rep, err
-	}
-	var started, finished []string
-	for _, e := range events {
-		switch e.Type {
-		case "apply_start":
-			started = append(started, e.Address)
-		case "apply_complete":
-			finished = append(finished, e.Address)
-		}
-	}
-	doubt := slices.DeleteFunc(slices.Clone(started), func(a string) bool { return slices.Contains(finished, a) })
-	var never []string
-	for _, a := range writtenAddresses(tx) {
-		if !slices.Contains(started, a) {
-			never = append(never, a)
-		}
-	}
-	if !opt.Release {
-		rep.Result = report.NeedsAttention
-		rep.Findings = []report.Finding{{
-			Code: "IN_DOUBT", Blocking: true, Addresses: doubt,
-			Message: fmt.Sprintf("The transaction is %s. The log shows %d resources finished, %d not started, and the listed ones started without a recorded end: "+
-				"their real objects may or may not exist. Compare the real resources with the state, repair the state, and then release the transaction.",
-				tx.Status, len(finished), len(never)),
-			NextActions: []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-release", tx.ID}}},
-		}}
-		return rep, nil
-	}
-	_, err = coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
-		current, ok := reg.Find(tx.ID)
-		if !ok {
-			return reg, registry.ErrNotFound
-		}
-		epoch := current.Epoch
-		var err error
-		if current.Status == registry.Quarantined {
-			// Taking over shuts out the process that held it, should it still run.
-			if reg, epoch, err = registry.TakeOver(reg, tx.ID, now); err != nil {
-				return reg, err
-			}
-			if reg, err = registry.Advance(reg, tx.ID, epoch, registry.Partial, now, registry.DefaultOptions()); err != nil {
-				return reg, err
-			}
-		}
-		return registry.Advance(reg, tx.ID, epoch, registry.Landed, now, registry.DefaultOptions())
-	})
-	if err != nil && !errors.Is(err, registry.ErrNotFound) {
-		return rep, err
-	}
-	rep.Transaction.Status = string(registry.Landed)
 	return rep, nil
 }

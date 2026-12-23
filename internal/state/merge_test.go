@@ -209,6 +209,12 @@ func TestMergeErrors(t *testing.T) {
 			t.Errorf("Same(%s, %s) = %t, %v", tt.a, tt.b, got, err)
 		}
 	}
+	for address, want := range map[string]string{"t.a": "a1", "t.none": "", "t.d": "new"} {
+		got, found, err := Attribute(st(1, "t.a=a1", "t.d=new+old"), address, "v")
+		if err != nil || got != want || found != (want != "") {
+			t.Errorf("Attribute(%s) = %q, %t, %v", address, got, found, err)
+		}
+	}
 	addresses, err := Addresses(st(1, `module.m["x"].t.r=1`, "t.c[0]=1", "t.e=-"))
 	if err != nil || !slices.Equal(addresses, []string{`module.m["x"].t.r`, "t.c[0]"}) {
 		t.Errorf("%q %v", addresses, err)

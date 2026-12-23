@@ -297,6 +297,12 @@ func TestFootprintExclusive(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { check(t, input, "", "w *") })
 	}
+	// What is written is recorded beside the claim on everything.
+	update := change("t.u", attrs{"input": "0"}, attrs{"input": "1"})
+	withWrite := in(config(t, "main.tf", skew+`provider "aws" { region = "x" }`))
+	withWrite.Head, withWrite.Final = plan(one(update)), plan(one(update))
+	check(t, withWrite, "t.u update diff", "w *", "w addr:t.u input")
+
 	for name, input := range map[string]Input{
 		"check block":  in(config(t, "main.tf", skew+"check \"c\" {\n assert {\n condition = true\n error_message = \"m\"\n }\n}")),
 		"import block": in(config(t, "main.tf", skew+"import {\n to = t.u\n id = \"1\"\n}")),

@@ -26,7 +26,10 @@ import (
 var schema string
 
 // schemaVersion is stored in PRAGMA user_version.
-const schemaVersion = 2
+const schemaVersion = 3
+
+// migrations lead from an older schema version to the next one.
+var migrations = map[int]string{2: "ALTER TABLE tx_events ADD COLUMN action TEXT"}
 
 type store struct{ db *sql.DB }
 
@@ -79,6 +82,14 @@ func (s *store) init(ctx context.Context) error {
 		}
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&tables); err != nil {
 			return err
+		}
+		for ; migrations[version] != ""; version++ {
+			if _, err := tx.ExecContext(ctx, migrations[version]); err != nil {
+				return fmt.Errorf("migrate from schema version %d: %w", version, err)
+			}
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", version+1)); err != nil {
+				return err
+			}
 		}
 		switch {
 		case version == schemaVersion:
@@ -277,16 +288,16 @@ func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO tx_events (tx_id, n, at, type, address, id_key, id_value)
-			SELECT ?, coalesce(max(n), 0) + 1, ?, ?, ?, ?, ? FROM tx_events WHERE tx_id = ?`,
-			txID, stamp(e.At), e.Type, orNull(e.Address), orNull(e.IDKey), orNull(e.IDValue), txID)
+			INSERT INTO tx_events (tx_id, n, at, type, address, action, id_key, id_value)
+			SELECT ?, coalesce(max(n), 0) + 1, ?, ?, ?, ?, ?, ? FROM tx_events WHERE tx_id = ?`,
+			txID, stamp(e.At), e.Type, orNull(e.Address), orNull(e.Action), orNull(e.IDKey), orNull(e.IDValue), txID)
 		return err
 	})
 }
 
 func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT at, type, coalesce(address, ''), coalesce(id_key, ''), coalesce(id_value, '')
+		SELECT at, type, coalesce(address, ''), coalesce(action, ''), coalesce(id_key, ''), coalesce(id_value, '')
 		FROM tx_events WHERE tx_id = ? ORDER BY n`, txID)
 	if err != nil {
 		return nil, err
@@ -296,7 +307,7 @@ func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) 
 	for rows.Next() {
 		var e coord.Event
 		var at string
-		if err := rows.Scan(&at, &e.Type, &e.Address, &e.IDKey, &e.IDValue); err != nil {
+		if err := rows.Scan(&at, &e.Type, &e.Address, &e.Action, &e.IDKey, &e.IDValue); err != nil {
 			return nil, err
 		}
 		if e.At, err = time.Parse(time.RFC3339Nano, at); err != nil {

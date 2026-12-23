@@ -178,6 +178,37 @@ func TestOpenRefusesOtherFiles(t *testing.T) {
 	}
 }
 
+// A log that an older tfbraid made is brought up to date, with what it holds.
+func TestOpenMigrates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.db")
+	c := open(t, path)
+	if out, err := coordtest.Reserve(ctx, c, coordtest.Tx("A", "t.a"), time.Now()); err != nil || out != registry.Granted {
+		t.Fatal(out, err)
+	}
+	db := c.(*store).db
+	for _, statement := range []string{"ALTER TABLE tx_events DROP COLUMN action", "PRAGMA user_version = 2"} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec("INSERT INTO tx_events (tx_id, n, at, type, address) VALUES ('A', 1, ?, 'apply_start', 't.a')", stamp(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+
+	c = open(t, path)
+	if err := c.AppendEvent(ctx, "A", coord.Event{At: time.Now(), Type: "apply_complete", Address: "t.a", Action: "create"}); err != nil {
+		t.Fatal(err)
+	}
+	events, err := c.Events(ctx, "A")
+	if err != nil || len(events) != 2 || events[0].Action != "" || events[1].Action != "create" {
+		t.Errorf("events = %+v, %v", events, err)
+	}
+	if reg, _, err := c.Load(ctx); err != nil || len(reg.Txs) != 1 {
+		t.Errorf("registry = %+v, %v", reg, err)
+	}
+}
+
 func TestLoadRefusesNewerRegistryFormat(t *testing.T) {
 	c := open(t, filepath.Join(t.TempDir(), "log.db"))
 	if _, err := c.(*store).db.Exec(`UPDATE registry SET body = '{"version": 2}'`); err != nil {

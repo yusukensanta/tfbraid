@@ -37,6 +37,11 @@ type ApplyOptions struct {
 	// reserve; the zero values stand for the defaults.
 	Registry registry.Options
 	Poll     time.Duration
+
+	// died is for tests: it is called when the engine has ended and nothing is
+	// committed yet, and stands for the death of the process if it never
+	// returns.
+	died func()
 }
 
 // maxStale is how often a plan is made again because something landed while
@@ -179,11 +184,14 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			if e.Type == "apply_errored" {
 				failed = append(failed, e.Address)
 			}
-			event := coord.Event{At: opt.now(), Type: e.Type, Address: e.Address, IDKey: e.IDKey, IDValue: e.IDValue}
+			event := coord.Event{At: opt.now(), Type: e.Type, Address: e.Address, Action: e.Action, IDKey: e.IDKey, IDValue: e.IDValue}
 			if err := c.AppendEvent(context.WithoutCancel(ctx), tx.ID, event); err != nil {
 				opt.logf("warning: could not record %s of %s: %v", e.Type, e.Address, err)
 			}
 		})
+	}
+	if opt.died != nil {
+		opt.died()
 	}
 	after := context.WithoutCancel(ctx)
 
@@ -280,7 +288,7 @@ func (opt ApplyOptions) update(id string, change func(registry.Registry) (regist
 // again if the shared state moves in between (DESIGN.md 13.7).
 func commit(ctx context.Context, shared *engine.Dir, tmp string, snapshot, ours []byte, written []string) error {
 	for {
-		theirs, err := shared.StatePull(ctx)
+		theirs, err := pullState(ctx, shared)
 		if err != nil {
 			return err
 		}
@@ -301,7 +309,7 @@ func commit(ctx context.Context, shared *engine.Dir, tmp string, snapshot, ours 
 		}
 		// The engine refuses a push when the state moved. Then try again on
 		// the new state; any other failure would repeat.
-		again, err := shared.StatePull(ctx)
+		again, err := pullState(ctx, shared)
 		if err != nil {
 			return pushErr
 		}

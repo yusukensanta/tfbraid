@@ -255,8 +255,8 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		reserve(t, a, Tx("A", "t.a"))
 		reserve(t, a, Tx("B", "t.b"))
 		want := []coord.Event{
-			{At: t0, Type: "apply_start", Address: "t.a"},
-			{At: t0.Add(time.Second), Type: "apply_complete", Address: "t.a", IDKey: "id", IDValue: "i-1"},
+			{At: t0, Type: "apply_start", Address: "t.a", Action: "create"},
+			{At: t0.Add(time.Second), Type: "apply_complete", Address: "t.a", Action: "create", IDKey: "id", IDValue: "i-1"},
 		}
 		check(t, a.AppendEvent(ctx, "A", want[0]))
 		check(t, a.AppendEvent(ctx, "B", coord.Event{At: t0, Type: "apply_start", Address: "t.b"}))

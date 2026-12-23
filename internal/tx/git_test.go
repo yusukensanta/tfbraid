@@ -8,7 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/yusukensanta/tfbraid/internal/engine"
 )
 
 func gitRepo(t *testing.T, script string) string {
@@ -106,5 +109,40 @@ func TestUntarStaysInside(t *testing.T) {
 				t.Error("a file was written outside the directory")
 			}
 		})
+	}
+}
+
+// A read of the state during the push of another process can come back empty.
+func TestPullStateReadsAgain(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "terraform")
+	if err := os.WriteFile(script, []byte(`#!/bin/sh
+case "$1" in
+version) echo "Terraform v1.17.0" ;;
+state)
+  n=$(cat count 2>/dev/null || echo 0)
+  echo $((n + 1)) >count
+  if [ "$n" -ge "$EMPTY_READS" ]; then echo '{"version": 4, "serial": 7}'; fi
+  ;;
+esac
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		empty, want string
+		reads       string
+	}{{"0", `{"version": 4, "serial": 7}`, "1"}, {"2", `{"version": 4, "serial": 7}`, "3"}, {"99", "", "4"}} {
+		dir := t.TempDir()
+		t.Setenv("EMPTY_READS", tt.empty)
+		d, err := engine.Open(ctx, script, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pullState(ctx, d)
+		if err != nil || strings.TrimSpace(string(got)) != tt.want {
+			t.Errorf("%s empty reads: got %q, %v", tt.empty, got, err)
+		}
+		if reads, _ := os.ReadFile(filepath.Join(dir, "count")); strings.TrimSpace(string(reads)) != tt.reads {
+			t.Errorf("%s empty reads: the state was read %s times, want %s", tt.empty, reads, tt.reads)
+		}
 	}
 }

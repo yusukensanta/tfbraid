@@ -303,7 +303,16 @@ func Footprint(in Input) (Result, error) {
 	}
 
 	if in.Delta.Exclusive != "" {
+		// The whole state covers every conflict. The addresses are kept beside
+		// it: the record of a transaction must say what it wrote, for the
+		// outputs at landing and for recovery.
 		res.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write, Reason: in.Delta.Exclusive}}
+		for _, w := range res.Writes {
+			c := claims[claimID{footprint.Addr(w.Address), footprint.Write}]
+			if !slices.ContainsFunc(res.Claims, func(x footprint.Claim) bool { return x.Key == c.Key }) {
+				res.Claims = append(res.Claims, c)
+			}
+		}
 		return res, nil
 	}
 

@@ -35,6 +35,7 @@ type Event struct {
 	At      time.Time `json:"at"`
 	Type    string    `json:"type"`
 	Address string    `json:"address,omitempty"`
+	Action  string    `json:"action,omitempty"` // create, update, or delete
 	IDKey   string    `json:"id_key,omitempty"`
 	IDValue string    `json:"id_value,omitempty"`
 }

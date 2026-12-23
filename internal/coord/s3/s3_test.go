@@ -261,14 +261,21 @@ func TestReadOnly(t *testing.T) {
 	if err != nil || len(reg.Txs) != 0 || reg.Version != registry.FormatVersion {
 		t.Fatalf("missing coordinator: %+v, %v", reg, err)
 	}
+	// A role that may not write gets no key, and says why.
+	f.denyWrites = true
 	if _, err := ro.DigestKey(ctx); !errors.Is(err, coord.ErrReadOnly) {
-		t.Errorf("DigestKey: %v", err)
+		t.Errorf("DigestKey without the right to write: %v", err)
+	}
+	f.denyWrites = false
+	// One that may creates the key, so that the first plan has a digest.
+	key, err := ro.DigestKey(ctx)
+	if err != nil || len(key) != 32 {
+		t.Fatalf("DigestKey: %x, %v", key, err)
 	}
 	rw := open(t, client)
 	reserve(t, rw, "A")
-	key, err := rw.DigestKey(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if got, err := rw.DigestKey(ctx); err != nil || !slices.Equal(got, key) {
+		t.Errorf("the key changed: %v", err)
 	}
 	puts := f.count("")
 	if reg, _, err := ro.Load(ctx); err != nil || len(reg.Txs) != 1 {

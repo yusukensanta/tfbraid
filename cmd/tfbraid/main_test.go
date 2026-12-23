@@ -35,6 +35,9 @@ func TestRun(t *testing.T) {
 		{"recover without a transaction", []string{"recover"}, exitError, "", "name the transaction"},
 		{"status without a coordinator", []string{"status"}, exitError, "", "-coordinator is required"},
 		{"apply help", []string{"apply", "-help"}, exitOK, "", "-wait"},
+		{"options after the transaction", []string{"recover", "tx1", "-json", "-coordinator", "x://y"}, exitError, `"result": "error"`, "want s3://bucket/prefix"},
+		{"two transactions", []string{"land", "tx1", "-skip-outputs", "tx2"}, exitError, "", `unexpected argument "tx2"`},
+		{"apply with a short lease", []string{"apply", "-base", "main", "-auto-approve", "-lease", "10ms"}, exitError, "", "at least 1s"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

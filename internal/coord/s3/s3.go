@@ -100,7 +100,7 @@ func Open(ctx context.Context, client *s3.Client, bucket, prefix string) (coord.
 
 // OpenReadOnly opens the coordinator for a process that may only read, such as
 // a plan job (DESIGN.md 13.10). A coordinator that does not exist yet reads as
-// empty. Nothing shows whether the store honors conditional writes; processes
+// empty. The one thing it tries to write is the digest key, if there is none. Nothing shows whether the store honors conditional writes; processes
 // that write find that out.
 func OpenReadOnly(client *s3.Client, bucket, prefix string) (coord.Coordinator, error) {
 	if strings.Trim(prefix, "/") == "" {
@@ -225,6 +225,10 @@ func (s *store) send(ctx context.Context, key string, v any, in *s3.PutObjectInp
 	if s.readOnly {
 		return coord.ErrReadOnly
 	}
+	return s.write(ctx, key, v, in)
+}
+
+func (s *store) write(ctx context.Context, key string, v any, in *s3.PutObjectInput) error {
 	body, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -378,8 +382,17 @@ func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 		}
 		stored.Key = make([]byte, 32)
 		rand.Read(stored.Key)
-		if err := s.put(ctx, "digest-key.json", stored, ""); !errors.Is(err, errCondition) {
-			return stored.Key, err // errCondition: another process created it
+		// Even a process that only reads tries this one write: without the key
+		// the first plans of a new coordinator would have no digest to approve.
+		// The key is created once and never changed, so the attempt is harmless.
+		err = s.write(ctx, "digest-key.json", stored, &s3.PutObjectInput{IfNoneMatch: aws.String("*")})
+		switch code := status(err); {
+		case code == 412 || code == 409:
+			continue // another process created it
+		case code == 403 && s.readOnly:
+			return nil, fmt.Errorf("create the digest key: %w", coord.ErrReadOnly)
+		default:
+			return stored.Key, err
 		}
 	}
 }
