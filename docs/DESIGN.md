@@ -123,9 +123,10 @@ previous state was actually restored. Details: 13.8.
 
 ### 3.6 Reconciliation
 A periodic full plan compares configuration, state, and reality; attributes each
-difference to a transaction or to an outside change; repairs state; and opens a
-repair transaction for anything needing an infrastructure change. Eventual
-consistency rests on this loop. Details: 13.9.
+difference to a transaction or to an outside change; repairs state; and reports
+anything needing an infrastructure change, which a repair transaction then
+applies. Eventual consistency rests on this loop. Opening that repair
+transaction is not built: the report names the two ways out. Details: 13.9.
 
 ### 3.7 Blocking policy
 Parallel is the default. A transaction waits only when:
@@ -348,6 +349,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
+    participant OP as Operator/AI
     participant TB as tfbraid
     participant TF as Terraform
     participant L as Coordinator (log)
@@ -355,18 +357,24 @@ sequenceDiagram
     loop schedule
         TB->>L: read seq S
         TB->>TF: full plan of the base branch (refresh all)
+        TB->>L: read the registry again
         TB->>TB: mask addresses reserved now or released after S
         alt state differs from reality
-            TB->>L: reserve drifted addresses
-            TB->>ST: commit refreshed instances (no cloud writes)
+            TB->>L: reserve drifted addresses (kind repair)
+            TB->>TF: read them again (refresh only, no cloud writes)
+            TB->>ST: commit refreshed instances
+            TB->>L: LANDED
         end
+        TB->>TB: attribute each difference to a tx or an outside change
         alt config differs from reality
-            TB->>TB: attribute to tx or outside change
-            TB->>L: open repair tx (PR), do not apply
+            TB-->>OP: CONFIG_DRIFT: repair the configuration or apply the base branch
         end
         TB->>L: record S as verified, with counts
     end
 ```
+
+The diagram shows what is built. Opening a repair transaction for a difference
+between configuration and reality is not: 13.9.
 
 ## 9. Technology Choices
 
@@ -752,9 +760,12 @@ its second list is refused, it warns, and its final status is refused the same
 way. The journal is not bound to the epoch: an event that such a process still
 appends is accepted.
 
-`verifications` has one row for each log position that reconciliation has proven
-clean. The coordinator stores and returns them, and refuses a second, different
-row for a position; nothing writes them until reconciliation is built.
+`verifications` has one row for each log position that reconciliation has
+compared up to: the serial of the state and the commit that were compared, how
+many instances were not in the state as they really are, and how many of those
+were repaired. The coordinator stores and returns them, and refuses a second,
+different row for a position. `reconcile` writes one at the end of every run
+that is not a dry run (13.9).
 `tx_api_calls` is not written: it needs the proxy of 13.5.
 
 ### 13.4 Shared-resource classification
@@ -1216,7 +1227,8 @@ log COMMITTED
     writes instances in another form than the snapshot has them makes every
     data source instance count as read again. That is harmless for the same
     reason: the last commit wins.
-- `check_results` are taken from theirs and recomputed by reconciliation.
+- `check_results` are taken from theirs. Reconciliation recomputes them in its
+  private workspace only: nothing writes them to the shared state yet (13.9).
 - Outputs are left as theirs.
 - A failed apply commits what did happen, tainted instances included, then
   becomes PARTIAL. State must always follow reality.
@@ -1309,14 +1321,95 @@ rollback needs `--accept-loss=<address>` per address.
 
 ### 13.9 Reconciliation and measurement
 
-Runs on a schedule (default daily) and after any QUARANTINED or PARTIAL.
-- **State differs from reality**: commit refreshed instances. No cloud writes,
-  so it is automatic.
-- **Config differs from reality**: changes infrastructure, so it opens a repair
-  PR and never applies by itself.
-- **Attribution**: latest transaction since the last verified position that
-  wrote or read the address, else a provider call observed by layer 3, else
-  "outside change".
+`tfbraid reconcile` compares the configuration of the base branch, the state,
+and reality with one full plan. Nothing in tfbraid starts it: run it on a
+schedule, daily to begin with, and after a transaction that ended QUARANTINED or
+PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
+
+1. **Snapshot.** Read the log position S, then the commit `-base`, then the
+   state, in the order of 13.1. Plan that commit with refresh in a private
+   workspace (13.7). `resource_drift` of the plan is where the state differs
+   from reality, and its changes are where the configuration differs from
+   reality.
+2. **Mask.** Read the registry again, and leave out every address that a
+   transaction holds, or released after S. "Holds" is every claim that would
+   refuse a reservation of the address: a write, a read, a module or block that
+   contains it, the whole state. What differs there is not settled. The base
+   branch plans to undo a change that is applied and not merged yet, and a
+   transaction that ended while the plan was made may have changed what the plan
+   saw. Such differences are reported as `NOT_SETTLED`, with the transactions,
+   and the next run looks at them again.
+3. **State differs from reality**: commit refreshed instances. No cloud writes,
+   so it is automatic. The addresses are reserved as a transaction of its own,
+   of kind `repair` and by the actor `system:tfbraid reconcile`, with S as its
+   snapshot position, so that a transaction that landed in between refuses it.
+   The engine reads them again in the private workspace (`apply -refresh-only`
+   with targets), and the instances are merged into the shared state by the
+   commit of 13.7, its check for foreign writes included. Then the transaction
+   lands. It is RESERVED while it reads and enters APPLYING before the push, so
+   a process that lost its lease cannot write what another transaction holds by
+   then.
+   - If the reservation is refused for some addresses, because a transaction
+     came in between or a waiting one may not be overtaken (13.2), those are
+     `NOT_SETTLED`, and the rest is repaired.
+   - If the push fails, the run ends with an error and its transaction is
+     released by way of PARTIAL: nothing was changed. A run that is killed while
+     it pushes leaves its transaction APPLYING and then QUARANTINED;
+     `recover -release` ends it.
+   - The transaction records no `tx_writes` and no journal: it writes no
+     resource.
+4. **Config differs from reality**: changes infrastructure, so reconcile never
+   applies it. It reports `CONFIG_DRIFT` with result `needs_attention` (exit
+   code 4) and two next actions: `repair_config`, a pull request that changes
+   the configuration to what is there, and `apply_base`, making the resources
+   follow the base branch. Not built: opening the repair pull request, since
+   tfbraid has no code that opens pull requests, and a command for `apply_base`,
+   since `apply` applies only what a pull request changes (13.1). Until the
+   repair transaction of 3.6 exists, `apply_base` is done with the engine alone.
+5. **Attribution**: latest transaction since the last verified position that
+   wrote or read the address, else a provider call observed by layer 3, else
+   "outside change". As built: of the transactions that landed after the last
+   verified position and up to S, the latest whose recorded writes (13.3) or
+   footprint write the address; if none wrote it, the latest whose footprint
+   reads it. The finding carries the transaction, its pull request, and which
+   of the three it was. Reconcile's own transactions do not count. If the log
+   has forgotten transactions since the last verified position, a difference
+   without a match has the cause `unknown`. Provider calls need the proxy.
+6. **Record.** Store S in `verifications` (13.3), with the serial and the
+   commit that were compared, the number of instances that were not in the
+   state as they really are, and the number repaired. A run that found nothing
+   records, too. The report has these counts and three more: instances
+   compared, configuration differences, and instances skipped.
+
+`-dry-run` does steps 1, 2, and 5, and reports. It reserves nothing, leaves the
+state as it is, and records nothing; a difference of either kind gives exit
+code 4.
+
+Limits of what is built:
+- **The cause is the likely one, by position, not a proof.** An outside change
+  to an address that a transaction wrote since the last verified position is
+  put down to that transaction. And a difference that stays is put down to its
+  transaction only by the first run that reports it: that run verifies the
+  position, and later runs call the same difference an outside change. The
+  after-digests of `tx_writes` could tell both cases apart; nothing compares
+  them yet.
+- **A position has one verification.** A second run at the same position, when
+  no transaction has ended in between, is not recorded again, and the report
+  says so (`recorded: false`). What such a run repairs changed after the
+  position was verified, so no transaction is its cause.
+- **The record holds two counts.** Configuration differences, skipped
+  instances, and the transactions that differences were put down to are in the
+  report only. The drift repair rate below needs the last of these in the log.
+- **Outputs are left as they are**, as in a commit (13.7). An output that reads
+  a repaired instance keeps its old value until a transaction that writes one of
+  its inputs lands, and a plain plan shows it as a change of the output alone.
+- **`check_results`** are recomputed by the refresh in the private workspace
+  and stay there: the merge copies instances only, so the shared state keeps
+  the check results it had. Refreshed data source instances are not copied
+  either.
+- A repair of the state changes what a plan in flight was made from. If that
+  plan reads or writes a repaired address, the reservation of its change is
+  refused as stale, and it is planned again (13.2).
 
 Metrics, all computed from the log:
 
@@ -1354,7 +1447,7 @@ and unknown types exclusive per type. A person switches it back.
 | `tfbraid land <tx>` | Settle outputs and release, after a merge |
 | `tfbraid rollback <tx>` | 13.8 |
 | `tfbraid recover <tx>` | Resolve QUARANTINED |
-| `tfbraid reconcile` | 13.9 |
+| `tfbraid reconcile` | Compare configuration, state, and reality; repair the state (13.9) |
 | `tfbraid status [<tx>]` | Active reservations and queue |
 | `tfbraid export` | Metrics ([research.md](research.md)) |
 
@@ -1381,9 +1474,16 @@ the apply that it recovers, `-show` only reports what the journal knows, and
 matches reality. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
+`tfbraid reconcile` (13.9) runs in the initialized root module and compares the
+commit `-base`, by default `HEAD`: run it in a checkout of the base branch. It
+takes `-dir`, `-engine`, `-coordinator`, `-input` like a plan, `-json`,
+`-markdown`, and `-dry-run`, which only reports. It needs the right to write
+the state and the coordinator, and read access to the resources; a dry run
+opens the coordinator read-only.
+
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
-(PARTIAL, QUARANTINED), 5 unsupported. 2 is unused because Terraform gives it
-another meaning.
+(PARTIAL, QUARANTINED, or a difference that `reconcile` found and does not
+repair), 5 unsupported. 2 is unused because Terraform gives it another meaning.
 
 A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
@@ -1392,7 +1492,8 @@ plan, when they kept changing while it was made (13.1 step 5).
 
 Every command takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
-([example](spec/examples/blocked.json)). A blocked report names the
+(examples: [blocked](spec/examples/blocked.json),
+[reconcile](spec/examples/reconcile.json)). A blocked report names the
 conflicting keys, the transaction holding them, and ordered next actions. For
 `split` it lists the addresses to move out, so that an agent can ship the rest
 now.
@@ -1415,7 +1516,7 @@ merge`, `mode: strict`, and `proxy: observe` or `enforce` are refused as not
 built yet, for the same reason. A link in place of the file is refused.
 
 **Which commit.** The file is read from a commit with git, never from the work
-tree (13.10). For `plan` and `apply` the commit is `-base`. A change to the file
+tree (13.10). For `plan`, `apply`, and `reconcile` the commit is `-base`. A change to the file
 therefore applies from its merge on, and not to the pull request that makes it.
 `land`, `status`, and `recover` have no base and read `HEAD` of the repository
 that `-dir` is in: run them in a checkout of the base branch, as `land` needs
@@ -1483,7 +1584,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/discover` | plan difference, HCL symbols, read set, real keys of the writes | engine, footprint, verify |
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |
-| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover | the above |
+| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover, reconcile | the above |
 | `internal/report` | JSON report, PR comment | — |
 | `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); pure | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |
