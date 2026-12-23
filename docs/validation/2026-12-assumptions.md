@@ -176,8 +176,32 @@ Not scripted, because they need provider downloads and an AWS emulator. Terrafor
   an apply equals the digest of the same instance in the shared state after
   `state push` and `state pull`, on Terraform 1.6.6 and 1.17.3 and OpenTofu 1.6.3
   and 1.13.11, with `terraform_data` only.
+- **Refresh-only applies.** A refresh-only apply does not carry out `import`
+  blocks or deletions (Terraform 1.6.6 and 1.17.3, OpenTofu 1.6.3 and 1.13.11).
+  It does write `moved` blocks into the state (Terraform 1.6.6 and 1.17.3,
+  OpenTofu 1.13.11), which is why a change that needs the whole state is not
+  planned again.
+- **Data sources.** A plan and apply limited by `-target` writes the data
+  sources that the targets depend on, as read at plan time, and leaves the
+  others. A dropped data source leaves the state only without `-target`. A data
+  source whose read waits for an apply that fails is gone from the state
+  afterwards (Terraform 1.6.6 and 1.17.3, OpenTofu 1.6.3 and 1.13.11).
+- **The local backend's serial.** OpenTofu raises the serial by more than one on
+  a `state push`. Nothing may rely on "one higher".
+- **Reconcile against the emulator.** With the AWS provider 6.75.0 on Terraform
+  1.17.3 and OpenTofu 1.13.11, `resource_drift` showed a queue attribute that
+  was changed with the AWS CLI, and reconcile brought the state up to date
+  without a call that changes the queue.
+- **The rules for AWS.** Every type and attribute that the built-in policy
+  names exists in the schema of hashicorp/aws 6.75.0. Whether two changes that
+  the rules let run together really commute was not observed at the API: it
+  rests on how the provider is known to call it.
 
 ## Not checked
+
+The repeat of planning after a refresh (13.1 step 5) ran with a stand-in for a
+provider only. The S3 coordinator's objects per epoch were not tried against a
+real store.
 
 Submodules, `-input`, the config file, and the derived coordinator are tested
 with `terraform_data` and local git repositories, and S3 for them with an

@@ -47,7 +47,10 @@ Built:
       ([#15](https://github.com/yusukensanta/tfbraid/issues/15))
 
 Left before the tag:
-- [ ] Try the whole flow on a real AWS account ([#14](https://github.com/yusukensanta/tfbraid/issues/14))
+- [ ] Try the whole flow on a real AWS account ([#14](https://github.com/yusukensanta/tfbraid/issues/14)). Prepared:
+      `e2e/trial/`
+- [ ] A change that the base branch also plans can be left out of a transaction
+      ([#66](https://github.com/yusukensanta/tfbraid/issues/66))
 - [ ] Require the `check` job in the ruleset of main ([#16](https://github.com/yusukensanta/tfbraid/issues/16))
 - [ ] Make the release and check what only a tag runs ([#17](https://github.com/yusukensanta/tfbraid/issues/17))
 
@@ -61,11 +64,12 @@ it closes the gap in guarantee G3.
 - [x] Policy file: classes of shared resources, natural keys, rollback classes.
       Read and checked; the next item makes use of it
       ([#50](https://github.com/yusukensanta/tfbraid/issues/50))
-- [ ] Claim the real objects that a change writes ([#51](https://github.com/yusukensanta/tfbraid/issues/51))
-- [ ] The policy for AWS core types ([#52](https://github.com/yusukensanta/tfbraid/issues/52))
+- [x] Claim the real objects that a change writes ([#51](https://github.com/yusukensanta/tfbraid/issues/51))
+- [x] The policy for AWS core types ([#52](https://github.com/yusukensanta/tfbraid/issues/52))
 - [x] Provisioners and external programs as one exclusive domain
       ([#53](https://github.com/yusukensanta/tfbraid/issues/53))
-- [ ] Rollback classes from the policy ([#54](https://github.com/yusukensanta/tfbraid/issues/54))
+- [x] Rollback classes from the policy ([#54](https://github.com/yusukensanta/tfbraid/issues/54))
+- [ ] Policy format and keys: what the first rules could not say ([#67](https://github.com/yusukensanta/tfbraid/issues/67))
 - [ ] Compare predicted real IDs with the calls the provider makes
       ([#55](https://github.com/yusukensanta/tfbraid/issues/55))
 - [ ] Recover: find objects in doubt by natural key, import by other IDs
@@ -77,18 +81,20 @@ What verification missed is found, attributed to a transaction or to an outside
 change, and repaired in the state. The rates that say whether aggressive
 parallelism is paying off are measured. Guarantee G5 depends on this release.
 
-- [ ] Plan again when the refresh changes a value that was read
+- [x] Plan again when the refresh changes a value that was read
       ([#19](https://github.com/yusukensanta/tfbraid/issues/19))
 - [x] Write what a transaction wrote, with digests, to the log
       ([#20](https://github.com/yusukensanta/tfbraid/issues/20))
-- [ ] Recover: update the recorded writes; bind them to the epoch
+- [x] Recover: update the recorded writes; bind them to the epoch
       ([#62](https://github.com/yusukensanta/tfbraid/issues/62))
-- [ ] `tfbraid reconcile` ([#21](https://github.com/yusukensanta/tfbraid/issues/21))
+- [x] `tfbraid reconcile` ([#21](https://github.com/yusukensanta/tfbraid/issues/21))
+- [ ] Reconcile: apply the base branch, settle outputs, record what metrics need
+      ([#68](https://github.com/yusukensanta/tfbraid/issues/68))
 - [ ] Block rate, conflict rate, drift repair rate; `tfbraid export`
       ([#22](https://github.com/yusukensanta/tfbraid/issues/22))
 - [ ] Strict mode when the drift repair rate passes the threshold
       ([#23](https://github.com/yusukensanta/tfbraid/issues/23))
-- [ ] Copy refreshed data source instances at commit ([#24](https://github.com/yusukensanta/tfbraid/issues/24))
+- [x] Copy refreshed data source instances at commit ([#24](https://github.com/yusukensanta/tfbraid/issues/24))
 
 ## v0.4.0: Rollback
 

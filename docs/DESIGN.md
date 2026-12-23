@@ -7,23 +7,26 @@ This document describes the design, and not all of it is built. As of December
 
 | Part | Sections | Status |
 |---|---|---|
-| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built. Not built: the repeat when a refresh changes a value that was read (13.1 step 5), and the cache of the base plan |
+| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. Not built: the cache of the base plan. Known gap: a change that the base branch also plans can be left out ([#66](https://github.com/yusukensanta/tfbraid/issues/66)) |
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
-| Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Not built: copying refreshed data source instances at commit, the filters of git (a change that reads a Git LFS pointer is refused), and remembering the inputs of a transaction |
-| Recover | 13.7 | Built for what the journal identifies. Lookup by natural key is not |
-| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover` |
-| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | The opaque domain of 13.4 is built: changes that run provisioners or read `external` data sources exclude each other. The policy file is read and checked (`internal/verify`), with no built-in rules, and nothing uses it yet. Apart from the opaque domain, conflicts are found by address, configuration symbol, and file only |
+| Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. Not built: the filters of git (a change that reads a Git LFS pointer is refused), and remembering the inputs of a transaction |
+| Recover | 13.7 | Built for what the journal identifies, and it records how each write went. Lookup by natural key is not |
+| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile` |
+| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
-| Rollback | 3.5, 13.8 | Not built. The report and the log carry a rollback class from the action, and `irreversible` for writes with a provisioner |
-| Reconciliation, metrics, strict mode | 3.6, 13.9 | Not built |
+| Rollback | 3.5, 13.8 | Not built. The report and the log carry the rollback class, from the action and the policy (`stores_data`, `one_way`, `rollback`), and `irreversible` for writes with a provisioner |
+| Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, reports where the configuration differs, names the likely cause by position in the log, and records a verification. Not built: opening a repair pull request, a command that applies the base branch, settling outputs after a repair, metrics, strict mode |
 | `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block), and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is not built |
-| Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Both coordinators store `tx_writes` and `verifications`. An apply writes `tx_writes`, with digests before and after; recover does not update them yet. Nothing writes `verifications` until reconcile exists. `tx_api_calls` needs the proxy |
+| Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Both coordinators store `tx_writes` and `verifications`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`. `tx_api_calls` needs the proxy |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
-far as footprints are complete, and today they miss two changes to one real
-object under different addresses, such as two rules of one security group. G4
-holds through the journal. G5 depends on reconciliation, which is not built.
+far as footprints are complete. Two changes to one real object under different
+addresses are found where the policy names the relation, as it does for two
+rules of one security group; what the policy does not name, and the limits of
+13.5, remain. G4 holds through the journal. G5 holds for the state against
+reality once `reconcile` has run; differences of the configuration are
+reported, not repaired.
 
 ## 1. Background and Problem
 
