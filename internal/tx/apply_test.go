@@ -212,7 +212,8 @@ func TestApplyWaitsAndPlansAgain(t *testing.T) {
 	// d landed after the snapshot of the waiting plan, so that plan is stale.
 	// The new one finds d applied already and changes only a.
 	rep := <-waiting
-	if rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || writes(rep) != "a update diff" {
+	// The 1.6 engines also plan c, which reads a: see TestPlan.
+	if got := strings.TrimSuffix(writes(rep), ", c update diff"); rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || got != "a update diff" {
 		t.Fatalf("%+v %+v", rep, rep.Findings)
 	}
 	if got := f.state(); !strings.HasPrefix(got, "a=a1 b=b0 d=d1 e=e0") {

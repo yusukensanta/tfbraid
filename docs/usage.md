@@ -1,0 +1,133 @@
+# Using tfbraid
+
+tfbraid lets several pull requests apply to one Terraform or OpenTofu state at
+the same time, as long as they do not touch or depend on the same things. It
+runs the unmodified `terraform` or `tofu` binary and keeps your backend.
+
+Status: plan, apply, land, status, and a manual recover work. Tested with the
+built-in `terraform_data` resource on Terraform 1.6 to 1.17 and OpenTofu 1.6 to
+1.13, not yet with real cloud resources. Try it on a state you can afford to
+repair.
+
+## The life of a change
+
+```
+branch ──plan──▶ review ──apply──▶ merge ──land
+                 (digest)  │                │
+                           └ reservation held ┘
+```
+
+1. **Plan.** In the initialized root module, on the branch of the change:
+
+   ```bash
+   tfbraid plan -base origin/main -coordinator s3://my-bucket/tfbraid/v1/prod -pr owner/repo#12
+   ```
+
+   It prints what the change would do and a plan digest. Exit code 3 means that
+   another transaction is in the way; the report says which and what can be
+   done. Nothing is reserved.
+
+2. **Apply** what was reviewed:
+
+   ```bash
+   tfbraid apply -base origin/main -coordinator s3://my-bucket/tfbraid/v1/prod -pr owner/repo#12 \
+     -digest sha256:... -wait 15m -actor agent:my-bot
+   ```
+
+   tfbraid plans again and applies only if the digest is the same. It reserves
+   what the change writes and reads, applies in a private copy, and merges only
+   what it wrote into the shared state. `-wait` queues instead of giving up.
+
+3. **Merge** the pull request. Until then the change is applied but not on the
+   base branch, so tfbraid keeps the reservation: any plan from the base branch
+   would otherwise undo it.
+
+4. **Land**, from the base branch after the merge:
+
+   ```bash
+   tfbraid land -coordinator s3://my-bucket/tfbraid/v1/prod -pr owner/repo#12
+   ```
+
+   This brings outputs up to date and releases the reservation.
+
+`tfbraid status` shows who holds or waits for what.
+
+## The coordinator
+
+Processes find each other through the coordinator.
+
+| Where the jobs run | Coordinator | Needs |
+|---|---|---|
+| CI with separate runners | `s3://bucket/prefix` | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket`; conditional writes |
+| One machine | `sqlite:/path/to/log.db` | a local disk |
+
+The state bucket with its own prefix is a good place. Plan needs read access
+only. Do not expire objects under the prefix.
+
+## Rules to keep
+
+- **Every apply goes through tfbraid.** A plain `terraform apply` from a branch
+  does not see reservations and can undo the changes of others.
+- **Land after every merge.** A transaction that is not landed blocks others.
+- **Commit what the plan needs.** tfbraid plans commits, not the work tree.
+  Inputs that git ignores, such as `terraform.tfvars`, must come through the
+  environment (`TF_VAR_...`, or `TF_CLI_ARGS_plan=-var-file=/absolute/path`).
+- Run plan with read-only cloud credentials: it runs code from the pull request.
+
+## When something goes wrong
+
+| Exit code | Meaning | What to do |
+|---|---|---|
+| 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
+| 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
+| 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | compare state and reality, then `tfbraid recover -release <tx>` |
+| 4, `STATE_NOT_COMMITTED` | the backend refused the state | the state of the transaction is saved beside the root module. Do not push it whole: it lacks what others applied meanwhile. Bring the listed resources into the shared state, for example with `import`, then release |
+
+A job that dies during an apply leaves its transaction reserved. When its lease
+runs out (5 minutes), `tfbraid recover <tx>` shows which resources finished and
+which may or may not exist. tfbraid does not repair this by itself yet.
+
+## GitHub Actions
+
+An example to adapt, not a tested product. Plan on every push to a pull request:
+
+```yaml
+on: pull_request
+permissions: { contents: read, pull-requests: write, id-token: write }
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }          # the base branch is needed, too
+      # ... credentials (read-only), setup-terraform, go install tfbraid ...
+      - run: terraform init
+      - run: tfbraid plan -pr "$GITHUB_REPOSITORY#${{ github.event.pull_request.number }}" -markdown comment.md
+      - run: gh pr comment ${{ github.event.pull_request.number }} --body-file comment.md
+        if: always()
+        env: { GH_TOKEN: "${{ github.token }}" }
+```
+
+Land when a pull request is merged:
+
+```yaml
+on:
+  pull_request: { types: [closed] }
+jobs:
+  land:
+    if: github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ github.event.pull_request.base.ref }}" }
+      # ... credentials, setup-terraform, go install tfbraid ...
+      - run: terraform init
+      - run: tfbraid land -pr "$GITHUB_REPOSITORY#${{ github.event.pull_request.number }}"
+        env: { TFBRAID_COORDINATOR: "s3://my-bucket/tfbraid/v1/prod" }
+```
+
+How an apply is triggered and who may approve a digest is yours to decide; a
+`workflow_dispatch` with the pull request number and the digest as inputs is a
+simple start.

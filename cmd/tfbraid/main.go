@@ -28,13 +28,17 @@ Usage:
 
 Commands:
   plan       Show what a change would write and what is in its way
+  apply      Apply a change beside others that do not conflict
+  land       Release a transaction after its pull request is merged
+  status     List the transactions that hold or wait for a reservation
+  recover    Look at a transaction that stopped part way, and release it
   help       Show this text
   version    Print the version
 
-Run "tfbraid plan -help" for its options. Apply and the other commands are not
-implemented yet: see ROADMAP.md.
+Run "tfbraid <command> -help" for the options of a command.
 
-Exit codes: 0 ok, 1 error, 3 blocked by another transaction, 5 unsupported.
+Exit codes: 0 ok, 1 error, 3 blocked by another transaction (safe to retry),
+4 a transaction needs attention, 5 unsupported.
 `
 
 func main() {
@@ -53,6 +57,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "plan":
 		return plan(ctx, args[1:], stdout, stderr)
+	case "apply":
+		return apply(ctx, args[1:], stdout, stderr)
+	case "land":
+		return land(ctx, args[1:], stdout, stderr)
+	case "status":
+		return status(ctx, args[1:], stdout, stderr)
+	case "recover":
+		return recoverTx(ctx, args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return exitOK

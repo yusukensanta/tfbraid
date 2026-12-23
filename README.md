@@ -6,8 +6,10 @@ by merge plus reconciliation; every change can be rolled back per transaction.
 
 See [DESIGN.md](DESIGN.md) for the design document.
 
-Status: `tfbraid plan` works; apply does not exist yet. Progress is in
-[ROADMAP.md](ROADMAP.md).
+Status: plan, apply, and land work, tested with built-in resources only and
+not yet with real cloud resources. Rollback and automatic repair do not exist
+yet. Progress is in [ROADMAP.md](ROADMAP.md); how to use it is in
+[docs/usage.md](docs/usage.md).
 
 ## Try it
 
@@ -25,6 +27,14 @@ tfbraid plan -base origin/main
 
 It prints what the branch would change, and with `-json` also the footprint:
 what the change writes and what its plan depended on. Two changes can be
-applied in parallel when their footprints do not conflict. With
-`-coordinator s3://bucket/prefix`, the report says which transaction is in the
-way. See `tfbraid plan -help`.
+applied in parallel when their footprints do not conflict.
+
+`plan` changes nothing. To apply changes in parallel, every process needs the
+same coordinator, such as `-coordinator s3://bucket/prefix`:
+
+```bash
+tfbraid apply -base origin/main -coordinator sqlite:/tmp/tfbraid.db -auto-approve
+```
+
+After the branch is merged, `tfbraid land` releases what the change reserved.
+[docs/usage.md](docs/usage.md) has the whole flow.

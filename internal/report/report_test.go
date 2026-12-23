@@ -130,6 +130,18 @@ func TestMarkdown(t *testing.T) {
 	if got := many.Markdown(); strings.Count(got, "| create |") != maxRows || !strings.Contains(got, "5 more are in the JSON report.") {
 		t.Error("a long report was not cut")
 	}
+	st := New("status", now)
+	if got := st.Markdown(); !strings.Contains(got, "No transaction holds") || strings.Contains(got, "No changes") {
+		t.Error(got)
+	}
+	st.Transactions = []TxInfo{{ID: "T1", Status: "COMMITTED", PRRef: "o/r#1", Actor: "agent:x", Since: now, Writes: []string{"a.b"}}}
+	if got := st.Markdown(); !strings.Contains(got, "| `T1` | COMMITTED | `o/r#1` | `agent:x` | 2026-12-22 18:00Z | `a.b` |") {
+		t.Error(got)
+	}
+	doc, _ := json.Marshal(st)
+	if err := validate(t, doc); err != nil {
+		t.Error(err)
+	}
 	failed := Failed("plan", now, errors.New("bad ``` thing")).Markdown()
 	if strings.Count(failed, "```") != 2 {
 		t.Error(failed)
