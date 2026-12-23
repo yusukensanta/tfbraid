@@ -1,55 +1,160 @@
 # Roadmap
 
-Design: see [docs/DESIGN.md](docs/DESIGN.md); its first section says what is built.
-Pass criteria for Phase 0 are in its Section 6.
+What each release adds, and the work that leads to it. Every version has a
+[milestone](https://github.com/yusukensanta/tfbraid/milestones), and every line
+below that is not done links to its issue. What is built today is listed at the
+start of [docs/DESIGN.md](docs/DESIGN.md).
 
-## Phase 0: Validation spikes
-- [x] Terraform/OpenTofu behaviours the design relies on (`spikes/assumptions`)
+The order follows the principle of the design: blocking is the exception, and
+the safety nets are verification first and reconciliation second. So after the
+first release comes what makes conflicts on real resources visible (v0.2.0),
+then what finds and repairs what was missed (v0.3.0), then rollback (v0.4.0).
+
+Until 1.0, a minor version may change options, report fields, and the format of
+the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/yusukensanta/tfbraid/issues/29)).
+
+| Version | You can | State |
+|---|---|---|
+| [v0.1.0](#v010-first-release) | plan, apply, land, and recover changes in parallel; conflicts by address, symbol, and file | built, not released |
+| [v0.2.0](#v020-conflicts-on-real-resources) | rely on conflicts being found on real objects, such as two rules of one security group | planned |
+| [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | planned |
+| [v0.4.0](#v040-rollback) | roll a transaction back | planned |
+| [v0.5.0](#v050-workflow-and-configuration) | configure by file, apply on merge, approve in the pull request; start faster | planned |
+| [v0.6.0](#v060-more-clouds-and-coordinators) | use GCP and Azure, and a coordinator in GCS, Azure Blob, or Postgres | planned |
+| [v0.7.0](#v070-observation) | observe what plans read and refuse writes to what others hold | planned |
+| [v1.0.0](#v100-stable) | upgrade without changes to workflows, reports, or the coordinator | planned |
+
+## v0.1.0: First release
+
+Changes that neither touch nor depend on the same things are planned, applied,
+landed, and recovered in parallel against one state. For trials on states that
+can be repaired: conflicts on one real object under two addresses are not found
+yet, and there is no rollback and no reconciliation.
+
+Built:
+- [x] Footprints from plan differences and configuration symbols; whole-state
+      claims for what is not analysed
+- [x] Reservation with fairness, leases, and approval by plan digest
+- [x] Coordinators: SQLite for one machine, S3 for CI
+- [x] `tfbraid plan`, `apply`, `land`, `status`, and `recover`, with JSON reports
+      and text for pull request comments
+- [x] GitHub Action, built from source
+- [x] Release workflow: binaries and an image without an engine
+- [x] Tests on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13, random pairs of
+      changes checked against the engine, and an end-to-end test with the AWS
+      provider against an emulator
+
+Left before the tag:
+- [ ] Try the whole flow on a real AWS account ([#14](https://github.com/yusukensanta/tfbraid/issues/14))
+- [ ] Test a crash at every state transition ([#15](https://github.com/yusukensanta/tfbraid/issues/15))
+- [ ] Require the CI jobs in the ruleset of main ([#16](https://github.com/yusukensanta/tfbraid/issues/16))
+- [ ] Make the release and check what only a tag runs ([#17](https://github.com/yusukensanta/tfbraid/issues/17))
+
+## v0.2.0: Conflicts on real resources
+
+Two changes to one real object under different addresses are found before
+either applies: two rules of one security group, two attachments to one role,
+two creates of one bucket name. This is verification layer 1 of the design, and
+it closes the gap in guarantee G3.
+
+- [ ] Policy file: classes of shared resources, natural keys, rollback classes
+      ([#50](https://github.com/yusukensanta/tfbraid/issues/50))
+- [ ] Claim the real objects that a change writes ([#51](https://github.com/yusukensanta/tfbraid/issues/51))
+- [ ] The policy for AWS core types ([#52](https://github.com/yusukensanta/tfbraid/issues/52))
+- [ ] Provisioners and external programs as one exclusive domain
+      ([#53](https://github.com/yusukensanta/tfbraid/issues/53))
+- [ ] Rollback classes from the policy ([#54](https://github.com/yusukensanta/tfbraid/issues/54))
+- [ ] Compare predicted real IDs with the calls the provider makes
+      ([#55](https://github.com/yusukensanta/tfbraid/issues/55))
+- [ ] Recover: find objects in doubt by natural key, import by other IDs
+      ([#56](https://github.com/yusukensanta/tfbraid/issues/56))
+
+## v0.3.0: Reconciliation and measurement
+
+What verification missed is found, attributed to a transaction or to an outside
+change, and repaired in the state. The rates that say whether aggressive
+parallelism is paying off are measured. Guarantee G5 depends on this release.
+
+- [ ] Plan again when the refresh changes a value that was read
+      ([#19](https://github.com/yusukensanta/tfbraid/issues/19))
+- [ ] Write what a transaction wrote, with digests, to the log
+      ([#20](https://github.com/yusukensanta/tfbraid/issues/20))
+- [ ] `tfbraid reconcile` ([#21](https://github.com/yusukensanta/tfbraid/issues/21))
+- [ ] Block rate, conflict rate, drift repair rate; `tfbraid export`
+      ([#22](https://github.com/yusukensanta/tfbraid/issues/22))
+- [ ] Strict mode when the drift repair rate passes the threshold
+      ([#23](https://github.com/yusukensanta/tfbraid/issues/23))
+- [ ] Copy refreshed data source instances at commit ([#24](https://github.com/yusukensanta/tfbraid/issues/24))
+
+## v0.4.0: Rollback
+
+A transaction is reverted by another transaction, which reports what depends on
+it and proves what was restored.
+
+- [ ] `tfbraid rollback` ([#18](https://github.com/yusukensanta/tfbraid/issues/18))
+
+## v0.5.0: Workflow and configuration
+
+Less to set up and less to wait for in CI.
+
+- [ ] `.tfbraid/config.yaml`, read from the base branch ([#33](https://github.com/yusukensanta/tfbraid/issues/33))
+- [ ] Merge the pull request after the apply; `apply_on: merge`
+      ([#34](https://github.com/yusukensanta/tfbraid/issues/34))
+- [ ] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36))
+- [ ] Action: download the release binary instead of building
+      ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
+- [ ] Cache the plan of the base branch ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
+- [ ] Per-agent audit trail ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
+- [ ] No unencrypted state file when a push fails ([#44](https://github.com/yusukensanta/tfbraid/issues/44))
+- [ ] Checkouts: submodules, export-ignore, inputs outside git ([#45](https://github.com/yusukensanta/tfbraid/issues/45))
+
+## v0.6.0: More clouds and coordinators
+
+- [ ] GCS coordinator ([#35](https://github.com/yusukensanta/tfbraid/issues/35))
+- [ ] Azure Blob coordinator ([#37](https://github.com/yusukensanta/tfbraid/issues/37))
+- [ ] Postgres coordinator ([#39](https://github.com/yusukensanta/tfbraid/issues/39))
+- [ ] Policy for GCP core types ([#41](https://github.com/yusukensanta/tfbraid/issues/41))
+- [ ] Policy for Azure core types ([#43](https://github.com/yusukensanta/tfbraid/issues/43))
+- [ ] The commit against GCS and azurerm state backends ([#46](https://github.com/yusukensanta/tfbraid/issues/46))
+
+## v0.7.0: Observation
+
+Optional, for those who want a second net below prediction: a proxy in the job
+that sees the provider's calls.
+
+- [ ] Proxy: record what a plan reads ([#47](https://github.com/yusukensanta/tfbraid/issues/47))
+- [ ] Proxy: refuse writes to what others hold ([#48](https://github.com/yusukensanta/tfbraid/issues/48))
+- [ ] OpenTelemetry traces ([#49](https://github.com/yusukensanta/tfbraid/issues/49))
+
+## v1.0.0: Stable
+
+The open questions of the design are closed, the numbers of a live trial are
+in, and the formats are frozen.
+
+- [ ] OpenTofu state encryption ([#25](https://github.com/yusukensanta/tfbraid/issues/25))
+- [ ] HCP Terraform: support state-only use or refuse for good
+      ([#26](https://github.com/yusukensanta/tfbraid/issues/26))
+- [ ] Commits on large states; batching if needed ([#27](https://github.com/yusukensanta/tfbraid/issues/27))
+- [ ] A coordination scope over several states ([#28](https://github.com/yusukensanta/tfbraid/issues/28))
+- [ ] Freeze the formats and promise compatibility ([#29](https://github.com/yusukensanta/tfbraid/issues/29))
+- [ ] Footprints measured on public modules ([#30](https://github.com/yusukensanta/tfbraid/issues/30))
+- [ ] The thresholds met in a live trial ([#31](https://github.com/yusukensanta/tfbraid/issues/31))
+- [ ] Homebrew tap ([#32](https://github.com/yusukensanta/tfbraid/issues/32))
+
+## Not planned
+
+- Replacing Terraform, OpenTofu, or their providers.
+- Keeping the state anywhere but in its backend, in its normal format.
+- A hosted service, an account, or telemetry that leaves the user's environment.
+- Dashboards: `export` gives the numbers to the tools the user has.
+
+## Validation done before the first release
+
+- [x] Terraform and OpenTofu behaviours the design relies on
+      (`spikes/assumptions`)
 - [x] Model of the conflict rule (`spikes/footprint-model`)
-- [x] Footprint from plan difference, checked against the engine: random pairs
-      of changes that are judged conflict-free are both applied and must converge
 - [x] Conflict function and registry, property-tested over random change groups
-- [ ] Commit protocol under crashes at every state transition
-- [ ] Real-ID prediction for AWS against observed calls (moto)
+- [x] Footprints checked against the engine: random pairs of changes that are
+      judged conflict-free are both applied and must converge
 
-## Phase 1: MVP
-One PR each, in this order; every step is usable or testable alone.
-- [x] CI workflow, Go module, Dockerfile that fails when the build fails
-- [x] `footprint` and `registry` packages
-- [x] SQLite coordinator
-- [x] Object storage coordinator (S3)
-- [x] `tfbraid plan` with JSON report and PR comment text. Not yet:
-  - [ ] Plan again when the refresh changes a value that the first plans read
-        (13.1 step 5); for now the report says DRIFT_IN_RANGE
-  - [ ] Real IDs and the policy file, so no `real:` keys and rollback classes
-        from the action alone
-  - [ ] `.tfbraid/config.yaml`; options and environment variables only
-  - [ ] HCP Terraform `cloud` blocks, git submodules, files marked export-ignore
-- [x] `tfbraid apply`, `land`, and `status`. Not yet:
-  - [ ] Merging the pull request after the apply; `apply_on: merge`
-  - [ ] Encrypting the state that is kept when the backend refuses a push
-  - [ ] Copying refreshed data source instances at commit
-- [x] `tfbraid recover`: reads the resources again, imports what was created
-      with a journalled ID, and commits. Not yet:
-  - [ ] Finding an object whose creation has no recorded end by its natural
-        key; a person has to look for it
-  - [ ] Imports for resource types whose import ID is not their ID
-- [ ] `tfbraid reconcile` and metrics
-- [ ] `tfbraid rollback`
-- [ ] AWS policy file: contention domains, natural keys, rollback classes
-- [x] Release workflow: binaries and an image without an engine, built by a
-      tag. No release has been made yet
-- [x] GitHub Action. It builds tfbraid from source; not yet:
-  - [ ] Downloading a release binary instead, once there is a release
-  - [ ] A workflow that approves a digest and starts the apply
-
-## Phase 2: Shared use
-- [ ] GCS, Azure Blob, and Postgres coordinators
-- [ ] Proxy: `observe`, then `enforce`
-- [ ] Per-agent audit trail and RBAC
-- [ ] OpenTelemetry traces, `tfbraid export`
-
-## Phase 3: Hardening
-- [ ] GCP and Azure policy files
-- [ ] Commit batching, if trials show commits limit throughput
-- [ ] Coordination scope spanning several states
+Details and what was not checked: [docs/validation/](docs/validation/).
