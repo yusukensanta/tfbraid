@@ -86,7 +86,8 @@ The diff between base and head is the only declaration. Two sources read it:
   the same state snapshot with `-refresh=false`. Changes in the head plan that
   are not in the base plan belong to this PR **[A3]**. This needs no HCL
   evaluator of our own and sees through modules, `for_each`, and non-tf inputs
-  such as `file()` **[A4]**.
+  such as `file()` **[A4]**. Where both plans leave a value open until the
+  apply, they cannot show whose change it is, and the HCL diff decides (13.1).
 - **HCL diff (authoritative for symbols).** Changed variables, locals, module
   calls, files, and resource blocks. A new reader of a local that another PR is changing is
   invisible to the plan difference but conflicts all the same **[A10]**.
@@ -506,18 +507,63 @@ text merge conflict is reported with `rebase` as the next action.
 **Writes.**
 1. In a private workspace, plan base and head with `-refresh=false`. The base
    plan is cached by commit and log position and shared by all PRs.
-2. Δ = head changes that differ from the base plan's change at that address.
+2. Δ = head changes that differ from the base plan's change at that address,
+   and those that both plans show alike but whose result this change can
+   alter. Below: "Alike in both plans".
 3. Plan head again with refresh, passing Δ as `-target`. Its non-no-op changes
    are the write set W. Refresh is limited to the targets and their upstream.
-4. A write in W but not in Δ is labelled `pending` if it is also in the base
-   plan and `drift` otherwise. If a known transaction owns a pending write, wait
-   for it. Otherwise it joins W, is shown in the plan comment, and is covered by
-   the approval.
+4. A write in Δ is labelled `diff`. A write in W but not in Δ is labelled
+   `pending` if it is also in the base plan and `drift` otherwise. If a known
+   transaction owns a pending write, wait for it. Otherwise it joins W, is
+   shown in the plan comment, and is covered by the approval. A change that
+   both plans show alike and that step 2 puts into Δ is `diff`: it is applied
+   with the values of this change. What a retry keeps (13.7) is a target like
+   Δ and has the label that this step gives it outside Δ.
 5. If the refresh in step 3 changed a value that step 1 had read from cached
    state, repeat from step 1 on the refreshed private state, because a
    downstream resource may now change too. Below: "The repeat of step 5".
 6. A resource whose block changed but whose plan is a no-op also joins W. Its
    definition differs, so another transaction's view of it is out of date.
+
+**Alike in both plans.** Two changes of one address are the same when their
+actions, planned values, the marks of what is not known yet, the paths that
+force a replacement, and the import are equal. Equal plans are not equal
+results: a value that is not known yet compares equal to any other that is not
+known. The base branch can have a change that is not applied, say to `a`. Then
+`b`, which reads `a`, is planned with a value that is not known, by base and
+head alike, also when the pull request rewrote the expression of `b`. Left
+out of Δ, `b` would not be applied, the transaction would end COMMITTED, and
+the report would say that the change is in. So a change that both plans have,
+with equal planned values, is in Δ all the same when
+- a part of its planned values is not known before the apply, and
+- the pull request can have changed what that part will be: the block of the
+  resource differs between base and head, or the resource reads a definition
+  or a file that differs, through any chain of locals, variables, module
+  calls with their arguments and outputs, data sources, and other resources.
+
+"Differs" is what step 6 and the symbol keys go by: the digest of a block or
+definition without comments and layout, the call of a module, the value of a
+root variable, and the files that the pull request changed. The chain is found
+as under "How references are found", and here it goes on through a resource
+into what the block of that resource reads, and from an argument of a module
+call into the `for_each` and `count` of the call, where `each.value` comes
+from.
+- A change whose planned values are all known and equal stays the base
+  branch's, whatever the configuration says: applying it gives the same result
+  with and without the pull request.
+- The rule asks neither which attribute is not known nor whether the part
+  that differs reaches it. So it can take in a change that waits on the base
+  branch for a reason of its own. That is the safe side: the change is applied
+  with the values of the head configuration, the plan lists it as `diff`, and
+  the approval covers it. A change that stays out is applied by whoever
+  applies the base branch.
+- The change of the base branch that such a target depends on, `a` above,
+  comes along through the plan of step 3 and keeps the label `pending`.
+- Nothing leaves Δ by this rule. A change that the base plan lacks, or has
+  with other values, is in Δ as before.
+- Not followed: the `depends_on` of a module call. A data source in such a
+  module is read late, and its result can depend on a resource that nothing
+  refers to otherwise.
 
 **The repeat of step 5.** The plans of step 1 trust the state. The plan of step
 3 reads the real objects, and the engine lists those that differ from the state
@@ -547,7 +593,10 @@ until reconciliation. Then steps 1 to 4 run again on the private state.
 - A later round keeps the targets of the earlier ones. With the refreshed
   state the base plan can change a resource, too; what reads it is then planned
   with a value that is not known yet in base and head alike, and a change of the
-  pull request would look like the base's.
+  pull request would look like the base's. The rule of "Alike in both plans"
+  finds such a change by the configuration. A round that found it by its
+  values is the better witness, so the targets are kept as well, with the
+  label `diff`.
 - A write that brings a changed object back is in the base plan after the
   refresh. It keeps the label `drift`.
 - A whole-state change is not repeated. Its plan of step 3 covers every
@@ -1322,6 +1371,34 @@ output's dependencies. If the plan changes no resource, apply it to settle the
 output **[A8b, A8c]**. If it would change one, another transaction is still in
 flight and will settle the output when it lands. Then release.
 
+**Retry.** An apply continues a PARTIAL transaction: the one that it is given
+by ID, and else the PARTIAL one of the pull request. It plans again, on a state
+that has what the earlier attempt did, and Δ of 13.1 alone no longer tells
+what is left to do. A creation that failed left an object that is marked, and
+every plan replaces it, the plan of the base branch too if the base
+configuration has the resource. With that replacement in both plans, what
+reads the object is planned alike in both, with a value that is not known.
+None of it would be in Δ, and the retry would end COMMITTED with the readers
+at their old values. So a retry keeps, as targets beside Δ:
+- every address that an earlier attempt recorded as a write (`tx_writes`,
+  13.3) and that the head plan still changes, also when the base plan has the
+  same change;
+- every address that the head plan changes and that reads such an address,
+  through the chains of 13.1, "Alike in both plans". Whether the value that
+  it reads changes is not asked.
+
+An address that no plan changes any more is done, and its row stays as it is
+(13.3). What is kept has the label of 13.1 step 4: `diff` if it is in Δ, by
+its values or by the rule "Alike in both plans", and else `pending`, because
+the base plan has the same change, or `drift`. A PARTIAL transaction without
+rows is taken by the addresses that it holds for writing. If the rows cannot
+be read, nothing is planned.
+
+`plan` does the same for a pull request that has a PARTIAL transaction, so
+that its digest is the digest of the retry. It cannot for a transaction that
+has no pull request and is named to `apply` by ID only: that apply then
+answers PLAN_CHANGED with the digest to approve.
+
 **Recover.** The private state of a lost process is gone, so `recover` works
 from the journal and from reality, and changes no real resource: it reads
 objects again and imports them, and an import only reads. In a private
@@ -1440,7 +1517,7 @@ doubt, and then releases; `recover -show` only reads.
 | Crash before APPLYING | lease expiry | released automatically |
 | Crash during apply | lease expiry | QUARANTINED; `recover` reads the written instances again, imports what was created, commits, then records how each write went |
 | Create started, no result journalled | `recover` | Looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
-| Provider error | exit status | PARTIAL; retry or roll back |
+| Provider error | exit status | PARTIAL; retry, which keeps what the first attempt wrote, or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
 | State backend unreachable at commit | push error | STATE_NOT_COMMITTED: stays APPLIED and reserved, or APPLYING if the apply failed as well. No copy of the private state is kept (13.10). When the lease has run out, `recover` brings the state up to date as after a crash |

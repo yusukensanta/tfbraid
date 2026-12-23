@@ -21,8 +21,16 @@ const maxFiles = 200
 // Delta is what the head configuration plans beyond the base configuration,
 // from the same state.
 type Delta struct {
-	// Targets are the addresses with a change that the base plan lacks.
+	// Targets are the addresses with a change that belongs to this change:
+	// one that the base plan lacks or has with other values, one that both
+	// plans show alike and whose result this change can alter all the same,
+	// and those of Kept (DESIGN.md 13.1 step 2).
 	Targets []string
+	// Kept are the targets that the base plan changes in the same way and that
+	// nothing ties to the configuration change: an earlier attempt of the
+	// transaction wrote them, or they read what it wrote. The transaction
+	// finishes them (13.7); they are not the doing of the change.
+	Kept []string
 	// Exclusive is not empty if the change cannot run beside any other. It
 	// says why.
 	Exclusive string
@@ -36,9 +44,10 @@ type Write struct {
 	// the plan writes it.
 	Type, Provider string
 	Action         string // create, update, delete, replace, forget, or import
-	// Origin is "diff" for a change that this configuration change causes,
-	// "pending" for one that the base configuration already plans, and "drift"
-	// for one that appeared when the real objects were read.
+	// Origin is "diff" for a change that this configuration change causes, or
+	// whose result it can alter, "pending" for one that the base configuration
+	// plans alike, and "drift" for one that appeared when the real objects
+	// were read.
 	Origin string
 	// Changed are the top-level attributes that an update changes.
 	Changed []string
@@ -75,6 +84,10 @@ type Input struct {
 	// ChangedFiles are the files that differ between base and head, relative
 	// to the repository.
 	ChangedFiles []string
+	// Earlier are the addresses that an earlier attempt of this transaction
+	// recorded as its writes (DESIGN.md 13.3). Empty unless the plan is for the
+	// retry of a transaction that was applied in part.
+	Earlier []string
 	// Drifted are the addresses whose real object an earlier round of planning
 	// found to differ from the state, before the plans were made again from
 	// what was read (DESIGN.md 13.1 step 5). The base plan then has the change
@@ -145,16 +158,108 @@ func Diff(in Input) (Delta, error) {
 	if err != nil {
 		return d, err
 	}
+	alike := map[string]bool{} // address -> the plans leave a value of it open
 	for key, rc := range after {
 		if b, ok := before[key]; ok && sameChange(b.Change, rc.Change) {
-			continue // planned without this change, too
+			// Planned without this change, too, as far as the plans show.
+			alike[rc.Address] = alike[rc.Address] || hasUnknown(rc.Change.AfterUnknown)
+			continue
 		}
 		if !slices.Contains(d.Targets, rc.Address) {
 			d.Targets = append(d.Targets, rc.Address)
 		}
 	}
+	maps.DeleteFunc(alike, func(address string, _ bool) bool { return slices.Contains(d.Targets, address) })
+	own, kept, err := belonging(in, after, alike)
+	if err != nil {
+		return d, err
+	}
+	d.Targets, d.Kept = append(append(d.Targets, own...), kept...), kept
 	slices.Sort(d.Targets)
 	return d, nil
+}
+
+// belonging picks, from the addresses that the plans of base and head change
+// alike, those that belong to this change all the same. Leaving one of them
+// out would end the transaction without a change that only it can make, and
+// the report would say that the change is in (DESIGN.md 13.1 step 2).
+//
+// own: the plans are alike only because a value is not known yet, and the
+// configuration change can alter what that value will be. It can when the
+// block of the resource differs, or when the resource reads, through locals,
+// variables, module calls, data sources, and other resources, a definition
+// or file that differs. A change whose planned values are all known is never
+// one of these: applying it gives the same result with and without this
+// change.
+//
+// kept: an earlier attempt of this transaction recorded the address as its
+// write, or the address reads such a one that the head plan still changes. A
+// creation that failed leaves an object that every plan replaces, the base
+// plan too, and with it everything that reads the object changes in both.
+//
+// Both rules can take in a change that waits on the base branch for a reason
+// of its own. That is the safe side: it is applied with the values of this
+// configuration, and the plan shows it.
+func belonging(in Input, after map[string]*tfjson.ResourceChange, alike map[string]bool) (own, kept []string, err error) {
+	if len(alike) == 0 {
+		return nil, nil, nil
+	}
+	w, instances, err := headWalker(in)
+	if err != nil {
+		return nil, nil, err
+	}
+	differing, err := footprint.New(definitions(in, instances))
+	if err != nil {
+		return nil, nil, err
+	}
+	var again []footprint.Claim
+	for _, rc := range after {
+		if slices.Contains(in.Earlier, rc.Address) {
+			again = append(again, footprint.Claim{Key: footprint.Addr(rc.Address), Mode: footprint.Write})
+		}
+	}
+	retried, err := footprint.New(again)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, address := range slices.Sorted(maps.Keys(alike)) {
+		// The address itself is read, too: its own block may differ, and it
+		// may be one that the earlier attempt recorded.
+		reads := []footprint.Claim{{Key: footprint.Addr(address), Mode: footprint.Read}}
+		for _, key := range w.upstream(address) {
+			reads = append(reads, footprint.Claim{Key: key, Mode: footprint.Read})
+		}
+		reading, err := footprint.New(reads)
+		if err != nil {
+			return nil, nil, err
+		}
+		switch {
+		case alike[address] && len(footprint.Conflicts(reading, differing)) > 0:
+			own = append(own, address)
+		case len(footprint.Conflicts(reading, retried)) > 0:
+			kept = append(kept, address)
+		}
+	}
+	return own, kept, nil
+}
+
+// hasUnknown reports whether a planned value has a part that is not known
+// before the apply. v is the after_unknown of a change: true stands for such
+// a part.
+func hasUnknown(v any) bool {
+	switch v := v.(type) {
+	case bool:
+		return v
+	case map[string]any:
+		for _, x := range v {
+			if hasUnknown(x) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(v, hasUnknown)
+	}
+	return false
 }
 
 // exclusive says why a change cannot run beside any other, or returns "". These
@@ -243,7 +348,7 @@ func Footprint(in Input) (Result, error) {
 				Address: rc.Address, Deposed: rc.DeposedKey, Type: rc.Type, Provider: rc.ProviderName,
 				Action: a, Origin: "drift", Change: rc.Change,
 			}
-			if slices.Contains(in.Delta.Targets, rc.Address) {
+			if slices.Contains(in.Delta.Targets, rc.Address) && !slices.Contains(in.Delta.Kept, rc.Address) {
 				w.Origin = "diff"
 			} else if _, ok := pending[id(rc)]; ok && !slices.Contains(in.Drifted, rc.Address) {
 				w.Origin = "pending"
@@ -276,71 +381,17 @@ func Footprint(in Input) (Result, error) {
 		return cmp.Or(cmp.Compare(a.Address, b.Address), cmp.Compare(a.Deposed, b.Deposed))
 	})
 
-	instances := map[string][]string{} // static module path + NUL + resource -> addresses
-	w := walker{cfg: in.HeadConfig, known: map[string]bool{}}
-	for _, rc := range managed(in.Head) {
-		inst, rest, err := splitAddress(rc.Address)
-		if err != nil {
-			return res, err
-		}
-		for i := range inst {
-			w.known[strings.Join(inst[:i+1], ".")] = true
-		}
-		key := static(inst) + "\x00" + strings.Join(rest[:min(2, len(rest))], ".")
-		instances[key] = append(instances[key], rc.Address)
+	w, instances, err := headWalker(in)
+	if err != nil {
+		return res, err
 	}
-
-	// Definitions that differ between the two configurations.
-	for _, path := range slices.Sorted(maps.Keys(union(in.BaseConfig, in.HeadConfig))) {
-		base, head := cmp.Or(in.BaseConfig[path], &Module{}), cmp.Or(in.HeadConfig[path], &Module{})
-		for _, key := range slices.Sorted(maps.Keys(union(base.Symbols, head.Symbols))) {
-			b, h := base.Symbols[key], head.Symbols[key]
-			differs := b == nil || h == nil || b.Digest != h.Digest
-			kind, name, _ := strings.Cut(key, ".")
-			switch kind {
-			case "local", "var", "output", "data":
-				if differs {
-					claims.write(footprint.Symbol(path, key), nil, "definition changed")
-				}
-			case "module":
-				child := strings.TrimPrefix(path+".module."+name, ".")
-				if differs {
-					claims.write(footprint.Symbol(path, key), nil, "module call changed")
-					continue
-				}
-				for _, arg := range slices.Sorted(maps.Keys(union(b.Args, h.Args))) {
-					if x, y := b.Args[arg], h.Args[arg]; x == nil || y == nil || x.Digest != y.Digest {
-						claims.write(footprint.Symbol(child, "var."+arg), nil, "module argument changed")
-					}
-				}
-			default: // a resource block
-				if differs {
-					// Even if the plan changes nothing, other transactions
-					// have planned with the old definition.
-					for _, address := range instances[path+"\x00"+key] {
-						if _, planned := claims[claimID{footprint.Addr(address), footprint.Write}]; !planned {
-							claims.write(footprint.Addr(address), nil, "definition changed")
-						}
-					}
-				}
-			}
+	for _, c := range definitions(in, instances) {
+		// A resource whose block differs is claimed even if the plan changes
+		// nothing there: other transactions have planned with the old
+		// definition. A planned change has its claim already.
+		if _, planned := claims[claimID{c.Key, footprint.Write}]; !planned || !strings.HasPrefix(string(c.Key), "addr:") {
+			claims.write(c.Key, nil, c.Reason)
 		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(union(variables(in.Base), variables(in.Head)))) {
-		if !reflect.DeepEqual(variables(in.Base)[name], variables(in.Head)[name]) {
-			claims.write(footprint.Symbol("", "var."+name), nil, "value changed")
-		}
-	}
-	files := 0
-	for _, file := range in.ChangedFiles {
-		if !isConfig(file) {
-			files++
-			claims.write(footprint.File(file), nil, "file changed")
-		}
-	}
-	if files > maxFiles {
-		maps.DeleteFunc(claims, func(c claimID, _ footprint.Claim) bool { return strings.HasPrefix(string(c.key), "cfg:file:") })
-		claims.write(footprint.File(""), nil, fmt.Sprintf("%d files changed", files))
 	}
 
 	// The real objects that the writes touch (13.5, layer 1). A change that
@@ -416,6 +467,87 @@ func Footprint(in Input) (Result, error) {
 	}
 	res.Claims = claims.sorted()
 	return res, nil
+}
+
+// headWalker returns a walker of the head configuration, and the addresses
+// that the head plan has for each resource block: static module path, NUL,
+// and the resource.
+func headWalker(in Input) (walker, map[string][]string, error) {
+	instances := map[string][]string{}
+	w := walker{cfg: in.HeadConfig, known: map[string]bool{}}
+	for _, rc := range managed(in.Head) {
+		inst, rest, err := splitAddress(rc.Address)
+		if err != nil {
+			return w, nil, err
+		}
+		for i := range inst {
+			w.known[strings.Join(inst[:i+1], ".")] = true
+		}
+		key := static(inst) + "\x00" + strings.Join(rest[:min(2, len(rest))], ".")
+		instances[key] = append(instances[key], rc.Address)
+	}
+	return w, instances, nil
+}
+
+// definitions returns a write claim for everything that is defined
+// differently in the two configurations: locals, variables and their values,
+// outputs, data sources, module calls and their arguments, the instances of
+// resource blocks, and files. Two claims can have one key.
+func definitions(in Input, instances map[string][]string) []footprint.Claim {
+	var out []footprint.Claim
+	add := func(key footprint.Key, reason string) {
+		out = append(out, footprint.Claim{Key: key, Mode: footprint.Write, Reason: reason})
+	}
+	for _, path := range slices.Sorted(maps.Keys(union(in.BaseConfig, in.HeadConfig))) {
+		base, head := cmp.Or(in.BaseConfig[path], &Module{}), cmp.Or(in.HeadConfig[path], &Module{})
+		for _, key := range slices.Sorted(maps.Keys(union(base.Symbols, head.Symbols))) {
+			b, h := base.Symbols[key], head.Symbols[key]
+			differs := b == nil || h == nil || b.Digest != h.Digest
+			kind, name, _ := strings.Cut(key, ".")
+			switch kind {
+			case "local", "var", "output", "data":
+				if differs {
+					add(footprint.Symbol(path, key), "definition changed")
+				}
+			case "module":
+				child := strings.TrimPrefix(path+".module."+name, ".")
+				if differs {
+					add(footprint.Symbol(path, key), "module call changed")
+					continue
+				}
+				for _, arg := range slices.Sorted(maps.Keys(union(b.Args, h.Args))) {
+					if x, y := b.Args[arg], h.Args[arg]; x == nil || y == nil || x.Digest != y.Digest {
+						add(footprint.Symbol(child, "var."+arg), "module argument changed")
+					}
+				}
+			default: // a resource block
+				if differs {
+					for _, address := range instances[path+"\x00"+key] {
+						add(footprint.Addr(address), "definition changed")
+					}
+				}
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(union(variables(in.Base), variables(in.Head)))) {
+		if !reflect.DeepEqual(variables(in.Base)[name], variables(in.Head)[name]) {
+			add(footprint.Symbol("", "var."+name), "value changed")
+		}
+	}
+	var files []string
+	for _, file := range in.ChangedFiles {
+		if !isConfig(file) {
+			files = append(files, file)
+		}
+	}
+	if len(files) > maxFiles {
+		add(footprint.File(""), fmt.Sprintf("%d files changed", len(files)))
+		return out
+	}
+	for _, file := range files {
+		add(footprint.File(file), "file changed")
+	}
+	return out
 }
 
 // Stale returns the addresses which show that the plans without refresh were
@@ -690,6 +822,29 @@ type walker struct {
 	// data and each report that the walk has come through a data source, and
 	// that it has met each.value, whose source the reference does not name.
 	data, each bool
+	// through makes the walk go on at a resource, into what its block reads,
+	// and from an argument of a module call into what the call itself reads.
+	// Without it the walk ends there: a plan reads the values of a resource,
+	// and how they came about is the business of that resource's own plan.
+	through bool
+}
+
+// upstream returns everything that the values of the resource instance at
+// address can come from: what its block reads, and what the resources that
+// it reads read in turn. A resource that the configuration lacks reads
+// nothing.
+func (w *walker) upstream(address string) []footprint.Key {
+	inst, rest, err := splitAddress(address)
+	if err != nil || len(rest) < 2 {
+		return nil
+	}
+	module, name := w.cfg[static(inst)], rest[0]+"."+rest[1]
+	if module == nil {
+		return nil
+	}
+	w.reads, w.seen, w.through = map[footprint.Key]bool{}, map[string]bool{}, true
+	w.follow(inst, name, module.Symbols[name])
+	return slices.Sorted(maps.Keys(w.reads))
 }
 
 func (w *walker) follow(inst []string, key string, sym *Symbol) {
@@ -736,6 +891,11 @@ func (w *walker) ref(inst []string, r Ref) {
 		call, _, _ := strings.Cut(inst[len(inst)-1], "[")
 		if p := w.cfg[static(parent)]; p != nil && p.Symbols[call] != nil {
 			w.follow(parent, call+" "+name, p.Symbols[call].Args[name])
+			if w.through {
+				// each.value and count.index in the argument come from
+				// the for_each and count of the call.
+				w.follow(parent, call, p.Symbols[call])
+			}
 		}
 	case "data":
 		if len(rest) == 0 {
@@ -787,6 +947,9 @@ func (w *walker) ref(inst []string, r Ref) {
 	default:
 		if module.Symbols[r.Root+"."+name] == nil {
 			return // not a resource: a loop variable, each.key, path.module, …
+		}
+		if w.through {
+			w.follow(inst, r.Root+"."+name, module.Symbols[r.Root+"."+name])
 		}
 		address := strings.TrimPrefix(strings.Join(inst, ".")+"."+r.Root+"."+name, ".")
 		if isIndex(rest) {

@@ -74,6 +74,7 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	}
 	// One ID for all attempts, so that the place in the queue is kept.
 	id := cmpOr(opt.TxID, newID(opt.now()))
+	opt.retry = opt.TxID // the plan keeps what that transaction wrote before
 	for attempt := 1; ; attempt++ {
 		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale)
 		if !stale {

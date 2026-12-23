@@ -315,6 +315,29 @@ the configuration sets.
 | 4, `IN_DOUBT` | a resource may exist that the state does not know, and recover could not find out | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration or the resource: see [Reconcile](#reconcile) |
 
+### Changes that wait on the base branch
+
+A commit on the base branch that nobody applied yet is not the change of a
+pull request, and a plan leaves it alone. There are two exceptions, and the
+plan lists both:
+
+- What the pull request depends on comes along, with the reason "already on
+  the base branch, not applied yet".
+- A resource whose new values the plan cannot know yet, and whose definition
+  the pull request changed, or the definition of something that it reads, is
+  listed with the reason "this change". The base branch would change it, too,
+  but the result would be another: it is applied with the values of the pull
+  request.
+
+### After a failed apply
+
+`PARTIAL_APPLY` leaves the transaction with what it did. Apply the pull
+request again, fixed if it has to be: the same transaction goes on, and it
+finishes what the first attempt began. That includes resources that the base
+branch would by now change in the same way, such as one whose creation failed
+and that every plan replaces, and what reads them. The digest of
+`tfbraid plan` with the same `-pr` is the digest of that retry.
+
 ### Resources that were changed outside tfbraid
 
 tfbraid first plans from the state, without reading the real resources, to find

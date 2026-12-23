@@ -58,6 +58,10 @@ type PlanOptions struct {
 	Now         func() time.Time
 	// Log receives progress messages and warnings.
 	Log io.Writer
+
+	// retry is the ID of the PARTIAL transaction that an apply was told to
+	// continue. Without it, the PARTIAL transaction of PRRef is the one.
+	retry string
 }
 
 // Plan computes what a change would write, what its plan depends on, and
@@ -133,6 +137,9 @@ type prepared struct {
 	// policy is what holds for resource types: the built-in rules and those
 	// of the repository at the base commit.
 	policy *verify.Policy
+	// earlier are the addresses that an earlier attempt of the transaction
+	// wrote or was about to write, if this plan is for a retry.
+	earlier []string
 }
 
 // tx returns the transaction to register for p.
@@ -170,6 +177,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return p, fmt.Errorf("read the coordinator: %w", err)
 		}
 		p.seq = reg.Seq
+		if p.earlier, err = opt.earlier(ctx, reg); err != nil {
+			return p, err
+		}
 	}
 	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -243,7 +253,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 	}
 
-	in := discover.Input{ChangedFiles: files, Policy: p.policy}
+	in := discover.Input{ChangedFiles: files, Policy: p.policy, Earlier: p.earlier}
 	var base, head *engine.Dir
 	sides := []struct {
 		name, tree string
@@ -346,6 +356,43 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	p.headState = statePath(head.Path, workspace)
 	return p, nil
+}
+
+// earlier returns the addresses that belong to the transaction because an
+// earlier attempt of it was applied in part (DESIGN.md 13.7, "Retry"): what
+// that attempt recorded as its writes. The transaction is the one that the
+// apply was told to continue, and else the PARTIAL one of the pull request,
+// which is the one that an apply continues by itself. A plan that is not a
+// retry has none.
+//
+// A PARTIAL transaction without a record, as recover leaves one whose record
+// was never stored (13.3), is taken by the addresses that it holds for
+// writing: nothing else says what it touched.
+func (opt PlanOptions) earlier(ctx context.Context, reg registry.Registry) ([]string, error) {
+	id := opt.retry
+	if id == "" && opt.PRRef != "" {
+		for _, old := range reg.Txs {
+			if old.PRRef == opt.PRRef && old.Status == registry.Partial {
+				id = old.ID
+			}
+		}
+	}
+	tx, ok := reg.Find(id)
+	if !ok || tx.Status != registry.Partial {
+		return nil, nil // nothing to continue; reserving says so if that is an error
+	}
+	recorded, err := opt.Coordinator.Writes(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("read what transaction %s wrote: %w", id, err)
+	}
+	if len(recorded) == 0 {
+		return writtenAddresses(tx), nil
+	}
+	var out []string
+	for _, w := range recorded {
+		out = append(out, w.Address)
+	}
+	return out, nil
 }
 
 // policyFile is where a repository keeps its rules for resource types.
