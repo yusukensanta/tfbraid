@@ -46,6 +46,9 @@ type journalled struct {
 	// doubt: a create began and no end is recorded, so an object may exist that
 	// nothing knows the ID of.
 	doubt bool
+	// errored: the create was reported as failed. The engine then keeps the
+	// object, if there is one, in its state and marks it.
+	errored bool
 }
 
 // journal reads the events of an apply. A replacement shows as a delete and a
@@ -57,12 +60,16 @@ func journal(events []coord.Event) map[string]journalled {
 		switch {
 		case e.Type == "apply_start":
 			j.started = true
-			j.doubt = j.doubt || e.Action == "create"
+			if e.Action == "create" {
+				j.doubt, j.errored = true, false
+			}
 		case e.Type == "apply_complete" && e.Action == "create":
 			j.idKey, j.id, j.doubt = e.IDKey, e.IDValue, e.IDValue == ""
+		case e.Type == "apply_errored" && e.Action == "create":
+			// It can leave an object behind, too. Its ID is only in the state
+			// of the process that applied.
+			j.errored = true
 		}
-		// A create that failed can leave an object behind, too. Its ID was only
-		// in the state of the process that is gone.
 		out[e.Address] = j
 	}
 	return out
@@ -146,6 +153,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, err
 	}
 	tx.Epoch = epoch
+	crash("recover:taken-over")
 
 	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -208,6 +216,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			return rep, fmt.Errorf("read the real resources: %w", err)
 		}
 	}
+	crash("recover:refreshed")
 
 	// 2. What was created: import it by the recorded ID.
 	var doubt, notes []string
@@ -218,8 +227,14 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			return rep, err
 		}
 		after, _ := state.Addresses(ours())
+		// A creation that failed leaves its object marked in the state. If that
+		// state was pushed before the process died, the object is known.
+		tainted, err := state.Tainted(ours(), a)
+		if err != nil {
+			return rep, err
+		}
 		switch {
-		case j.doubt:
+		case j.doubt && !(j.errored && tainted):
 			doubt = append(doubt, a)
 			notes = append(notes, a+": its creation began and no end is recorded")
 		case j.id == "" || exists && current == j.id:
@@ -240,12 +255,15 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 	}
 
+	crash("recover:imported")
+
 	// 3. Commit what is known now, as an apply does.
 	if len(touched) > 0 {
 		if err := commit(ctx, shared, tmp, snapshot, ours(), touched); err != nil {
 			return rep, fmt.Errorf("commit the recovered state: %w", err)
 		}
 	}
+	crash("recover:committed")
 	if len(doubt) > 0 {
 		rep.Result = report.NeedsAttention
 		rep.Transaction.Status = string(registry.Quarantined)

@@ -52,7 +52,7 @@ func TestJournal(t *testing.T) {
 	})
 	want := map[string]journalled{
 		"created": {started: true, idKey: "id", id: "new"}, "creating": {started: true, doubt: true},
-		"failed": {started: true, doubt: true}, "updated": {started: true}, "updating": {started: true},
+		"failed": {started: true, doubt: true, errored: true}, "updated": {started: true}, "updating": {started: true},
 		"deleted": {started: true}, "replaced": {started: true, idKey: "id", id: "new"},
 		"replacing": {started: true, doubt: true}, "created first": {started: true, idKey: "id", id: "new"},
 	}

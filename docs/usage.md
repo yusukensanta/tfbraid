@@ -162,7 +162,7 @@ JSON), and `comment-file`.
 The action refuses to run on `pull_request_target`: a plan runs code that the
 pull request chooses, and that event would give it your secrets.
 
-These workflows are examples to adapt. The action itself is tested in CI with
+These workflows are examples to adapt. The action itself is tested before every release with
 a local coordinator; the workflows below were not run.
 
 Plan on every push to a pull request:

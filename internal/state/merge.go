@@ -167,6 +167,22 @@ func Attribute(data []byte, address, name string) (value string, found bool, err
 	return "", false, nil
 }
 
+// Tainted reports whether the current object at an address is marked as the
+// result of a creation that failed.
+func Tainted(data []byte, address string) (bool, error) {
+	f, err := parse(data)
+	if err != nil {
+		return false, err
+	}
+	for _, raw := range f.at(address) {
+		var inst struct{ Deposed, Status string }
+		if json.Unmarshal(raw, &inst) == nil && inst.Deposed == "" && inst.Status == "tainted" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Same reports whether two states have the same objects at the given addresses.
 func Same(a, b []byte, addresses []string) (bool, error) {
 	x, err := parse(a)
