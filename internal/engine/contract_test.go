@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -83,6 +86,74 @@ resource "terraform_data" "b" {
 		got := addresses(t, PlanOptions{Targets: []string{`terraform_data.b["x"]`}})
 		if _, ok := got[`terraform_data.b["x"]`]; !ok || len(got) != 1 {
 			t.Errorf("got %v", got)
+		}
+	})
+	t.Run("apply and push", func(t *testing.T) {
+		write(config + `
+resource "terraform_data" "bad" {
+  input = terraform_data.a.output
+  provisioner "local-exec" {
+    command = "exit 3"
+  }
+}
+resource "terraform_data" "never" { input = terraform_data.bad.output }`)
+		defer write(config)
+		out := filepath.Join(t.TempDir(), "plan")
+		if err := d.Plan(ctx, out, PlanOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		var events []string
+		err := d.Apply(ctx, out, func(e ApplyEvent) {
+			id := ""
+			if e.IDKey == "id" && len(e.IDValue) > 10 {
+				id = " with id"
+			}
+			events = append(events, e.Type+" "+e.Address+" "+e.Action+id)
+		})
+		var failed *Error
+		if !errors.As(err, &failed) || len(failed.Diagnostics) == 0 {
+			t.Errorf("err = %v", err)
+		}
+		slices.Sort(events)
+		want := []string{
+			"apply_complete terraform_data.a create with id", `apply_complete terraform_data.b["x"] create with id`,
+			"apply_errored terraform_data.bad create", "apply_start terraform_data.a create",
+			`apply_start terraform_data.b["x"] create`, "apply_start terraform_data.bad create",
+		}
+		if !slices.Equal(events, want) {
+			t.Errorf("events = %q", events)
+		}
+
+		// What happened is in the state, the failed resource included.
+		state, err := d.StatePull(ctx)
+		if err != nil || !strings.Contains(string(state), "tainted") {
+			t.Fatalf("state: %v\n%s", err, state)
+		}
+		var head struct{ Serial int }
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(state, &fields); err != nil || json.Unmarshal(state, &head) != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		push := func(serial int) error {
+			n++ // other content each time
+			fields["serial"] = json.RawMessage(fmt.Sprint(serial))
+			fields["outputs"] = json.RawMessage(fmt.Sprintf(`{"n":{"value":"%d","type":"string"}}`, n))
+			next, _ := json.Marshal(fields)
+			file := filepath.Join(t.TempDir(), "state")
+			if err := os.WriteFile(file, next, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return d.StatePush(ctx, file)
+		}
+		if err := push(head.Serial + 1); err != nil {
+			t.Errorf("push of a newer state: %v", err)
+		}
+		if err := push(head.Serial + 1); err == nil {
+			t.Error("a second push with the same serial and other content was accepted")
+		}
+		if err := push(head.Serial); err == nil {
+			t.Error("a push with an older serial was accepted")
 		}
 	})
 	t.Run("invalid configuration", func(t *testing.T) {
