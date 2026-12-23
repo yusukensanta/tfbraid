@@ -52,6 +52,8 @@ type Module struct {
 	Other map[string]string
 	// JSON reports files in JSON syntax, which are not analysed.
 	JSON bool
+	// Unsupported names a feature in use that tfbraid cannot work with.
+	Unsupported string
 }
 
 // Config is the configuration by static module path: "" for the root module,
@@ -91,6 +93,17 @@ func Load(repo, root string, tofu bool) (Config, error) {
 		cfg[static] = m
 	}
 	return cfg, nil
+}
+
+// Unsupported names a feature that the root module uses and tfbraid cannot work
+// with, or returns "". It needs no initialized directory.
+func Unsupported(repo, root string, tofu bool) (string, error) {
+	dir := filepath.ToSlash(root)
+	m, err := loadModule(filepath.Join(repo, root), dir, dir, tofu)
+	if err != nil {
+		return "", err
+	}
+	return m.Unsupported, nil
 }
 
 func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
@@ -208,6 +221,19 @@ func (l *loader) block(b *hclsyntax.Block) {
 			call.Args[name] = arg
 		}
 	default:
+		if b.Type == "terraform" {
+			for _, nested := range b.Body.Blocks {
+				switch nested.Type {
+				case "cloud":
+					// Plans and applies run on their side, and the state cannot
+					// be moved into a private workspace (DESIGN.md 13.6).
+					l.m.Unsupported = "HCP Terraform (a cloud block)"
+				case "encryption":
+					// Not tested: whether a merged state survives the round trip.
+					l.m.Unsupported = "OpenTofu state encryption (an encryption block)"
+				}
+			}
+		}
 		l.m.Other[b.Type] = hash(l.m.Other[b.Type], l.digest(b.Range()))
 	}
 }

@@ -205,6 +205,7 @@ request. Until then no other change can touch what this one wrote.`, stdout, std
 	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan has this `digest`, as printed by plan: the plan that was approved")
 	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan is now")
 	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
+	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.flags.StringVar(&opt.TxID, "tx", "", "continue the partial transaction with this `id` (default: the partial one of -pr)")
 	opt.Registry = registry.DefaultOptions()
 	c.flags.DurationVar(&opt.Registry.Lease, "lease", opt.Registry.Lease, "how long this process may be silent before others take it for dead and it needs recover")

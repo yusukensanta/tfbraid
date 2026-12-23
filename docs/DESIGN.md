@@ -1,5 +1,30 @@
 # tfbraid Design Doc
 
+## Status of the implementation
+
+This document describes the design, and not all of it is built. As of December
+2026, with [ROADMAP.md](../ROADMAP.md) as the list of what comes next:
+
+| Part | Sections | Status |
+|---|---|---|
+| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built. Not built: the repeat when a refresh changes a value that was read (13.1 step 5), and the cache of the base plan |
+| Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
+| Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
+| Private workspace, journal, commit, landing | 3.4, 13.7 | Built. Refreshed data source instances are not copied at commit |
+| Recover | 13.7 | Built for what the journal identifies. Lookup by natural key is not |
+| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover` |
+| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Not built. Conflicts are found by address, configuration symbol, and file only |
+| Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
+| Rollback | 3.5, 13.8 | Not built |
+| Reconciliation, metrics, strict mode | 3.6, 13.9 | Not built |
+| `.tfbraid/config.yaml`, `export` | 13.11 | Not built. Options and environment variables only |
+| Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Defined, not written yet |
+
+What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
+far as footprints are complete, and today they miss two changes to one real
+object under different addresses, such as two rules of one security group. G4
+holds through the journal. G5 depends on reconciliation, which is not built.
+
 ## 1. Background and Problem
 
 Terraform assumes a single state file and serial execution. A state lock prevents
@@ -30,7 +55,7 @@ Non-goals:
 ## 3. Design
 
 Claims marked **[Ax]** are Terraform/OpenTofu behaviours checked by
-`spikes/assumptions/check.sh`; see docs/validation/2026-12-assumptions.md.
+`spikes/assumptions/check.sh`; see [validation/2026-12-assumptions.md](validation/2026-12-assumptions.md).
 
 ### 3.0 Overview
 
@@ -168,20 +193,21 @@ layer 1 predicts, layer 3 checks, and reconciliation catches when both miss.
 
 ## 6. Validation Plan
 
-The Terraform behaviours the design depends on are already checked (21 checks,
-eight binaries). Remaining spikes, each with a pass criterion:
+The Terraform behaviours the design depends on are checked (21 checks, eight
+binaries). The spikes, each with a pass criterion, and where they stand; details
+are in [validation/2026-12-assumptions.md](validation/2026-12-assumptions.md):
 
-| Spike | Method | Pass |
-|---|---|---|
-| Footprint accuracy | Replay commit pairs from public modules; compare predicted writes with the full-plan result | 0 missed writes; extra writes reported |
-| Conflict detection | Random change pairs over a generated graph; apply in parallel, then full-plan | 0 residual changes for pairs judged disjoint |
-| Commit protocol | Kill the process at every state transition; run `recover` | No lost instance, no duplicate create |
-| Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types |
-| End to end | Two agent PRs on a non-production AWS state: apply, roll one back, reconcile | Clean full plan at the end |
+| Spike | Method | Pass | Status |
+|---|---|---|---|
+| Footprint accuracy | Replay commit pairs from public modules; compare predicted writes with the full-plan result | 0 missed writes; extra writes reported | Not done |
+| Conflict detection | Random change pairs over a generated graph; apply in parallel, then full-plan | 0 residual changes for pairs judged disjoint | Passes: 153 of 400 pairs applied in parallel, none with residual changes. Runs in CI on eight engines |
+| Commit protocol | Kill the process at every state transition; run `recover` | No lost instance, no duplicate create | Partly: a stop after the engine ended and a stop after the push in tests, one kill during a create in the end-to-end test. Not every transition |
+| Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types | Not done: real IDs are not built |
+| End to end | Two agent PRs on a non-production AWS state: apply, roll one back, reconcile | Clean full plan at the end | Partly: apply, land, and recover against moto in CI. Not real AWS, and no rollback or reconcile |
 
-The second row is the design's central claim. A small model of the rule already
-passes (`spikes/footprint-model`); the real implementation is property-tested
-in CI from Phase 1 on. Thresholds for the live trial are in 13.9.
+The second row is the design's central claim. A small model of the rule passes
+(`spikes/footprint-model`), and the implementation is tested against the engines
+themselves in CI. Thresholds for the live trial are in 13.9.
 
 ## 7. Open Questions
 
@@ -198,7 +224,8 @@ Still open, none blocking Phase 0 or 1:
 2. Whether one coordination scope should span several states that touch the
    same real resources.
 3. OpenTofu state encryption: whether merge and push round-trip encrypted state.
-   Refused as unsupported until tested.
+   A configuration with an `encryption` block is refused as unsupported until
+   this is tested.
 4. Whether the Docker image may bundle Terraform under its BUSL licence, or
    should ship OpenTofu only. Needs a licence review before publishing.
 
@@ -425,14 +452,18 @@ Object storage closes that gap without adding a service. No server and no SaaS
 account are required in any of the three.
 
 ### Distribution
-- Docker image: `ghcr.io/yusukensanta/tfbraid` (engine bundling: see 7)
-- GitHub Action: `yusukensanta/tfbraid-action` for one-step CI adoption
-- Release binaries for Linux/macOS/Windows via GitHub Releases
+- GitHub Action: `yusukensanta/tfbraid`, at the root of this repository, for
+  one-step CI adoption. It builds tfbraid from the commit that the workflow pins
+- `go install github.com/yusukensanta/tfbraid/cmd/tfbraid@latest`
+- Docker image `ghcr.io/yusukensanta/tfbraid` and release binaries for
+  Linux/macOS/Windows: planned (engine bundling: see 7)
 - Homebrew tap as a later convenience
 
 Adoption target: from zero to first parallel plan in under 1 minute using
 the GitHub Action or Docker image, with no state migration. `tfbraid plan` needs
-only read access to the state; the coordinator is created on first apply.
+only read access to the state. The coordinator is created on first apply; a
+plan creates only its digest key, if it may, so that even the first plan has a
+digest to approve.
 
 ### Living with plain Terraform
 State stays in its backend in its normal format, so removing tfbraid means
@@ -576,7 +607,7 @@ commit if permitted. `apply_on: merge` applies from the base branch instead, and
 landing directly follows commit.
 
 ### 13.3 Transaction log schema
-[internal/coord/sqlite/schema.sql](internal/coord/sqlite/schema.sql) is the
+[internal/coord/sqlite/schema.sql](../internal/coord/sqlite/schema.sql) is the
 normative schema. Its principles:
 - One `registry` value decides everything; the other tables are history, written
   in the same database transaction. PLANNED and WAITING hold nothing and are not
@@ -660,6 +691,8 @@ type Coordinator interface {
     Swap(ctx context.Context, v Version, next registry.Registry) error
     // The rest touch only this transaction's own records.
     Heartbeat(ctx context.Context, txID string, epoch int64, until time.Time) error
+    // The key for digests of values (13.10), created on first use.
+    DigestKey(ctx context.Context) ([]byte, error)
     AppendEvent(ctx context.Context, txID string, e Event) error
     Events(ctx context.Context, txID string) ([]Event, error)
     Close() error
@@ -686,6 +719,7 @@ than the oldest retained release, the transaction must re-snapshot.
 |---|---|
 | `registry.json` | only with `If-Match`; also holds the IDs of the last 64 swaps |
 | `probe.json` | once, after the registry |
+| `digest-key.json` | once, by whoever asks first |
 | `tx/<id>/lease.json` | by heartbeats |
 | `tx/<id>/events/<n>.json` | one per event, with `If-None-Match: *` |
 | `tx/<id>/record.json` | before a swap that prunes the transaction |
@@ -711,9 +745,10 @@ The SQLite implementation came first, S3 second; Postgres follows in Phase 2.
 **Versions.** Terraform >= 1.6 and OpenTofu >= 1.6. CI runs the assumption checks
 and contract tests on 1.6 and the three newest minors of each. An untested newer
 version warns on `plan` and is refused on `apply` unless
-`allow_untested_engine: true`. Merging refuses any state whose `version` is not
+`-allow-untested-engine` is given. Merging refuses any state whose `version` is not
 4. HCP Terraform remote execution is not supported in v1: the plan must run where
-tfbraid runs.
+tfbraid runs. A configuration with a `cloud` block is refused as unsupported, and
+so is one with an OpenTofu `encryption` block (7).
 
 **Running the engine.** `TF_CLI_ARGS` and `TF_CLI_ARGS_plan` may only hold options
 that do not change what a plan covers, such as `-var-file`; anything else,
@@ -856,7 +891,7 @@ and unknown types exclusive per type. A person switches it back.
 | `tfbraid recover <tx>` | Resolve QUARANTINED |
 | `tfbraid reconcile` | 13.9 |
 | `tfbraid status [<tx>]` | Active reservations and queue |
-| `tfbraid export` | Metrics (Section 15) |
+| `tfbraid export` | Metrics ([research.md](research.md)) |
 
 `tfbraid plan` plans the commit `-head` merged into `-base`, in the root module
 `-dir`, which must be initialized because the state is read through its backend.
@@ -881,8 +916,8 @@ Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 another meaning.
 
 Every command takes `--json` and prints one report following
-[docs/spec/report.schema.json](docs/spec/report.schema.json)
-([example](docs/spec/examples/blocked.json)). A blocked report names the
+[spec/report.schema.json](spec/report.schema.json)
+([example](spec/examples/blocked.json)). A blocked report names the
 conflicting keys, the transaction holding them, and ordered next actions. For
 `split` it lists the addresses to move out, so that an agent can ship the rest
 now.
@@ -912,193 +947,12 @@ local backend. In CI with separate runners, SQLite is refused.
 | `internal/coord/{sqlite,s3,…}` | Coordinator implementations | coord |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/discover` | plan difference, HCL symbols, read set | engine, footprint |
-| `internal/verify` | real IDs, policy file | footprint |
-| `internal/state` | merge, digests, push loop | engine |
-| `internal/tx` | orchestration of 3.0 | the above |
+| `internal/state` | merge of written instances; pure | nothing |
+| `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, commit loop, recover | the above |
 | `internal/report` | JSON report, PR comment | — |
+| `internal/verify` | real IDs, policy file; not built | footprint |
+| `action.yml`, `action/` | the GitHub Action | the binary |
+| `e2e/` | end-to-end test against an AWS emulator | the binary |
 
 `footprint` and `registry` hold the safety argument and do no I/O, so property
 tests can explore interleavings quickly.
-
-## Appendix: References
-
-### Prior art and tools
-- Stategraph — state as PostgreSQL dependency graph, resource-level locking,
-  parallel applies, multi-state transactions. https://stategraph.com/terraform-saas
-  Docs: https://stategraph.com/docs/get-started/how-it-works
-  OSS: https://github.com/stategraph/stategraph
-  Velocity launch log: https://stategraph.com/blog/engineering-log-velocity-launch-day
-- Atlantis, HCP Terraform, Spacelift, env0, Scalr, Digger, Terrateam — TACOS
-  (Terraform Automation and Collaboration Software): safe serialization of
-  plan/apply. Comparison: https://www.harness.io/blog/best-terraform-cloud-alternatives-and-terraform-automation-tools
-- tfmerge — existing state-file merge tool (name conflict avoided).
-- TerraWeave (PyPI) — existing Terraform Python wrapper (name conflict avoided).
-  https://pypi.org/project/terraweave/
-
-### Research
-- Déjà vu? Redundant Dependencies in Terraform (CONFLANG 2026, ASE 2026).
-  Redundant explicit dependencies in 17% of repositories over-constrain plans.
-  https://conf.researchr.org/details/ase-2026/conflang-2026-papers/2/D-j-vu-Redundant-Dependencies-in-Terraform
-- Prevalence of Cross-File Dependencies in Terraform and Their Resolution by
-  Security Scanners (preprint, Sep 2026). Cross-file/module dependencies in
-  34.7% of repositories; inter-module flow resolution is feasible.
-  https://europepmc.org/article/PPR/PPR1323788
-- TerraDS: A Dataset for Terraform HCL Programs (MSR 2025).
-  https://dl.acm.org/doi/10.1109/MSR66628.2025.00101
-- TerraRepair: A Tool-Grounded LLM Agent for Infrastructure-as-Code Repair
-  (ESEM 2026). Dependency-graph retrieval + provider schema grounding.
-  https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.ESEM.2026.68
-- Tracking State Footprints: How Agents Can Transact (PVLDB 2027 vision).
-  Agent read/write footprints and transactional guarantees for multi-agent
-  systems. https://arxiv.org/pdf/2610.03140
-- A Transaction Log for Source Control; Machine-Checked Batch Landing
-  (2026). Transactions with read/write sets, optimistic concurrency,
-  three-way merge, serializability.
-  https://yonedarepo-research.vercel.app/papers/transaction-log-source-control.pdf
-  https://yonedarepo-research.vercel.app/papers/machine-checked-batch-landing.pdf
-- Trustworthy AI in the Agentic Lakehouse (2025). MVCC mental model for
-  agent-first systems. https://arxiv.org/html/2511.16402
-
-### Terraform internals
-- Terraform JSON output format (plan/state): `terraform show -json`,
-  `terraform providers schema -json`.
-- State locking, saved-plan staleness, and `-target` risks: see Sections 1, 4, 5.
-
-## 14. Repository Operations
-
-### Visibility and access
-- Repository is public, MIT licensed.
-- Branch protection on main: PR required, CI green, no force push.
-- CODEOWNERS review for DESIGN.md, policy files, and merge logic.
-
-### CI
-- GitHub Actions: build, vet, test, contract tests per Terraform/OpenTofu
-  minor version, Docker image build.
-- Third-party actions are pinned to a commit; Dependabot updates them.
-
-### Release
-- Semantic versioning; tag `vX.Y.Z` triggers release.
-- Release artifacts: Linux/macOS/Windows binaries, Docker image to GHCR,
-  GitHub Action version tag (`v1` moving tag plus pinned `vX.Y.Z`).
-- Changelog generated from conventional commits; breaking changes called out.
-
-### Security
-- SECURITY.md with private vulnerability reporting.
-- No credentials in repo, issues, or logs; transaction logs redact secrets.
-- Dependency updates via Dependabot; supply-chain checks in CI.
-
-### Community and governance
-- Issue/PR templates; design changes start as issues referencing DESIGN.md.
-- ADRs in docs/adr/ for significant decisions.
-- Name/trademark/domain availability checked before public launch campaigns.
-
-### CI workflow specification
-File: `.github/workflows/ci.yml`, triggers: push to main, pull requests.
-Jobs:
-- `build`: checkout, setup-go (stable), `go build ./...`, `go vet ./...`
-- `test`: `go test ./...` with race detector
-- `contract`: `spikes/assumptions/check.sh` on 1.6 and the three newest minors
-  of Terraform and OpenTofu; format contract tests join it with their packages
-- `docker`: build Docker image, smoke-test `tfbraid --help`
-CodeQL (separate file): Go and workflow files, on the same triggers and weekly.
-The ruleset of main requires its results.
-Release workflow (separate file): on tag `vX.Y.Z`, build release binaries,
-push Docker image to GHCR, update Action tags.
-
-### Market research (last 12 months, as of Dec 2026)
-- IaC market: about USD 1.2–1.5B in 2025–2026, CAGR about 22% to 2033–2035
-  (Grand View Research; Emergen Research). Terraform holds an estimated
-  60–70% share of multi-cloud provisioning (UK CMA, 2024) and is used by
-  85% of Fortune 500 companies; IBM acquired HashiCorp for USD 6.4B (Feb 2025).
-- Pain evidence, 2026: team state-management guides list lock contention,
-  concurrent pipelines on one state, and stuck locks among the standard
-  production failure modes (SquareOps, May 2026, 50+ production environments);
-  multiple 2026 guides exist solely for "Error acquiring the state lock"
-  recovery (Medium, Nov 2026; Oxid, 2026). Oxid itself implements per-resource
-  locking, and Stategraph sells parallel applies as an enterprise tier
-  (USD 25,000/year) — independent products converging on the same pain.
-- AI multiplier: agent-footprint and transactional source-control research
-  (2026–2027) frames parallel AI writers as a transaction-coordination
-  problem; IaC is explicitly named as a domain where lost updates are costly.
-- Value hypothesis: delivery-time reduction for teams/agents sharing one
-  state, without state splitting or enterprise SaaS. Willingness-to-pay
-  signal: Stategraph enterprise pricing and TACOS market (Spacelift, env0,
-  Scalr) show budgets exist; tfbraid targets the self-hosted OSS segment
-  those products leave open.
-Sources: https://www.grandviewresearch.com/industry-analysis/infrastructure-as-code-market-report
-https://www.emergenresearch.com/industry-report/infrastructure-as-code-market
-https://gitnux.org/infrastructure-as-code-industry-statistics/
-https://squareops.com/blog/terraform-state-management-best-practices-team-cicd/
-https://oxid.sh/guides/terraform-state-lock-stuck
-
-### Homegrown workarounds and in-house ingenuity (domestic and international)
-- PKSHA (Japan, Zenn 2026): shared dev environment where parallel branch
-  applies destroyed each other's resources; `-target` could not scope impact
-  tightly enough. Workaround: a verification branch (`develop-preview`) that
-  merges all features into one desired state, plus GitHub Actions
-  `concurrency` groups to serialize applies. Serialization remains.
-  https://zenn.dev/pksha/articles/terraform-multi-user-apply-conflict
-- Terragrunt / Atmos (Gruntwork, since 2016): split into many small states
-  with independent locks and orchestrate them; widely adopted precisely
-  because one state cannot parallelize. Cross-state wiring becomes manual.
-- State splitting by blast radius (common 2026 guidance): stacks per
-  platform/data/app, `terraform_remote_state` or SSM parameters between them;
-  reported ~10x plan-time reduction, at the cost of manual dependency wiring.
-  https://axiointelligence.com/blog/iac_that_survives_the_team
-- One tfstate per stack with parameterized pipelines (2026): pipeline chooses
-  stacks to run; unselected stacks are untouched. More moving parts.
-  https://www.rezendesfelipe.com/en/blog/en-us/2026-11-21/pipeline-parameters-choose-what-to-provision/
-- Oxid: per-resource locking with lock renewal/expiry, built independently.
-  https://oxid.sh/guides/terraform-state-lock-stuck
-- Stategraph engineering logs (2025–2026): argument that state splitting,
-  Terragrunt, CI queues, and full replans are all workarounds for one defect —
-  flat state behind a global lock.
-  https://stategraph.com/blog/terraform-best-practices-are-bullshit
-  https://stategraph.com/blog/stategraph-vs-terragrunt
-
-## 15. Research Potential
-
-### Novelty hypothesis
-Formalizing parallel IaC editing as transactions with read/write footprints,
-validated by optimistic concurrency control, dry-run verification against
-real provider API calls, and reconciliation-guaranteed eventual consistency.
-Prior work proposes agent footprints conceptually (PVLDB 2027) and
-transactional source control (2026); applying and evaluating this on a real
-Terraform state/provider system appears unoccupied.
-
-### Research questions
-1. Footprint extraction accuracy: over/under-approximation rate of impact
-   closure vs full-plan ground truth.
-2. Conflict-detection completeness: how much real-resource contention dry-run
-   verification catches beyond address-level overlap.
-3. Parallelism gain from treating redundant explicit dependencies as soft
-   (ordering-only) edges, building on CONFLANG 2026 findings.
-4. Operational metrics: block rate, conflict rate, drift repair rate under
-   synthetic parallel AI-generated PR workloads.
-
-### Evaluation plan
-Phase 0 spikes produce the first numbers; TerraDS and public Terraform
-corpora provide realistic configurations. Candidate venues: IaC workshops
-(e.g. CONFLANG) and empirical software engineering tracks.
-
-### Measurement metadata
-The transaction log retains metadata sufficient to compute and publish:
-- block rate, conflict rate, drift repair rate (per Section 15)
-- plan/apply latency per transaction and queue wait avoided
-- footprint sizes (read/write set cardinality), closure widening events
-- actor type (human vs AI agent), PR reference, Terraform/OpenTofu version
-- dry-run findings: planned vs observed API calls, real-ID contention caught
-Metadata stays local by default; any aggregate sharing is opt-in, anonymized,
-and excludes resource names, account IDs, and state contents.
-
-### Metadata export (bounded scope)
-Export is a thin, optional layer; tfbraid does not become an analytics
-platform.
-- GitHub Actions: emit a JSON summary as a workflow artifact and a PR comment
-  table (block/conflict/drift counts, latency). No external service required.
-- Self-hosted: optional `tfbraid export --format json|prometheus` CLI and a
-  read-only `/metrics` endpoint on the coordinator when it runs; otherwise
-  file export only.
-- No built-in dashboards, no hosted aggregation, no telemetry phone-home.
-  Aggregation and visualization belong to the user's existing stack
-  (e.g. Prometheus/Grafana, BigQuery, spreadsheets).

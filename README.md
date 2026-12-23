@@ -1,15 +1,24 @@
 # tfbraid
 
-The lightweight, AI-agent-first parallel editing layer for Terraform.
-Disjoint changes apply in parallel against one state; consistency is guaranteed
-by merge plus reconciliation; every change can be rolled back per transaction.
+Parallel plan and apply for Terraform and OpenTofu against one state, built for
+many pull requests from AI agents. Changes that neither touch nor depend on the
+same things are applied at the same time. The others wait, and a report that a
+program can act on says why and what to do: wait, split, or plan again.
 
-See [DESIGN.md](DESIGN.md) for the design document.
+tfbraid runs the unmodified `terraform` or `tofu` binary and keeps your backend
+and your state as they are. It needs no server: jobs find each other through a
+prefix in an S3 bucket.
 
-Status: plan, apply, and land work. They are tested with built-in resources and
-an AWS emulator, not yet with a real cloud account. Rollback and automatic repair do not exist
-yet. Progress is in [ROADMAP.md](ROADMAP.md); how to use it is in
-[docs/usage.md](docs/usage.md).
+**Status.** `plan`, `apply`, `land`, `status`, and `recover` work. They are
+tested on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13, with built-in
+resources and with the AWS provider against an emulator, not yet with a real
+cloud account. Not built yet: finding two changes to one real object under
+different addresses, rollback, and reconciliation.
+
+- [docs/usage.md](docs/usage.md): how to use it, and the GitHub Action
+- [docs/DESIGN.md](docs/DESIGN.md): the design; its first section says what is built
+- [ROADMAP.md](ROADMAP.md): what comes next
+- [docs/](docs/): everything else
 
 ## Try it
 

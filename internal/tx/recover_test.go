@@ -14,6 +14,20 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
+type fakeEngine bool
+
+func (f fakeEngine) Untested() bool { return bool(f) }
+func (f fakeEngine) String() string { return "terraform 9.9.9" }
+
+func TestUntestedEngine(t *testing.T) {
+	if untestedEngine(fakeEngine(false), false) != nil || untestedEngine(fakeEngine(true), true) != nil {
+		t.Error("a tested or an allowed engine was refused")
+	}
+	if f := untestedEngine(fakeEngine(true), false); f == nil || f.Code != "UNSUPPORTED" || !strings.Contains(f.Message, "terraform 9.9.9") {
+		t.Errorf("%+v", f)
+	}
+}
+
 func TestJournal(t *testing.T) {
 	e := func(typ, address, action, id string) coord.Event {
 		ev := coord.Event{Type: typ, Address: address, Action: action, IDValue: id}

@@ -1,6 +1,6 @@
 # tfbraid — Agent Instructions
 
-Read DESIGN.md first. It is the source of truth for goals, design, hard
+Read docs/DESIGN.md first. It is the source of truth for goals, design, hard
 problems, prior art (Stategraph), and differentiation.
 
 ## Principles

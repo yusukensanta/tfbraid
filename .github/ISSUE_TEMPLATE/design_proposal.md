@@ -29,7 +29,7 @@ labels: design
 
 <!-- Decisions that need maintainer input before implementation. -->
 
-## Relation to DESIGN.md / ADRs
+## Relation to docs/DESIGN.md / ADRs
 
 <!-- Sections or ADRs this amends, supersedes, or depends on.
 Accepted proposals should land as a DESIGN.md update and/or a new ADR. -->

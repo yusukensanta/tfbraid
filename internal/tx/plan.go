@@ -232,6 +232,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) && side.name == "base" {
 				return nil // the change adds this root module
 			}
+			if why, err := discover.Unsupported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
+				return fmt.Errorf("%s: %w", side.name, err)
+			} else if why != "" {
+				return unsupported(why)
+			}
 			dir, err := private(gctx, opt.Engine, root, workspace, state)
 			if err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
@@ -250,7 +255,14 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return nil
 		})
 	}
-	if err := g.Wait(); err != nil {
+	var feature unsupported
+	if err := g.Wait(); errors.As(err, &feature) {
+		rep.Result = report.Unsupported
+		rep.Findings = []report.Finding{{
+			Code: "UNSUPPORTED", Blocking: true, Message: "The configuration uses " + string(feature) + ", which tfbraid does not support.",
+		}}
+		return p, nil
+	} else if err != nil {
 		return p, err
 	}
 
@@ -321,6 +333,11 @@ func pullState(ctx context.Context, shared *engine.Dir) ([]byte, error) {
 	}
 	return data, err
 }
+
+// unsupported is the error of a configuration that tfbraid cannot work with.
+type unsupported string
+
+func (u unsupported) Error() string { return "not supported: " + string(u) }
 
 // statePath returns where the local backend of a private workspace keeps the
 // state.
