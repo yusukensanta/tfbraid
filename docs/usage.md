@@ -10,6 +10,22 @@ built-in `terraform_data` resource on Terraform 1.6 to 1.17 and OpenTofu 1.6 to
 cloud account. Try it on a state you can afford to
 repair.
 
+## Install
+
+- The GitHub Action, described below, needs no install.
+- With Go: `go install github.com/yusukensanta/tfbraid/cmd/tfbraid@latest`
+- Once there is a release: a binary from the release page, or the image
+  `ghcr.io/yusukensanta/tfbraid`.
+
+The image contains tfbraid and git, and no engine. Add yours:
+
+```dockerfile
+FROM ghcr.io/yusukensanta/tfbraid:latest
+ARG TOFU=1.13.11
+RUN wget -q -O /tmp/tofu.zip "https://github.com/opentofu/opentofu/releases/download/v${TOFU}/tofu_${TOFU}_linux_amd64.zip" \
+ && unzip -q /tmp/tofu.zip tofu -d /usr/local/bin && rm /tmp/tofu.zip
+```
+
 ## The life of a change
 
 ```

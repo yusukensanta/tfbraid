@@ -226,8 +226,9 @@ Still open, none blocking Phase 0 or 1:
 3. OpenTofu state encryption: whether merge and push round-trip encrypted state.
    A configuration with an `encryption` block is refused as unsupported until
    this is tested.
-4. Whether the Docker image may bundle Terraform under its BUSL licence, or
-   should ship OpenTofu only. Needs a licence review before publishing.
+4. Resolved: the Docker image bundles no engine. The user adds Terraform or
+   OpenTofu in an image of their own, which leaves both the choice of version
+   and the question of Terraform's BUSL licence with them.
 
 ## 8. Sequence Diagrams
 
@@ -455,8 +456,8 @@ account are required in any of the three.
 - GitHub Action: `yusukensanta/tfbraid`, at the root of this repository, for
   one-step CI adoption. It builds tfbraid from the commit that the workflow pins
 - `go install github.com/yusukensanta/tfbraid/cmd/tfbraid@latest`
-- Docker image `ghcr.io/yusukensanta/tfbraid` and release binaries for
-  Linux/macOS/Windows: planned (engine bundling: see 7)
+- Release binaries for Linux/macOS/Windows and the Docker image
+  `ghcr.io/yusukensanta/tfbraid`, built by a tag. The image has no engine (7)
 - Homebrew tap as a later convenience
 
 Adoption target: from zero to first parallel plan in under 1 minute using
