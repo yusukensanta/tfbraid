@@ -3,10 +3,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime/debug"
+	"syscall"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -24,22 +27,32 @@ Usage:
   tfbraid <command>
 
 Commands:
+  plan       Show what a change would write and what is in its way
   help       Show this text
   version    Print the version
 
-The plan, apply, and other commands are not implemented yet. See ROADMAP.md.
+Run "tfbraid plan -help" for its options. Apply and the other commands are not
+implemented yet: see ROADMAP.md.
+
+Exit codes: 0 ok, 1 error, 3 blocked by another transaction, 5 unsupported.
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	// On an interrupt the commands stop the engine and delete their files.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return exitError
 	}
 	switch args[0] {
+	case "plan":
+		return plan(ctx, args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return exitOK
