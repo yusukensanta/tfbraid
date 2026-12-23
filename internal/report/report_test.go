@@ -84,6 +84,29 @@ func reconciled() Report {
 	return r
 }
 
+// rolledBack is the report of a rollback that is applied, and that left one
+// resource other than it was.
+func rolledBack() Report {
+	r := New("rollback", now)
+	r.BaseSHA, r.HeadSHA = "6f1c0e3f6a4c2c9d7f7f3a2b1c0d9e8f7a6b5c4d", "0b7d3e1f5a9c8b2d4e6f7a8b9c0d1e2f3a4b5c6d"
+	r.Transaction = &Transaction{
+		ID: "01KD4N7C3W5X8Y0Z2A4B6D8F9G", Kind: "rollback", Status: "COMMITTED", BaseSerial: 132,
+		PlanDigest: "sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea",
+	}
+	r.Rollback = &Rollback{
+		Reverts: "01KD4M2Y1F5G8H0J3K6M9P2R4S", PRRef: "o/r#41`", RevertCommit: r.HeadSHA, Compared: true, Restored: 1, Differing: 1,
+	}
+	r.Writes = []Write{{Address: "aws_sns_topic.alerts", Action: "create", Origin: "diff", RollbackClass: "reversible"}}
+	r.Findings = []Finding{
+		{Code: "NOT_RESTORED", Message: "Not as before.", Addresses: []string{"aws_sns_topic.alerts"}},
+		{
+			Code: "CONFIG_DRIFT", Message: "The base branch needs the commit.", Addresses: []string{"aws_sns_topic.alerts"},
+			NextActions: []Action{{Action: "repair_config", Command: []string{"git", "push", "origin", r.HeadSHA + ":refs/heads/tfbraid-rollback-01KD4M2Y1F5G8H0J3K6M9P2R4S"}}},
+		},
+	}
+	return r
+}
+
 func TestReportsFollowTheSchema(t *testing.T) {
 	// Every published example, so that a new one cannot be left unchecked.
 	examples, err := filepath.Glob("../../docs/spec/examples/*.json")
@@ -103,6 +126,7 @@ func TestReportsFollowTheSchema(t *testing.T) {
 	for name, r := range map[string]Report{
 		"empty": New("plan", now), "blocked": blocked(), "failed": Failed("plan", now, errors.New("boom")), "note": note,
 		"reconciled": reconciled(), "dry run that found nothing": dry,
+		"rolled back": rolledBack(), "rollback refused": refusedRollback(),
 	} {
 		if docs[name], err = json.Marshal(r); err != nil {
 			t.Fatal(err)
@@ -116,6 +140,26 @@ func TestReportsFollowTheSchema(t *testing.T) {
 	if !strings.Contains(string(docs["note"]), `"next_actions":[]`) {
 		t.Errorf("a finding without next actions: %s", docs["note"])
 	}
+}
+
+// refusedRollback is the report of a rollback that nothing was done for.
+func refusedRollback() Report {
+	r := New("rollback", now)
+	r.Result = Blocked
+	r.Rollback = &Rollback{Reverts: "01KD4M2Y1F5G8H0J3K6M9P2R4S"}
+	r.Findings = []Finding{
+		{
+			Code: "DEPENDENT_TX", Blocking: true, Message: "Later transactions depend on it.", Addresses: []string{"aws_sqs_queue.jobs"},
+			ConflictsWith: []TxRef{{Tx: "01KD4M5Z8Q0V6T3N2B7C9XHJRW", Status: "LANDED", PRRef: "o/r#42"}},
+			NextActions:   []Action{{Action: "rollback", Command: []string{"tfbraid", "rollback", "01KD4M5Z8Q0V6T3N2B7C9XHJRW"}}},
+		},
+		{Code: "NOT_REVERSIBLE", Blocking: true, Message: "It loses something.", Addresses: []string{"aws_x.y"}, NextActions: []Action{{Action: "ask_human"}}},
+		{
+			Code: "MERGE_CONFLICT", Blocking: true, Message: "It cannot be taken out.", NextActions: []Action{{Action: "ask_human"}},
+			Keys: []Key{{Key: "cfg:file:env/prod/a|b`.tf", Mode: "w"}},
+		},
+	}
+	return r
 }
 
 func TestSchemaRefusesBrokenReports(t *testing.T) {
@@ -149,6 +193,24 @@ func TestSchemaRefusesBrokenReports(t *testing.T) {
 		if validate(t, doc) == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+	for name, change := range map[string]func(*Report){
+		"a commit that is none":          func(r *Report) { r.Rollback.RevertCommit = "main" },
+		"a negative count of a rollback": func(r *Report) { r.Rollback.Differing = -1 },
+		"an unknown kind of transaction": func(r *Report) { r.Transaction.Kind = "revert" },
+		"an unknown code of a rollback":  func(r *Report) { r.Findings[0].Code = "RESTORED" },
+	} {
+		r := rolledBack()
+		change(&r)
+		doc, _ := json.Marshal(r)
+		if validate(t, doc) == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A summary that does not say what is rolled back.
+	doc, _ := json.Marshal(rolledBack())
+	if doc = bytes.Replace(doc, []byte(`"reverts":"01KD4M2Y1F5G8H0J3K6M9P2R4S",`), nil, 1); validate(t, doc) == nil {
+		t.Errorf("a rollback of nothing: accepted\n%s", doc)
 	}
 }
 
@@ -217,6 +279,44 @@ func TestMarkdown(t *testing.T) {
 	dry := New("reconcile", now)
 	dry.Reconciliation = &Reconciliation{DryRun: true}
 	if got := dry.Markdown(); !strings.Contains(got, "Dry run: nothing was changed or recorded.") {
+		t.Error(got)
+	}
+	back := rolledBack().Markdown()
+	for _, want := range []string{
+		"### tfbraid rollback: ok\n",
+		"| create | `aws_sns_topic.alerts` |  | this change | reversible |\n\nRollback of transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` of `o/r#41'`.",
+		"Of the 2 resources that it wrote, 1 are in the state as they were before it, and 1 are not.",
+		"The base branch without its change is commit `0b7d3e1f5a9c8b2d4e6f7a8b9c0d1e2f3a4b5c6d`.",
+		"**Note: NOT_RESTORED.** Not as before.\n- `aws_sns_topic.alerts`\n",
+		"**Note: CONFIG_DRIFT.** The base branch needs the commit.\n- `aws_sns_topic.alerts`\n\nWhat can be done: repair config.",
+		"Transaction `01KD4N7C3W5X8Y0Z2A4B6D8F9G` is COMMITTED.",
+	} {
+		if !strings.Contains(back, want) {
+			t.Errorf("missing %q in:\n%s", want, back)
+		}
+	}
+	if strings.Contains(back, "took over") {
+		t.Error(back)
+	}
+	refused := refusedRollback().Markdown()
+	for _, want := range []string{
+		"### tfbraid rollback: blocked\n\n\nRollback of transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S`.\n",
+		"**Blocked: DEPENDENT_TX.** Later transactions depend on it.\n- `aws_sqs_queue.jobs`\n- transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (LANDED) of `o/r#42`\n\nWhat can be done: rollback.",
+		"**Blocked: NOT_REVERSIBLE.** It loses something.\n- `aws_x.y`\n\nWhat can be done: ask human.",
+		// The files of a conflict are data, and cannot act as Markdown.
+		"**Blocked: MERGE_CONFLICT.** It cannot be taken out.\n- `env/prod/a¦b'.tf`\n",
+	} {
+		if !strings.Contains(refused, want) {
+			t.Errorf("missing %q in:\n%s", want, refused)
+		}
+	}
+	if strings.Contains(refused, "Of the 0 resources") || strings.Contains(refused, "No changes to apply") {
+		t.Error(refused)
+	}
+	took := New("rollback", now)
+	took.Rollback = &Rollback{Reverts: "T1", TookOver: true, Compared: true, Restored: 1}
+	if got := took.Markdown(); !strings.Contains(got, "No changes to apply.\n\nRollback of transaction `T1`. Of the 1 resources that it wrote, 1 are") ||
+		!strings.Contains(got, "The rollback took over its reservation.") || strings.Contains(got, "commit") {
 		t.Error(got)
 	}
 	failed := Failed("plan", now, errors.New("bad ``` thing")).Markdown()

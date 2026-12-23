@@ -1,0 +1,65 @@
+{
+  "schema_version": "1",
+  "command": "rollback",
+  "result": "ok",
+  "generated_at": "2026-12-23T03:00:00Z",
+  "engine": "opentofu 1.13.11",
+  "base_sha": "6f1c0e3f6a4c2c9d7f7f3a2b1c0d9e8f7a6b5c4d",
+  "head_sha": "0b7d3e1f5a9c8b2d4e6f7a8b9c0d1e2f3a4b5c6d",
+  "transaction": {
+    "id": "01KD4N7C3W5X8Y0Z2A4B6D8F9G",
+    "kind": "rollback",
+    "status": "COMMITTED",
+    "base_serial": 132,
+    "plan_digest": "sha256:5d1e8f2a9b3c4d7e6f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e"
+  },
+  "rollback": {
+    "reverts": "01KD4M2Y1F5G8H0J3K6M9P2R4S",
+    "pr_ref": "example/infra#41",
+    "revert_commit": "0b7d3e1f5a9c8b2d4e6f7a8b9c0d1e2f3a4b5c6d",
+    "took_over": false,
+    "compared": true,
+    "restored": 1,
+    "differing": 1
+  },
+  "writes": [
+    {
+      "address": "aws_sqs_queue.jobs",
+      "action": "update",
+      "origin": "diff",
+      "changed_paths": ["visibility_timeout_seconds"],
+      "rollback_class": "reversible"
+    },
+    { "address": "aws_sns_topic.alerts", "action": "create", "origin": "diff", "rollback_class": "reversible" }
+  ],
+  "footprint": [
+    { "key": "addr:aws_sqs_queue.jobs", "mode": "w", "reason": "diff: update" },
+    { "key": "addr:aws_sns_topic.alerts", "mode": "w", "reason": "diff: create" }
+  ],
+  "findings": [
+    {
+      "code": "NOT_RESTORED",
+      "blocking": false,
+      "message": "These resources are not in the state as they were before transaction 01KD4M2Y1F5G8H0J3K6M9P2R4S. An object that was created again has a new ID, and what its provider computes can differ; an object that the configuration of the base branch keeps is still there.",
+      "addresses": ["aws_sns_topic.alerts"],
+      "next_actions": []
+    },
+    {
+      "code": "CONFIG_DRIFT",
+      "blocking": false,
+      "message": "The base branch still has the change of transaction 01KD4M2Y1F5G8H0J3K6M9P2R4S, and these resources are no longer as it wants them. Commit 0b7d3e1f5a9c8b2d4e6f7a8b9c0d1e2f3a4b5c6d is the base branch without that change, and it is in this repository only: put it on the base branch, with a pull request or a push, and land the rollback then (tfbraid land 01KD4N7C3W5X8Y0Z2A4B6D8F9G). Until then the rollback holds what it wrote.",
+      "addresses": ["aws_sns_topic.alerts", "aws_sqs_queue.jobs"],
+      "next_actions": [
+        {
+          "action": "repair_config",
+          "command": [
+            "git",
+            "push",
+            "origin",
+            "0b7d3e1f5a9c8b2d4e6f7a8b9c0d1e2f3a4b5c6d:refs/heads/tfbraid-rollback-01KD4M2Y1F5G8H0J3K6M9P2R4S"
+          ]
+        }
+      ]
+    }
+  ]
+}
