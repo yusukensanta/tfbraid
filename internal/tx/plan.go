@@ -267,6 +267,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			if *side.config, err = discover.Load(checkout, rootDir, dir.Kind == engine.OpenTofu); err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
 			}
+			if file := lfsPointerRead(checkout, *side.config); file != "" {
+				return unsupported("the file " + file + ", which Git LFS keeps: a plan would read its pointer in place of its content")
+			}
 			logf("planning %s", side.name)
 			*side.plan, err = planAndShow(gctx, dir, filepath.Join(tmp, side.name+".plan"), engine.PlanOptions{})
 			if err != nil {

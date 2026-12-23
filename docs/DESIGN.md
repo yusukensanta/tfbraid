@@ -897,7 +897,11 @@ checkout has.
   and whatever links the tree has.
 - The files are as git stores them. The filters of git are not applied: line
   endings are not converted, and a file kept in Git LFS is its pointer file.
-  This is not solved.
+  Most such files do not matter to a plan. If the configuration reads one, with
+  `file`, `templatefile`, `fileset`, or the like, the plan would be made from
+  the pointer, so the change is refused as unsupported. A path that cannot be
+  told without evaluating the configuration is not checked, and neither is a
+  file that only a provider reads.
 - Uncommitted changes of tracked files are not part of a plan. A warning says
   so.
 

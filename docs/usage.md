@@ -170,8 +170,11 @@ has no effect: use the input `engine`.
   tfbraid reads both from the checkout of the submodule, so run
   `git submodule update --init --recursive` and do not clone submodules
   shallowly. In GitHub Actions: `submodules: recursive` beside `fetch-depth: 0`.
-- Files are planned as git stores them. A file kept in Git LFS is planned as
-  its pointer file, and line endings are not converted.
+- Files are planned as git stores them: line endings are not converted, and a
+  file kept in Git LFS is there as its pointer. tfbraid refuses a change whose
+  configuration reads such a file with `file`, `templatefile`, or the like. It
+  cannot see a file that only a provider reads, such as an archive named by
+  path: keep those out of Git LFS, or pass them with `-input`.
 - Run plan with read-only cloud credentials: it runs code from the pull request.
 - Set `TF_PLUGIN_CACHE_DIR`. tfbraid initializes two private copies for each
   plan, and without the cache each one downloads the providers.
