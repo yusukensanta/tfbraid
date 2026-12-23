@@ -28,11 +28,19 @@ func TestRun(t *testing.T) {
 		{"plan with an unknown option", []string{"plan", "-target", "x"}, exitError, "", "not defined: -target"},
 		{"plan with an unknown coordinator", []string{"plan", "-base", "main", "-coordinator", "redis://x"}, exitError, "", "want s3://bucket/prefix"},
 		{"plan failure as JSON", []string{"plan", "-json"}, exitError, `"result": "error"`, "-base is required"},
+		{"apply without approval", []string{"apply", "-base", "main"}, exitError, "", "-digest, or -auto-approve"},
+		{"apply without a coordinator", []string{"apply", "-base", "main", "-auto-approve"}, exitError, "", "-coordinator is required"},
+		{"apply with a bad actor", []string{"apply", "-base", "main", "-auto-approve", "-actor", "claude"}, exitError, "", "want kind:name"},
+		{"land without a transaction", []string{"land"}, exitError, "", "name the transaction"},
+		{"recover without a transaction", []string{"recover"}, exitError, "", "name the transaction"},
+		{"status without a coordinator", []string{"status"}, exitError, "", "-coordinator is required"},
+		{"apply help", []string{"apply", "-help"}, exitOK, "", "-wait"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			t.Setenv("GITHUB_BASE_REF", "")
+			t.Setenv("TFBRAID_COORDINATOR", "")
 			if code := run(context.Background(), tt.args, &stdout, &stderr); code != tt.code {
 				t.Errorf("exit code = %d, want %d", code, tt.code)
 			}
@@ -98,11 +106,49 @@ git commit -q -a -m change`)
 		t.Errorf("stderr = %s", stderr.String())
 	}
 
+	// The whole way: apply what was approved, look, merge, land.
+	log := "sqlite:" + filepath.Join(t.TempDir(), "log.db")
+	tfbraid := func(wantCode int, args ...string) string {
+		t.Helper()
+		stdout.Reset()
+		stderr.Reset()
+		if code := run(context.Background(), append(args, "-coordinator", log), &stdout, &stderr); code != wantCode {
+			t.Fatalf("%v: exit code %d\n%s%s", args, code, stdout.String(), stderr.String())
+		}
+		return stdout.String()
+	}
+	var planned struct {
+		Transaction struct {
+			PlanDigest string `json:"plan_digest"`
+		}
+	}
+	if err := json.Unmarshal([]byte(tfbraid(exitOK, "plan", "-dir", dir, "-base", "main", "-json")), &planned); err != nil {
+		t.Fatal(err)
+	}
+	tfbraid(3, "apply", "-dir", dir, "-base", "main", "-digest", "sha256:"+strings.Repeat("0", 64), "-pr", "o/r#1")
+	if got := tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-digest", planned.Transaction.PlanDigest, "-pr", "o/r#1", "-actor", "agent:test"); !strings.Contains(got, "is COMMITTED") {
+		t.Errorf("apply: %s", got)
+	}
+	if got := tfbraid(exitOK, "status"); !strings.Contains(got, "| COMMITTED | `o/r#1` | `agent:test` |") {
+		t.Errorf("status: %s", got)
+	}
+	sh("git checkout -q main && git merge -q pr")
+	if got := tfbraid(exitOK, "land", "-dir", dir, "-pr", "o/r#1"); !strings.Contains(got, "is LANDED") {
+		t.Errorf("land: %s", got)
+	}
+	if got := tfbraid(exitOK, "status"); !strings.Contains(got, "No transaction holds") {
+		t.Errorf("status: %s", got)
+	}
+	sh(`"$TF" plan -detailed-exitcode >/dev/null`)
+	tfbraid(exitError, "recover", "nope")
+	sh("git checkout -q pr")
+
 	stdout.Reset()
 	if code := run(context.Background(), []string{"plan", "-dir", dir, "-base", "main"}, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit code %d\n%s", code, stderr.String())
 	}
-	if got := stdout.String(); !strings.HasPrefix(got, "### tfbraid plan: ok") || !strings.Contains(got, "1 to update.") {
+	// Applied and merged: nothing is left to do.
+	if got := stdout.String(); !strings.HasPrefix(got, "### tfbraid plan: ok") || !strings.Contains(got, "No changes to apply.") {
 		t.Errorf("stdout = %s", got)
 	}
 }

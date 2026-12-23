@@ -118,7 +118,7 @@ func TestCommandLine(t *testing.T) {
 	if err := json.Unmarshal([]byte(failed.Output), &got); err != nil {
 		t.Fatal(err)
 	}
-	if want := "plan|-json|-out=" + out + `|-refresh=false|-target=a.b["x y"]`; strings.Join(got.Args, "|") != want {
+	if want := "plan|-json|-out=" + out + `|-refresh=false|-lock-timeout=5m|-target=a.b["x y"]`; strings.Join(got.Args, "|") != want {
 		t.Errorf("args = %q", got.Args)
 	}
 	if want, _ := filepath.EvalSymlinks(d.Path); got.Dir != want {

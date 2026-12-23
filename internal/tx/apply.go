@@ -1,0 +1,392 @@
+package tx
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/state"
+)
+
+// ApplyOptions says what to apply and on whose word.
+type ApplyOptions struct {
+	PlanOptions // Coordinator is required
+	Actor       registry.Actor
+	// Digest is the plan digest that was approved. The plan is made again, and
+	// applied only if it still has this digest. AutoApprove applies whatever
+	// the plan is.
+	Digest      string
+	AutoApprove bool
+	// Wait is how long to queue when another transaction is in the way.
+	Wait time.Duration
+	// TxID continues the PARTIAL transaction with this ID. Without it, a PARTIAL
+	// transaction of the same pull request is continued.
+	TxID string
+
+	// Registry holds the time limits and Poll the pause between attempts to
+	// reserve; the zero values stand for the defaults.
+	Registry registry.Options
+	Poll     time.Duration
+}
+
+// maxStale is how often a plan is made again because something landed while
+// it was made.
+const maxStale = 3
+
+// Apply runs steps 1 to 6 of DESIGN.md 3.0: it plans, reserves the footprint,
+// applies in a private workspace, and merges what it wrote into the shared
+// state. The reservation stays until Land.
+func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
+	if opt.Coordinator == nil {
+		return report.Report{}, errors.New("apply needs a coordinator")
+	}
+	if opt.Registry == (registry.Options{}) {
+		opt.Registry = registry.DefaultOptions()
+	}
+	if opt.Poll == 0 {
+		opt.Poll = 5 * time.Second
+	}
+	key, err := opt.Coordinator.DigestKey(ctx)
+	if err != nil {
+		return report.Report{}, fmt.Errorf("read the coordinator: %w", err)
+	}
+	// One ID for all attempts, so that the place in the queue is kept.
+	id := cmpOr(opt.TxID, newID(opt.now()))
+	for attempt := 1; ; attempt++ {
+		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale)
+		if !stale {
+			return rep, err
+		}
+		opt.logf("a transaction that conflicts with this one landed meanwhile: planning again")
+	}
+}
+
+// attempt is one run from plan to commit. It returns stale if the plan has to
+// be made again on a newer state.
+func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last bool) (rep report.Report, stale bool, err error) {
+	c := opt.Coordinator
+	tmp, err := os.MkdirTemp("", "tfbraid-")
+	if err != nil {
+		return rep, false, err
+	}
+	defer os.RemoveAll(tmp)
+	p, err := prepare(ctx, opt.PlanOptions, tmp, "apply")
+	rep = p.rep
+	if err != nil || rep.Result != report.OK {
+		return rep, false, err
+	}
+	tx := p.tx(opt.PlanOptions, id)
+	tx.Actor, tx.PlanDigest = opt.Actor, planDigest(key, p.found.Writes)
+	rep.Transaction = &report.Transaction{
+		ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", PRRef: tx.PRRef, BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
+	}
+	if !opt.AutoApprove && tx.PlanDigest != opt.Digest {
+		rep.Result = report.Blocked
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}},
+			Message: "The plan is not the one that was approved. Review it and approve its digest.",
+		})
+		return rep, false, nil
+	}
+	if len(tx.Claims) == 0 {
+		rep.Transaction = nil
+		return rep, false, nil // nothing to reserve, nothing to apply
+	}
+
+	// Reserve the whole footprint, or queue for it.
+	deadline := opt.now().Add(opt.Wait)
+	var decision registry.Decision
+	for {
+		_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+			if opt.TxID == "" && tx.PRRef != "" {
+				// Continue what an earlier, failed apply of this pull request began.
+				for _, old := range reg.Txs {
+					if old.PRRef == tx.PRRef && old.Status == registry.Partial {
+						tx.ID = old.ID
+					}
+				}
+			}
+			next, d, err := registry.Reserve(reg, tx, opt.Wait > 0, opt.now(), opt.Registry)
+			decision = d
+			return next, err
+		})
+		if err != nil {
+			return rep, false, fmt.Errorf("reserve: %w", err)
+		}
+		if decision.Outcome != registry.Blocked {
+			break
+		}
+		wait := time.NewTimer(opt.Poll)
+		if !opt.now().Before(deadline) {
+			wait.Reset(0)
+		} else {
+			opt.logf("waiting for %s", blockers(decision))
+		}
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-wait.C:
+		}
+		if err != nil || !opt.now().Before(deadline) {
+			opt.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
+			rep.Result, rep.Transaction.Status = report.Blocked, "WAITING"
+			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+			return rep, false, err
+		}
+	}
+	rep.Transaction.ID = tx.ID
+	if decision.Outcome == registry.Stale {
+		if !last {
+			return rep, true, nil
+		}
+		rep.Result = report.Blocked
+		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+		return rep, false, nil
+	}
+
+	held := &holder{opt: opt, id: tx.ID}
+	if err := held.load(ctx); err != nil {
+		return rep, false, err
+	}
+	stop := held.keepAlive()
+	defer stop()
+	status := func() { rep.Transaction.Status = string(held.status) }
+	status()
+
+	// From here on, cloud APIs are called. Whatever happens, the log and the
+	// state must follow reality, so nothing below stops for a cancelled ctx.
+	if err := held.advance(registry.Applying); err != nil {
+		// The lease ran out while we waited. Nothing was done.
+		status()
+		return rep, false, fmt.Errorf("the reservation was lost before the apply started: %w", err)
+	}
+	status()
+	var failed []string
+	var applyErr error
+	if p.planFile != "" {
+		opt.logf("applying %d changes as transaction %s", len(p.found.Writes), tx.ID)
+		applyErr = p.head.Apply(ctx, p.planFile, func(e engine.ApplyEvent) {
+			if e.Type == "apply_errored" {
+				failed = append(failed, e.Address)
+			}
+			event := coord.Event{At: opt.now(), Type: e.Type, Address: e.Address, IDKey: e.IDKey, IDValue: e.IDValue}
+			if err := c.AppendEvent(context.WithoutCancel(ctx), tx.ID, event); err != nil {
+				opt.logf("warning: could not record %s of %s: %v", e.Type, e.Address, err)
+			}
+		})
+	}
+	after := context.WithoutCancel(ctx)
+
+	var written []string
+	for _, w := range p.found.Writes {
+		written = append(written, w.Address)
+	}
+	commitErr := error(nil)
+	if len(written) > 0 {
+		ours, err := os.ReadFile(p.headState)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			commitErr = err
+		} else {
+			commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
+		}
+	}
+
+	var foreign *state.ForeignWriteError
+	switch {
+	case errors.As(commitErr, &foreign):
+		// Someone wrote what we had reserved. Nothing was pushed; a person has
+		// to look at it.
+		err = held.advance(registry.Applied, registry.Quarantined)
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "FOREIGN_WRITE", Blocking: true, Addresses: foreign.Addresses,
+			Message:     "These resources changed in the shared state while this transaction held them. Its changes are applied but not in the state.",
+			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
+		})
+	case commitErr != nil:
+		// The transaction stays as it is and keeps its footprint. Keep our
+		// state, or what the apply created would be known to nobody.
+		kept := filepath.Join(opt.Dir, "tfbraid-"+tx.ID+".tfstate")
+		if ours, readErr := os.ReadFile(p.headState); readErr != nil || os.WriteFile(kept, ours, 0o600) != nil {
+			kept = "(it could not be saved)"
+		}
+		if applyErr == nil {
+			held.advance(registry.Applied)
+		}
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "STATE_NOT_COMMITTED", Blocking: true, Addresses: written,
+			Message:     fmt.Sprintf("The changes are applied, but the shared state could not be written: %v. The state of this transaction is in %s; it contains secrets.", commitErr, kept),
+			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
+		})
+	case applyErr != nil:
+		// What did happen is committed. The rest needs a retry.
+		err = held.advance(registry.Partial)
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "PARTIAL_APPLY", Blocking: true, Addresses: failed,
+			Message:     "The apply failed part way: " + firstLine(applyErr) + ". What was changed is in the state. The transaction keeps its footprint until it is retried or landed.",
+			NextActions: []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", tx.ID}}},
+		})
+	default:
+		err = held.advance(registry.Applied, registry.Committed)
+	}
+	status()
+	if err != nil {
+		rep.Result = report.NeedsAttention
+		return rep, false, fmt.Errorf("the transaction log could not be updated: %w", err)
+	}
+	return rep, false, nil
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func firstLine(err error) string {
+	lines := strings.Split(err.Error(), "\n")
+	return strings.Join(lines[:min(2, len(lines))], ": ")
+}
+
+func blockers(d registry.Decision) string {
+	var ids []string
+	for _, b := range d.Blockers {
+		ids = append(ids, cmpOr(b.PRRef, b.TxID))
+	}
+	return strings.Join(ids, ", ")
+}
+
+// update changes the registry without regard to a cancelled context.
+func (opt ApplyOptions) update(id string, change func(registry.Registry) (registry.Registry, error)) (registry.Registry, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return coord.Update(ctx, opt.Coordinator, change)
+}
+
+// commit merges the written instances into the shared state and pushes it,
+// again if the shared state moves in between (DESIGN.md 13.7).
+func commit(ctx context.Context, shared *engine.Dir, tmp string, snapshot, ours []byte, written []string) error {
+	for {
+		theirs, err := shared.StatePull(ctx)
+		if err != nil {
+			return err
+		}
+		if same, err := state.Same(theirs, ours, written); err != nil || same {
+			return err // nothing to write: nothing was changed, or it is there already
+		}
+		merged, err := state.Merge(snapshot, theirs, ours, written)
+		if err != nil {
+			return err
+		}
+		file := filepath.Join(tmp, "merged.tfstate")
+		if err := os.WriteFile(file, merged, 0o600); err != nil {
+			return err
+		}
+		pushErr := shared.StatePush(ctx, file)
+		if pushErr == nil {
+			return nil
+		}
+		// The engine refuses a push when the state moved. Then try again on
+		// the new state; any other failure would repeat.
+		again, err := shared.StatePull(ctx)
+		if err != nil {
+			return pushErr
+		}
+		before, _ := state.Serial(theirs)
+		if now, _ := state.Serial(again); now == before {
+			return pushErr
+		}
+	}
+}
+
+// holder is the transaction that this process holds.
+type holder struct {
+	opt    ApplyOptions
+	id     string
+	epoch  int64
+	status registry.Status
+}
+
+func (h *holder) load(ctx context.Context) error {
+	reg, _, err := h.opt.Coordinator.Load(ctx)
+	if err != nil {
+		return err
+	}
+	tx, ok := reg.Find(h.id)
+	if !ok {
+		return fmt.Errorf("transaction %s: %w", h.id, registry.ErrNotFound)
+	}
+	h.epoch, h.status = tx.Epoch, tx.Status
+	return nil
+}
+
+// keepAlive renews the lease until the returned function is called.
+func (h *holder) keepAlive() (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(h.opt.Registry.Lease / 3)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				err := h.opt.Coordinator.Heartbeat(ctx, h.id, h.epoch, h.opt.now().Add(h.opt.Registry.Lease))
+				if err != nil && ctx.Err() == nil {
+					h.opt.logf("warning: could not renew the lease: %v", err)
+				}
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+// advance moves the transaction through the given statuses. If its lease ran
+// out during the apply, others have quarantined it. As long as nobody took it
+// over, this process is still the one that knows what happened: it skips
+// APPLIED and goes on to the final status.
+func (h *holder) advance(path ...registry.Status) error {
+	for _, to := range path {
+		reg, err := h.opt.update(h.id, func(reg registry.Registry) (registry.Registry, error) {
+			tx, _ := reg.Find(h.id)
+			if tx.Status == to || tx.Status == registry.Quarantined && to == registry.Applied {
+				return reg, nil
+			}
+			return registry.Advance(reg, h.id, h.epoch, to, h.opt.now(), h.opt.Registry)
+		})
+		if err != nil {
+			return err
+		}
+		if tx, ok := reg.Find(h.id); ok {
+			h.status = tx.Status
+		}
+	}
+	return nil
+}
+
+// writtenAddresses returns the addresses that a transaction holds for writing.
+func writtenAddresses(tx registry.Tx) []string {
+	var out []string
+	for _, c := range tx.Claims {
+		if address, ok := strings.CutPrefix(string(c.Key), "addr:"); ok && c.Mode == footprint.Write {
+			out = append(out, address)
+		}
+	}
+	slices.Sort(out)
+	return out
+}

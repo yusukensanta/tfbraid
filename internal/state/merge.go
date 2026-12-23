@@ -1,0 +1,261 @@
+// Package state merges what one transaction wrote into the shared state
+// (DESIGN.md 13.7). It does no I/O.
+package state
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// ForeignWriteError means that instances which a transaction wrote were also
+// changed by someone else since its snapshot.
+type ForeignWriteError struct{ Addresses []string }
+
+func (e *ForeignWriteError) Error() string {
+	return "changed by someone else since the snapshot: " + strings.Join(e.Addresses, ", ")
+}
+
+// file is a state file. Fields that are not listed pass through unchanged.
+type file struct {
+	fields    map[string]json.RawMessage
+	Version   int
+	Serial    int64
+	Lineage   string
+	Resources []resource
+}
+
+type resource struct {
+	fields    map[string]json.RawMessage
+	id        string // module, mode, type, and name
+	instances []instance
+	emptied   bool
+}
+
+type instance struct {
+	address string
+	raw     json.RawMessage
+}
+
+func parse(data []byte) (*file, error) {
+	f := &file{}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return f, nil // nothing was applied yet
+	}
+	if err := json.Unmarshal(data, &f.fields); err != nil {
+		return nil, fmt.Errorf("decode state: %w", err)
+	}
+	var head struct {
+		Version   int
+		Serial    int64
+		Lineage   string
+		Resources []map[string]json.RawMessage
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, fmt.Errorf("decode state: %w", err)
+	}
+	if head.Version != 4 {
+		return nil, fmt.Errorf("state format version %d is not supported", head.Version)
+	}
+	f.Version, f.Serial, f.Lineage = head.Version, head.Serial, head.Lineage
+	for _, fields := range head.Resources {
+		var r struct {
+			Module, Mode, Type, Name string
+			Instances                []json.RawMessage
+		}
+		for name, target := range map[string]any{"module": &r.Module, "mode": &r.Mode, "type": &r.Type, "name": &r.Name, "instances": &r.Instances} {
+			if raw, ok := fields[name]; ok {
+				if err := json.Unmarshal(raw, target); err != nil {
+					return nil, fmt.Errorf("decode state: %s of a resource: %w", name, err)
+				}
+			}
+		}
+		block := r.Type + "." + r.Name
+		if r.Mode == "data" {
+			block = "data." + block
+		}
+		if r.Module != "" {
+			block = r.Module + "." + block
+		}
+		res := resource{fields: fields, id: block}
+		for _, raw := range r.Instances {
+			var key struct {
+				IndexKey json.RawMessage `json:"index_key"`
+			}
+			if err := json.Unmarshal(raw, &key); err != nil {
+				return nil, fmt.Errorf("decode state: instance of %s: %w", block, err)
+			}
+			address := block
+			if k := bytes.TrimSpace(key.IndexKey); len(k) > 0 && string(k) != "null" {
+				var s string
+				if json.Unmarshal(k, &s) == nil {
+					address += fmt.Sprintf("[%q]", s) // as the engines write it
+				} else {
+					address += "[" + string(k) + "]"
+				}
+			}
+			res.instances = append(res.instances, instance{address, raw})
+		}
+		f.Resources = append(f.Resources, res)
+	}
+	return f, nil
+}
+
+// at returns the objects at an address: the current one and deposed ones.
+func (f *file) at(address string) []json.RawMessage {
+	var out []json.RawMessage
+	for _, r := range f.Resources {
+		for _, i := range r.instances {
+			if i.address == address {
+				out = append(out, i.raw)
+			}
+		}
+	}
+	return out
+}
+
+func same(a, b []json.RawMessage) bool {
+	return slices.EqualFunc(a, b, func(x, y json.RawMessage) bool {
+		var cx, cy bytes.Buffer
+		return json.Compact(&cx, x) == nil && json.Compact(&cy, y) == nil && bytes.Equal(cx.Bytes(), cy.Bytes())
+	})
+}
+
+// Addresses returns the addresses of all instances in a state.
+func Addresses(data []byte) ([]string, error) {
+	f, err := parse(data)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range f.Resources {
+		for _, i := range r.instances {
+			out = append(out, i.address)
+		}
+	}
+	return out, nil
+}
+
+// Serial returns the serial of a state, or 0 for an empty one.
+func Serial(data []byte) (int64, error) {
+	f, err := parse(data)
+	if err != nil {
+		return 0, err
+	}
+	return f.Serial, nil
+}
+
+// Same reports whether two states have the same objects at the given addresses.
+func Same(a, b []byte, addresses []string) (bool, error) {
+	x, err := parse(a)
+	if err != nil {
+		return false, err
+	}
+	y, err := parse(b)
+	if err != nil {
+		return false, err
+	}
+	for _, address := range addresses {
+		if !same(x.at(address), y.at(address)) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// Merge returns theirs, the shared state as it is now, with the instances at
+// the written addresses replaced by those of ours, the private state after the
+// apply. Everything else, outputs included, stays as in theirs. The serial is
+// one higher, so that a push fails if the shared state moves again.
+//
+// snapshot is the shared state that the transaction started from. If an
+// instance to replace differs from it, someone else wrote what was reserved,
+// and Merge returns a ForeignWriteError. An instance that already equals ours
+// is fine: an earlier push got through although it reported an error.
+func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
+	snap, err := parse(snapshot)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot: %w", err)
+	}
+	t, err := parse(theirs)
+	if err != nil {
+		return nil, fmt.Errorf("shared state: %w", err)
+	}
+	o, err := parse(ours)
+	if err != nil {
+		return nil, fmt.Errorf("private state: %w", err)
+	}
+	if snap.Lineage != "" && t.Lineage != snap.Lineage {
+		return nil, fmt.Errorf("the shared state was replaced: lineage %q, was %q", t.Lineage, snap.Lineage)
+	}
+	var foreign []string
+	for _, address := range written {
+		if now := t.at(address); !same(now, snap.at(address)) && !same(now, o.at(address)) {
+			foreign = append(foreign, address)
+		}
+	}
+	if foreign != nil {
+		return nil, &ForeignWriteError{foreign}
+	}
+	if t.fields == nil { // the first apply ever: there is nothing to merge into
+		if o.fields == nil {
+			return nil, errors.New("there is no state to commit")
+		}
+		t.fields, t.Serial = maps(o.fields), o.Serial-1
+		t.fields["outputs"] = json.RawMessage("{}")
+		delete(t.fields, "check_results")
+	}
+
+	for i := range t.Resources {
+		r := &t.Resources[i]
+		before := len(r.instances)
+		r.instances = slices.DeleteFunc(r.instances, func(i instance) bool { return slices.Contains(written, i.address) })
+		r.emptied = before > 0 && len(r.instances) == 0
+	}
+	for _, r := range o.Resources {
+		into := slices.IndexFunc(t.Resources, func(x resource) bool { return x.id == r.id })
+		if into < 0 {
+			// A resource without instances exists, too: one with count = 0.
+			t.Resources = append(t.Resources, resource{fields: maps(r.fields), id: r.id})
+			into = len(t.Resources) - 1
+		}
+		t.Resources[into].emptied = false
+		for _, i := range r.instances {
+			if slices.Contains(written, i.address) {
+				t.Resources[into].instances = append(t.Resources[into].instances, i)
+			}
+		}
+	}
+
+	resources := []map[string]json.RawMessage{}
+	for _, r := range t.Resources {
+		if r.emptied {
+			continue // deleted, and not in the private state any more
+		}
+		raws := make([]json.RawMessage, len(r.instances))
+		for i, inst := range r.instances {
+			raws[i] = inst.raw
+		}
+		fields := maps(r.fields)
+		if fields["instances"], err = json.Marshal(raws); err != nil {
+			return nil, err
+		}
+		resources = append(resources, fields)
+	}
+	if t.fields["resources"], err = json.Marshal(resources); err != nil {
+		return nil, err
+	}
+	t.fields["serial"] = json.RawMessage(fmt.Sprint(t.Serial + 1))
+	return json.MarshalIndent(t.fields, "", "  ")
+}
+
+func maps(m map[string]json.RawMessage) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(m)+1)
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}

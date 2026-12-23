@@ -752,6 +752,8 @@ log COMMITTED
   becomes PARTIAL. State must always follow reality.
 - A crash between push and log write is harmless: `recover` finds the instances
   already equal to ours and records COMMITTED.
+- A process that is quarantined because its lease ran out, but is alive and
+  was not taken over, finishes: it commits and records COMMITTED or PARTIAL.
 
 **Landing.** After the PR merges, if any output's dependencies include an
 address in W, plan the base branch with `-refresh=false`, targeting that
@@ -769,7 +771,7 @@ flight and will settle the output when it lands. Then release.
 | Provider error | exit status | PARTIAL; retry or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
-| State backend unreachable at commit | push error | stays APPLIED and reserved; ours is saved encrypted for `recover` |
+| State backend unreachable at commit | push error | stays APPLIED and reserved; ours is saved for `recover` (for now unencrypted, beside the root module) |
 
 ### 13.8 Rollback
 
@@ -851,6 +853,14 @@ has no forecast and no transaction. A plan job opens the coordinator read-only.
 `-json` prints the report, and `-markdown file` writes the pull request comment.
 Inputs that git does not track, such as an ignored `terraform.tfvars`, are not in
 the private workspace: pass them through the environment.
+
+`tfbraid apply` takes the same options, and `-digest` with the digest that was
+approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
+PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
+continued. `tfbraid land` takes a transaction or `-pr`, and runs in the root
+module at the base branch after the merge. `tfbraid recover <tx>` shows what the
+journal knows, and `-release` ends the transaction once a person has made sure
+that the state matches reality.
 
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 (PARTIAL, QUARANTINED), 5 unsupported. 2 is unused because Terraform gives it

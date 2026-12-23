@@ -32,6 +32,19 @@ type Report struct {
 	Writes        []Write      `json:"writes,omitempty"`
 	Footprint     []Key        `json:"footprint,omitempty"`
 	Findings      []Finding    `json:"findings,omitempty"`
+	// Transactions is the answer of the status command.
+	Transactions []TxInfo `json:"transactions,omitempty"`
+}
+
+// TxInfo describes a transaction that holds or waits for a footprint.
+type TxInfo struct {
+	ID     string    `json:"id"`
+	Kind   string    `json:"kind,omitempty"`
+	Status string    `json:"status"`
+	PRRef  string    `json:"pr_ref,omitempty"`
+	Actor  string    `json:"actor,omitempty"`
+	Since  time.Time `json:"since"`
+	Writes []string  `json:"writes,omitempty"`
 }
 
 // New returns an empty report of a command.
@@ -150,7 +163,7 @@ func (r Report) Markdown() string {
 	switch {
 	case len(summary) > 0:
 		fmt.Fprintf(&b, "%s.\n\n| Action | Resource | Changes | Why | Rollback |\n|---|---|---|---|---|\n", strings.Join(summary, ", "))
-	case r.Result == OK:
+	case r.Result == OK && (r.Command == "plan" || r.Command == "apply"):
 		b.WriteString("No changes to apply.\n")
 	}
 	why := map[string]string{
@@ -191,8 +204,23 @@ func (r Report) Markdown() string {
 			fmt.Fprintf(&b, "\nWhat can be done: %s.\n", strings.Join(next, ", or "))
 		}
 	}
+	if r.Command == "status" && r.Error == "" {
+		if len(r.Transactions) == 0 {
+			b.WriteString("No transaction holds or waits for a reservation.\n")
+		} else {
+			b.WriteString("| Transaction | Status | Pull request | By | Since | Writes |\n|---|---|---|---|---|---|\n")
+		}
+		for _, t := range r.Transactions {
+			writes := make([]string, len(t.Writes))
+			for i, w := range t.Writes {
+				writes[i] = code(w)
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", code(t.ID), t.Status, code(t.PRRef), code(t.Actor),
+				t.Since.UTC().Format("2006-01-02 15:04Z"), strings.Join(writes, ", "))
+		}
+	}
 	if t := r.Transaction; t != nil {
-		fmt.Fprintf(&b, "\nPlan digest: %s\n", code(t.PlanDigest))
+		fmt.Fprintf(&b, "\nTransaction %s is %s. Plan digest: %s\n", code(t.ID), t.Status, code(t.PlanDigest))
 	}
 	return b.String()
 }

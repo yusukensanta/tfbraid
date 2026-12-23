@@ -48,7 +48,24 @@
       "description": "What the change writes and what its plan depended on. Two changes can run together if no key of one conflicts with a key of the other.",
       "items": { "$ref": "#/$defs/key" }
     },
-    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } }
+    "findings": { "type": "array", "items": { "$ref": "#/$defs/finding" } },
+    "transactions": {
+      "type": "array",
+      "description": "For status: the transactions that hold or wait for a footprint.",
+      "items": {
+        "type": "object",
+        "required": ["id", "status", "since"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": { "enum": ["change", "rollback", "repair"] },
+          "status": { "$ref": "#/$defs/status" },
+          "pr_ref": { "type": "string" },
+          "actor": { "type": "string", "description": "Kind and name, such as agent:claude" },
+          "since": { "type": "string", "format": "date-time" },
+          "writes": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
   },
   "allOf": [
     {
@@ -67,7 +84,7 @@
         "code": {
           "enum": [
             "WRITE_WRITE", "READ_WRITE", "CONFIG_SYMBOL", "REAL_RESOURCE", "EXCLUSIVE_CHANGE",
-            "STALE_SNAPSHOT", "MERGE_CONFLICT", "PLAN_CHANGED", "FOREIGN_WRITE", "DEPENDENT_TX",
+            "STALE_SNAPSHOT", "MERGE_CONFLICT", "PLAN_CHANGED", "FOREIGN_WRITE", "STATE_NOT_COMMITTED", "DEPENDENT_TX",
             "DRIFT_IN_RANGE", "OPAQUE_EFFECT", "NOT_REVERSIBLE", "PARTIAL_APPLY",
             "IN_DOUBT", "UNPREDICTED_CALL", "UNSUPPORTED"
           ]

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,11 +40,20 @@ var (
 	}
 )
 
+// lockTimeout makes commands wait for the state lock. Transactions take it
+// only for a push, so the wait is short.
+const lockTimeout = "-lock-timeout=5m"
+
 // ErrUnsupported means that the binary is too old or not an engine we know.
 var ErrUnsupported = errors.New("unsupported engine")
 
-// stopTime is how long an interrupted command may take to clean up.
-const stopTime = 30 * time.Second
+// How long an interrupted command may take to stop. An apply finishes the
+// operations that are under way; cutting those off would leave objects that
+// nothing records.
+const (
+	stopTime      = 30 * time.Second
+	applyStopTime = time.Hour
+)
 
 // Dir is a root module directory together with the engine that runs in it.
 type Dir struct {
@@ -162,7 +172,7 @@ func (d *Dir) Plan(ctx context.Context, out string, opt PlanOptions) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	args := []string{"-json", "-out=" + out, fmt.Sprintf("-refresh=%t", opt.Refresh)}
+	args := []string{"-json", "-out=" + out, fmt.Sprintf("-refresh=%t", opt.Refresh), lockTimeout}
 	for _, t := range opt.Targets {
 		args = append(args, "-target="+t)
 	}
@@ -188,7 +198,74 @@ func (d *Dir) Show(ctx context.Context, plan string) (*tfjson.Plan, error) {
 	return &p, nil
 }
 
+// ApplyEvent reports the progress of one resource during an apply.
+type ApplyEvent struct {
+	Type    string // apply_start, apply_complete, or apply_errored
+	Address string
+	Action  string
+	// IDKey and IDValue identify the object after apply_complete.
+	IDKey, IDValue string
+}
+
+// Apply applies a saved plan. It calls event, if not nil, as each resource
+// starts and ends. When ctx is cancelled the engine is interrupted, finishes
+// the operations under way, and Apply returns an error.
+func (d *Dir) Apply(ctx context.Context, plan string, event func(ApplyEvent)) error {
+	plan, err := filepath.Abs(plan)
+	if err != nil {
+		return err
+	}
+	_, err = d.exec(ctx, applyStopTime, func(line []byte) {
+		var m struct {
+			Type string
+			Hook struct {
+				Resource struct{ Addr string }
+				Action   string
+				IDKey    string `json:"id_key"`
+				IDValue  string `json:"id_value"`
+			}
+		}
+		if event != nil && json.Unmarshal(line, &m) == nil && strings.HasPrefix(m.Type, "apply_") && m.Hook.Resource.Addr != "" {
+			event(ApplyEvent{m.Type, m.Hook.Resource.Addr, m.Hook.Action, m.Hook.IDKey, m.Hook.IDValue})
+		}
+	}, "apply", "-json", lockTimeout, plan)
+	return err
+}
+
+// StatePush replaces the state in the backend with the given file. The engine
+// refuses a state that is not newer than the one there.
+func (d *Dir) StatePush(ctx context.Context, file string) error {
+	file, err := filepath.Abs(file)
+	if err != nil {
+		return err
+	}
+	_, err = d.run(ctx, "state", "push", lockTimeout, file)
+	return err
+}
+
 func (d *Dir) run(ctx context.Context, command string, args ...string) ([]byte, error) {
+	return d.exec(ctx, stopTime, nil, command, args...)
+}
+
+// lines passes each complete line that is written to it on to f.
+type lines struct {
+	f    func([]byte)
+	rest []byte
+}
+
+func (l *lines) Write(p []byte) (int, error) {
+	l.rest = append(l.rest, p...)
+	for {
+		i := bytes.IndexByte(l.rest, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		l.f(l.rest[:i])
+		l.rest = l.rest[i+1:]
+	}
+}
+
+func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), command string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, d.binary, append([]string{command}, args...)...)
 	cmd.Dir = d.Path
 	// A shared data directory would mix up the workspaces that run in parallel.
@@ -203,9 +280,12 @@ func (d *Dir) run(ctx context.Context, command string, args ...string) ([]byte, 
 		}
 		return nil
 	}
-	cmd.WaitDelay = stopTime
+	cmd.WaitDelay = stop
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if line != nil {
+		cmd.Stdout = io.MultiWriter(&stdout, &lines{f: line})
+	}
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()

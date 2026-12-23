@@ -320,3 +320,27 @@ func TestFootprintFiles(t *testing.T) {
 	}
 	check(t, Input{Base: plan(), Head: plan(), BaseConfig: base, HeadConfig: base, ChangedFiles: many}, "", "w cfg:file:")
 }
+
+func TestOutputTargets(t *testing.T) {
+	cfg := config(t, "main.tf", skew+`
+locals { both = "${t.a.output}+${t.b.output}" }
+output "both" { value = local.both }
+output "other" { value = t.u.id }
+output "module" { value = module.m["k"].out }
+module "m" {
+  source   = "./m"
+  for_each = toset(["k"])
+  v        = t.g.output
+}
+`, "m/main.tf", "variable \"v\" {}\nresource \"t\" \"r\" { input = var.v }\noutput \"out\" { value = t.r.id }",
+		".terraform/modules/modules.json", `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"}]}`)
+	instances := []string{"t.a", "t.b", "t.u", "t.g", `module.m["k"].t.r`}
+	for written, want := range map[string]string{
+		"t.a": "t.a t.b", "t.u": "t.u", "t.c": "", `module.m["k"].t.r`: `module.m["k"].t.r`, "t.a t.u": "t.a t.b t.u",
+	} {
+		got, err := OutputTargets(cfg, instances, strings.Fields(written))
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("written %s: targets %q, %v; want %q", written, got, err, want)
+		}
+	}
+}

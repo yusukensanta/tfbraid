@@ -24,8 +24,12 @@ One PR each, in this order; every step is usable or testable alone.
         from the action alone
   - [ ] `.tfbraid/config.yaml`; options and environment variables only
   - [ ] HCP Terraform `cloud` blocks, git submodules, files marked export-ignore
-- [ ] `tfbraid apply` and `land`: private workspace, journal, commit loop
-- [ ] `tfbraid recover`
+- [x] `tfbraid apply`, `land`, and `status`. Not yet:
+  - [ ] Merging the pull request after the apply; `apply_on: merge`
+  - [ ] Encrypting the state that is kept when the backend refuses a push
+  - [ ] Copying refreshed data source instances at commit
+- [ ] `tfbraid recover`: shows the journal and releases on request; repairing
+      the state from journalled IDs is missing
 - [ ] `tfbraid reconcile` and metrics
 - [ ] `tfbraid rollback`
 - [ ] AWS policy file: contention domains, natural keys, rollback classes

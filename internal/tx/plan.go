@@ -52,41 +52,111 @@ type PlanOptions struct {
 // whether another transaction is in the way. It reserves nothing and changes
 // nothing outside a temporary directory.
 func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
-	now := opt.Now
-	if now == nil {
-		now = time.Now
+	// The state holds secrets: keep it in a directory of our own and delete it.
+	tmp, err := os.MkdirTemp("", "tfbraid-")
+	if err != nil {
+		return report.Report{}, err
 	}
-	rep := report.New("plan", now())
-	logf := func(format string, args ...any) {
-		if opt.Log != nil {
-			fmt.Fprintf(opt.Log, "tfbraid: "+format+"\n", args...)
+	defer os.RemoveAll(tmp)
+	p, err := prepare(ctx, opt, tmp, "plan")
+	if err != nil || p.rep.Result != report.OK || opt.Coordinator == nil || len(p.found.Claims) == 0 {
+		return p.rep, err
+	}
+	rep, tx := p.rep, p.tx(opt, newID(opt.now()))
+	key, err := opt.Coordinator.DigestKey(ctx)
+	switch {
+	case errors.Is(err, coord.ErrReadOnly):
+		// Without the key there is no digest. The first apply creates it.
+	case err != nil:
+		return rep, fmt.Errorf("read the coordinator: %w", err)
+	default:
+		tx.PlanDigest = planDigest(key, p.found.Writes)
+		rep.Transaction = &report.Transaction{
+			ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", PRRef: tx.PRRef, BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
 		}
 	}
+	reg, _, err := opt.Coordinator.Load(ctx)
+	if err != nil {
+		return rep, fmt.Errorf("read the coordinator: %w", err)
+	}
+	// Reserve is a pure function: the result is never stored, so this only asks.
+	_, decision, err := registry.Reserve(reg, tx, false, opt.now(), registry.DefaultOptions())
+	if err != nil {
+		return rep, err
+	}
+	if decision.Outcome != registry.Granted {
+		rep.Result = report.Blocked
+		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+	}
+	return rep, nil
+}
+
+func (opt PlanOptions) now() time.Time {
+	if opt.Now != nil {
+		return opt.Now()
+	}
+	return time.Now()
+}
+
+func (opt PlanOptions) logf(format string, args ...any) {
+	if opt.Log != nil {
+		fmt.Fprintf(opt.Log, "tfbraid: "+format+"\n", args...)
+	}
+}
+
+// prepared is a change that is planned and ready to be reserved and applied.
+type prepared struct {
+	rep   report.Report // Result is not OK if the change cannot go on
+	found discover.Result
+	// shared runs in the user's directory, with the real backend; head in the
+	// private workspace, whose state file is headState.
+	shared, head *engine.Dir
+	headState    string
+	planFile     string // the saved plan; empty if there is nothing to apply
+	snapshot     []byte // the shared state that the plan started from
+	serial       int64
+	lineage      string
+	seq          int64 // log position read before the snapshot
+}
+
+// tx returns the transaction to register for p.
+func (p *prepared) tx(opt PlanOptions, id string) registry.Tx {
+	return registry.Tx{
+		ID: id, Kind: "change", Actor: registry.Actor{Kind: "system", Name: "tfbraid plan"}, PRRef: opt.PRRef,
+		BaseSHA: p.rep.BaseSHA, HeadSHA: p.rep.HeadSHA, Lineage: p.lineage, BaseSerial: p.serial,
+		SnapshotSeq: p.seq, Engine: p.shared.String(), Claims: p.found.Claims,
+	}
+}
+
+// prepare runs steps 1 to 3 of DESIGN.md 3.0 in the directory tmp.
+func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepared, error) {
+	p := &prepared{rep: report.New(command, opt.now())}
+	rep, logf := &p.rep, opt.logf
+	var err error
 
 	// The order matters: log position, then base commit, then state. A
 	// transaction that lands in between then counts as concurrent (13.1).
-	var snapshotSeq int64
 	if opt.Coordinator != nil {
 		reg, _, err := opt.Coordinator.Load(ctx)
 		if err != nil {
-			return rep, fmt.Errorf("read the coordinator: %w", err)
+			return p, fmt.Errorf("read the coordinator: %w", err)
 		}
-		snapshotSeq = reg.Seq
+		p.seq = reg.Seq
 	}
 	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return rep, err
+		return p, err
 	}
 	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
 	if err != nil {
-		return rep, err
+		return p, err
 	}
 	rootDir = filepath.Clean(rootDir) // "." for a root module at the top
 	if rep.BaseSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Base+"^{commit}"); err != nil {
-		return rep, err
+		return p, err
 	}
 	if rep.HeadSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Head+"^{commit}"); err != nil {
-		return rep, err
+		return p, err
 	}
 	if dirty, _ := git(ctx, repo, "status", "--porcelain", "--untracked-files=no"); dirty != "" {
 		logf("warning: uncommitted changes are not part of the plan")
@@ -98,19 +168,19 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 			Code: "MERGE_CONFLICT", Blocking: true, NextActions: []report.Action{{Action: "rebase"}},
 			Message: "The change does not merge into the base branch.",
 		}}
-		return rep, nil
+		return p, nil
 	}
 	if err != nil {
-		return rep, err
+		return p, err
 	}
 	files, err := changedFiles(ctx, repo, rep.BaseSHA, tree)
 	if err != nil {
-		return rep, err
+		return p, err
 	}
 
 	shared, err := engine.Open(ctx, opt.Engine, opt.Dir)
 	if err != nil {
-		return rep, err
+		return p, err
 	}
 	rep.Engine = shared.String()
 	if shared.Untested() {
@@ -118,11 +188,11 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	}
 	workspace, err := shared.Workspace(ctx)
 	if err != nil {
-		return rep, err
+		return p, err
 	}
 	state, err := shared.StatePull(ctx)
 	if err != nil {
-		return rep, fmt.Errorf("read the state (is the directory initialized?): %w", err)
+		return p, fmt.Errorf("read the state (is the directory initialized?): %w", err)
 	}
 	var header struct {
 		Version int
@@ -131,23 +201,17 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	}
 	if len(state) > 0 {
 		if err := json.Unmarshal(state, &header); err != nil {
-			return rep, fmt.Errorf("decode the state: %w", err)
+			return p, fmt.Errorf("decode the state: %w", err)
 		}
 		if header.Version != 4 {
 			rep.Result = report.Unsupported
 			rep.Findings = []report.Finding{{
 				Code: "UNSUPPORTED", Blocking: true, Message: fmt.Sprintf("State format version %d is not supported.", header.Version),
 			}}
-			return rep, nil
+			return p, nil
 		}
 	}
 
-	// The state holds secrets: keep it in a directory of our own and delete it.
-	tmp, err := os.MkdirTemp("", "tfbraid-")
-	if err != nil {
-		return rep, err
-	}
-	defer os.RemoveAll(tmp)
 	in := discover.Input{ChangedFiles: files}
 	var head *engine.Dir
 	sides := []struct {
@@ -185,11 +249,11 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 		})
 	}
 	if err := g.Wait(); err != nil {
-		return rep, err
+		return p, err
 	}
 
 	if in.Delta, err = discover.Diff(in); err != nil {
-		return rep, err
+		return p, err
 	}
 	switch {
 	case in.Delta.Exclusive != "":
@@ -200,11 +264,11 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 		in.Final, err = planAndShow(ctx, head, filepath.Join(tmp, "final.plan"), engine.PlanOptions{Refresh: true, Targets: in.Delta.Targets})
 	}
 	if err != nil {
-		return rep, err
+		return p, err
 	}
 	found, err := discover.Footprint(in)
 	if err != nil {
-		return rep, err
+		return p, err
 	}
 
 	for _, w := range found.Writes {
@@ -221,41 +285,15 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 			Message: "These resources were changed outside the configuration. The plan includes what is needed to bring them back.",
 		})
 	}
-	if opt.Coordinator == nil || len(found.Claims) == 0 {
-		return rep, nil
+	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
+	if in.Final != nil {
+		p.planFile = filepath.Join(tmp, "final.plan")
 	}
-
-	tx := registry.Tx{
-		ID: newID(now()), Kind: "change", Actor: registry.Actor{Kind: "system", Name: "tfbraid plan"}, PRRef: opt.PRRef,
-		BaseSHA: rep.BaseSHA, HeadSHA: rep.HeadSHA, Lineage: header.Lineage, BaseSerial: header.Serial,
-		SnapshotSeq: snapshotSeq, Engine: shared.String(), Claims: found.Claims,
+	p.headState = filepath.Join(head.Path, "terraform.tfstate")
+	if workspace != "default" {
+		p.headState = filepath.Join(head.Path, "terraform.tfstate.d", workspace, "terraform.tfstate")
 	}
-	key, err := opt.Coordinator.DigestKey(ctx)
-	switch {
-	case errors.Is(err, coord.ErrReadOnly):
-		// Without the key there is no digest. The first apply creates it.
-	case err != nil:
-		return rep, fmt.Errorf("read the coordinator: %w", err)
-	default:
-		tx.PlanDigest = planDigest(key, found.Writes)
-		rep.Transaction = &report.Transaction{
-			ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", PRRef: tx.PRRef, BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
-		}
-	}
-	reg, _, err := opt.Coordinator.Load(ctx)
-	if err != nil {
-		return rep, fmt.Errorf("read the coordinator: %w", err)
-	}
-	// Reserve is a pure function: the result is never stored, so this only asks.
-	_, decision, err := registry.Reserve(reg, tx, false, now(), registry.DefaultOptions())
-	if err != nil {
-		return rep, err
-	}
-	if decision.Outcome != registry.Granted {
-		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, forecast(decision, len(rep.Writes))...)
-	}
-	return rep, nil
+	return p, nil
 }
 
 // private makes root a private workspace: the configuration as it is, but with
@@ -348,7 +386,7 @@ var messages = map[footprint.Code]string{
 
 // forecast turns a refused reservation into findings, one for each kind of
 // conflict.
-func forecast(d registry.Decision, writes int) []report.Finding {
+func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 	if d.Outcome == registry.Stale && len(d.Blockers) == 0 {
 		return []report.Finding{{
 			Code: "STALE_SNAPSHOT", Blocking: true, NextActions: []report.Action{{Action: "retry"}},
@@ -392,8 +430,13 @@ func forecast(d registry.Decision, writes int) []report.Finding {
 			f.Code, f.Message = "STALE_SNAPSHOT", "A transaction that conflicts with this one landed after the state was read."
 			f.NextActions = []report.Action{{Action: "retry"}}
 		} else {
-			// Splitting helps if only some of the writes are in the way.
-			if n := len(f.Addresses); n > 0 && n < writes {
+			// Splitting helps if only some of the writes are in the way, and
+			// if this change is what causes them: a pending write of the base
+			// branch comes back in whatever is split off.
+			ours := !slices.ContainsFunc(writes, func(w report.Write) bool {
+				return w.Origin != "diff" && slices.Contains(f.Addresses, w.Address)
+			})
+			if n := len(f.Addresses); n > 0 && n < len(writes) && ours {
 				f.NextActions = append(f.NextActions, report.Action{Action: "split", SplitAddresses: f.Addresses})
 			}
 			f.NextActions = append(f.NextActions, report.Action{Action: "wait", AfterTx: txs})
