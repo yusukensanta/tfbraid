@@ -76,6 +76,23 @@ Terraform 1.6.6 and OpenTofu 1.6.3 do not decide `unknown && false`; the newer e
 reads a changing attribute is then planned as an update, so the footprint is
 wider there, and equally correct.
 
+## End to end with a provider
+
+Run by hand with the built binary: Terraform 1.17.3, AWS provider 6.75.0, and
+moto 5.2.7 as the cloud. The state was in an S3 backend with `use_lockfile`, and
+the coordinator in another bucket of the same emulator.
+
+Two pull requests, one changing a queue, the other changing a second queue and
+creating a third, were applied at the same time. Both ended with exit code 0,
+the three queues had the new values, `land` brought an output that reads both
+queues up to date, and a full plan then had no changes. A plan of one resource
+took about 15 seconds, most of it starting the provider five times.
+
+An earlier run that was cut off had left two transactions COMMITTED. Until they
+were landed, applies of the same changes were blocked, as they must be.
+
+Not real AWS: moto accepts what AWS might refuse, and answers faster.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
@@ -99,4 +116,4 @@ Not scripted, because they need provider downloads and an AWS emulator. Terrafor
 ## Not checked
 
 Real cloud accounts, Azure and GCP providers, conditional writes on real object
-stores, encrypted OpenTofu state, and states with thousands of instances.
+stores, a process killed during an apply, encrypted OpenTofu state, and states with thousands of instances.

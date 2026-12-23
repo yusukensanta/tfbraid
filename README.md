@@ -6,8 +6,8 @@ by merge plus reconciliation; every change can be rolled back per transaction.
 
 See [DESIGN.md](DESIGN.md) for the design document.
 
-Status: plan, apply, and land work, tested with built-in resources only and
-not yet with real cloud resources. Rollback and automatic repair do not exist
+Status: plan, apply, and land work. They are tested with built-in resources and
+an AWS emulator, not yet with a real cloud account. Rollback and automatic repair do not exist
 yet. Progress is in [ROADMAP.md](ROADMAP.md); how to use it is in
 [docs/usage.md](docs/usage.md).
 

@@ -6,7 +6,8 @@ runs the unmodified `terraform` or `tofu` binary and keeps your backend.
 
 Status: plan, apply, land, status, and a manual recover work. Tested with the
 built-in `terraform_data` resource on Terraform 1.6 to 1.17 and OpenTofu 1.6 to
-1.13, not yet with real cloud resources. Try it on a state you can afford to
+1.13, and once with the AWS provider against an emulator, not yet with a real
+cloud account. Try it on a state you can afford to
 repair.
 
 ## The life of a change
@@ -73,6 +74,8 @@ only. Do not expire objects under the prefix.
   Inputs that git ignores, such as `terraform.tfvars`, must come through the
   environment (`TF_VAR_...`, or `TF_CLI_ARGS_plan=-var-file=/absolute/path`).
 - Run plan with read-only cloud credentials: it runs code from the pull request.
+- Set `TF_PLUGIN_CACHE_DIR`. tfbraid initializes two private copies for each
+  plan, and without the cache each one downloads the providers.
 
 ## When something goes wrong
 
