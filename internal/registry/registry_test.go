@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -162,6 +163,34 @@ func TestTakeOver(t *testing.T) {
 	}
 	if _, err := Advance(reg, "A", epoch, Committed, late, opt); err != nil {
 		t.Errorf("new owner: %v", err)
+	}
+}
+
+// A transaction keeps the paths of its inputs through every step, so that a
+// retry and a take-over can plan with them. A retry says what it was planned
+// with, which replaces them.
+func TestInputsAreKept(t *testing.T) {
+	first := newTx("A", 0, write("a"))
+	first.Inputs = []string{"build", "terraform.tfvars"}
+	reg, _ := reserve(t, New(), first, t0, Granted)
+	reg = advance(t, reg, "A", t0, Applying)
+	late := t0.Add(opt.Lease + time.Second)
+	reg, epoch, err := TakeOver(Expire(reg, late), "A", late)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err = Advance(reg, "A", epoch, Partial, late, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx := mustFind(t, reg, "A"); !slices.Equal(tx.Inputs, first.Inputs) {
+		t.Errorf("inputs after a take-over = %q, want %q", tx.Inputs, first.Inputs)
+	}
+	retry := newTx("A", reg.Seq, write("a"))
+	retry.Inputs = []string{"terraform.tfvars"}
+	reg, _ = reserve(t, reg, retry, late, Granted)
+	if tx := mustFind(t, reg, "A"); !slices.Equal(tx.Inputs, retry.Inputs) {
+		t.Errorf("inputs after a retry = %q, want %q", tx.Inputs, retry.Inputs)
 	}
 }
 

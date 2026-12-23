@@ -46,7 +46,12 @@ type PlanOptions struct {
 	// track and that the plan needs, such as an ignored terraform.tfvars. They
 	// are copied from the work tree into the private workspaces of base and
 	// head alike, so a change to one is never taken for the change of Head.
+	// The transaction records the paths.
 	Inputs []string
+	// DefaultInputs says that Inputs holds only what .tfbraid/config.yaml
+	// lists, and nobody named inputs for this run. A PARTIAL transaction that
+	// is continued is then planned with the inputs that it recorded.
+	DefaultInputs bool
 	// Coordinator is asked which transactions are in the way. Nil plans without
 	// a forecast.
 	Coordinator coord.Coordinator
@@ -135,7 +140,7 @@ func (p *prepared) tx(opt PlanOptions, id string) registry.Tx {
 	return registry.Tx{
 		ID: id, Kind: "change", Actor: registry.Actor{Kind: "system", Name: "tfbraid plan"}, PRRef: opt.PRRef,
 		BaseSHA: p.rep.BaseSHA, HeadSHA: p.rep.HeadSHA, Lineage: p.lineage, BaseSerial: p.serial,
-		SnapshotSeq: p.seq, Engine: p.shared.String(), Claims: p.found.Claims,
+		SnapshotSeq: p.seq, Engine: p.shared.String(), Claims: p.found.Claims, Inputs: inputPaths(opt.Inputs),
 	}
 }
 

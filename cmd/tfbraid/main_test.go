@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/yusukensanta/tfbraid/internal/config"
 )
 
 // plainEnvironment takes away what the commands read from the environment, so
@@ -20,7 +22,7 @@ import (
 func plainEnvironment(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"GITHUB_BASE_REF", "TFBRAID_COORDINATOR", "TFBRAID_ENGINE", "GITHUB_ACTIONS",
-		"RUNNER_ENVIRONMENT", "TFBRAID_ALLOW_LOCAL_COORDINATOR"} {
+		"RUNNER_ENVIRONMENT", "TFBRAID_ALLOW_LOCAL_COORDINATOR", "TF_WORKSPACE"} {
 		t.Setenv(name, "")
 	}
 }
@@ -542,9 +544,101 @@ printf 'mode: strict\n' > .tfbraid/config.yaml && git commit -q -a -m strict && 
 		tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", "auto")
 		check(t, f, "terraform", true, false)
 	})
+	// The setup actions of GitHub put a wrapper script under the name of the
+	// engine, and the engine beside it with "-bin" added to its name.
+	t.Run("the engine behind a wrapper script", func(t *testing.T) {
+		f := setup(t)
+		behind := filepath.Join(f.bin, "tofu-bin")
+		script := "#!/bin/sh\necho tofu-bin >> \"$(dirname \"$0\")/behind\"\nexit 1\n"
+		if err := os.WriteFile(behind, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ran := func() bool {
+			defer os.Remove(filepath.Join(f.bin, "behind"))
+			return exists(filepath.Join(f.bin, "behind"))
+		}
+		said := "tfbraid plan: engine " + behind + ", the binary behind the wrapper script tofu\n"
+		// The file of the base says tofu.
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main"); !ran() || !strings.Contains(got, said) {
+			t.Errorf("by the file: the engine behind ran: %t\n%s", ran(), got)
+		}
+		check(t, f, "", true, false)
+		// A name is a name, wherever it comes from.
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", "tofu"); !ran() || !strings.Contains(got, said) {
+			t.Errorf("by the option: %s", got)
+		}
+		t.Setenv("TFBRAID_ENGINE", "tofu")
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main"); !ran() || !strings.Contains(got, said) {
+			t.Errorf("by the variable: %s", got)
+		}
+		check(t, f, "", true, false)
+		// A path is the file that is meant, and an engine without such a
+		// neighbour is itself.
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", filepath.Join(f.bin, "tofu")); ran() || strings.Contains(got, "wrapper") {
+			t.Errorf("by a path: the engine behind ran, or was named: %s", got)
+		}
+		check(t, f, "tofu", true, false)
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", "auto"); ran() || strings.Contains(got, "wrapper") {
+			t.Errorf("terraform, which has none: %s", got)
+		}
+		check(t, f, "terraform,tofu", true, false)
+	})
 	t.Run("an option that is not a coordinator", func(t *testing.T) {
 		f := setup(t)
 		if got := tfbraid(t, exitError, "status", "-dir", f.repo, "-coordinator", "redis://x"); !strings.Contains(got, "want s3://bucket/prefix") {
+			t.Error(got)
+		}
+		check(t, f, "", false, false)
+	})
+
+	// Inputs: the list of the file of the base, and the option adds to it.
+	t.Run("the inputs of the file and of the option", func(t *testing.T) {
+		f := setup(t)
+		gitScript(t, f.repo, `git checkout -q -f main && git checkout -q -b listed
+printf 'engine: tofu\ncoordinator: sqlite:`+f.a+`\ninputs:\n  - from-file.tfvars\n' > .tfbraid/config.yaml
+git commit -q -a -m 'inputs' && git checkout -q -b other
+printf 'inputs: [of-the-change.tfvars]\n' > .tfbraid/config.yaml && git commit -q -a -m 'other inputs'
+printf 'inputs: [of-the-work-tree.tfvars]\n' > .tfbraid/config.yaml`)
+		commands := [][]string{
+			{"plan", "-dir", f.repo, "-base", "listed", "-head", "other"},
+			{"apply", "-dir", f.repo, "-base", "listed", "-head", "other", "-auto-approve"},
+			{"reconcile", "-dir", f.repo, "-base", "listed", "-dry-run"},
+		}
+		// The file that the base lists is not there: nothing runs.
+		for _, args := range commands {
+			if got := tfbraid(t, exitError, args...); !strings.Contains(got, `input "from-file.tfvars"`) || strings.Contains(got, "of-the-") {
+				t.Errorf("%s: %s", args[0], got)
+			}
+		}
+		check(t, f, "", true, false)
+		// The option adds to the list: both are looked at.
+		gitScript(t, f.repo, "echo 'v = 1' > from-file.tfvars")
+		for _, args := range commands {
+			if got := tfbraid(t, exitError, append(args, "-input", "from-option.tfvars")...); !strings.Contains(got, `input "from-option.tfvars"`) {
+				t.Errorf("%s with the option: %s", args[0], got)
+			}
+		}
+		check(t, f, "", true, false)
+		gitScript(t, f.repo, "echo 'w = 1' > from-option.tfvars && rm from-file.tfvars")
+		for _, args := range commands {
+			if got := tfbraid(t, exitError, append(args, "-input", "from-option.tfvars")...); !strings.Contains(got, `input "from-file.tfvars"`) {
+				t.Errorf("%s with the option, without the file of the list: %s", args[0], got)
+			}
+		}
+		check(t, f, "", true, false)
+		// With everything there, the commands get as far as the engine.
+		gitScript(t, f.repo, "echo 'v = 1' > from-file.tfvars")
+		for _, args := range commands {
+			tfbraid(t, exitError, append(args, "-input", "from-option.tfvars")...)
+		}
+		check(t, f, "tofu", true, false)
+	})
+	t.Run("a list of inputs that is refused", func(t *testing.T) {
+		f := setup(t)
+		gitScript(t, f.repo, `git checkout -q -f main && git checkout -q -b escaping
+printf 'inputs: [../shared.tfvars]\n' > .tfbraid/config.yaml && git commit -q -a -m 'inputs' && git checkout -q pr`)
+		got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "escaping")
+		if !strings.Contains(got, `.tfbraid/config.yaml at escaping: line 1: inputs: input "../shared.tfvars": want the path of a file or directory inside the root module`) {
 			t.Error(got)
 		}
 		check(t, f, "", false, false)
@@ -671,10 +765,9 @@ git commit -q -a -m change`)
 			t.Error(got)
 		}
 	})
-	t.Run("s3 backend", func(t *testing.T) {
-		repo, _ := setup(t, backend("s3", `bucket = "state-of-the-base"`, `key = "prod/terraform.tfstate"`),
-			backend("s3", `bucket = "state-of-the-change"`, `key = "prod/terraform.tfstate"`))
-		// A store without objects, which records what is asked of it.
+	// emptyStore is an S3 store without objects, which records what is asked
+	// of it. The environment then points the AWS SDK at it.
+	emptyStore := func(t *testing.T) (asked func() []string) {
 		var mu sync.Mutex
 		var paths []string
 		store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -685,7 +778,7 @@ git commit -q -a -m change`)
 			w.WriteHeader(http.StatusNotFound)
 			w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><Message>no</Message></Error>`))
 		}))
-		defer store.Close()
+		t.Cleanup(store.Close)
 		for name, value := range map[string]string{
 			"AWS_ENDPOINT_URL": store.URL, "AWS_ENDPOINT_URL_S3": "", "AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": "test",
 			"AWS_SECRET_ACCESS_KEY": "test", "AWS_SESSION_TOKEN": "", "AWS_PROFILE": "", "AWS_MAX_ATTEMPTS": "1",
@@ -693,16 +786,222 @@ git commit -q -a -m change`)
 		} {
 			t.Setenv(name, value)
 		}
+		return func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(paths)
+		}
+	}
+	t.Run("s3 backend", func(t *testing.T) {
+		repo, _ := setup(t, backend("s3", `bucket = "state-of-the-base"`, `key = "prod/terraform.tfstate"`),
+			backend("s3", `bucket = "state-of-the-change"`, `key = "prod/terraform.tfstate"`))
+		asked := emptyStore(t)
 		tfbraid(t, exitError, "plan", "-dir", repo, "-base", "main")
-		mu.Lock()
-		defer mu.Unlock()
+		paths := asked()
 		if len(paths) == 0 {
 			t.Fatal("the store was not asked")
 		}
 		for _, p := range paths {
-			if !strings.HasPrefix(p, "/state-of-the-base/tfbraid/v1/prod/terraform/") {
+			if !strings.HasPrefix(p, "/state-of-the-base/tfbraid/v1/prod/terraform/") || strings.Contains(p, "/workspaces/") {
 				t.Errorf("asked for %s, want only objects under /state-of-the-base/tfbraid/v1/prod/terraform/", p)
 			}
 		}
 	})
+
+	// Every workspace but the default has a coordinator of its own, by the
+	// name that the engines would find: TF_WORKSPACE, else .terraform/environment.
+	selectWorkspace := func(t *testing.T, repo, name string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(repo, ".terraform"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, ".terraform", "environment"), []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	databases := func(t *testing.T, repo string) string {
+		t.Helper()
+		found, err := filepath.Glob(filepath.Join(repo, ".terraform", "*.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, f := range found {
+			found[i] = filepath.Base(f)
+		}
+		return strings.Join(found, ",")
+	}
+	t.Run("a workspace of a local backend", func(t *testing.T) {
+		repo, _ := setup(t, backend("local"), backend("local")+"\n# a change")
+		selectWorkspace(t, repo, "stage")
+		tfbraid(t, exitError, "plan", "-dir", repo, "-base", "main")
+		if got := databases(t, repo); got != "tfbraid-stage.db" {
+			t.Errorf("coordinators beside the state: %s, want tfbraid-stage.db", got)
+		}
+		// The variable wins over the file, as for the engines.
+		t.Setenv("TF_WORKSPACE", "prod")
+		if got := tfbraid(t, exitOK, "status", "-dir", repo); !strings.Contains(got, "No transaction holds") {
+			t.Error(got)
+		}
+		if got := databases(t, repo); got != "tfbraid-prod.db,tfbraid-stage.db" {
+			t.Errorf("coordinators beside the state: %s, want one more for prod", got)
+		}
+		t.Setenv("TF_WORKSPACE", "default")
+		tfbraid(t, exitOK, "status", "-dir", repo)
+		if got := databases(t, repo); got != "tfbraid-prod.db,tfbraid-stage.db,tfbraid.db" {
+			t.Errorf("coordinators beside the state: %s, want the one of default as before", got)
+		}
+	})
+	t.Run("a workspace of an s3 backend", func(t *testing.T) {
+		repo, _ := setup(t, backend("s3", `bucket = "state"`, `key = "prod/terraform.tfstate"`), backend("local"))
+		selectWorkspace(t, repo, "stage\n")
+		asked := emptyStore(t)
+		tfbraid(t, exitError, "plan", "-dir", repo, "-base", "main")
+		paths := asked()
+		if len(paths) == 0 {
+			t.Fatal("the store was not asked")
+		}
+		for _, p := range paths {
+			if !strings.HasPrefix(p, "/state/tfbraid/v1/prod/terraform/workspaces/stage/") {
+				t.Errorf("asked for %s, want only objects under /state/tfbraid/v1/prod/terraform/workspaces/stage/", p)
+			}
+		}
+	})
+	t.Run("a workspace name that cannot be part of a place", func(t *testing.T) {
+		repo, calls := setup(t, backend("local"), backend("local")+"\n# a change")
+		t.Setenv("TF_WORKSPACE", "../../elsewhere")
+		gitScript(t, repo, "git checkout -q main")
+		for _, args := range [][]string{
+			{"apply", "-dir", repo, "-base", "main", "-head", "pr", "-auto-approve"},
+			{"land", "-dir", repo, "-pr", "o/r#1"},
+			{"recover", "-dir", repo, "tx1"},
+			{"status", "-dir", repo},
+		} {
+			got := tfbraid(t, exitError, args...)
+			for _, want := range []string{"-coordinator is required", `the workspace name "../../elsewhere" cannot be part of the place of a coordinator`} {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s: %s\nwant %q", args[0], got, want)
+				}
+			}
+		}
+		if got := databases(t, repo); got != "" || len(calls()) != 0 {
+			t.Errorf("coordinators opened: %s; engines called: %v", got, calls())
+		}
+	})
+	t.Run("a coordinator that is given is the same for every workspace", func(t *testing.T) {
+		repo, _ := setup(t, backend("local"), backend("local")+"\n# a change")
+		given := filepath.Join(t.TempDir(), "given.db")
+		selectWorkspace(t, repo, "stage")
+		tfbraid(t, exitOK, "status", "-dir", repo, "-coordinator", "sqlite:"+given)
+		t.Setenv("TFBRAID_COORDINATOR", "sqlite:"+given)
+		t.Setenv("TF_WORKSPACE", "prod")
+		tfbraid(t, exitOK, "status", "-dir", repo)
+		if got := databases(t, repo); got != "" || !exists(given) {
+			t.Errorf("coordinators beside the state: %q; the given one opened: %t", got, exists(given))
+		}
+	})
+}
+
+// TestWorkspaceCoordinators applies one change to two workspaces of a root
+// module with a local backend, with no coordinator named: each workspace has
+// its own beside the state, so the second apply is not held up by the first,
+// and "land -pr" finds the transaction of the workspace that is selected. It
+// needs a real engine, which TFBRAID_TEST_ENGINE names.
+func TestWorkspaceCoordinators(t *testing.T) {
+	bin := os.Getenv("TFBRAID_TEST_ENGINE")
+	if bin == "" {
+		t.Skip("TFBRAID_TEST_ENGINE is not set")
+	}
+	bin, err := exec.LookPath(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bin, err = filepath.Abs(bin); err != nil {
+		t.Fatal(err)
+	}
+	plainEnvironment(t)
+	t.Setenv("TFBRAID_ENGINE", bin)
+	// stage is selected in the directory; prod is named by the variable.
+	dir := gitRepository(t, `
+printf '.terraform/\nterraform.tfstate*\n' > .gitignore
+echo 'resource "terraform_data" "a" { input = "0" }' > main.tf
+git add -A && git commit -q -m base
+'`+bin+`' init >/dev/null
+for w in prod stage; do '`+bin+`' workspace new $w >/dev/null && '`+bin+`' apply -auto-approve >/dev/null; done
+git checkout -q -b pr
+echo 'resource "terraform_data" "a" { input = "1" }' > main.tf
+git commit -q -a -m change`)
+	tfbraid := func(wantCode int, args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(context.Background(), args, &stdout, &stderr); code != wantCode {
+			t.Fatalf("%v: exit code %d\n%s%s", args, code, stdout.String(), stderr.String())
+		}
+		return stdout.String()
+	}
+	// selected says which workspace the commands below are for, and checks
+	// that tfbraid and the engine agree about it: the coordinator is chosen
+	// by the first and the state by the second.
+	selected := func(variable, want string) {
+		t.Helper()
+		t.Setenv("TF_WORKSPACE", variable)
+		out, err := exec.Command(bin, "-chdir="+dir, "workspace", "show").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := config.Workspace(dir, os.Getenv)
+		if err != nil || got != want || strings.TrimSpace(string(out)) != want {
+			t.Fatalf("workspace: tfbraid finds %q, %v, and the engine %q; want %q", got, err, strings.TrimSpace(string(out)), want)
+		}
+	}
+	transaction := func(report string) string {
+		t.Helper()
+		var rep struct {
+			Result      string
+			Transaction struct{ ID, Status string }
+		}
+		if err := json.Unmarshal([]byte(report), &rep); err != nil || rep.Result != "ok" || rep.Transaction.ID == "" {
+			t.Fatalf("%v\n%s", err, report)
+		}
+		return rep.Transaction.ID + " " + rep.Transaction.Status
+	}
+
+	selected("", "stage")
+	stage := transaction(tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-auto-approve", "-pr", "o/r#1", "-json"))
+	// The same addresses and the same pull request, in another state. In one
+	// registry this apply would wait for the first to land.
+	selected("prod", "prod")
+	prod := transaction(tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-auto-approve", "-pr", "o/r#1", "-json"))
+	if !strings.HasSuffix(stage, " COMMITTED") || !strings.HasSuffix(prod, " COMMITTED") || stage == prod {
+		t.Fatalf("transactions: stage %s, prod %s", stage, prod)
+	}
+	for _, name := range []string{"tfbraid-stage.db", "tfbraid-prod.db"} {
+		if !exists(filepath.Join(dir, ".terraform", name)) {
+			t.Errorf("no coordinator %s beside the state", name)
+		}
+	}
+	if exists(filepath.Join(dir, ".terraform", "tfbraid.db")) {
+		t.Error("the coordinator of the default workspace was opened")
+	}
+
+	gitScript(t, dir, "git checkout -q main && git merge -q pr")
+	// Each workspace lands its own transaction of the pull request.
+	if got := transaction(tfbraid(exitOK, "land", "-dir", dir, "-pr", "o/r#1", "-json")); got != strings.Replace(prod, "COMMITTED", "LANDED", 1) {
+		t.Errorf("land in prod: %s, want the transaction %s", got, prod)
+	}
+	if got := tfbraid(exitOK, "status", "-dir", dir); !strings.Contains(got, "No transaction holds") {
+		t.Errorf("status in prod: %s", got)
+	}
+	selected("", "stage")
+	if got := tfbraid(exitOK, "status", "-dir", dir); !strings.Contains(got, "| COMMITTED | `o/r#1` |") {
+		t.Errorf("status in stage: %s", got)
+	}
+	if got := transaction(tfbraid(exitOK, "land", "-dir", dir, "-pr", "o/r#1", "-json")); got != strings.Replace(stage, "COMMITTED", "LANDED", 1) {
+		t.Errorf("land in stage: %s, want the transaction %s", got, stage)
+	}
+	if got := tfbraid(exitOK, "status", "-dir", dir); !strings.Contains(got, "No transaction holds") {
+		t.Errorf("status in stage: %s", got)
+	}
+	// Both states have the change, and the default workspace was left alone.
+	gitScript(t, dir, `for w in prod stage; do TF_WORKSPACE=$w '`+bin+`' plan -detailed-exitcode >/dev/null; done
+test ! -e terraform.tfstate`)
 }

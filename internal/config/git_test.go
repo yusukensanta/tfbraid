@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -71,10 +72,10 @@ printf '`+s3Backend+`' state-of-the-work-tree > envs/prod/main.tf
 			if err != nil {
 				t.Fatal(err)
 			}
-			if file != tt.file {
+			if !reflect.DeepEqual(file, tt.file) {
 				t.Errorf("file = %+v, want %+v", file, tt.file)
 			}
-			if got, err := commit.Coordinator(ctx); err != nil || got != tt.coordinator {
+			if got, err := commit.Coordinator(ctx, DefaultWorkspace); err != nil || got != tt.coordinator {
 				t.Errorf("Coordinator = %q, %v, want %q", got, err, tt.coordinator)
 			}
 		})
@@ -85,7 +86,7 @@ printf '`+s3Backend+`' state-of-the-work-tree > envs/prod/main.tf
 	if err != nil || file.Engine != "tofu" {
 		t.Errorf("Load at the top = %+v, %v", file, err)
 	}
-	if got, err := commit.Coordinator(ctx); err == nil || !strings.Contains(err.Error(), "no configuration at that commit") {
+	if got, err := commit.Coordinator(ctx, DefaultWorkspace); err == nil || !strings.Contains(err.Error(), "no configuration at that commit") {
 		t.Errorf("Coordinator at the top = %q, %v", got, err)
 	}
 }
@@ -117,12 +118,12 @@ mkdir .tfbraid && echo 'no: such field' > .tfbraid/config.yaml
 
 	t.Run("a commit without the file", func(t *testing.T) {
 		file, commit, err := Load(ctx, repo, "main")
-		if err != nil || file != Defaults() {
+		if err != nil || !reflect.DeepEqual(file, Defaults()) {
 			t.Fatalf("Load = %+v, %v, want the defaults", file, err)
 		}
 		// No backend block: the state is in the directory.
 		want := "sqlite:" + filepath.Join(repo, ".terraform", "tfbraid.db")
-		if got, err := commit.Coordinator(ctx); err != nil || got != want {
+		if got, err := commit.Coordinator(ctx, DefaultWorkspace); err != nil || got != want {
 			t.Errorf("Coordinator = %q, %v, want %q", got, err, want)
 		}
 	})
@@ -152,7 +153,7 @@ git add -A && git commit -q -m links`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := commit.Coordinator(ctx); err == nil || !strings.Contains(err.Error(), "linked.tf is not a regular file") {
+		if got, err := commit.Coordinator(ctx, DefaultWorkspace); err == nil || !strings.Contains(err.Error(), "linked.tf is not a regular file") {
 			t.Errorf("Coordinator = %q, %v", got, err)
 		}
 	})
@@ -170,7 +171,7 @@ git add -A && git commit -q -m links`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := commit.Coordinator(ctx); err == nil || !strings.Contains(err.Error(), "no configuration at that commit") {
+		if got, err := commit.Coordinator(ctx, DefaultWorkspace); err == nil || !strings.Contains(err.Error(), "no configuration at that commit") {
 			t.Errorf("Coordinator = %q, %v", got, err)
 		}
 	})
@@ -189,16 +190,16 @@ git add -A && git commit -q -m links`)
 	})
 	t.Run("no repository", func(t *testing.T) {
 		file, commit, err := Load(ctx, t.TempDir(), "main")
-		if !errors.Is(err, ErrNoRepository) || commit != nil || file != Defaults() {
+		if !errors.Is(err, ErrNoRepository) || commit != nil || !reflect.DeepEqual(file, Defaults()) {
 			t.Errorf("Load = %+v, %v, %v", file, commit, err)
 		}
-		if got, err := commit.Coordinator(ctx); !errors.Is(err, ErrNoRepository) || got != "" {
+		if got, err := commit.Coordinator(ctx, DefaultWorkspace); !errors.Is(err, ErrNoRepository) || got != "" {
 			t.Errorf("Coordinator = %q, %v", got, err)
 		}
 	})
 	t.Run("a repository without a commit", func(t *testing.T) {
 		empty := repository(t, "mkdir .tfbraid && echo 'engine: tofu' > .tfbraid/config.yaml")
-		if file, _, err := Load(ctx, empty, "HEAD"); !errors.Is(err, ErrNoRepository) || file != Defaults() {
+		if file, _, err := Load(ctx, empty, "HEAD"); !errors.Is(err, ErrNoRepository) || !reflect.DeepEqual(file, Defaults()) {
 			t.Errorf("Load(HEAD) = %+v, %v", file, err)
 		}
 		if _, _, err := Load(ctx, empty, "main"); err == nil || errors.Is(err, ErrNoRepository) {

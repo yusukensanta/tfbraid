@@ -10,14 +10,14 @@ This document describes the design, and not all of it is built. As of December
 | Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. Not built: the cache of the base plan. Known gap: a change that the base branch also plans can be left out ([#66](https://github.com/yusukensanta/tfbraid/issues/66)) |
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
-| Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. Not built: the filters of git (a change that reads a Git LFS pointer is refused), and remembering the inputs of a transaction |
+| Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
 | Recover | 13.7 | Built for what the journal identifies, and it records how each write went. A refused push keeps no state on disk and is recovered like a crash; what only the private state knew is then lost ([#71](https://github.com/yusukensanta/tfbraid/issues/71)). Lookup by natural key is not |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile` |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
 | Rollback | 3.5, 13.8 | Not built. The report and the log carry the rollback class, from the action and the policy (`stores_data`, `one_way`, `rollback`), and `irreversible` for writes with a provisioner |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, reports where the configuration differs, names the likely cause by position in the log, and records a verification. Not built: opening a repair pull request, a command that applies the base branch, settling outputs after a repair, metrics, strict mode |
-| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block), and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is not built |
+| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is not built |
 | Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Both coordinators store `tx_writes` and `verifications`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`. `tx_api_calls` needs the proxy |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
@@ -1171,8 +1171,10 @@ checkout has.
 
 **Inputs outside git.** A plan can need files that git does not track, such as
 an ignored `terraform.tfvars` or an artifact that a build made. `plan`, `apply`,
-and `recover` take them with `-input <path>`, once for each: a file or a
-directory of the root module, relative to it.
+`recover`, and `reconcile` take them with `-input <path>`, once for each: a file
+or a directory of the root module, relative to it. `inputs` in
+`.tfbraid/config.yaml` lists those that every plan needs, and the option adds
+to that list (13.11).
 - The inputs are copied once from the work tree, and from that copy into the
   private workspaces of base and head alike, after the checkout and before
   `init`. Files are readable by their owner only, since they may hold secrets,
@@ -1190,8 +1192,25 @@ directory of the root module, relative to it.
   root module, goes through a symbolic link, or does not exist; anything that is
   neither file, directory, nor link; and the names that the private workspace
   makes itself (`.terraform`, `terraform.tfstate*`, `tfbraid_override.tf`).
-- A transaction does not record its inputs. `recover` and a retry must be given
-  the same ones.
+- A transaction records the paths of its inputs when it reserves, as they were
+  given, cleaned and in order: the paths, never the content, which may hold
+  secrets (13.10). A plan with other inputs is a plan of something else, so the
+  retry of a PARTIAL transaction and `recover` go by the record:
+  - If no `-input` is given, the recorded paths are used, and a line of the log
+    says so. The list of the file does not count then: it is read from another
+    commit than the one the transaction was planned at, and may have changed.
+  - If `-input` is given, the paths of the file and of the option are used. If
+    they are not the recorded ones, a warning says so. A retry that reserves
+    records the paths that it used.
+  - A transaction that recorded none, because it had none or was made before
+    paths were recorded, is planned with what is given.
+  - The record is of paths. Whether the content is the same is not checked:
+    the plan digest covers what the plan makes of it, and an apply needs the
+    digest that was approved.
+  - `recover -show` and `recover -release` plan nothing and read no input.
+  - The paths are part of the transaction in the registry value, which is all
+    that a retry and `recover` read. The history table `transactions` of the
+    SQLite coordinator (13.3) has no column for them.
 - `land` runs in the work tree, where the files are, and needs no option.
 
 **Journal.** `apply -json` reports the start and end of each resource, including
@@ -1459,7 +1478,7 @@ and unknown types exclusive per type. A person switches it back.
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
 | Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
-| Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. No copy is made, also not when the shared state cannot be written (13.7). A process that is killed leaves them in the temporary directory of the runner |
+| Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. No copy is made, also not when the shared state cannot be written (13.7). A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | Forged reservations | Coordinator prefix writable only by the apply role |
@@ -1486,16 +1505,16 @@ coordinator read-only.
 `-json` prints the report, and `-markdown file` writes the pull request comment.
 Inputs that git does not track, such as an ignored `terraform.tfvars`, are named
 with `-input path`, which may be repeated; the path is a file or directory of
-the root module (13.7). Values can also come through the environment. A field
-for the inputs in `.tfbraid/config.yaml` is not built.
+the root module (13.7). Values can also come through the environment. `inputs`
+in `.tfbraid/config.yaml` lists the paths that every plan needs.
 
 `tfbraid apply` takes the same options, and `-digest` with the digest that was
 approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
 PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
 continued. `tfbraid land` takes a transaction or `-pr`, and runs in the root
 module at the base branch after the merge. `tfbraid recover <tx>` brings the
-state up to date for a QUARANTINED transaction (13.7); it takes `-input` like
-the apply that it recovers, `-show` only reports what the journal knows, and
+state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
+the inputs that the transaction recorded, `-show` only reports what the journal knows, and
 `-release` ends the transaction once a person has made sure that the state
 matches reality. `apply -lease` sets how long a process may
 be silent before it counts as lost.
@@ -1533,6 +1552,7 @@ apply_on: pr                 # pr | merge
 mode: aggressive             # aggressive | strict
 proxy: off                   # off | observe | enforce
 allow_untested_engine: false
+inputs: []                   # paths relative to the root module, as -input
 ```
 
 **The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
@@ -1559,8 +1579,32 @@ value counts as not given. `-allow-untested-engine` and
 `-allow-untested-engine=false` both win over the file. `-engine` and the
 variable take any binary; the file takes only the names `terraform` and `tofu`,
 which are looked up in `PATH`. With `auto` the engine is `terraform` if it is
-installed, else `tofu`. The GitHub Action looks for the engine itself and passes
-it as an option, so `engine` in the file has no effect there.
+installed, else `tofu`.
+
+**The binary behind a name.** An engine that is named without a directory, at
+any level, is looked up in `PATH`. If the directory of the file that `PATH`
+gives also has a file of that name with `-bin` added, which can be run, that
+one is the engine: `terraform-bin` beside `terraform`, `tofu-bin` beside `tofu`.
+`hashicorp/setup-terraform` and `opentofu/setup-opentofu` install the engine
+like that by default, behind a wrapper script that copies what the engine
+prints into outputs of the workflow step, the state included, and changes exit
+codes. tfbraid must not read an engine through it, and says on standard error
+when it goes around one. An engine that is given with a directory is used as
+it is given. Because tfbraid knows this itself, the GitHub Action passes
+`-engine` only when its input `engine` is set, and otherwise the order above
+holds there, too.
+
+**`inputs`** is the exception to that order: the paths of `-input` are added to
+those of the file, because what every plan of a repository needs is still
+needed by a plan that needs one file more. There is no variable for inputs.
+Each path of the file is checked when the file is read, like one of the option
+as far as its form goes: relative, inside the root module, and none of the
+names of the private workspace (13.7). What is at the path is checked by the
+command. The paths are relative to the root module, so in a repository with
+several root modules each of them needs what the file lists. The file is read
+from the base commit like the rest of it; for `recover` see 13.7. The GitHub
+Action has the input `inputs`, one path on each line, which it passes on as
+`-input` options to `plan` and `apply`.
 
 **`coordinator: auto`** puts the coordinator beside the state. tfbraid reads the
 backend block of the root module at the same commit as the file:
@@ -1581,11 +1625,42 @@ that the commit does not have, and a local backend whose state is not in the
 directory of the root module. With none, `apply`, `land`, `recover`, and
 `status` stop and say to set `coordinator`; `plan` goes on without a forecast.
 
-Limits of `auto`: the S3 coordinator is opened with the region and credentials
-of the environment, not with those that the backend block names. All workspaces
-of a root module get the same coordinator, so changes in different workspaces
-block each other where their addresses are the same; give each workspace its
-own with `-coordinator`.
+**Workspaces.** A workspace has a state of its own, and a coordinator is for
+one state (3.8). So with `auto`, every workspace but `default` gets its own
+coordinator, and `default` keeps the place of the table:
+
+| Derived for `default` | For the workspace `<name>` |
+|---|---|
+| `s3://<bucket>/tfbraid/v1/<key without .tfstate>` | `s3://<bucket>/tfbraid/v1/<key without .tfstate>/workspaces/<name>` |
+| `sqlite:<root module>/.terraform/tfbraid.db` | `sqlite:<root module>/.terraform/tfbraid-<name>.db` |
+
+Changes to different workspaces then do not block each other, and a pull
+request that is applied to two workspaces has one transaction in each registry,
+so `land -pr` and the retry of a PARTIAL transaction find the one of the
+selected workspace.
+- The coordinator is chosen before an engine runs, so tfbraid finds the
+  selected workspace itself, by the rule of the engines: the environment
+  variable `TF_WORKSPACE`, else the file `.terraform/environment` of the root
+  module in the work tree, else `default`. The private workspaces (13.7) get
+  the name from the engine, with `workspace show`. Both read the same variable
+  and the same file, because tfbraid runs the engine in the root module without
+  `TF_DATA_DIR`; a test compares them. A file that cannot be read gives no
+  coordinator, where the engines would go on with `default`.
+- The name becomes part of a file name or of an object key. The engines allow
+  what needs no escaping as one segment of a URL path. tfbraid takes that and
+  refuses two dots in a row; a name it refuses gives no coordinator.
+- A coordinator that is given, by option, variable, or a URL in the file, is
+  used as it is for every workspace. Whoever sets it gives each workspace its
+  own, or accepts that changes to different workspaces block each other where
+  their addresses are the same, and that `-pr` cannot tell their transactions
+  apart.
+- Earlier versions derived one coordinator for all workspaces. Transactions of
+  another workspace than `default` that are still in it are not found at the
+  new place: they are landed or recovered first, or afterwards with
+  `-coordinator` and the old place. Nothing is moved.
+
+Limit of `auto`: the S3 coordinator is opened with the region and credentials
+of the environment, not with those that the backend block names.
 
 **SQLite on hosted runners.** tfbraid cannot see how a workflow is laid out. It
 can see a runner that GitHub hosts (`GITHUB_ACTIONS=true` and
@@ -1602,7 +1677,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | Package | Responsibility | Depends on |
 |---|---|---|
 | `cmd/tfbraid` | CLI | all |
-| `internal/config` | `.tfbraid/config.yaml` read from a commit, precedence of settings, coordinator from the backend block; pure but for the git calls | nothing |
+| `internal/config` | `.tfbraid/config.yaml` read from a commit, precedence of settings, coordinator from the backend block and the selected workspace; pure but for the git calls and the file that names the workspace | nothing |
 | `internal/footprint` | keys, modes, conflict function | nothing |
 | `internal/registry` | reservation, fairness, state transitions; pure | footprint |
 | `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |

@@ -68,6 +68,10 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	if err != nil {
 		return report.Report{}, fmt.Errorf("read the coordinator: %w", err)
 	}
+	// A retry is planned with the inputs of the first attempt.
+	if opt.Inputs, err = opt.retryInputs(ctx); err != nil {
+		return report.Report{}, err
+	}
 	// One ID for all attempts, so that the place in the queue is kept.
 	id := cmpOr(opt.TxID, newID(opt.now()))
 	for attempt := 1; ; attempt++ {

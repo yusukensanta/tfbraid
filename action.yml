@@ -43,7 +43,15 @@ inputs:
     description: For land, "true" releases without bringing outputs up to date.
     default: "false"
   engine:
-    description: The terraform or tofu binary. Defaults to whichever is installed.
+    description: >-
+      The terraform or tofu binary. Defaults to the environment variable TFBRAID_ENGINE,
+      then to "engine" in .tfbraid/config.yaml of the base branch, then to whichever is installed.
+    default: ""
+  inputs:
+    description: >-
+      For plan and apply, files or directories of the root module that the plan needs and git
+      does not track, such as terraform.tfvars: one path on each line, relative to
+      working-directory. They add to "inputs" in .tfbraid/config.yaml of the base branch.
     default: ""
   comment:
     description: >-
@@ -125,6 +133,7 @@ runs:
         INPUT_ACTOR: ${{ inputs.actor }}
         INPUT_SKIP_OUTPUTS: ${{ inputs.skip-outputs }}
         INPUT_ENGINE: ${{ inputs.engine }}
+        INPUT_INPUTS: ${{ inputs.inputs }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_FAIL_ON_BLOCKED: ${{ inputs.fail-on-blocked }}
         GH_TOKEN: ${{ inputs.github-token }}

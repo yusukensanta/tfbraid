@@ -37,9 +37,11 @@ type RecoverOptions struct {
 	Release bool
 	Now     func() time.Time
 	Log     io.Writer
-	// Inputs are the inputs outside git that the transaction was planned
-	// with (PlanOptions.Inputs).
-	Inputs []string
+	// Inputs are the inputs outside git to plan with (PlanOptions.Inputs).
+	// Without any, and with DefaultInputs (PlanOptions.DefaultInputs), those
+	// that the transaction recorded are used.
+	Inputs        []string
+	DefaultInputs bool
 }
 
 // journalled is what the journal says about one address.
@@ -96,7 +98,7 @@ func journal(events []coord.Event) map[string]journalled {
 func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	plan := PlanOptions{Now: opt.Now, Log: opt.Log}
 	now, logf, c := plan.now(), plan.logf, opt.Coordinator
-	inputs, err := findInputs(ctx, opt.Dir, opt.Inputs)
+	inputs, err := opt.inputs(ctx, logf)
 	if err != nil {
 		return report.Report{}, err
 	}

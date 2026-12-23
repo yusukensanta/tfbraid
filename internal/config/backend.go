@@ -32,12 +32,14 @@ func IsConfiguration(name string) bool {
 // Derive returns the coordinator that follows from the backend of a root
 // module (DESIGN.md 13.11): beside the state. files are the configuration
 // files of the root module by name, and dir is where the root module is on
-// this machine.
+// this machine. workspace is the selected workspace (see Workspace): every
+// workspace but "default" has a state of its own, and so a coordinator of its
+// own.
 //
 // An error says that nothing follows. Whatever is in doubt is one: a wrong
 // guess would be a coordinator that the other jobs do not use, and then no
 // change sees another.
-func Derive(files map[string][]byte, dir string) (string, error) {
+func Derive(files map[string][]byte, dir, workspace string) (string, error) {
 	if len(files) == 0 {
 		return "", errors.New("the root module has no configuration at that commit")
 	}
@@ -83,7 +85,7 @@ func Derive(files map[string][]byte, dir string) (string, error) {
 		return "", fmt.Errorf("the root module has more than one backend block (%s and %s)",
 			backends[0].DefRange.Filename, backends[1].DefRange.Filename)
 	case len(backends) == 0:
-		return local(dir), nil
+		return local(dir, workspace)
 	}
 	b := backends[0]
 	attrs, _, diags := b.Body.PartialContent(backendSchema)
@@ -100,7 +102,7 @@ func Derive(files map[string][]byte, dir string) (string, error) {
 				return "", fmt.Errorf("the local backend sets %q, so the state is not in the directory of the root module", name)
 			}
 		}
-		return local(dir), nil
+		return local(dir, workspace)
 	case "s3":
 		bucket, err := literal(attrs, "bucket")
 		if err != nil {
@@ -114,15 +116,27 @@ func Derive(files map[string][]byte, dir string) (string, error) {
 		if strings.Contains(bucket, "/") || key == "" {
 			return "", errors.New("the bucket and key of the s3 backend give no place for a coordinator")
 		}
-		return "s3://" + bucket + "/tfbraid/v1/" + key, nil
+		if workspace == DefaultWorkspace {
+			return "s3://" + bucket + "/tfbraid/v1/" + key, nil
+		}
+		if err := checkWorkspace(workspace); err != nil {
+			return "", err
+		}
+		return "s3://" + bucket + "/tfbraid/v1/" + key + "/workspaces/" + workspace, nil
 	default:
 		return "", fmt.Errorf("tfbraid has no coordinator for the backend %q", kind)
 	}
 }
 
 // local is the coordinator beside a state in the directory of the root module.
-func local(dir string) string {
-	return "sqlite:" + filepath.Join(dir, ".terraform", "tfbraid.db")
+func local(dir, workspace string) (string, error) {
+	if workspace == DefaultWorkspace {
+		return "sqlite:" + filepath.Join(dir, ".terraform", "tfbraid.db"), nil
+	}
+	if err := checkWorkspace(workspace); err != nil {
+		return "", err
+	}
+	return "sqlite:" + filepath.Join(dir, ".terraform", "tfbraid-"+workspace+".db"), nil
 }
 
 // literal returns an argument of the backend block that is written out in the

@@ -1,14 +1,19 @@
 package tx
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -173,6 +178,247 @@ func TestPlanApplyRecoverWithInputs(t *testing.T) {
 	}
 	if again := a.apply(apply); again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
 		t.Fatalf("%+v %+v", again, again.Findings)
+	}
+	if got := a.state(); !strings.Contains(got, "d=d1") {
+		t.Errorf("state: %s", got)
+	}
+}
+
+// logLines collects what a command logs; plans log from two goroutines.
+type logLines struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logLines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+// take returns what was logged since the last call.
+func (l *logLines) take() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	defer l.buf.Reset()
+	return l.buf.String()
+}
+
+func TestInputPaths(t *testing.T) {
+	got := inputPaths([]string{"./terraform.tfvars", "build/", "terraform.tfvars", "a/../build", filepath.Join("gen", "x.json")})
+	if want := []string{"build", "gen/x.json", "terraform.tfvars"}; !slices.Equal(got, want) {
+		t.Errorf("inputPaths = %q, want %q", got, want)
+	}
+	if got := inputPaths(nil); got != nil {
+		t.Errorf("no inputs: %q", got)
+	}
+}
+
+func TestRememberedInputs(t *testing.T) {
+	tests := []struct {
+		name      string
+		stored    []string
+		given     []string
+		byDefault bool
+		want      []string
+		log       string // part of the line that is logged; "" for none
+	}{
+		{"nothing recorded, nothing given", nil, nil, false, nil, ""},
+		{"nothing recorded: what is given", nil, []string{"a.tfvars"}, false, []string{"a.tfvars"}, ""},
+		{"nothing recorded: what the file lists", nil, []string{"a.tfvars"}, true, []string{"a.tfvars"}, ""},
+		{"nothing given: what is recorded", []string{"a.tfvars", "build"}, nil, false, []string{"a.tfvars", "build"},
+			"planning with the inputs that transaction TX recorded: a.tfvars, build"},
+		{"the same given again", []string{"a.tfvars", "build"}, []string{"build/", "./a.tfvars"}, false, []string{"build/", "./a.tfvars"}, ""},
+		{"others given: they are used, with a warning", []string{"a.tfvars"}, []string{"b.tfvars", "./a.tfvars"}, false, []string{"b.tfvars", "./a.tfvars"},
+			"warning: transaction TX was planned with the inputs a.tfvars. This run names others and is planned with those: a.tfvars, b.tfvars"},
+		{"fewer given: they are used, with a warning", []string{"a.tfvars", "b.tfvars"}, []string{"a.tfvars"}, false, []string{"a.tfvars"}, "warning: transaction TX"},
+		// The file may have changed since the transaction was planned.
+		{"the file lists others, and nobody gave any", []string{"a.tfvars"}, []string{"c.tfvars"}, true, []string{"a.tfvars"},
+			"planning with the inputs that transaction TX recorded: a.tfvars"},
+		{"the file lists the same", []string{"a.tfvars"}, []string{"a.tfvars"}, true, []string{"a.tfvars"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var log []string
+			got := rememberedInputs(tt.given, tt.byDefault, registry.Tx{ID: "TX", Inputs: tt.stored}, func(format string, args ...any) {
+				log = append(log, fmt.Sprintf(format, args...))
+			})
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("inputs = %q, want %q", got, tt.want)
+			}
+			if lines := strings.Join(log, "\n"); (tt.log == "") != (lines == "") || !strings.Contains(lines, tt.log) {
+				t.Errorf("logged %q, want %q", lines, tt.log)
+			}
+		})
+	}
+}
+
+// An apply continues the PARTIAL transaction that -tx names, else the one of
+// its pull request, and is planned with the inputs of that one.
+func TestRetryInputs(t *testing.T) {
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	now := time.Now()
+	for _, tx := range []struct {
+		id, pr string
+		inputs []string
+		steps  []registry.Status
+	}{
+		{"PARTIAL1", "o/r#1", []string{"one.tfvars"}, []registry.Status{registry.Applying, registry.Partial}},
+		{"COMMITTED2", "o/r#2", []string{"two.tfvars"}, []registry.Status{registry.Applying, registry.Applied, registry.Committed}},
+		{"PARTIAL3", "", []string{"three.tfvars"}, []registry.Status{registry.Applying, registry.Partial}},
+	} {
+		_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+			reg, d, err := registry.Reserve(reg, registry.Tx{
+				ID: tx.id, Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "test"}, PRRef: tx.pr, Inputs: tx.inputs,
+				Claims: []footprint.Claim{{Key: footprint.Addr("t." + tx.id), Mode: footprint.Write}},
+			}, false, now, registry.DefaultOptions())
+			if err != nil || d.Outcome != registry.Granted {
+				return reg, fmt.Errorf("reserve %s: %v, %v", tx.id, d, err)
+			}
+			for _, s := range tx.steps {
+				if reg, err = registry.Advance(reg, tx.id, 1, s, now, registry.DefaultOptions()); err != nil {
+					return reg, err
+				}
+			}
+			return reg, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	tests := []struct {
+		name      string
+		txID, pr  string
+		given     []string
+		byDefault bool
+		want      string
+	}{
+		{"a new transaction", "", "o/r#9", []string{"x.tfvars"}, false, "x.tfvars"},
+		{"a new transaction without a pull request", "", "", nil, false, ""},
+		{"the partial one of the pull request", "", "o/r#1", nil, false, "one.tfvars"},
+		{"the partial one of the pull request, with the list of the file", "", "o/r#1", []string{"file.tfvars"}, true, "one.tfvars"},
+		{"the partial one of the pull request, with other inputs", "", "o/r#1", []string{"x.tfvars"}, false, "x.tfvars"},
+		{"a pull request whose transaction is not partial", "", "o/r#2", nil, false, ""},
+		{"the partial one by its ID", "PARTIAL3", "", nil, false, "three.tfvars"},
+		{"the ID wins over the pull request", "PARTIAL3", "o/r#1", nil, false, "three.tfvars"},
+		{"an ID that is not partial", "COMMITTED2", "o/r#1", nil, false, ""},
+		{"an ID that is not there", "NONE", "", []string{"x.tfvars"}, true, "x.tfvars"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opt := ApplyOptions{PlanOptions: PlanOptions{Coordinator: c, PRRef: tt.pr, Inputs: tt.given, DefaultInputs: tt.byDefault}, TxID: tt.txID}
+			got, err := opt.retryInputs(ctx)
+			if err != nil || strings.Join(got, ",") != tt.want {
+				t.Errorf("retryInputs = %q, %v, want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// A transaction records the paths of its inputs when it reserves. Recover and
+// the retry of a PARTIAL transaction then plan with the same files without
+// being told, and say so when they are told otherwise.
+func TestInputsAreRemembered(t *testing.T) {
+	const withDefault = "variable \"v\" { default = \"v0\" }\nresource \"terraform_data\" \"v\" { input = var.v }"
+	f := newFixture(t, ".", "", map[string]string{"v.tf": withDefault, "d.tf": `resource "terraform_data" "d" { input = "d0" }`})
+	f.commit(map[string]string{
+		"v.tf":       strings.Replace(withDefault, ` default = "v0" `, "", 1),
+		".gitignore": ".terraform/\nterraform.tfstate*\n*.tfvars\ngen/\n",
+	})
+	f.write(map[string]string{"terraform.tfvars": `v = "v0"`, "gen/notes.txt": "nothing that a plan reads\n"})
+	f.branch("d", map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d1" }`})
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	a := &applyFixture{fixture: f, c: c}
+	var log logLines
+	apply := func(inputs ...string) ApplyOptions {
+		return ApplyOptions{
+			PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: "d", Engine: f.bin, Coordinator: c, PRRef: "o/r#d", Inputs: inputs, Log: &log},
+			Actor:       registry.Actor{Kind: "agent", Name: "test"}, AutoApprove: true,
+		}
+	}
+	recorded := func(id string) string {
+		t.Helper()
+		reg, _, err := c.Load(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, _ := reg.Find(id)
+		return strings.Join(tx.Inputs, ",")
+	}
+
+	// The paths are recorded as they are cleaned, and nothing of the content.
+	id := a.dies(apply("./terraform.tfvars"))
+	if got := recorded(id); got != "terraform.tfvars" {
+		t.Fatalf("recorded inputs: %q, want terraform.tfvars", got)
+	}
+	log.take()
+	later := func() time.Time { return time.Now().Add(10 * time.Minute) }
+	opts := RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: c, TxID: id, Now: later, Log: &log}
+
+	// A recorded input that is gone is an error before anything is done.
+	f.write(map[string]string{"terraform.tfvars": ""})
+	if rep, err := Recover(ctx, opts); err == nil || !strings.Contains(err.Error(), `input "terraform.tfvars"`) {
+		t.Errorf("recover without the recorded input: %+v, %v", rep, err)
+	} else if a.status(id) != registry.Applying {
+		t.Errorf("recover without the recorded input did something: the transaction is %s", a.status(id))
+	}
+	// Showing what is recorded needs no input.
+	show := opts
+	show.Show = true
+	if _, err := Recover(ctx, show); err != nil {
+		t.Errorf("recover -show without the recorded input: %v", err)
+	}
+	f.write(map[string]string{"terraform.tfvars": `v = "v0"`})
+	log.take()
+
+	// Recover without inputs: without the file, the plan has no value for v.
+	rep, err := Recover(ctx, opts)
+	if err != nil || rep.Transaction.Status != "PARTIAL" || rep.Findings[0].Code != "PARTIAL_APPLY" {
+		t.Fatalf("recover: %+v, %v", rep, err)
+	}
+	if got := log.take(); !strings.Contains(got, "planning with the inputs that transaction "+id+" recorded: terraform.tfvars") {
+		t.Errorf("recover did not say which inputs it used: %s", got)
+	}
+
+	// The retry with other inputs than the first attempt: they are used, with
+	// a warning, and recorded.
+	if again := a.dies(apply("terraform.tfvars", "gen")); again != id {
+		t.Fatalf("the retry is transaction %s, want %s", again, id)
+	}
+	if got := log.take(); !strings.Contains(got, "warning: transaction "+id+" was planned with the inputs terraform.tfvars. This run names others and is planned with those: gen, terraform.tfvars") {
+		t.Errorf("the retry did not warn about other inputs: %s", got)
+	}
+	if got := recorded(id); got != "gen,terraform.tfvars" || a.status(id) != registry.Applying {
+		t.Fatalf("after the retry that died: inputs %q, status %s", got, a.status(id))
+	}
+	// Recover with the list of the file, which names something else by now,
+	// and no option: what the transaction recorded counts.
+	byDefault := opts
+	byDefault.Inputs, byDefault.DefaultInputs = []string{"missing.tfvars"}, true
+	if rep, err := Recover(ctx, byDefault); err != nil || rep.Transaction.Status != "PARTIAL" {
+		t.Fatalf("recover: %+v, %v", rep, err)
+	}
+	if got := log.take(); !strings.Contains(got, "recorded: gen, terraform.tfvars") || strings.Contains(got, "warning: transaction") {
+		t.Errorf("recover with the list of the file: %s", got)
+	}
+
+	// The retry without inputs is planned with the recorded ones, and keeps them.
+	if again := a.apply(apply()); again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+		t.Fatalf("%+v %+v", again, again.Findings)
+	}
+	if got := log.take(); !strings.Contains(got, "planning with the inputs that transaction "+id+" recorded: gen, terraform.tfvars") {
+		t.Errorf("the retry did not say which inputs it used: %s", got)
+	}
+	if got := recorded(id); got != "gen,terraform.tfvars" {
+		t.Errorf("recorded inputs after the retry: %q", got)
 	}
 	if got := a.state(); !strings.Contains(got, "d=d1") {
 		t.Errorf("state: %s", got)

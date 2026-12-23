@@ -108,7 +108,8 @@ aws iam get-open-id-connect-provider --open-id-connect-provider-arn \
 ```
 
 The provider must exist under exactly that name, and `ClientIDList` must hold
-`sts.amazonaws.com`. "Not authorized to perform sts:AssumeRoleWithWebIdentity"
+`sts.amazonaws.com`. "Request ARN is invalid" means that the secret with the
+account ID is missing. "Not authorized to perform sts:AssumeRoleWithWebIdentity"
 is the other failure: then the subject of the token is not the one the roles
 trust; `do: subject` prints it.
 

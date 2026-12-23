@@ -11,11 +11,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-)
 
-// private workspaces own these names in the root module: an input must not
-// bring the real backend or another state with it.
-var reservedInputs = []string{".terraform", "terraform.tfstate", "terraform.tfstate.backup", "terraform.tfstate.d", "tfbraid_override.tf"}
+	"github.com/yusukensanta/tfbraid/internal/config"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+)
 
 // findInputs returns the files that the paths of -input name, relative to the
 // root module dir and with slashes. A path is a file or a directory of the
@@ -34,14 +33,11 @@ func findInputs(ctx context.Context, dir string, paths []string) ([]string, erro
 	defer src.Close()
 	var files []string
 	for _, given := range paths {
-		name := filepath.ToSlash(filepath.Clean(given))
-		first, _, _ := strings.Cut(name, "/")
-		switch {
-		case !filepath.IsLocal(given) || name == ".":
-			return nil, fmt.Errorf("input %q: want the path of a file or directory inside the root module, relative to it", given)
-		case slices.Contains(reservedInputs, first):
-			return nil, fmt.Errorf("input %q: tfbraid makes %s itself in a private workspace", given, first)
+		// The form of a path, as for the paths of .tfbraid/config.yaml.
+		if err := config.CheckInput(given); err != nil {
+			return nil, err
 		}
+		name := filepath.ToSlash(filepath.Clean(given))
 		// Tracked files come from the commits of the plan. Copied from the
 		// work tree, a change of the pull request would be in both plans and
 		// would not count as its change.
@@ -142,4 +138,76 @@ func copyInput(src, dst *os.Root, file string) error {
 	}
 	_, err = io.Copy(out, in)
 	return errors.Join(err, out.Close())
+}
+
+// inputPaths returns paths of inputs as a transaction records them: cleaned,
+// with slashes, in order, each once. Paths only, never content: inputs may
+// hold secrets (DESIGN.md 13.10).
+func inputPaths(given []string) []string {
+	var paths []string
+	for _, p := range given {
+		paths = append(paths, filepath.ToSlash(filepath.Clean(p)))
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths)
+}
+
+// rememberedInputs returns the paths to plan with when the transaction tx is
+// continued or recovered. A plan with other inputs than the first one is a
+// plan of something else, so tx records its paths (DESIGN.md 13.7):
+//
+//   - If nobody named inputs for this run, those of tx are used. Nobody did
+//     when there are none, and when byDefault says that given holds only what
+//     .tfbraid/config.yaml lists: the file may have changed since.
+//   - Inputs that were named for this run are used, with a warning if tx
+//     recorded others.
+//
+// A transaction that recorded none is planned with what is given.
+func rememberedInputs(given []string, byDefault bool, tx registry.Tx, logf func(string, ...any)) []string {
+	switch {
+	case len(tx.Inputs) == 0 || slices.Equal(tx.Inputs, inputPaths(given)):
+		return given
+	case len(given) == 0 || byDefault:
+		logf("planning with the inputs that transaction %s recorded: %s", tx.ID, strings.Join(tx.Inputs, ", "))
+		return tx.Inputs
+	}
+	logf("warning: transaction %s was planned with the inputs %s. This run names others and is planned with those: %s",
+		tx.ID, strings.Join(tx.Inputs, ", "), strings.Join(inputPaths(given), ", "))
+	return given
+}
+
+// retryInputs returns the paths of the inputs for this apply: those of the
+// options, or those that the PARTIAL transaction which the apply continues
+// recorded (rememberedInputs). The transaction is found as the reservation
+// finds it: by its ID, else the last one of the pull request.
+func (opt ApplyOptions) retryInputs(ctx context.Context) ([]string, error) {
+	reg, _, err := opt.Coordinator.Load(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the coordinator: %w", err)
+	}
+	paths := opt.Inputs
+	for _, old := range reg.Txs {
+		if old.Status == registry.Partial && (old.ID == opt.TxID || opt.TxID == "" && opt.PRRef != "" && old.PRRef == opt.PRRef) {
+			paths = rememberedInputs(opt.Inputs, opt.DefaultInputs, old, opt.logf)
+		}
+	}
+	return paths, nil
+}
+
+// inputs returns the files to recover with: those that the paths of the
+// options name, or those that the transaction recorded (rememberedInputs).
+// It only reads, so that a path that cannot be used is an error before
+// anything is done. Show and Release plan nothing and need no input.
+func (opt RecoverOptions) inputs(ctx context.Context, logf func(string, ...any)) ([]string, error) {
+	if opt.Show || opt.Release {
+		return nil, nil
+	}
+	paths := opt.Inputs
+	// Without the transaction, Recover says so itself.
+	if reg, _, err := opt.Coordinator.Load(ctx); err != nil {
+		return nil, fmt.Errorf("read the coordinator: %w", err)
+	} else if tx, ok := reg.Find(opt.TxID); ok {
+		paths = rememberedInputs(opt.Inputs, opt.DefaultInputs, tx, logf)
+	}
+	return findInputs(ctx, opt.Dir, paths)
 }

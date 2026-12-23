@@ -170,3 +170,105 @@ func TestCancelLetsTheEngineCleanUp(t *testing.T) {
 		t.Error("the engine was killed")
 	}
 }
+
+// TestFind: hashicorp/setup-terraform and opentofu/setup-opentofu put a
+// wrapper script under the name of the engine and the engine beside it, with
+// "-bin" added. A bare name must lead to the engine.
+func TestFind(t *testing.T) {
+	// The fake engine of this test binary, and a wrapper that is not one.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wrapper = "#!/bin/sh\necho '[command]terraform-bin' \"$@\"\necho 'Terraform v0.0.0'\nexit 1\n"
+	install := func(t *testing.T, dir string, files ...string) {
+		t.Helper()
+		for _, name := range files {
+			path := filepath.Join(dir, strings.TrimSuffix(name, "!"))
+			var err error
+			switch {
+			case strings.HasSuffix(path, "-bin") && !strings.HasSuffix(name, "!"):
+				err = os.Symlink(self, path)
+			case strings.HasSuffix(name, "!"): // there, but not to be run
+				err = os.WriteFile(path, []byte("data"), 0o644)
+			default:
+				err = os.WriteFile(path, []byte(wrapper), 0o755)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tests := []struct {
+		name   string
+		first  []string // files of the first directory in PATH; "!" marks one that cannot be run
+		second []string
+		binary string // what is asked for; "first/" and "second/" stand for the directories
+		want   string // "" for an error
+	}{
+		{"behind the wrapper", []string{"terraform", "terraform-bin"}, nil, "terraform", "first/terraform-bin"},
+		{"behind the wrapper of the other engine", []string{"tofu", "tofu-bin", "terraform-bin"}, nil, "tofu", "first/tofu-bin"},
+		{"no wrapper", []string{"terraform"}, nil, "terraform", "first/terraform"},
+		{"a file of that name that cannot be run", []string{"terraform", "terraform-bin!"}, nil, "terraform", "first/terraform"},
+		{"a directory of that name", []string{"terraform", "terraform-bin/"}, nil, "terraform", "first/terraform"},
+		// Only beside the file that PATH gives: another directory may hold
+		// another version.
+		{"the engine of another directory", []string{"terraform"}, []string{"terraform", "terraform-bin"}, "terraform", "first/terraform"},
+		{"the wrapper in the second directory", []string{"tofu"}, []string{"terraform", "terraform-bin"}, "terraform", "second/terraform-bin"},
+		{"only the engine behind", []string{"terraform-bin"}, nil, "terraform", ""},
+		// A path says which file is meant.
+		{"a path to the wrapper", []string{"terraform", "terraform-bin"}, nil, "first/terraform", "first/terraform"},
+		{"a path to the engine", []string{"terraform", "terraform-bin"}, nil, "first/terraform-bin", "first/terraform-bin"},
+		{"the engine behind by its name", []string{"terraform", "terraform-bin"}, nil, "terraform-bin", "first/terraform-bin"},
+		{"not installed", []string{"tofu"}, nil, "terraform", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dirs := map[string]string{"first": t.TempDir(), "second": t.TempDir()}
+			for name, files := range map[string][]string{"first": tt.first, "second": tt.second} {
+				for _, file := range files {
+					if dir, isDir := strings.CutSuffix(file, "/"); isDir {
+						if err := os.Mkdir(filepath.Join(dirs[name], dir), 0o755); err != nil {
+							t.Fatal(err)
+						}
+						continue
+					}
+					install(t, dirs[name], file)
+				}
+			}
+			place := func(s string) string {
+				for name, dir := range dirs {
+					if rest, ok := strings.CutPrefix(s, name+"/"); ok {
+						return filepath.Join(dir, rest)
+					}
+				}
+				return s
+			}
+			// Nothing else in PATH: the machine may have an engine.
+			t.Setenv("PATH", dirs["first"]+string(os.PathListSeparator)+dirs["second"])
+			got, err := Find(place(tt.binary))
+			switch {
+			case tt.want == "" && err == nil:
+				t.Errorf("Find = %s, want an error", got)
+			case tt.want != "" && (err != nil || got != place(tt.want)):
+				t.Errorf("Find = %s, %v, want %s", got, err, place(tt.want))
+			}
+		})
+	}
+
+	// Open runs what Find gives: the engine, not the wrapper before it.
+	t.Run("open", func(t *testing.T) {
+		dir := t.TempDir()
+		install(t, dir, "terraform", "terraform-bin")
+		t.Setenv("PATH", dir)
+		t.Setenv(fakeEnv, "args")
+		d, err := Open(context.Background(), "terraform", t.TempDir())
+		if err != nil || d.String() != "opentofu 1.13.11" {
+			t.Fatalf("Open by name = %v, %v, want the fake engine behind the wrapper", d, err)
+		}
+		// By its path, the wrapper is what was asked for.
+		if _, err := Open(context.Background(), filepath.Join(dir, "terraform"), t.TempDir()); err == nil || !strings.Contains(err.Error(), "[command]terraform-bin version") {
+			t.Errorf("Open by the path of the wrapper: %v, want the failure of the wrapper", err)
+		}
+	})
+}

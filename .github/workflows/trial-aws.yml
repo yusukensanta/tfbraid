@@ -61,6 +61,16 @@ jobs:
     env:
       E2E_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      # Without the account ID the role has no valid name, and what AWS then
+      # says does not point here.
+      - name: Check that the environment is set up
+        env:
+          ACCOUNT: ${{ secrets.TFBRAID_TRIAL_AWS_ACCOUNT_ID }}
+        run: |
+          if [ -z "$ACCOUNT" ]; then
+            echo "::error::The secret TFBRAID_TRIAL_AWS_ACCOUNT_ID of the environment aws-trial is not set. See e2e/trial/README.md."
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

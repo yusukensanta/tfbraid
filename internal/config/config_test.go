@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -27,6 +28,10 @@ func TestParse(t *testing.T) {
 		{"coordinator s3", "coordinator: s3://bucket/tfbraid/v1/prod", with(func(f *File) { f.Coordinator = "s3://bucket/tfbraid/v1/prod" }), ""},
 		{"coordinator sqlite", "coordinator: sqlite:/var/lib/tfbraid/log.db", with(func(f *File) { f.Coordinator = "sqlite:/var/lib/tfbraid/log.db" }), ""},
 		{"untested engines allowed", "allow_untested_engine: true", with(func(f *File) { f.AllowUntestedEngine = true }), ""},
+		{"inputs", "inputs: [terraform.tfvars, build]", with(func(f *File) { f.Inputs = []string{"terraform.tfvars", "build"} }), ""},
+		{"inputs as a block", "inputs:\n  - env/prod.tfvars\n  - \"dist/lambda.zip\"\n  - ./gen/\n",
+			with(func(f *File) { f.Inputs = []string{"env/prod.tfvars", "dist/lambda.zip", "./gen/"} }), ""},
+		{"no inputs", "inputs: []", Defaults(), ""},
 
 		{"an unknown field", "engine: tofu\nengin: tofu\n", File{}, `line 2: unknown field "engin"`},
 		{"an unknown field with a list", "policies: [a, b]", File{}, `unknown field "policies"`},
@@ -49,6 +54,19 @@ func TestParse(t *testing.T) {
 		{"proxy as a boolean", "proxy: false", File{}, `proxy: "false" is not one of off, observe, enforce`},
 		{"allow_untested_engine as a word", "allow_untested_engine: yes", File{}, `allow_untested_engine: "yes" is not true or false`},
 		{"allow_untested_engine as text", "allow_untested_engine: \"true\"", File{}, "is not true or false"},
+		{"inputs as one value", "inputs: terraform.tfvars", File{}, "line 1: inputs: want a list of paths"},
+		{"inputs without a value", "inputs:", File{}, "inputs: want a list of paths"},
+		{"inputs as fields", "inputs: {path: terraform.tfvars}", File{}, "inputs: want a list of paths"},
+		{"an input that is a list", "inputs:\n  - a.tfvars\n  - [b.tfvars]\n", File{}, "inputs: line 3: want a path"},
+		{"an input without a value", "inputs:\n  - a.tfvars\n  -\n", File{}, "inputs: line 3: want a path"},
+		{"an empty input", "inputs: ['']", File{}, `inputs: input "": want the path of a file or directory inside the root module`},
+		{"an input outside the root module", "engine: tofu\ninputs: [ok.tfvars, ../shared.tfvars]", File{}, `line 2: inputs: input "../shared.tfvars": want the path of a file or directory inside the root module`},
+		{"an input that leaves and comes back", "inputs: [build/../../x]", File{}, `input "build/../../x": want the path`},
+		{"an input by an absolute path", "inputs: [/etc/terraform.tfvars]", File{}, `input "/etc/terraform.tfvars": want the path`},
+		{"the root module as an input", "inputs: [.]", File{}, `input ".": want the path`},
+		{"an input of the private workspace", "inputs: [.terraform/modules]", File{}, `input ".terraform/modules": tfbraid makes .terraform itself`},
+		{"the state as an input", "inputs: [./terraform.tfstate]", File{}, `input "./terraform.tfstate": tfbraid makes terraform.tfstate itself`},
+		{"inputs twice", "inputs: [a]\ninputs: [b]", File{}, `line 2: field "inputs" is set twice`},
 		{"a list", "- engine: tofu", File{}, "want fields"},
 		{"text", "tofu", File{}, "want fields"},
 		{"two documents", "engine: tofu\n---\nengine: terraform\n", File{}, "want one YAML document"},
@@ -61,7 +79,7 @@ func TestParse(t *testing.T) {
 			case tt.err == "" && err != nil:
 				t.Fatalf("Parse: %v", err)
 			case tt.err == "":
-				if got != tt.want {
+				if !reflect.DeepEqual(got, tt.want) {
 					t.Errorf("Parse = %+v, want %+v", got, tt.want)
 				}
 			case err == nil || !strings.Contains(err.Error(), tt.err):
@@ -76,6 +94,11 @@ func TestResolve(t *testing.T) {
 	file := func(engine, coordinator string, untested bool) File {
 		f := Defaults()
 		f.Engine, f.Coordinator, f.AllowUntestedEngine = engine, coordinator, untested
+		return f
+	}
+	inputs := func(paths ...string) File {
+		f := Defaults()
+		f.Inputs = paths
 		return f
 	}
 	tests := []struct {
@@ -114,11 +137,19 @@ func TestResolve(t *testing.T) {
 			map[string]string{"TFBRAID_ENGINE": "auto", "TFBRAID_COORDINATOR": "auto"}, Settings{}},
 		{"an option allows untested engines against the file", Defaults(), Options{AllowUntestedEngine: &yes}, nil,
 			Settings{AllowUntestedEngine: true}},
+
+		// Inputs: the option adds to the file, and nothing takes away.
+		{"inputs of the file", inputs("a.tfvars", "build"), Options{}, nil, Settings{Inputs: []string{"a.tfvars", "build"}}},
+		{"inputs of the option", Defaults(), Options{Inputs: []string{"b.tfvars"}}, nil, Settings{Inputs: []string{"b.tfvars"}}},
+		{"the option adds to the file", inputs("a.tfvars", "build"), Options{Inputs: []string{"b.tfvars", "a.tfvars"}}, nil,
+			Settings{Inputs: []string{"a.tfvars", "build", "b.tfvars", "a.tfvars"}}},
+		{"the environment has no inputs", inputs("a.tfvars"), Options{},
+			map[string]string{"TFBRAID_INPUTS": "c.tfvars", "TFBRAID_INPUT": "c.tfvars"}, Settings{Inputs: []string{"a.tfvars"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := Resolve(tt.file, tt.opt, func(name string) string { return tt.env[name] })
-			if got != tt.want {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Resolve = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -235,7 +266,7 @@ resource "terraform_data" "a" {}`), "s3://my-state/tfbraid/v1/prod/network/terra
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := Derive(tt.files, filepath.Join("envs", "prod"))
+			got, err := Derive(tt.files, filepath.Join("envs", "prod"), DefaultWorkspace)
 			switch {
 			case tt.err == "" && err != nil:
 				t.Fatalf("Derive: %v", err)
@@ -258,6 +289,22 @@ func TestIsConfiguration(t *testing.T) {
 	} {
 		if got := IsConfiguration(name); got != want {
 			t.Errorf("IsConfiguration(%q) = %t, want %t", name, got, want)
+		}
+	}
+}
+
+func TestCheckInput(t *testing.T) {
+	for _, ok := range []string{"terraform.tfvars", "./terraform.tfvars", "build", "build/", "build/out/a.zip", "a/../b.tfvars",
+		"terraform.tfstate.tfvars", ".terraformrc", "..x"} {
+		if err := CheckInput(ok); err != nil {
+			t.Errorf("CheckInput(%q) = %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "./", "..", "../a", "a/../..", "/a", "a/../../b",
+		".terraform", ".terraform/environment", "./.terraform", "terraform.tfstate", "terraform.tfstate.backup",
+		"terraform.tfstate.d/prod", "tfbraid_override.tf", "x/../tfbraid_override.tf"} {
+		if err := CheckInput(bad); err == nil || !strings.Contains(err.Error(), "input ") {
+			t.Errorf("CheckInput(%q) = %v, want an error", bad, err)
 		}
 	}
 }
