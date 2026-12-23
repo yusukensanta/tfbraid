@@ -17,6 +17,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 var ctx = context.Background()
@@ -477,21 +478,75 @@ func TestConflictMessages(t *testing.T) {
 	}
 }
 
+// Every row of the table of DESIGN.md 13.8, and the two actions that it does
+// not list.
 func TestRollbackClass(t *testing.T) {
+	policy, err := verify.Parse([]byte(`version: 1
+rules:
+  - type: t_store
+    stores_data: true
+  - type: t_db
+    one_way: [engine_version]
+    rollback: { delete: irreversible, replace: irreversible }
+  - type: t_cache
+    stores_data: true
+    rollback: { delete: lossy, create: reversible, update: lossy }
+  - type: t_named
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(typ, action string, changed ...string) discover.Write {
+		return discover.Write{Type: typ, Action: action, Changed: changed}
+	}
+	opaque := func(typ, action string) discover.Write {
+		return discover.Write{Type: typ, Action: action, Opaque: true}
+	}
 	for _, tt := range []struct {
 		w    discover.Write
 		want string
 	}{
-		{discover.Write{Action: "create"}, "reversible"},
-		{discover.Write{Action: "update"}, "reversible"},
-		{discover.Write{Action: "delete"}, "lossy"},
-		{discover.Write{Action: "replace"}, "lossy"},
-		{discover.Write{Action: "create", Opaque: true}, "irreversible"},
-		{discover.Write{Action: "update", Opaque: true}, "irreversible"},
-		{discover.Write{Action: "delete", Opaque: true}, "irreversible"},
+		// What the action alone tells: a type without a rule, or with a rule
+		// that says nothing about it.
+		{write("t_plain", "create"), "reversible"},
+		{write("t_plain", "update", "tags"), "reversible"},
+		{write("t_plain", "replace"), "lossy"},
+		{write("t_plain", "delete"), "lossy"},
+		{write("t_plain", "forget"), "lossy"},
+		{write("t_plain", "import"), "reversible"},
+		{write("t_named", "delete"), "lossy"},
+		{write("t_named", "create"), "reversible"},
+		// A type that stores data.
+		{write("t_store", "create"), "lossy"},
+		{write("t_store", "update", "tags"), "reversible"},
+		{write("t_store", "replace"), "irreversible"},
+		{write("t_store", "delete"), "irreversible"},
+		// One-way attributes, and classes that the policy sets by action.
+		{write("t_db", "update", "tags"), "reversible"},
+		{write("t_db", "update", "engine_version", "tags"), "irreversible"},
+		{write("t_db", "update"), "irreversible"}, // nothing says what changes
+		{write("t_db", "create"), "reversible"},
+		{write("t_db", "replace"), "irreversible"},
+		{write("t_db", "delete"), "irreversible"},
+		// A class of the policy stands in place of what stores_data gives.
+		{write("t_cache", "delete"), "lossy"},
+		{write("t_cache", "create"), "reversible"},
+		{write("t_cache", "update", "tags"), "lossy"},
+		{write("t_cache", "replace"), "irreversible"},
+		// An opaque effect cannot be undone, whatever the type.
+		{opaque("t_plain", "create"), "irreversible"},
+		{opaque("t_plain", "update"), "irreversible"},
+		{opaque("t_plain", "delete"), "irreversible"},
+		{opaque("t_cache", "create"), "irreversible"},
 	} {
-		if got := rollbackClass(tt.w); got != tt.want {
-			t.Errorf("%s, opaque %t: %s, want %s", tt.w.Action, tt.w.Opaque, got, tt.want)
+		if got := rollbackClass(policy, tt.w); got != tt.want {
+			t.Errorf("%s %s %v, opaque %t: %s, want %s", tt.w.Type, tt.w.Action, tt.w.Changed, tt.w.Opaque, got, tt.want)
+		}
+	}
+	// No policy at all is the policy without rules.
+	for action, want := range map[string]string{"create": "reversible", "update": "reversible", "replace": "lossy", "delete": "lossy"} {
+		if got := rollbackClass(nil, write("t_store", action, "x")); got != want {
+			t.Errorf("without a policy, %s: %s, want %s", action, got, want)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/state"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 // This file keeps the record of what a transaction writes (DESIGN.md 13.3):
@@ -23,8 +24,8 @@ import (
 // found, because that is what was there before the transaction, and an address
 // that this plan no longer changes keeps its whole record. What an earlier
 // attempt says about an address that is planned again is dropped, since this
-// attempt is about to change it.
-func planned(earlier []coord.Write, writes []discover.Write, before map[string]string) []coord.Write {
+// attempt is about to change it. The policy gives the rollback classes.
+func planned(policy *verify.Policy, earlier []coord.Write, writes []discover.Write, before map[string]string) []coord.Write {
 	var out []coord.Write
 	for _, w := range writes {
 		if slices.ContainsFunc(out, func(r coord.Write) bool { return r.Address == w.Address }) {
@@ -35,7 +36,7 @@ func planned(earlier []coord.Write, writes []discover.Write, before map[string]s
 		}
 		r := coord.Write{
 			Address: w.Address, Action: w.Action, BeforeDigest: before[w.Address],
-			ChangedPaths: w.Changed, RollbackClass: rollbackClass(w),
+			ChangedPaths: w.Changed, RollbackClass: rollbackClass(policy, w),
 		}
 		if i := slices.IndexFunc(earlier, func(e coord.Write) bool { return e.Address == w.Address }); i >= 0 {
 			r.BeforeDigest = earlier[i].BeforeDigest
@@ -182,7 +183,7 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 	if private, err = state.Digests(ours, key, written); err != nil {
 		return nil, nil, err
 	}
-	records = planned(earlier, p.found.Writes, before)
+	records = planned(p.policy, earlier, p.found.Writes, before)
 	return records, private, opt.Coordinator.RecordWrites(ctx, id, epoch, records)
 }
 

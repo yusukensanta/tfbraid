@@ -7,6 +7,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 func TestPlannedWrites(t *testing.T) {
@@ -17,7 +18,7 @@ func TestPlannedWrites(t *testing.T) {
 		{Address: "t.new", Action: "create"},
 	}
 	before := map[string]string{"t.a": "a0", "t.b": "b0", "t.new": ""}
-	first := planned(nil, writes, before)
+	first := planned(nil, nil, writes, before)
 	want := []coord.Write{
 		{Address: "t.a", Action: "replace", BeforeDigest: "a0", RollbackClass: "lossy"},
 		// One record for the address, named after the current object.
@@ -35,7 +36,7 @@ func TestPlannedWrites(t *testing.T) {
 		{Address: "t.b", Action: "update", BeforeDigest: "b0", AfterDigest: "b0", ChangedPaths: []string{"tags"}, RollbackClass: "reversible", Outcome: "not_started"},
 		{Address: "t.new", Action: "create", AfterDigest: "tainted", RollbackClass: "reversible", Outcome: "failed"},
 	}
-	retry := planned(earlier, []discover.Write{{Address: "t.new", Action: "replace"}, {Address: "t.b", Action: "update", Changed: []string{"name"}}},
+	retry := planned(nil, earlier, []discover.Write{{Address: "t.new", Action: "replace"}, {Address: "t.b", Action: "update", Changed: []string{"name"}}},
 		map[string]string{"t.b": "b0", "t.new": "tainted"})
 	want = []coord.Write{
 		// What the retry does not touch stays on record as it is.
@@ -47,6 +48,35 @@ func TestPlannedWrites(t *testing.T) {
 	}
 	if !reflect.DeepEqual(retry, want) {
 		t.Errorf("retry:\ngot  %+v\nwant %+v", retry, want)
+	}
+}
+
+// The records carry the classes that the policy gives (DESIGN.md 13.8).
+func TestPlannedWritesWithAPolicy(t *testing.T) {
+	policy, err := verify.Parse([]byte(`version: 1
+rules:
+  - type: t_store
+    stores_data: true
+  - type: t_queue
+    rollback: { delete: irreversible }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := planned(policy, nil, []discover.Write{
+		{Address: "t_store.a", Type: "t_store", Action: "create"},
+		{Address: "t_store.b", Type: "t_store", Action: "delete"},
+		{Address: "t_queue.c", Type: "t_queue", Action: "delete"},
+		{Address: "t_other.d", Type: "t_other", Action: "delete"},
+	}, nil)
+	want := map[string]string{"t_store.a": "lossy", "t_store.b": "irreversible", "t_queue.c": "irreversible", "t_other.d": "lossy"}
+	for _, r := range got {
+		if r.RollbackClass != want[r.Address] {
+			t.Errorf("%s: %s, want %s", r.Address, r.RollbackClass, want[r.Address])
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("%+v", got)
 	}
 }
 

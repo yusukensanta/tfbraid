@@ -318,7 +318,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 
 	for _, w := range found.Writes {
 		rep.Writes = append(rep.Writes, report.Write{
-			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(w),
+			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(p.policy, w),
 		})
 	}
 	for _, c := range found.Claims {
@@ -485,20 +485,18 @@ func planAndShow(ctx context.Context, dir *engine.Dir, file string, opt engine.P
 	return dir.Show(ctx, file)
 }
 
-// rollbackClass is the class of DESIGN.md 13.8 as far as the action and the
-// configuration tell. The policy file, which knows the types that hold data, is
-// not implemented yet.
-func rollbackClass(w discover.Write) string {
+// rollbackClass is the class of DESIGN.md 13.8 for one write: what the action
+// gives, with what the rule of the type says about data, one-way attributes,
+// and classes of its own. A type without a rule gets what the action alone
+// tells.
+func rollbackClass(policy *verify.Policy, w discover.Write) string {
 	if w.Opaque {
 		// What a provisioner or an action did is in no state, so nothing can
-		// take it back.
-		return "irreversible"
+		// take it back, whatever the policy says about the type.
+		return string(verify.Irreversible)
 	}
-	switch w.Action {
-	case "replace", "delete", "forget":
-		return "lossy"
-	}
-	return "reversible"
+	rule, _ := policy.Rule(w.Type)
+	return string(rule.RollbackClass(w.Action, w.Changed))
 }
 
 // planDigest identifies what a plan would do, so that an approval can be bound

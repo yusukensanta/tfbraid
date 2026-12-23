@@ -1273,13 +1273,32 @@ doubt, and then releases; `recover -show` only reads.
 | update | reversible; `irreversible` if it changes an attribute that the policy marks one-way | update |
 | replace | lossy: new identity; `irreversible` if the type stores data, because a replace contains a delete | replace |
 | delete | lossy; `irreversible` for data stores | create, empty |
+| forget | lossy: the object stays, and nothing manages it any more | import |
+| import | reversible | forget |
 | opaque effect | irreversible | none |
+
+The class of a write is that of its row, read with the rule of its type in the
+policy (13.4): `stores_data` marks a type that stores data, `one_way` the
+attributes whose update cannot be undone, and `rollback` sets a class for an
+action outright. An update counts as changing a one-way attribute when the
+attribute, something above it, or something below it is among the changed
+paths, or is not known before the apply. A type without a rule gets what the
+action alone tells: the first class of each row. The classes of forget and
+import are fixed.
 
 An opaque effect is a write of a resource with a provisioner or an action
 trigger, or a delete beside a `removed` block with a provisioner (13.4): what
-the program did is in no state. The class is shown in the plan comment, before
-apply, when it can still change the decision. Lossy rollback needs
-`--accept-loss=<address>` per address.
+the program did is in no state, so the write is irreversible whatever the rule
+of its type says.
+
+The class is shown before the apply, when it can still change the decision: as
+`rollback_class` of each write in the report and in the column "Rollback" of
+the plan comment. The apply stores it in `tx_writes` (13.3). Like every rule,
+it comes from the policy of the base commit, so a pull request cannot make its
+own deletes look harmless. The plan digest (13.2) does not cover the class: it
+says what the plan does, and a rule that changes on the base branch between
+approval and apply changes what is recorded, not what is applied. Lossy
+rollback needs `--accept-loss=<address>` per address.
 
 ### 13.9 Reconciliation and measurement
 

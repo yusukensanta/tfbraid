@@ -178,6 +178,19 @@ that changes it is still planned and applied with the rules of the base
 branch. A file that tfbraid cannot read as a policy stops plan and apply with
 an error that names the line; it does not fall back to the built-in rules.
 
+A rule also says how well a change to a type can be undone, which the plan
+shows for every resource in the column "Rollback" before anything is applied:
+`reversible`, `lossy`, or `irreversible`. Without a rule a create and an update
+are reversible, and a replace and a delete are lossy.
+
+```yaml
+  - type: aws_db_instance
+    stores_data: true              # a delete or replace cannot be undone
+    one_way: [engine_version]      # nor can an update of this attribute
+  - type: aws_sqs_queue
+    rollback: { delete: irreversible }
+```
+
 When a rule names a value that the plan cannot give, the change takes the
 whole state for itself, and the reason is on the key `*` of the footprint. That
 happens when the value is sensitive, when the type has no such attribute, and

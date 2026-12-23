@@ -232,21 +232,77 @@ resource "terraform_data" "rule4" { input = terraform_data.group2.id }`})
 }
 
 // A pull request that brings a policy file does not get it: the base commit
-// has none, so the built-in rules hold.
+// has none, so the built-in rules hold. Without a rule a delete is lossy.
 func TestPlanIgnoresThePolicyOfTheChange(t *testing.T) {
 	f := newFixture(t, ".", "", data("group", `input = "group0"`))
+	group := "real:terraform/terraform_data/" + f.id("group")
 	change := data("name1", `triggers_replace = "the-name"`)
-	change[policyFile] = groupPolicy
+	change[policyFile] = groupPolicy + "    rollback: { delete: irreversible }\n"
+	change["group.tf"] = ""
 	f.branch("adds", change)
 	// The work tree has it, too, as in a checkout of the pull request.
-	f.write(map[string]string{policyFile: groupPolicy})
+	f.write(map[string]string{policyFile: change[policyFile]})
 	defer os.RemoveAll(filepath.Join(f.repo, ".tfbraid"))
 	rep := f.plan("adds", nil)
-	if rep.Result != report.OK || writes(rep) != "name1 create diff" {
+	if rep.Result != report.OK || writes(rep) != "group delete diff, name1 create diff" {
 		t.Fatalf("%+v", rep)
 	}
-	if got := realKeys(rep); len(got) != 0 {
+	// The group claims itself. Nothing comes from the rules of the change:
+	// no natural key, and no claim on what the input names.
+	if got := realKeys(rep); !slices.Equal(got, []string{"w " + group}) {
 		t.Errorf("real keys by the rules of the change itself: %q", got)
+	}
+	if w := rep.Writes[0]; w.Action != "delete" || w.RollbackClass != "lossy" {
+		t.Errorf("a delete without a rule: %+v", w)
+	}
+}
+
+// The class of a write comes from the rule of its type (DESIGN.md 13.8): in
+// the report, in the comment, and in what the log records.
+func TestPlanRollbackClassFromThePolicy(t *testing.T) {
+	files := map[string]string{policyFile: "version: 1\nrules:\n  - type: terraform_data\n    rollback: { delete: irreversible }\n"}
+	for _, name := range []string{"queue", "kept"} {
+		files[name+".tf"] = data(name, `input = "`+name+`0"`)[name+".tf"]
+	}
+	f := newFixture(t, ".", "", files)
+	change := data("kept", `input = "kept1"`)
+	change["queue.tf"] = ""
+	f.branch("change", change)
+	rep := f.plan("change", nil)
+	if rep.Result != report.OK || writes(rep) != "kept update diff, queue delete diff" {
+		t.Fatalf("%+v", rep)
+	}
+	if rep.Writes[0].RollbackClass != "reversible" || rep.Writes[1].RollbackClass != "irreversible" {
+		t.Errorf("%+v", rep.Writes)
+	}
+	if md := rep.Markdown(); !strings.Contains(md, "| delete | `terraform_data.queue` |  | this change | irreversible |") {
+		t.Errorf("comment: %s", md)
+	}
+
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	// The digest does not cover the class: it is that of the plan above.
+	digest := f.plan("change", c).Transaction.PlanDigest
+	applied, err := Apply(ctx, ApplyOptions{
+		PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, Coordinator: c, PRRef: "o/r#change"},
+		Actor:       registry.Actor{Kind: "agent", Name: "test"}, Digest: digest, Poll: 50 * time.Millisecond,
+	})
+	if err != nil || applied.Result != report.OK || applied.Transaction == nil {
+		t.Fatalf("apply: %+v, %v", applied, err)
+	}
+	recorded, err := c.Writes(ctx, applied.Transaction.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	classes := map[string]string{}
+	for _, w := range recorded {
+		classes[w.Address] = w.RollbackClass
+	}
+	if len(classes) != 2 || classes["terraform_data.kept"] != "reversible" || classes["terraform_data.queue"] != "irreversible" {
+		t.Errorf("recorded: %+v", recorded)
 	}
 }
 
