@@ -714,7 +714,9 @@ than the oldest retained release, the transaction must re-snapshot.
 | Azure Blob | `If-Match` on the ETag |
 | Postgres | `SELECT … FOR UPDATE` on the registry row |
 
-**Object storage.** Under `tfbraid/v1/<scope>/`:
+**Object storage.** Under the prefix given with `-coordinator`, by convention
+`tfbraid/v1/<scope>/`. tfbraid does not add or check the `v1`; whether the
+layout gets a version of its own is decided with the format freeze for 1.0:
 
 | Object | Written |
 |---|---|

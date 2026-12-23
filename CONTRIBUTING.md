@@ -5,6 +5,10 @@ and why, and its first section says what is built. Open an issue before a large
 change. A change to the design lands as an update of DESIGN.md or as a new
 record in [docs/adr/](docs/adr/).
 
+Planned work is in [ROADMAP.md](ROADMAP.md), by version. Each item there has an
+issue, written with the template "Roadmap item", in the milestone of its
+version. Work on an item starts from its issue.
+
 - Small pull requests, one concern each, with tests.
 - Never weaken a check to make a test pass.
 - Commit messages say what changed and why.
