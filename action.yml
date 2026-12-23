@@ -93,7 +93,10 @@ runs:
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ github.action_path }}/go.mod
-        cache-dependency-path: ${{ github.action_path }}/go.sum
+        # The source of an action is outside the workspace, where the cache of
+        # setup-go does not look. Executables are not cached either: a cache
+        # that someone else can fill is a way into a job with cloud credentials.
+        cache: false
     - if: steps.binary.outputs.built != 'true'
       shell: bash
       env:

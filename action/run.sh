@@ -50,9 +50,9 @@ esac
 pr=$INPUT_PR
 if [ -z "$pr" ] && [ -n "${PR_NUMBER:-}" ]; then pr="$GITHUB_REPOSITORY#$PR_NUMBER"; fi
 
-# A run that a person starts has no pull request in its event, but may name
-# one of this repository: comment there.
-if [ -z "${PR_NUMBER:-}" ] && [[ $pr =~ ^"$GITHUB_REPOSITORY"#([0-9]+)$ ]]; then PR_NUMBER=${BASH_REMATCH[1]}; fi
+# The comment goes to the pull request that the transaction belongs to, which
+# need not be the one of the event: a person may start a run and name one.
+if [[ $pr =~ ^"$GITHUB_REPOSITORY"#([0-9]+)$ ]]; then PR_NUMBER=${BASH_REMATCH[1]}; else PR_NUMBER=""; fi
 
 args=()
 [ -z "$coordinator" ] || args+=(-coordinator "$coordinator")
@@ -89,6 +89,8 @@ case $cmd in
     ;;
 esac
 
+echo "tfbraid: engine $engine"
+echo "$engine" >"$RUNNER_TEMP/tfbraid-engine"
 report="$RUNNER_TEMP/tfbraid-$cmd-report.json"
 markdown="$RUNNER_TEMP/tfbraid-$cmd-comment.md"
 

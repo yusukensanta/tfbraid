@@ -110,6 +110,7 @@ jobs:
           base: main
           head: pr
           pr: example/demo#1
+          comment: "false"
       - id: refused
         uses: ./
         continue-on-error: true
@@ -119,6 +120,7 @@ jobs:
           base: main
           head: pr
           pr: example/demo#1
+          comment: "false"
           digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
       - id: apply
         uses: ./
@@ -128,6 +130,7 @@ jobs:
           base: main
           head: pr
           pr: example/demo#1
+          comment: "false"
           digest: ${{ steps.plan.outputs.digest }}
       - name: Merge
         env:
@@ -142,10 +145,14 @@ jobs:
           command: land
           working-directory: ${{ runner.temp }}/demo
           pr: example/demo#1
+          comment: "false"
       - id: status
         uses: ./
         with:
           command: status
+      - name: The engine behind the wrapper was used
+        run: |
+          grep -q 'terraform-bin$' "$RUNNER_TEMP/tfbraid-engine" || { cat "$RUNNER_TEMP/tfbraid-engine"; exit 1; }
       - name: Check what the action reported and did
         env:
           PLAN: ${{ steps.plan.outputs.result }} ${{ steps.plan.outputs.exit-code }}
