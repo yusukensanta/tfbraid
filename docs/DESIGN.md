@@ -10,15 +10,15 @@ This document describes the design, and not all of it is built. As of December
 | Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built. Not built: the repeat when a refresh changes a value that was read (13.1 step 5), and the cache of the base plan |
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
-| Private workspace, journal, commit, landing | 3.4, 13.7 | Built. Refreshed data source instances are not copied at commit |
+| Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Not built: copying refreshed data source instances at commit, the filters of git (a change that reads a Git LFS pointer is refused), and remembering the inputs of a transaction |
 | Recover | 13.7 | Built for what the journal identifies. Lookup by natural key is not |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover` |
-| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Not built. Conflicts are found by address, configuration symbol, and file only |
+| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | The opaque domain of 13.4 is built: changes that run provisioners or read `external` data sources exclude each other. The policy file is read and checked (`internal/verify`), with no built-in rules, and nothing uses it yet. Apart from the opaque domain, conflicts are found by address, configuration symbol, and file only |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
-| Rollback | 3.5, 13.8 | Not built |
+| Rollback | 3.5, 13.8 | Not built. The report and the log carry a rollback class from the action, and `irreversible` for writes with a provisioner |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | Not built |
-| `.tfbraid/config.yaml`, `export` | 13.11 | Not built. Options and environment variables only |
-| Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Defined, not written yet |
+| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block), and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is not built |
+| Log tables `tx_writes`, `tx_api_calls`, `verifications` | 13.3 | Both coordinators store `tx_writes` and `verifications`. An apply writes `tx_writes`, with digests before and after; recover does not update them yet. Nothing writes `verifications` until reconcile exists. `tx_api_calls` needs the proxy |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
 far as footprints are complete, and today they miss two changes to one real
@@ -1000,8 +1000,8 @@ only be slow, cannot record an end later.
 | Forward action | Class | Undo |
 |---|---|---|
 | create | reversible; `lossy` if the type stores data | delete |
-| update | reversible, unless the policy marks the attribute one-way | update |
-| replace | lossy: new identity | replace |
+| update | reversible; `irreversible` if it changes an attribute that the policy marks one-way | update |
+| replace | lossy: new identity; `irreversible` if the type stores data, because a replace contains a delete | replace |
 | delete | lossy; `irreversible` for data stores | create, empty |
 | opaque effect | irreversible | none |
 
