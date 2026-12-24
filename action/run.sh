@@ -10,8 +10,8 @@ fail() {
 
 cmd=$INPUT_COMMAND
 case $cmd in
-  plan | apply | land | status) ;;
-  *) fail "command must be plan, apply, land, or status" ;;
+  plan | apply | land | status | reconcile) ;;
+  *) fail "command must be plan, apply, land, status, or reconcile" ;;
 esac
 
 # pull_request_target runs with the secrets of the base repository. A plan runs
@@ -51,6 +51,34 @@ if [[ $pr =~ ^"$GITHUB_REPOSITORY"#([0-9]+)$ ]]; then PR_NUMBER=${BASH_REMATCH[1
 
 args=()
 [ -z "$coordinator" ] || args+=(-coordinator "$coordinator")
+
+# The files that the plan needs and git does not track: one path on each line,
+# without the space around it. Each is one argument, whatever is in it.
+add_inputs() {
+  local path
+  while IFS= read -r path; do
+    path=${path#"${path%%[![:space:]]*}"}
+    path=${path%"${path##*[![:space:]]}"}
+    [ -z "$path" ] || args+=(-input "$path")
+  done <<<"${INPUT_INPUTS:-}"
+}
+# Who asks, for the record of a transaction.
+add_actor() {
+  local actor=$INPUT_ACTOR
+  if [ -z "$actor" ]; then
+    case ${GITHUB_ACTOR:-unknown} in
+      *"[bot]") actor="agent:$GITHUB_ACTOR" ;;
+      *) actor="human:${GITHUB_ACTOR:-unknown}" ;;
+    esac
+  fi
+  args+=(-actor "$actor")
+}
+# The approval of what is applied: the digest of a plan, or of whatever it is.
+add_approval() {
+  [ -z "$INPUT_DIGEST" ] || args+=(-digest "$INPUT_DIGEST")
+  [ "$INPUT_AUTO_APPROVE" != true ] || args+=(-auto-approve)
+}
+
 case $cmd in
   plan | apply)
     base=$INPUT_BASE
@@ -63,25 +91,11 @@ case $cmd in
     args+=(-dir "$dir" -base "$base" -head "$head")
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -z "$pr" ] || args+=(-pr "$pr")
-    # One path on each line, without the space around it. Each is one
-    # argument, whatever is in it.
-    while IFS= read -r path; do
-      path=${path#"${path%%[![:space:]]*}"}
-      path=${path%"${path##*[![:space:]]}"}
-      [ -z "$path" ] || args+=(-input "$path")
-    done <<<"${INPUT_INPUTS:-}"
+    add_inputs
     ;;&
   apply)
-    actor=$INPUT_ACTOR
-    if [ -z "$actor" ]; then
-      case ${GITHUB_ACTOR:-unknown} in
-        *"[bot]") actor="agent:$GITHUB_ACTOR" ;;
-        *) actor="human:${GITHUB_ACTOR:-unknown}" ;;
-      esac
-    fi
-    args+=(-actor "$actor")
-    [ -z "$INPUT_DIGEST" ] || args+=(-digest "$INPUT_DIGEST")
-    [ "$INPUT_AUTO_APPROVE" != true ] || args+=(-auto-approve)
+    add_actor
+    add_approval
     [ -z "$INPUT_WAIT" ] || args+=(-wait "$INPUT_WAIT")
     ;;
   land)
@@ -94,6 +108,23 @@ case $cmd in
   status)
     # Without a coordinator, tfbraid takes it from the backend of the root module.
     args+=(-dir "$dir")
+    ;;
+  reconcile)
+    # The commit that is compared is HEAD, unless base names another: run it
+    # in a checkout of the base branch.
+    args+=(-dir "$dir")
+    [ -z "$INPUT_BASE" ] || args+=(-base "$INPUT_BASE")
+    [ -z "$engine" ] || args+=(-engine "$engine")
+    add_inputs
+    if [ "${INPUT_APPLY_BASE:-false}" = true ]; then
+      # Applying the base branch changes resources. It needs the approval of
+      # an apply; without one, tfbraid plans the repair and gives its digest.
+      args+=(-apply)
+      add_actor
+      add_approval
+    elif [ -n "$INPUT_DIGEST" ] || [ "$INPUT_AUTO_APPROVE" = true ]; then
+      fail "for reconcile, digest and auto-approve approve what apply-base does: set apply-base to \"true\" with them"
+    fi
     ;;
 esac
 
@@ -126,7 +157,8 @@ transaction=$(jq -r '.transaction.id // ""' "$report" 2>/dev/null || true)
 
 if [ -s "$markdown" ]; then
   cat "$markdown" >>"$GITHUB_STEP_SUMMARY"
-  if [ "$INPUT_COMMENT" = true ] && [ -n "${PR_NUMBER:-}" ] && [ "$cmd" != status ]; then
+  # status and reconcile are about no pull request: their report is the summary.
+  if [ "$INPUT_COMMENT" = true ] && [ -n "${PR_NUMBER:-}" ] && [ "$cmd" != status ] && [ "$cmd" != reconcile ]; then
     # One comment for each command and directory, replaced by every run.
     key=$(printf '%s' "$dir" | sha256sum | cut -c1-12)
     marker="<!-- tfbraid:$cmd:$key -->"

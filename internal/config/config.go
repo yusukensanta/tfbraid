@@ -40,6 +40,10 @@ type File struct {
 	// Inputs are files and directories that git does not track and every plan
 	// needs, as -input takes them: relative to the root module.
 	Inputs []string
+	// KeepState is the directory in which an apply keeps its state when the
+	// backend refuses it, as -keep-state takes it, or "": nothing is kept. A
+	// relative path is relative to the root module.
+	KeepState string
 }
 
 // Defaults is the file that sets nothing.
@@ -125,6 +129,15 @@ func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
 			return fmt.Errorf("allow_untested_engine: %q is not true or false", v)
 		}
 		f.AllowUntestedEngine = v == "true"
+	case "keep_state":
+		// No value for "nothing is kept": that is leaving the field out.
+		if value.Tag != "!!str" || v == "" {
+			return fmt.Errorf("keep_state: %q is not the path of a directory", v)
+		}
+		if strings.HasPrefix(v, "~") {
+			return fmt.Errorf("keep_state: %q: no home directory is put in for ~. Write the path out, or one relative to the root module", v)
+		}
+		f.KeepState = v
 	default:
 		return unknown(name)
 	}
@@ -149,7 +162,7 @@ func (f *File) setInputs(value *yaml.Node) error {
 	return nil
 }
 
-var fields = []string{"version", "engine", "coordinator", "apply_on", "mode", "proxy", "allow_untested_engine", "inputs"}
+var fields = []string{"version", "engine", "coordinator", "apply_on", "mode", "proxy", "allow_untested_engine", "inputs", "keep_state"}
 
 func unknown(name string) error {
 	return fmt.Errorf("unknown field %q: the fields are %s", name, strings.Join(fields, ", "))
@@ -211,6 +224,9 @@ type Options struct {
 	Coordinator         string
 	AllowUntestedEngine *bool
 	Inputs              []string
+	// KeepState is the option -keep-state: a directory, relative to where the
+	// command runs.
+	KeepState string
 }
 
 // Settings are what applies to one run.
@@ -223,6 +239,10 @@ type Settings struct {
 	AllowUntestedEngine bool
 	// Inputs are those of the file, then those of the option.
 	Inputs []string
+	// KeepState is the directory for the state that a backend refused, or ""
+	// when nothing is kept. That of the option is as it was given; a relative
+	// one of the file is inside root, the root module.
+	KeepState string
 }
 
 // Resolve decides what applies: an option, then the environment variable, then
@@ -230,7 +250,12 @@ type Settings struct {
 // can say it against a file that names something. Inputs are the exception:
 // the option adds to the file, because what every plan of a repository needs
 // is still needed by a plan that needs one file more.
-func Resolve(f File, opt Options, getenv func(string) string) Settings {
+//
+// root is the root module: a relative keep_state of the file is a place in
+// it, wherever the command runs. There is no variable for it, and no default:
+// a state on disk is not encrypted, so it is kept only where someone said so
+// (13.10).
+func Resolve(f File, opt Options, root string, getenv func(string) string) Settings {
 	s := Settings{
 		Engine:              cmp.Or(opt.Engine, getenv("TFBRAID_ENGINE"), f.Engine),
 		Coordinator:         cmp.Or(opt.Coordinator, getenv("TFBRAID_COORDINATOR"), f.Coordinator),
@@ -245,6 +270,14 @@ func Resolve(f File, opt Options, getenv func(string) string) Settings {
 	}
 	if opt.AllowUntestedEngine != nil {
 		s.AllowUntestedEngine = *opt.AllowUntestedEngine
+	}
+	switch {
+	case opt.KeepState != "":
+		s.KeepState = opt.KeepState
+	case f.KeepState != "" && !filepath.IsAbs(f.KeepState):
+		s.KeepState = filepath.Join(root, f.KeepState)
+	default:
+		s.KeepState = f.KeepState
 	}
 	return s
 }

@@ -184,14 +184,44 @@ resource "terraform_data" "rule4" { input = terraform_data.group2.id }`})
 	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 {
 		t.Fatalf("%+v", rep)
 	}
+	// The conflict is between two addresses, the rule and the group, and no
+	// other finding tells of it. It names the write of this change.
 	want := report.Finding{
 		Code: "REAL_RESOURCE", Blocking: true, Message: messages[footprint.RealResource],
 		Keys:          []report.Key{{Key: group, Mode: "c"}},
+		Addresses:     []string{"terraform_data.rule1"},
 		ConflictsWith: []report.TxRef{{Tx: "HELD", Status: "RESERVED", PRRef: "o/r#group"}},
 		NextActions:   []report.Action{{Action: "wait", AfterTx: []string{"HELD"}}},
 	}
 	if got, _ := json.Marshal(rep.Findings[0]); string(got) != string(must(json.Marshal(want))) {
 		t.Errorf("finding = %s\n     want %s", got, must(json.Marshal(want)))
+	}
+
+	// A second change of the group itself: one finding, for the address. The
+	// real object behind it is the same conflict again.
+	if rep := f.plan("group", c); rep.Result != report.Blocked || len(rep.Findings) != 1 || rep.Findings[0].Code != "WRITE_WRITE" ||
+		!slices.Equal(rep.Findings[0].Addresses, []string{"terraform_data.group"}) || !has(rep, "w", group) {
+		t.Errorf("a second change of the group: %+v", rep.Findings)
+	}
+	// With a rule beside it, in a change of its own: the rule is not behind
+	// that address, so the object is reported for it, and it can be split off.
+	f.branch("both", map[string]string{
+		"group.tf": data("group", `input = "group2"`)["group.tf"],
+		"rule7.tf": data("rule7", "input = terraform_data.group.id")["rule7.tf"],
+	})
+	both := f.plan("both", c)
+	if both.Result != report.Blocked || len(both.Findings) != 2 {
+		t.Fatalf("a change of the group and of a rule of it: %+v", both.Findings)
+	}
+	for i, want := range []report.Finding{
+		{Code: "WRITE_WRITE", Keys: []report.Key{{Key: "addr:terraform_data.group", Mode: "w"}}, Addresses: []string{"terraform_data.group"}},
+		{Code: "REAL_RESOURCE", Keys: []report.Key{{Key: group, Mode: "c"}}, Addresses: []string{"terraform_data.rule7"}},
+	} {
+		got := both.Findings[i]
+		if got.Code != want.Code || !slices.Equal(got.Keys, want.Keys) || !slices.Equal(got.Addresses, want.Addresses) ||
+			len(got.NextActions) != 2 || !slices.Equal(got.NextActions[0].SplitAddresses, want.Addresses) || got.NextActions[1].Action != "wait" {
+			t.Errorf("finding %d: %+v", i, got)
+		}
 	}
 
 	// An apply reserves the key, and is refused like the plan.
@@ -229,6 +259,226 @@ resource "terraform_data" "rule4" { input = terraform_data.group2.id }`})
 			t.Errorf("err = %v", err)
 		}
 	})
+}
+
+// Two types for one kind of object (DESIGN.md 13.4, `same_as`). The built-in
+// resource stands for the second type of a load balancer, and its input for
+// the balancer that a listener belongs to.
+func TestPlanSameAs(t *testing.T) {
+	const sameAs = `version: 1
+rules:
+  - type: terraform_data
+    same_as: load_balancer
+    touches:
+      - { attribute: input, as: load_balancer, mode: c }
+`
+	// What the rules said before the field: a touch on the type's own ID.
+	const byTouch = `version: 1
+rules:
+  - type: terraform_data
+    touches:
+      - { attribute: id, as: load_balancer, mode: w }
+      - { attribute: input, as: load_balancer, mode: c }
+`
+	files := data("balancer", `input = "b0"`)
+	files[policyFile] = sameAs
+	f := newFixture(t, ".", "", files)
+	balancer := "real:terraform/load_balancer/" + f.id("balancer")
+	f.branch("create", data("second", `input = "s0"`))
+	f.branch("update", data("balancer", `input = "b1"`))
+	f.branch("listener", data("listener", "input = terraform_data.balancer.id"))
+
+	plans := map[string]report.Report{}
+	for _, name := range []string{"create", "update", "listener"} {
+		plans[name] = f.plan(name, nil)
+		if plans[name].Result != report.OK || len(plans[name].Findings) != 0 {
+			t.Fatalf("%s: %+v", name, plans[name])
+		}
+	}
+	// A create makes a new object: it needs no key for an ID that nobody can
+	// name yet, and so it does not take the whole state.
+	if p := plans["create"]; has(p, "w", "*") || !slices.Equal(realKeys(p), []string{"c real:terraform/load_balancer/s0"}) {
+		t.Errorf("a create of the second type: %+v", p.Footprint)
+	}
+	// The object is claimed under the one type, and under no other.
+	got := realKeys(plans["update"])
+	slices.Sort(got)
+	if want := []string{"c real:terraform/load_balancer/b0", "c real:terraform/load_balancer/b1", "w " + balancer}; !slices.Equal(got, want) {
+		t.Errorf("an update of the second type: %q, want %q", got, want)
+	}
+	if got := realKeys(plans["listener"]); !slices.Equal(got, []string{"c " + balancer}) {
+		t.Errorf("a listener: %q", got)
+	}
+	for pair, want := range map[string]string{
+		"listener update": "REAL_RESOURCE", // the child names the first type, the object is of the second
+		"create update":   "",
+		"create listener": "",
+	} {
+		x, y, _ := strings.Cut(pair, " ")
+		if got := conflicts(t, plans[x], plans[y]); got != want {
+			t.Errorf("%s: conflicts %q, want %q", pair, got, want)
+		}
+	}
+
+	t.Run("with a touch on its own ID a create takes the whole state", func(t *testing.T) {
+		f.commit(map[string]string{policyFile: byTouch})
+		defer f.run(f.repo, "git", "reset", "-q", "--hard", "HEAD~1")
+		p := f.plan("create", nil)
+		if p.Result != report.OK || !has(p, "w", "*") || !strings.Contains(p.Footprint[0].Reason, "terraform_data.second: id is not known") {
+			t.Errorf("%+v", p.Footprint)
+		}
+	})
+}
+
+// A rule of a group that the same change replaces (DESIGN.md 13.5). The new
+// group is an object that nobody else can refer to yet, so the rule needs no
+// key for it, and the change does not take the whole state. The old group is
+// held by the replacement itself, and whoever touches it conflicts.
+func TestPlanReplacedParent(t *testing.T) {
+	group := func(input, version string) string {
+		return "resource \"terraform_data\" \"group\" {\n  input            = \"" + input + "\"\n  triggers_replace = \"" + version + "\"\n}\n"
+	}
+	files := map[string]string{
+		policyFile: groupPolicy,
+		"group.tf": group("g0", "v1"),
+		"rule.tf":  data("rule", "input = terraform_data.group.id")["rule.tf"],
+		"other.tf": data("other", `input = "o0"`)["other.tf"],
+	}
+	f := newFixture(t, ".", "", files)
+	old, rule := "real:terraform/terraform_data/"+f.id("group"), "real:terraform/terraform_data/"+f.id("rule")
+
+	f.branch("replace", map[string]string{"group.tf": group("g0", "v2")})
+	f.branch("second", data("rule2", "input = terraform_data.group.id"))
+	f.branch("update", map[string]string{"group.tf": group("g1", "v1")})
+	f.branch("elsewhere", data("rule3", "input = terraform_data.other.id"))
+	plans := map[string]report.Report{}
+	for _, name := range []string{"replace", "second", "update", "elsewhere"} {
+		plans[name] = f.plan(name, nil)
+		if plans[name].Result != report.OK {
+			t.Fatalf("%s: %+v", name, plans[name])
+		}
+	}
+	p := plans["replace"]
+	if writes(p) != "group replace diff, rule update diff" {
+		t.Fatalf("writes %q", writes(p))
+	}
+	if has(p, "w", "*") {
+		t.Fatalf("the rule of a replaced group makes the change exclusive: %s", p.Footprint[0].Reason)
+	}
+	const natural = "real:terraform/terraform_data/triggers_replace="
+	got := realKeys(p)
+	slices.Sort(got)
+	want := []string{
+		"w " + old, // the replacement holds the group that goes away
+		"c " + old, // and the rule leaves it
+		"w " + rule,
+		"c real:terraform/terraform_data/g0",
+		"w " + natural + "v1", "w " + natural + "v2",
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("real keys %q, want %q", got, want)
+	}
+	for pair, want := range map[string]string{
+		"second replace":    "READ_WRITE REAL_RESOURCE", // a new rule of the old group
+		"update replace":    "REAL_RESOURCE WRITE_WRITE",
+		"elsewhere replace": "",
+	} {
+		x, y, _ := strings.Cut(pair, " ")
+		if got := conflicts(t, plans[x], plans[y]); got != want {
+			t.Errorf("%s: conflicts %q, want %q", pair, got, want)
+		}
+	}
+	// The key that the two meet on is the old group, held for writing.
+	if !has(plans["second"], "c", old) {
+		t.Errorf("a second rule of the old group: %+v", plans["second"].Footprint)
+	}
+}
+
+// A rule that names an attribute which the planned objects of its type do
+// not have, as with a provider that is older than the rule (DESIGN.md 13.5).
+// The change takes the whole state, which is the safe side, and the report
+// says why in a note: once for the rule and attribute, not once for each
+// resource.
+func TestPlanUnfitRule(t *testing.T) {
+	const policy = `version: 1
+rules:
+  - type: terraform_data
+    touches:
+      - { attribute: input, as: terraform_data, mode: c }
+      - { attribute: group_id, as: terraform_data, mode: c }
+`
+	files := map[string]string{policyFile: policy}
+	for _, name := range []string{"one", "two"} {
+		files[name+".tf"] = data(name, `input = "`+name+`0"`)[name+".tf"]
+	}
+	f := newFixture(t, ".", "", files)
+	f.branch("change", map[string]string{
+		"one.tf":   data("one", `input = "one1"`)["one.tf"],
+		"two.tf":   data("two", `input = "two1"`)["two.tf"],
+		"three.tf": data("three", `input = "three0"`)["three.tf"],
+	})
+	f.branch("nothing", map[string]string{"README.md": "hello"})
+
+	rep := f.plan("change", nil)
+	if rep.Result != report.OK || rep.ExitCode() != 0 || writes(rep) != "one update diff, three create diff, two update diff" {
+		t.Fatalf("%+v", rep)
+	}
+	// As before: the whole state, with one address and attribute as the reason.
+	if !has(rep, "w", "*") || len(realKeys(rep)) != 0 || !strings.Contains(rep.Footprint[0].Reason, "group_id is named by the policy") {
+		t.Errorf("footprint: %+v", rep.Footprint)
+	}
+	if len(rep.Findings) != 1 {
+		t.Fatalf("want one note for the rule and attribute, got %+v", rep.Findings)
+	}
+	note := rep.Findings[0]
+	want := report.Finding{
+		Code: "EXCLUSIVE_CHANGE", Message: note.Message, Keys: []report.Key{{Key: "*", Mode: "w"}},
+		Addresses: []string{"terraform_data.one", "terraform_data.three", "terraform_data.two"},
+	}
+	if got, _ := json.Marshal(note); string(got) != string(must(json.Marshal(want))) {
+		t.Errorf("note = %s\n want %s", got, must(json.Marshal(want)))
+	}
+	if !strings.Contains(note.Message, "terraform_data names the attribute group_id") {
+		t.Errorf("message: %s", note.Message)
+	}
+	if md := rep.Markdown(); strings.Count(md, "**Note: EXCLUSIVE_CHANGE.**") != 1 {
+		t.Errorf("comment: %s", md)
+	}
+	// A change that writes no resource of the type has nothing to say.
+	if rep := f.plan("nothing", nil); rep.Result != report.OK || len(rep.Findings) != 0 || has(rep, "w", "*") {
+		t.Errorf("a change without writes: %+v %+v", rep.Findings, rep.Footprint)
+	}
+
+	// While another change is applied, the plan is blocked by it, and the
+	// note is still there beside the conflict.
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	held := registry.Tx{
+		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#other",
+		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e",
+		Claims: []footprint.Claim{{Key: footprint.Addr("terraform_data.elsewhere"), Mode: footprint.Write}},
+	}
+	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		next, d, err := registry.Reserve(reg, held, false, time.Now(), registry.DefaultOptions())
+		if err == nil && d.Outcome != registry.Granted {
+			t.Fatal(d)
+		}
+		return next, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blocked := f.plan("change", c)
+	if blocked.Result != report.Blocked || len(blocked.Findings) != 2 {
+		t.Fatalf("%+v", blocked.Findings)
+	}
+	if n, b := blocked.Findings[0], blocked.Findings[1]; n.Blocking || n.Code != "EXCLUSIVE_CHANGE" || n.Message != note.Message ||
+		!b.Blocking || b.Code != "EXCLUSIVE_CHANGE" || b.Message != messages[footprint.ExclusiveChange] || len(b.ConflictsWith) != 1 {
+		t.Errorf("the note and the conflict: %+v", blocked.Findings)
+	}
 }
 
 // A pull request that brings a policy file does not get it: the base commit

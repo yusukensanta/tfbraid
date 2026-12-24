@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -37,9 +38,10 @@ type Change struct {
 	// place of a value, or of anything that holds it.
 	AfterUnknown, BeforeSensitive, AfterSensitive any
 	// OwnCreate reports whether the value of an attribute, which the plan does
-	// not know, comes only from resources that the same plan creates. Nobody
-	// else can refer to such an object yet, so it needs no key. Nil means that
-	// this cannot be told.
+	// not know, comes only from resources that the same plan creates, or
+	// replaces while it claims the object that goes away (Identified). Nobody
+	// else can refer to the new object yet, so it needs no key. Nil means
+	// that this cannot be told.
 	OwnCreate func(attribute string) bool
 	// Generated reports whether the configuration leaves an attribute unset,
 	// so that an unknown value of it is one that the provider makes up. It
@@ -72,18 +74,50 @@ func Scope(provider string) string {
 // Keys returns the claims on real objects for one write: the object itself by
 // ID and by ARN, the objects that the rule of its type says it touches, and
 // its natural key. Each comes from the values before the change and from
-// those after it.
+// those after it. The object itself and its natural key are claimed under
+// the type that the rule names with `same_as`, if it names one.
 //
 // If exclusive is not empty, no such claims can stand for the write, and the
 // change must hold the whole state. It says why, and names the address and
 // the attribute, never a value.
 func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
-	scope := Scope(c.Provider)
-	if scope == "" || c.Type == "" {
-		return nil, c.Address + ": the plan does not name the provider or the type of the resource"
+	k := p.derive(c)
+	if k.exclusive != "" {
+		return nil, k.exclusive
+	}
+	return k.claims, ""
+}
+
+// Unfit returns the attribute paths that the rule of the write's type names
+// and that the planned object does not fit: it has no such attribute, or has
+// there what cannot name an object. Each is a reason for which Keys gives the
+// write no keys (DESIGN.md 13.5). The usual cause is a provider whose schema
+// is not the one that the rule was written for, or a mistyped rule. Sorted,
+// and empty for a write whose rule fits.
+func (p *Policy) Unfit(c Change) []string {
+	unfit := p.derive(c).unfit
+	slices.Sort(unfit)
+	return slices.Compact(unfit)
+}
+
+// derive makes the keys of one write, or finds why there are none.
+func (p *Policy) derive(c Change) keys {
+	k := keys{change: c, scope: Scope(c.Provider), policy: p}
+	if k.scope == "" || c.Type == "" {
+		k.exclusive = c.Address + ": the plan does not name the provider or the type of the resource"
+		return k
 	}
 	rule, _ := p.Rule(c.Type)
-	k := keys{change: c, scope: scope}
+	// Every type that a key of this write is made under, before any key is
+	// made: one that has no single name gives no key at all.
+	for _, typ := range append([]string{c.Type}, touched(rule)...) {
+		if _, ok := p.Kind(typ); !ok {
+			named, _ := p.Rule(typ)
+			k.exclusive = fmt.Sprintf("%s: the policy says that %s is the same as %s, which is itself the same as another type; "+
+				"same_as must name a type whose rule has no same_as", c.Address, typ, named.SameAs)
+			return k
+		}
+	}
 	for _, s := range []side{
 		{values: c.Before, sensitive: c.BeforeSensitive},
 		{values: c.After, unknown: c.AfterUnknown, sensitive: c.AfterSensitive},
@@ -105,26 +139,61 @@ func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
 			k.domain(s, rule.NaturalKey, c.Type, Self, true, "natural key of "+c.Address)
 		}
 	}
-	if k.exclusive != "" {
-		return nil, k.exclusive
+	return k
+}
+
+// touched returns the types that the entries of a rule name with `as`.
+func touched(rule Rule) []string {
+	var out []string
+	for _, t := range rule.Touches {
+		out = append(out, t.As)
 	}
-	return k.claims, ""
+	return out
+}
+
+// Identified reports whether a write claims the object that it finds, by one
+// of its identity attributes: before are the values before the change, and
+// sensitive their marks, as in a Change.
+//
+// It is what must hold of a resource that a plan replaces before a value
+// from the new object can go without a key (DESIGN.md 13.5): the replacement
+// itself then holds the old object in mode w, against everyone who touches
+// it, so nothing that names the old object can slip past the change.
+func Identified(before, sensitive any) bool {
+	s := side{values: before, sensitive: sensitive}
+	for _, attribute := range identity {
+		if v := s.look(attribute); v.state == isKnown {
+			if id, ok := text(v.value); ok && id != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // keys collects the claims of one write.
 type keys struct {
 	change    Change
 	scope     string
+	policy    *Policy
 	claims    []footprint.Claim
 	exclusive string // the first reason why no keys can stand for the write
+	// unfit are the paths of the rule that the planned object does not fit.
+	unfit []string
 }
 
+// add claims the object id of the type typ. The key is made under the type
+// that the policy has for objects of typ (Policy.Kind), so that two names of
+// one kind of object give one key.
 func (k *keys) add(typ, id string, mode footprint.Mode, reason string) {
+	typ, _ = k.policy.Kind(typ) // Keys has made sure that there is one
 	if len(id) > maxID {
 		sum := sha256.Sum256([]byte(id))
 		id = "sha256:" + hex.EncodeToString(sum[:])
 	}
-	claim := footprint.Claim{Key: footprint.Real(k.scope, typ, id), Mode: mode, Reason: reason}
+	claim := footprint.Claim{
+		Key: footprint.Real(k.scope, typ, id), Mode: mode, Reason: reason, Addresses: []string{k.change.Address},
+	}
 	for _, have := range k.claims {
 		if have.Key == claim.Key && have.Mode == claim.Mode {
 			return // the same before and after the change
@@ -136,6 +205,12 @@ func (k *keys) add(typ, id string, mode footprint.Mode, reason string) {
 func (k *keys) fail(attribute, why string) {
 	if k.exclusive == "" {
 		k.exclusive = fmt.Sprintf("%s: %s %s", k.change.Address, attribute, why)
+	}
+	if why == whyAbsent || why == whyShape || why == whyNotOne {
+		// The rule and the object disagree, which no other plan of the
+		// same resource would mend: worth telling apart from a value that
+		// this one plan does not show.
+		k.unfit = append(k.unfit, attribute)
 	}
 }
 
@@ -229,12 +304,16 @@ func (k *keys) unknown(attribute string) {
 // fills in there can be an object that exists, such as the default network.
 func (k *keys) domain(s side, attributes []string, typ string, mode footprint.Mode, natural bool, reason string) {
 	found := make([]looked, len(attributes))
+	absent := false
 	for i, attribute := range attributes {
 		found[i] = s.look(attribute)
 		if found[i].state == isAbsent {
-			k.fail(attribute, whyAbsent)
-			return
+			k.fail(attribute, whyAbsent) // every such part, for Unfit
+			absent = true
 		}
+	}
+	if absent {
+		return
 	}
 	parts := make([]string, len(attributes))
 	for i, attribute := range attributes {

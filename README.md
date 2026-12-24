@@ -10,7 +10,7 @@ and your state as they are. It needs no server: jobs find each other through a
 prefix in an S3 bucket.
 
 **Status.** `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, and
-`rollback` work.
+`rollback` work. The GitHub Action runs the first four and `reconcile`.
 They are tested on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13, with
 built-in resources and with the AWS provider against an emulator, and the
 whole flow has run on a real AWS account with each engine. Two changes to one real object under different

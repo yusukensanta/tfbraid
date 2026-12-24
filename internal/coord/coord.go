@@ -109,34 +109,58 @@ func CheckWrites(writes []Write) error {
 }
 
 // Verification says that reconciliation found state and reality to agree up to
-// a position of the log (DESIGN.md 13.9).
+// a position of the log, and what it found on the way (DESIGN.md 13.9). The
+// counts are resource instances. A record that an older tfbraid wrote lacks
+// all but Drifted and Repaired, and reads as zero there.
 type Verification struct {
-	Seq       int64     `json:"seq"` // log position proven clean
-	Serial    int64     `json:"serial"`
-	CommitSHA string    `json:"commit_sha"`
-	Drifted   int       `json:"drifted"`
-	Repaired  int       `json:"repaired"`
-	At        time.Time `json:"at"`
+	Seq       int64  `json:"seq"` // log position proven clean
+	Serial    int64  `json:"serial"`
+	CommitSHA string `json:"commit_sha"`
+	// Checked were compared. Drifted were not in the state as they really
+	// are, and Repaired of those are now. ConfigDifferences of the checked
+	// ones were not as the configuration wants them. Skipped differed and
+	// were left alone, because a transaction was in flight; they are not
+	// among Checked. A drifted instance whose repair was refused for such a
+	// transaction is among Drifted and Skipped.
+	Checked           int `json:"checked"`
+	Drifted           int `json:"drifted"`
+	Repaired          int `json:"repaired"`
+	ConfigDifferences int `json:"config_differences"`
+	Skipped           int `json:"skipped"`
+	// The instances with a difference of either kind, by what it was put down
+	// to: a transaction, a change from outside, or nothing that can be told.
+	ByTransaction int `json:"by_transaction"`
+	ByOutside     int `json:"by_outside"`
+	ByUnknown     int `json:"by_unknown"`
+	// Transactions are the IDs of the transactions that differences were put
+	// down to, sorted and once each. No address is recorded with them.
+	Transactions []string  `json:"transactions,omitempty"`
+	At           time.Time `json:"at"`
 }
 
 // Check says why a verification cannot be recorded.
 func (v Verification) Check() error {
+	counts := []int{v.Checked, v.Drifted, v.Repaired, v.ConfigDifferences, v.Skipped, v.ByTransaction, v.ByOutside, v.ByUnknown}
 	switch {
-	case v.Seq < 0 || v.Serial < 0 || v.Drifted < 0 || v.Repaired < 0:
+	case v.Seq < 0 || v.Serial < 0 || slices.Min(counts) < 0:
 		return fmt.Errorf("verification of position %d: negative number", v.Seq)
 	case v.CommitSHA == "":
 		return fmt.Errorf("verification of position %d has no commit", v.Seq)
 	case v.At.IsZero():
 		return fmt.Errorf("verification of position %d has no time", v.Seq)
+	case slices.Contains(v.Transactions, "") || !slices.IsSorted(v.Transactions) || len(slices.Compact(slices.Clone(v.Transactions))) != len(v.Transactions):
+		return fmt.Errorf("verification of position %d: the transactions are not sorted IDs, once each", v.Seq)
+	case len(v.Transactions) > v.ByTransaction || len(v.Transactions) == 0 && v.ByTransaction > 0:
+		return fmt.Errorf("verification of position %d: %d differences are put down to %d transactions", v.Seq, v.ByTransaction, len(v.Transactions))
 	}
 	return nil
 }
 
 // Same reports whether two verifications say the same.
 func (v Verification) Same(o Verification) bool {
-	at := o.At
-	o.At = v.At
-	return v == o && v.At.Equal(at)
+	a, b := v, o
+	a.At, b.At, a.Transactions, b.Transactions = time.Time{}, time.Time{}, nil, nil
+	return reflect.DeepEqual(a, b) && slices.Equal(v.Transactions, o.Transactions) && v.At.Equal(o.At)
 }
 
 // Coordinator stores the registry and the journals of one coordination scope.

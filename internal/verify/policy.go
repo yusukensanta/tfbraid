@@ -66,6 +66,13 @@ type Touch struct {
 // A Rule shares its slices and its map with the Policy: do not change them.
 type Rule struct {
 	Type string
+	// SameAs says that the objects of the type are objects of another type,
+	// which it names: aws_alb is another name for aws_lb. The keys of the
+	// object itself and its natural key are then made under that type, so
+	// that both names give one key for one object, and whatever touches the
+	// other type meets this one. Empty means that the type stands for itself.
+	// The type that it names has no SameAs of its own: use Policy.Kind.
+	SameAs string
 	// Touches are the objects other than the instance itself.
 	Touches []Touch
 	// NaturalKey lists the attributes that name an object before it exists. Two
@@ -161,6 +168,26 @@ func (p *Policy) Rule(typ string) (rule Rule, listed bool) {
 		}
 	}
 	return Rule{Type: typ}, false
+}
+
+// Kind returns the type under which the keys of the objects of a type are
+// made: the type that its rule names with `same_as`, and the type itself
+// without one. Every key goes through it, the `as` of a touch included, so
+// that all rules agree on one name for one kind of object.
+//
+// It is false if the type that `same_as` names has a `same_as` itself. Parse
+// refuses that in one file; a rule of the repository can still make such a
+// chain with a built-in rule. Nothing says which end of a chain counts, so
+// no key is made for such a type (DESIGN.md 13.4).
+func (p *Policy) Kind(typ string) (kind string, ok bool) {
+	rule, _ := p.Rule(typ)
+	if rule.SameAs == "" {
+		return typ, true
+	}
+	if other, _ := p.Rule(rule.SameAs); other.SameAs != "" {
+		return "", false
+	}
+	return rule.SameAs, true
 }
 
 // Types returns the resource types that the policy names, sorted.

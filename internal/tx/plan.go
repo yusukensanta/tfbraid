@@ -62,6 +62,12 @@ type PlanOptions struct {
 	// retry is the ID of the PARTIAL transaction that an apply was told to
 	// continue. Without it, the PARTIAL transaction of PRRef is the one.
 	retry string
+	// repair are the addresses that reconcile applies the base branch to
+	// (DESIGN.md 13.9, step 4). Base and Head are then the same commit, and
+	// the plans of both change these addresses alike: they belong to the
+	// transaction all the same, as what an earlier attempt wrote belongs to a
+	// retry, and the transaction is of kind repair.
+	repair []string
 }
 
 // Plan computes what a change would write, what its plan depends on, and
@@ -73,7 +79,7 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	if err != nil {
 		return report.Report{}, err
 	}
-	defer os.RemoveAll(tmp)
+	defer removeWorkspace(tmp, opt.logf)
 	p, err := prepare(ctx, opt, tmp, "plan")
 	if err != nil || p.rep.Result != report.OK || opt.Coordinator == nil || len(p.found.Claims) == 0 {
 		return p.rep, err
@@ -144,8 +150,12 @@ type prepared struct {
 
 // tx returns the transaction to register for p.
 func (p *prepared) tx(opt PlanOptions, id string) registry.Tx {
+	kind := "change"
+	if len(opt.repair) > 0 {
+		kind = "repair"
+	}
 	return registry.Tx{
-		ID: id, Kind: "change", Actor: registry.Actor{Kind: "system", Name: "tfbraid plan"}, PRRef: opt.PRRef,
+		ID: id, Kind: kind, Actor: registry.Actor{Kind: "system", Name: "tfbraid plan"}, PRRef: opt.PRRef,
 		BaseSHA: p.rep.BaseSHA, HeadSHA: p.rep.HeadSHA, Lineage: p.lineage, BaseSerial: p.serial,
 		SnapshotSeq: p.seq, Engine: p.shared.String(), Claims: p.found.Claims, Inputs: inputPaths(opt.Inputs),
 	}
@@ -339,6 +349,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	for _, c := range found.Claims {
 		rep.Footprint = append(rep.Footprint, report.Key{Key: string(c.Key), Mode: string(c.Mode), Reason: c.Reason})
 	}
+	rep.Findings = append(rep.Findings, unfitRules(found.Unfit)...)
 	if len(read) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
@@ -369,6 +380,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 // was never stored (13.3), is taken by the addresses that it holds for
 // writing: nothing else says what it touched.
 func (opt PlanOptions) earlier(ctx context.Context, reg registry.Registry) ([]string, error) {
+	if len(opt.repair) > 0 {
+		// A repair of the base branch: what is kept is what reconcile found.
+		return opt.repair, nil
+	}
 	id := opt.retry
 	if id == "" && opt.PRRef != "" {
 		for _, old := range reg.Txs {
@@ -591,8 +606,42 @@ var messages = map[footprint.Code]string{
 	footprint.OpaqueEffect:    "Both transactions run a provisioner, an external program, or an action. No plan shows what these change, so they run one at a time.",
 }
 
+// unfitRules turns the places where the policy does not fit the planned
+// objects into notes, one for each rule and attribute. The change holds the
+// whole state because of them (13.5), and its footprint gives one address
+// and attribute as the reason. The note says what that reason does not: that
+// it is no accident of this plan, that every change of the type is exclusive
+// until the rule or the provider changes, and where to look.
+//
+// It blocks nothing, and it has no next action: no step that tfbraid knows
+// of mends a rule. The type and the attribute in the text are names from the
+// policy of the base branch, which is read with a pattern for each
+// (verify.Parse), and from no value of a resource.
+func unfitRules(unfit []discover.Unfit) []report.Finding {
+	var out []report.Finding
+	for _, u := range unfit {
+		out = append(out, report.Finding{
+			Code: string(footprint.ExclusiveChange), Addresses: u.Addresses,
+			Keys: []report.Key{{Key: string(footprint.All), Mode: string(footprint.Write)}},
+			Message: fmt.Sprintf("The rule of the policy for the type %s names the attribute %s, and the planned objects of that type "+
+				"do not have it, or have something there that names no object. tfbraid cannot tell what a change of such an object touches, "+
+				"so this change takes the whole state for itself, as will every change of a resource of the type. "+
+				"Look at the rule, in %s or among the built-in rules, and at the version of the provider: "+
+				"an older or newer provider can lack an attribute that the rule was written for.", u.Type, u.Attribute, policyFile),
+		})
+	}
+	return out
+}
+
 // forecast turns a refused reservation into findings, one for each kind of
 // conflict.
+//
+// A finding names the addresses of this change that are in the way: those
+// that it writes and the other transaction holds, and those whose writes
+// claim a real object that the other transaction claims too (13.5). A
+// conflict on a real object is left out when it says nothing new: both
+// transactions write the address behind it, and the conflict on that address
+// is reported already, with the same way out.
 func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 	if d.Outcome == registry.Stale && len(d.Blockers) == 0 {
 		return []report.Finding{{
@@ -607,7 +656,17 @@ func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 		if status == "" {
 			status = "WAITING" // a ticket in the queue
 		}
+		// The addresses that this change and the blocker both write.
+		var both []string
 		for _, c := range b.Conflicts {
+			if address, ok := strings.CutPrefix(string(c.Mine.Key), "addr:"); ok && c.Code == footprint.WriteWrite {
+				both = append(both, address)
+			}
+		}
+		for _, c := range b.Conflicts {
+			if c.Code == footprint.RealResource && coveredBy(c.Mine.Addresses, both) {
+				continue
+			}
 			f := byCode[c.Code]
 			if f == nil {
 				f = &report.Finding{Code: string(c.Code), Blocking: true, Message: messages[c.Code]}
@@ -616,9 +675,16 @@ func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 			if key := (report.Key{Key: string(c.Mine.Key), Mode: string(c.Mine.Mode)}); !slices.Contains(f.Keys, key) {
 				f.Keys = append(f.Keys, key)
 			}
-			address, isAddress := strings.CutPrefix(string(c.Mine.Key), "addr:")
-			if isAddress && c.Mine.Mode == footprint.Write && !slices.Contains(f.Addresses, address) {
-				f.Addresses = append(f.Addresses, address)
+			// The writes of this change behind the key: of an address, the
+			// address; of a real object, those that claim it.
+			behind := c.Mine.Addresses
+			if address, ok := strings.CutPrefix(string(c.Mine.Key), "addr:"); ok && c.Mine.Mode == footprint.Write {
+				behind = []string{address}
+			}
+			for _, address := range behind {
+				if !slices.Contains(f.Addresses, address) {
+					f.Addresses = append(f.Addresses, address)
+				}
 			}
 			if ref := (report.TxRef{Tx: b.TxID, Status: status, PRRef: b.PRRef}); !slices.Contains(f.ConflictsWith, ref) {
 				f.ConflictsWith = append(f.ConflictsWith, ref)
@@ -651,4 +717,21 @@ func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 		out = append(out, *f)
 	}
 	return out
+}
+
+// coveredBy reports whether a claim on a real object repeats a conflict that
+// is reported by address: every write that makes the claim is of an address
+// in both, which the blocker writes as well. A claim that does not say which
+// writes make it, as one that a retry kept from its first attempt, repeats
+// nothing.
+func coveredBy(addresses, both []string) bool {
+	if len(addresses) == 0 {
+		return false
+	}
+	for _, address := range addresses {
+		if !slices.Contains(both, address) {
+			return false
+		}
+	}
+	return true
 }

@@ -1,6 +1,8 @@
 package discover
 
 import (
+	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +70,7 @@ func realInput(t *testing.T, policy string, final ...*tfjson.ResourceChange) Inp
 		}
 	}
 	slices.Sort(in.Delta.Targets)
+	in.Delta.Targets = slices.Compact(in.Delta.Targets) // a deposed object has the address of the current one
 	if policy != "" {
 		p, err := verify.Parse([]byte(policy))
 		if err != nil {
@@ -166,8 +169,55 @@ func TestFootprintRealKeys(t *testing.T) {
 	})
 }
 
+// A claim on a real object says which writes make it, for the report of a
+// conflict (13.5): every one of them, whatever the order of the plan. Claims
+// on addresses and on what is read say nothing of the kind.
+func TestFootprintRealKeysNameTheirWrites(t *testing.T) {
+	update := change("t.group", values(attrs{"id": "g-1", "input": "g"}), values(attrs{"id": "g-1", "input": "g2"}))
+	// A second address for the object of the first: both claim it for writing.
+	twin := change("t.new_group", values(attrs{"id": "g-1"}), values(attrs{"id": "g-1", "name": "n"}))
+	rules := []*tfjson.ResourceChange{create("t.rule", attrs{"input": "g-1"}), create("t.other", attrs{"input": "g-1"})}
+	for _, final := range [][]*tfjson.ResourceChange{
+		{update, twin, rules[0], rules[1]}, {rules[1], twin, rules[0], update},
+	} {
+		res, err := Footprint(realInput(t, groupPolicy, final...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, c := range res.Claims {
+			if strings.HasPrefix(string(c.Key), "real:") {
+				got[string(c.Mode)+" "+string(c.Key)] = strings.Join(c.Addresses, " ")
+			} else if c.Addresses != nil {
+				t.Errorf("%s %s names the writes %q", c.Mode, c.Key, c.Addresses)
+			}
+		}
+		want := map[string]string{
+			"w real:test/t/g-1":    "t.group t.new_group",
+			"c real:test/t/g-1":    "t.other t.rule",
+			"c real:test/t/g":      "t.group",
+			"c real:test/t/g2":     "t.group",
+			"w real:test/t/name=n": "t.new_group",
+		}
+		if len(got) != len(want) {
+			t.Errorf("claims %q, want %q", got, want)
+		}
+		for key, addresses := range want {
+			if got[key] != addresses {
+				t.Errorf("%s is the claim of %q, want %q", key, got[key], addresses)
+			}
+		}
+	}
+	// They are not part of what a coordinator stores.
+	doc, err := json.Marshal(footprint.Claim{Key: "real:test/t/g-1", Mode: footprint.Write, Addresses: []string{"t.group"}})
+	if err != nil || strings.Contains(string(doc), "t.group") {
+		t.Errorf("%s, %v", doc, err)
+	}
+}
+
 // A value that the plan does not know needs no key only if nothing but the
-// plan's own creates decides it (13.5). Everything else takes the whole state.
+// plan's own creates and replacements decides it (13.5). Everything else
+// takes the whole state.
 func TestFootprintRealKeysUnknown(t *testing.T) {
 	group := existing("t.group", "g-1", attrs{"input": "g"})
 	newGroup := create("t.new_group", attrs{"input": "n"})
@@ -177,6 +227,20 @@ func TestFootprintRealKeysUnknown(t *testing.T) {
 	replaced := change("t.new_group", values(attrs{"id": "n-1", "input": "n"}), values(attrs{"input": "n2"}))
 	replaced.Change.Actions = tfjson.Actions{tfjson.ActionDelete, tfjson.ActionCreate}
 	replaced.Change.AfterUnknown = attrs{"id": true}
+	// The same, of an object whose ID the plan does not have, or must not show.
+	replace := func(before attrs) *tfjson.ResourceChange {
+		c := change("t.new_group", values(before), values(attrs{"input": "n2"}))
+		c.Change.Actions = tfjson.Actions{tfjson.ActionCreate, tfjson.ActionDelete}
+		c.Change.AfterUnknown = attrs{"id": true}
+		return c
+	}
+	hidden := replace(attrs{"id": "n-1", "input": "n"})
+	hidden.Change.BeforeSensitive = attrs{"id": true}
+	// A rule that exists and moves with its group to the new object.
+	moved := change("t.new_rule", values(attrs{"id": "r-1", "input": "n-1"}), values(attrs{"id": "r-1"}))
+	moved.Change.AfterUnknown = attrs{"input": true}
+	deposed := change("t.new_group", values(attrs{"id": "n-0", "input": "n"}), nil)
+	deposed.DeposedKey = "00000001"
 	partly := create("t.of_both", attrs{"list": []any{"g-1", nil}})
 	partly.Change.AfterUnknown = attrs{"id": true, "list": []any{false, true}}
 
@@ -190,10 +254,16 @@ func TestFootprintRealKeysUnknown(t *testing.T) {
 		{"through a module variable", []*tfjson.ResourceChange{newGroup, create("module.m.t.inner", nil, "input")}, nil},
 		{"every instance is created", append(slices.Clone(set), create("t.of_set", nil, "input")), nil},
 		{"a list: the known element is claimed", []*tfjson.ResourceChange{group, newGroup, partly}, []string{"c real:test/t/g-1"}},
+		// A replacement makes a new object, too, and holds the old one: the
+		// group claims its old ID for writing, and the rule nothing.
+		{"the group is replaced by the same plan", []*tfjson.ResourceChange{replaced, create("t.new_rule", nil, "input")}, []string{"w real:test/t/n-1"}},
+		{"through a module variable, of a replaced group", []*tfjson.ResourceChange{replaced, create("module.m.t.inner", nil, "input")}, []string{"w real:test/t/n-1"}},
+		{"a rule that exists claims the group that it leaves", []*tfjson.ResourceChange{replaced, moved},
+			[]string{"c real:test/t/n-1", "w real:test/t/n-1", "w real:test/t/r-1"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := slices.DeleteFunc(realClaims(t, realInput(t, groupPolicy, tt.final...)), func(c string) bool {
-				return c == "c real:test/t/n" || c == "c real:test/t/s"
+				return c == "c real:test/t/n" || c == "c real:test/t/n2" || c == "c real:test/t/s"
 			})
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("%q, want %q", got, tt.want)
@@ -207,7 +277,15 @@ func TestFootprintRealKeysUnknown(t *testing.T) {
 		want  string
 	}{
 		{"the source is not in the plan", []*tfjson.ResourceChange{create("t.new_rule", nil, "input")}, "t.new_rule: input is not known"},
-		{"the source exists and is replaced", []*tfjson.ResourceChange{replaced, create("t.new_rule", nil, "input")}, "t.new_rule: input is not known"},
+		// A replacement counts only while its own write holds the old
+		// object: without an ID that the plan knows, nothing does.
+		{"the source is replaced and has no ID", []*tfjson.ResourceChange{replace(attrs{"input": "n"}), create("t.new_rule", nil, "input")}, "t.new_rule: input is not known"},
+		{"the source is replaced and its ID is empty", []*tfjson.ResourceChange{replace(attrs{"id": "", "input": "n"}), create("t.new_rule", nil, "input")},
+			"t.new_rule: input is not known"},
+		{"the source is replaced and its ID is sensitive", []*tfjson.ResourceChange{hidden, create("t.new_rule", nil, "input")}, "t.new_group: id is sensitive"},
+		{"the source is replaced, and an older object of it is deleted", []*tfjson.ResourceChange{replaced, deposed, create("t.new_rule", nil, "input")},
+			"t.new_rule: input is not known"},
+		{"one source is replaced, one is updated", []*tfjson.ResourceChange{replaced, updated, create("t.mixed", nil, "input")}, "t.mixed: input is not known"},
 		{"one source is created, one is updated", []*tfjson.ResourceChange{newGroup, updated, create("t.mixed", nil, "input")}, "t.mixed: input is not known"},
 		{"one instance exists", []*tfjson.ResourceChange{set[0], existing("t.set[1]", "s-1", attrs{"input": "s"}), create("t.of_set", nil, "input")}, ""},
 		{"one instance is deleted", []*tfjson.ResourceChange{set[0], change("t.set[1]", values(attrs{"id": "s-1"}), nil), create("t.of_set", nil, "input")},
@@ -258,6 +336,105 @@ func TestFootprintRealKeysUnknown(t *testing.T) {
 	}
 }
 
+// Two types for one kind of object (13.4, `same_as`): a create of the second
+// type runs beside others, and a change of it meets a child of the first.
+func TestFootprintRealKeysSameAs(t *testing.T) {
+	const sameAs = groupPolicy + "  - type: u\n    same_as: t\n"
+	// What the rules said before the field: a touch on the type's own ID.
+	const byTouch = groupPolicy + "  - type: u\n    touches:\n      - { attribute: id, as: t, mode: w }\n"
+	created := create("u.alias", nil)
+	if got := realClaims(t, realInput(t, sameAs, created)); len(got) != 0 {
+		t.Errorf("a create claims %q; its object has no identity yet", got)
+	}
+	res, err := Footprint(realInput(t, byTouch, created))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Claims[0].Key != footprint.All || !strings.Contains(res.Claims[0].Reason, "u.alias: id is not known") {
+		t.Errorf("with a touch on its own ID a create must take the whole state: %+v", res.Claims)
+	}
+
+	update := change("u.alias", values(attrs{"id": "g-1", "input": "a"}), values(attrs{"id": "g-1", "input": "b"}))
+	for _, policy := range []string{sameAs, byTouch} {
+		if got := realClaims(t, realInput(t, policy, update)); !slices.Contains(got, "w real:test/t/g-1") {
+			t.Errorf("an update does not claim the object under the other type: %q", got)
+		}
+	}
+	if got := realClaims(t, realInput(t, sameAs, update)); slices.ContainsFunc(got, func(c string) bool { return strings.Contains(c, "real:test/u/") }) {
+		t.Errorf("keys under the type's own name: %q", got)
+	}
+	mine, err := Footprint(realInput(t, sameAs, update))
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := Footprint(realInput(t, sameAs, existing("t.group", "g-1", attrs{"input": "g"}), create("t.rule", attrs{"input": "g-1"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := footprint.New(mine.Claims)
+	b, _ := footprint.New(theirs.Claims)
+	if cs := footprint.Conflicts(a, b); len(cs) != 1 || cs[0].Code != footprint.RealResource || cs[0].Mine.Key != "real:test/t/g-1" {
+		t.Errorf("an update of the second type and a rule of the object under the first: %+v", cs)
+	}
+}
+
+// A rule of a group that the same change replaces needs no key for the new
+// group. Whoever touches the old group still meets the change, because the
+// replacement holds the old group for writing (13.5).
+func TestFootprintRealKeysOfAReplacedParent(t *testing.T) {
+	replaced := change("t.new_group", values(attrs{"id": "n-1", "input": "n"}), values(attrs{"input": "n2"}))
+	replaced.Change.Actions = tfjson.Actions{tfjson.ActionDelete, tfjson.ActionCreate}
+	replaced.Change.AfterUnknown = attrs{"id": true}
+	mine, err := Footprint(realInput(t, groupPolicy, replaced, create("t.new_rule", nil, "input")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mine.Claims[0].Key == footprint.All {
+		t.Fatalf("exclusive: %s", mine.Claims[0].Reason)
+	}
+	a, err := footprint.New(mine.Claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := existing("t.new_group", "n-1", attrs{"input": "n"})
+	for name, tt := range map[string]struct {
+		final []*tfjson.ResourceChange
+		want  string
+	}{
+		// Planned on the base branch, where the group is not replaced.
+		"another rule of the old group":       {[]*tfjson.ResourceChange{old, create("t.via_local", attrs{"input": "n-1"})}, "c real:test/t/n-1"},
+		"a change of the old group itself":    {[]*tfjson.ResourceChange{change("t.new_group", values(attrs{"id": "n-1", "input": "n"}), values(attrs{"id": "n-1", "input": "n3"}))}, "w real:test/t/n-1"},
+		"the old group under another address": {[]*tfjson.ResourceChange{old, change("t.computed", values(attrs{"id": "n-1"}), values(attrs{"id": "n-1", "name": "x"}))}, "w real:test/t/n-1"},
+	} {
+		theirs, err := Footprint(realInput(t, groupPolicy, tt.final...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := footprint.New(theirs.Claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, c := range footprint.Conflicts(b, a) {
+			if c.Code == footprint.RealResource && string(c.Mine.Mode)+" "+string(c.Mine.Key) == tt.want && c.Theirs.Key == "real:test/t/n-1" && c.Theirs.Mode == footprint.Write {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: no conflict of %s with the replacement, which holds the old group", name, tt.want)
+		}
+	}
+	// A rule of another group runs beside it.
+	other, err := Footprint(realInput(t, groupPolicy, existing("t.group", "g-1", attrs{"input": "g"}), create("t.rule", attrs{"input": "g-1"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := footprint.New(other.Claims)
+	if cs := footprint.Conflicts(b, a); len(cs) != 0 {
+		t.Errorf("a rule of another group: %+v", cs)
+	}
+}
+
 // A sensitive value is not made into a key, and the reason does not show it.
 func TestFootprintRealKeysSensitive(t *testing.T) {
 	const secret = "hunter2-secret"
@@ -285,6 +462,62 @@ func TestFootprintRealKeysSensitive(t *testing.T) {
 	}
 	if got := res.Claims[0].Reason; got != "t.other: input is sensitive, and keys are published, and 1 more" {
 		t.Errorf("reason = %q", got)
+	}
+}
+
+// A rule that names what the planned objects of its type do not have: the
+// change takes the whole state, as before, and the result says which rule
+// and attribute, once, for every write that it was found for (13.5).
+func TestFootprintUnfitRules(t *testing.T) {
+	const policy = `
+version: 1
+rules:
+  - type: t
+    touches:
+      - { attribute: input, as: t, mode: c }
+      - { attribute: parent_id, as: t, mode: c }
+    natural_key: [title]
+  - type: u
+    touches:
+      - { attribute: input, as: t, mode: c }
+`
+	rule, other := create("t.rule", attrs{"input": "g-1"}), create("t.other", attrs{"input": "g-1"})
+	fits := create("u.alias", attrs{"input": "g-1"})
+	res, err := Footprint(realInput(t, policy, rule, fits, other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Claims[0].Key != footprint.All || !strings.Contains(res.Claims[0].Reason, "is named by the policy, and the planned object does not fit that path") {
+		t.Fatalf("claims = %+v, want the whole state because the rule does not fit", res.Claims)
+	}
+	want := []Unfit{
+		{Type: "t", Attribute: "parent_id", Addresses: []string{"t.other", "t.rule"}},
+		{Type: "t", Attribute: "title", Addresses: []string{"t.other", "t.rule"}},
+	}
+	if !reflect.DeepEqual(res.Unfit, want) {
+		t.Errorf("unfit = %+v, want %+v", res.Unfit, want)
+	}
+
+	for name, in := range map[string]Input{
+		"a policy that fits":          realInput(t, groupPolicy, rule, other),
+		"no policy":                   realInput(t, "", rule),
+		"a value that is not known":   realInput(t, groupPolicy, create("t.new_rule", nil, "input")),
+		"only a type whose rule fits": realInput(t, policy, fits),
+	} {
+		res, err := Footprint(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Unfit != nil {
+			t.Errorf("%s: unfit = %+v", name, res.Unfit)
+		}
+	}
+	// A change that is exclusive for a reason of its own is not looked at:
+	// its reason is told already, and the rule is found once that is gone.
+	in := realInput(t, policy, rule)
+	in.Delta.Exclusive = "provider block changed"
+	if res, err := Footprint(in); err != nil || res.Unfit != nil || res.Claims[0].Reason != "provider block changed" {
+		t.Errorf("%+v, %v", res, err)
 	}
 }
 

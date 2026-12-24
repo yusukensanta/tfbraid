@@ -110,8 +110,14 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 // in parallel each left the outputs as they were; whoever lands when all
 // inputs of an output are applied writes it.
 func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
+	return opt.settleOutputs(ctx, writtenAddresses(tx))
+}
+
+// settleOutputs brings the outputs that read the written addresses up to
+// date, if no resource has to change for it. Reconcile calls it, too, with
+// the addresses that it compared (DESIGN.md 13.9).
+func (opt LandOptions) settleOutputs(ctx context.Context, written []string) error {
 	logf := opt.plan().logf
-	written := writtenAddresses(tx)
 	if len(written) == 0 {
 		return nil
 	}
@@ -147,7 +153,7 @@ func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer removeWorkspace(tmp, logf)
 	file := filepath.Join(tmp, "settle.plan")
 	plan, err := planAndShow(ctx, shared, file, engine.PlanOptions{Targets: targets})
 	if err != nil {

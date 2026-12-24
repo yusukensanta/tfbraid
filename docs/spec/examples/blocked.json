@@ -31,7 +31,7 @@
     {
       "code": "REAL_RESOURCE",
       "blocking": true,
-      "message": "Another transaction is changing rules of the same security group.",
+      "message": "Another transaction changes the same real object.",
       "keys": [{ "key": "real:aws/aws_security_group/sg-0abc", "mode": "w" }],
       "addresses": ["aws_security_group.app"],
       "conflicts_with": [
@@ -39,11 +39,7 @@
       ],
       "next_actions": [
         { "action": "split", "split_addresses": ["aws_security_group.app"] },
-        {
-          "action": "wait",
-          "after_tx": ["01KD4M2Y1F5G8H0J3K6M9P2R4S"],
-          "command": ["tfbraid", "apply", "--wait", "15m", "--json"]
-        }
+        { "action": "wait", "after_tx": ["01KD4M2Y1F5G8H0J3K6M9P2R4S"] }
       ]
     }
   ]

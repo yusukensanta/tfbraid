@@ -2,6 +2,7 @@ package tx
 
 import (
 	"context"
+	"crypto/hmac"
 	"errors"
 	"fmt"
 	"io"
@@ -45,6 +46,11 @@ type RecoverOptions struct {
 	// that the transaction recorded are used.
 	Inputs        []string
 	DefaultInputs bool
+	// State is the file in which the apply of the transaction kept its state
+	// when the backend refused it (ApplyOptions.KeepState). What the
+	// transaction wrote is then taken from the file, and not read again from
+	// the real resources.
+	State string
 }
 
 // journalled is what the journal says about one address.
@@ -104,9 +110,16 @@ func journal(events []coord.Event) map[string]journalled {
 // Then it says in the log how each write went (DESIGN.md 13.3), and the
 // transaction becomes COMMITTED if the plan of its change has nothing left to
 // do, and PARTIAL if a retry has to finish it.
+//
+// With the state that the apply kept (State), nothing is read again and
+// nothing is imported: the file has what the apply wrote, and it is committed
+// as the apply would have committed it (keptState).
 func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	plan := PlanOptions{Now: opt.Now, Log: opt.Log}
 	now, logf, c := plan.now(), plan.logf, opt.Coordinator
+	if opt.State != "" && (opt.Show || opt.Release) {
+		return report.Report{}, errors.New("a kept state is for recovering: it goes with neither -show nor -release")
+	}
 	inputs, err := opt.inputs(ctx, logf)
 	if err != nil {
 		return report.Report{}, err
@@ -170,6 +183,17 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err != nil {
 		return rep, fmt.Errorf("read the coordinator: %w", err)
 	}
+	// A file that is not the one of this transaction is refused before
+	// anything is changed.
+	var kept *keptState
+	if opt.State != "" {
+		if kept, err = readKept(opt.State, key, tx.ID, events); err != nil {
+			return rep, err
+		}
+	} else if n := len(events); n > 0 && events[n-1].Type == eventStateKept {
+		logf("the apply kept its state in a file, tfbraid-%s.tfstate: recover -state <file> takes what it wrote from there. "+
+			"Going on without it, from the log and the real resources; the file is then yours to delete", tx.ID)
+	}
 
 	// Shut out the process that held it, should it still run.
 	var epoch int64
@@ -216,7 +240,25 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err != nil {
 		return rep, err
 	}
-	defer os.RemoveAll(tmp)
+	defer removeWorkspace(tmp, logf)
+	// 0. With the state that the apply kept, commit what it wrote from there.
+	// The private workspace then starts from a state that has it, and there
+	// is nothing to read again or to import.
+	rebuild := written
+	if kept != nil {
+		records, err := c.Writes(ctx, tx.ID)
+		if err != nil {
+			return rep, err
+		}
+		logf("taking %d resources from the state that was kept in %s", len(kept.written), kept.file)
+		if err := kept.commit(ctx, shared, tmp, snapshot, key, records); err != nil {
+			return rep, fmt.Errorf("commit the state that was kept in %s, which stays: %w", kept.file, err)
+		}
+		if snapshot, err = pullState(ctx, shared); err != nil {
+			return rep, err
+		}
+		rebuild = nil
+	}
 	if err := extract(ctx, repo, tree, filepath.Join(tmp, "head")); err != nil {
 		return rep, err
 	}
@@ -240,7 +282,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, err
 	}
 	var touched []string
-	for _, a := range written {
+	for _, a := range rebuild {
 		if slices.Contains(inState, a) {
 			touched = append(touched, a)
 		}
@@ -265,7 +307,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	})
 	var doubt, notes []string
 	found := map[string]bool{}
-	for _, a := range written {
+	for _, a := range rebuild {
 		j := known[a]
 		current, exists, err := state.Attribute(ours(), a, j.idKey)
 		if err != nil {
@@ -302,9 +344,14 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		default:
 			id, err := look.importID(a, j)
 			if err != nil {
-				doubt = append(doubt, a)
-				notes = append(notes, fmt.Sprintf("%s: the object %s was created, but the ID that its type is imported by could not be made: %v", a, j.id, err))
-				continue
+				// The template needs a value that no plan has, such as a name
+				// that the provider made up. The ID in the journal is the
+				// provider's own name for the object that was created, and it
+				// is what every type without a template is imported by: try
+				// it. For a type that is imported by something else, the
+				// import fails, and the object is in doubt as before.
+				logf("%s: the ID that its type is imported by could not be made (%v); importing by the ID that was recorded", a, err)
+				id = j.id
 			}
 			logf("importing %s", a)
 			if err := head.Import(ctx, a, id); err != nil {
@@ -377,7 +424,111 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err := opt.finish(ctx, &rep, tx, final); err != nil {
 		return rep, err
 	}
+	if kept != nil {
+		// The shared state has all that the file was kept for.
+		if err := os.Remove(kept.file); err != nil {
+			logf("warning: the kept state %s could not be removed, and it holds the state without encryption. Remove it: %v", kept.file, err)
+		} else {
+			logf("removed the kept state %s", kept.file)
+		}
+	}
 	return rep, nil
+}
+
+// keptState is the private state that an apply kept when the backend refused
+// it (ApplyOptions.KeepState), checked against the log.
+type keptState struct {
+	file string
+	data []byte
+	// written are the addresses that the apply was to write, and base has the
+	// digests of what its snapshot had there.
+	written []string
+	base    map[string]string
+}
+
+// readKept reads the file that the apply of a transaction kept, and refuses
+// any other: the journal has a digest of the file, keyed and bound to the ID
+// of the transaction (keepState). A file that was changed since, the file of
+// another transaction, and a file of which the log knows nothing all fail
+// here. So does one that is older than what the transaction did last: after a
+// later attempt applied, the file no longer says what there is.
+func readKept(file string, key []byte, id string, events []coord.Event) (*keptState, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, fmt.Errorf("read the kept state: %w", err)
+	}
+	last := -1
+	for i, e := range events {
+		if e.Type == eventStateKept {
+			last = i
+		}
+	}
+	switch {
+	case last < 0:
+		return nil, fmt.Errorf("the log has no digest of a kept state for transaction %s, so %s cannot be taken for one. "+
+			"Only the file that an apply with -keep-state wrote for this transaction is taken. Without -state, recover works from the log and the real resources", id, file)
+	case !hmac.Equal([]byte(keptDigest(key, id, data)), []byte(events[last].IDValue)):
+		return nil, fmt.Errorf("%s is not the state that the apply of transaction %s kept: its digest is not the one in the log. "+
+			"It was changed after it was written, or it is the file of another transaction. Without -state, recover works from the log and the real resources", file, id)
+	case last != len(events)-1:
+		return nil, fmt.Errorf("transaction %s went on after %s was kept: the file is older than what was applied last. "+
+			"Without -state, recover works from the log and the real resources", id, file)
+	}
+	k := &keptState{file: file, data: data, base: map[string]string{}}
+	for i := last - 1; i >= 0 && events[i].Type == eventStateBase; i-- {
+		k.base[events[i].Address] = events[i].IDValue
+		k.written = append(k.written, events[i].Address)
+	}
+	if len(k.written) == 0 {
+		return nil, fmt.Errorf("the log of transaction %s does not say what the apply was to write when it kept %s. "+
+			"Without -state, recover works from the log and the real resources", id, file)
+	}
+	slices.Sort(k.written)
+	return k, nil
+}
+
+// commit merges the instances that the apply wrote from the kept state into
+// the shared state, like the commit that the backend refused (DESIGN.md 13.7).
+// theirs is the shared state now, and records are the writes of the
+// transaction as the log has them.
+//
+// The snapshot of the apply is gone, and the log has its digests. A written
+// instance of the shared state must be what the snapshot had, what the file
+// has, because a push got through after all, or what this transaction
+// recorded there itself, when a recover without the file committed what it
+// read. Anything else was written by someone else, and nothing is pushed.
+// From here on the merge is the one of any commit, against the shared state
+// as it is now, so that a change during the merge is found, too. Nothing but
+// the written instances is taken from the file: its data sources are older
+// than those of the shared state.
+func (k *keptState) commit(ctx context.Context, shared *engine.Dir, tmp string, theirs, key []byte, records []coord.Write) error {
+	now, err := state.Digests(theirs, key, k.written)
+	if err != nil {
+		return err
+	}
+	ours, err := state.Digests(k.data, key, k.written)
+	if err != nil {
+		return fmt.Errorf("%s: %w", k.file, err)
+	}
+	var foreign []string
+	for _, a := range k.written {
+		i := slices.IndexFunc(records, func(r coord.Write) bool { return r.Address == a && r.Outcome != "" })
+		if now[a] != k.base[a] && now[a] != ours[a] && (i < 0 || now[a] != records[i].AfterDigest) {
+			foreign = append(foreign, a)
+		}
+	}
+	if foreign != nil {
+		return &state.ForeignWriteError{Addresses: foreign}
+	}
+	snapshot, err := state.WithoutData(theirs)
+	if err != nil {
+		return err
+	}
+	mine, err := state.WithoutData(k.data)
+	if err != nil {
+		return fmt.Errorf("%s: %w", k.file, err)
+	}
+	return commit(ctx, shared, tmp, snapshot, mine, k.written)
 }
 
 // sighting is what looking for the object of a create without a recorded end

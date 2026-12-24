@@ -67,7 +67,7 @@ func reconciled() Report {
 		ID: "01KD4N0A7T2M9Q4R6S8V0W1X3Y", Kind: "repair", Status: "LANDED", BaseSerial: 31,
 		PlanDigest: "sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea",
 	}
-	fix := []Action{{Action: "repair_config"}, {Action: "apply_base"}}
+	fix := []Action{{Action: "repair_config"}, {Action: "apply_base", Command: []string{"tfbraid", "reconcile", "-apply"}}}
 	r.Findings = []Finding{
 		{
 			Code: "CONFIG_DRIFT", Blocking: true, Message: "They differ.", Addresses: []string{"aws_sqs_queue.jobs"}, NextActions: fix,
@@ -80,6 +80,32 @@ func reconciled() Report {
 			ConflictsWith: []TxRef{{Tx: "01KD4M5Z8Q0V6T3N2B7C9XHJRW", Status: "COMMITTED"}},
 			NextActions:   []Action{{Action: "wait", AfterTx: []string{"01KD4M5Z8Q0V6T3N2B7C9XHJRW"}, Command: []string{"tfbraid", "reconcile"}}},
 		},
+	}
+	return r
+}
+
+// repaired is the report of a reconcile run that applied the base branch to
+// one of two differences, and whose repair of the other waits.
+func repaired() Report {
+	r := New("reconcile", now)
+	r.Result = Blocked
+	r.Reconciliation = &Reconciliation{
+		Seq: 9, Serial: 31, Checked: 12, Drifted: 1, Repaired: 1, ConfigDifferences: 2, Applied: 1, Recorded: true,
+		StateRepairTx: "01KD4N0A7T2M9Q4R6S8V0W1X3Y",
+	}
+	r.Transaction = &Transaction{
+		ID: "01KD4N7C3W5X8Y0Z2A4B6D8F9G", Kind: "repair", Status: "PLANNED", BaseSerial: 32,
+		PlanDigest: "sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea",
+	}
+	r.Writes = []Write{{Address: "aws_sqs_queue.jobs", Action: "update", Origin: "pending", ChangedPaths: []string{"delay_seconds"}, RollbackClass: "reversible"}}
+	r.Footprint = []Key{{Key: "addr:aws_sqs_queue.jobs", Mode: "w", Reason: "pending: update"}}
+	r.Findings = []Finding{
+		{
+			Code: "CONFIG_DRIFT", Blocking: true, Message: "They differ.", Addresses: []string{"aws_sqs_queue.jobs"}, Cause: &Cause{Kind: "outside"},
+			NextActions: []Action{{Action: "repair_config"}, {Action: "apply_base", Command: []string{"tfbraid", "reconcile", "-apply", "-digest", r.Transaction.PlanDigest}}},
+		},
+		{Code: "CONFIG_DRIFT", Message: "Applied.", Addresses: []string{"aws_x.y"}, Cause: &Cause{Kind: "unknown"}},
+		{Code: "PLAN_CHANGED", Blocking: true, Message: "Planned.", NextActions: []Action{{Action: "reapprove"}}},
 	}
 	return r
 }
@@ -125,7 +151,7 @@ func TestReportsFollowTheSchema(t *testing.T) {
 	dry.Reconciliation = &Reconciliation{DryRun: true}
 	for name, r := range map[string]Report{
 		"empty": New("plan", now), "blocked": blocked(), "failed": Failed("plan", now, errors.New("boom")), "note": note,
-		"reconciled": reconciled(), "dry run that found nothing": dry,
+		"reconciled": reconciled(), "dry run that found nothing": dry, "repair planned": repaired(),
 		"rolled back": rolledBack(), "rollback refused": refusedRollback(),
 	} {
 		if docs[name], err = json.Marshal(r); err != nil {
@@ -185,6 +211,8 @@ func TestSchemaRefusesBrokenReports(t *testing.T) {
 		"a transaction without the way":   func(r *Report) { r.Findings[0].Cause.By = "" },
 		"unknown next action":             func(r *Report) { r.Findings[0].NextActions[0].Action = "apply" },
 		"a negative count":                func(r *Report) { r.Reconciliation.Skipped = -1 },
+		"a negative count of repairs":     func(r *Report) { r.Reconciliation.Applied = -1 },
+		"a repair of the state by no ID":  func(r *Report) { r.Reconciliation.StateRepairTx = "the first" },
 		"differences without any finding": func(r *Report) { r.Findings = nil },
 	} {
 		r := reconciled()
@@ -280,6 +308,23 @@ func TestMarkdown(t *testing.T) {
 	dry.Reconciliation = &Reconciliation{DryRun: true}
 	if got := dry.Markdown(); !strings.Contains(got, "Dry run: nothing was changed or recorded.") {
 		t.Error(got)
+	}
+	// What a repair of the base branch writes comes after what the run found,
+	// and what waits for an approval is not called a difference.
+	fixed := repaired().Markdown()
+	for _, want := range []string{
+		"### tfbraid reconcile: blocked\n",
+		"2 differ from the configuration (1 repaired by applying the base branch), 0 were left alone because a transaction is in flight.\n\n" +
+			"The base branch applied to what differs: 1 to update.\n\n| Action | Resource | Changes | Why | Rollback |\n|---|---|---|---|---|\n" +
+			"| update | `aws_sqs_queue.jobs` | `delay_seconds` | already on the base branch, not applied yet | reversible |\n",
+		"**Difference: CONFIG_DRIFT.** They differ.",
+		"**Note: CONFIG_DRIFT.** Applied.",
+		"**Blocked: PLAN_CHANGED.** Planned.\n\nWhat can be done: reapprove.",
+		"Transaction `01KD4N7C3W5X8Y0Z2A4B6D8F9G` is PLANNED.",
+	} {
+		if !strings.Contains(fixed, want) {
+			t.Errorf("missing %q in:\n%s", want, fixed)
+		}
 	}
 	back := rolledBack().Markdown()
 	for _, want := range []string{

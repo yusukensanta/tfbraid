@@ -48,7 +48,8 @@ jobs:
   # and land. The state and the coordinator are in S3, as in real use.
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The run takes about 13 minutes.
+    timeout-minutes: 25
     services:
       moto:
         image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
@@ -70,8 +71,9 @@ jobs:
           AWS_ENDPOINT_URL: http://127.0.0.1:5000
 
   # The action, called the way a user calls it, on a small repository of its
-  # own: plan, apply what was planned, merge, land. The engine is named by
-  # .tfbraid/config.yaml of the base branch; one call names it by the input.
+  # own: plan, apply what was planned, merge, land, reconcile. The engine is
+  # named by .tfbraid/config.yaml of the base branch; one call names it by the
+  # input.
   action:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -152,6 +154,13 @@ jobs:
         uses: ./
         with:
           command: status
+      # In the checkout of the base branch, after the merge: its HEAD is what
+      # is compared, and nothing differs.
+      - id: reconcile
+        uses: ./
+        with:
+          command: reconcile
+          working-directory: ${{ runner.temp }}/demo
       # The binary that the action built, in the same repository and with the
       # same PATH, and nothing but the file to name the engine: tfbraid says on
       # standard error when it goes around a wrapper. Base and head are the
@@ -170,6 +179,8 @@ jobs:
           APPLY: ${{ steps.apply.outputs.result }} ${{ steps.apply.outputs.transaction == steps.land.outputs.transaction }}
           LAND: ${{ steps.land.outputs.result }}
           STATUS_REPORT: ${{ steps.status.outputs.report }}
+          RECONCILE: ${{ steps.reconcile.outputs.result }} ${{ steps.reconcile.outputs.exit-code }}
+          RECONCILE_REPORT: ${{ steps.reconcile.outputs.report }}
         run: |
           set -x
           test "$PLAN" = "ok 0"
@@ -177,6 +188,9 @@ jobs:
           test "$APPLY" = "ok true"
           test "$LAND" = "ok"
           test "$(jq '.transactions | length' "$STATUS_REPORT")" = 0
+          test "$RECONCILE" = "ok 0"
+          test "$(jq -r '.reconciliation | "\(.checked) \(.drifted) \(.config_differences) \(.skipped) \(.recorded)"' "$RECONCILE_REPORT")" = "1 0 0 0 true"
+          test "$(jq '.findings | length' "$RECONCILE_REPORT")" = 0
           cd "$RUNNER_TEMP/demo" && terraform plan -detailed-exitcode -input=false
 
   # The Terraform behaviours the design relies on: 1.6 and the three newest

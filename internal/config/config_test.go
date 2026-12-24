@@ -32,6 +32,8 @@ func TestParse(t *testing.T) {
 		{"inputs as a block", "inputs:\n  - env/prod.tfvars\n  - \"dist/lambda.zip\"\n  - ./gen/\n",
 			with(func(f *File) { f.Inputs = []string{"env/prod.tfvars", "dist/lambda.zip", "./gen/"} }), ""},
 		{"no inputs", "inputs: []", Defaults(), ""},
+		{"a place for a refused state", "keep_state: /mnt/encrypted/tfbraid", with(func(f *File) { f.KeepState = "/mnt/encrypted/tfbraid" }), ""},
+		{"a place in the root module", "keep_state: .tfbraid-kept", with(func(f *File) { f.KeepState = ".tfbraid-kept" }), ""},
 
 		{"an unknown field", "engine: tofu\nengin: tofu\n", File{}, `line 2: unknown field "engin"`},
 		{"an unknown field with a list", "policies: [a, b]", File{}, `unknown field "policies"`},
@@ -54,6 +56,12 @@ func TestParse(t *testing.T) {
 		{"proxy as a boolean", "proxy: false", File{}, `proxy: "false" is not one of off, observe, enforce`},
 		{"allow_untested_engine as a word", "allow_untested_engine: yes", File{}, `allow_untested_engine: "yes" is not true or false`},
 		{"allow_untested_engine as text", "allow_untested_engine: \"true\"", File{}, "is not true or false"},
+		{"keep_state without a value", "keep_state:", File{}, "keep_state: want one value"},
+		{"keep_state as a list", "keep_state: [a, b]", File{}, "keep_state: want one value"},
+		{"keep_state as a switch", "keep_state: true", File{}, `keep_state: "true" is not the path of a directory`},
+		{"keep_state empty", "keep_state: ''", File{}, `keep_state: "" is not the path of a directory`},
+		{"keep_state in a home directory", "keep_state: ~/kept", File{}, `keep_state: "~/kept": no home directory is put in for ~`},
+		{"keep_state twice", "keep_state: a\nkeep_state: b", File{}, `line 2: field "keep_state" is set twice`},
 		{"inputs as one value", "inputs: terraform.tfvars", File{}, "line 1: inputs: want a list of paths"},
 		{"inputs without a value", "inputs:", File{}, "inputs: want a list of paths"},
 		{"inputs as fields", "inputs: {path: terraform.tfvars}", File{}, "inputs: want a list of paths"},
@@ -101,6 +109,12 @@ func TestResolve(t *testing.T) {
 		f.Inputs = paths
 		return f
 	}
+	keep := func(dir string) File {
+		f := Defaults()
+		f.KeepState = dir
+		return f
+	}
+	absolute := filepath.Join(t.TempDir(), "kept")
 	tests := []struct {
 		name string
 		file File
@@ -145,10 +159,20 @@ func TestResolve(t *testing.T) {
 			Settings{Inputs: []string{"a.tfvars", "build", "b.tfvars", "a.tfvars"}}},
 		{"the environment has no inputs", inputs("a.tfvars"), Options{},
 			map[string]string{"TFBRAID_INPUTS": "c.tfvars", "TFBRAID_INPUT": "c.tfvars"}, Settings{Inputs: []string{"a.tfvars"}}},
+
+		// Where a refused state is kept: nowhere, unless the file or the
+		// option names a place. A relative place of the file is in the root
+		// module, and one of the option is where the command runs.
+		{"a place of the file, in the root module", keep("kept"), Options{}, nil, Settings{KeepState: filepath.Join("root", "kept")}},
+		{"a place of the file, anywhere", keep(absolute), Options{}, nil, Settings{KeepState: absolute}},
+		{"a place of the option", Defaults(), Options{KeepState: "here"}, nil, Settings{KeepState: "here"}},
+		{"the option wins over the file", keep("kept"), Options{KeepState: "here"}, nil, Settings{KeepState: "here"}},
+		{"the environment has no place", Defaults(), Options{},
+			map[string]string{"TFBRAID_KEEP_STATE": "/tmp/kept"}, Settings{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := Resolve(tt.file, tt.opt, func(name string) string { return tt.env[name] })
+			got := Resolve(tt.file, tt.opt, "root", func(name string) string { return tt.env[name] })
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Resolve = %+v, want %+v", got, tt.want)
 			}

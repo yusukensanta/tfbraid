@@ -41,6 +41,8 @@ type command struct {
 	// inputsByDefault where the command wants to know that nobody gave it.
 	inputPaths      *[]string
 	inputsByDefault *bool
+	// keepState is the option -keep-state of a command that has it.
+	keepState *string
 }
 
 func newCommand(name, usage string, stdout, stderr io.Writer) *command {
@@ -85,6 +87,16 @@ func (c *command) inputs(paths *[]string, byDefault *bool) {
 	})
 }
 
+// keep adds the option that names where the state may be kept if the backend
+// refuses it. configure puts the directory of .tfbraid/config.yaml in its
+// place when the option is not given.
+func (c *command) keep(dir *string) {
+	c.keepState = dir
+	c.flags.StringVar(dir, "keep-state", "", "if the changes are applied and the backend does not take the state, keep the state of the transaction in this `directory`, "+
+		"for \"recover -state\". The file has every attribute, secrets included, and is not encrypted: name a place that is protected "+
+		"(default: \"keep_state\" in "+config.Path+" of the base branch, else nothing is kept)")
+}
+
 func (c *command) engine(binary *string) {
 	c.flags.StringVar(binary, "engine", "", "terraform or tofu `binary` (default: $TFBRAID_ENGINE, else "+config.Path+" of the base branch, else whichever is installed)")
 }
@@ -112,13 +124,16 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	if c.inputPaths != nil {
 		opt.Inputs = *c.inputPaths
 	}
+	if c.keepState != nil {
+		opt.KeepState = *c.keepState
+	}
 	// Given, even with the value of the default, an option wins over the file.
 	c.flags.Visit(func(f *flag.Flag) {
 		if f.Name == "allow-untested-engine" {
 			opt.AllowUntestedEngine = untested
 		}
 	})
-	set := config.Resolve(file, opt, os.Getenv)
+	set := config.Resolve(file, opt, dir, os.Getenv)
 	derived := set.Coordinator == ""
 	if derived {
 		// A workspace has a state of its own, so its transactions have nothing
@@ -159,6 +174,9 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	}
 	if c.inputsByDefault != nil {
 		*c.inputsByDefault = len(opt.Inputs) == 0
+	}
+	if c.keepState != nil {
+		*c.keepState = set.KeepState
 	}
 	return nil
 }
@@ -318,6 +336,7 @@ request. Until then no other change can touch what this one wrote.`, stdout, std
 	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.flags.StringVar(&opt.TxID, "tx", "", "continue the partial transaction with this `id` (default: the partial one of -pr)")
+	c.keep(&opt.KeepState)
 	opt.Registry = registry.DefaultOptions()
 	c.flags.DurationVar(&opt.Registry.Lease, "lease", opt.Registry.Lease, "how long this process may be silent before others take it for dead and it needs recover")
 	// Containers often have neither variable; the name is only for the record.
@@ -409,6 +428,10 @@ was created with a recorded ID, and writes that to the state. Then the
 transaction is COMMITTED, or PARTIAL if applying its change again has to
 finish it. What may exist without a recorded ID is left to a person.
 
+With -state and the file that an apply with -keep-state wrote when the backend
+refused the state, nothing is read again: what the transaction wrote is taken
+from the file, which is removed when the transaction has ended.
+
 Run it in the initialized root module. The commits of the transaction must be
 in the repository.`, stdout, stderr)
 	opt := tx.RecoverOptions{Log: stderr}
@@ -417,6 +440,7 @@ in the repository.`, stdout, stderr)
 	c.inputs(&opt.Inputs, &opt.DefaultInputs)
 	c.flags.BoolVar(&opt.Show, "show", false, "only show what is recorded about the transaction")
 	c.flags.BoolVar(&opt.Release, "release", false, "end the transaction and free what it reserved, without looking at anything; only after the state is known to match the real resources")
+	c.flags.StringVar(&opt.State, "state", "", "take what the transaction wrote from this `file`, the state that its apply kept with -keep-state, instead of reading the resources again")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if len(rest) != 1 {
 			return report.Report{}, errors.New("name the transaction")
@@ -471,6 +495,7 @@ in the repository.`, stdout, stderr)
 	})
 	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
+	c.keep(&opt.KeepState)
 	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
 	actor := c.flags.String("actor", "human:"+name, "who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
@@ -505,20 +530,46 @@ transaction holds, or released while the plan was made, is left out.
 
 Where the state is not as a resource really is, it brings the state up to
 date. That changes no resource. Where a resource is not as the configuration
-wants it, it only reports, with exit code 4: change the configuration, or
-apply it. Each difference is reported with its likely cause: a transaction, or
-a change from outside. The log position that was compared is recorded.
+wants it, it reports, with exit code 4: change the configuration, or apply it
+with -apply. Each difference is reported with its likely cause: a
+transaction, or a change from outside. Outputs that read what was compared
+are brought up to date where no resource has to change for it. The log
+position that was compared is recorded, with what was found.
 
-Run it in the initialized root module, on a schedule and after a transaction
-was recovered.`, stdout, stderr)
+With -apply, the base branch is applied where a resource is not as it wants
+it, as one transaction with the reservation and the approval of any apply.
+What a transaction holds is left out. Without -digest and -auto-approve the
+repair is planned and shown, with the digest to approve, and the exit code
+is 3.
+
+Run it in the initialized root module, in a checkout of the base branch, on a
+schedule and after a transaction was recovered.`, stdout, stderr)
 	opt := tx.ReconcileOptions{Log: stderr}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.flags.StringVar(&opt.Base, "base", "HEAD", "`commit` of the base branch, whose configuration is compared")
 	c.engine(&opt.Engine)
 	c.inputs(&opt.Inputs, nil)
 	c.flags.BoolVar(&opt.DryRun, "dry-run", false, "only report: reserve nothing, leave the state as it is, and record nothing")
+	c.flags.BoolVar(&opt.Apply, "apply", false, "apply the base branch where a resource is not as its configuration wants it; "+
+		"without -digest and -auto-approve, only plan that and print the digest")
+	c.flags.StringVar(&opt.Digest, "digest", "", "with -apply: apply only if the plan of the repair has this `digest`, as an earlier run printed it: the plan that was approved")
+	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "with -apply: apply whatever the plan of the repair is now")
+	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "with -apply: apply with an engine newer than any that tfbraid was tested with")
+	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
+	actor := c.flags.String("actor", "human:"+name, "with -apply: who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
-		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, nil); err != nil {
+		switch {
+		case opt.Apply && opt.DryRun:
+			return report.Report{}, errors.New("-apply and -dry-run exclude each other: a dry run changes nothing")
+		case !opt.Apply && (opt.Digest != "" || opt.AutoApprove):
+			return report.Report{}, errors.New("-digest and -auto-approve approve what -apply does: give -apply with them")
+		}
+		kind, who, _ := strings.Cut(*actor, ":")
+		if who == "" {
+			return report.Report{}, fmt.Errorf("-actor %q: want kind:name, such as agent:claude", *actor)
+		}
+		opt.Actor = registry.Actor{Kind: kind, Name: who}
+		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return report.Report{}, err
 		}
 		store, err := c.coordinator(ctx, opt.DryRun, true)

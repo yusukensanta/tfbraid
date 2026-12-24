@@ -69,6 +69,20 @@ type Result struct {
 	// head plan without refresh does not: something that the plans read has
 	// changed since they were made.
 	Unforeseen []string
+	// Unfit are the places where the policy and the planned objects
+	// disagree, by resource type and attribute. Each is a reason why the
+	// change holds the whole state (13.5).
+	Unfit []Unfit
+}
+
+// Unfit is an attribute that the rule of a resource type names and that the
+// planned objects of the type do not have, or have as what cannot name an
+// object. Every write of the type then goes without keys, in this plan and
+// in the next one: the rule or the provider must change.
+type Unfit struct {
+	Type, Attribute string
+	// Addresses are the writes of this plan that it was found for, sorted.
+	Addresses []string
 }
 
 // Input is what Footprint works from.
@@ -398,7 +412,7 @@ func Footprint(in Input) (Result, error) {
 	// holds the whole state needs no such claims.
 	whole := in.Delta.Exclusive
 	if whole == "" {
-		whole = realKeys(in, &w, res.Writes, claims)
+		whole, res.Unfit = realKeys(in, &w, res.Writes, claims)
 	}
 	if whole != "" {
 		// The whole state covers every conflict. The addresses are kept beside
@@ -585,18 +599,28 @@ func Stale(res Result) ([]string, error) {
 // realKeys adds the claims on the real objects that the writes touch. If the
 // plan does not tell them for a write, it returns why, and the change must
 // hold the whole state: a missing key would be a conflict that nobody finds.
-func realKeys(in Input, w *walker, writes []Write, claims claimSet) string {
+// Where the reason is that a rule does not fit the objects of its type, it
+// also returns the rule's type and attribute, once for all such writes.
+func realKeys(in Input, w *walker, writes []Write, claims claimSet) (string, []Unfit) {
 	var whole []string
+	unfit := map[[2]string][]string{} // type and attribute -> addresses
 	for _, write := range writes {
-		found, why := in.Policy.Keys(verify.Change{
+		change := verify.Change{
 			Address: write.Address, Type: write.Type, Provider: write.Provider,
 			Before: write.Change.Before, After: write.Change.After, AfterUnknown: write.Change.AfterUnknown,
 			BeforeSensitive: write.Change.BeforeSensitive, AfterSensitive: write.Change.AfterSensitive,
 			OwnCreate: func(attribute string) bool { return w.ownCreate(in.Final, write.Address, attribute) },
 			Generated: func(attribute string) bool { return w.unset(write.Address, attribute) },
-		})
+		}
+		found, why := in.Policy.Keys(change)
 		if why != "" {
 			whole = append(whole, why)
+			for _, attribute := range in.Policy.Unfit(change) {
+				at := [2]string{write.Type, attribute}
+				if !slices.Contains(unfit[at], write.Address) {
+					unfit[at] = append(unfit[at], write.Address)
+				}
+			}
 			continue
 		}
 		for _, c := range found {
@@ -604,14 +628,22 @@ func realKeys(in Input, w *walker, writes []Write, claims claimSet) string {
 		}
 	}
 	if len(whole) == 0 {
-		return ""
+		return "", nil
 	}
+	var rules []Unfit
+	for at, addresses := range unfit {
+		slices.Sort(addresses)
+		rules = append(rules, Unfit{Type: at[0], Attribute: at[1], Addresses: addresses})
+	}
+	slices.SortFunc(rules, func(a, b Unfit) int {
+		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Attribute, b.Attribute))
+	})
 	slices.Sort(whole)
 	whole = slices.Compact(whole)
 	if more := len(whole) - 1; more > 0 {
-		return fmt.Sprintf("%s, and %d more", whole[0], more)
+		return fmt.Sprintf("%s, and %d more", whole[0], more), rules
 	}
-	return whole[0]
+	return whole[0], rules
 }
 
 // unset reports whether the configuration of the resource at address leaves
@@ -632,19 +664,25 @@ func (w *walker) unset(address, attribute string) bool {
 }
 
 // ownCreate reports whether a value of the instance at address, which the
-// plan does not know, comes only from resources that the plan creates. Then
-// it names an object that nobody else can refer to yet (13.5). attribute is a
-// path as the policy writes it; where the value comes from is asked of the
-// whole argument or block that the path starts with, which can only find
-// more sources.
+// plan does not know, comes only from resources that the plan creates or
+// replaces. Then it names an object that nobody else can refer to yet (13.5).
+// attribute is a path as the policy writes it; where the value comes from is
+// asked of the whole argument or block that the path starts with, which can
+// only find more sources.
 //
 // The answer is yes only if the expression reads at least one resource that
-// the plan creates, and nothing that could make the value unknown otherwise:
-// no resource that the plan changes in another way, none that the plan does
-// not show, no data source, and no each.value. A resource that the plan
+// the plan creates or replaces, and nothing that could make the value unknown
+// otherwise: no resource that the plan updates or deletes, none that the plan
+// does not show, no data source, and no each.value. A resource that the plan
 // leaves alone is fine, since all of its values are known. An argument that
 // the configuration does not set is filled in by the provider, with an object
 // of its choice: that gives no.
+//
+// A replacement makes a new object like a create, and it also ends an object
+// that others may refer to. It counts only if its own write claims that old
+// object, by an ID that the plan knows: then whoever touches the old object
+// conflicts with this change, whatever the new one is called. Without such
+// an ID the answer is no.
 func (w *walker) ownCreate(final *tfjson.Plan, address, attribute string) bool {
 	inst, rest, err := splitAddress(address)
 	if err != nil || len(rest) < 2 {
@@ -684,6 +722,8 @@ func (w *walker) ownCreate(final *tfjson.Plan, address, attribute string) bool {
 			case err != nil:
 				return false
 			case a == "create":
+				created = true
+			case a == "replace" && verify.Identified(rc.Change.Before, rc.Change.BeforeSensitive):
 				created = true
 			case a != "":
 				return false
@@ -757,20 +797,33 @@ type claimSet map[claimID]footprint.Claim
 // extent.
 func (s claimSet) write(key footprint.Key, changed []string, reason string) {
 	id := claimID{key, footprint.Write}
-	if old, ok := s[id]; ok {
+	old, ok := s[id]
+	if ok {
 		changed, reason = nil, old.Reason+"; "+reason
 	}
-	s[id] = footprint.Claim{Key: key, Mode: footprint.Write, Changed: changed, Reason: reason}
+	s[id] = footprint.Claim{Key: key, Mode: footprint.Write, Changed: changed, Reason: reason, Addresses: old.Addresses}
 }
 
 // add adds a claim in any mode. A second read or shared change of one key
-// says nothing new.
+// says nothing new but the address of the write that makes it, which the
+// claim keeps beside those that it has.
 func (s claimSet) add(c footprint.Claim) {
+	id := claimID{c.Key, c.Mode}
+	old, ok := s[id]
 	if c.Mode == footprint.Write {
 		s.write(c.Key, c.Changed, c.Reason)
-	} else if _, ok := s[claimID{c.Key, c.Mode}]; !ok {
-		s[claimID{c.Key, c.Mode}] = c
+	} else if !ok {
+		s[id] = c
 	}
+	merged := s[id]
+	merged.Addresses = slices.Clone(old.Addresses)
+	for _, address := range c.Addresses {
+		if !slices.Contains(merged.Addresses, address) {
+			merged.Addresses = append(merged.Addresses, address)
+		}
+	}
+	slices.Sort(merged.Addresses)
+	s[id] = merged
 }
 
 func (s claimSet) sorted() []footprint.Claim {

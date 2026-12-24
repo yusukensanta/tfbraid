@@ -143,13 +143,16 @@ func TestDependents(t *testing.T) {
 	x := tx("X", registry.Landed, 7, claim("w", "addr:t.a"), claim("w", "addr:t.b"), claim("w", "addr:t.never"))
 	x.SnapshotSeq = 5
 	repair := tx("REPAIR", registry.Landed, 9, claim("w", "addr:t.a"))
-	repair.Kind = "repair"
+	repair.Kind, repair.PlanDigest = "repair", refreshDigest([]string{"t.a"})
+	// A repair that applied the base branch wrote the resource after X did.
+	applied := tx("APPLIED", registry.Landed, 9, claim("w", "addr:t.a"))
+	applied.Kind, applied.PlanDigest = "repair", "sha256:of-a-plan"
 	reg := registry.Registry{Seq: 12, Txs: []registry.Tx{
 		tx("EARLIER", registry.Landed, 5, claim("w", "addr:t.a")), // released before X read the state
 		x,
 		tx("READER", registry.Landed, 8, claim("r", "addr:t.a#input"), claim("w", "addr:t.r")),
 		tx("ID", registry.Landed, 8, claim("r", "addr:t.a#id")), // X did not change the ID
-		repair,
+		repair, applied,
 		tx("GAVEUP", registry.Aborted, 10, claim("w", "addr:t.a")),
 		tx("WRITER", registry.Landed, 11, claim("w", "addr:t.b"), claim("r", "addr:t.a")),
 		tx("OTHER", registry.Committed, 0, claim("w", "addr:t.z"), claim("w", "addr:t.never")),
@@ -173,18 +176,18 @@ func TestDependents(t *testing.T) {
 		got = append(got, d.tx.ID+":"+strings.Join(d.addresses, "+"))
 	}
 	// The newest first.
-	if want := "MODULE:t.b WRITER:t.a+t.b READER:t.a"; strings.Join(got, " ") != want {
+	if want := "MODULE:t.b WRITER:t.a+t.b APPLIED:t.a READER:t.a"; strings.Join(got, " ") != want {
 		t.Errorf("dependents = %q, want %q", got, want)
 	}
 	f := dependentTx("X", deps)
-	if f.Code != "DEPENDENT_TX" || !f.Blocking || strings.Join(f.Addresses, " ") != "t.a t.b" || len(f.ConflictsWith) != 3 ||
-		f.ConflictsWith[0] != (report.TxRef{Tx: "MODULE", Status: "COMMITTED", PRRef: "o/r#MODULE"}) || f.ConflictsWith[2].Tx != "READER" ||
+	if f.Code != "DEPENDENT_TX" || !f.Blocking || strings.Join(f.Addresses, " ") != "t.a t.b" || len(f.ConflictsWith) != 4 ||
+		f.ConflictsWith[0] != (report.TxRef{Tx: "MODULE", Status: "COMMITTED", PRRef: "o/r#MODULE"}) || f.ConflictsWith[3].Tx != "READER" ||
 		!slices.Equal(f.NextActions[0].Command, []string{"tfbraid", "rollback", "MODULE"}) || f.NextActions[0].Action != "rollback" {
 		t.Errorf("%+v", f)
 	}
 	// A transaction that needs the whole state read everything.
 	reg.Txs = append(reg.Txs, tx("ALL", registry.Landed, 12, claim("w", "*")))
-	if deps, _ := dependents(reg, x, probe, "SELF"); len(deps) != 4 || deps[0].tx.ID != "ALL" {
+	if deps, _ := dependents(reg, x, probe, "SELF"); len(deps) != 5 || deps[0].tx.ID != "ALL" {
 		t.Errorf("%+v", deps)
 	}
 	reg.Txs = append(reg.Txs, tx("BROKEN", registry.Landed, 12, claim("x", "addr:t.a")))

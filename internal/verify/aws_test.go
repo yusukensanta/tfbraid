@@ -3,6 +3,7 @@ package verify
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -18,6 +19,8 @@ import (
 const (
 	awsSchemaFile = "testdata/aws-schema.json"
 	awsSchemaHelp = "see internal/verify/testdata/awsschema/main.go for how to write " + awsSchemaFile + " again"
+	awsImportFile = "testdata/aws-import.json"
+	awsImportHelp = "see internal/verify/testdata/awsimport/main.go for how to write " + awsImportFile + " again"
 )
 
 // awsSchema is the extract of the provider's schema that the script in
@@ -142,6 +145,21 @@ func TestBuiltinMatchesAWSSchema(t *testing.T) {
 				t.Errorf("%s: %s: %q is a %s; want one of %v", typ, field, path, kind, allowed)
 			}
 		}
+		if rule.SameAs != "" {
+			// The other type must exist, and hold its identity where this
+			// one does: the keys of both are made from `id` and `arn`.
+			named[rule.SameAs] = true
+			if schema.Resources[rule.SameAs] == nil {
+				t.Errorf("%s: same_as: %s is not a resource type in %s; %s", typ, rule.SameAs, awsSchemaFile, awsSchemaHelp)
+			}
+			for _, attribute := range identity {
+				mine, other := schema.Resources[typ][attribute], schema.Resources[rule.SameAs][attribute]
+				if mine != other {
+					t.Errorf("%s: same_as: %s has %q as %s, and %s has it as %s; one object would get two keys",
+						typ, typ, attribute, orMissing(mine), rule.SameAs, orMissing(other))
+				}
+			}
+		}
 		for i, touch := range rule.Touches {
 			field := fmt.Sprintf("touches, entry %d", i+1)
 			named[touch.As] = true
@@ -175,10 +193,13 @@ func TestBuiltinMatchesAWSSchema(t *testing.T) {
 
 // parentMode returns the mode in which a write of an instance of typ claims
 // an object of the type parent that it belongs to: Self for the object itself,
-// the mode of the rule's entry for a parent, and "" if the rule names none.
+// under its own name or the one that `same_as` gives it, the mode of the
+// rule's entry for a parent, and "" if the rule names none.
 func parentMode(t *testing.T, policy *Policy, typ, parent string) footprint.Mode {
 	t.Helper()
-	if typ == parent {
+	if kind, ok := policy.Kind(typ); !ok {
+		t.Fatalf("%s has no single type for its keys", typ)
+	} else if kind == parent {
 		return Self
 	}
 	rule, _ := policy.Rule(typ)
@@ -497,11 +518,36 @@ func TestBuiltinAWSInvariants(t *testing.T) {
 				t.Errorf("%s reads %s: references are found in the configuration (DESIGN.md 13.1), not written as rules", typ, touch.As)
 			}
 		}
+		if rule.SameAs == "" {
+			continue
+		}
+		// Two names of one kind of object: a create under either name must
+		// collide with a create of the same name under the other, which it
+		// does only if both rules have one natural key.
+		other, listed := policy.Rule(rule.SameAs)
+		if !listed || !slices.Equal(rule.NaturalKey, other.NaturalKey) {
+			t.Errorf("%s is the same as %s, with the natural key %v against %v: one name would get two keys",
+				typ, rule.SameAs, rule.NaturalKey, other.NaturalKey)
+		}
+		// `same_as` is for a type whose create makes a new object. A type
+		// that adopts an object which exists needs the touch that makes its
+		// create exclusive (DESIGN.md 13.5), and these are such types.
+		if strings.HasPrefix(typ, "aws_default_") {
+			t.Errorf("%s adopts an object that exists; its rule must not say same_as", typ)
+		}
+		// The touch on its own identity is what same_as replaces. Both
+		// together would make every create of the type take the whole state.
+		for _, touch := range rule.Touches {
+			if len(touch.Attributes) == 1 && slices.Contains(identity, touch.Attributes[0]) {
+				t.Errorf("%s has same_as and touches %s by its own %s", typ, touch.As, touch.Attributes[0])
+			}
+		}
 	}
 }
 
 // docs/policy-aws.md lists the rules for people. It cannot drift: every rule
-// has its row there, word for word, and every row is a rule.
+// has its row there, word for word, and every row is a rule. So it is for the
+// import IDs, and for the reasons why a type has none.
 func TestBuiltinAWSDocumented(t *testing.T) {
 	const file = "../../docs/policy-aws.md"
 	data, err := os.ReadFile(file)
@@ -525,6 +571,35 @@ func TestBuiltinAWSDocumented(t *testing.T) {
 	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z0-9_]+)` \\|").FindAllStringSubmatch(doc, -1) {
 		if _, listed := policy.Rule(m[1]); !listed {
 			t.Errorf("docs/policy-aws.md has a row for %s, which has no rule", m[1])
+		}
+	}
+	// The import IDs have a table of their own, with the reason where a type
+	// has none.
+	_, section, found := strings.Cut(doc, "\n## Import IDs\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	if !found {
+		t.Fatal("docs/policy-aws.md has no section \"Import IDs\"")
+	}
+	reasons := withoutImportID(t)
+	inSection := map[string]bool{}
+	for _, line := range strings.Split(section, "\n") {
+		inSection[line] = true
+	}
+	for _, typ := range policy.Types() {
+		rule, _ := policy.Rule(typ)
+		switch {
+		case slices.Contains(importIDPending, typ):
+			if !strings.Contains(section, "`"+typ+"`") {
+				t.Errorf("docs/policy-aws.md does not say under \"Import IDs\" that %s is not decided yet", typ)
+			}
+		case len(rule.NaturalKey) == 0 && rule.ImportID == "":
+		case !inSection[docImportRow(rule, reasons[typ])]:
+			t.Errorf("docs/policy-aws.md has no row under \"Import IDs\" for %s that says what its rule says; it must be:\n%s", typ, docImportRow(rule, reasons[typ]))
+		}
+	}
+	for _, m := range regexp.MustCompile("(?m)^\\| `([a-z0-9_]+)` \\|").FindAllStringSubmatch(section, -1) {
+		if rule, _ := policy.Rule(m[1]); len(rule.NaturalKey) == 0 && rule.ImportID == "" {
+			t.Errorf("docs/policy-aws.md has a row under \"Import IDs\" for %s, whose rule has neither a natural key nor an import ID", m[1])
 		}
 	}
 	if note := "hashicorp/aws " + schema.Version; !strings.Contains(doc, note) {
@@ -551,8 +626,9 @@ func TestBuiltinAWSDocumented(t *testing.T) {
 	}
 }
 
-// docRow is the row of docs/policy-aws.md for a rule: the type, what it
-// claims beside itself, its natural key, and what the rule says about undoing.
+// docRow is the row of docs/policy-aws.md for a rule: the type, the type
+// that it is another name for and what it claims beside itself, its natural
+// key, and what the rule says about undoing.
 func docRow(rule Rule) string {
 	code := func(names []string) string {
 		quoted := make([]string, len(names))
@@ -562,6 +638,9 @@ func docRow(rule Rule) string {
 		return strings.Join(quoted, ", ")
 	}
 	var touches []string
+	if rule.SameAs != "" {
+		touches = append(touches, "same as `"+rule.SameAs+"`")
+	}
 	for _, touch := range rule.Touches {
 		touches = append(touches, fmt.Sprintf("`%s` %s by %s", touch.As, touch.Mode, code(touch.Attributes)))
 	}
@@ -579,4 +658,528 @@ func docRow(rule Rule) string {
 	}
 	cells := []string{"`" + rule.Type + "`", strings.Join(touches, "; "), code(rule.NaturalKey), strings.Join(undo, "; ")}
 	return "| " + strings.Join(cells, " | ") + " |"
+}
+
+// docImportRow is the row of docs/policy-aws.md for the import ID of a rule:
+// the template, or "none" and the reason that builtin.yaml gives.
+func docImportRow(rule Rule, reason string) string {
+	if rule.ImportID != "" {
+		return fmt.Sprintf("| `%s` | `%s` |  |", rule.Type, rule.ImportID)
+	}
+	return fmt.Sprintf("| `%s` | none | %s |", rule.Type, reason)
+}
+
+// awsImportPage is what one page of the provider's documentation says about
+// importing, as the script in testdata/awsimport quotes it.
+type awsImportPage struct {
+	URL string `json:"url"`
+	// Alias is set for a type that is documented on the page of another.
+	Alias string `json:"alias"`
+	// Says is the sentence that tells what the ID is made of.
+	Says string `json:"says"`
+	// Import holds every example: terraform import <address> <ID>.
+	Import []string `json:"import"`
+	// Identity holds the example that names the parts of the identity, for a
+	// page that has one.
+	Identity map[string]string `json:"identity"`
+}
+
+// ids returns the IDs of the examples.
+func (p awsImportPage) ids() []string {
+	var out []string
+	for _, example := range p.Import {
+		if f := strings.Fields(example); len(f) == 4 {
+			out = append(out, f[3])
+		}
+	}
+	return out
+}
+
+// awsImport is the extract of the documentation: the guide that says how an
+// import names its Region, and the page of every type that the policy gives a
+// natural key or an import ID.
+type awsImport struct {
+	Region    awsImportPage
+	Resources map[string]awsImportPage
+}
+
+func loadAWSImport(t *testing.T, schema awsSchema) awsImport {
+	t.Helper()
+	data, err := os.ReadFile(awsImportFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Provider  string                   `json:"provider"`
+		Version   string                   `json:"version"`
+		Region    awsImportPage            `json:"region"`
+		Resources map[string]awsImportPage `json:"resources"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("%s: %v", awsImportFile, err)
+	}
+	// The documentation is that of the provider whose schema the rules are
+	// checked against.
+	if file.Provider != "hashicorp/aws" || file.Version != schema.Version || len(file.Resources) == 0 {
+		t.Fatalf("%s: want the provider hashicorp/aws %s, as %s has it, and resources; got %q, %q, %d resources; %s",
+			awsImportFile, schema.Version, awsSchemaFile, file.Provider, file.Version, len(file.Resources), awsImportHelp)
+	}
+	docs := "https://raw.githubusercontent.com/hashicorp/terraform-provider-aws/v" + file.Version + "/website/docs/"
+	check := func(name string, page awsImportPage, below string) {
+		t.Helper()
+		if !strings.HasPrefix(page.URL, docs+below) || page.Says == "" || len(page.Import) == 0 || len(page.ids()) != len(page.Import) {
+			t.Fatalf("%s: %s: want a page below %s, the sentence that says what the ID is, and examples of `terraform import <address> <ID>`; got %+v; %s",
+				awsImportFile, name, docs+below, page, awsImportHelp)
+		}
+	}
+	check("region", file.Region, "guides/")
+	if !strings.Contains(file.Region.Says, "`@<region>`") || !strings.Contains(file.Region.ids()[0], "@") {
+		t.Fatalf("%s: region: the guide does not say that an import ID ends with @ and a Region: %+v", awsImportFile, file.Region)
+	}
+	for typ, page := range file.Resources {
+		check(typ, page, "r/")
+	}
+	return awsImport{Region: file.Region, Resources: file.Resources}
+}
+
+// Another change edits the rules of these types while the import IDs are
+// written, so theirs are not decided: the rules have a natural key, no import
+// ID, and no reason. Take a type out of this list with the change that gives
+// its rule one or the other.
+var importIDPending = []string{}
+
+// ruleLine is the first line of a rule in builtin.yaml.
+var ruleLine = regexp.MustCompile(`^  - type: (\S+)$`)
+
+// withoutImportID returns the reason that builtin.yaml gives for a rule
+// without an import ID, by type: the text after "# no import_id:", a comment
+// among the fields of the rule. The parser of the policy does not read
+// comments, so the file is read by its lines here.
+func withoutImportID(t *testing.T) map[string]string {
+	t.Helper()
+	const marker = "    # no import_id:"
+	reasons := map[string]string{}
+	rules, typ, going := 0, "", false
+	for _, line := range strings.Split(string(builtinYAML), "\n") {
+		if m := ruleLine.FindStringSubmatch(line); m != nil {
+			rules, typ, going = rules+1, m[1], false
+			continue
+		}
+		if reason, ok := strings.CutPrefix(line, marker); ok {
+			if _, twice := reasons[typ]; twice || typ == "" {
+				t.Errorf("builtin.yaml: %q stands outside a rule, or twice in the rule of %q", line, typ)
+			}
+			reasons[typ], going = strings.TrimSpace(reason), true
+			continue
+		}
+		// A reason goes on in the comment lines below it that are indented.
+		if more, ok := strings.CutPrefix(line, "    #   "); ok && going {
+			reasons[typ] += " " + strings.TrimSpace(more)
+			continue
+		}
+		going = false
+	}
+	if n := len(builtinPolicy(t).Types()); rules != n {
+		t.Fatalf("builtin.yaml: %d lines of the form \"  - type: name\" for %d rules: this test reads the comments of a rule by such lines", rules, n)
+	}
+	return reasons
+}
+
+// A person read these pages: the sentence names the parts of the ID in words
+// or under other names than the attributes have. Each entry holds for the
+// template beside it, without the Region, and for no other.
+var importIDReadByAPerson = map[string]struct{ says, id string }{
+	"aws_iam_group_policy":    {"using the `group_name:group_policy_name`", "{group}:{name}"},
+	"aws_db_snapshot":         {"using the snapshot identifier", "{db_snapshot_identifier}"},
+	"aws_db_cluster_snapshot": {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
+	"aws_neptune_cluster":     {"using the cluster identifier", "{cluster_identifier}"},
+	// The page's example of the identity is of another bucket than its
+	// example of the ID, so the two cannot be compared.
+	"aws_s3_directory_bucket": {"import S3 bucket using `bucket`", "{bucket}"},
+}
+
+// importIDProblems says what is wrong with the import ID of a rule, measured
+// by the schema of the provider and by its documentation. Recover takes an
+// object that the ID finds for the one that a create was to make (DESIGN.md
+// 13.7), so an ID that can find another object is the mistake to keep out.
+func importIDProblems(rule Rule, schema awsSchema, docs awsImport) []string {
+	var problems []string
+	bad := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	parts, err := template(rule.ImportID)
+	if err != nil {
+		return []string{err.Error()}
+	}
+
+	// The Region. An import without it looks in the Region of the provider,
+	// where another object can have the same name.
+	_, regional := schema.Resources[rule.Type]["region"]
+	n := len(parts)
+	suffix := n >= 3 && parts[n-3].attribute != "" && parts[n-2].text == "@" && parts[n-1].attribute == "region"
+	switch {
+	case regional && !suffix:
+		bad("the type has the attribute `region`, and the template does not end with @{region} after an attribute: the import would look in the Region of the provider")
+	case suffix && !regional:
+		bad("the template ends with @{region}, and the type has no attribute `region`")
+	}
+	if suffix {
+		parts = parts[:n-2]
+	}
+
+	var placeholders []string
+	pattern, own := "^", ""
+	for _, p := range parts {
+		pattern += regexp.QuoteMeta(p.text)
+		own += p.text
+		if p.attribute != "" {
+			placeholders = append(placeholders, p.attribute)
+			pattern += "(.+)"
+			own += "{" + p.attribute + "}"
+		}
+	}
+	page, documented := docs.Resources[rule.Type]
+	if !documented {
+		return append(problems, fmt.Sprintf("%s has no entry for the type; %s", awsImportFile, awsImportHelp))
+	}
+
+	// What the ID is made of: attributes that the type has, one value each;
+	// all of the natural key, so that the ID names one object; and nothing
+	// else, unless the page makes it a part of the identity.
+	for _, p := range placeholders {
+		kind, err := schema.kindOf(rule.Type, p)
+		switch _, identifies := page.Identity[p]; {
+		case err != nil:
+			bad("%v", err)
+		case !slices.Contains(scalarKinds, kind):
+			bad("%q is a %s; want one of %v", p, kind, scalarKinds)
+		case !slices.Contains(rule.NaturalKey, p) && !identifies:
+			bad("%q is not part of the natural key %v, and the page does not name it as a part of the identity", p, rule.NaturalKey)
+		}
+	}
+	for _, k := range rule.NaturalKey {
+		if !slices.Contains(placeholders, k) {
+			bad("the natural key has %q and the template does not: the ID would not name one object", k)
+		}
+	}
+
+	// The page names these parts, in this order.
+	read := importIDReadByAPerson[rule.Type]
+	switch {
+	case read.id != "":
+		if read.id != own || !strings.Contains(page.Says, read.says) {
+			bad("importIDReadByAPerson holds for the template %q and a page that says %q; the template is %q, and the page says %q", read.id, read.says, own, page.Says)
+		}
+	case page.Identity != nil:
+		// It has an example of the identity by its parts, and the same
+		// object as an example of the ID: the template must make one from
+		// the other.
+		names := slices.Sorted(maps.Keys(page.Identity))
+		if want := slices.Sorted(slices.Values(placeholders)); !slices.Equal(names, want) {
+			bad("the page identifies an object by %v, and the template is made of %v", names, want)
+			break
+		}
+		var id strings.Builder
+		for _, p := range parts {
+			id.WriteString(p.text + page.Identity[p.attribute])
+		}
+		if !slices.Contains(page.ids(), id.String()) {
+			bad("with the values of the page's example of the identity the template gives %q, and the page imports by %q", id.String(), page.ids())
+		}
+	default:
+		at := 0
+		for _, p := range placeholders {
+			i := strings.Index(page.Says[at:], "`"+p+"`")
+			if i < 0 {
+				bad("the page does not name `%s` here, or not in this place: %q. If it names the attribute in other words, add the type to importIDReadByAPerson", p, page.Says)
+				break
+			}
+			at += i + len(p) + 2
+		}
+	}
+	// The text between the attributes is what the examples have there.
+	for _, id := range page.ids() {
+		if !regexp.MustCompile(pattern + "$").MatchString(id) {
+			bad("the page has the example %q, which the template %q cannot give", id, own)
+		}
+	}
+	return problems
+}
+
+// Every rule with a natural key says how recover finds the object: by an
+// import ID that the documentation of the provider gives, or not at all,
+// with the reason.
+func TestBuiltinAWSImportIDs(t *testing.T) {
+	schema := loadAWSSchema(t)
+	docs := loadAWSImport(t, schema)
+	policy := builtinPolicy(t)
+	reasons := withoutImportID(t)
+
+	templates := 0
+	for _, typ := range policy.Types() {
+		rule, _ := policy.Rule(typ)
+		reason, marked := reasons[typ]
+		switch {
+		case slices.Contains(importIDPending, typ):
+			if rule.ImportID != "" || marked {
+				t.Errorf("%s: its import ID is decided: take the type out of importIDPending", typ)
+			}
+		case rule.ImportID != "" && marked:
+			t.Errorf("%s: the rule has an import ID and a reason for having none", typ)
+		case rule.ImportID != "":
+			templates++
+			for _, problem := range importIDProblems(rule, schema, docs) {
+				t.Errorf("%s: import_id %q: %s", typ, rule.ImportID, problem)
+			}
+		case len(rule.NaturalKey) == 0:
+			if marked {
+				t.Errorf("%s: \"# no import_id:\" is for a rule with a natural key: without one recover does not look for the object", typ)
+			}
+		case reason == "":
+			t.Errorf("%s: the rule has a natural key and no import_id. Take the ID from the documentation (%s), or say why there is none in a comment line of the rule: \"    # no import_id: reason\"", typ, awsImportHelp)
+		default:
+			if _, ok := docs.Resources[typ]; !ok {
+				t.Errorf("%s: %s has no entry for the type, so nothing shows what the reason was read from; %s", typ, awsImportFile, awsImportHelp)
+			}
+		}
+	}
+	if templates == 0 {
+		t.Error("no built-in rule has an import ID")
+	}
+	// The extract holds what the policy asks for and nothing else.
+	for typ := range docs.Resources {
+		rule, _ := policy.Rule(typ)
+		if len(rule.NaturalKey) == 0 && rule.ImportID == "" && !slices.Contains(importIDPending, typ) {
+			t.Errorf("%s holds %s, whose rule has neither a natural key nor an import ID; %s", awsImportFile, typ, awsImportHelp)
+		}
+	}
+
+	// A few by name, so that a change of one is seen as such. "" is none.
+	tests := map[string]string{
+		"aws_iam_role":              "{name}",
+		"aws_iam_role_policy":       "{role}:{name}",
+		"aws_s3_bucket":             "{bucket}@{region}",
+		"aws_dynamodb_table":        "{name}@{region}",
+		"aws_db_instance":           "{identifier}@{region}",
+		"aws_lambda_function":       "{function_name}@{region}",
+		"aws_keyspaces_table":       "{keyspace_name}/{table_name}@{region}",
+		"aws_timestreamwrite_table": "{table_name}:{database_name}@{region}",
+		"aws_network_acl_rule":      "{network_acl_id}:{rule_number}:{protocol}:{egress}@{region}",
+		// Imported by what only AWS knows.
+		"aws_iam_policy":            "",
+		"aws_security_group":        "",
+		"aws_lb":                    "",
+		"aws_sqs_queue":             "",
+		"aws_sns_topic":             "",
+		"aws_secretsmanager_secret": "",
+		// No natural key.
+		"aws_vpc":       "",
+		"aws_s3_object": "",
+	}
+	for typ, want := range tests {
+		if rule, _ := policy.Rule(typ); rule.ImportID != want {
+			t.Errorf("%s: import ID %q, want %q", typ, rule.ImportID, want)
+		}
+	}
+
+	// Filled in with planned values, a template gives an ID of the form that
+	// the page of the type has: a number and a boolean as the page writes
+	// them, and the Region as the guide does.
+	rule, _ := policy.Rule("aws_network_acl_rule")
+	planned := map[string]any{"network_acl_id": "acl-7aaabd18", "rule_number": json.Number("100"), "protocol": "tcp", "egress": false, "region": "eu-west-1"}
+	got, err := rule.FillImportID(func(attribute string) (string, error) { return Value(planned, nil, nil, attribute) })
+	if want := docs.Resources["aws_network_acl_rule"].ids()[0] + "@eu-west-1"; got != want || err != nil {
+		t.Errorf("aws_network_acl_rule: import ID %q, %v; want %q", got, err, want)
+	}
+}
+
+// The check of the import IDs must refuse what would find another object, or
+// none.
+func TestImportIDProblems(t *testing.T) {
+	schema := loadAWSSchema(t)
+	docs := loadAWSImport(t, schema)
+	policy := builtinPolicy(t)
+	tests := []struct {
+		typ, template, want string
+	}{
+		{"aws_iam_role", "{name}", ""},
+		{"aws_dynamodb_table", "{name}@{region}", ""},
+		{"aws_iam_group_policy", "{group}:{name}", ""},
+		// The Region.
+		{"aws_dynamodb_table", "{name}", "the import would look in the Region of the provider"},
+		{"aws_dynamodb_table", "{region}@{name}", "does not end with @{region}"},
+		{"aws_dynamodb_table", "{name}:{region}", "does not end with @{region}"},
+		{"aws_dynamodb_table", "x@{region}", "does not end with @{region}"},
+		{"aws_iam_role", "{name}@{region}", "the type has no attribute `region`"},
+		// Attributes that the type does not have, or that are not one value.
+		{"aws_iam_role", "{nam}", `aws_iam_role has no attribute "nam"`},
+		{"aws_dynamodb_table", "{tags}@{region}", `"tags" is a map of string`},
+		// More or less than the natural key.
+		{"aws_iam_role", "{path}{name}", `"path" is not part of the natural key`},
+		{"aws_iam_role_policy", "{name}", `the natural key has "role" and the template does not`},
+		{"aws_keyspaces_table", "{table_name}@{region}", `the natural key has "keyspace_name" and the template does not`},
+		// Imported by something else than the name.
+		{"aws_lb", "{name}@{region}", "the page identifies an object by [arn]"},
+		{"aws_security_group", "{vpc_id}/{name}@{region}", "the page identifies an object by [id]"},
+		{"aws_sqs_queue", "{name}@{region}", "the page identifies an object by [url]"},
+		{"aws_mq_broker", "{broker_name}@{region}", "the page does not name `broker_name`"},
+		// Another order, or other text between the parts, than the page has.
+		{"aws_iam_role_policy", "{name}:{role}", "with the values of the page's example"},
+		{"aws_iam_role_policy", "{role}/{name}", "with the values of the page's example"},
+		{"aws_network_acl_rule", "{network_acl_id}:{rule_number}:{egress}:{protocol}@{region}", "with the values of the page's example"},
+		{"aws_timestreamwrite_table", "{database_name}:{table_name}@{region}", "the page does not name `table_name` here, or not in this place"},
+		{"aws_timestreamwrite_table", "{table_name}/{database_name}@{region}", "which the template"},
+		{"aws_keyspaces_table", "{keyspace_name}.{table_name}@{region}", "which the template"},
+		{"aws_iam_group_policy", "{name}:{group}", "importIDReadByAPerson holds for the template"},
+		{"aws_iam_group_policy", "{group}/{name}", "importIDReadByAPerson holds for the template"},
+		// Not a template.
+		{"aws_iam_role", "name", "names no attribute"},
+	}
+	for _, tt := range tests {
+		rule, listed := policy.Rule(tt.typ)
+		if !listed {
+			t.Fatalf("%s has no rule", tt.typ)
+		}
+		rule.ImportID = tt.template
+		got := strings.Join(importIDProblems(rule, schema, docs), "; ")
+		if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {
+			t.Errorf("%s, %q: problems %q, want %q", tt.typ, tt.template, got, tt.want)
+		}
+	}
+	// A type that the extract does not have.
+	if got := importIDProblems(Rule{Type: "aws_vpc", ImportID: "{id}@{region}"}, schema, docs); len(got) != 1 || !strings.Contains(got[0], "has no entry for the type") {
+		t.Errorf("aws_vpc: problems %q, want the missing entry", got)
+	}
+}
+
+// The types that are another name for a kind of object, and the types that
+// adopt an object which exists (DESIGN.md 13.4, 13.5): what a plan of each
+// claims under the rules that ship.
+func TestBuiltinAWSOtherNames(t *testing.T) {
+	policy := builtinPolicy(t)
+	const provider = "registry.terraform.io/hashicorp/aws"
+	keys := func(t *testing.T, c Change) []string {
+		t.Helper()
+		c.Provider = provider
+		// Nothing is created beside it, and the configuration sets what it must.
+		c.OwnCreate = func(string) bool { return false }
+		claims, exclusive := policy.Keys(c)
+		if exclusive != "" {
+			t.Fatalf("%s: exclusive: %s", c.Address, exclusive)
+		}
+		var out []string
+		for _, claim := range claims {
+			out = append(out, string(claim.Mode)+" "+string(claim.Key))
+		}
+		slices.Sort(out)
+		return out
+	}
+	conflict := func(t *testing.T, a, b Change) bool {
+		t.Helper()
+		var sides [2]*footprint.Footprint
+		for i, c := range []Change{a, b} {
+			c.Provider = provider
+			claims, exclusive := policy.Keys(c)
+			if exclusive != "" {
+				t.Fatalf("%s: exclusive: %s", c.Address, exclusive)
+			}
+			fp, err := footprint.New(claims)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sides[i] = fp
+		}
+		return len(footprint.Conflicts(sides[0], sides[1])) > 0 && len(footprint.Conflicts(sides[1], sides[0])) > 0
+	}
+	created := object{"id": true, "arn": true}
+
+	const lbARN = "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188"
+	lb := object{"id": lbARN, "arn": lbARN, "name": "web"}
+	t.Run("aws_alb is an aws_lb", func(t *testing.T) {
+		create := Change{Address: "aws_alb.web", Type: "aws_alb", After: object{"name": "web"}, AfterUnknown: created}
+		if got := keys(t, create); !slices.Equal(got, []string{"w real:aws/aws_lb/name=web"}) {
+			t.Errorf("a create: %q", got)
+		}
+		update := Change{Address: "aws_alb.web", Type: "aws_alb", Before: lb, After: lb}
+		if got := keys(t, update); !slices.Equal(got, []string{"w real:aws/aws_lb/" + lbARN, "w real:aws/aws_lb/name=web"}) {
+			t.Errorf("an update: %q", got)
+		}
+		same := Change{Address: "aws_lb.web", Type: "aws_lb", Before: lb, After: lb}
+		if !slices.Equal(keys(t, same), keys(t, update)) {
+			t.Errorf("one load balancer under two types: %q and %q", keys(t, same), keys(t, update))
+		}
+		other := Change{Address: "aws_lb.new", Type: "aws_lb", After: object{"name": "web"}, AfterUnknown: created}
+		if !conflict(t, create, other) {
+			t.Error("two creates of one name, as aws_alb and as aws_lb, do not collide")
+		}
+		for _, typ := range []string{"aws_lb_listener", "aws_alb_listener"} {
+			listener := Change{Address: typ + ".l", Type: typ, After: object{"load_balancer_arn": lbARN}, AfterUnknown: created}
+			if !conflict(t, listener, update) {
+				t.Errorf("a new %s and an update of its aws_alb do not meet", typ)
+			}
+		}
+	})
+	t.Run("the other aws_alb types", func(t *testing.T) {
+		const listenerARN = "arn:aws:elasticloadbalancing:eu-west-1:123456789012:listener/app/web/50dc6c495c0c9188/f2f7dc8efc522ab2"
+		listener := object{"id": listenerARN, "arn": listenerARN, "load_balancer_arn": lbARN}
+		update := Change{Address: "aws_alb_listener.l", Type: "aws_alb_listener", Before: listener, After: listener}
+		if got := keys(t, update); !slices.Equal(got, []string{"c real:aws/aws_lb/" + lbARN, "w real:aws/aws_lb_listener/" + listenerARN}) {
+			t.Errorf("an update of a listener: %q", got)
+		}
+		rule := Change{Address: "aws_lb_listener_rule.r", Type: "aws_lb_listener_rule", After: object{"listener_arn": listenerARN, "priority": nil}, AfterUnknown: created}
+		if !conflict(t, rule, update) {
+			t.Error("a new rule and an update of its aws_alb_listener do not meet")
+		}
+		create := Change{Address: "aws_alb_target_group.g", Type: "aws_alb_target_group", After: object{"name": "web"}, AfterUnknown: created}
+		if got := keys(t, create); !slices.Equal(got, []string{"w real:aws/aws_lb_target_group/name=web"}) {
+			t.Errorf("a create of a target group: %q", got)
+		}
+	})
+	t.Run("a directory bucket is a bucket to what names it", func(t *testing.T) {
+		const name = "logs--euw1-az1--x-s3"
+		create := Change{Address: "aws_s3_directory_bucket.logs", Type: "aws_s3_directory_bucket", After: object{"bucket": name}, AfterUnknown: created}
+		if got := keys(t, create); !slices.Equal(got, []string{"w real:aws/aws_s3_bucket/bucket=" + name}) {
+			t.Errorf("a create: %q", got)
+		}
+		bucket := object{"id": name, "arn": "arn:aws:s3express:eu-west-1:123456789012:bucket/" + name, "bucket": name}
+		update := Change{Address: "aws_s3_directory_bucket.logs", Type: "aws_s3_directory_bucket", Before: bucket, After: bucket}
+		policyOf := Change{Address: "aws_s3_bucket_policy.logs", Type: "aws_s3_bucket_policy", After: object{"bucket": name}, AfterUnknown: object{"id": true}}
+		if !conflict(t, policyOf, update) {
+			t.Error("a policy and an update of its directory bucket do not meet")
+		}
+	})
+
+	// The types that adopt: a create must exclude whoever changes the object.
+	t.Run("a create that adopts an object which the plan cannot name takes the whole state", func(t *testing.T) {
+		for typ, after := range map[string]object{
+			"aws_default_vpc":            {},
+			"aws_default_subnet":         {"availability_zone": "eu-west-1a"},
+			"aws_default_security_group": {"vpc_id": "vpc-1"},
+		} {
+			c := Change{Address: typ + ".d", Type: typ, Provider: provider, After: after, AfterUnknown: created, OwnCreate: func(string) bool { return false }}
+			if claims, exclusive := policy.Keys(c); claims != nil || !strings.Contains(exclusive, typ+".d: id is not known") {
+				t.Errorf("%s: %d claims, %q", typ, len(claims), exclusive)
+			}
+		}
+	})
+	t.Run("once it is managed it is an object of the usual type", func(t *testing.T) {
+		group := object{"id": "sg-1", "arn": "arn:aws:ec2:eu-west-1:123456789012:security-group/sg-1", "vpc_id": "vpc-1"}
+		update := Change{Address: "aws_default_security_group.d", Type: "aws_default_security_group", Before: group, After: group}
+		rule := Change{Address: "aws_security_group_rule.r", Type: "aws_security_group_rule", After: object{"security_group_id": "sg-1"}, AfterUnknown: object{"id": true}}
+		if !conflict(t, rule, update) {
+			t.Error("a rule and an update of its default security group do not meet")
+		}
+	})
+	t.Run("a create that adopts an object which the configuration names claims it", func(t *testing.T) {
+		table := Change{Address: "aws_default_route_table.d", Type: "aws_default_route_table", After: object{"default_route_table_id": "rtb-1"}, AfterUnknown: created}
+		if got := keys(t, table); !slices.Equal(got, []string{"w real:aws/aws_route_table/rtb-1"}) {
+			t.Errorf("the default route table: %q", got)
+		}
+		route := Change{Address: "aws_route.r", Type: "aws_route", After: object{"route_table_id": "rtb-1"}, AfterUnknown: object{"id": true}}
+		if !conflict(t, route, table) {
+			t.Error("a new route and the adoption of its table do not meet")
+		}
+		acl := Change{Address: "aws_default_network_acl.d", Type: "aws_default_network_acl", After: object{"default_network_acl_id": "acl-1"}, AfterUnknown: created}
+		if got := keys(t, acl); !slices.Equal(got, []string{"w real:aws/aws_network_acl/acl-1"}) {
+			t.Errorf("the default network ACL: %q", got)
+		}
+	})
 }

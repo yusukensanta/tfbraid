@@ -1,0 +1,72 @@
+{
+  "schema_version": "1",
+  "command": "reconcile",
+  "result": "blocked",
+  "generated_at": "2026-12-23T03:00:00Z",
+  "engine": "opentofu 1.13.11",
+  "base_sha": "6f1c0e3f6a4c2c9d7f7f3a2b1c0d9e8f7a6b5c4d",
+  "transaction": {
+    "id": "01KD4N0C2V6W9X1Y3Z5A7B8D0E",
+    "kind": "repair",
+    "status": "PLANNED",
+    "base_serial": 132,
+    "plan_digest": "sha256:4c1d8e2f6a7b9c0d3e5f1a2b4c6d8e0f2a4b6c8d0e1f3a5b7c9d1e3f5a7b9c1d"
+  },
+  "writes": [
+    {
+      "address": "aws_sqs_queue.jobs",
+      "action": "update",
+      "origin": "pending",
+      "changed_paths": ["visibility_timeout_seconds"],
+      "rollback_class": "reversible"
+    }
+  ],
+  "footprint": [
+    { "key": "addr:aws_sqs_queue.jobs", "mode": "w", "reason": "pending: update" },
+    { "key": "real:aws/aws_sqs_queue/https://sqs.us-east-1.amazonaws.com/123456789012/jobs", "mode": "w" }
+  ],
+  "reconciliation": {
+    "seq": 46,
+    "last_verified_seq": 40,
+    "serial": 131,
+    "dry_run": false,
+    "checked": 213,
+    "drifted": 1,
+    "repaired": 1,
+    "config_differences": 1,
+    "applied": 0,
+    "skipped": 0,
+    "recorded": true,
+    "state_repair_tx": "01KD4N0A7T2M9Q4R6S8V0W1X3Y"
+  },
+  "findings": [
+    {
+      "code": "CONFIG_DRIFT",
+      "blocking": true,
+      "message": "The configuration of the base branch and the real resources differ here. Changing a resource needs an approval: change the configuration to what is there with a pull request, or have the base branch applied to these resources with \"tfbraid reconcile -apply\".",
+      "addresses": ["aws_sqs_queue.jobs"],
+      "cause": { "kind": "outside" },
+      "next_actions": [
+        { "action": "repair_config" },
+        {
+          "action": "apply_base",
+          "command": ["tfbraid", "reconcile", "-apply", "-digest", "sha256:4c1d8e2f6a7b9c0d3e5f1a2b4c6d8e0f2a4b6c8d0e1f3a5b7c9d1e3f5a7b9c1d"]
+        }
+      ]
+    },
+    {
+      "code": "STATE_DRIFT",
+      "blocking": false,
+      "message": "The state did not have these resources as they really are. It is up to date now; no resource was changed.",
+      "addresses": ["aws_sqs_queue.jobs"],
+      "cause": { "kind": "outside" },
+      "next_actions": []
+    },
+    {
+      "code": "PLAN_CHANGED",
+      "blocking": true,
+      "message": "The repair is planned, and nothing of it is reserved or applied. Review what it would write, then run reconcile again with -apply, -digest, and the digest of this plan.",
+      "next_actions": [{ "action": "reapprove" }]
+    }
+  ]
+}

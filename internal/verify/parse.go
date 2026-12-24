@@ -58,6 +58,7 @@ func Parse(data []byte) (*Policy, error) {
 		return nil, err
 	}
 	lines := map[string]int{}
+	labels := map[string]string{}
 	for i, n := range items {
 		at := ruleLabel(n, i)
 		r, err := parseRule(n, at)
@@ -67,8 +68,18 @@ func Parse(data []byte) (*Policy, error) {
 		if first, ok := lines[r.Type]; ok {
 			return nil, fail(n, at, "a second rule for this type; the first is on line %d", first)
 		}
-		lines[r.Type] = n.Line
+		lines[r.Type], labels[r.Type] = n.Line, at
 		p.rules[r.Type] = r
+	}
+	// Once every rule is read: `same_as` names the one type under which the
+	// keys are made. A chain would need a rule about which end counts, and
+	// two readers of the file could take different ones.
+	for _, typ := range p.Types() {
+		r := p.rules[typ]
+		if other, ok := p.rules[r.SameAs]; ok && other.SameAs != "" {
+			return nil, fmt.Errorf("line %d: %s: same_as: %s has same_as itself, on line %d; name the type that it names, %s",
+				lines[typ], labels[typ], r.SameAs, lines[r.SameAs], other.SameAs)
+		}
 	}
 	return p, nil
 }
@@ -118,7 +129,7 @@ func quoteIfNeeded(s string) string {
 
 func parseRule(n *yaml.Node, at string) (Rule, error) {
 	var r Rule
-	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id")
+	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as")
 	if err != nil {
 		return r, err
 	}
@@ -127,6 +138,14 @@ func parseRule(n *yaml.Node, at string) (Rule, error) {
 	}
 	if r.Type, err = name(f["type"], at+": type"); err != nil {
 		return r, err
+	}
+	if v := f["same_as"]; v != nil {
+		if r.SameAs, err = name(v, at+": same_as"); err != nil {
+			return r, err
+		}
+		if r.SameAs == r.Type {
+			return r, fail(v, at+": same_as", "names the type of the rule itself; it is for a type that is another name for the objects of a second type")
+		}
 	}
 	if v := f["touches"]; v != nil {
 		items, err := list(v, at+": touches")
