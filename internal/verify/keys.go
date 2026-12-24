@@ -148,7 +148,9 @@ func (k *keys) add(typ, id string, mode footprint.Mode, reason string) {
 		sum := sha256.Sum256([]byte(id))
 		id = "sha256:" + hex.EncodeToString(sum[:])
 	}
-	claim := footprint.Claim{Key: footprint.Real(k.scope, typ, id), Mode: mode, Reason: reason}
+	claim := footprint.Claim{
+		Key: footprint.Real(k.scope, typ, id), Mode: mode, Reason: reason, Addresses: []string{k.change.Address},
+	}
 	for _, have := range k.claims {
 		if have.Key == claim.Key && have.Mode == claim.Mode {
 			return // the same before and after the change

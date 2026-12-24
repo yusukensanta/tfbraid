@@ -184,14 +184,44 @@ resource "terraform_data" "rule4" { input = terraform_data.group2.id }`})
 	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 {
 		t.Fatalf("%+v", rep)
 	}
+	// The conflict is between two addresses, the rule and the group, and no
+	// other finding tells of it. It names the write of this change.
 	want := report.Finding{
 		Code: "REAL_RESOURCE", Blocking: true, Message: messages[footprint.RealResource],
 		Keys:          []report.Key{{Key: group, Mode: "c"}},
+		Addresses:     []string{"terraform_data.rule1"},
 		ConflictsWith: []report.TxRef{{Tx: "HELD", Status: "RESERVED", PRRef: "o/r#group"}},
 		NextActions:   []report.Action{{Action: "wait", AfterTx: []string{"HELD"}}},
 	}
 	if got, _ := json.Marshal(rep.Findings[0]); string(got) != string(must(json.Marshal(want))) {
 		t.Errorf("finding = %s\n     want %s", got, must(json.Marshal(want)))
+	}
+
+	// A second change of the group itself: one finding, for the address. The
+	// real object behind it is the same conflict again.
+	if rep := f.plan("group", c); rep.Result != report.Blocked || len(rep.Findings) != 1 || rep.Findings[0].Code != "WRITE_WRITE" ||
+		!slices.Equal(rep.Findings[0].Addresses, []string{"terraform_data.group"}) || !has(rep, "w", group) {
+		t.Errorf("a second change of the group: %+v", rep.Findings)
+	}
+	// With a rule beside it, in a change of its own: the rule is not behind
+	// that address, so the object is reported for it, and it can be split off.
+	f.branch("both", map[string]string{
+		"group.tf": data("group", `input = "group2"`)["group.tf"],
+		"rule7.tf": data("rule7", "input = terraform_data.group.id")["rule7.tf"],
+	})
+	both := f.plan("both", c)
+	if both.Result != report.Blocked || len(both.Findings) != 2 {
+		t.Fatalf("a change of the group and of a rule of it: %+v", both.Findings)
+	}
+	for i, want := range []report.Finding{
+		{Code: "WRITE_WRITE", Keys: []report.Key{{Key: "addr:terraform_data.group", Mode: "w"}}, Addresses: []string{"terraform_data.group"}},
+		{Code: "REAL_RESOURCE", Keys: []report.Key{{Key: group, Mode: "c"}}, Addresses: []string{"terraform_data.rule7"}},
+	} {
+		got := both.Findings[i]
+		if got.Code != want.Code || !slices.Equal(got.Keys, want.Keys) || !slices.Equal(got.Addresses, want.Addresses) ||
+			len(got.NextActions) != 2 || !slices.Equal(got.NextActions[0].SplitAddresses, want.Addresses) || got.NextActions[1].Action != "wait" {
+			t.Errorf("finding %d: %+v", i, got)
+		}
 	}
 
 	// An apply reserves the key, and is refused like the plan.

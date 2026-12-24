@@ -55,6 +55,10 @@ func claimed(t *testing.T, c Change) []string {
 		if claim.Reason == "" || !strings.Contains(claim.Reason, c.Address) {
 			t.Errorf("the reason of %s does not name the address: %q", claim.Key, claim.Reason)
 		}
+		// The report of a conflict names the write behind a key.
+		if !slices.Equal(claim.Addresses, []string{c.Address}) {
+			t.Errorf("%s is the claim of %q, want of %s", claim.Key, claim.Addresses, c.Address)
+		}
 		out = append(out, string(claim.Mode)+" "+string(claim.Key))
 	}
 	slices.Sort(out)

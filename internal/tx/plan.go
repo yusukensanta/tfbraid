@@ -593,6 +593,13 @@ var messages = map[footprint.Code]string{
 
 // forecast turns a refused reservation into findings, one for each kind of
 // conflict.
+//
+// A finding names the addresses of this change that are in the way: those
+// that it writes and the other transaction holds, and those whose writes
+// claim a real object that the other transaction claims too (13.5). A
+// conflict on a real object is left out when it says nothing new: both
+// transactions write the address behind it, and the conflict on that address
+// is reported already, with the same way out.
 func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 	if d.Outcome == registry.Stale && len(d.Blockers) == 0 {
 		return []report.Finding{{
@@ -607,7 +614,17 @@ func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 		if status == "" {
 			status = "WAITING" // a ticket in the queue
 		}
+		// The addresses that this change and the blocker both write.
+		var both []string
 		for _, c := range b.Conflicts {
+			if address, ok := strings.CutPrefix(string(c.Mine.Key), "addr:"); ok && c.Code == footprint.WriteWrite {
+				both = append(both, address)
+			}
+		}
+		for _, c := range b.Conflicts {
+			if c.Code == footprint.RealResource && coveredBy(c.Mine.Addresses, both) {
+				continue
+			}
 			f := byCode[c.Code]
 			if f == nil {
 				f = &report.Finding{Code: string(c.Code), Blocking: true, Message: messages[c.Code]}
@@ -616,9 +633,16 @@ func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 			if key := (report.Key{Key: string(c.Mine.Key), Mode: string(c.Mine.Mode)}); !slices.Contains(f.Keys, key) {
 				f.Keys = append(f.Keys, key)
 			}
-			address, isAddress := strings.CutPrefix(string(c.Mine.Key), "addr:")
-			if isAddress && c.Mine.Mode == footprint.Write && !slices.Contains(f.Addresses, address) {
-				f.Addresses = append(f.Addresses, address)
+			// The writes of this change behind the key: of an address, the
+			// address; of a real object, those that claim it.
+			behind := c.Mine.Addresses
+			if address, ok := strings.CutPrefix(string(c.Mine.Key), "addr:"); ok && c.Mine.Mode == footprint.Write {
+				behind = []string{address}
+			}
+			for _, address := range behind {
+				if !slices.Contains(f.Addresses, address) {
+					f.Addresses = append(f.Addresses, address)
+				}
 			}
 			if ref := (report.TxRef{Tx: b.TxID, Status: status, PRRef: b.PRRef}); !slices.Contains(f.ConflictsWith, ref) {
 				f.ConflictsWith = append(f.ConflictsWith, ref)
@@ -651,4 +675,21 @@ func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 		out = append(out, *f)
 	}
 	return out
+}
+
+// coveredBy reports whether a claim on a real object repeats a conflict that
+// is reported by address: every write that makes the claim is of an address
+// in both, which the blocker writes as well. A claim that does not say which
+// writes make it, as one that a retry kept from its first attempt, repeats
+// nothing.
+func coveredBy(addresses, both []string) bool {
+	if len(addresses) == 0 {
+		return false
+	}
+	for _, address := range addresses {
+		if !slices.Contains(both, address) {
+			return false
+		}
+	}
+	return true
 }

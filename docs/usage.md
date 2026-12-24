@@ -328,7 +328,7 @@ the configuration sets.
 | Exit code | Meaning | What to do |
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
-| 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed; the finding names the key |
+| 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed, or split off the addresses that the finding lists; it also names the key |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |

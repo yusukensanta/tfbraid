@@ -1167,9 +1167,26 @@ and `aws_default_security_group`. A type that is only another name, such as
 which nobody else can refer to yet, and gets no key for an identity that
 does not exist, like the create of any other type.
 
-Two changes of one address now conflict twice, as `WRITE_WRITE` on the address
-and as `REAL_RESOURCE` on the ID behind it, and a blocked report has a finding
-for each. Splitting the address off, as the first finding says, ends both.
+**What a report says of a conflict on a real object.** A claim on a `real:`
+key knows which writes of its plan make it: the address whose `id` it is, or
+the addresses of the rules that name the group. A `REAL_RESOURCE` finding
+lists them in `addresses`, and offers to split them off like any other
+finding with addresses (13.11). The addresses are those of the change that is
+planned. Those of the other transaction are not in the report, which has no
+place for them, and they are not stored with a reservation.
+
+Two changes of one address conflict twice, on the address and on the ID
+behind it. The second says nothing new: it is between the same two writes,
+and whatever ends the first ends it. So the conflict on a real object is left
+out of the report when every write that makes the claim is of an address that
+the same other transaction writes as well, which the report shows as
+`WRITE_WRITE`. Both transactions hold both keys all the same; only the report
+is shorter. The conflict stays in the report when it is between two
+addresses, as a rule of a group against a change of the group; when one of
+several writes behind the key is of another address; when the address
+conflict is with one transaction and the object conflict with another; and
+when the claim does not say which writes make it, as a claim that a retry
+kept from its first attempt.
 
 One case is let through that should not be: a value taken from an attribute of
 a created resource which the provider fills with the ID of an object that
@@ -2011,7 +2028,9 @@ Every command takes `--json` and prints one report following
 [rollback](spec/examples/rollback.json)). A blocked report names the
 conflicting keys, the transaction holding them, and ordered next actions. For
 `split` it lists the addresses to move out, so that an agent can ship the rest
-now.
+now. A conflict on a real object names the addresses whose writes claim the
+object, and is reported only where it is not the conflict on one of those
+addresses over again (13.5).
 
 ```yaml
 # .tfbraid/config.yaml — every field is optional

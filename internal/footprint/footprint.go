@@ -33,6 +33,11 @@ type Claim struct {
 	Changed []string `json:"changed,omitempty"`
 	// Reason says where the claim comes from. For humans only.
 	Reason string `json:"reason,omitempty"`
+	// Addresses are the resource instances whose writes make a claim on a
+	// real object. They play no part in a conflict. They are for the report
+	// of the plan that makes the claim, which names the writes that are in
+	// the way, and they are not stored with a reservation.
+	Addresses []string `json:"-"`
 }
 
 // Code classifies a conflict. The values are part of the report format.

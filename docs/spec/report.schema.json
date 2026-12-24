@@ -129,7 +129,11 @@
         "blocking": { "type": "boolean" },
         "message": { "type": "string", "description": "For humans. Agents should branch on code, never on this text." },
         "keys": { "type": "array", "items": { "$ref": "#/$defs/key" } },
-        "addresses": { "type": "array", "items": { "type": "string" } },
+        "addresses": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "The resource instances that the finding is about. For a conflict, those of this change: the addresses that it writes and another transaction holds, and for REAL_RESOURCE the addresses whose writes claim the real object. A REAL_RESOURCE conflict is not reported when another finding has it already as a conflict of the same addresses with the same transaction."
+        },
         "conflicts_with": {
           "type": "array",
           "items": {

@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -164,6 +165,52 @@ func TestFootprintRealKeys(t *testing.T) {
 			t.Errorf("%q", got)
 		}
 	})
+}
+
+// A claim on a real object says which writes make it, for the report of a
+// conflict (13.5): every one of them, whatever the order of the plan. Claims
+// on addresses and on what is read say nothing of the kind.
+func TestFootprintRealKeysNameTheirWrites(t *testing.T) {
+	update := change("t.group", values(attrs{"id": "g-1", "input": "g"}), values(attrs{"id": "g-1", "input": "g2"}))
+	// A second address for the object of the first: both claim it for writing.
+	twin := change("t.new_group", values(attrs{"id": "g-1"}), values(attrs{"id": "g-1", "name": "n"}))
+	rules := []*tfjson.ResourceChange{create("t.rule", attrs{"input": "g-1"}), create("t.other", attrs{"input": "g-1"})}
+	for _, final := range [][]*tfjson.ResourceChange{
+		{update, twin, rules[0], rules[1]}, {rules[1], twin, rules[0], update},
+	} {
+		res, err := Footprint(realInput(t, groupPolicy, final...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]string{}
+		for _, c := range res.Claims {
+			if strings.HasPrefix(string(c.Key), "real:") {
+				got[string(c.Mode)+" "+string(c.Key)] = strings.Join(c.Addresses, " ")
+			} else if c.Addresses != nil {
+				t.Errorf("%s %s names the writes %q", c.Mode, c.Key, c.Addresses)
+			}
+		}
+		want := map[string]string{
+			"w real:test/t/g-1":    "t.group t.new_group",
+			"c real:test/t/g-1":    "t.other t.rule",
+			"c real:test/t/g":      "t.group",
+			"c real:test/t/g2":     "t.group",
+			"w real:test/t/name=n": "t.new_group",
+		}
+		if len(got) != len(want) {
+			t.Errorf("claims %q, want %q", got, want)
+		}
+		for key, addresses := range want {
+			if got[key] != addresses {
+				t.Errorf("%s is the claim of %q, want %q", key, got[key], addresses)
+			}
+		}
+	}
+	// They are not part of what a coordinator stores.
+	doc, err := json.Marshal(footprint.Claim{Key: "real:test/t/g-1", Mode: footprint.Write, Addresses: []string{"t.group"}})
+	if err != nil || strings.Contains(string(doc), "t.group") {
+		t.Errorf("%s, %v", doc, err)
+	}
 }
 
 // A value that the plan does not know needs no key only if nothing but the

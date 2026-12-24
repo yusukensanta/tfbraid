@@ -757,20 +757,33 @@ type claimSet map[claimID]footprint.Claim
 // extent.
 func (s claimSet) write(key footprint.Key, changed []string, reason string) {
 	id := claimID{key, footprint.Write}
-	if old, ok := s[id]; ok {
+	old, ok := s[id]
+	if ok {
 		changed, reason = nil, old.Reason+"; "+reason
 	}
-	s[id] = footprint.Claim{Key: key, Mode: footprint.Write, Changed: changed, Reason: reason}
+	s[id] = footprint.Claim{Key: key, Mode: footprint.Write, Changed: changed, Reason: reason, Addresses: old.Addresses}
 }
 
 // add adds a claim in any mode. A second read or shared change of one key
-// says nothing new.
+// says nothing new but the address of the write that makes it, which the
+// claim keeps beside those that it has.
 func (s claimSet) add(c footprint.Claim) {
+	id := claimID{c.Key, c.Mode}
+	old, ok := s[id]
 	if c.Mode == footprint.Write {
 		s.write(c.Key, c.Changed, c.Reason)
-	} else if _, ok := s[claimID{c.Key, c.Mode}]; !ok {
-		s[claimID{c.Key, c.Mode}] = c
+	} else if !ok {
+		s[id] = c
 	}
+	merged := s[id]
+	merged.Addresses = slices.Clone(old.Addresses)
+	for _, address := range c.Addresses {
+		if !slices.Contains(merged.Addresses, address) {
+			merged.Addresses = append(merged.Addresses, address)
+		}
+	}
+	slices.Sort(merged.Addresses)
+	s[id] = merged
 }
 
 func (s claimSet) sorted() []footprint.Claim {

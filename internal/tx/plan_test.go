@@ -241,7 +241,7 @@ func TestPlan(t *testing.T) {
 		"local d":      "",                          //
 		"moved d":      "EXCLUSIVE_CHANGE",          // A9
 		"nothing a":    "",                          //
-		"delete e":     "REAL_RESOURCE WRITE_WRITE", // one address is also one real object, by its ID
+		"delete e":     "REAL_RESOURCE WRITE_WRITE", // one address is also one real object, by its ID; a report has one finding for the two
 		"file d":       "",                          //
 	} {
 		x, y, _ := strings.Cut(pair, " ")
@@ -342,15 +342,14 @@ func TestPlanForecast(t *testing.T) {
 		t.Errorf("an unrelated change is blocked: %+v", rep.Findings)
 	}
 	rep := f.plan("ad", c)
-	// Two findings: the address, and the real object behind it, which the
-	// change claims by its ID (13.5).
-	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 2 {
+	// One finding, for the address. Both changes also claim the real object
+	// behind it, by its ID (13.5), and that conflict says nothing new: it is
+	// between the same two writes, and it ends with the other.
+	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 {
 		t.Fatalf("%+v", rep)
 	}
-	if object := rep.Findings[1]; object.Code != "REAL_RESOURCE" || len(object.Keys) != 1 || object.Keys[0].Mode != "w" ||
-		!strings.HasPrefix(object.Keys[0].Key, "real:terraform/terraform_data/") || len(object.Addresses) != 0 ||
-		len(object.NextActions) != 1 || object.NextActions[0].Action != "wait" {
-		t.Errorf("the finding on the real object: %+v", object)
+	if id := "real:terraform/terraform_data/" + f.id("d"); !has(rep, "w", id) || !has(free, "w", id) {
+		t.Errorf("both changes must still claim the real object %s: %+v", id, rep.Footprint)
 	}
 	finding := rep.Findings[0]
 	want := report.Finding{
