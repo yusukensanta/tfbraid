@@ -15,11 +15,11 @@ the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/
 
 | Version | You can | State |
 |---|---|---|
-| [v0.1.0](#v010-first-release) | plan, apply, land, and recover changes in parallel; conflicts by address, symbol, and file | built, not released |
-| [v0.2.0](#v020-conflicts-on-real-resources) | rely on conflicts being found on real objects, such as two rules of one security group | built for AWS, not released |
-| [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is built, the rates are not; not released |
-| [v0.4.0](#v040-rollback) | roll a transaction back | built, not released |
-| [v0.5.0](#v050-workflow-and-configuration) | configure by file, apply on merge, approve in the pull request; start faster | the config file is built, the rest is planned |
+| [v0.1.0](#v010-first-release) | plan, apply, land, and recover changes in parallel; conflicts by address, symbol, and file | in v0.1.0 |
+| [v0.2.0](#v020-conflicts-on-real-resources) | rely on conflicts being found on real objects, such as two rules of one security group | built for AWS; in v0.1.0 |
+| [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0, the rates are not built |
+| [v0.4.0](#v040-rollback) | roll a transaction back | in v0.1.0 |
+| [v0.5.0](#v050-workflow-and-configuration) | configure by file, apply on merge, approve in the pull request; start faster | the config file is in v0.1.0, the rest is planned |
 | [v0.6.0](#v060-more-clouds-and-coordinators) | use GCP and Azure, and a coordinator in GCS, Azure Blob, or Postgres | planned |
 | [v0.7.0](#v070-observation) | observe what plans read and refuse writes to what others hold | planned |
 | [v1.0.0](#v100-stable) | upgrade without changes to workflows, reports, or the coordinator | planned |
@@ -29,10 +29,10 @@ the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/
 Changes that neither touch nor depend on the same things are planned, applied,
 landed, and recovered in parallel against one state.
 
-Nothing is released yet, and work went on past this list while the trial on a
-real account was prepared: much of v0.2.0 to v0.5.0 below is built. The first
-tag carries all that is built by then. The versions stay as the order in which
-the parts were planned, and as the list of what each part still lacks.
+Work went on past this list while the trial on a real account was prepared, so
+the release v0.1.0 carries much of v0.2.0 to v0.5.0 below as well
+([notes](docs/releases/v0.1.0.md)). The versions stay as the order in which the
+parts were planned, and as the list of what each part still lacks.
 
 Built:
 - [x] Footprints from plan differences and configuration symbols; whole-state

@@ -84,7 +84,7 @@ git push origin v0.1.0
 ```
 
 It creates a GitHub release with binaries for Linux, macOS, and Windows on amd64
-and arm64, their checksums, and generated notes, and pushes the image
+and arm64, their checksums, and notes, and pushes the image
 `ghcr.io/yusukensanta/tfbraid` for amd64 and arm64 with the tags `X.Y.Z`, `X.Y`,
 and `latest`. Binaries and image carry a signed record of where they were built,
 which `gh attestation verify` checks.
@@ -95,7 +95,10 @@ workflow builds everything and publishes nothing.
 The image has no engine in it. Which engine and version to use is the user's
 choice, and Terraform's licence does not allow everyone to pass it on.
 
-No release has been made yet, so the publishing steps have not run.
+The notes of a release are the file `docs/releases/vX.Y.Z.md` at the tag, if
+there is one, and are made from the pull requests otherwise. Write the file
+before the tag: what the release does, what it was tried with, and what it does
+not do yet.
 
 ## Security
 
