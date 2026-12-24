@@ -897,8 +897,8 @@ anything from it, and the registry does not know it.
 - **Fields:** an ID, which is a ULID of the time when the run ended; the ID of
   the transaction, which the registry does not know if the run was refused; the
   kind of the transaction; the kind of the actor, not the name; when the run
-  began and ended; how long it waited in the queue, which is zero for a run
-  without `-wait`; how often it planned again because its plan was stale; the
+  began and ended; how long it waited in the queue, from the first refusal until
+  the way was free or it gave up, which is zero for a run without `-wait`; how often it planned again because its plan was stale; the
   outcome; how long all its plans and the apply of the engine took; and the
   number of claims and of writes. No address, key, pull request, branch,
   commit, or name (13.10). The coordinator refuses anything else in the fields

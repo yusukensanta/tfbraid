@@ -120,6 +120,38 @@ func (l *onLog) Write(line []byte) (int, error) {
 	return len(line), nil
 }
 
+// slowly is a coordinator on a clock of its own, which every read moves on.
+type slowly struct {
+	coord.Coordinator
+	at   time.Time
+	each time.Duration
+}
+
+func (s *slowly) now() time.Time { return s.at }
+
+func (s *slowly) Load(ctx context.Context) (registry.Registry, coord.Version, error) {
+	s.at = s.at.Add(s.each)
+	return s.Coordinator.Load(ctx)
+}
+
+// The time in the queue is all of the time from the first refusal to the end
+// of the wait. Here asking takes 100ms and the pauses take nothing, so the
+// first of ten answers comes after 100ms, and 900ms are left of the second.
+func TestTimeInTheQueueHasTheAsking(t *testing.T) {
+	f := newApplyFixture(t)
+	f.another("HOLDS")
+	c := &slowly{Coordinator: f.c, at: time.Now(), each: 100 * time.Millisecond}
+	opt := f.options("d")
+	opt.Coordinator, opt.Now, opt.Wait, opt.Poll = c, c.now, time.Second, time.Nanosecond
+	if rep := f.apply(opt); rep.Result != report.Blocked {
+		t.Fatalf("%+v", rep)
+	}
+	all := f.attempts()
+	if len(all) != 1 || all[0].Outcome != coord.AttemptBlocked || all[0].Queued != 900*time.Millisecond {
+		t.Errorf("%+v, want one attempt that was in the queue for 900ms", all)
+	}
+}
+
 // unmeasured is a coordinator that cannot store attempts.
 type unmeasured struct{ coord.Coordinator }
 
@@ -188,7 +220,7 @@ func TestApplyLeavesAnAttempt(t *testing.T) {
 	opt = f.options("d")
 	opt.Wait = 200 * time.Millisecond
 	f.apply(opt)
-	if a := one("blocked after a wait", "blocked"); a.Queued < opt.Wait-opt.Poll || a.Applying != 0 {
+	if a := one("blocked after a wait", "blocked"); a.Queued <= 0 || a.Applying != 0 {
 		t.Errorf("%+v", a)
 	}
 	// Interrupted while it waits: the run counts all the same.

@@ -159,7 +159,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		if decision.Outcome != registry.Blocked {
 			break
 		}
-		waited := m.during(&m.a.Queued)
+		if opt.Wait > 0 {
+			m.refused()
+		}
 		wait := time.NewTimer(opt.Poll)
 		if !opt.now().Before(deadline) {
 			wait.Reset(0)
@@ -171,16 +173,16 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			err = ctx.Err()
 		case <-wait.C:
 		}
-		if opt.Wait > 0 {
-			waited()
-		}
 		if err != nil || !opt.now().Before(deadline) {
+			m.unqueued()
 			opt.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
 			rep.Result, rep.Transaction.Status = report.Blocked, "WAITING"
 			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
 			return rep, false, err
 		}
 	}
+	m.unqueued()
+
 	rep.Transaction.ID = tx.ID
 	if decision.Outcome == registry.Stale {
 		if !last {

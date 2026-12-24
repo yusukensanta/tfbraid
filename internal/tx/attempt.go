@@ -19,6 +19,9 @@ type measured struct {
 	// asked says that the run got as far as asking for its reservation, or
 	// was refused for its digest. Only such a run is recorded.
 	asked bool
+	// queued is when another transaction was first in the way, or zero while
+	// the run does not wait.
+	queued time.Time
 }
 
 func (opt PlanOptions) measure() *measured {
@@ -30,6 +33,23 @@ func (opt PlanOptions) measure() *measured {
 func (m *measured) during(sum *time.Duration) (stop func()) {
 	start := m.opt.now()
 	return func() { *sum += max(0, m.opt.now().Sub(start)) }
+}
+
+// refused starts the time in the queue, if it does not run yet. All of the
+// time until the way is free counts, and not only the pauses: with a slow
+// store, asking again takes longer than they do.
+func (m *measured) refused() {
+	if m.queued.IsZero() {
+		m.queued = m.opt.now()
+	}
+}
+
+// unqueued ends the time in the queue, if there was any.
+func (m *measured) unqueued() {
+	if !m.queued.IsZero() {
+		m.a.Queued += max(0, m.opt.now().Sub(m.queued))
+		m.queued = time.Time{}
+	}
 }
 
 // planned notes what is about to be reserved. digest is the approved digest,
@@ -48,6 +68,7 @@ func (m *measured) record(ctx context.Context, rep report.Report, err error) {
 	if !m.asked {
 		return
 	}
+	m.unqueued() // the store failed while the run waited
 	m.a.EndedAt = m.opt.now()
 	if m.a.EndedAt.Before(m.a.BeganAt) {
 		m.a.EndedAt = m.a.BeganAt // the clock was set back
