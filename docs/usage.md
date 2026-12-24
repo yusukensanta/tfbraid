@@ -735,9 +735,8 @@ With `-apply`, reconcile needs credentials that may change resources.
 ## GitHub Actions
 
 The action in this repository installs tfbraid, runs one command, writes the
-report as a comment on the pull request, and gives the result as outputs. It
-builds tfbraid from the commit you pin, which takes about a minute in the first
-use of a job and needs no release. Pin a commit, not a branch:
+report as a comment on the pull request, and gives the result as outputs. Pin a
+full commit, not a branch, and best the commit of a release:
 
 ```yaml
 - uses: yusukensanta/tfbraid@<full commit SHA>
@@ -747,8 +746,30 @@ use of a job and needs no release. Pin a commit, not a branch:
 
 Before it, check out with `fetch-depth: 0`, set up credentials and Terraform or
 OpenTofu, and run `terraform init`. The setup actions may keep their wrapper
-script: tfbraid runs the binary behind it. The action installs Go for its
-build, which replaces a Go version set up earlier in the job.
+script: tfbraid runs the binary behind it.
+
+**Which commit to pin.** The first use in a job installs tfbraid; later uses find
+it there. How it is installed depends on the commit:
+
+- The commit of a release later than v0.1.0: the action downloads the binary of
+  the release, on Linux and macOS runners with amd64 or arm64. This is the fast
+  way, about 5 seconds, and it leaves the Go version of the job alone.
+- Any other commit, v0.1.0, and other runners: the action builds tfbraid from the
+  source at that commit. This takes about 45 seconds and installs Go, which
+  replaces a Go version set up earlier in the job.
+
+This lists the releases. The commit to pin is in the line that ends in `^{}`:
+
+```bash
+git ls-remote --tags https://github.com/yusukensanta/tfbraid
+```
+
+A downloaded binary never runs unverified. The action checks its checksum and,
+with `gh attestation verify`, that the release workflow of this repository built
+it from exactly the commit you pinned, so neither a moved tag nor a replaced file
+can bring in another binary. If a release exists and a step fails, or the runner
+has no `gh`, the download is deleted, a warning says which step it was, and the
+action builds from source at the pinned commit.
 
 | Input | For | Meaning |
 |---|---|---|

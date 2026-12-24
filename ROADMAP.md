@@ -121,7 +121,7 @@ Less to set up and less to wait for in CI.
 - [ ] Merge the pull request after the apply; `apply_on: merge`
       ([#34](https://github.com/yusukensanta/tfbraid/issues/34))
 - [ ] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36))
-- [ ] Action: download the release binary instead of building
+- [x] Action: download the release binary instead of building
       ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
 - [ ] Cache the plan of the base branch ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
 - [ ] Per-agent audit trail ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
