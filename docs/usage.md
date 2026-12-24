@@ -4,7 +4,7 @@ tfbraid lets several pull requests apply to one Terraform or OpenTofu state at
 the same time, as long as they do not touch or depend on the same things. It
 runs the unmodified `terraform` or `tofu` binary and keeps your backend.
 
-Status: plan, apply, land, status, recover, reconcile, and rollback work.
+Status: plan, apply, land, status, recover, reconcile, rollback, and export work.
 Tested with the built-in `terraform_data` resource on Terraform 1.6 to 1.17 and
 OpenTofu 1.6 to 1.13, and once with the AWS provider against an emulator, not
 yet with a real cloud account; rollback with the built-in resource only. Try it
@@ -74,7 +74,8 @@ branch ──plan──▶ review ──apply──▶ merge ──land
 `tfbraid status` shows who holds or waits for what. `tfbraid reconcile` checks,
 apart from any change, that state, configuration, and resources still agree:
 see [Reconcile](#reconcile). `tfbraid rollback <tx>` undoes a transaction: see
-[Rolling back](#rolling-back).
+[Rolling back](#rolling-back). `tfbraid export` prints how often changes were in
+each other's way: see [Measuring](#measuring).
 
 ## The coordinator
 
@@ -100,7 +101,7 @@ of the root module on the base branch:
 
 "Anything else" includes a bucket or key that comes from `-backend-config` or a
 variable, a `local` backend with a `path`, and a root module that the base
-branch does not have yet. Apply, land, recover, and status then stop and say so;
+branch does not have yet. Apply, land, recover, status, and export then stop and say so;
 plan goes on without a forecast. The S3 coordinator is opened with the region
 and credentials of the environment, not with those of the backend block.
 
@@ -134,7 +135,7 @@ found at the new place: pass the old one, as in the first table, with
 
 On a runner that GitHub hosts, every job is a new machine, so a SQLite
 coordinator would be empty in every job. Apply, land, and recover refuse it
-there, and plan and status warn. If one job runs every tfbraid command, set
+there, and plan, status, and export warn. If one job runs every tfbraid command, set
 `TFBRAID_ALLOW_LOCAL_COORDINATOR=1`.
 
 ## Settings in the repository
@@ -178,8 +179,8 @@ An unknown field or another `version` is an error.
 **The file counts as it is on the base branch.** Plan and apply read it from
 the commit `-base`, never from the pull request or the work tree, so a pull
 request cannot change the checks that apply to itself. A change to the file
-takes effect when it is merged. Land, status, and recover read it from `HEAD`,
-and reconcile from its `-base`, which is `HEAD` unless you say otherwise:
+takes effect when it is merged. Land, status, recover, and export read it from
+`HEAD`, and reconcile from its `-base`, which is `HEAD` unless you say otherwise:
 run them in a checkout of the base branch. One consequence: a pull request that
 changes `coordinator` is applied with the old one, so land it with
 `-coordinator` and the old value.
@@ -732,6 +733,48 @@ base branch. To undo it, change the configuration.
 
 With `-apply`, reconcile needs credentials that may change resources.
 
+## Measuring
+
+```bash
+tfbraid export                                 # JSON, the last 28 days
+tfbraid export -since 72h -format prometheus   # text for Prometheus
+```
+
+This prints, from the log of the coordinator, how often changes were in each
+other's way:
+
+| Rate | Share of |
+|---|---|
+| block | the applies that waited for another transaction or were refused for one |
+| conflict | the applies whose plan was invalidated after it was made: another transaction landed first, or the plan no longer had the approved digest |
+| drift repair | the transactions that landed and that `tfbraid reconcile` later named as the cause of a difference |
+
+Each comes with its numerator and denominator, and is `null` in JSON and absent
+for Prometheus when there was nothing to count. The three are over ordinary
+changes; `kinds` has the same for rollbacks and for repairs, with the number of
+runs by how they ended and by the kind of who asked, and how long they waited,
+planned, and applied ([example](spec/examples/export.json),
+[schema](spec/export.schema.json)). It prints no resource name, pull request,
+person, or ID.
+
+What to know when you read the numbers:
+
+- An apply counts when it asks for its reservation or is refused for its
+  digest. One whose plan fails or changes nothing does not count. A retried job
+  counts each time, and one that was killed is missing.
+- Applies are counted from the version of tfbraid on that records them.
+- The drift repair rate says nothing without `tfbraid reconcile` on a schedule.
+  `not_reconciled` is how many of the landed transactions no run has looked at
+  yet. The cause that reconcile names is the likely one.
+
+`-since` takes hours, minutes, and days (`d`). `-coordinator` and `-dir` are as
+for `tfbraid status`. Export only reads, so read access to the coordinator is
+enough, and it needs no engine. tfbraid sends the numbers nowhere: for
+Prometheus, write them to a file of the textfile collector or push them
+yourself. With SQLite, every tfbraid that uses the file must be at least the
+version that last opened it: this version adds a table, and an older one then
+refuses the file.
+
 ## GitHub Actions
 
 The action in this repository installs tfbraid, runs one command, writes the
@@ -773,7 +816,7 @@ action builds from source at the pinned commit.
 
 | Input | For | Meaning |
 |---|---|---|
-| `command` | all | `plan`, `apply`, `land`, `status`, or `reconcile` |
+| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, or `export` |
 | `working-directory` | all | the root module, default `.` |
 | `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
@@ -791,6 +834,11 @@ action builds from source at the pinned commit.
 Outputs: `result`, `exit-code`, `digest`, `transaction`, `report` (path of the
 JSON), and `comment-file`.
 
+`command: export` gives the numbers of [Measuring](#measuring) for the last 28
+days: the JSON as `report`, and the three rates as a table in the summary of the
+run. It writes no comment. A place for it is after `reconcile` in the scheduled
+workflow below, followed by an upload of the file if you want to keep it.
+
 Files that git ignores and the plan needs, for plan and apply alike:
 
 ```yaml
@@ -806,8 +854,8 @@ The action refuses to run on `pull_request_target`: a plan runs code that the
 pull request chooses, and that event would give it your secrets.
 
 These workflows are examples to adapt. The action itself is tested before every release with
-a local coordinator, for plan, apply, land, status, and a reconcile that finds
-nothing; the workflows below were not run.
+a local coordinator, for plan, apply, land, status, a reconcile that finds
+nothing, and export; the workflows below were not run.
 
 Plan on every push to a pull request:
 

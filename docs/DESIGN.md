@@ -781,8 +781,9 @@ landing directly follows commit.
 [internal/coord/sqlite/schema.sql](../internal/coord/sqlite/schema.sql) is the
 normative schema. Its principles:
 - One `registry` value decides everything; the other tables are history, written
-  in the same database transaction. PLANNED and WAITING hold nothing and are not
-  recorded.
+  in the same database transaction. PLANNED and WAITING hold nothing, so no
+  transaction is recorded in them. What a run that waited or was refused leaves
+  is its attempt, below.
 - Footprint keys, written addresses, digests, and events only. **No attribute
   values**: state can contain any secret, and the log is read more widely.
 - `tx_events` is append-only and written before the action it describes. Two
@@ -886,6 +887,39 @@ an older log is migrated when it is opened. The coordinator stores and returns
 the rows, and refuses a second, different row for a position. `reconcile`
 writes one at the end of every run that is not a dry run (13.9).
 `tx_api_calls` is not written: it needs the proxy of 13.5.
+
+**Attempts.** `attempts` has one record for each run of `apply` that got as far
+as asking for its reservation, or that was refused because its plan did not
+have the approved digest. `rollback` and `reconcile -apply` leave one the same
+way. It is there for the rates of 13.9, because a run that waited, was refused,
+or planned again leaves no other trace. It is history only: nothing decides
+anything from it, and the registry does not know it.
+- **Fields:** an ID, which is a ULID of the time when the run ended; the ID of
+  the transaction, which the registry does not know if the run was refused; the
+  kind of the transaction; the kind of the actor, not the name; when the run
+  began and ended; how long it waited in the queue, which is zero for a run
+  without `-wait`; how often it planned again because its plan was stale; the
+  outcome; how long all its plans and the apply of the engine took; and the
+  number of claims and of writes. No address, key, pull request, branch,
+  commit, or name (13.10). The coordinator refuses anything else in the fields
+  that hold text.
+- **Outcomes:** `committed`; `partial`; `needs_attention`, applied but not
+  committed; `blocked`, another transaction was in the way; `plan_changed`, the
+  digest was not the approved one; `stale`, the run gave up after three plans
+  that were all out of date; `nothing_to_do`, the run planned again and what
+  had landed left nothing to change; and `error`, the run ended in any other
+  way with nothing applied, such as an interrupt in the queue, a lost
+  reservation, or a second plan that failed or no longer merges.
+- **Not recorded:** a run that ended before that point, because its plan
+  failed, is not supported, or changes nothing; and a run without a digest and
+  without `-auto-approve`, such as the first run of a rollback. It asks what
+  there is to approve, and had no approval that could have been invalidated.
+- **Written once**, when the run ends, whatever the result and also after an
+  interrupt. If it cannot be stored, that is a warning and never an error of
+  the run. A process that is killed leaves none.
+
+In SQLite the table came with schema version 5; an older log is migrated when
+it is opened, and has no attempts from before.
 
 ### 13.4 Shared-resource classification
 
@@ -1334,6 +1368,12 @@ type Coordinator interface {
     // Log positions that reconciliation has proven clean (13.9).
     RecordVerification(ctx context.Context, v Verification) error
     Verifications(ctx context.Context) ([]Verification, error)
+    // How each run ended (13.3), for the rates of 13.9.
+    RecordAttempt(ctx context.Context, a Attempt) error
+    Attempts(ctx context.Context, since time.Time) ([]Attempt, error)
+    // Transactions that changed last at since or later, with those that the
+    // registry has forgotten; without claims and inputs.
+    Transactions(ctx context.Context, since time.Time) ([]registry.Tx, error)
     Close() error
 }
 ```
@@ -1366,14 +1406,15 @@ layout gets a version of its own is decided with the format freeze for 1.0:
 | `tx/<id>/record.json` | before a swap that prunes the transaction |
 | `tx/<id>/writes-<epoch>.json` | by whoever holds the transaction at that epoch, as a whole and without a condition: before the apply, after it, and by recover (13.3); `<epoch>` has 20 digits |
 | `verifications/<seq>.json` | once per log position, with `If-None-Match: *`; `<seq>` has 20 digits |
+| `attempts/<id>.json` | once per run, when it ends, with `If-None-Match: *`; `<id>` is a ULID |
 
 - **Lost responses.** An SDK repeats a write whose response was lost, and the
   repetition gets 412 because the first attempt succeeded. Taking that for a
   conflict would leave a reservation that nobody knows they hold. So every write
   carries a random ID, and after a 412 the object is read back to look for it.
   The ID also makes every ETag unique, so an old version never matches again.
-  A verification needs no ID: after a 412 it is read back, and the same
-  content counts as stored. The list of writes has no condition, so its
+  A verification and an attempt need no ID of the write: after a 412 the object
+  is read back, and the same content counts as stored. The list of writes has no condition, so its
   repetition stores the same list again.
 - **Writes and the epoch.** SQLite compares the epoch in the database
   transaction that stores the list. Object storage has no write that depends on
@@ -1389,6 +1430,13 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   the name from before the epoch was part of it, is read as the oldest. All
   processes of a scope must know the new names: an older tfbraid reads and
   writes only the old one.
+- **History.** Attempts are listed from the ULID of the time that is asked for
+  (`StartAfter`), so a long history costs nothing. Transactions come from the
+  registry, and from `record.json` for those that it has forgotten. A position
+  `floor` of 0 says that it has forgotten none, and nothing is listed then.
+  Otherwise `tx/` is listed as a whole, because a transaction that ended lately
+  can have begun, and have its ID, at any time before; only records that were
+  written since a day before the time that is asked for are read.
 - **409.** S3 answers this when writes collide. Nothing was stored and the
   condition may still hold, so the same write is repeated.
 - **Stores that ignore conditions** would void G1. Opening the coordinator sends
@@ -2131,7 +2179,52 @@ These are starting values to be revised with trial data, not measured results.
 This sets the threshold ADR 0002 left open: if the drift repair rate is 1% or
 more over the last 28 days with at least 100 landed transactions, tfbraid
 switches to `mode: strict` and reports it. Strict mode makes `c` behave as `w`
-and unknown types exclusive per type. A person switches it back.
+and unknown types exclusive per type. A person switches it back. None of
+that is built: `tfbraid export` prints the rates and judges nothing.
+
+`tfbraid export` (13.11) computes the rates over a window of time, by default the
+last 28 days, from the attempts, the transactions, and the verifications of 13.3.
+An apply in the table is an attempt: a run that asked for its reservation or was
+refused for its digest. Exactly:
+
+- **Block rate:** attempts that waited in the queue for any time, or ended
+  `blocked` / attempts that ended in the window.
+- **Conflict rate:** attempts that planned again at least once, or ended
+  `stale` or `plan_changed` / attempts that ended in the window. A changed
+  digest counts, because the approved plan was invalidated after planning. It
+  can have another reason than a transaction, such as a new commit on the pull
+  request or a change from outside, so its number is also given on its own,
+  among the outcomes.
+- **Drift repair rate:** transactions that landed in the window and that a
+  verification names as the cause of a difference / transactions that landed in
+  the window. The verification may be of any time, and the transaction may have
+  begun before the window. Every transaction that ended LANDED counts, also one
+  that ended after a partial apply or was taken over by a rollback.
+
+The three are over transactions of kind `change`. The export has the same
+numbers for `rollback` and `repair` apart; the landed repairs include those that
+only brought the state up to date, which cannot cause a difference. A rate
+comes with its numerator and denominator, and there is none, neither 0 nor 1,
+if the denominator is 0. The window begins after its first moment and includes
+its last, so windows that follow each other count nothing twice.
+
+Limits of the rates:
+- A CI job that is retried counts each time, and so does each run of an agent
+  that tries again.
+- A run that was killed is missing (13.3), and so is one whose attempt could
+  not be stored. Runs from before attempts were recorded are missing, too.
+- A run whose first plan fails or does not merge is no attempt and counts for
+  no rate.
+- A cause is what step 6 says it is. One told by position is likely, not
+  proven. Two transactions that wrote one real object under unrelated addresses
+  show as `outside`, so the drift repair rate can be too low exactly where a
+  conflict was missed: read it together with the differences that the reports
+  of reconcile put down to `outside`.
+- A transaction that landed after the last verified position cannot have been
+  named yet. The export says how many of the landed ones these are
+  (`not_reconciled`): without runs of reconcile the rate is 0 and means nothing.
+- `plan_changed` is measured where a digest is given. With `-auto-approve` no
+  plan is approved, and only a new plan after a conflict shows.
 
 ### 13.10 Security
 
@@ -2140,7 +2233,7 @@ and unknown types exclusive per type. A person switches it back.
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
-| Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
+| Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. A private workspace that cannot be deleted is a warning that names it. A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
 | Secrets in a state that is kept when the shared state cannot be written (13.7) | By default no copy is made. One is made only in a directory that the user names, with `-keep-state` or `keep_state`: the place is the user's choice. The file is the whole private state, not encrypted, mode 0600, in a directory made with mode 0700 if it is missing; an encrypted volume is the way to protect it. tfbraid does not encrypt it and uploads it nowhere. `recover -state` removes it when the transaction has ended; a file that is not used that way stays until the user deletes it. The log has keyed digests of it, never its path or content |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
@@ -2158,7 +2251,7 @@ and unknown types exclusive per type. A person switches it back.
 | `tfbraid recover <tx>` | Resolve QUARANTINED |
 | `tfbraid reconcile [-apply]` | Compare configuration, state, and reality; repair the state; with `-apply`, apply the base branch where it differs (13.9) |
 | `tfbraid status [<tx>]` | Active reservations and queue |
-| `tfbraid export` | Metrics ([research.md](research.md)) |
+| `tfbraid export` | The rates of 13.9, as JSON or for Prometheus |
 
 `tfbraid plan` plans the commit `-head` merged into `-base`, in the root module
 `-dir`, which must be initialized because the state is read through its backend.
@@ -2206,6 +2299,31 @@ resource is not as it wants it, and takes `-digest` or `-auto-approve`,
 change resources, and excludes `-dry-run`. `-digest` and `-auto-approve`
 without `-apply` are an error.
 
+`tfbraid export` prints the rates of 13.9 with the numbers behind them to
+standard output. `-format` is `json`, the default, which follows
+[spec/export.schema.json](spec/export.schema.json)
+([example](spec/examples/export.json)), or `prometheus`, the text exposition
+format 0.0.4. `-since` is the window up to now, such as `28d`, the default, or
+`72h`; Go has no unit for days, so `d` is added to what its durations know. It
+finds the coordinator as `status` does, with `-coordinator` and `-dir`, opens it
+read-only, and needs no engine. It is no report, so it has neither `-json` nor
+`-markdown`, and its exit code is 0 or 1.
+- The JSON has the window, the three rates, and for each kind of transaction
+  its rates, the attempts by outcome and by kind of actor, and how long
+  attempts waited, planned, and applied: count, sum, median, and 95th
+  percentile (the smallest duration that at least 95% are not above). Waits
+  are over the attempts that waited, applies over those that started the
+  engine.
+- For Prometheus every metric is a gauge with the prefix `tfbraid_`, in seconds
+  or as a ratio, with the label `kind`: a window moves, so no number only
+  grows. A rate or a percentile of nothing has no sample. No server runs in
+  tfbraid: a file for the textfile collector or a push is up to the user.
+- The sizes of footprints are in the attempts and not in the export.
+
+The action has `command: export`: the output `report` is the JSON of the last
+28 days, and the step summary has the three rates. It writes no comment, since
+the numbers are about no pull request.
+
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 (PARTIAL, QUARANTINED, or a difference that `reconcile` found and does not
 repair), 5 unsupported. `reconcile -apply` is blocked while its repair waits
@@ -2229,7 +2347,7 @@ apart. `CONFIG_DRIFT`
 is a difference that `reconcile` found, and a note on a rollback that is
 applied while the base branch still has the change (13.8).
 
-Every command takes `--json` and prints one report following
+Every command but `export` takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
 (examples: [blocked](spec/examples/blocked.json),
 [reconcile](spec/examples/reconcile.json),
@@ -2263,13 +2381,13 @@ built yet, for the same reason. A link in place of the file is refused.
 **Which commit.** The file is read from a commit with git, never from the work
 tree (13.10). For `plan`, `apply`, and `reconcile` the commit is `-base`. A change to the file
 therefore applies from its merge on, and not to the pull request that makes it.
-`land`, `status`, and `recover` have no base and read `HEAD` of the repository
+`land`, `status`, `export`, and `recover` have no base and read `HEAD` of the repository
 that `-dir` is in: run them in a checkout of the base branch, as `land` needs
 anyway. In a checkout of a pull request they read the file of that pull request.
 A pull request that changes `coordinator` is still applied with the old one, and
 lands with the new one after its merge, where its transaction is not: land it
 with `-coordinator` and the old value. Outside a git repository there is no
-file, and `status` also works without git.
+file, and `status` and `export` also work without git.
 
 **Precedence.** An option, then the environment variable (`TFBRAID_ENGINE`,
 `TFBRAID_COORDINATOR`), then the file, then the default. `auto` is a value at
@@ -2333,8 +2451,8 @@ is missing or not a literal string (partial configuration with
 block, more than one backend block (an override file, or a `.tf` and a `.tofu`
 file), a configuration file that does not parse or is a link, a root module
 that the commit does not have, and a local backend whose state is not in the
-directory of the root module. With none, `apply`, `land`, `recover`, and
-`status` stop and say to set `coordinator`; `plan` goes on without a forecast.
+directory of the root module. With none, `apply`, `land`, `recover`,
+`status`, and `export` stop and say to set `coordinator`; `plan` goes on without a forecast.
 
 **Workspaces.** A workspace has a state of its own, and a coordinator is for
 one state (3.8). So with `auto`, every workspace but `default` gets its own
@@ -2378,7 +2496,8 @@ can see a runner that GitHub hosts (`GITHUB_ACTIONS=true` and
 `RUNNER_ENVIRONMENT=github-hosted`), which is a new machine for every job: a
 SQLite file there is empty in every job, and every check would pass without
 meaning anything. So with a SQLite coordinator, given or derived, `apply`,
-`land`, and `recover` stop there with an error, and `plan` and `status` warn.
+`land`, and `recover` stop there with an error, and `plan`, `status`, and
+`export` warn.
 A workflow that runs every tfbraid command in one job says so with
 `TFBRAID_ALLOW_LOCAL_COORDINATOR=1`. Self-hosted runners and other CI systems
 are not recognized: there the table of section 12 is for the user to follow.
@@ -2398,6 +2517,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |
 | `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover, reconcile, rollback | the above |
 | `internal/report` | JSON report, PR comment | — |
+| `internal/metrics` | the rates of 13.9 from the log, as JSON and for Prometheus; pure | coord, registry |
 | `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); the import ID of a type (13.4); pure | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |
 | `e2e/` | end-to-end test against an AWS emulator | the binary |

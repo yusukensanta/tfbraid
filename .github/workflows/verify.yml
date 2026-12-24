@@ -196,6 +196,13 @@ jobs:
         with:
           command: reconcile
           working-directory: ${{ runner.temp }}/demo
+      # What the calls above left in the log: two applies, of which one was
+      # refused for its digest, and a transaction that landed and that
+      # reconcile found no difference for.
+      - id: export
+        uses: ./
+        with:
+          command: export
       # The binary that the action built, in the same repository and with the
       # same PATH, and nothing but the file to name the engine: tfbraid says on
       # standard error when it goes around a wrapper. Base and head are the
@@ -216,6 +223,9 @@ jobs:
           STATUS_REPORT: ${{ steps.status.outputs.report }}
           RECONCILE: ${{ steps.reconcile.outputs.result }} ${{ steps.reconcile.outputs.exit-code }}
           RECONCILE_REPORT: ${{ steps.reconcile.outputs.report }}
+          EXPORT: ${{ steps.export.outputs.result }} ${{ steps.export.outputs.exit-code }}
+          EXPORT_REPORT: ${{ steps.export.outputs.report }}
+          EXPORT_SUMMARY: ${{ steps.export.outputs.comment-file }}
         run: |
           set -x
           test "$PLAN" = "ok 0"
@@ -226,6 +236,10 @@ jobs:
           test "$RECONCILE" = "ok 0"
           test "$(jq -r '.reconciliation | "\(.checked) \(.drifted) \(.config_differences) \(.skipped) \(.recorded)"' "$RECONCILE_REPORT")" = "1 0 0 0 true"
           test "$(jq '.findings | length' "$RECONCILE_REPORT")" = 0
+          test "$EXPORT" = "ok 0"
+          test "$(jq -c '[.rates.block, .rates.conflict, .rates.drift_repair | "\(.numerator)/\(.denominator)"]' "$EXPORT_REPORT")" = '["0/2","1/2","0/1"]'
+          test "$(jq -c '.kinds.change | [.outcomes.plan_changed, .outcomes.committed, .not_reconciled]' "$EXPORT_REPORT")" = '[1,1,0]'
+          grep '^| Conflict rate: .* | 50% | 1/2 |$' "$EXPORT_SUMMARY"
           cd "$RUNNER_TEMP/demo" && terraform plan -detailed-exitcode -input=false
 
   # The Terraform behaviours the design relies on: 1.6 and the three newest

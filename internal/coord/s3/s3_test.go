@@ -433,6 +433,109 @@ func TestVerificationFromBeforeTheCountsIsRead(t *testing.T) {
 	}
 }
 
+func TestAttemptWithLostResponseIsStoredOnce(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	first, second := coordtest.Attempt(t0, 1), coordtest.Attempt(t0.Add(time.Hour), 1)
+	f.next(".json", loseResponse)
+	if err := c.RecordAttempt(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	f.next(".json", conflict, loseRequest)
+	if err := c.RecordAttempt(ctx, second); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(first.ID + ".json"); n != 2 {
+		t.Errorf("%d attempts at the write, want 2: the SDK no longer repeats, so this test proves nothing", n)
+	}
+	got, err := c.Attempts(ctx, t0)
+	if err != nil || len(got) != 2 || !got[0].Same(first) || !got[1].Same(second) {
+		t.Errorf("attempts = %+v, %v", got, err)
+	}
+	if _, ok := f.objects[prefix+"/attempts/"+first.ID+".json"]; !ok {
+		t.Errorf("the attempt is not where DESIGN.md 13.6 says: %v", f.puts)
+	}
+	// When the store stays out of reach, the caller hears of it.
+	f.next(".json", loseRequest, loseRequest, loseRequest)
+	if err := c.RecordAttempt(ctx, coordtest.Attempt(t0, 3)); err == nil {
+		t.Error("an attempt that was not stored was reported as stored")
+	}
+}
+
+// What is older than the time that is asked for is not even listed.
+func TestAttemptsSkipsALongHistory(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	for i := range 20 {
+		if err := c.RecordAttempt(ctx, coordtest.Attempt(t0.Add(time.Duration(i)*time.Hour), 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := t0.Add(18 * time.Hour)
+	for _, ignore := range []bool{false, true} {
+		f.ignoreStart, f.listed, f.gets = ignore, nil, nil
+		got, err := c.Attempts(ctx, since)
+		if err != nil || len(got) != 2 || !got[0].EndedAt.Equal(since) {
+			t.Errorf("store ignores the start: %t: %+v, %v", ignore, got, err)
+		}
+		if len(f.gets) != 2 || !ignore && len(f.listed) != 2 {
+			t.Errorf("store ignores the start: %t: listed %v, read %v", ignore, f.listed, f.gets)
+		}
+	}
+}
+
+func TestTransactionsReadsOnlyWhatItNeeds(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	end := func(id string, at time.Time) {
+		reserve(t, c, id)
+		update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+			return registry.Advance(reg, id, 1, registry.Aborted, at, registry.DefaultOptions())
+		})
+	}
+	const day = 24 * time.Hour
+	end("OLD", t0.Add(day))
+	end("NEW", t0.Add(30*day))
+	end("KEPT", t0.Add(40*day))
+	ids := func(since time.Time) (out string) {
+		t.Helper()
+		f.listed, f.gets = nil, nil
+		txs, err := c.Transactions(ctx, since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tx := range txs {
+			out += tx.ID + " "
+		}
+		return out
+	}
+	// As long as nothing was forgotten, the registry has all of them.
+	if got := ids(t0); got != "KEPT NEW OLD " || len(f.listed) != 0 || len(f.gets) != 1 {
+		t.Errorf("%s: listed %v, read %v", got, f.listed, f.gets)
+	}
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+		return registry.Prune(reg, t0.Add(35*day)), nil
+	})
+	f.modified = map[string]time.Time{prefix + "/tx/OLD/record.json": t0.Add(day), prefix + "/tx/NEW/record.json": t0.Add(30 * day)}
+	if got := ids(t0); got != "KEPT NEW OLD " {
+		t.Errorf("with forgotten ones: %s", got)
+	}
+	if got := ids(t0.Add(20 * day)); got != "KEPT NEW " || slices.Contains(f.gets, prefix+"/tx/OLD/record.json") {
+		t.Errorf("%s: read %v", got, f.gets)
+	}
+	// A clock of the store that is behind loses nothing.
+	f.modified[prefix+"/tx/NEW/record.json"] = t0.Add(30*day - time.Hour)
+	if got := ids(t0.Add(30 * day)); got != "KEPT NEW " {
+		t.Errorf("with a store whose clock is behind: %s", got)
+	}
+	// A record of a transaction that the registry still has, as after a prune
+	// that failed, does not count twice.
+	f.objects[prefix+"/tx/KEPT/record.json"] = f.objects[prefix+"/tx/NEW/record.json"]
+	if got := ids(t0.Add(20 * day)); got != "KEPT NEW " {
+		t.Errorf("with a record too many: %s", got)
+	}
+}
+
 func TestOpenRefusesStoresWithoutConditions(t *testing.T) {
 	for name, set := range map[string]func(*fake){
 		"If-Match":      func(f *fake) { f.ignoreIfMatch = true },
@@ -476,6 +579,12 @@ func TestReadOnly(t *testing.T) {
 	if err != nil || len(reg.Txs) != 0 || reg.Version != registry.FormatVersion {
 		t.Fatalf("missing coordinator: %+v, %v", reg, err)
 	}
+	if txs, err := ro.Transactions(ctx, time.Time{}); err != nil || len(txs) != 0 {
+		t.Errorf("transactions of a missing coordinator: %+v, %v", txs, err)
+	}
+	if attempts, err := ro.Attempts(ctx, time.Time{}); err != nil || len(attempts) != 0 {
+		t.Errorf("attempts of a missing coordinator: %+v, %v", attempts, err)
+	}
 	// A role that may not write gets no key, and says why.
 	f.denyWrites = true
 	if _, err := ro.DigestKey(ctx); !errors.Is(err, coord.ErrReadOnly) {
@@ -514,6 +623,7 @@ func TestReadOnly(t *testing.T) {
 		"RecordWrites":        ro.RecordWrites(ctx, "A", 1, someWrites),
 		"RecordWrites, empty": ro.RecordWrites(ctx, "missing", 1, nil),
 		"RecordVerification":  ro.RecordVerification(ctx, coord.Verification{Seq: 1, CommitSHA: "c", At: t0}),
+		"RecordAttempt":       ro.RecordAttempt(ctx, coordtest.Attempt(t0, 1)),
 	} {
 		if !errors.Is(err, coord.ErrReadOnly) {
 			t.Errorf("%s: %v", name, err)
@@ -534,6 +644,15 @@ func TestReadOnly(t *testing.T) {
 	}
 	if got, err := ro.Verifications(ctx); err != nil || len(got) != 1 {
 		t.Errorf("Verifications: %+v, %v", got, err)
+	}
+	if err := rw.RecordAttempt(ctx, coordtest.Attempt(t0, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ro.Attempts(ctx, t0); err != nil || len(got) != 1 {
+		t.Errorf("Attempts: %+v, %v", got, err)
+	}
+	if got, err := ro.Transactions(ctx, t0); err != nil || len(got) != 1 {
+		t.Errorf("Transactions: %+v, %v", got, err)
 	}
 }
 

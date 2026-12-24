@@ -32,6 +32,16 @@ func Tx(id, resource string) registry.Tx {
 	}
 }
 
+// Attempt returns a valid attempt that ended at the given time. n tells apart
+// those of one millisecond.
+func Attempt(ended time.Time, n int) coord.Attempt {
+	return coord.Attempt{
+		ID: fmt.Sprintf("%s%016d", coord.IDTime(ended), n), TxID: fmt.Sprintf("%s%016d", coord.IDTime(ended.Add(-time.Minute)), n),
+		Kind: "change", ActorKind: "agent", BeganAt: ended.Add(-time.Minute), EndedAt: ended, Outcome: coord.AttemptCommitted,
+		Queued: 3 * time.Second, Replans: 1, Planning: 20*time.Second + 1, Applying: 5 * time.Second, Claims: 7, Writes: 2,
+	}
+}
+
 // Reserve reserves tx through c and returns the outcome.
 func Reserve(ctx context.Context, c coord.Coordinator, tx registry.Tx, now time.Time) (registry.Outcome, error) {
 	var d registry.Decision
@@ -506,5 +516,141 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 			}
 		}
 		stored()
+	})
+
+	t.Run("attempts", func(t *testing.T) {
+		open := newStore(t)
+		a, b := open(), open()
+		if got, err := a.Attempts(ctx, time.Time{}); err != nil || len(got) != 0 {
+			t.Fatalf("a new store has attempts: %+v, %v", got, err)
+		}
+		day := 24 * time.Hour
+		want := []coord.Attempt{Attempt(t0, 1), Attempt(t0, 2), Attempt(t0.Add(day), 1), Attempt(t0.Add(2*day), 1)}
+		// Every value of the fields that have a few, and no wait and no apply.
+		want[1].Kind, want[1].ActorKind, want[1].Outcome = "rollback", "human", coord.AttemptBlocked
+		want[1].Queued, want[1].Replans, want[1].Planning, want[1].Applying, want[1].Claims, want[1].Writes = 0, 0, 0, 0, 0, 0
+		want[2].Kind, want[2].ActorKind = "repair", "system"
+		for i, outcome := range coord.Outcomes {
+			extra := Attempt(t0.Add(3*day), i)
+			extra.Outcome = outcome
+			want = append(want, extra)
+		}
+		// In whatever order they arrive. Nothing has to be known of the
+		// transaction: one that was refused never was in the registry.
+		for i := range want {
+			check(t, a.RecordAttempt(ctx, want[len(want)-1-i]))
+		}
+		stored := func(since time.Time, want []coord.Attempt) {
+			t.Helper()
+			got, err := b.Attempts(ctx, since)
+			check(t, err)
+			if len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
+				t.Errorf("since %s:\ngot  %+v\nwant %+v", since, got, want)
+			}
+		}
+		stored(time.Time{}, want)
+		stored(t0, want)
+		stored(t0.Add(time.Millisecond), want[2:])
+		stored(t0.Add(day), want[2:])
+		stored(t0.Add(day).In(time.FixedZone("", -7*3600)), want[2:])
+		stored(t0.Add(10*day), nil)
+
+		// The same again, as after a lost answer, is fine. Another one with the
+		// same ID is not.
+		again := want[0]
+		again.BeganAt, again.EndedAt = again.BeganAt.In(time.FixedZone("", 3600)), again.EndedAt.In(time.FixedZone("", 3600))
+		check(t, b.RecordAttempt(ctx, again))
+		again.Outcome = coord.AttemptError
+		if err := b.RecordAttempt(ctx, again); err == nil {
+			t.Error("a second attempt with one ID was accepted")
+		}
+		for name, change := range map[string]func(*coord.Attempt){
+			"no ID":                     func(a *coord.Attempt) { a.ID = "" },
+			"a name as ID":              func(a *coord.Attempt) { a.ID = "aws_instance.web" },
+			"the ID of another time":    func(a *coord.Attempt) { a.EndedAt = a.EndedAt.Add(time.Second) },
+			"an address as transaction": func(a *coord.Attempt) { a.TxID = "aws_instance.web" },
+			"a pull request as kind":    func(a *coord.Attempt) { a.Kind = "o/r#1" },
+			"a named actor":             func(a *coord.Attempt) { a.ActorKind = "agent:claude" },
+			"outcome":                   func(a *coord.Attempt) { a.Outcome = "fine" },
+			"no beginning":              func(a *coord.Attempt) { a.BeganAt = time.Time{} },
+			"an end before the start":   func(a *coord.Attempt) { a.BeganAt = a.EndedAt.Add(time.Second) },
+			"a negative wait":           func(a *coord.Attempt) { a.Queued = -1 },
+			"a negative count":          func(a *coord.Attempt) { a.Writes = -1 },
+		} {
+			a9 := Attempt(t0.Add(9*day), 1)
+			change(&a9)
+			if err := a.RecordAttempt(ctx, a9); err == nil {
+				t.Errorf("%s: an attempt that is not valid was recorded", name)
+			}
+		}
+		stored(time.Time{}, want)
+		// No decision reads them.
+		if reg, _, err := b.Load(ctx); err != nil || !reflect.DeepEqual(reg, registry.New()) {
+			t.Errorf("attempts changed the registry: %+v, %v", reg, err)
+		}
+	})
+
+	t.Run("transactions", func(t *testing.T) {
+		open := newStore(t)
+		a, b := open(), open()
+		if got, err := b.Transactions(ctx, time.Time{}); err != nil || len(got) != 0 {
+			t.Fatalf("a new store has transactions: %+v, %v", got, err)
+		}
+		for _, id := range []string{"C", "A", "D", "B"} {
+			reserve(t, a, Tx(id, "t."+id))
+		}
+		land := func(id string, at time.Time) {
+			t.Helper()
+			for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed, registry.Landed} {
+				_, err := coord.Update(ctx, a, func(reg registry.Registry) (registry.Registry, error) {
+					return registry.Advance(reg, id, 1, to, at, registry.DefaultOptions())
+				})
+				check(t, err)
+			}
+		}
+		// Within one second, with and without a fraction: as texts, these times
+		// have another order than as times.
+		second := t0.Truncate(time.Second).Add(time.Hour)
+		land("A", second)
+		land("B", second.Add(500*time.Millisecond))
+		land("C", second.Add(time.Hour))
+		reg, _, err := a.Load(ctx)
+		check(t, err)
+		known := map[string]registry.Tx{}
+		for _, tx := range reg.Txs {
+			known[tx.ID] = coord.History(tx)
+		}
+		if known["A"].Claims != nil || known["A"].PRRef == "" || known["B"].ReleasedSeq != 4 {
+			t.Fatalf("%+v", known)
+		}
+		stored := func(since time.Time, ids ...string) {
+			t.Helper()
+			got, err := b.Transactions(ctx, since)
+			check(t, err)
+			var want []registry.Tx
+			for _, id := range ids {
+				want = append(want, known[id])
+			}
+			if len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
+				t.Errorf("since %s:\ngot  %+v\nwant %+v", since, got, want)
+			}
+		}
+		// The same whether the registry still knows them or not.
+		for range 2 {
+			stored(time.Time{}, "A", "B", "C", "D")
+			stored(t0, "A", "B", "C", "D")
+			// By the last change, not by when they began: all four began before.
+			stored(second, "A", "B", "C")
+			stored(second.Add(time.Millisecond), "B", "C")
+			stored(second.Add(501*time.Millisecond), "C")
+			stored(second.Add(2 * time.Hour))
+			_, err := coord.Update(ctx, a, func(reg registry.Registry) (registry.Registry, error) {
+				return registry.Prune(reg, second.Add(time.Minute)), nil
+			})
+			check(t, err)
+			if reg, _, err := a.Load(ctx); err != nil || len(reg.Txs) != 2 {
+				t.Fatalf("not pruned: %+v, %v", reg.Txs, err)
+			}
+		}
 	})
 }

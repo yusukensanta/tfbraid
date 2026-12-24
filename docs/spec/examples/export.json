@@ -1,0 +1,189 @@
+{
+  "schema_version": "1",
+  "window": {
+    "from": "2026-11-26T03:00:00Z",
+    "to": "2026-12-24T03:00:00Z",
+    "seconds": 2419200
+  },
+  "rates": {
+    "block": {
+      "numerator": 4,
+      "denominator": 10,
+      "rate": 0.4
+    },
+    "conflict": {
+      "numerator": 3,
+      "denominator": 10,
+      "rate": 0.3
+    },
+    "drift_repair": {
+      "numerator": 1,
+      "denominator": 4,
+      "rate": 0.25
+    }
+  },
+  "kinds": {
+    "change": {
+      "rates": {
+        "block": {
+          "numerator": 4,
+          "denominator": 10,
+          "rate": 0.4
+        },
+        "conflict": {
+          "numerator": 3,
+          "denominator": 10,
+          "rate": 0.3
+        },
+        "drift_repair": {
+          "numerator": 1,
+          "denominator": 4,
+          "rate": 0.25
+        }
+      },
+      "attempts": 10,
+      "outcomes": {
+        "blocked": 2,
+        "committed": 3,
+        "error": 1,
+        "needs_attention": 1,
+        "nothing_to_do": 0,
+        "partial": 1,
+        "plan_changed": 1,
+        "stale": 1
+      },
+      "actors": {
+        "agent": 7,
+        "human": 3,
+        "system": 0
+      },
+      "queue_seconds": {
+        "count": 3,
+        "sum": 1170,
+        "median": 240,
+        "p95": 900
+      },
+      "plan_seconds": {
+        "count": 10,
+        "sum": 261.5,
+        "median": 20,
+        "p95": 60
+      },
+      "apply_seconds": {
+        "count": 5,
+        "sum": 217.25,
+        "median": 30,
+        "p95": 90
+      },
+      "not_reconciled": 1
+    },
+    "repair": {
+      "rates": {
+        "block": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1
+        },
+        "conflict": {
+          "numerator": 0,
+          "denominator": 1,
+          "rate": 0
+        },
+        "drift_repair": {
+          "numerator": 1,
+          "denominator": 1,
+          "rate": 1
+        }
+      },
+      "attempts": 1,
+      "outcomes": {
+        "blocked": 1,
+        "committed": 0,
+        "error": 0,
+        "needs_attention": 0,
+        "nothing_to_do": 0,
+        "partial": 0,
+        "plan_changed": 0,
+        "stale": 0
+      },
+      "actors": {
+        "agent": 0,
+        "human": 0,
+        "system": 1
+      },
+      "queue_seconds": {
+        "count": 0,
+        "sum": 0,
+        "median": null,
+        "p95": null
+      },
+      "plan_seconds": {
+        "count": 1,
+        "sum": 20,
+        "median": 20,
+        "p95": 20
+      },
+      "apply_seconds": {
+        "count": 0,
+        "sum": 0,
+        "median": null,
+        "p95": null
+      },
+      "not_reconciled": 0
+    },
+    "rollback": {
+      "rates": {
+        "block": {
+          "numerator": 0,
+          "denominator": 1,
+          "rate": 0
+        },
+        "conflict": {
+          "numerator": 0,
+          "denominator": 1,
+          "rate": 0
+        },
+        "drift_repair": {
+          "numerator": 0,
+          "denominator": 1,
+          "rate": 0
+        }
+      },
+      "attempts": 1,
+      "outcomes": {
+        "blocked": 0,
+        "committed": 1,
+        "error": 0,
+        "needs_attention": 0,
+        "nothing_to_do": 0,
+        "partial": 0,
+        "plan_changed": 0,
+        "stale": 0
+      },
+      "actors": {
+        "agent": 0,
+        "human": 1,
+        "system": 0
+      },
+      "queue_seconds": {
+        "count": 0,
+        "sum": 0,
+        "median": null,
+        "p95": null
+      },
+      "plan_seconds": {
+        "count": 1,
+        "sum": 20,
+        "median": 20,
+        "p95": 20
+      },
+      "apply_seconds": {
+        "count": 1,
+        "sum": 8,
+        "median": 8,
+        "p95": 8
+      },
+      "not_reconciled": 0
+    }
+  }
+}

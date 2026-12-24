@@ -46,6 +46,14 @@ type command struct {
 }
 
 func newCommand(name, usage string, stdout, stderr io.Writer) *command {
+	c := bareCommand(name, usage, stdout, stderr)
+	c.asJSON = c.flags.Bool("json", false, "print the report as JSON (docs/spec/report.schema.json)")
+	c.markdown = c.flags.String("markdown", "", "also write the report as a pull request comment to `file`")
+	return c
+}
+
+// bareCommand is a command without the options for a report.
+func bareCommand(name, usage string, stdout, stderr io.Writer) *command {
 	c := &command{name: name, flags: flag.NewFlagSet("tfbraid "+name, flag.ContinueOnError), stdout: stdout, stderr: stderr}
 	c.flags.SetOutput(stderr)
 	c.flags.Usage = func() {
@@ -54,8 +62,6 @@ func newCommand(name, usage string, stdout, stderr io.Writer) *command {
 	}
 	c.where = c.flags.String("coordinator", "",
 		"where transactions are registered: s3://bucket/prefix or sqlite:`path` (default: $TFBRAID_COORDINATOR, else "+config.Path+" of the base branch, else beside the state)")
-	c.asJSON = c.flags.Bool("json", false, "print the report as JSON (docs/spec/report.schema.json)")
-	c.markdown = c.flags.String("markdown", "", "also write the report as a pull request comment to `file`")
 	return c
 }
 
@@ -112,8 +118,8 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	switch {
 	case errors.Is(err, config.ErrNoRepository):
 		// Nothing to read. A command that needs the repository says so itself.
-	case c.name == "status" && errors.Is(err, exec.ErrNotFound):
-		// status needs git for nothing else.
+	case c.onlyReads() && errors.Is(err, exec.ErrNotFound):
+		// These need git for nothing else.
 	case err != nil:
 		return err
 	}
@@ -149,7 +155,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	}
 	if err := config.CheckRunner(set.Coordinator, os.Getenv); err != nil {
 		// A plan and a list reserve nothing, so they only mislead.
-		if c.name != "plan" && c.name != "status" {
+		if c.name != "plan" && !c.onlyReads() {
 			return err
 		}
 		fmt.Fprintf(c.stderr, "tfbraid %s: warning: %v\n", c.name, err)
@@ -180,6 +186,9 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	}
 	return nil
 }
+
+// onlyReads reports whether the command does nothing but read the coordinator.
+func (c *command) onlyReads() bool { return c.name == "status" || c.name == "export" }
 
 func defaultEngine(binary string) string {
 	if binary != "" {

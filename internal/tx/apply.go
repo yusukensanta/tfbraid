@@ -73,6 +73,7 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	if opt.Poll == 0 {
 		opt.Poll = 5 * time.Second
 	}
+	m := opt.measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
 	if err != nil {
 		return report.Report{}, fmt.Errorf("read the coordinator: %w", err)
@@ -85,24 +86,28 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	id := cmpOr(opt.TxID, newID(opt.now()))
 	opt.retry = opt.TxID // the plan keeps what that transaction wrote before
 	for attempt := 1; ; attempt++ {
-		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale)
+		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale, m)
 		if !stale {
+			m.record(ctx, rep, err)
 			return rep, err
 		}
+		m.a.Replans++
 		opt.logf("a transaction that conflicts with this one landed meanwhile: planning again")
 	}
 }
 
 // attempt is one run from plan to commit. It returns stale if the plan has to
 // be made again on a newer state.
-func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last bool) (rep report.Report, stale bool, err error) {
+func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last bool, m *measured) (rep report.Report, stale bool, err error) {
 	c := opt.Coordinator
 	tmp, err := os.MkdirTemp("", "tfbraid-")
 	if err != nil {
 		return rep, false, err
 	}
 	defer removeWorkspace(tmp, opt.logf)
+	made := m.during(&m.a.Planning)
 	p, err := prepare(ctx, opt.PlanOptions, tmp, "apply")
+	made()
 	rep = p.rep
 	if err != nil || rep.Result != report.OK {
 		return rep, false, err
@@ -116,7 +121,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	rep.Transaction = &report.Transaction{
 		ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", PRRef: tx.PRRef, BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
 	}
-	if !opt.AutoApprove && tx.PlanDigest != opt.Digest {
+	approved := opt.AutoApprove || tx.PlanDigest == opt.Digest
+	m.planned(tx, len(p.found.Writes), opt.Digest, approved)
+	if !approved {
 		rep.Result = report.Blocked
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}},
@@ -152,6 +159,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		if decision.Outcome != registry.Blocked {
 			break
 		}
+		waited := m.during(&m.a.Queued)
 		wait := time.NewTimer(opt.Poll)
 		if !opt.now().Before(deadline) {
 			wait.Reset(0)
@@ -162,6 +170,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		case <-ctx.Done():
 			err = ctx.Err()
 		case <-wait.C:
+		}
+		if opt.Wait > 0 {
+			waited()
 		}
 		if err != nil || !opt.now().Before(deadline) {
 			opt.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
@@ -212,6 +223,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	var applyErr error
 	if p.planFile != "" {
 		opt.logf("applying %d changes as transaction %s", len(p.found.Writes), tx.ID)
+		applied := m.during(&m.a.Applying)
 		applyErr = p.head.Apply(ctx, p.planFile, func(e engine.ApplyEvent) {
 			if e.Type == "apply_errored" {
 				failed = append(failed, e.Address)
@@ -223,6 +235,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			}
 			crash("apply:" + e.Type + ":" + e.Action)
 		})
+		applied()
 	}
 	crash("apply:applied")
 	if opt.died != nil {

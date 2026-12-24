@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yusukensanta/tfbraid/blob/main/docs/spec/export.schema.json",
+  "title": "tfbraid export",
+  "description": "Output of tfbraid export -format json: how often changes blocked each other over a time. DESIGN.md 13.9 defines every number. It holds counts and times only, and no name, address, or ID. Consumers must ignore unknown properties.",
+  "type": "object",
+  "required": ["schema_version", "window", "rates", "kinds"],
+  "properties": {
+    "schema_version": { "const": "1" },
+    "window": {
+      "type": "object",
+      "description": "What happened after from, up to and including to, is counted.",
+      "required": ["from", "to", "seconds"],
+      "properties": {
+        "from": { "type": "string", "format": "date-time" },
+        "to": { "type": "string", "format": "date-time" },
+        "seconds": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "rates": { "$ref": "#/$defs/rates", "description": "The rates of 13.9: over transactions of kind change." },
+    "kinds": {
+      "type": "object",
+      "description": "The numbers for each kind of transaction.",
+      "required": ["change", "rollback", "repair"],
+      "properties": {
+        "change": { "$ref": "#/$defs/kind" },
+        "rollback": { "$ref": "#/$defs/kind" },
+        "repair": { "$ref": "#/$defs/kind" }
+      }
+    }
+  },
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 },
+    "rates": {
+      "type": "object",
+      "required": ["block", "conflict", "drift_repair"],
+      "properties": {
+        "block": { "$ref": "#/$defs/rate", "description": "Attempts that waited for another transaction or were refused for one / attempts." },
+        "conflict": {
+          "$ref": "#/$defs/rate",
+          "description": "Attempts whose plan was invalidated after it was made / attempts. Outcome plan_changed is among them and can have another reason than a transaction."
+        },
+        "drift_repair": { "$ref": "#/$defs/rate", "description": "Landed transactions that reconcile put a difference down to / landed transactions." }
+      }
+    },
+    "rate": {
+      "type": "object",
+      "required": ["numerator", "denominator", "rate"],
+      "properties": {
+        "numerator": { "$ref": "#/$defs/count" },
+        "denominator": { "$ref": "#/$defs/count" },
+        "rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "null if the denominator is 0." }
+      },
+      "if": { "properties": { "denominator": { "const": 0 } } },
+      "then": { "properties": { "rate": { "type": "null" } } },
+      "else": { "properties": { "rate": { "type": "number" } } }
+    },
+    "kind": {
+      "type": "object",
+      "required": ["rates", "attempts", "outcomes", "actors", "queue_seconds", "plan_seconds", "apply_seconds", "not_reconciled"],
+      "properties": {
+        "rates": { "$ref": "#/$defs/rates" },
+        "attempts": { "$ref": "#/$defs/count", "description": "Runs that asked for a reservation or were refused for their digest." },
+        "outcomes": {
+          "type": "object",
+          "description": "Attempts by how they ended.",
+          "required": ["committed", "partial", "needs_attention", "blocked", "plan_changed", "stale", "nothing_to_do", "error"],
+          "additionalProperties": { "$ref": "#/$defs/count" }
+        },
+        "actors": {
+          "type": "object",
+          "description": "Attempts by the kind of who asked.",
+          "required": ["human", "agent", "system"],
+          "additionalProperties": { "$ref": "#/$defs/count" }
+        },
+        "queue_seconds": { "$ref": "#/$defs/durations", "description": "How long attempts waited for other transactions, of those that waited." },
+        "plan_seconds": { "$ref": "#/$defs/durations", "description": "How long all plans of an attempt took." },
+        "apply_seconds": { "$ref": "#/$defs/durations", "description": "How long the apply of the engine took, of attempts that started it." },
+        "not_reconciled": {
+          "$ref": "#/$defs/count",
+          "description": "Landed transactions that reconcile has not looked at yet, so that no difference can have been put down to them."
+        }
+      }
+    },
+    "durations": {
+      "type": "object",
+      "required": ["count", "sum", "median", "p95"],
+      "properties": {
+        "count": { "$ref": "#/$defs/count" },
+        "sum": { "type": "number", "minimum": 0 },
+        "median": { "type": ["number", "null"], "minimum": 0 },
+        "p95": { "type": ["number", "null"], "minimum": 0, "description": "The smallest one that at least 95% are not above." }
+      },
+      "if": { "properties": { "count": { "const": 0 } } },
+      "then": { "properties": { "sum": { "const": 0 }, "median": { "type": "null" }, "p95": { "type": "null" } } },
+      "else": { "properties": { "median": { "type": "number" }, "p95": { "type": "number" } } }
+    }
+  }
+}

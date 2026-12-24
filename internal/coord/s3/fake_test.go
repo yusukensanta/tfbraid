@@ -41,6 +41,10 @@ type fake struct {
 	ignoreIfMatch, ignoreNoneMatch bool
 	denyWrites                     bool // answer every PUT with 403
 	pageSize                       int
+	modified                       map[string]time.Time // LastModified of listed objects, for those that have one
+	ignoreStart                    bool                 // list from the beginning whatever StartAfter says
+	listed                         []string             // keys that were listed
+	gets                           []string             // keys that were read
 }
 
 func etagOf(body []byte) string {
@@ -68,6 +72,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet:
 		f.mu.Lock()
 		object, ok := f.objects[key]
+		f.gets = append(f.gets, key)
 		f.mu.Unlock()
 		if !ok {
 			fail(w, 404, "NoSuchKey")
@@ -124,7 +129,10 @@ func (f *fake) put(w http.ResponseWriter, r *http.Request, key string, body []by
 }
 
 func (f *fake) list(w http.ResponseWriter, r *http.Request) {
-	type content struct{ Key string }
+	type content struct {
+		Key          string
+		LastModified string `xml:",omitempty"`
+	}
 	result := struct {
 		XMLName               xml.Name `xml:"ListBucketResult"`
 		IsTruncated           bool
@@ -136,7 +144,7 @@ func (f *fake) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var keys []string
 	for k := range f.objects {
-		if strings.HasPrefix(k, q.Get("prefix")) && k > q.Get("continuation-token") {
+		if strings.HasPrefix(k, q.Get("prefix")) && k > q.Get("continuation-token") && (f.ignoreStart || k > q.Get("start-after")) {
 			keys = append(keys, k)
 		}
 	}
@@ -146,7 +154,12 @@ func (f *fake) list(w http.ResponseWriter, r *http.Request) {
 		result.IsTruncated, result.NextContinuationToken = true, keys[len(keys)-1]
 	}
 	for _, k := range keys {
-		result.Contents = append(result.Contents, content{k})
+		c := content{Key: k}
+		if at, ok := f.modified[k]; ok {
+			c.LastModified = at.UTC().Format(time.RFC3339)
+		}
+		result.Contents = append(result.Contents, c)
+		f.listed = append(f.listed, k)
 	}
 	xml.NewEncoder(w).Encode(result)
 }
