@@ -74,7 +74,7 @@ inputs:
       Defaults to "false" for plan, where it is a forecast, and "true" otherwise.
     default: ""
   github-token:
-    description: Token for the comment.
+    description: Token for the comment, and to read the attestation of a release of tfbraid.
     default: ${{ github.token }}
 
 outputs:
@@ -100,15 +100,27 @@ outputs:
 runs:
   using: composite
   steps:
-    # tfbraid is built from the commit that the workflow pins, so the binary is
-    # exactly the reviewed source. A second use in the same job finds it built.
+    # What is trusted is the commit that the workflow pins. If it is the commit of
+    # a release, action/install.sh downloads the binary and proves that it was
+    # built from that commit; otherwise it is built here. A second use in the
+    # same job finds it in place.
     - id: binary
       shell: bash
       run: |
         dir="$RUNNER_TEMP/tfbraid-bin"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         if [ -x "$dir/tfbraid" ]; then echo "built=true" >> "$GITHUB_OUTPUT"; fi
-    - if: steps.binary.outputs.built != 'true'
+    - id: release
+      if: steps.binary.outputs.built != 'true'
+      shell: bash
+      env:
+        BIN_DIR: ${{ steps.binary.outputs.dir }}
+        ACTION_REPOSITORY: ${{ github.action_repository }}
+        ACTION_REF: ${{ github.action_ref }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: '"$GITHUB_ACTION_PATH/action/install.sh"'
+    # Only for a build: it replaces the Go version of the job.
+    - if: steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ github.action_path }}/go.mod
@@ -116,7 +128,7 @@ runs:
         # setup-go does not look. Executables are not cached either: a cache
         # that someone else can fill is a way into a job with cloud credentials.
         cache: false
-    - if: steps.binary.outputs.built != 'true'
+    - if: steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       shell: bash
       env:
         CGO_ENABLED: "0"

@@ -487,11 +487,36 @@ account are required in any of the three.
 
 ### Distribution
 - GitHub Action: `yusukensanta/tfbraid`, at the root of this repository, for
-  one-step CI adoption. It builds tfbraid from the commit that the workflow pins
+  one-step CI adoption. It runs tfbraid as of the commit that the workflow pins:
+  the binary of a release if the commit has one, else a build from source (below)
 - `go install github.com/yusukensanta/tfbraid/cmd/tfbraid@latest`
 - Release binaries for Linux/macOS/Windows and the Docker image
   `ghcr.io/yusukensanta/tfbraid`, built by a tag. The image has no engine (7)
 - Homebrew tap as a later convenience
+
+**The binary of the action.** What is trusted is the pinned commit, because its
+source is what the user reviewed. `action/install.sh` looks for a tag `vX.Y.Z`
+that points at this commit (a tag as the pin stands for its commit), downloads
+the archive for the runner, and installs the binary only if all of this holds:
+
+1. the archive has the SHA-256 that `checksums.txt` of the release gives;
+2. `gh attestation verify` proves that `release.yml` of the action's repository
+   built it on a GitHub-hosted runner, from the pinned commit and for this tag;
+3. the binary, which is the only file unpacked, says that it is of this version.
+
+The commit in the second check is what makes a moved tag or a replaced release
+file harmless. The binary runs for the first time in the third check, and gets
+its final place after it, by a rename: whatever is at that place is run.
+
+In every other case nothing is installed and the action builds from source at
+the pinned commit. That is as safe, so an outage of the signing service stops no
+apply. It is a plain line in the log if there is nothing to download: a commit
+or branch without a release, a tag whose release has no `checksums.txt` (HTTP
+404: not published yet, or a fork), a local action, another server than
+github.com, or a system other than Linux and macOS on amd64 and arm64. It is a
+warning that names the step if one failed, `gh` missing on the runner included.
+Executables are never put into a cache: one that someone else can fill is a way
+into a job with cloud credentials.
 
 Adoption target: from zero to first parallel plan in under 1 minute using
 the GitHub Action or Docker image, with no state migration. `tfbraid plan` needs

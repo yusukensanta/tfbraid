@@ -73,7 +73,8 @@ jobs:
   # The action, called the way a user calls it, on a small repository of its
   # own: plan, apply what was planned, merge, land, reconcile. The engine is
   # named by .tfbraid/config.yaml of the base branch; one call names it by the
-  # input.
+  # input. A local action has no commit, so these calls build from source; the
+  # download of a release is tested by its script, with a release that exists.
   action:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -81,6 +82,40 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: release
+        name: Install the binary of the release v0.1.0
+        env:
+          BIN_DIR: ${{ runner.temp }}/release-bin
+          ACTION_REPOSITORY: yusukensanta/tfbraid
+          ACTION_REF: 4ffdc1a40946940c3cc4d4a17da3f322fad5c3ec
+          GH_TOKEN: ${{ github.token }}
+        run: time action/install.sh
+      - name: It was verified and installed, so the action would not set up Go
+        env:
+          INSTALLED: ${{ steps.release.outputs.installed }}
+        run: |
+          test "$INSTALLED" = true
+          test "$("$RUNNER_TEMP/release-bin/tfbraid" version)" = "tfbraid v0.1.0"
+      # The flags of action/install.sh. The first call shows that the second is
+      # refused for its commit, which is the one before, and for nothing else.
+      - name: The attestation is refused for another commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILT_FROM: 4ffdc1a40946940c3cc4d4a17da3f322fad5c3ec
+          ANOTHER: fd04b18c48cb64b2ca89a97e43077d31543810af
+        run: |
+          archive="$RUNNER_TEMP/tfbraid_0.1.0_linux_amd64.tar.gz"
+          curl -fsSL -o "$archive" https://github.com/yusukensanta/tfbraid/releases/download/v0.1.0/tfbraid_0.1.0_linux_amd64.tar.gz
+          verify() {
+            gh attestation verify "$archive" --hostname github.com --repo yusukensanta/tfbraid \
+              --signer-workflow yusukensanta/tfbraid/.github/workflows/release.yml \
+              --source-digest "$1" --source-ref refs/tags/v0.1.0 --deny-self-hosted-runners
+          }
+          verify "$BUILT_FROM"
+          if verify "$ANOTHER"; then
+            echo "::error::an attestation was accepted for a commit it is not of"
+            exit 1
+          fi
       # With its wrapper, as most workflows have it: tfbraid must go around it.
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
       - name: Make a repository with a change
