@@ -651,7 +651,7 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 					t.Errorf("transaction %s:\ngot  %+v, %v\nwant %+v", id, got, err, want)
 				}
 			}
-			for _, id := range []string{"E", ""} {
+			for _, id := range []string{"E", "", "../tx/A", "A/record.json", "A B"} {
 				if got, err := b.Transaction(ctx, id); !errors.Is(err, registry.ErrNotFound) {
 					t.Errorf("transaction %q: %+v, %v, want ErrNotFound", id, got, err)
 				}

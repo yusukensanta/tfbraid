@@ -65,6 +65,8 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "IncompleteBody")
 	case bucket != "bucket":
 		fail(w, 404, "NoSuchBucket")
+	case strings.Contains(key, "//") || strings.Contains("/"+key+"/", "/../"):
+		fail(w, 400, "InvalidArgument") // as RustFS does
 	case r.Method == http.MethodPut:
 		f.put(w, r, key, body)
 	case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2":

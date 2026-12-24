@@ -469,7 +469,9 @@ func (s *store) exists(ctx context.Context, txID string) error {
 }
 
 // transaction returns a transaction as the registry has it, or, for one that
-// the registry has forgotten, its final record.
+// the registry has forgotten, its final record. A person may have typed the ID,
+// and it becomes a part of a key: what cannot be one is not asked for, as a
+// store answers it with an error of its own.
 func (s *store) transaction(ctx context.Context, txID string) (registry.Tx, error) {
 	env, _, err := s.registry(ctx)
 	if err != nil {
@@ -478,11 +480,21 @@ func (s *store) transaction(ctx context.Context, txID string) (registry.Tx, erro
 	if tx, ok := env.Registry.Find(txID); ok {
 		return tx, nil
 	}
+	if !isID(txID) {
+		return registry.Tx{}, fmt.Errorf("transaction %q: %w", txID, registry.ErrNotFound)
+	}
 	var tx registry.Tx
 	if _, err := s.getJSON(ctx, recordKey(txID), &tx); err != nil {
 		return registry.Tx{}, fmt.Errorf("transaction %s: %w", txID, err)
 	}
 	return tx, nil
+}
+
+// isID reports whether a text has the form of an ID: letters and digits.
+func isID(id string) bool {
+	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {
+		return (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z')
+	})
 }
 
 // list returns the keys that start with prefix, in order and without s.prefix.
