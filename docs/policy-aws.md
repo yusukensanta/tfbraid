@@ -13,6 +13,12 @@ against the schema of hashicorp/aws 6.75.0 by a test. The rules take effect
 where tfbraid derives the keys of real objects from a plan (DESIGN.md 13.5);
 the table at the top of [DESIGN.md](DESIGN.md) says whether that is built.
 
+With another version of the provider a type can lack an attribute that its
+rule names. A change of a resource of that type then takes the whole state
+for itself, and the plan carries a note, `EXCLUSIVE_CHANGE`, that names the
+type and the attribute. A rule for the type in `.tfbraid/policy.yaml` that
+fits the provider in use ends it ([Changing a rule](#changing-a-rule)).
+
 ## How to read the tables
 
 Every write claims the object itself, exclusively. The tables do not repeat

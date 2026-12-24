@@ -2,6 +2,7 @@ package discover
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -461,6 +462,62 @@ func TestFootprintRealKeysSensitive(t *testing.T) {
 	}
 	if got := res.Claims[0].Reason; got != "t.other: input is sensitive, and keys are published, and 1 more" {
 		t.Errorf("reason = %q", got)
+	}
+}
+
+// A rule that names what the planned objects of its type do not have: the
+// change takes the whole state, as before, and the result says which rule
+// and attribute, once, for every write that it was found for (13.5).
+func TestFootprintUnfitRules(t *testing.T) {
+	const policy = `
+version: 1
+rules:
+  - type: t
+    touches:
+      - { attribute: input, as: t, mode: c }
+      - { attribute: parent_id, as: t, mode: c }
+    natural_key: [title]
+  - type: u
+    touches:
+      - { attribute: input, as: t, mode: c }
+`
+	rule, other := create("t.rule", attrs{"input": "g-1"}), create("t.other", attrs{"input": "g-1"})
+	fits := create("u.alias", attrs{"input": "g-1"})
+	res, err := Footprint(realInput(t, policy, rule, fits, other))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Claims[0].Key != footprint.All || !strings.Contains(res.Claims[0].Reason, "is named by the policy, and the planned object does not fit that path") {
+		t.Fatalf("claims = %+v, want the whole state because the rule does not fit", res.Claims)
+	}
+	want := []Unfit{
+		{Type: "t", Attribute: "parent_id", Addresses: []string{"t.other", "t.rule"}},
+		{Type: "t", Attribute: "title", Addresses: []string{"t.other", "t.rule"}},
+	}
+	if !reflect.DeepEqual(res.Unfit, want) {
+		t.Errorf("unfit = %+v, want %+v", res.Unfit, want)
+	}
+
+	for name, in := range map[string]Input{
+		"a policy that fits":          realInput(t, groupPolicy, rule, other),
+		"no policy":                   realInput(t, "", rule),
+		"a value that is not known":   realInput(t, groupPolicy, create("t.new_rule", nil, "input")),
+		"only a type whose rule fits": realInput(t, policy, fits),
+	} {
+		res, err := Footprint(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Unfit != nil {
+			t.Errorf("%s: unfit = %+v", name, res.Unfit)
+		}
+	}
+	// A change that is exclusive for a reason of its own is not looked at:
+	// its reason is told already, and the rule is found once that is gone.
+	in := realInput(t, policy, rule)
+	in.Delta.Exclusive = "provider block changed"
+	if res, err := Footprint(in); err != nil || res.Unfit != nil || res.Claims[0].Reason != "provider block changed" {
+		t.Errorf("%+v, %v", res, err)
 	}
 }
 

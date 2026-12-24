@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -80,19 +81,41 @@ func Scope(provider string) string {
 // change must hold the whole state. It says why, and names the address and
 // the attribute, never a value.
 func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
-	scope := Scope(c.Provider)
-	if scope == "" || c.Type == "" {
-		return nil, c.Address + ": the plan does not name the provider or the type of the resource"
+	k := p.derive(c)
+	if k.exclusive != "" {
+		return nil, k.exclusive
+	}
+	return k.claims, ""
+}
+
+// Unfit returns the attribute paths that the rule of the write's type names
+// and that the planned object does not fit: it has no such attribute, or has
+// there what cannot name an object. Each is a reason for which Keys gives the
+// write no keys (DESIGN.md 13.5). The usual cause is a provider whose schema
+// is not the one that the rule was written for, or a mistyped rule. Sorted,
+// and empty for a write whose rule fits.
+func (p *Policy) Unfit(c Change) []string {
+	unfit := p.derive(c).unfit
+	slices.Sort(unfit)
+	return slices.Compact(unfit)
+}
+
+// derive makes the keys of one write, or finds why there are none.
+func (p *Policy) derive(c Change) keys {
+	k := keys{change: c, scope: Scope(c.Provider), policy: p}
+	if k.scope == "" || c.Type == "" {
+		k.exclusive = c.Address + ": the plan does not name the provider or the type of the resource"
+		return k
 	}
 	rule, _ := p.Rule(c.Type)
-	k := keys{change: c, scope: scope, policy: p}
 	// Every type that a key of this write is made under, before any key is
 	// made: one that has no single name gives no key at all.
 	for _, typ := range append([]string{c.Type}, touched(rule)...) {
 		if _, ok := p.Kind(typ); !ok {
 			named, _ := p.Rule(typ)
-			return nil, fmt.Sprintf("%s: the policy says that %s is the same as %s, which is itself the same as another type; "+
+			k.exclusive = fmt.Sprintf("%s: the policy says that %s is the same as %s, which is itself the same as another type; "+
 				"same_as must name a type whose rule has no same_as", c.Address, typ, named.SameAs)
+			return k
 		}
 	}
 	for _, s := range []side{
@@ -116,10 +139,7 @@ func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
 			k.domain(s, rule.NaturalKey, c.Type, Self, true, "natural key of "+c.Address)
 		}
 	}
-	if k.exclusive != "" {
-		return nil, k.exclusive
-	}
-	return k.claims, ""
+	return k
 }
 
 // touched returns the types that the entries of a rule name with `as`.
@@ -158,6 +178,8 @@ type keys struct {
 	policy    *Policy
 	claims    []footprint.Claim
 	exclusive string // the first reason why no keys can stand for the write
+	// unfit are the paths of the rule that the planned object does not fit.
+	unfit []string
 }
 
 // add claims the object id of the type typ. The key is made under the type
@@ -183,6 +205,12 @@ func (k *keys) add(typ, id string, mode footprint.Mode, reason string) {
 func (k *keys) fail(attribute, why string) {
 	if k.exclusive == "" {
 		k.exclusive = fmt.Sprintf("%s: %s %s", k.change.Address, attribute, why)
+	}
+	if why == whyAbsent || why == whyShape || why == whyNotOne {
+		// The rule and the object disagree, which no other plan of the
+		// same resource would mend: worth telling apart from a value that
+		// this one plan does not show.
+		k.unfit = append(k.unfit, attribute)
 	}
 }
 
@@ -276,12 +304,16 @@ func (k *keys) unknown(attribute string) {
 // fills in there can be an object that exists, such as the default network.
 func (k *keys) domain(s side, attributes []string, typ string, mode footprint.Mode, natural bool, reason string) {
 	found := make([]looked, len(attributes))
+	absent := false
 	for i, attribute := range attributes {
 		found[i] = s.look(attribute)
 		if found[i].state == isAbsent {
-			k.fail(attribute, whyAbsent)
-			return
+			k.fail(attribute, whyAbsent) // every such part, for Unfit
+			absent = true
 		}
+	}
+	if absent {
+		return
 	}
 	parts := make([]string, len(attributes))
 	for i, attribute := range attributes {

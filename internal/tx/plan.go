@@ -339,6 +339,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	for _, c := range found.Claims {
 		rep.Footprint = append(rep.Footprint, report.Key{Key: string(c.Key), Mode: string(c.Mode), Reason: c.Reason})
 	}
+	rep.Findings = append(rep.Findings, unfitRules(found.Unfit)...)
 	if len(read) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
@@ -589,6 +590,33 @@ var messages = map[footprint.Code]string{
 	footprint.RealResource:    "Another transaction changes the same real object.",
 	footprint.ExclusiveChange: "One of the transactions needs the whole state for itself.",
 	footprint.OpaqueEffect:    "Both transactions run a provisioner, an external program, or an action. No plan shows what these change, so they run one at a time.",
+}
+
+// unfitRules turns the places where the policy does not fit the planned
+// objects into notes, one for each rule and attribute. The change holds the
+// whole state because of them (13.5), and its footprint gives one address
+// and attribute as the reason. The note says what that reason does not: that
+// it is no accident of this plan, that every change of the type is exclusive
+// until the rule or the provider changes, and where to look.
+//
+// It blocks nothing, and it has no next action: no step that tfbraid knows
+// of mends a rule. The type and the attribute in the text are names from the
+// policy of the base branch, which is read with a pattern for each
+// (verify.Parse), and from no value of a resource.
+func unfitRules(unfit []discover.Unfit) []report.Finding {
+	var out []report.Finding
+	for _, u := range unfit {
+		out = append(out, report.Finding{
+			Code: string(footprint.ExclusiveChange), Addresses: u.Addresses,
+			Keys: []report.Key{{Key: string(footprint.All), Mode: string(footprint.Write)}},
+			Message: fmt.Sprintf("The rule of the policy for the type %s names the attribute %s, and the planned objects of that type "+
+				"do not have it, or have something there that names no object. tfbraid cannot tell what a change of such an object touches, "+
+				"so this change takes the whole state for itself, as will every change of a resource of the type. "+
+				"Look at the rule, in %s or among the built-in rules, and at the version of the provider: "+
+				"an older or newer provider can lack an attribute that the rule was written for.", u.Type, u.Attribute, policyFile),
+		})
+	}
+	return out
 }
 
 // forecast turns a refused reservation into findings, one for each kind of

@@ -6,7 +6,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -229,5 +231,41 @@ func TestForecastIsTheExample(t *testing.T) {
 	got := forecast(refused(t, mine, theirs), example.Writes)
 	if a, b := must(json.Marshal(got)), must(json.Marshal(example.Findings)); string(a) != string(b) {
 		t.Errorf("forecast gives\n%s\nand docs/spec/examples/blocked.json shows\n%s", a, b)
+	}
+}
+
+// The note for a rule that does not fit the objects of its type: one for
+// each rule and attribute, not blocking, and without a value in it.
+func TestUnfitRules(t *testing.T) {
+	if got := unfitRules(nil); got != nil {
+		t.Errorf("%+v", got)
+	}
+	got := unfitRules([]discover.Unfit{
+		{Type: "aws_lb_listener", Attribute: "load_balancer_arn", Addresses: []string{"aws_lb_listener.a", "aws_lb_listener.b"}},
+		{Type: "aws_s3_bucket", Attribute: "bucket", Addresses: []string{"aws_s3_bucket.logs"}},
+	})
+	if len(got) != 2 {
+		t.Fatalf("%+v", got)
+	}
+	want := report.Finding{
+		Code: "EXCLUSIVE_CHANGE", Blocking: false, Message: got[0].Message,
+		Keys: []report.Key{{Key: "*", Mode: "w"}}, Addresses: []string{"aws_lb_listener.a", "aws_lb_listener.b"},
+	}
+	if a, b := must(json.Marshal(got[0])), must(json.Marshal(want)); string(a) != string(b) {
+		t.Errorf("finding = %s\n     want %s", a, b)
+	}
+	for _, part := range []string{"aws_lb_listener", "load_balancer_arn", "whole state", "every change", policyFile, "built-in rules", "version of the provider"} {
+		if !strings.Contains(got[0].Message, part) {
+			t.Errorf("the message does not say %q: %s", part, got[0].Message)
+		}
+	}
+	if !strings.Contains(got[1].Message, "aws_s3_bucket names the attribute bucket") || strings.Contains(got[1].Message, "aws_lb") {
+		t.Errorf("the second note: %s", got[1].Message)
+	}
+	// In the comment of a pull request it reads as a note.
+	rep := report.New("plan", time.Now())
+	rep.Findings = got
+	if md := rep.Markdown(); !strings.Contains(md, "**Note: EXCLUSIVE_CHANGE.**") || !strings.Contains(md, "- `aws_lb_listener.b`") || strings.Contains(md, "Blocked") {
+		t.Errorf("comment: %s", md)
 	}
 }

@@ -273,9 +273,18 @@ When a rule names a value that the plan cannot give, the change takes the
 whole state for itself, and the reason is on the key `*` of the footprint. That
 happens when the value is sensitive, when the type has no such attribute, and
 when the value is not known before the apply, unless it comes only from
-resources that the same pull request creates or replaces. A rule that names an attribute
-which is often computed makes many changes exclusive: name the attributes that
-the configuration sets.
+resources that the same pull request creates or replaces. A rule that names
+an attribute which is often computed makes many changes exclusive: name the
+attributes that the configuration sets.
+
+A rule that names an attribute which the type does not have is another
+matter: every change of a resource of that type then takes the whole state.
+It happens with a mistyped rule, and with a provider that is older or newer
+than the rule was written for. The plan says so in a note with the code
+`EXCLUSIVE_CHANGE`, which names the type and the attribute; it shows in the
+comment of the pull request as "Note". Correct the rule, or replace a
+built-in rule by one of your own for the type, or change the version of the
+provider.
 
 ## Rules to keep
 

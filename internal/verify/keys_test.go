@@ -539,7 +539,63 @@ func TestKeysWithARuleThatDoesNotFit(t *testing.T) {
 			if !strings.Contains(exclusive, tt.want) || claims != nil {
 				t.Errorf("exclusive = %q with %d claims, want %q and none", exclusive, len(claims), tt.want)
 			}
+			// Unfit names the attribute of the reason, by itself.
+			_, attribute, _ := strings.Cut(tt.want, ": ")
+			attribute, _, _ = strings.Cut(attribute, " ")
+			if got := mustParse(t, testPolicy).Unfit(tt.change); !slices.Equal(got, []string{attribute}) {
+				t.Errorf("Unfit = %q, want %q", got, attribute)
+			}
 		})
+	}
+}
+
+// Unfit tells a rule that does not fit the objects of its type from a value
+// that one plan does not show. Only the first is a matter of the rule.
+func TestUnfit(t *testing.T) {
+	policy := mustParse(t, testPolicy)
+	record := func(after object) Change {
+		return Change{Address: "aws_record.r", Type: "aws_record", Provider: awsProvider, After: after, AfterUnknown: object{"id": true}}
+	}
+	for _, tt := range []struct {
+		name   string
+		change Change
+		want   []string
+	}{
+		{"the rule fits", rule(object{"group_id": "sg-1"}, object{"id": true}), nil},
+		{"a parent that is not set", rule(object{"group_id": nil}, object{}), nil},
+		{"no rule for the type", Change{Address: "aws_x.a", Type: "aws_x", Provider: awsProvider, After: object{"name": "n"}}, nil},
+		{"a value that the plan does not know", rule(object{}, object{"id": true, "group_id": true}), nil},
+		{"a value that is sensitive", Change{
+			Address: "aws_rule.r", Type: "aws_rule", Provider: awsProvider, After: object{"group_id": "sg-1"}, AfterSensitive: object{"group_id": true},
+		}, nil},
+		{"a plan without a provider", Change{Address: "aws_rule.r", Type: "aws_rule", After: object{"name": "n"}}, nil},
+		{"every part of a domain that is missing, and the parent", record(object{"name": "www"}), []string{"kind", "zone_id"}},
+		{"before and after the change: once", Change{
+			Address: "aws_rule.r", Type: "aws_rule", Provider: awsProvider, Before: object{"id": "r-1"}, After: object{"id": "r-1"},
+		}, []string{"group_id"}},
+		{"a delete", Change{Address: "aws_rule.r", Type: "aws_rule", Provider: awsProvider, Before: object{"id": "r-1"}}, []string{"group_id"}},
+		{"several entries of a rule", Change{
+			Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider, After: object{"net": "x"},
+		}, []string{"group_ids", "net.0.subnet_id"}},
+		// What cannot be used and what does not fit, in one write: the
+		// reason is the first, and Unfit still names the second.
+		{"beside a value that is not known", Change{
+			Address: "aws_instance.i", Type: "aws_instance", Provider: awsProvider, After: object{"net": "x"}, AfterUnknown: object{"group_ids": true},
+		}, []string{"net.0.subnet_id"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := policy.Unfit(tt.change)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("Unfit = %q, want %q", got, tt.want)
+			}
+			// Whatever is unfit leaves the write without keys.
+			if claims, exclusive := policy.Keys(tt.change); len(got) > 0 && (exclusive == "" || claims != nil) {
+				t.Errorf("unfit %q, and Keys gives %d claims", got, len(claims))
+			}
+		})
+	}
+	if got := (*Policy)(nil).Unfit(rule(object{}, object{})); got != nil {
+		t.Errorf("without a policy: %q", got)
 	}
 }
 

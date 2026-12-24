@@ -126,7 +126,10 @@
           ],
           "description": "From reconcile: STATE_DRIFT, the state was not as the real object, and is repaired unless the run was a dry run. CONFIG_DRIFT, the real object is not as the configuration of the base branch wants it; never repaired by tfbraid itself. NOT_SETTLED, a difference at an address that a transaction holds, waits for, or released during the run; left alone. From rollback: DEPENDENT_TX, later transactions read or wrote what the transaction wrote; conflicts_with lists them, the newest first, which is the order to roll them back in. NOT_REVERSIBLE, writes of the transaction that cannot be undone (result unsupported), or only with a loss that -accept-loss has to name (result blocked). MERGE_CONFLICT, the change cannot be taken out of the base branch; the keys name the files. NOT_RESTORED, not blocking: after the rollback these addresses are not in the state as they were before the transaction, as with an object that was created again and has a new ID. CONFIG_DRIFT, not blocking: the rollback is applied and the base branch still has the change; the next action names the commit that the base branch needs."
         },
-        "blocking": { "type": "boolean" },
+        "blocking": {
+          "type": "boolean",
+          "description": "False for a note: the result of the command does not depend on it. EXCLUSIVE_CHANGE with false, on a plan or an apply: the change takes the whole state because a rule of the policy names an attribute that the planned objects of its type do not have; one finding for each rule and attribute, with the key * and the addresses that it was found for. Every change of the type is exclusive until the rule or the version of the provider changes."
+        },
         "message": { "type": "string", "description": "For humans. Agents should branch on code, never on this text." },
         "keys": { "type": "array", "items": { "$ref": "#/$defs/key" } },
         "addresses": {

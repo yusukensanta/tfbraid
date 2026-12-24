@@ -942,7 +942,8 @@ An attribute path is names joined by dots, with a number for an element of a
 list: `vpc_id`, `vpc_config.0.vpc_id`. A path must fit the planned object of
 the type. If the object has no attribute of that name, or has an object where
 the path ends, the write gets no keys and the change takes the whole state
-(13.5): a mistyped path must not pass for a parent that is not set.
+(13.5): a mistyped path must not pass for a parent that is not set. The plan
+says so in a note that names the type and the attribute.
 
 **The import ID** is for `recover` alone (13.7), which uses it in two ways.
 An object that an apply created is imported by the template of its type
@@ -1122,6 +1123,8 @@ reason that names the address and the attribute, never a value:
   elements are claimed all the same.
 - The planned object does not fit the path of a rule (13.4), or the plan does
   not name the provider of the resource.
+- The rule of the type, or of a type that it touches, has a `same_as` that
+  leads to a type with a `same_as` of its own (13.4).
 
 "Comes only from resources that this plan creates or replaces" is decided
 from the configuration, without evaluating it. tfbraid takes the references
@@ -1161,6 +1164,28 @@ sensitive, the write of the parent has no keys and the change is exclusive
 for that reason. A plan that also deletes an older object of the same
 address, left over from a replacement that did not finish, is not counted
 either.
+
+**A rule that the planned objects do not fit.** The third reason is unlike
+the first two. A value that is sensitive or not known is a matter of one
+plan. A path that the object does not have is a matter of the rule and the
+provider: the rule is mistyped, or it was written for another version of the
+provider, as the built-in rules are for one version of `hashicorp/aws`
+([policy-aws.md](policy-aws.md)). Then every write of the type goes without
+keys, in every plan, and every change that has one takes the whole state.
+That stays as it is: a path that does not fit must not pass for a parent
+that is not set. But the reason on the key `*` names one address and one
+attribute, and reads like an accident of that plan. So the plan report also
+carries a note, a finding that does not block, for each rule and attribute
+that did not fit: `EXCLUSIVE_CHANGE`, with the key `*`, the addresses of the
+writes that it was found for, and a text that names the type and the
+attribute and says where to look, the rule or the version of the provider.
+There is one note for a rule and attribute, however many resources of the
+type the change writes. "Does not fit" is: the object has no attribute of
+that name, the path goes on where the object has a value or ends where it
+has an object, and a value that is neither one value nor a list of values,
+or not one value where several attributes name a domain together. A plan
+that is exclusive for a reason of its own, such as a moved resource, is not
+looked at for this, and gets the note once that reason is gone.
 
 One case is let through, for the natural key only: a part that is unknown
 because the configuration does not set it, as `name` is with `name_prefix`.
@@ -2044,7 +2069,14 @@ transaction without a record of its writes).
 A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
 changed and the plan was made from what they are; and the reason of a `blocked`
-plan, when they kept changing while it was made (13.1 step 5). `CONFIG_DRIFT`
+plan, when they kept changing while it was made (13.1 step 5).
+`EXCLUSIVE_CHANGE` is both as well: the conflict with a transaction that
+holds the whole state, or of a change that holds it with any other; and a
+note on a plan whose change holds the whole state because a rule of the
+policy names an attribute that the planned objects of its type do not have
+(13.5). No new code was added for the note: it says why the change is
+exclusive, which is what the code is about, and `blocking` tells the two
+apart. `CONFIG_DRIFT`
 is a difference that `reconcile` found, and a note on a rollback that is
 applied while the base branch still has the change (13.8).
 

@@ -69,6 +69,20 @@ type Result struct {
 	// head plan without refresh does not: something that the plans read has
 	// changed since they were made.
 	Unforeseen []string
+	// Unfit are the places where the policy and the planned objects
+	// disagree, by resource type and attribute. Each is a reason why the
+	// change holds the whole state (13.5).
+	Unfit []Unfit
+}
+
+// Unfit is an attribute that the rule of a resource type names and that the
+// planned objects of the type do not have, or have as what cannot name an
+// object. Every write of the type then goes without keys, in this plan and
+// in the next one: the rule or the provider must change.
+type Unfit struct {
+	Type, Attribute string
+	// Addresses are the writes of this plan that it was found for, sorted.
+	Addresses []string
 }
 
 // Input is what Footprint works from.
@@ -398,7 +412,7 @@ func Footprint(in Input) (Result, error) {
 	// holds the whole state needs no such claims.
 	whole := in.Delta.Exclusive
 	if whole == "" {
-		whole = realKeys(in, &w, res.Writes, claims)
+		whole, res.Unfit = realKeys(in, &w, res.Writes, claims)
 	}
 	if whole != "" {
 		// The whole state covers every conflict. The addresses are kept beside
@@ -585,18 +599,28 @@ func Stale(res Result) ([]string, error) {
 // realKeys adds the claims on the real objects that the writes touch. If the
 // plan does not tell them for a write, it returns why, and the change must
 // hold the whole state: a missing key would be a conflict that nobody finds.
-func realKeys(in Input, w *walker, writes []Write, claims claimSet) string {
+// Where the reason is that a rule does not fit the objects of its type, it
+// also returns the rule's type and attribute, once for all such writes.
+func realKeys(in Input, w *walker, writes []Write, claims claimSet) (string, []Unfit) {
 	var whole []string
+	unfit := map[[2]string][]string{} // type and attribute -> addresses
 	for _, write := range writes {
-		found, why := in.Policy.Keys(verify.Change{
+		change := verify.Change{
 			Address: write.Address, Type: write.Type, Provider: write.Provider,
 			Before: write.Change.Before, After: write.Change.After, AfterUnknown: write.Change.AfterUnknown,
 			BeforeSensitive: write.Change.BeforeSensitive, AfterSensitive: write.Change.AfterSensitive,
 			OwnCreate: func(attribute string) bool { return w.ownCreate(in.Final, write.Address, attribute) },
 			Generated: func(attribute string) bool { return w.unset(write.Address, attribute) },
-		})
+		}
+		found, why := in.Policy.Keys(change)
 		if why != "" {
 			whole = append(whole, why)
+			for _, attribute := range in.Policy.Unfit(change) {
+				at := [2]string{write.Type, attribute}
+				if !slices.Contains(unfit[at], write.Address) {
+					unfit[at] = append(unfit[at], write.Address)
+				}
+			}
 			continue
 		}
 		for _, c := range found {
@@ -604,14 +628,22 @@ func realKeys(in Input, w *walker, writes []Write, claims claimSet) string {
 		}
 	}
 	if len(whole) == 0 {
-		return ""
+		return "", nil
 	}
+	var rules []Unfit
+	for at, addresses := range unfit {
+		slices.Sort(addresses)
+		rules = append(rules, Unfit{Type: at[0], Attribute: at[1], Addresses: addresses})
+	}
+	slices.SortFunc(rules, func(a, b Unfit) int {
+		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(a.Attribute, b.Attribute))
+	})
 	slices.Sort(whole)
 	whole = slices.Compact(whole)
 	if more := len(whole) - 1; more > 0 {
-		return fmt.Sprintf("%s, and %d more", whole[0], more)
+		return fmt.Sprintf("%s, and %d more", whole[0], more), rules
 	}
-	return whole[0]
+	return whole[0], rules
 }
 
 // unset reports whether the configuration of the resource at address leaves

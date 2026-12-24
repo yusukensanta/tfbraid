@@ -395,6 +395,92 @@ func TestPlanReplacedParent(t *testing.T) {
 	}
 }
 
+// A rule that names an attribute which the planned objects of its type do
+// not have, as with a provider that is older than the rule (DESIGN.md 13.5).
+// The change takes the whole state, which is the safe side, and the report
+// says why in a note: once for the rule and attribute, not once for each
+// resource.
+func TestPlanUnfitRule(t *testing.T) {
+	const policy = `version: 1
+rules:
+  - type: terraform_data
+    touches:
+      - { attribute: input, as: terraform_data, mode: c }
+      - { attribute: group_id, as: terraform_data, mode: c }
+`
+	files := map[string]string{policyFile: policy}
+	for _, name := range []string{"one", "two"} {
+		files[name+".tf"] = data(name, `input = "`+name+`0"`)[name+".tf"]
+	}
+	f := newFixture(t, ".", "", files)
+	f.branch("change", map[string]string{
+		"one.tf":   data("one", `input = "one1"`)["one.tf"],
+		"two.tf":   data("two", `input = "two1"`)["two.tf"],
+		"three.tf": data("three", `input = "three0"`)["three.tf"],
+	})
+	f.branch("nothing", map[string]string{"README.md": "hello"})
+
+	rep := f.plan("change", nil)
+	if rep.Result != report.OK || rep.ExitCode() != 0 || writes(rep) != "one update diff, three create diff, two update diff" {
+		t.Fatalf("%+v", rep)
+	}
+	// As before: the whole state, with one address and attribute as the reason.
+	if !has(rep, "w", "*") || len(realKeys(rep)) != 0 || !strings.Contains(rep.Footprint[0].Reason, "group_id is named by the policy") {
+		t.Errorf("footprint: %+v", rep.Footprint)
+	}
+	if len(rep.Findings) != 1 {
+		t.Fatalf("want one note for the rule and attribute, got %+v", rep.Findings)
+	}
+	note := rep.Findings[0]
+	want := report.Finding{
+		Code: "EXCLUSIVE_CHANGE", Message: note.Message, Keys: []report.Key{{Key: "*", Mode: "w"}},
+		Addresses: []string{"terraform_data.one", "terraform_data.three", "terraform_data.two"},
+	}
+	if got, _ := json.Marshal(note); string(got) != string(must(json.Marshal(want))) {
+		t.Errorf("note = %s\n want %s", got, must(json.Marshal(want)))
+	}
+	if !strings.Contains(note.Message, "terraform_data names the attribute group_id") {
+		t.Errorf("message: %s", note.Message)
+	}
+	if md := rep.Markdown(); strings.Count(md, "**Note: EXCLUSIVE_CHANGE.**") != 1 {
+		t.Errorf("comment: %s", md)
+	}
+	// A change that writes no resource of the type has nothing to say.
+	if rep := f.plan("nothing", nil); rep.Result != report.OK || len(rep.Findings) != 0 || has(rep, "w", "*") {
+		t.Errorf("a change without writes: %+v %+v", rep.Findings, rep.Footprint)
+	}
+
+	// While another change is applied, the plan is blocked by it, and the
+	// note is still there beside the conflict.
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	held := registry.Tx{
+		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#other",
+		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e",
+		Claims: []footprint.Claim{{Key: footprint.Addr("terraform_data.elsewhere"), Mode: footprint.Write}},
+	}
+	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		next, d, err := registry.Reserve(reg, held, false, time.Now(), registry.DefaultOptions())
+		if err == nil && d.Outcome != registry.Granted {
+			t.Fatal(d)
+		}
+		return next, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blocked := f.plan("change", c)
+	if blocked.Result != report.Blocked || len(blocked.Findings) != 2 {
+		t.Fatalf("%+v", blocked.Findings)
+	}
+	if n, b := blocked.Findings[0], blocked.Findings[1]; n.Blocking || n.Code != "EXCLUSIVE_CHANGE" || n.Message != note.Message ||
+		!b.Blocking || b.Code != "EXCLUSIVE_CHANGE" || b.Message != messages[footprint.ExclusiveChange] || len(b.ConflictsWith) != 1 {
+		t.Errorf("the note and the conflict: %+v", blocked.Findings)
+	}
+}
+
 // A pull request that brings a policy file does not get it: the base commit
 // has none, so the built-in rules hold. Without a rule a delete is lossy.
 func TestPlanIgnoresThePolicyOfTheChange(t *testing.T) {
