@@ -581,8 +581,10 @@ type dependent struct {
 // conflicting footprint while x did cannot exist (DESIGN.md 13.2), so what is
 // left came after. Not counted are:
 //   - transactions that were given up, which did nothing;
-//   - the repairs of reconcile, which change no resource: they write to the
-//     state what a real object has become, and build on nothing;
+//   - the repairs of reconcile that change no resource: they write to the
+//     state what a real object has become, and build on nothing. A repair
+//     that applied the base branch (reconcile -apply) wrote resources, and
+//     counts like any transaction;
 //   - a later transaction that a rollback has undone, and that rollback with
 //     it: what the one built on the writes of x, the other took away. A
 //     rollback that is itself undone undoes nothing;
@@ -592,7 +594,7 @@ func dependents(reg registry.Registry, x registry.Tx, probe *footprint.Footprint
 	later, touched := map[string]bool{}, map[string][]string{}
 	for _, tx := range reg.Txs {
 		earlier := tx.Status == registry.Landed && tx.ReleasedSeq <= x.SnapshotSeq
-		if tx.ID == x.ID || tx.ID == self || tx.Status == registry.Aborted || tx.Kind == "repair" || earlier {
+		if tx.ID == x.ID || tx.ID == self || tx.Status == registry.Aborted || refreshOnly(tx) || earlier {
 			continue
 		}
 		later[tx.ID] = true

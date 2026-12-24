@@ -62,6 +62,12 @@ type PlanOptions struct {
 	// retry is the ID of the PARTIAL transaction that an apply was told to
 	// continue. Without it, the PARTIAL transaction of PRRef is the one.
 	retry string
+	// repair are the addresses that reconcile applies the base branch to
+	// (DESIGN.md 13.9, step 4). Base and Head are then the same commit, and
+	// the plans of both change these addresses alike: they belong to the
+	// transaction all the same, as what an earlier attempt wrote belongs to a
+	// retry, and the transaction is of kind repair.
+	repair []string
 }
 
 // Plan computes what a change would write, what its plan depends on, and
@@ -144,8 +150,12 @@ type prepared struct {
 
 // tx returns the transaction to register for p.
 func (p *prepared) tx(opt PlanOptions, id string) registry.Tx {
+	kind := "change"
+	if len(opt.repair) > 0 {
+		kind = "repair"
+	}
 	return registry.Tx{
-		ID: id, Kind: "change", Actor: registry.Actor{Kind: "system", Name: "tfbraid plan"}, PRRef: opt.PRRef,
+		ID: id, Kind: kind, Actor: registry.Actor{Kind: "system", Name: "tfbraid plan"}, PRRef: opt.PRRef,
 		BaseSHA: p.rep.BaseSHA, HeadSHA: p.rep.HeadSHA, Lineage: p.lineage, BaseSerial: p.serial,
 		SnapshotSeq: p.seq, Engine: p.shared.String(), Claims: p.found.Claims, Inputs: inputPaths(opt.Inputs),
 	}
@@ -370,6 +380,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 // was never stored (13.3), is taken by the addresses that it holds for
 // writing: nothing else says what it touched.
 func (opt PlanOptions) earlier(ctx context.Context, reg registry.Registry) ([]string, error) {
+	if len(opt.repair) > 0 {
+		// A repair of the base branch: what is kept is what reconcile found.
+		return opt.repair, nil
+	}
 	id := opt.retry
 	if id == "" && opt.PRRef != "" {
 		for _, old := range reg.Txs {

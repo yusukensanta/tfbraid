@@ -86,7 +86,17 @@ func TestRun(t *testing.T) {
 		{"reconcile help has the base", []string{"reconcile", "-help"}, exitOK, "", "-base"},
 		{"reconcile without a coordinator", []string{"reconcile"}, exitError, "", "-coordinator is required"},
 		{"reconcile with a stray argument", []string{"reconcile", "now"}, exitError, "", `unexpected argument "now"`},
-		{"reconcile with an unknown option", []string{"reconcile", "-auto-approve"}, exitError, "", "not defined: -auto-approve"},
+		{"reconcile with an unknown option", []string{"reconcile", "-head", "x"}, exitError, "", "not defined: -head"},
+		{"reconcile help has the repair", []string{"reconcile", "-help"}, exitOK, "", "-apply"},
+		{"reconcile help has the approval", []string{"reconcile", "-help"}, exitOK, "", "-digest digest"},
+		{"reconcile help has the approval of anything", []string{"reconcile", "-help"}, exitOK, "", "-auto-approve"},
+		{"reconcile help has the actor", []string{"reconcile", "-help"}, exitOK, "", "-actor kind:name"},
+		{"reconcile help has the untested engines", []string{"reconcile", "-help"}, exitOK, "", "-allow-untested-engine"},
+		{"reconcile with an approval of nothing", []string{"reconcile", "-auto-approve"}, exitError, "", "give -apply with them"},
+		{"reconcile with a digest for nothing", []string{"reconcile", "-digest", "sha256:x"}, exitError, "", "give -apply with them"},
+		{"reconcile that applies in a dry run", []string{"reconcile", "-apply", "-dry-run"}, exitError, "", "exclude each other"},
+		{"reconcile with a bad actor", []string{"reconcile", "-apply", "-actor", "claude"}, exitError, "", "want kind:name"},
+		{"reconcile that applies without a coordinator", []string{"reconcile", "-apply", "-auto-approve"}, exitError, "", "-coordinator is required"},
 		{"reconcile failure as JSON", []string{"reconcile", "-json", "-dry-run", "-coordinator", "x://y"}, exitError, `"command": "reconcile"`, "want s3://bucket/prefix"},
 	}
 	for _, tt := range tests {
@@ -220,7 +230,37 @@ git commit -q -a -m change`)
 		!strings.Contains(got, "- `terraform_data.a`") || !strings.Contains(got, "repair config, or apply base") {
 		t.Errorf("reconcile: %s", got)
 	}
+	// The base branch is applied with an approval, as any change is. Without
+	// one, the repair is planned and its digest shown.
+	var repair struct {
+		Result      string
+		Writes      []struct{ Address, Action string }
+		Transaction struct {
+			Kind, Status string
+			PlanDigest   string `json:"plan_digest"`
+		}
+		Reconciliation struct{ Applied int }
+	}
+	if err := json.Unmarshal([]byte(tfbraid(3, "reconcile", "-dir", dir, "-apply", "-json")), &repair); err != nil ||
+		repair.Result != "blocked" || repair.Transaction.Status != "PLANNED" || repair.Transaction.Kind != "repair" ||
+		len(repair.Writes) != 1 || repair.Writes[0].Address != "terraform_data.a" {
+		t.Fatalf("reconcile -apply: %v\n%s", err, stdout.String())
+	}
+	if got := tfbraid(exitOK, "reconcile", "-dir", dir, "-apply", "-digest", repair.Transaction.PlanDigest, "-actor", "agent:test"); !strings.Contains(got, "is LANDED") ||
+		!strings.Contains(got, "**Note: CONFIG_DRIFT.**") || !strings.Contains(got, "| update | `terraform_data.a` |") {
+		t.Errorf("reconcile -apply -digest: %s", got)
+	}
+	sh(`"$TF" plan -detailed-exitcode >/dev/null`)
+	if got := tfbraid(exitOK, "status"); !strings.Contains(got, "No transaction holds") {
+		t.Errorf("status: %s", got)
+	}
+	// And back, with whatever the plan is.
 	sh("git reset -q --hard HEAD~1")
+	if err := json.Unmarshal([]byte(tfbraid(exitOK, "reconcile", "-dir", dir, "-apply", "-auto-approve", "-json")), &repair); err != nil ||
+		repair.Result != "ok" || repair.Transaction.Status != "LANDED" || repair.Reconciliation.Applied != 1 {
+		t.Errorf("reconcile -apply -auto-approve: %v\n%s", err, stdout.String())
+	}
+	sh(`"$TF" plan -detailed-exitcode >/dev/null`)
 	sh("git checkout -q pr")
 
 	stdout.Reset()

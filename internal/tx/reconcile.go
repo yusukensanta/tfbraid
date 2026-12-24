@@ -22,6 +22,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
 // ReconcileOptions says what to compare.
@@ -39,6 +40,17 @@ type ReconcileOptions struct {
 	// DryRun reports what a run would do. Nothing is reserved, written to the
 	// state, or recorded.
 	DryRun bool
+	// Apply makes the real resources follow the base branch where the two
+	// differ (DESIGN.md 13.9, step 4): one transaction of kind repair applies
+	// those differences, on the word of Actor and with the approval of any
+	// apply. Digest is the digest of its plan that was approved, and
+	// AutoApprove applies whatever the plan is. Without either, the repair is
+	// planned and reported, and nothing of it is reserved or applied.
+	Apply               bool
+	Digest              string
+	AutoApprove         bool
+	Actor               registry.Actor
+	AllowUntestedEngine bool
 	// Registry holds the time limits; the zero value stands for the defaults.
 	Registry registry.Options
 	Now      func() time.Time
@@ -71,18 +83,30 @@ var reconcileActor = registry.Actor{Kind: "system", Name: "tfbraid reconcile"}
 //     read into the shared state. No resource is changed.
 //   - Where the configuration differs from reality, it only reports: that
 //     would change a resource, which is for a person or an agent to decide.
+//     With Apply, and the approval of an apply, it applies the base branch
+//     there, as one more transaction.
+//   - Outputs that read what was compared are brought up to date as at a
+//     landing, where no resource has to change for it.
 //
 // Addresses that a transaction holds, or released after the run began, are
 // left out: what differs there is not settled yet. Each difference is put
-// down to the latest transaction that touched the address since the last
-// verified position of the log, else to a change from outside. At the end
-// the position that was read first is recorded as verified.
+// down to a transaction that touched the address since the last verified
+// position of the log, else to a change from outside. At the end the position
+// that was read first is recorded as verified, with what was found.
 func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error) {
 	plan := PlanOptions{Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log}
 	logf, c := plan.logf, opt.Coordinator
 	rep := report.New("reconcile", plan.now())
-	if c == nil {
+	switch {
+	case c == nil:
 		return rep, errors.New("reconcile needs a coordinator")
+	case opt.Apply && opt.DryRun:
+		return rep, errors.New("-apply and -dry-run exclude each other: a dry run changes nothing")
+	case !opt.Apply && (opt.Digest != "" || opt.AutoApprove):
+		return rep, errors.New("-digest and -auto-approve approve what -apply does, and -apply is not given")
+	}
+	if opt.Actor == (registry.Actor{}) {
+		opt.Actor = reconcileActor
 	}
 	if opt.Registry == (registry.Options{}) {
 		opt.Registry = registry.DefaultOptions()
@@ -211,7 +235,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	skipped := map[string][]report.TxRef{}
-	var drifted, differing []string
+	var compared, drifted, differing []string
 	for _, a := range found.addresses() {
 		d := found[a]
 		holders, err := flying.holders(a)
@@ -222,7 +246,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			skipped[a] = holders
 		case len(holders) > 0:
 		default:
-			summary.Checked++
+			compared = append(compared, a)
 			if d.drift {
 				drifted = append(drifted, a)
 			}
@@ -232,6 +256,12 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		}
 	}
 	summary.Drifted = len(drifted)
+	// What the state had where something differs, for the cause: afterwards
+	// the state has what was read.
+	before, err := digestsBefore(ctx, c, snapshot, union(drifted, differing))
+	if err != nil {
+		return rep, err
+	}
 
 	// State differs from reality: bring the state up to date.
 	var repaired []string
@@ -249,19 +279,48 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			rep.Transaction = &report.Transaction{
 				ID: tx.ID, Kind: tx.Kind, Status: string(tx.Status), BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
 			}
+			summary.StateRepairTx = tx.ID
 		}
 		if err != nil {
 			return rep, err
 		}
 		for a, refs := range refused {
 			skipped[a] = refs
-			summary.Checked--
 		}
 		settled := func(a string) bool { return refused[a] == nil }
 		repaired = filter(drifted, settled)
-		drifted, differing = repaired, filter(differing, settled)
+		compared, drifted, differing = filter(compared, settled), repaired, filter(differing, settled)
 	}
-	summary.Repaired, summary.ConfigDifferences, summary.Skipped = len(repaired), len(differing), len(skipped)
+	summary.Checked, summary.Repaired, summary.ConfigDifferences, summary.Skipped = len(compared), len(repaired), len(differing), len(skipped)
+
+	// Config differs from reality: apply the base branch, if that was asked
+	// for. The state has what is real at these addresses by now.
+	var applied []string
+	var repair report.Report
+	if opt.Apply && len(differing) > 0 {
+		if repair, err = opt.applyBase(ctx, rep.BaseSHA, differing); repair.Transaction != nil {
+			rep.Transaction = repair.Transaction
+		}
+		rep.Writes, rep.Footprint = repair.Writes, repair.Footprint
+		if err != nil {
+			rep.Findings = repair.Findings
+			return rep, err
+		}
+		if ended(repair) && repair.Result == report.OK {
+			wrote := func(a string) bool {
+				return slices.ContainsFunc(repair.Writes, func(w report.Write) bool { return w.Address == a })
+			}
+			applied = filter(differing, wrote)
+		}
+	}
+	summary.Applied = len(applied)
+	left := filter(differing, func(a string) bool { return !slices.Contains(applied, a) })
+
+	// Outputs follow, as at a landing: after a repair, and whenever the plan
+	// showed one that is not as the state has it.
+	if !opt.DryRun && (len(repaired) > 0 || ended(repair) || outputsDiffer(full)) {
+		opt.settleOutputs(ctx, plan, rep.BaseSHA, compared)
+	}
 
 	// Who caused what is left, and what was repaired.
 	var candidates []candidate
@@ -270,7 +329,12 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			return rep, err
 		}
 	}
-	pruned := reg.Floor > last
+	causes := attributeAll(union(drifted, differing), candidates, reg.Floor > last, func(a string) *stateAt {
+		if before == nil {
+			return nil
+		}
+		return &stateAt{digest: before[a], drift: found[a].drift}
+	})
 	stateDrift := report.Finding{
 		Code:    "STATE_DRIFT",
 		Message: "The state did not have these resources as they really are. It is up to date now; no resource was changed.",
@@ -280,18 +344,34 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		stateDrift.Message = "The state does not have these resources as they really are. A run without -dry-run brings it up to date and changes no resource."
 		stateDrift.NextActions = []report.Action{{Action: "retry", Command: []string{"tfbraid", "reconcile"}}}
 	}
+	applyBase := report.Action{Action: "apply_base", Command: []string{"tfbraid", "reconcile", "-apply"}}
+	if t := repair.Transaction; t != nil && !ended(repair) && t.PlanDigest != "" {
+		// The plan of the repair is made, and this approves it.
+		applyBase.Command = append(applyBase.Command, "-digest", t.PlanDigest)
+	}
 	configDrift := report.Finding{
 		Code: "CONFIG_DRIFT", Blocking: true,
-		Message: "The configuration of the base branch and the real resources differ here. tfbraid does not apply this by itself: " +
-			"change the configuration to what is there with a pull request, or have the base branch applied to these resources.",
-		NextActions: []report.Action{{Action: "repair_config"}, {Action: "apply_base"}},
+		Message: "The configuration of the base branch and the real resources differ here. Changing a resource needs an approval: " +
+			"change the configuration to what is there with a pull request, or have the base branch applied to these resources " +
+			"with \"tfbraid reconcile -apply\".",
+		NextActions: []report.Action{{Action: "repair_config"}, applyBase},
 	}
-	rep.Findings = append(byCause(configDrift, differing, candidates, pruned), byCause(stateDrift, drifted, candidates, pruned)...)
+	nowApplied := report.Finding{
+		Code:    "CONFIG_DRIFT",
+		Message: "The real resources were not as the configuration of the base branch wants them here. They are now: the base branch was applied to them.",
+	}
+	rep.Findings = slices.Concat(byCause(configDrift, left, causes), byCause(nowApplied, applied, causes), byCause(stateDrift, drifted, causes))
 	if len(skipped) > 0 {
 		rep.Findings = append(rep.Findings, notSettled(skipped))
 	}
-	if len(differing) > 0 || opt.DryRun && len(drifted) > 0 {
+	rep.Findings = append(rep.Findings, repair.Findings...)
+	if len(left) > 0 || opt.DryRun && len(drifted) > 0 {
 		rep.Result = report.NeedsAttention
+	}
+	if repair.Result != "" && repair.Result != report.OK {
+		// The repair waits for an approval or for another transaction, or it
+		// failed: that is what there is to do next.
+		rep.Result = repair.Result
 	}
 	rep.Reconciliation = summary
 	if opt.DryRun {
@@ -299,7 +379,20 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	}
 
 	v := coord.Verification{
-		Seq: seq, Serial: header.Serial, CommitSHA: rep.BaseSHA, Drifted: summary.Drifted, Repaired: summary.Repaired, At: rep.GeneratedAt,
+		Seq: seq, Serial: header.Serial, CommitSHA: rep.BaseSHA, At: rep.GeneratedAt,
+		Checked: summary.Checked, Drifted: summary.Drifted, Repaired: summary.Repaired,
+		ConfigDifferences: summary.ConfigDifferences, Skipped: summary.Skipped,
+	}
+	for _, cause := range causes {
+		switch cause.Kind {
+		case "transaction":
+			v.ByTransaction++
+			v.Transactions = union(v.Transactions, []string{cause.Tx})
+		case "outside":
+			v.ByOutside++
+		default:
+			v.ByUnknown++
+		}
 	}
 	if summary.Recorded, err = recordVerification(ctx, c, v); err != nil {
 		return rep, fmt.Errorf("record the verification: %w", err)
@@ -314,6 +407,122 @@ func notSupported(rep report.Report, message string) report.Report {
 	rep.Result = report.Unsupported
 	rep.Findings = []report.Finding{{Code: "UNSUPPORTED", Blocking: true, Message: message}}
 	return rep
+}
+
+// digestsBefore returns the digests, as tx_writes has them (DESIGN.md 13.3),
+// of what the state has at the addresses. The result is nil if they cannot
+// be told: a coordinator that may only be read, as for a dry run, has no key
+// before a run that may write has made one. The causes are then told by
+// position alone.
+func digestsBefore(ctx context.Context, c coord.Coordinator, snapshot []byte, addresses []string) (map[string]string, error) {
+	if len(addresses) == 0 {
+		return nil, nil
+	}
+	key, err := c.DigestKey(ctx)
+	if errors.Is(err, coord.ErrReadOnly) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the coordinator: %w", err)
+	}
+	return state.Digests(snapshot, key, addresses)
+}
+
+// ended reports whether the transaction of a report has ended as LANDED.
+func ended(rep report.Report) bool {
+	return rep.Transaction != nil && rep.Transaction.Status == string(registry.Landed)
+}
+
+// outputsDiffer reports whether a plan changes an output.
+func outputsDiffer(plan *tfjson.Plan) bool {
+	for _, c := range plan.OutputChanges {
+		if c != nil && !c.Actions.NoOp() {
+			return true
+		}
+	}
+	return false
+}
+
+// settleOutputs brings the outputs that read the compared addresses up to
+// date, the way a landing does (DESIGN.md 13.7): with a plan of their inputs
+// without refresh, and only if that plan changes no resource. So an output
+// whose input still differs from the configuration, or belongs to a
+// transaction that has not landed, is left as it is.
+//
+// The plan is made in the work tree, as a landing makes it. If that is not at
+// the commit that was compared, nothing is done. A failure is a warning: the
+// run has done what it is for, and the next one sees the outputs again.
+func (opt ReconcileOptions) settleOutputs(ctx context.Context, plan PlanOptions, base string, compared []string) {
+	head, err := git(ctx, opt.Dir, "rev-parse", "--verify", "HEAD^{commit}")
+	if err == nil && head != base {
+		plan.logf("outputs are left as they are: the work tree is not at the commit that was compared (%s)", base)
+		return
+	}
+	if err == nil {
+		err = LandOptions{Dir: opt.Dir, Engine: opt.Engine, Now: opt.Now, Log: opt.Log}.settleOutputs(ctx, compared)
+	}
+	if err != nil {
+		plan.logf("warning: outputs could not be brought up to date. A plan shows them as changes, and the next run tries again: %v", err)
+	}
+}
+
+// applyBase applies the configuration of the base commit to the addresses
+// where reconcile found it to differ from the real resources (DESIGN.md 13.9,
+// step 4). It is an apply like any other, with base and head the same commit
+// and the addresses as what belongs to the transaction: footprint with real
+// objects, approval by plan digest, reservation, journal, record of writes,
+// and commit are those of Apply. The transaction is of kind repair.
+//
+// What it applied is the base branch, so there is no merge to wait for: the
+// transaction lands at once, also when the apply failed part way. What is
+// left then differs still, and the next run finds it.
+//
+// The report is that of the apply, with the findings worded for a repair.
+func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresses []string) (report.Report, error) {
+	plan := PlanOptions{
+		Dir: opt.Dir, Base: base, Head: base, Engine: opt.Engine, Inputs: opt.Inputs, Coordinator: opt.Coordinator,
+		Now: opt.Now, Log: opt.Log, repair: addresses,
+	}
+	plan.logf("planning the base branch for %d resources that are not as it wants them", len(addresses))
+	rep, err := Apply(ctx, ApplyOptions{
+		PlanOptions: plan, Actor: opt.Actor, Digest: opt.Digest, AutoApprove: opt.AutoApprove,
+		AllowUntestedEngine: opt.AllowUntestedEngine, Registry: opt.Registry,
+	})
+	again := []string{"tfbraid", "reconcile", "-apply"}
+	for i, f := range rep.Findings {
+		switch {
+		case f.Code == "PLAN_CHANGED" && opt.Digest == "":
+			rep.Findings[i].Message = "The repair is planned, and nothing of it is reserved or applied. Review what it would write, " +
+				"then run reconcile again with -apply, -digest, and the digest of this plan."
+		case f.Code == "PLAN_CHANGED":
+			rep.Findings[i].Message = "The plan of the repair is not the one that was approved. Review it and approve its digest."
+		case f.Code == "PARTIAL_APPLY":
+			rep.Findings[i].Message += " Reconcile lands it all the same: what it applied is the base branch, which waits for no merge. " +
+				"The next run finds what still differs."
+			rep.Findings[i].NextActions = []report.Action{{Action: "retry", Command: again}}
+		}
+	}
+	if err != nil || rep.Transaction == nil {
+		return rep, err
+	}
+	id := rep.Transaction.ID
+	switch rep.Transaction.Status {
+	case "PLANNED":
+		if len(rep.Writes) == 0 {
+			// The differences are gone since they were found: nothing is
+			// planned, and there is nothing to approve.
+			rep.Result, rep.Transaction = report.OK, nil
+			rep.Findings = slices.DeleteFunc(rep.Findings, func(f report.Finding) bool { return f.Code == "PLAN_CHANGED" })
+		}
+	case string(registry.Committed), string(registry.Partial):
+		// The outputs are settled by the run, with all that it compared.
+		landed, err := Land(ctx, LandOptions{Dir: opt.Dir, Engine: opt.Engine, Coordinator: opt.Coordinator, TxID: id, SkipOutputs: true, Now: opt.Now, Log: opt.Log})
+		if err != nil {
+			return rep, fmt.Errorf("the base branch is applied as transaction %s, which still holds what it wrote: \"tfbraid land %s\" releases it: %w", id, id, err)
+		}
+		rep.Transaction.Status = landed.Transaction.Status
+	}
+	return rep, nil
 }
 
 func filter(list []string, keep func(string) bool) []string {
@@ -424,21 +633,45 @@ func (f flight) holders(address string) ([]report.TxRef, error) {
 // candidate is a transaction that a difference can be put down to.
 type candidate struct {
 	tx     registry.Tx
-	writes []string // the addresses of its recorded writes
+	writes []coord.Write // what it recorded as written
 	fp     *footprint.Footprint
+}
+
+// wrote returns the record of the candidate for an address.
+func (c candidate) wrote(address string) (coord.Write, bool) {
+	i := slices.IndexFunc(c.writes, func(w coord.Write) bool { return w.Address == address })
+	if i < 0 {
+		return coord.Write{}, false
+	}
+	return c.writes[i], true
+}
+
+// left returns the record of the candidate for an address if it says what
+// the transaction left there: its apply ended, and it got as far as this
+// address.
+func (c candidate) left(address string) (coord.Write, bool) {
+	w, ok := c.wrote(address)
+	return w, ok && w.Outcome != "" && w.Outcome != "not_started"
+}
+
+// refreshOnly reports whether a transaction is a repair that changed no
+// resource: one that read real objects again and wrote them to the state. Its
+// digest says so, and names what it read. The other repairs apply the base
+// branch, and are transactions like any other.
+func refreshOnly(tx registry.Tx) bool {
+	return tx.Kind == "repair" && tx.PlanDigest == refreshDigest(writtenAddresses(tx))
 }
 
 // attributable returns the transactions that were released after the last
 // verified position and up to seq, the latest first, with what they wrote.
 // Earlier ones were looked at by the run that verified that position, and
-// later ones are in flight. The transactions of Reconcile itself are left
-// out: they change no resource.
+// later ones are in flight. The repairs of the state are left out: they
+// change no resource. A repair that applied the base branch is in.
 func attributable(ctx context.Context, c coord.Coordinator, reg registry.Registry, last, seq int64) ([]candidate, error) {
 	var out []candidate
 	for _, tx := range reg.Txs {
-		own := tx.Kind == "repair" && tx.Actor == reconcileActor
 		// An aborted transaction never started.
-		if tx.Status != registry.Landed || tx.ReleasedSeq <= last || tx.ReleasedSeq > seq || own {
+		if tx.Status != registry.Landed || tx.ReleasedSeq <= last || tx.ReleasedSeq > seq || refreshOnly(tx) {
 			continue
 		}
 		fp, err := footprint.New(tx.Claims)
@@ -449,25 +682,39 @@ func attributable(ctx context.Context, c coord.Coordinator, reg registry.Registr
 		if err != nil {
 			return nil, fmt.Errorf("read what transaction %s wrote: %w", tx.ID, err)
 		}
-		cand := candidate{tx: tx, fp: fp}
-		for _, w := range writes {
-			cand.writes = append(cand.writes, w.Address)
-		}
-		out = append(out, cand)
+		out = append(out, candidate{tx: tx, writes: writes, fp: fp})
 	}
 	slices.SortFunc(out, func(a, b candidate) int { return int(b.tx.ReleasedSeq - a.tx.ReleasedSeq) })
 	return out, nil
 }
 
-// attribute names the likely cause of a difference at an address: the latest
-// candidate that wrote it, else the latest that read it, else a change from
-// outside. pruned says that the log has forgotten transactions that could
-// have been candidates; without a match the cause is then not known.
-func attribute(address string, candidates []candidate, pruned bool) (report.Cause, error) {
+// stateAt is what a run knows about an address beyond the log.
+type stateAt struct {
+	// digest is the digest, as tx_writes has them, of what the state had at
+	// the address when the run read it.
+	digest string
+	// drift says that the real object was not as that state had it.
+	drift bool
+}
+
+// attribute names the likely cause of a difference at an address.
+//
+// By digest, where the log has what a candidate left at the address (13.3)
+// and st says what the state had: see byDigest. Else by position: the latest
+// candidate that wrote the address, else the latest that read it, else a
+// change from outside. pruned says that the log has forgotten transactions
+// that could have been candidates; without a match the cause is then not
+// known.
+func attribute(address string, candidates []candidate, pruned bool, st *stateAt) (report.Cause, error) {
+	if st != nil {
+		if cause, ok := byDigest(address, candidates, *st); ok {
+			return cause, nil
+		}
+	}
 	var reader *registry.Tx
 	for _, cand := range candidates {
 		by := ""
-		if slices.Contains(cand.writes, address) {
+		if _, ok := cand.wrote(address); ok {
 			by = "writes"
 		} else if wrote, err := touches(cand.fp, address, footprint.Read); err != nil {
 			return report.Cause{}, err
@@ -492,16 +739,70 @@ func attribute(address string, candidates []candidate, pruned bool) (report.Caus
 	return report.Cause{Kind: "outside"}, nil
 }
 
-// byCause returns one finding like kind for each cause of the differences at
-// the addresses, in the order of the addresses. If the cause of an address
+// byDigest tells the cause of a difference at an address from what the
+// candidates, the latest first, recorded as left there. ok is false if the
+// records do not tell, and the position decides.
+//
+//   - No candidate recorded what it left: the position decides.
+//   - The state had what the latest of them left, and the real object was not
+//     as that: the transaction ended with state and object in line, and the
+//     object changed afterwards. A change from outside. Only a write that the
+//     transaction recorded as applied says so: after one that failed or is in
+//     doubt, the object may never have been as the state had it.
+//   - The state had what the latest left, and the real object was as that:
+//     what the transaction applied is what differs from the configuration.
+//     The transaction.
+//   - The state had what none of them left: something wrote the state after
+//     them that recorded nothing. Not known.
+//   - The state had what an earlier one left: the position decides.
+func byDigest(address string, candidates []candidate, st stateAt) (cause report.Cause, ok bool) {
+	var latest *candidate
+	var write coord.Write
+	known := false // the state had what one of them left
+	for i, cand := range candidates {
+		w, ok := cand.left(address)
+		if !ok {
+			continue
+		}
+		if latest == nil {
+			latest, write = &candidates[i], w
+		}
+		known = known || w.AfterDigest == st.digest
+	}
+	switch {
+	case latest == nil:
+		return report.Cause{}, false
+	case !known:
+		return report.Cause{Kind: "unknown"}, true
+	case write.AfterDigest != st.digest:
+		return report.Cause{}, false
+	case st.drift && write.Outcome == "applied":
+		return report.Cause{Kind: "outside"}, true
+	}
+	return report.Cause{Kind: "transaction", Tx: latest.tx.ID, PRRef: latest.tx.PRRef, By: "writes"}, true
+}
+
+// attributeAll returns the likely cause of the difference at each address.
+// at says what the state had there, or nil if that is not known. If a cause
 // cannot be told because a footprint in the log is invalid, it is unknown.
-func byCause(kind report.Finding, addresses []string, candidates []candidate, pruned bool) []report.Finding {
-	var out []report.Finding
+func attributeAll(addresses []string, candidates []candidate, pruned bool, at func(string) *stateAt) map[string]report.Cause {
+	causes := map[string]report.Cause{}
 	for _, a := range addresses {
-		cause, err := attribute(a, candidates, pruned)
+		cause, err := attribute(a, candidates, pruned, at(a))
 		if err != nil {
 			cause = report.Cause{Kind: "unknown"}
 		}
+		causes[a] = cause
+	}
+	return causes
+}
+
+// byCause returns one finding like kind for each cause of the differences at
+// the addresses, in the order of the addresses.
+func byCause(kind report.Finding, addresses []string, causes map[string]report.Cause) []report.Finding {
+	var out []report.Finding
+	for _, a := range addresses {
+		cause := causes[a]
 		i := slices.IndexFunc(out, func(f report.Finding) bool { return *f.Cause == cause })
 		if i < 0 {
 			f := kind

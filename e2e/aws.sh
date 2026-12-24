@@ -252,7 +252,7 @@ expect 0 "$tfbraid" reconcile -json
 [ "$(jq -r '.reconciliation | "\(.config_differences) \(.skipped) \(.recorded)"' "$work/out")" = "0 0 true" ] ||
   fail "reconcile: $(cat "$work/out")"
 
-step "a queue is changed outside tfbraid; a dry run of reconcile finds it and writes nothing"
+step "a queue that an output reads is changed outside tfbraid; a dry run of reconcile finds it and writes nothing"
 # With an emulator the endpoint is an option here, too: not every AWS CLI reads
 # the variable, and without it the call would go to real AWS.
 sqs() {
@@ -262,37 +262,95 @@ sqs() {
     aws sqs "$@"
   fi
 }
-dead=$(attribute aws_sqs_queue.dead url)
 timeout_of() { sqs get-queue-attributes --queue-url "$1" --attribute-names VisibilityTimeout --query Attributes.VisibilityTimeout --output text; }
-sqs set-queue-attributes --queue-url "$dead" --attributes VisibilityTimeout=31
-# Real SQS takes up to a minute to show a changed attribute everywhere.
-[ -z "${E2E_REAL_AWS:-}" ] || sleep 60
+# outside <queue> <seconds>: someone changes the queue without tfbraid.
+outside() {
+  sqs set-queue-attributes --queue-url "$(attribute "aws_sqs_queue.$1" url)" --attributes "VisibilityTimeout=$2"
+  # Real SQS takes up to a minute to show a changed attribute everywhere.
+  [ -z "${E2E_REAL_AWS:-}" ] || sleep 60
+}
 differences() { jq -r '[.findings[] | .code + " " + (.addresses | join(",")) + " " + .cause.kind] | join("; ")' "$work/out"; }
+jobs=$(attribute aws_sqs_queue.jobs url)
+outside jobs 61
 expect 4 "$tfbraid" reconcile -dry-run -json
-[ "$(differences)" = "CONFIG_DRIFT aws_sqs_queue.dead outside; STATE_DRIFT aws_sqs_queue.dead outside" ] || fail "dry run: $(cat "$work/out")"
-[ "$(attribute aws_sqs_queue.dead visibility_timeout_seconds)" = 30 ] || fail "the dry run wrote the state"
+[ "$(differences)" = "CONFIG_DRIFT aws_sqs_queue.jobs outside; STATE_DRIFT aws_sqs_queue.jobs outside" ] || fail "dry run: $(cat "$work/out")"
+[ "$(attribute aws_sqs_queue.jobs visibility_timeout_seconds)" = 60 ] || fail "the dry run wrote the state"
 expect 0 "$tfbraid" status -json
 [ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "the dry run reserved: $(cat "$work/out")"
 
 step "reconcile brings the state up to date, changes no resource, and reports what the configuration lacks"
 expect 4 "$tfbraid" reconcile -json
-[ "$(differences)" = "CONFIG_DRIFT aws_sqs_queue.dead outside; STATE_DRIFT aws_sqs_queue.dead outside" ] || fail "reconcile: $(cat "$work/out")"
+[ "$(differences)" = "CONFIG_DRIFT aws_sqs_queue.jobs outside; STATE_DRIFT aws_sqs_queue.jobs outside" ] || fail "reconcile: $(cat "$work/out")"
 [ "$(jq -r '.transaction.kind + " " + .transaction.status + " \(.reconciliation.repaired)"' "$work/out")" = "repair LANDED 1" ] ||
   fail "reconcile: $(cat "$work/out")"
-[ "$(attribute aws_sqs_queue.dead visibility_timeout_seconds)" = 31 ] || fail "the state does not have what the queue really has"
-[ "$(timeout_of "$dead")" = 31 ] || fail "reconcile changed the queue"
-# A full plan of the base branch now wants exactly this one change.
+[ "$(jq -r '.findings[0].next_actions | map(.action + ":" + ((.command // []) | join(" "))) | join(", ")' "$work/out")" = "repair_config:, apply_base:tfbraid reconcile -apply" ] ||
+  fail "next actions: $(cat "$work/out")"
+[ "$(attribute aws_sqs_queue.jobs visibility_timeout_seconds)" = 61 ] || fail "the state does not have what the queue really has"
+[ "$(timeout_of "$jobs")" = 61 ] || fail "reconcile changed the queue"
+# The output keeps what the configuration wants: the plan that settles it
+# would change the queue. A full plan of the base branch wants exactly that
+# one change.
+[ "$("$engine" output -raw timeouts)" = 60/90 ] || fail "output: $("$engine" output -raw timeouts)"
 "$engine" plan -out="$work/full.plan" >/dev/null
-[ "$("$engine" show -json "$work/full.plan" | jq -r '[.resource_changes[] | select(.change.actions != ["no-op"]) | .address] | join(" ")')" = aws_sqs_queue.dead ] ||
+[ "$("$engine" show -json "$work/full.plan" | jq -r '[.resource_changes[] | select(.change.actions != ["no-op"]) | .address] | join(" ")')" = aws_sqs_queue.jobs ] ||
   fail "the full plan differs from what reconcile reported"
 
-step "the configuration is changed to what is there; nothing differs any more"
-queue dead 31 >dead.tf
-git add -A && git commit -q -m "dead: as the queue is"
+step "the configuration is changed to what is there; the output follows, and nothing differs any more"
+queue jobs 61 >jobs.tf
+git add -A && git commit -q -m "jobs: as the queue is"
 expect 0 "$tfbraid" reconcile -json
 [ "$(jq -r '"\(.findings | length) \(.reconciliation.drifted) \(.reconciliation.recorded)"' "$work/out")" = "0 0 true" ] ||
   fail "reconcile: $(cat "$work/out")"
+# No transaction lands for a change of the configuration that changes no
+# resource. The run settled the output that reads the queue.
+[ "$("$engine" output -raw timeouts)" = 61/90 ] || fail "output: $("$engine" output -raw timeouts)"
 expect 0 "$engine" plan -detailed-exitcode
+expect 0 "$tfbraid" status -json
+[ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "transactions are left: $(cat "$work/out")"
+
+step "another queue is changed outside; reconcile -apply repairs the state and puts the queue back"
+mail=$(attribute aws_sqs_queue.mail url)
+outside mail 91
+expect 0 "$tfbraid" reconcile -apply -auto-approve -actor agent:e2e -json
+[ "$(differences)" = "CONFIG_DRIFT aws_sqs_queue.mail outside; STATE_DRIFT aws_sqs_queue.mail outside" ] || fail "reconcile -apply: $(cat "$work/out")"
+[ "$(jq -r '.findings | map(.blocking) | any' "$work/out")" = false ] || fail "a difference is left: $(cat "$work/out")"
+[ "$(jq -r '.transaction.kind + " " + .transaction.status + " " + (.writes | map(.address + " " + .action) | join(", "))' "$work/out")" = "repair LANDED aws_sqs_queue.mail update" ] ||
+  fail "reconcile -apply: $(cat "$work/out")"
+# Two transactions: one read the queue again, and one applied the base branch.
+[ "$(jq -r '.reconciliation | "\(.repaired) \(.config_differences) \(.applied) \(.state_repair_tx != null)"' "$work/out")" = "1 1 1 true" ] ||
+  fail "reconcile -apply: $(cat "$work/out")"
+[ "$(jq -r '.reconciliation.state_repair_tx == .transaction.id' "$work/out")" = false ] || fail "one transaction did both: $(cat "$work/out")"
+[ "$(timeout_of "$mail")" = 90 ] || fail "the queue is not as the configuration wants it"
+[ "$(attribute aws_sqs_queue.mail visibility_timeout_seconds)" = 90 ] || fail "mail is not in the state"
+[ "$("$engine" output -raw timeouts)" = 61/90 ] || fail "output: $("$engine" output -raw timeouts)"
+expect 0 "$engine" plan -detailed-exitcode
+expect 0 "$tfbraid" status -json
+[ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "transactions are left: $(cat "$work/out")"
+
+step "without an approval, reconcile -apply plans the repair and applies nothing"
+dead=$(attribute aws_sqs_queue.dead url)
+outside dead 31
+expect 3 "$tfbraid" reconcile -apply -json
+[ "$(jq -r '.result + " " + .transaction.kind + " " + .transaction.status + " " + (.writes | map(.address + " " + .action) | join(", "))' "$work/out")" = "blocked repair PLANNED aws_sqs_queue.dead update" ] ||
+  fail "reconcile -apply without approval: $(cat "$work/out")"
+digest=$(jq -r .transaction.plan_digest "$work/out")
+[ "$(jq -r '.findings[0].next_actions[1].command | join(" ")' "$work/out")" = "tfbraid reconcile -apply -digest $digest" ] ||
+  fail "next action: $(cat "$work/out")"
+# The state is up to date all the same: that changes no resource.
+[ "$(attribute aws_sqs_queue.dead visibility_timeout_seconds)" = 31 ] || fail "the state does not have what the queue really has"
+[ "$(timeout_of "$dead")" = 31 ] || fail "the repair was applied without an approval"
+expect 0 "$tfbraid" status -json
+[ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "the planned repair reserved: $(cat "$work/out")"
+
+step "the approved repair is applied; state, configuration, and resources agree again"
+expect 0 "$tfbraid" reconcile -apply -digest "$digest" -actor agent:e2e -json
+[ "$(jq -r '.transaction.kind + " " + .transaction.status + " " + .transaction.plan_digest + " \(.reconciliation.applied)"' "$work/out")" = "repair LANDED $digest 1" ] ||
+  fail "reconcile -apply -digest: $(cat "$work/out")"
+[ "$(timeout_of "$dead")" = 30 ] || fail "the queue is not as the configuration wants it"
+expect 0 "$engine" plan -detailed-exitcode
+expect 0 "$tfbraid" reconcile -json
+[ "$(jq -r '"\(.findings | length) \(.reconciliation.drifted) \(.reconciliation.config_differences) \(.reconciliation.recorded)"' "$work/out")" = "0 0 0 true" ] ||
+  fail "reconcile: $(cat "$work/out")"
 expect 0 "$tfbraid" status -json
 [ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "transactions are left: $(cat "$work/out")"
 

@@ -344,7 +344,8 @@ provider.
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the finding names the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
 | 4, `IN_DOUBT` | a resource may exist that the state does not know, and recover could not find out | look for it, import or delete it, then `tfbraid recover -release <tx>` |
-| 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration or the resource: see [Reconcile](#reconcile) |
+| 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
+| 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
 | 3 or 5, `NOT_REVERSIBLE` | a rollback: a write cannot be undone (5), or only with a loss (3) | for a loss, `-accept-loss <address>`; else decide by hand what puts things right |
 | 3, `MERGE_CONFLICT` from rollback | the change cannot be taken out of the base branch | write the revert as a pull request and apply it like any change |
@@ -623,31 +624,54 @@ compares three things:
   address for that like any transaction, and it changes no resource, so this
   needs no approval.
 - **A resource is not as the configuration wants it** (`CONFIG_DRIFT`).
-  Repairing that changes infrastructure, so reconcile only reports it, and the
-  exit code is 4. There are two ways out, and the report names both as next
+  Repairing that changes infrastructure, so reconcile reports it, and the exit
+  code is 4. There are two ways out, and the report names both as next
   actions:
   - `repair_config`: what is there is right. Open a pull request that changes
     the configuration to match. Its plan is empty, and after the merge the next
     run finds no difference.
-  - `apply_base`: the configuration is right. tfbraid has no command for this
-    yet, because `tfbraid apply` applies what a pull request changes and nothing
-    else. Until it has one: `terraform apply -target=<address>` on the base
-    branch, for the reported addresses only, at a moment when `tfbraid status`
-    shows no transaction.
+  - `apply_base`: the configuration is right. `tfbraid reconcile -apply` makes
+    the resources follow it: see [Applying the base branch](#applying-the-base-branch).
 - **What a transaction holds is left alone** (`NOT_SETTLED`). A change that is
   applied and not merged yet always differs from the base branch. Reconcile
   lists such addresses with their transactions and looks again in the next run.
 
-Every difference comes with its likely cause: the latest transaction that
-touched the address since the last run, with its pull request, or `outside` for
-a change that no transaction made. It is the likely cause, not a proof: a
-console change to a resource that a recent transaction also wrote is put down
-to that transaction. A difference that stays is put down to its transaction by
-the first run that reports it, and to `outside` by the runs after.
+Every difference comes with its likely cause: a transaction that touched the
+address since the last run, with its pull request, `outside` for a change that
+no transaction made, or `unknown`. It is the likely cause, not a proof. For a
+resource that a transaction wrote, the log has a digest of what the
+transaction left in the state, and reconcile compares it with what the state
+has:
+
+- The state still has what the transaction left, and the resource is no longer
+  as that: someone changed it afterwards. `outside`.
+- State and resource are as the transaction left them, and the configuration
+  wants something else: the transaction applied a change that the base branch
+  does not have. The transaction.
+- The state has what no transaction left: something else wrote the state, such
+  as a plain `terraform apply`. `unknown`.
+
+For a resource that a transaction only read, or wrote without such a record,
+the latest transaction that touched it is named, so a console change there is
+put down to that transaction. A difference that stays is put down to its
+transaction by the first run that reports it, and to `outside` by the runs
+after.
+
+**Outputs** follow what was repaired. When a run has brought the state up to
+date, or applied the base branch, or finds an output that is not as the state
+has it, it brings the outputs that read the compared resources up to date, the
+way `tfbraid land` does, and only if no resource has to change for it. An
+output that reads a resource which still differs from the configuration keeps
+its value until that is dealt with: by `-apply`, or by the pull request that
+changes the configuration, after whose merge the next run settles the output.
+This needs the work tree to be at the commit that is compared, as it is in a
+checkout of the base branch.
 
 Each run records how far it compared the log, so that the next one knows which
-transactions are new. `-dry-run` reports and does nothing else: no reservation,
-no write to the state, no record; any difference then gives exit code 4.
+transactions are new, and what it found: how many resources it compared, how
+many differed in which way, and which transactions it put differences down
+to. `-dry-run` reports and does nothing else: no reservation, no write to the
+state or the outputs, no record; any difference then gives exit code 4.
 `-json` prints the report ([example](spec/examples/reconcile.json)), and
 `-markdown file` writes it for people. `-base`, `-dir`, `-engine`,
 `-coordinator`, and `-input` are as for a plan; `-base` is `HEAD` by default.
@@ -657,12 +681,56 @@ is below), and by hand after `tfbraid recover` has dealt with a transaction that
 was QUARANTINED or PARTIAL. tfbraid starts no run by itself. Two runs at the
 same time do no harm: one of them finds the addresses reserved and leaves them.
 
-What it does not do: outputs keep their values, so an output that reads a
-repaired resource shows as a change in a plain plan until a change to one of its
-inputs lands. The results of `check` blocks in the state are not updated.
+What it does not do: the results of `check` blocks in the state are not
+updated. Outputs are settled together, so one resource that still differs
+keeps every output that reads a compared resource waiting.
 
-Reconcile needs credentials that may read every resource and write the state
-and the coordinator. It never needs the right to change a resource.
+Without `-apply`, reconcile needs credentials that may read every resource and
+write the state and the coordinator, and never the right to change a resource.
+
+### Applying the base branch
+
+```bash
+tfbraid reconcile -apply                      # plans the repair, exit code 3
+tfbraid reconcile -apply -digest sha256:...   # applies the plan that was approved
+```
+
+With `-apply`, reconcile does what it always does, and then applies the base
+branch to the resources that are not as it wants them. That is one transaction
+of kind `repair`, with all that an apply has: the plan is made again, the
+footprint is reserved, each write is recorded, and the result is merged into
+the state. Resources that a transaction holds are not part of it; they stay
+`NOT_SETTLED`.
+
+It changes infrastructure, so it needs the approval of an apply. The first
+command above plans the repair and stops: the report lists its writes, the
+finding `PLAN_CHANGED` says that nothing is reserved or applied, and
+`transaction.plan_digest` is the digest to approve
+([example](spec/examples/reconcile-apply.json)). The second applies if the
+plan still has that digest. `-auto-approve` applies whatever the plan is, in
+one run. `-actor kind:name` says on whose word, as for an apply.
+
+The repair applies the base branch itself, so nothing waits for a merge: its
+transaction ends LANDED in the same run, and the applied addresses are
+reported as `CONFIG_DRIFT` that no longer blocks. Afterwards a plain plan of
+the base branch is empty for them.
+
+When it does not go through:
+
+- Another transaction is in the way of something that the repair needs, such
+  as a resource that a repaired one depends on: the result is blocked, with
+  the same findings as for an apply. Run it again when that transaction has
+  landed.
+- The apply fails part way (`PARTIAL_APPLY`): what was changed is in the
+  state, and the transaction has ended. The next run reports what still
+  differs, and `-apply` starts a new repair for it.
+- The state could not be written, or the process was killed: `tfbraid recover
+  <tx>` as for any apply, and then `tfbraid land <tx>` to end the transaction.
+
+A repair cannot be rolled back with `tfbraid rollback`: what it applied is the
+base branch. To undo it, change the configuration.
+
+With `-apply`, reconcile needs credentials that may change resources.
 
 ## GitHub Actions
 
@@ -684,16 +752,18 @@ build, which replaces a Go version set up earlier in the job.
 
 | Input | For | Meaning |
 |---|---|---|
-| `command` | all | `plan`, `apply`, `land`, or `status` |
+| `command` | all | `plan`, `apply`, `land`, `status`, or `reconcile` |
 | `working-directory` | all | the root module, default `.` |
 | `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
-| `engine` | plan, apply, land | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
-| `inputs` | plan, apply | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
+| `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
+| `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
-| `digest` | apply | the plan digest that was approved |
-| `auto-approve` | apply | `true` applies whatever the plan is |
+| `base` | reconcile | the commit that is compared; default `HEAD` |
+| `apply-base` | reconcile | `true` applies the base branch where a resource is not as it wants it (`-apply`); without `digest` and `auto-approve` the repair is only planned |
+| `digest` | apply, reconcile with `apply-base` | the plan digest that was approved |
+| `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is |
 | `wait` | apply | how long to queue, such as `15m` |
-| `actor` | apply | `kind:name`; default: who started the workflow |
+| `actor` | apply, reconcile with `apply-base` | `kind:name`; default: who started the workflow |
 | `comment` | plan, apply, land | `false` writes no comment |
 | `fail-on-blocked` | all | default: `false` for plan, `true` otherwise |
 
@@ -715,7 +785,8 @@ The action refuses to run on `pull_request_target`: a plan runs code that the
 pull request chooses, and that event would give it your secrets.
 
 These workflows are examples to adapt. The action itself is tested before every release with
-a local coordinator; the workflows below were not run.
+a local coordinator, for plan, apply, land, status, and a reconcile that finds
+nothing; the workflows below were not run.
 
 Plan on every push to a pull request:
 
@@ -797,9 +868,9 @@ jobs:
         with: { command: land }
 ```
 
-Reconcile on a schedule. The action has no `reconcile` command yet, so this
-installs tfbraid with Go. Exit code 4 fails the job, which is the notice that
-something differs; the report is the summary of the run:
+Reconcile on a schedule. Exit code 4 fails the job, which is the notice that
+something differs; the report is the summary of the run, and `report` is the
+path of its JSON:
 
 ```yaml
 on:
@@ -818,9 +889,20 @@ jobs:
       - uses: actions/checkout@v7   # the default branch: its HEAD is compared
       # ... credentials that may read the resources and write the state and
       # the coordinator; setup-terraform ...
-      - uses: actions/setup-go@v7
-        with: { go-version: stable }
-      - run: go install github.com/yusukensanta/tfbraid/cmd/tfbraid@<full commit SHA>
       - run: terraform init
-      - run: tfbraid reconcile -markdown "$GITHUB_STEP_SUMMARY"
+      - uses: yusukensanta/tfbraid@<full commit SHA>
+        with: { command: reconcile }
+```
+
+To have the base branch applied where a resource differs from it, a second
+workflow, started by hand with the digest that a run with `apply-base` and no
+approval gave as its output `digest`. It needs credentials that may change
+resources:
+
+```yaml
+      - uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: reconcile
+          apply-base: "true"
+          digest: ${{ inputs.digest }}
 ```

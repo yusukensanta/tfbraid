@@ -83,8 +83,15 @@ type Reconciliation struct {
 	Drifted           int `json:"drifted"`
 	Repaired          int `json:"repaired"`
 	ConfigDifferences int `json:"config_differences"`
+	// Applied are the ConfigDifferences that the run repaired by applying the
+	// base branch (reconcile -apply).
+	Applied int `json:"applied"`
 	// Skipped differ, and were left alone because a transaction is in flight.
 	Skipped int `json:"skipped"`
+	// StateRepairTx is the transaction that brought the state up to date. It
+	// is also the transaction of the report, unless the run planned or
+	// applied a repair of the base branch: then that one is.
+	StateRepairTx string `json:"state_repair_tx,omitempty"`
 	// Recorded says that the log now has Seq as a verified position. It is
 	// false for a dry run, and for a position that an earlier run verified.
 	Recorded bool `json:"recorded"`
@@ -228,19 +235,25 @@ func (r Report) Markdown() string {
 			summary = append(summary, fmt.Sprintf("%d to %s", count[action], action))
 		}
 	}
+	if rc := r.Reconciliation; rc != nil {
+		fmt.Fprintf(&b, "Compared %d resources at log position %d: %d were not in the state as they really are (%d repaired), "+
+			"%d differ from the configuration", rc.Checked, rc.Seq, rc.Drifted, rc.Repaired, rc.ConfigDifferences)
+		if rc.Applied > 0 {
+			fmt.Fprintf(&b, " (%d repaired by applying the base branch)", rc.Applied)
+		}
+		fmt.Fprintf(&b, ", %d were left alone because a transaction is in flight.\n", rc.Skipped)
+		if rc.DryRun {
+			b.WriteString("\nDry run: nothing was changed or recorded.\n")
+		}
+	}
 	switch {
+	case len(summary) > 0 && r.Command == "reconcile":
+		// After what the run found: what its repair of the base branch writes.
+		fmt.Fprintf(&b, "\nThe base branch applied to what differs: %s.\n\n| Action | Resource | Changes | Why | Rollback |\n|---|---|---|---|---|\n", strings.Join(summary, ", "))
 	case len(summary) > 0:
 		fmt.Fprintf(&b, "%s.\n\n| Action | Resource | Changes | Why | Rollback |\n|---|---|---|---|---|\n", strings.Join(summary, ", "))
 	case r.Result == OK && (r.Command == "plan" || r.Command == "apply" || r.Command == "rollback"):
 		b.WriteString("No changes to apply.\n")
-	}
-	if rc := r.Reconciliation; rc != nil {
-		fmt.Fprintf(&b, "Compared %d resources at log position %d: %d were not in the state as they really are (%d repaired), "+
-			"%d differ from the configuration, %d were left alone because a transaction is in flight.\n",
-			rc.Checked, rc.Seq, rc.Drifted, rc.Repaired, rc.ConfigDifferences, rc.Skipped)
-		if rc.DryRun {
-			b.WriteString("\nDry run: nothing was changed or recorded.\n")
-		}
 	}
 	why := map[string]string{
 		"diff": "this change", "pending": "already on the base branch, not applied yet", "drift": "the real resource differs from the state",
@@ -277,7 +290,7 @@ func (r Report) Markdown() string {
 	for _, f := range r.Findings {
 		kind := "Note"
 		switch {
-		case f.Blocking && r.Command == "reconcile":
+		case f.Blocking && r.Command == "reconcile" && (f.Code == "STATE_DRIFT" || f.Code == "CONFIG_DRIFT"):
 			kind = "Difference" // nothing is blocked: it is what the run found
 		case f.Blocking:
 			kind = "Blocked"

@@ -7,7 +7,7 @@ branding:
 
 inputs:
   command:
-    description: plan, apply, land, or status
+    description: plan, apply, land, status, or reconcile
     required: true
   working-directory:
     description: Root module directory. It must be initialized (terraform init) before this action runs.
@@ -19,7 +19,9 @@ inputs:
       of the base branch, then to a place beside the state, by the backend block.
     default: ""
   base:
-    description: Commit of the base branch. Defaults to the base of the pull request.
+    description: >-
+      Commit of the base branch. Defaults to the base of the pull request. For reconcile, the
+      commit whose configuration is compared, which defaults to HEAD.
     default: ""
   head:
     description: Commit of the change. Defaults to the head of the pull request, else HEAD.
@@ -28,10 +30,12 @@ inputs:
     description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event.
     default: ""
   digest:
-    description: For apply, the plan digest that was approved, from the output of plan.
+    description: >-
+      For apply, the plan digest that was approved, from the output of plan. For reconcile with
+      apply-base, the digest of the repair, from the output of an earlier run.
     default: ""
   auto-approve:
-    description: For apply, "true" applies whatever the plan is now.
+    description: For apply, and for reconcile with apply-base, "true" applies whatever the plan is now.
     default: "false"
   wait:
     description: For apply, how long to queue while another transaction is in the way, such as 15m.
@@ -39,6 +43,12 @@ inputs:
   actor:
     description: Who asks, as kind:name with kind human, agent, or system. Defaults to the user who started the workflow.
     default: ""
+  apply-base:
+    description: >-
+      For reconcile, "true" applies the base branch where a resource is not as its
+      configuration wants it, as one transaction. Without digest and auto-approve the repair
+      is only planned: the result is blocked, and the output digest is what to approve.
+    default: "false"
   skip-outputs:
     description: For land, "true" releases without bringing outputs up to date.
     default: "false"
@@ -49,7 +59,7 @@ inputs:
     default: ""
   inputs:
     description: >-
-      For plan and apply, files or directories of the root module that the plan needs and git
+      For plan, apply, and reconcile, files or directories of the root module that the plan needs and git
       does not track, such as terraform.tfvars: one path on each line, relative to
       working-directory. They add to "inputs" in .tfbraid/config.yaml of the base branch.
     default: ""
@@ -75,7 +85,7 @@ outputs:
     description: Exit code of tfbraid. 0 ok, 1 error, 3 blocked, 4 needs attention, 5 unsupported.
     value: ${{ steps.run.outputs.exit-code }}
   digest:
-    description: The plan digest, to be approved and passed to apply
+    description: The plan digest, to be approved and passed to apply, or to reconcile with apply-base
     value: ${{ steps.run.outputs.digest }}
   transaction:
     description: ID of the transaction
@@ -131,6 +141,7 @@ runs:
         INPUT_AUTO_APPROVE: ${{ inputs.auto-approve }}
         INPUT_WAIT: ${{ inputs.wait }}
         INPUT_ACTOR: ${{ inputs.actor }}
+        INPUT_APPLY_BASE: ${{ inputs.apply-base }}
         INPUT_SKIP_OUTPUTS: ${{ inputs.skip-outputs }}
         INPUT_ENGINE: ${{ inputs.engine }}
         INPUT_INPUTS: ${{ inputs.inputs }}

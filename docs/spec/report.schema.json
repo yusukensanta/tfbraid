@@ -52,7 +52,7 @@
     "reconciliation": {
       "type": "object",
       "description": "For reconcile: what the run compared. The findings name the addresses. Counts are resource instances.",
-      "required": ["seq", "serial", "dry_run", "checked", "drifted", "repaired", "config_differences", "skipped", "recorded"],
+      "required": ["seq", "serial", "dry_run", "checked", "drifted", "repaired", "config_differences", "applied", "skipped", "recorded"],
       "properties": {
         "seq": { "type": "integer", "minimum": 0, "description": "Log position that the run began at. What was in flight after it was left out." },
         "last_verified_seq": { "type": "integer", "minimum": 0, "description": "Position verified by the run before. Absent if there was none." },
@@ -61,9 +61,11 @@
         "checked": { "type": "integer", "minimum": 0, "description": "Instances compared." },
         "drifted": { "type": "integer", "minimum": 0, "description": "Of those, not in the state as they really are (STATE_DRIFT)." },
         "repaired": { "type": "integer", "minimum": 0, "description": "Of the drifted ones, brought up to date in the state. No resource is changed for it." },
-        "config_differences": { "type": "integer", "minimum": 0, "description": "Instances that are not as the configuration of the base branch wants them (CONFIG_DRIFT)." },
+        "config_differences": { "type": "integer", "minimum": 0, "description": "Instances that were not as the configuration of the base branch wants them (CONFIG_DRIFT)." },
+        "applied": { "type": "integer", "minimum": 0, "description": "Of those, repaired in this run by applying the base branch (reconcile -apply). The report then has the transaction that did it, with its writes and footprint." },
         "skipped": { "type": "integer", "minimum": 0, "description": "Instances that differ and were left alone because a transaction is in flight (NOT_SETTLED)." },
-        "recorded": { "type": "boolean", "description": "The log has seq as a verified position from this run. False for a dry run and for a position that an earlier run verified." }
+        "recorded": { "type": "boolean", "description": "The log has seq as a verified position from this run. False for a dry run and for a position that an earlier run verified." },
+        "state_repair_tx": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$", "description": "The transaction that brought the state up to date, if the run made one. It is also the transaction of the report, unless the run planned or applied a repair of the base branch (reconcile -apply): then the report has that one, with its plan digest, writes, and footprint." }
       }
     },
     "rollback": {
@@ -124,7 +126,7 @@
             "IN_DOUBT", "UNPREDICTED_CALL", "UNSUPPORTED",
             "STATE_DRIFT", "CONFIG_DRIFT", "NOT_SETTLED", "NOT_RESTORED"
           ],
-          "description": "From reconcile: STATE_DRIFT, the state was not as the real object, and is repaired unless the run was a dry run. CONFIG_DRIFT, the real object is not as the configuration of the base branch wants it; never repaired by tfbraid itself. NOT_SETTLED, a difference at an address that a transaction holds, waits for, or released during the run; left alone. From rollback: DEPENDENT_TX, later transactions read or wrote what the transaction wrote; conflicts_with lists them, the newest first, which is the order to roll them back in. NOT_REVERSIBLE, writes of the transaction that cannot be undone (result unsupported), or only with a loss that -accept-loss has to name (result blocked). MERGE_CONFLICT, the change cannot be taken out of the base branch; the keys name the files. NOT_RESTORED, not blocking: after the rollback these addresses are not in the state as they were before the transaction, as with an object that was created again and has a new ID. CONFIG_DRIFT, not blocking: the rollback is applied and the base branch still has the change; the next action names the commit that the base branch needs."
+          "description": "From reconcile: STATE_DRIFT, the state was not as the real object, and is repaired unless the run was a dry run. CONFIG_DRIFT, the real object is not as the configuration of the base branch wants it; blocking, unless reconcile -apply applied the base branch there in this run. With -apply the findings of an apply come as well: PLAN_CHANGED while the plan of the repair is not approved (result blocked; transaction.plan_digest is the digest to approve), the conflicts with other transactions, and PARTIAL_APPLY. NOT_SETTLED, a difference at an address that a transaction holds, waits for, or released during the run; left alone. From rollback: DEPENDENT_TX, later transactions read or wrote what the transaction wrote; conflicts_with lists them, the newest first, which is the order to roll them back in. NOT_REVERSIBLE, writes of the transaction that cannot be undone (result unsupported), or only with a loss that -accept-loss has to name (result blocked). MERGE_CONFLICT, the change cannot be taken out of the base branch; the keys name the files. NOT_RESTORED, not blocking: after the rollback these addresses are not in the state as they were before the transaction, as with an object that was created again and has a new ID. CONFIG_DRIFT, not blocking: the rollback is applied and the base branch still has the change; the next action names the commit that the base branch needs."
         },
         "blocking": {
           "type": "boolean",
@@ -151,12 +153,12 @@
         },
         "cause": {
           "type": "object",
-          "description": "From reconcile: the likely cause of the difference. It is the latest transaction, released since the last verified position, that names the address; not proof.",
+          "description": "From reconcile: the likely cause of the difference; not proof. Where the log has a digest of what a transaction, released since the last verified position, left at the address, that is compared with what the state had: see kind. Otherwise it is the latest such transaction that names the address.",
           "required": ["kind"],
           "properties": {
             "kind": {
               "enum": ["transaction", "outside", "unknown"],
-              "description": "outside: no such transaction, so something else changed it. unknown: the log no longer has the transactions to tell."
+              "description": "transaction: the latest transaction that names the address, and if the log has what it left there, the state and the real object were still as that. outside: no such transaction, or the state had what the transaction left and the real object was no longer as that, so something else changed it afterwards. unknown: the state had what no recorded write left, or the log no longer has the transactions to tell."
             },
             "tx": { "type": "string" },
             "pr_ref": { "type": "string" },
@@ -177,7 +179,7 @@
             "properties": {
               "action": {
                 "enum": ["wait", "retry", "rebase", "split", "reapprove", "rollback", "recover", "ask_human", "repair_config", "apply_base"],
-                "description": "For CONFIG_DRIFT, one of two: repair_config, open a pull request that changes the configuration of these addresses to what is really there; after a rollback the command pushes the commit that does so. apply_base, make the real resources follow the configuration of the base branch; tfbraid has no command for it yet. For DEPENDENT_TX: rollback, with the command that rolls back the newest dependent transaction."
+                "description": "For CONFIG_DRIFT, one of two: repair_config, open a pull request that changes the configuration of these addresses to what is really there; after a rollback the command pushes the commit that does so. apply_base, make the real resources follow the configuration of the base branch: the command is reconcile with -apply, and with -digest once a run has planned the repair. It needs an approval like any apply. For DEPENDENT_TX: rollback, with the command that rolls back the newest dependent transaction."
               },
               "after_tx": { "type": "array", "items": { "type": "string" } },
               "split_addresses": {
