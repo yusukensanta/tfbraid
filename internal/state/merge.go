@@ -381,6 +381,30 @@ func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 	return json.MarshalIndent(t.fields, "", "  ")
 }
 
+// WithoutData returns a state without its data sources. Merge takes the data
+// source instances that ours has otherwise than the snapshot, and drops those
+// that ours lacks. Between two states that have none, it copies the written
+// instances and nothing else: that is how recover takes them from a state
+// that was kept after a refused push (DESIGN.md 13.7), whose data sources are
+// older than those of the shared state. An empty state stays empty.
+func WithoutData(data []byte) ([]byte, error) {
+	f, err := parse(data)
+	if err != nil || f.fields == nil {
+		return data, err
+	}
+	resources := []map[string]json.RawMessage{}
+	for _, r := range f.Resources {
+		if !r.data {
+			resources = append(resources, r.fields)
+		}
+	}
+	fields := maps(f.fields)
+	if fields["resources"], err = json.Marshal(resources); err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(fields, "", "  ")
+}
+
 func maps(m map[string]json.RawMessage) map[string]json.RawMessage {
 	out := make(map[string]json.RawMessage, len(m)+1)
 	for k, v := range m {

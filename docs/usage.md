@@ -149,6 +149,7 @@ coordinator: s3://my-bucket/tfbraid/v1/prod   # or sqlite:/path/to/log.db, or au
 allow_untested_engine: false
 inputs:                                       # what -input names, for every plan
   - terraform.tfvars
+keep_state: /mnt/encrypted/tfbraid            # what -keep-state names; not set: nothing is kept
 ```
 
 - `engine`: `terraform` or `tofu`, as found in `PATH`. `auto`, the default,
@@ -163,6 +164,12 @@ inputs:                                       # what -input names, for every pla
 - `inputs`: files and directories that every plan needs and git does not
   track, as `-input` takes them: a list of paths relative to the root module.
   See [Name what git ignores](#rules-to-keep).
+- `keep_state`: a directory, as `-keep-state` of `apply` and `rollback` takes
+  it. If the changes are applied and the backend does not take the state, the
+  state of the transaction is written there, for `tfbraid recover -state`. A
+  relative path is a place in the root module. Without the field and the
+  option nothing is kept. See
+  [When the backend refuses the state](#when-the-backend-refuses-the-state).
 - `apply_on`, `mode`, and `proxy` exist with one value each (`pr`, `aggressive`,
   `off`). Their other values are refused as not built yet.
 
@@ -179,7 +186,8 @@ changes `coordinator` is applied with the old one, so land it with
 
 What wins: an option, then `TFBRAID_ENGINE` and `TFBRAID_COORDINATOR`, then the
 file, then the default. `auto` can be given at every level. `-input` does not
-replace `inputs` of the file: it adds to it. The GitHub Action follows the same
+replace `inputs` of the file: it adds to it. `-keep-state` wins over
+`keep_state`, and no variable names that place. The GitHub Action follows the same
 order: its inputs are options.
 
 ### Rules for resource types
@@ -312,7 +320,7 @@ the configuration sets.
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
-| 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state. Nothing of the state was kept on disk | `tfbraid recover <tx>` once the backend works again and the lease has run out; see [A job that died](#a-job-that-died) |
+| 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the finding names the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
 | 4, `IN_DOUBT` | a resource may exist that the state does not know, and recover could not find out | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration or the resource: see [Reconcile](#reconcile) |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
@@ -423,13 +431,70 @@ is gone: `git fetch origin pull/<number>/head`. It also needs the files that
 the apply was given as inputs, at the same paths: the transaction recorded the
 paths, so no `-input` is needed.
 
-An apply that ends with `STATE_NOT_COMMITTED` is recovered the same way: it
-changed the resources, and the backend did not take the state. The apply keeps
-no copy of its state, because that would leave secrets on the disk of the
-runner. The finding says from when on recover can take the transaction. As
-after a job that died, what cannot be read from the real resources is not in
-the state afterwards: a value that a provider gives only at creation, such as a
-generated secret, has to be made again.
+### When the backend refuses the state
+
+An apply that ends with `STATE_NOT_COMMITTED` changed the resources, and the
+backend did not take the state. The transaction keeps its reservation, and the
+finding says from when on recover can take it. There are two ways back, and
+you choose between them before the apply, not after it.
+
+**Without a kept state**, which is the default. The apply keeps no copy of its
+state, because that would leave secrets on the disk of the runner. The
+transaction is recovered like [a job that died](#a-job-that-died):
+
+```bash
+tfbraid recover <tx>
+```
+
+What cannot be read from the real resources is then not in the state:
+
+- A value that a provider gives only at creation, such as the secret of an
+  access key or a generated private key, has to be made again.
+- A resource that exists only in the state (`terraform_data`, `random_*`,
+  `tls_*`, `null_resource`) and was replaced ends as `IN_DOUBT`: the state has
+  the old object, and only the ID of the new one is known. If it was a
+  generated password that the apply already gave to a database, the new value
+  is gone.
+
+**With a kept state.** Name a directory, with `-keep-state <directory>` of
+`apply` and `rollback` or with `keep_state` in `.tfbraid/config.yaml` of the
+base branch. A refused state is then written to
+`<directory>/tfbraid-<tx>.tfstate`, and the finding names the file and the
+command:
+
+```bash
+tfbraid recover <tx> -state <directory>/tfbraid-<tx>.tfstate
+```
+
+Recover takes what the transaction wrote from the file and commits it as the
+apply would have: nothing is read again or imported, nothing else of the file
+is used, and what others wrote to the state meanwhile stays. Then the
+transaction is COMMITTED, or PARTIAL if the apply had also failed part way,
+and the file is removed.
+
+- The file is the whole state of the root module as the apply left it,
+  secrets included. It is not encrypted. Only its owner can read it (mode
+  0600, in a directory that tfbraid makes with mode 0700 if it is missing),
+  and nothing else protects it: name a directory on an encrypted volume. On a
+  runner that is deleted when the job ends, the file is deleted with it: name
+  a place that outlives the job, or do without.
+- Recover takes only the file that the apply of this transaction wrote, as it
+  was written: the log has a keyed digest of it. A file that was changed, the
+  file of another transaction, and a file that is older than a later attempt
+  of the transaction are refused, with nothing changed.
+- If someone else wrote one of the resources of the transaction to the state
+  since the apply, recover stops with an error that names them, and the file
+  stays. Nothing of the file is committed then. Look at what happened; the way
+  on is the one without the file, or `tfbraid recover -release <tx>` once the
+  state is right.
+- Without `-state`, recover works as if there were no file, and says that
+  there is one. If it leaves something `IN_DOUBT`, you can still run recover
+  with `-state` afterwards. Once the transaction has ended, the file is of no
+  use to tfbraid: delete it.
+- If the file cannot be written, the finding says why, and the first way is
+  the one that is left. If the file is written and the log cannot take its
+  digest, the finding says so: recover will not take that file, and it is
+  yours to read and to delete.
 
 ## Rolling back
 

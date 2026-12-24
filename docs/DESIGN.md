@@ -749,7 +749,11 @@ normative schema. Its principles:
   recorded.
 - Footprint keys, written addresses, digests, and events only. **No attribute
   values**: state can contain any secret, and the log is read more widely.
-- `tx_events` is append-only and written before the action it describes.
+- `tx_events` is append-only and written before the action it describes. Two
+  kinds of event describe no action: `state_base` and `state_kept` tie a state
+  that was kept after a refused push to its transaction (13.7). They are
+  written after the file, and their value is a keyed digest, in the column of
+  the ID.
 - `released_seq` orders transactions; state serials do not. A push can advance
   the serial by more than one, and outside writers advance it too.
 
@@ -1501,18 +1505,73 @@ What this relies on, and where it ends:
   Not built, because the built-in resource that the tests use takes any ID
   for its own and could not show it.
 
-An apply whose push of the state is refused for good ends the same way, on
-purpose: its private state has every attribute of what it wrote, secrets
-included, and no copy of it outlives the command (13.10). The journal was
+**A push that is refused for good.** The private state of an apply has every
+attribute of what it wrote, secrets included. Whether a copy of it may outlive
+the command is for the user to say, by naming a place for it (13.10). The
+default is that none does: nothing is kept unless a place is named. Whether
+a place by default would be right outside CI, where the disk is the user's
+own, is not decided.
+
+*Without a place*, the apply ends like a crash, on purpose. The journal was
 written to the end, so a creation lacks its recorded end only where the
 coordinator did not take the event. What recover cannot read from reality is
-lost with the private state, as after a crash:
+lost with the private state, as after a crash. These are the two limits of
+recovering from the journal and from reality:
 - A resource that has no object outside the state, such as `terraform_data`,
   reads again as the state has it. Its update or delete is left to the retry
   (PARTIAL). Its replacement is IN_DOUBT: the state has the object that is gone,
   and the journal the ID of the new one.
 - An attribute that the provider gives only when it creates the object, and
   cannot read again, is not in the state after the import.
+
+*With a place*, which is the option `-keep-state <directory>` of `apply` and
+`rollback` or `keep_state` in `.tfbraid/config.yaml` (13.11), the apply writes
+its private state to `<directory>/tfbraid-<tx>.tfstate`: the whole file, mode
+0600, in a directory that is made with mode 0700 if it is missing. It is what
+the engines keep as `errored.tfstate`, and it has neither limit.
+STATE_NOT_COMMITTED names the file and the command
+`tfbraid recover <tx> -state <file>`.
+- The file is tied to the transaction in the log. After the file is written,
+  the journal gets one event `state_base` for each address that the apply was
+  to write, with the keyed digest (13.10) of what the snapshot of the apply
+  had there, and then one event `state_kept` with a keyed digest of the bytes
+  of the file and the ID of the transaction. The digests are HMACs with the
+  key of the coordinator, like those of `tx_writes`: no value and no path of a
+  file goes to the log.
+- A file that cannot be written is said in the finding, and the apply ends as
+  without a place. If the file is written and the journal does not take the
+  events, the finding says that, too: the file stays for a person, and recover
+  refuses it, because nothing ties it to the transaction.
+- `recover -state` refuses, before it changes anything: a file whose digest is
+  not the one of the last `state_kept` event, which covers a file that was
+  changed and the file of another transaction; a transaction without such an
+  event; and a journal that goes on after that event, because a later attempt
+  of the transaction applied, and the file is older than what there is.
+- With the file, recover reads nothing again and imports nothing. It commits
+  the instances at the addresses of the `state_base` events, which are the W
+  of the commit that failed, from the file, with the merge and the
+  compare-and-swap of a commit. Nothing else of the file is used: no other
+  instance, no data source instance, which is older than the one of the shared
+  state by now, and no output.
+- The snapshot of the apply is gone, so the check for a foreign write is made
+  with digests. A written instance of the shared state must be one of: what
+  the snapshot had (`state_base`); what the file has, because a push got
+  through after all; or what `tx_writes` records as left there by this
+  transaction, which is the case after a recover without the file committed
+  what it read. Anything else is the write of someone else. Recover then
+  stops with an error that names the addresses, as for a foreign write at any
+  commit, nothing of the file is pushed, the transaction stays QUARANTINED,
+  and the file stays. From that check on, the merge is against the shared
+  state as recover read it, so a write during the merge is found as well.
+- Then recover goes on as after its own commit: the plan of the writes says
+  what is left, the log gets how each write went, with after-digests of the
+  committed state, and the transaction becomes COMMITTED, or PARTIAL if the
+  apply had failed as well. When the transaction has ended, recover removes
+  the file. If recover fails before that, the file stays, and recover is run
+  again with it.
+- Without `-state`, recover works as without a place, also when a file
+  exists, and says that the journal knows of one. The file is then the
+  user's to delete.
 
 Before either end, IN_DOUBT included, recover says in the log how each write
 went and what the state has at its address now (13.3). It makes the plan of the
@@ -1532,7 +1591,7 @@ doubt, and then releases; `recover -show` only reads.
 | Provider error | exit status | PARTIAL; retry, which keeps what the first attempt wrote, or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
-| State backend unreachable at commit | push error | STATE_NOT_COMMITTED: stays APPLIED and reserved, or APPLYING if the apply failed as well. No copy of the private state is kept (13.10). When the lease has run out, `recover` brings the state up to date as after a crash |
+| State backend unreachable at commit | push error | STATE_NOT_COMMITTED: stays APPLIED and reserved, or APPLYING if the apply failed as well. Without a place for it, no copy of the private state is kept (13.10), and when the lease has run out, `recover` brings the state up to date as after a crash. With `-keep-state` or `keep_state`, the private state is kept there, and `recover -state` commits what the apply wrote from it |
 
 ### 13.8 Rollback
 
@@ -1654,6 +1713,10 @@ Running the rollback of X again goes on with the same transaction, as an apply
 does for its pull request, with the configuration built again from `-base`.
 If nothing is left to plan, nothing is reserved and the transaction ends when
 it lands.
+
+**A rollback whose state the backend refuses** ends as an apply does (13.7):
+STATE_NOT_COMMITTED, with its state kept only where `-keep-state` or
+`keep_state` names a place, and nowhere otherwise.
 
 | Forward action | Class | Undo |
 |---|---|---|
@@ -1808,7 +1871,8 @@ and unknown types exclusive per type. A person switches it back.
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
 | Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key |
-| Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. No copy is made, also not when the shared state cannot be written (13.7). A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
+| Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. A private workspace that cannot be deleted is a warning that names it. A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
+| Secrets in a state that is kept when the shared state cannot be written (13.7) | By default no copy is made. One is made only in a directory that the user names, with `-keep-state` or `keep_state`: the place is the user's choice. The file is the whole private state, not encrypted, mode 0600, in a directory made with mode 0700 if it is missing; an encrypted volume is the way to protect it. tfbraid does not encrypt it and uploads it nowhere. `recover -state` removes it when the transaction has ended; a file that is not used that way stays until the user deletes it. The log has keyed digests of it, never its path or content |
 | Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | Forged reservations | Coordinator prefix writable only by the apply role |
@@ -1841,19 +1905,22 @@ in `.tfbraid/config.yaml` lists the paths that every plan needs.
 `tfbraid apply` takes the same options, and `-digest` with the digest that was
 approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
 PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
-continued. `tfbraid land` takes a transaction or `-pr`, and runs in the root
+continued. `-keep-state directory` names where the state of the transaction is
+kept if the backend refuses it (13.7); without it and without `keep_state` in
+the file, nothing is kept. `tfbraid land` takes a transaction or `-pr`, and runs in the root
 module at the base branch after the merge. `tfbraid recover <tx>` brings the
 state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
 the inputs that the transaction recorded, `-show` only reports what the journal knows, and
 `-release` ends the transaction once a person has made sure that the state
-matches reality. `apply -lease` sets how long a process may
+matches reality. `-state file` takes what the transaction wrote from the state
+that its apply kept (13.7), and goes with neither of the two. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
 `tfbraid rollback <tx>` (13.8) runs in the initialized root module, whose
 repository must have the commits of the transaction. `-base` is the base
 branch as it is now, by default `HEAD`: run it in a checkout of the base
 branch. It takes `-dir`, `-engine`, `-coordinator`, `-input`, `-actor`,
-`-wait`, `-json`, and `-markdown` like an apply, `-digest` or `-auto-approve`
+`-wait`, `-keep-state`, `-json`, and `-markdown` like an apply, `-digest` or `-auto-approve`
 for the plan of the rollback, and `-accept-loss address`, once for each lossy
 write that may be undone. It has no `-head` and no `-pr`: the change is the
 transaction.
@@ -1899,6 +1966,7 @@ mode: aggressive             # aggressive | strict
 proxy: off                   # off | observe | enforce
 allow_untested_engine: false
 inputs: []                   # paths relative to the root module, as -input
+keep_state: /mnt/encrypted   # a directory, as -keep-state; not set: nothing is kept
 ```
 
 **The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
@@ -1951,6 +2019,18 @@ several root modules each of them needs what the file lists. The file is read
 from the base commit like the rest of it; for `recover` see 13.7. The GitHub
 Action has the input `inputs`, one path on each line, which it passes on as
 `-input` options to `plan` and `apply`.
+
+**`keep_state`** is a directory, and has no default and no variable: a state
+on disk is not encrypted, so one is kept only where someone said so (13.10).
+`-keep-state` wins over the file. A relative path of the option is relative to
+where the command runs, like any path of an option; a relative path of the
+file is relative to the root module, like `inputs`. An empty value, a value
+that is not text, and a path that begins with `~`, which nothing would
+replace by a home directory, are errors of the file. Like the rest of the
+file it is read from the base commit, by `apply` and `rollback`: a pull
+request cannot send the state of its own apply to a place of its choosing.
+`recover` gets the file with `-state` and does not read the field. The GitHub
+Action has no input for it yet.
 
 **`coordinator: auto`** puts the coordinator beside the state. tfbraid reads the
 backend block of the root module at the same commit as the file:

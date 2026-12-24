@@ -443,3 +443,60 @@ func TestDigestsAreOfTheContent(t *testing.T) {
 		}
 	}
 }
+
+// Recover takes the written instances from a state that was kept after a
+// refused push (DESIGN.md 13.7), and nothing else of it: without their data
+// sources, a merge of two states copies no data source instance and drops
+// none.
+func TestWithoutData(t *testing.T) {
+	theirs := st(9, "t.a=a0", "t.b=b9", "data.t.read=r9", "data.t.theirs=t9", "module.m.data.t.in=m9")
+	kept := st(6, "t.a=a1", "t.b=b0", "t.old=o0", "data.t.read=r1", "data.t.new=n1", "data.t.none=-")
+	snapshot, err := WithoutData(theirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours, err := WithoutData(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := show(t, ours); got != "t.a=a1 t.b=b0 t.old=o0" {
+		t.Errorf("the kept state without its data sources: %s", got)
+	}
+	// The rest of the file is as it was.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(ours, &fields); err != nil || string(fields["future_field"]) != `"kept"` || string(fields["lineage"]) != `"L"` || string(fields["serial"]) != "6" {
+		t.Errorf("fields: %s, %v", ours, err)
+	}
+	merged, err := Merge(snapshot, theirs, ours, []string{"t.a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// t.old, which the shared state has no more, comes back as a resource
+	// without instances, as in any commit.
+	if got, want := show(t, merged), "data.t.read=r9 data.t.theirs=t9 module.m.data.t.in=m9 t.a=a1 t.b=b9 t.old=-"; got != want {
+		t.Errorf("merged: %s\n     want %s", got, want)
+	}
+	// The check against a foreign write is the one of any merge.
+	moved := st(10, "t.a=a9", "t.b=b9")
+	var foreign *ForeignWriteError
+	if _, err := Merge(snapshot, moved, ours, []string{"t.a"}); !errors.As(err, &foreign) || strings.Join(foreign.Addresses, " ") != "t.a" {
+		t.Errorf("err = %v", err)
+	}
+
+	// No state at all stays that, and what is not a state is an error.
+	if got, err := WithoutData(nil); err != nil || got != nil {
+		t.Errorf("of no state: %q, %v", got, err)
+	}
+	if _, err := WithoutData([]byte("{")); err == nil {
+		t.Error("of what is no state: no error")
+	}
+	// The first state ever: the shared state is empty, and the written
+	// instances are all that the merge takes.
+	first, err := Merge(nil, nil, ours, []string{"t.a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := show(t, first); got != "t.a=a1 t.b=- t.old=-" {
+		t.Errorf("into no state: %s", got)
+	}
+}

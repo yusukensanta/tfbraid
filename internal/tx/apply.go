@@ -2,6 +2,9 @@ package tx
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -35,6 +38,12 @@ type ApplyOptions struct {
 	// TxID continues the PARTIAL transaction with this ID. Without it, a PARTIAL
 	// transaction of the same pull request is continued.
 	TxID string
+	// KeepState names a directory. An apply whose changes are made and whose
+	// state the backend does not take writes its private state there, for
+	// recover (DESIGN.md 13.7). The file has every attribute of what was
+	// written, secrets included, and is not encrypted: without a directory,
+	// nothing is kept (13.10).
+	KeepState string
 
 	// Registry holds the time limits and Poll the pause between attempts to
 	// reserve; the zero values stand for the defaults.
@@ -92,7 +101,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	if err != nil {
 		return rep, false, err
 	}
-	defer os.RemoveAll(tmp)
+	defer removeWorkspace(tmp, opt.logf)
 	p, err := prepare(ctx, opt.PlanOptions, tmp, "apply")
 	rep = p.rep
 	if err != nil || rep.Result != report.OK {
@@ -225,11 +234,12 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	for _, w := range p.found.Writes {
 		written = append(written, w.Address)
 	}
+	var ours []byte
 	commitErr := error(nil)
 	if len(written) > 0 {
-		ours, err := os.ReadFile(p.headState)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			commitErr = err
+		var readErr error
+		if ours, readErr = os.ReadFile(p.headState); readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			commitErr = readErr
 		} else {
 			commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 		}
@@ -251,23 +261,12 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		})
 	case commitErr != nil:
 		// The transaction stays as it is and keeps its footprint. Our state is
-		// not kept: it has every attribute of what was written, secrets
-		// included, and would outlive the command on the disk of a runner
-		// (DESIGN.md 13.10). The journal has the ID of every object that was
-		// created, and recover rebuilds the rest from reality, as after a crash.
+		// kept only where the user said that it may be (notCommitted).
 		if applyErr == nil {
 			held.advance(registry.Applied)
 		}
 		rep.Result = report.NeedsAttention
-		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "STATE_NOT_COMMITTED", Blocking: true, Addresses: written,
-			Message: fmt.Sprintf("The changes are applied, but the shared state was not written: %v. "+
-				"Nothing of the state of this transaction was kept on disk. When the backend takes a state again, "+
-				"tfbraid recover %s brings the shared state up to date from the log and the real resources. "+
-				"It can do so once the lease of the transaction has run out, at %s at the latest.",
-				commitErr, tx.ID, opt.now().Add(opt.Registry.Lease).UTC().Format(time.RFC3339)),
-			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
-		})
+		rep.Findings = append(rep.Findings, opt.notCommitted(after, key, tx.ID, p.snapshot, ours, written, commitErr))
 	case applyErr != nil:
 		// What did happen is committed. The rest needs a retry.
 		err = held.advance(registry.Partial)
@@ -286,6 +285,141 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		return rep, false, fmt.Errorf("the transaction log could not be updated: %w", err)
 	}
 	return rep, false, nil
+}
+
+// removeWorkspace deletes a private workspace when the command ends. It holds
+// the state and the saved plan, so one that stays behind is said aloud
+// (DESIGN.md 13.10).
+func removeWorkspace(dir string, logf func(format string, args ...any)) {
+	if err := os.RemoveAll(dir); err != nil {
+		logf("warning: the private workspace %s could not be removed, and it holds the state without encryption. Remove it: %v", dir, err)
+	}
+}
+
+// What the journal of a transaction says about a state that was kept: one
+// event for each address that the apply was to write, with the digest of what
+// the snapshot of the apply had there, and then one with the digest of the
+// file. Like every digest of the log they are keyed (DESIGN.md 13.10).
+const (
+	eventStateBase = "state_base"
+	eventStateKept = "state_kept"
+)
+
+// notCommitted is the finding of an apply whose changes are made and whose
+// state the backend did not take; commitErr says why.
+//
+// Our state has every attribute of what was written, secrets included, and a
+// copy of it would outlive the command on the disk of a runner. So it is kept
+// only if the user named a directory for it (DESIGN.md 13.7, 13.10). Without
+// one, and whenever keeping fails, the journal has the ID of every object that
+// was created, and recover rebuilds the rest from reality, as after a crash.
+func (opt ApplyOptions) notCommitted(ctx context.Context, key []byte, id string, snapshot, ours []byte, written []string, commitErr error) report.Finding {
+	command := []string{"tfbraid", "recover", id}
+	until := opt.now().Add(opt.Registry.Lease).UTC().Format(time.RFC3339)
+	message := fmt.Sprintf("The changes are applied, but the shared state was not written: %v. ", commitErr)
+	rebuild := fmt.Sprintf("When the backend takes a state again, tfbraid recover %s brings the shared state up to date from the log and the real resources. "+
+		"It can do so once the lease of the transaction has run out, at %s at the latest.", id, until)
+	file, err := "", error(nil)
+	if opt.KeepState != "" {
+		file, err = opt.keepState(ctx, key, id, snapshot, ours, written)
+	}
+	switch {
+	case opt.KeepState == "":
+		message += "Nothing of the state of this transaction was kept on disk. " + rebuild
+	case file == "":
+		message += fmt.Sprintf("The state of this transaction could not be kept in %s: %v. Nothing of it is on disk. ", opt.KeepState, err) + rebuild
+	case err != nil:
+		message += fmt.Sprintf("The state of this transaction is in %s, readable by its owner only and not encrypted, but the log did not take its digest: %v. "+
+			"So recover will not take the file: it is for a person to read, and to delete. ", file, err) + rebuild
+	default:
+		command = append(command, "-state", file)
+		message += fmt.Sprintf("The state of this transaction is in %s, readable by its owner only and not encrypted. "+
+			"When the backend takes a state again, tfbraid recover %s -state %s writes what the transaction changed from that file to the shared state, and removes the file. "+
+			"It can do so once the lease of the transaction has run out, at %s at the latest. "+
+			"Without -state, recover rebuilds the state from the log and the real resources, and the file is yours to delete.", file, id, file, until)
+	}
+	return report.Finding{
+		Code: "STATE_NOT_COMMITTED", Blocking: true, Addresses: written, Message: message,
+		NextActions: []report.Action{{Action: "recover", Command: command}},
+	}
+}
+
+// keepState writes ours, the private state of a transaction, to the directory
+// that the user named, and ties the file to the transaction in the log.
+//
+// Without a file, nothing is on disk. A file with an error is written, but
+// the log does not have its digest, so recover refuses it.
+//
+// The log gets what recover needs to treat the file like the commit that
+// failed: for each written address a digest of what the snapshot had there,
+// by which a write of someone else is found, and a digest of the file with
+// the ID of the transaction, so that no other file is taken for it. The file
+// is written first: what only it knows is what the user asked to keep.
+func (opt ApplyOptions) keepState(ctx context.Context, key []byte, id string, snapshot, ours []byte, written []string) (file string, err error) {
+	if len(ours) == 0 {
+		return "", errors.New("the transaction has no state of its own")
+	}
+	if id == "" || id == "." || id == ".." || id != filepath.Base(id) {
+		return "", fmt.Errorf("the ID %q of the transaction cannot be part of a file name", id)
+	}
+	dir, err := filepath.Abs(opt.KeepState)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	file = filepath.Join(dir, "tfbraid-"+id+".tfstate")
+	if err := writeOwnerOnly(file, ours); err != nil {
+		return "", err
+	}
+	addresses := slices.Compact(slices.Sorted(slices.Values(written)))
+	base, err := state.Digests(snapshot, key, addresses)
+	if err != nil {
+		return file, err
+	}
+	events := make([]coord.Event, 0, len(addresses)+1)
+	for _, address := range addresses {
+		events = append(events, coord.Event{At: opt.now(), Type: eventStateBase, Address: address, IDValue: base[address]})
+	}
+	// Last, so that a journal with this event has all of the others.
+	events = append(events, coord.Event{At: opt.now(), Type: eventStateKept, IDValue: keptDigest(key, id, ours)})
+	for _, event := range events {
+		if err := opt.Coordinator.AppendEvent(ctx, id, event); err != nil {
+			return file, err
+		}
+	}
+	return file, nil
+}
+
+// writeOwnerOnly writes a file that only its owner can read, whatever was at
+// the path before: a file of an earlier attempt, with any mode, or a link.
+func writeOwnerOnly(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tfbraid-*.tmp") // made with mode 0600
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
+}
+
+// keptDigest is the digest that ties a kept state to its transaction: of the
+// bytes of the file and the ID. It is keyed like the digests of instances
+// (state.Digests), because the log is read more widely than the state.
+func keptDigest(key []byte, id string, data []byte) string {
+	sum := hmac.New(sha256.New, key)
+	sum.Write([]byte("tfbraid kept state\n" + id + "\n"))
+	sum.Write(data)
+	return "hmac-sha256:" + hex.EncodeToString(sum.Sum(nil))
 }
 
 // untestedEngine refuses an engine that tfbraid was not tested with: what it

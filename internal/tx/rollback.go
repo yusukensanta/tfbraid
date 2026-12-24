@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -47,6 +46,9 @@ type RollbackOptions struct {
 	// Wait is how long to queue when another transaction is in the way.
 	Wait                time.Duration
 	AllowUntestedEngine bool
+	// KeepState names the directory for the private state if the shared state
+	// cannot be written (ApplyOptions.KeepState). Without it nothing is kept.
+	KeepState string
 	// Registry holds the time limits and Poll the pause between attempts to
 	// reserve; the zero values stand for the defaults.
 	Registry registry.Options
@@ -60,7 +62,7 @@ type RollbackOptions struct {
 func (opt RollbackOptions) apply() ApplyOptions {
 	return ApplyOptions{
 		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log},
-		Actor:       opt.Actor, Wait: opt.Wait, Registry: opt.Registry, Poll: opt.Poll,
+		Actor:       opt.Actor, Wait: opt.Wait, Registry: opt.Registry, Poll: opt.Poll, KeepState: opt.KeepState,
 	}
 }
 
@@ -210,7 +212,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	if err != nil {
 		return rep, false, err
 	}
-	defer os.RemoveAll(tmp)
+	defer removeWorkspace(tmp, logf)
 	apply.Base, apply.Head = target.base, target.head
 	p, err := prepare(ctx, apply.PlanOptions, tmp, "rollback")
 	// The commits that were planned exist only to plan: the report and the
@@ -400,21 +402,13 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
 		})
 	case commitErr != nil:
-		// The transaction stays as it is and keeps its footprint. Keep our
-		// state, or what the apply created would be known to nobody.
-		kept := filepath.Join(opt.Dir, "tfbraid-"+tx.ID+".tfstate")
-		if readErr != nil || os.WriteFile(kept, ours, 0o600) != nil {
-			kept = "(it could not be saved)"
-		}
+		// The transaction stays as it is and keeps its footprint. Its state is
+		// kept only where the user said that it may be, as for any apply.
 		if applyErr == nil {
 			held.advance(registry.Applied)
 		}
 		rep.Result = report.NeedsAttention
-		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "STATE_NOT_COMMITTED", Blocking: true, Addresses: written,
-			Message:     fmt.Sprintf("The changes are applied, but the shared state could not be written: %v. The state of the rollback is in %s; it contains secrets.", commitErr, kept),
-			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
-		})
+		rep.Findings = append(rep.Findings, apply.notCommitted(after, key, tx.ID, p.snapshot, ours, written, commitErr))
 	case applyErr != nil:
 		// What did happen is committed. The rest needs another run.
 		err = held.advance(registry.Partial)

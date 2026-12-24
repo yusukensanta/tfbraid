@@ -41,6 +41,8 @@ type command struct {
 	// inputsByDefault where the command wants to know that nobody gave it.
 	inputPaths      *[]string
 	inputsByDefault *bool
+	// keepState is the option -keep-state of a command that has it.
+	keepState *string
 }
 
 func newCommand(name, usage string, stdout, stderr io.Writer) *command {
@@ -85,6 +87,16 @@ func (c *command) inputs(paths *[]string, byDefault *bool) {
 	})
 }
 
+// keep adds the option that names where the state may be kept if the backend
+// refuses it. configure puts the directory of .tfbraid/config.yaml in its
+// place when the option is not given.
+func (c *command) keep(dir *string) {
+	c.keepState = dir
+	c.flags.StringVar(dir, "keep-state", "", "if the changes are applied and the backend does not take the state, keep the state of the transaction in this `directory`, "+
+		"for \"recover -state\". The file has every attribute, secrets included, and is not encrypted: name a place that is protected "+
+		"(default: \"keep_state\" in "+config.Path+" of the base branch, else nothing is kept)")
+}
+
 func (c *command) engine(binary *string) {
 	c.flags.StringVar(binary, "engine", "", "terraform or tofu `binary` (default: $TFBRAID_ENGINE, else "+config.Path+" of the base branch, else whichever is installed)")
 }
@@ -112,13 +124,16 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	if c.inputPaths != nil {
 		opt.Inputs = *c.inputPaths
 	}
+	if c.keepState != nil {
+		opt.KeepState = *c.keepState
+	}
 	// Given, even with the value of the default, an option wins over the file.
 	c.flags.Visit(func(f *flag.Flag) {
 		if f.Name == "allow-untested-engine" {
 			opt.AllowUntestedEngine = untested
 		}
 	})
-	set := config.Resolve(file, opt, os.Getenv)
+	set := config.Resolve(file, opt, dir, os.Getenv)
 	derived := set.Coordinator == ""
 	if derived {
 		// A workspace has a state of its own, so its transactions have nothing
@@ -159,6 +174,9 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	}
 	if c.inputsByDefault != nil {
 		*c.inputsByDefault = len(opt.Inputs) == 0
+	}
+	if c.keepState != nil {
+		*c.keepState = set.KeepState
 	}
 	return nil
 }
@@ -318,6 +336,7 @@ request. Until then no other change can touch what this one wrote.`, stdout, std
 	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.flags.StringVar(&opt.TxID, "tx", "", "continue the partial transaction with this `id` (default: the partial one of -pr)")
+	c.keep(&opt.KeepState)
 	opt.Registry = registry.DefaultOptions()
 	c.flags.DurationVar(&opt.Registry.Lease, "lease", opt.Registry.Lease, "how long this process may be silent before others take it for dead and it needs recover")
 	// Containers often have neither variable; the name is only for the record.
@@ -409,6 +428,10 @@ was created with a recorded ID, and writes that to the state. Then the
 transaction is COMMITTED, or PARTIAL if applying its change again has to
 finish it. What may exist without a recorded ID is left to a person.
 
+With -state and the file that an apply with -keep-state wrote when the backend
+refused the state, nothing is read again: what the transaction wrote is taken
+from the file, which is removed when the transaction has ended.
+
 Run it in the initialized root module. The commits of the transaction must be
 in the repository.`, stdout, stderr)
 	opt := tx.RecoverOptions{Log: stderr}
@@ -417,6 +440,7 @@ in the repository.`, stdout, stderr)
 	c.inputs(&opt.Inputs, &opt.DefaultInputs)
 	c.flags.BoolVar(&opt.Show, "show", false, "only show what is recorded about the transaction")
 	c.flags.BoolVar(&opt.Release, "release", false, "end the transaction and free what it reserved, without looking at anything; only after the state is known to match the real resources")
+	c.flags.StringVar(&opt.State, "state", "", "take what the transaction wrote from this `file`, the state that its apply kept with -keep-state, instead of reading the resources again")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if len(rest) != 1 {
 			return report.Report{}, errors.New("name the transaction")
@@ -471,6 +495,7 @@ in the repository.`, stdout, stderr)
 	})
 	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
+	c.keep(&opt.KeepState)
 	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
 	actor := c.flags.String("actor", "human:"+name, "who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
