@@ -35,6 +35,17 @@
 #   the type. It applies only when the values are known, so a name that the
 #   provider generates collides with nothing.
 #
+# - `import_id` is written for a type that has a natural key, so that recover
+#   can look for an object whose creation was cut off (DESIGN.md 13.7). It is
+#   taken from the page of the type in the documentation of the provider,
+#   which testdata/aws-import.json quotes, and never from memory. It is made
+#   of the natural key, and it ends with "@{region}" for every type that has
+#   the attribute `region`: without that, an import looks in the Region of
+#   the provider, where another object can have the name. A type that is
+#   imported by something that only AWS knows, such as an ID that AWS makes
+#   or an ARN with the account in it, has no import ID, and a line
+#   "# no import_id:" with the reason in its place.
+#
 # - The attribute of a parent is one that the configuration must set, or that
 #   is empty when it does not. An attribute that the provider fills in when it
 #   is left out (the VPC of a security group) gets no entry: its value would
@@ -51,22 +62,31 @@ rules:
   # Names are unique in the account, whatever the path.
   - type: aws_iam_role
     natural_key: [name]
+    import_id: "{name}"
   - type: aws_iam_policy
     natural_key: [name]
+    # no import_id: imported by its ARN, which holds the account ID
   - type: aws_iam_user
     natural_key: [name]
+    import_id: "{name}"
   - type: aws_iam_group
     natural_key: [name]
+    import_id: "{name}"
   - type: aws_iam_instance_profile
     natural_key: [name]
+    import_id: "{name}"
     touches:
       - { attribute: role, as: aws_iam_role, mode: c }
   - type: aws_iam_openid_connect_provider
     natural_key: [url]
+    # no import_id: imported by its ARN, which holds the account ID
   - type: aws_iam_saml_provider
     natural_key: [name]
+    # no import_id: imported by its ARN, which holds the account ID
   - type: aws_iam_server_certificate
     natural_key: [name]
+    import_id: "{name}"
+    # An import cannot read the private key back: a retry replaces it.
 
   # ---- IAM: attachments and inline policies ------------------------------
   # `role`, `user`, and `group` hold names, and the name is the `id` of the
@@ -95,14 +115,17 @@ rules:
   # replaces the first in silence, and the `id` is "role:name".
   - type: aws_iam_role_policy
     natural_key: [role, name]
+    import_id: "{role}:{name}"
     touches:
       - { attribute: role, as: aws_iam_role, mode: c }
   - type: aws_iam_user_policy
     natural_key: [user, name]
+    import_id: "{user}:{name}"
     touches:
       - { attribute: user, as: aws_iam_user, mode: c }
   - type: aws_iam_group_policy
     natural_key: [group, name]
+    import_id: "{group}:{name}"
     touches:
       - { attribute: group, as: aws_iam_group, mode: c }
   # These remove whatever they do not list: nothing commutes with them.
@@ -180,6 +203,7 @@ rules:
   # policy is one document of the key, which aws_kms_key writes as well.
   - type: aws_kms_alias
     natural_key: [name]
+    import_id: "{name}@{region}"
     touches:
       - { attribute: target_key_id, as: aws_kms_key, mode: c }
   - type: aws_kms_grant
@@ -279,6 +303,8 @@ rules:
   # of one ACL.
   - type: aws_network_acl_rule
     natural_key: [network_acl_id, egress, rule_number]
+    import_id: "{network_acl_id}:{rule_number}:{protocol}:{egress}@{region}"
+    # The ID has the protocol too, as the configuration writes it.
     touches:
       - { attribute: network_acl_id, as: aws_network_acl, mode: c }
   # A subnet has one network ACL, and associating another replaces it in
@@ -299,6 +325,7 @@ rules:
   # unique in its VPC.
   - type: aws_security_group
     natural_key: [vpc_id, name]
+    # no import_id: imported by its ID, which AWS makes
   # A rule is a call of its own (AuthorizeSecurityGroupIngress and Egress).
   # The rules that aws_security_group lists itself are covered by the group
   # being w.
@@ -330,8 +357,10 @@ rules:
   # ARNs: the `id` of a load balancer, listener, and target group is its ARN.
   - type: aws_lb
     natural_key: [name]
+    # no import_id: imported by its ARN, a part of which AWS makes
   - type: aws_lb_target_group
     natural_key: [name]
+    # no import_id: imported by its ARN, a part of which AWS makes
   - type: aws_lb_listener
     touches:
       - { attribute: load_balancer_arn, as: aws_lb, mode: c }
@@ -340,6 +369,7 @@ rules:
   # in the plan and collides with nothing here.
   - type: aws_lb_listener_rule
     natural_key: [listener_arn, priority]
+    # no import_id: imported by its ARN, a part of which AWS makes
     touches:
       - { attribute: listener_arn, as: aws_lb_listener, mode: c }
   - type: aws_lb_listener_certificate
@@ -368,6 +398,7 @@ rules:
       - { attribute: load_balancer_arn, as: aws_lb, mode: c }
   - type: aws_alb_listener_rule
     natural_key: [listener_arn, priority]
+    # no import_id: imported by its ARN, a part of which AWS makes
     touches:
       - { attribute: listener_arn, as: aws_lb_listener, mode: c }
   - type: aws_alb_listener_certificate
@@ -416,6 +447,7 @@ rules:
   # `bucket` holds the name, and the name is the `id` of the bucket.
   - type: aws_s3_bucket
     natural_key: [bucket]
+    import_id: "{bucket}@{region}"
     stores_data: true
   # Another name, for what touches a directory bucket by its name.
   - type: aws_s3_directory_bucket
@@ -512,53 +544,67 @@ rules:
   # cannot go down without a replacement.
   - type: aws_dynamodb_table
     natural_key: [name]
+    import_id: "{name}@{region}"
     stores_data: true
   - type: aws_db_instance
     natural_key: [identifier]
+    import_id: "{identifier}@{region}"
     stores_data: true
     one_way: [allocated_storage, engine_version]
   - type: aws_rds_cluster
     natural_key: [cluster_identifier]
+    import_id: "{cluster_identifier}@{region}"
     stores_data: true
     one_way: [allocated_storage, engine_version]
   - type: aws_db_snapshot
     natural_key: [db_snapshot_identifier]
+    import_id: "{db_snapshot_identifier}@{region}"
     stores_data: true
   - type: aws_db_cluster_snapshot
     natural_key: [db_cluster_snapshot_identifier]
+    import_id: "{db_cluster_snapshot_identifier}@{region}"
     stores_data: true
   - type: aws_docdb_cluster
     natural_key: [cluster_identifier]
+    import_id: "{cluster_identifier}@{region}"
     stores_data: true
   - type: aws_neptune_cluster
     natural_key: [cluster_identifier]
+    import_id: "{cluster_identifier}@{region}"
     stores_data: true
   - type: aws_redshift_cluster
     natural_key: [cluster_identifier]
+    import_id: "{cluster_identifier}@{region}"
     stores_data: true
   # ElastiCache: the policy cannot see the engine, and a node of Redis or
   # Valkey holds data that nothing else has. The provider replaces the
   # resource to go down a version, so an update of it only goes up.
   - type: aws_elasticache_replication_group
     natural_key: [replication_group_id]
+    import_id: "{replication_group_id}@{region}"
     stores_data: true
     one_way: [engine_version]
   - type: aws_elasticache_cluster
     natural_key: [cluster_id]
+    import_id: "{cluster_id}@{region}"
     stores_data: true
     one_way: [engine_version]
   - type: aws_elasticache_serverless_cache
     natural_key: [name]
+    import_id: "{name}@{region}"
     stores_data: true
   - type: aws_memorydb_cluster
     natural_key: [name]
+    import_id: "{name}@{region}"
     stores_data: true
   - type: aws_opensearch_domain
     natural_key: [domain_name]
+    import_id: "{domain_name}@{region}"
     stores_data: true
     one_way: [engine_version]
   - type: aws_elasticsearch_domain
     natural_key: [domain_name]
+    import_id: "{domain_name}@{region}"
     stores_data: true
     one_way: [elasticsearch_version]
   - type: aws_ebs_volume
@@ -568,6 +614,7 @@ rules:
     stores_data: true
   - type: aws_efs_file_system
     natural_key: [creation_token]
+    # no import_id: imported by its ID, which AWS makes
     stores_data: true
   - type: aws_fsx_lustre_file_system
     stores_data: true
@@ -583,43 +630,55 @@ rules:
     stores_data: true
   - type: aws_backup_vault
     natural_key: [name]
+    import_id: "{name}@{region}"
     stores_data: true
   - type: aws_glacier_vault
     natural_key: [name]
+    import_id: "{name}@{region}"
     stores_data: true
   - type: aws_ecr_repository
     natural_key: [name]
+    import_id: "{name}@{region}"
     stores_data: true
   - type: aws_cloudwatch_log_group
     natural_key: [name]
+    import_id: "{name}@{region}"
     stores_data: true
   # Like a KMS key: the delete is scheduled, and only a person can restore
   # the secret before the waiting period ends.
   - type: aws_secretsmanager_secret
     natural_key: [name]
+    # no import_id: imported by its ARN, a part of which AWS makes
     stores_data: true
   # Messages and records that were not read yet.
   - type: aws_kinesis_stream
     natural_key: [name]
+    import_id: "{name}@{region}"
     stores_data: true
   - type: aws_sqs_queue
     natural_key: [name]
+    # no import_id: imported by its URL, which holds the account ID
     stores_data: true
   - type: aws_msk_cluster
     natural_key: [cluster_name]
+    # no import_id: imported by its ARN, a part of which AWS makes
     stores_data: true
     one_way: [kafka_version]
   - type: aws_mq_broker
     natural_key: [broker_name]
+    # no import_id: imported by its ID, which AWS makes
     stores_data: true
   - type: aws_keyspaces_table
     natural_key: [keyspace_name, table_name]
+    import_id: "{keyspace_name}/{table_name}@{region}"
     stores_data: true
   - type: aws_timestreamwrite_table
     natural_key: [database_name, table_name]
+    import_id: "{table_name}:{database_name}@{region}"
     stores_data: true
   - type: aws_qldb_ledger
     natural_key: [name]
+    import_id: "{name}@{region}"
     stores_data: true
   # The users of the pool exist nowhere else.
   - type: aws_cognito_user_pool
@@ -628,6 +687,7 @@ rules:
   # state of Terraform. The Kubernetes version cannot go down.
   - type: aws_eks_cluster
     natural_key: [name]
+    import_id: "{name}@{region}"
     stores_data: true
     one_way: [version]
 
@@ -644,35 +704,53 @@ rules:
   # transactions must not both plan to create the name.
   - type: aws_lambda_function
     natural_key: [function_name]
+    import_id: "{function_name}@{region}"
   - type: aws_ecs_cluster
     natural_key: [name]
+    import_id: "{name}@{region}"
   - type: aws_autoscaling_group
     natural_key: [name]
+    import_id: "{name}@{region}"
   - type: aws_launch_template
     natural_key: [name]
+    # no import_id: imported by its ID, which AWS makes
   - type: aws_key_pair
     natural_key: [key_name]
+    import_id: "{key_name}@{region}"
+    # An import cannot read the public key back: a retry replaces the pair.
   - type: aws_sfn_state_machine
     natural_key: [name]
+    # no import_id: imported by its ARN, which holds the account ID
   - type: aws_cloudformation_stack
     natural_key: [name]
+    import_id: "{name}@{region}"
   - type: aws_cloudwatch_metric_alarm
     natural_key: [alarm_name]
+    import_id: "{alarm_name}@{region}"
   - type: aws_sns_topic
     natural_key: [name]
+    # no import_id: imported by its ARN, which holds the account ID
   - type: aws_ssm_parameter
     natural_key: [name]
+    import_id: "{name}@{region}"
   - type: aws_rds_cluster_instance
     natural_key: [identifier]
+    import_id: "{identifier}@{region}"
   - type: aws_db_subnet_group
     natural_key: [name]
+    import_id: "{name}@{region}"
   - type: aws_db_parameter_group
     natural_key: [name]
+    import_id: "{name}@{region}"
   - type: aws_db_option_group
     natural_key: [name]
+    import_id: "{name}@{region}"
   - type: aws_rds_cluster_parameter_group
     natural_key: [name]
+    import_id: "{name}@{region}"
   - type: aws_elasticache_subnet_group
     natural_key: [name]
+    import_id: "{name}@{region}"
   - type: aws_elasticache_parameter_group
     natural_key: [name]
+    import_id: "{name}@{region}"

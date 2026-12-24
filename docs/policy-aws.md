@@ -2,8 +2,8 @@
 
 tfbraid ships with rules for the core resource types of the provider
 `hashicorp/aws`. A rule says what a change of a resource contends on beyond the
-resource itself, what names an object before it exists, and how far a change
-can be undone. [DESIGN.md 13.4](DESIGN.md#134-shared-resource-classification)
+resource itself, what names an object before it exists, by which ID it is found
+again, and how far a change can be undone. [DESIGN.md 13.4](DESIGN.md#134-shared-resource-classification)
 defines the format and the modes; this page lists the rules that ship.
 
 The rules are in
@@ -332,6 +332,126 @@ address stays used.
 | `aws_elasticache_subnet_group` |  | `name` |  |
 | `aws_elasticache_parameter_group` |  | `name` |  |
 
+## Import IDs
+
+When a job dies while it creates an object, nothing has recorded the ID of the
+object. `tfbraid recover` then looks for the object, if the rule of its type
+has a natural key and an import ID
+([DESIGN.md 13.7](DESIGN.md#137-workspace-commit-and-landing)): the natural key
+says that at most one object has these values, and the import ID is how the
+provider finds it. Recover imports by the same ID what a job had finished
+creating. So every type above that has a natural key has an import ID here, or
+the reason why it has none. `{name}` stands for the value that the plan has for
+the attribute `name`.
+
+How the IDs were written:
+
+- Each is taken from the section "Import" of the page of the type in the
+  documentation of the provider, at the version named above, and none from
+  memory.
+  [internal/verify/testdata/aws-import.json](../internal/verify/testdata/aws-import.json)
+  quotes each page with its address, and a test compares the rules with it.
+- An ID is made of the natural key of the type, in the order and with the text
+  between the parts that the page shows. That of `aws_network_acl_rule` has the
+  protocol as well, because the page makes it a part of the ID.
+- An ID ends with `@{region}` for every type that has the attribute `region`,
+  which is every type here outside IAM. The guide "Enhanced Region Support" of
+  the provider says that an import names its Region this way. Without it the
+  provider imports from the Region of its own configuration, where another
+  object can have the name of one that a resource creates elsewhere. A plan
+  has the Region of every such resource: the provider fills it in when the
+  configuration leaves it out. What happens without the Region, and that a
+  plan has it, is read from the source of the provider and not from its
+  documentation.
+- A type has no import ID when it is imported by something that only AWS
+  knows: an ID that AWS makes, or an ARN or a URL with the account ID in it,
+  which a rule cannot name. A create of such a type that is cut off stays
+  IN_DOUBT, and a person looks.
+
+What an import ID changes beside that:
+
+- **Names that the provider makes up.** With `name_prefix`, or with no name at
+  all, the name is not known in a plan, and the import ID cannot be made. A
+  type that has an import ID is imported by nothing else, so such an object is
+  IN_DOUBT after a crash even when its creation had ended and the ID that the
+  apply recorded would have found it.
+- **Keys that cannot be read back.** An import of `aws_key_pair` does not have
+  the public key, as its page says, and one of `aws_iam_server_certificate`
+  does not have the private key. The plan after it replaces what was found.
+- **Not tried.** The IDs were compared with the documentation and with the
+  schema, and no import was run with them against AWS.
+
+| Type | Import ID | Why none |
+|---|---|---|
+| `aws_iam_role` | `{name}` |  |
+| `aws_iam_policy` | none | imported by its ARN, which holds the account ID |
+| `aws_iam_user` | `{name}` |  |
+| `aws_iam_group` | `{name}` |  |
+| `aws_iam_instance_profile` | `{name}` |  |
+| `aws_iam_openid_connect_provider` | none | imported by its ARN, which holds the account ID |
+| `aws_iam_saml_provider` | none | imported by its ARN, which holds the account ID |
+| `aws_iam_server_certificate` | `{name}` |  |
+| `aws_iam_role_policy` | `{role}:{name}` |  |
+| `aws_iam_user_policy` | `{user}:{name}` |  |
+| `aws_iam_group_policy` | `{group}:{name}` |  |
+| `aws_kms_alias` | `{name}@{region}` |  |
+| `aws_network_acl_rule` | `{network_acl_id}:{rule_number}:{protocol}:{egress}@{region}` |  |
+| `aws_security_group` | none | imported by its ID, which AWS makes |
+| `aws_lb` | none | imported by its ARN, a part of which AWS makes |
+| `aws_lb_target_group` | none | imported by its ARN, a part of which AWS makes |
+| `aws_lb_listener_rule` | none | imported by its ARN, a part of which AWS makes |
+| `aws_alb_listener_rule` | none | imported by its ARN, a part of which AWS makes |
+| `aws_s3_bucket` | `{bucket}@{region}` |  |
+| `aws_dynamodb_table` | `{name}@{region}` |  |
+| `aws_db_instance` | `{identifier}@{region}` |  |
+| `aws_rds_cluster` | `{cluster_identifier}@{region}` |  |
+| `aws_db_snapshot` | `{db_snapshot_identifier}@{region}` |  |
+| `aws_db_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` |  |
+| `aws_docdb_cluster` | `{cluster_identifier}@{region}` |  |
+| `aws_neptune_cluster` | `{cluster_identifier}@{region}` |  |
+| `aws_redshift_cluster` | `{cluster_identifier}@{region}` |  |
+| `aws_elasticache_replication_group` | `{replication_group_id}@{region}` |  |
+| `aws_elasticache_cluster` | `{cluster_id}@{region}` |  |
+| `aws_elasticache_serverless_cache` | `{name}@{region}` |  |
+| `aws_memorydb_cluster` | `{name}@{region}` |  |
+| `aws_opensearch_domain` | `{domain_name}@{region}` |  |
+| `aws_elasticsearch_domain` | `{domain_name}@{region}` |  |
+| `aws_efs_file_system` | none | imported by its ID, which AWS makes |
+| `aws_backup_vault` | `{name}@{region}` |  |
+| `aws_glacier_vault` | `{name}@{region}` |  |
+| `aws_ecr_repository` | `{name}@{region}` |  |
+| `aws_cloudwatch_log_group` | `{name}@{region}` |  |
+| `aws_secretsmanager_secret` | none | imported by its ARN, a part of which AWS makes |
+| `aws_kinesis_stream` | `{name}@{region}` |  |
+| `aws_sqs_queue` | none | imported by its URL, which holds the account ID |
+| `aws_msk_cluster` | none | imported by its ARN, a part of which AWS makes |
+| `aws_mq_broker` | none | imported by its ID, which AWS makes |
+| `aws_keyspaces_table` | `{keyspace_name}/{table_name}@{region}` |  |
+| `aws_timestreamwrite_table` | `{table_name}:{database_name}@{region}` |  |
+| `aws_qldb_ledger` | `{name}@{region}` |  |
+| `aws_eks_cluster` | `{name}@{region}` |  |
+| `aws_lambda_function` | `{function_name}@{region}` |  |
+| `aws_ecs_cluster` | `{name}@{region}` |  |
+| `aws_autoscaling_group` | `{name}@{region}` |  |
+| `aws_launch_template` | none | imported by its ID, which AWS makes |
+| `aws_key_pair` | `{key_name}@{region}` |  |
+| `aws_sfn_state_machine` | none | imported by its ARN, which holds the account ID |
+| `aws_cloudformation_stack` | `{name}@{region}` |  |
+| `aws_cloudwatch_metric_alarm` | `{alarm_name}@{region}` |  |
+| `aws_sns_topic` | none | imported by its ARN, which holds the account ID |
+| `aws_ssm_parameter` | `{name}@{region}` |  |
+| `aws_rds_cluster_instance` | `{identifier}@{region}` |  |
+| `aws_db_subnet_group` | `{name}@{region}` |  |
+| `aws_db_parameter_group` | `{name}@{region}` |  |
+| `aws_db_option_group` | `{name}@{region}` |  |
+| `aws_rds_cluster_parameter_group` | `{name}@{region}` |  |
+| `aws_elasticache_subnet_group` | `{name}@{region}` |  |
+| `aws_elasticache_parameter_group` | `{name}@{region}` |  |
+
+Not decided yet: `aws_alb`, `aws_alb_target_group`, and
+`aws_s3_directory_bucket` have a natural key and neither an import ID nor a
+reason.
+
 ## What is left out
 
 Nothing here makes a change less safe than it is without a rule. Each point is
@@ -394,3 +514,7 @@ To change the built-in policy, edit `internal/verify/builtin.yaml` and run
 that the provider does not have, the row of this page for a new rule, and how
 to write the extract of the schema again when a rule names a new type
 ([internal/verify/testdata/awsschema](../internal/verify/testdata/awsschema/main.go)).
+A rule with a natural key needs an `import_id` from the documentation of the
+provider, or a comment line `# no import_id:` with the reason; the extract of
+the documentation is written by
+[internal/verify/testdata/awsimport](../internal/verify/testdata/awsimport/main.go).
