@@ -135,13 +135,16 @@ func run(dir string) ([]byte, error) {
 
 func field(name, value string) string { return fmt.Sprintf("%q: %q", name, value) }
 
-// named returns every type that the policy names: those with a rule, and
-// those that a rule touches.
+// named returns every type that the policy names: those with a rule, those
+// that a rule touches, and those that a rule is another name for.
 func named(policy *verify.Policy) []string {
 	set := map[string]bool{}
 	for _, typ := range policy.Types() {
 		set[typ] = true
 		rule, _ := policy.Rule(typ)
+		if rule.SameAs != "" {
+			set[rule.SameAs] = true
+		}
 		for _, touch := range rule.Touches {
 			set[touch.As] = true
 		}

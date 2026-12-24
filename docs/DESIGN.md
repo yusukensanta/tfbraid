@@ -917,6 +917,11 @@ rules:
   - type: aws_db_instance
     one_way: [engine_version]    # an update of it cannot be undone
     rollback: { delete: irreversible, replace: irreversible }
+  - type: aws_lb
+    natural_key: [name]
+  - type: aws_alb
+    same_as: aws_lb              # another name for the same objects
+    natural_key: [name]
 ```
 
 Every write claims the object itself in mode `w`, whatever the policy says. A
@@ -925,6 +930,7 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | Field | Meaning |
 |---|---|
 | `type` | The resource type. There is one rule per type |
+| `same_as` | Another type whose objects the objects of this type are: `aws_alb` is `aws_lb` under an older name. The keys of such an object are made under the type that the field names (13.5) |
 | `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2) |
 | `natural_key` | The attributes that name an object before it exists. Two creates with equal values for all of them collide |
 | `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
@@ -965,6 +971,34 @@ The field does not change the version of the format. It is optional, and an
 older tfbraid refuses a file that has it, as it refuses every field that it
 does not know.
 
+**Two types for one kind of object.** A provider can have two resource types
+for one kind of object: a new name beside the old one, or a second type for
+a variant that the same child resources manage. Without `same_as` the two
+types give two keys for one object, and a child that touches the one type
+does not meet a change under the other. With it the kind has one name:
+- Every key that would be made under the type is made under the type that
+  `same_as` names. That holds for the object itself by `id` and `arn`, for
+  its natural key, and for an entry of `touches` in any rule that names the
+  type with `as`. So it does not matter which of the two names a rule uses,
+  and nothing is claimed under the other name.
+- The natural keys of the two types meet only if both rules list the same
+  paths, because the paths are part of the key. A test holds the built-in
+  rules to that.
+- The type that the field names has no `same_as` itself, and a type does not
+  name itself. One file with such a chain is refused. A rule of the
+  repository can still make a chain with a built-in rule, by giving `same_as`
+  to a type that a built-in rule names. Each file is right by itself then,
+  and nothing says which end counts. A write of the type at the start of the
+  chain, or of a type that touches it, gets no keys and takes the whole state
+  (13.5), with a reason that names the two types. A rule of the repository
+  for the first type ends it.
+- The field says nothing about what a create does. It is for a type whose
+  create makes a new object. For a type whose create takes over an object
+  that exists, see the built-in rules below.
+
+Like `import_id`, the field is optional and leaves the version at 1: an older
+tfbraid refuses a file that has it. A file without it means what it meant.
+
 How an entry becomes a key is in 13.5. Two things follow from it for whoever
 writes rules. `attributes` with one path means the same as `attribute`. And
 with several paths their names are part of the key, so every rule that touches
@@ -994,10 +1028,19 @@ ships, and [policy-aws.md](policy-aws.md) gives the reasons by type:
   gets no entry. Its value is unknown in a plan although no transaction creates
   the parent, so nothing could be claimed for it but everything.
 - A type that is another name for a kind of object, such as `aws_alb` for
-  `aws_lb`, or that manages an object which exists already, such as
-  `aws_default_route_table`, touches the object under the usual type in mode
-  `w`, by its own `id` or `arn`: the children claim that type. This value is
-  unknown in the plan that creates or adopts the object.
+  `aws_lb`, says so with `same_as`. Its create makes a new object, and is a
+  create like any other.
+- A type that manages an object which exists already has no `same_as`. What
+  a plan shows as its create is an adoption: the provider takes the object
+  over and changes it, as `aws_default_security_group` removes the rules of
+  the group. Such a create must exclude whoever changes the object, so the
+  rule touches the object under the usual type in mode `w`. Where the
+  configuration names the object, the touch is on that attribute
+  (`default_route_table_id`), and the create claims the object like a later
+  change does. Where it does not, the touch is on the type's own `id`, which
+  no plan of a create knows, and the create takes the whole state (13.5).
+  The format has no field for "a create adopts": the touch says it, and a
+  field would only say it again.
 
 A rule of the repository replaces the built-in rule for the same type as a
 whole, not field by field, so that one rule tells everything about its type. A
@@ -1007,7 +1050,9 @@ that the repository does not name keep the built-in rule.
 The file is read strictly. An unknown field, a field written twice, a second
 rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
 and a `version` other than 1 are errors that name the line and the rule, and
-the command stops. So is an `import_id` that cannot be read as a template:
+the command stops. So are a `same_as` that names the type of its own rule or
+a type that has `same_as` in the same file, and an `import_id` that cannot be
+read as a template:
 one that is empty or names no attribute, an empty placeholder, something
 other than an attribute path between the braces, a brace that is not closed
 or closes nothing, a dollar sign before a brace, as the configuration
@@ -1026,7 +1071,7 @@ command.
 
 | Key for | Made from | ID part | Mode |
 |---|---|---|---|
-| the object itself | the attributes `id` and `arn`, one key each | the value | `w` |
+| the object itself | the attributes `id` and `arn`, one key each | the value, under the type of the resource | `w` |
 | a parent: an entry of `touches` with `attribute` | the value at the path; for a list or set, each element | the value, under the type `as` | of the entry |
 | a domain: an entry of `touches` with `attributes` | the values at the paths | `name=value` for each path, joined by commas in the order of the rule, under the type `as` | of the entry |
 | the natural key | the values at the paths of `natural_key` | the same form, under the type of the resource | `w` |
@@ -1034,6 +1079,14 @@ command.
 Each is made from the values before the change and from those after it, so a
 write that moves from one parent to another claims both. Only writes get keys
 here; what a plan reads is layer 2.
+
+Wherever the table says "under the type", the type is first looked up in the
+policy: if its rule has `same_as`, the key is made under the type that the
+field names (13.4). Both transactions read the policy of the base branch, so
+both give one kind of object the same name, whichever of its types their
+resources have. A type whose `same_as` leads to a type that has one itself
+has no such name, and a write that needs a key under it takes the whole
+state.
 
 - The object claims `id` and `arn` both, because a parent is referred to by ID
   in some types and by ARN in others, and either must meet the reference.
@@ -1102,13 +1155,17 @@ overwritten. The other choice, the whole state for every create that leaves a
 part of its natural key to the provider, would block nearly every create that
 uses `name_prefix`.
 
-A rule may name the `id` or `arn` of the resource itself in `touches`, to say
-that its type is another name for the type `as`. The same holds there: the
-value is unknown at a create and the configuration does not set it, so a
-create of such a type takes the whole state. That is on purpose, because a
-plan cannot tell a real create from the adoption of an object that exists, as
-the `aws_default_*` types do it, and it is a known cost: the create of a plain
-alias such as `aws_alb` blocks more than it must.
+A rule may name the `id` or `arn` of the resource itself in `touches`. The
+same holds there: the value is unknown at a create and the configuration does
+not set it, so a create of such a type takes the whole state. That is what the
+entry is for. A plan cannot tell a create that makes a new object from one
+that adopts an object which exists, and an adoption changes an object that
+others may be changing, under an ID that the plan does not know. The
+built-in rules write the entry for `aws_default_vpc`, `aws_default_subnet`,
+and `aws_default_security_group`. A type that is only another name, such as
+`aws_alb`, has `same_as` in its place (13.4): its create makes a new object,
+which nobody else can refer to yet, and gets no key for an identity that
+does not exist, like the create of any other type.
 
 Two changes of one address now conflict twice, as `WRITE_WRITE` on the address
 and as `REAL_RESOURCE` on the ID behind it, and a blocked report has a finding

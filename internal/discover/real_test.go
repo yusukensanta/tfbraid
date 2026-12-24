@@ -258,6 +258,48 @@ func TestFootprintRealKeysUnknown(t *testing.T) {
 	}
 }
 
+// Two types for one kind of object (13.4, `same_as`): a create of the second
+// type runs beside others, and a change of it meets a child of the first.
+func TestFootprintRealKeysSameAs(t *testing.T) {
+	const sameAs = groupPolicy + "  - type: u\n    same_as: t\n"
+	// What the rules said before the field: a touch on the type's own ID.
+	const byTouch = groupPolicy + "  - type: u\n    touches:\n      - { attribute: id, as: t, mode: w }\n"
+	created := create("u.alias", nil)
+	if got := realClaims(t, realInput(t, sameAs, created)); len(got) != 0 {
+		t.Errorf("a create claims %q; its object has no identity yet", got)
+	}
+	res, err := Footprint(realInput(t, byTouch, created))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Claims[0].Key != footprint.All || !strings.Contains(res.Claims[0].Reason, "u.alias: id is not known") {
+		t.Errorf("with a touch on its own ID a create must take the whole state: %+v", res.Claims)
+	}
+
+	update := change("u.alias", values(attrs{"id": "g-1", "input": "a"}), values(attrs{"id": "g-1", "input": "b"}))
+	for _, policy := range []string{sameAs, byTouch} {
+		if got := realClaims(t, realInput(t, policy, update)); !slices.Contains(got, "w real:test/t/g-1") {
+			t.Errorf("an update does not claim the object under the other type: %q", got)
+		}
+	}
+	if got := realClaims(t, realInput(t, sameAs, update)); slices.ContainsFunc(got, func(c string) bool { return strings.Contains(c, "real:test/u/") }) {
+		t.Errorf("keys under the type's own name: %q", got)
+	}
+	mine, err := Footprint(realInput(t, sameAs, update))
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := Footprint(realInput(t, sameAs, existing("t.group", "g-1", attrs{"input": "g"}), create("t.rule", attrs{"input": "g-1"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := footprint.New(mine.Claims)
+	b, _ := footprint.New(theirs.Claims)
+	if cs := footprint.Conflicts(a, b); len(cs) != 1 || cs[0].Code != footprint.RealResource || cs[0].Mine.Key != "real:test/t/g-1" {
+		t.Errorf("an update of the second type and a rule of the object under the first: %+v", cs)
+	}
+}
+
 // A sensitive value is not made into a key, and the reason does not show it.
 func TestFootprintRealKeysSensitive(t *testing.T) {
 	const secret = "hunter2-secret"

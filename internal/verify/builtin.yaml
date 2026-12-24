@@ -260,8 +260,13 @@ rules:
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: w }
       - { attribute: route_table_id, as: aws_route_table, mode: c }
-  # Another name: the default VPC and a default subnet, which exist already.
-  # The `id` is unknown in the plan that adopts them.
+  # The default VPC of a region and the default subnet of a zone are a VPC
+  # and a subnet, but these rules do not say `same_as`. The provider does not
+  # create the object if it exists: it adopts it and changes it. A plan shows
+  # that as a create, and the plan knows no `id` for it, although the object
+  # is there and others may be changing it. So the rule touches the object
+  # by its own `id`: a create then takes the whole state (DESIGN.md 13.5),
+  # and a later change claims the object under the usual type.
   - type: aws_default_vpc
     touches:
       - { attribute: id, as: aws_vpc, mode: w }
@@ -292,8 +297,11 @@ rules:
     touches:
       - { attribute: route_table_id, as: aws_route_table, mode: c }
       - { attribute: vpc_endpoint_id, as: aws_vpc_endpoint, mode: c }
-  # Another name: the route table that a VPC is born with. It removes every
-  # route that it does not list.
+  # The route table that a VPC is born with. The provider never creates it:
+  # a create adopts the table and removes every route that the resource does
+  # not list. The configuration must name the table, so the plan of a create
+  # knows it, and the touch excludes whoever changes the table meanwhile. No
+  # `same_as`: the touch says all of it, for a create as for a later change.
   - type: aws_default_route_table
     touches:
       - { attribute: default_route_table_id, as: aws_route_table, mode: w }
@@ -314,7 +322,8 @@ rules:
       - { attribute: network_acl_id, as: aws_network_acl, mode: c }
       - { attribute: subnet_id, as: aws_subnet, mode: c }
       - { attribute: subnet_id, as: aws_network_acl_association, mode: w }
-  # Another name: the ACL that a VPC is born with.
+  # The ACL that a VPC is born with, adopted like the default route table:
+  # the configuration names it, and a create removes every rule in it.
   - type: aws_default_network_acl
     touches:
       - { attribute: default_network_acl_id, as: aws_network_acl, mode: w }
@@ -342,8 +351,13 @@ rules:
   - type: aws_vpc_security_group_rules_exclusive
     touches:
       - { attribute: security_group_id, as: aws_security_group, mode: w }
-  # Another name: the group that a VPC is born with. It removes every rule
-  # that it does not list. The `id` is unknown in the plan that adopts it.
+  # The group that a VPC is born with. The provider never creates it: a
+  # create adopts the group and at once removes every rule that the resource
+  # does not list. The plan of that create knows no `id`, and the
+  # configuration names the VPC at most, so no key can exclude the rules that
+  # others add to the group meanwhile. The touch on its own `id` makes the
+  # create take the whole state (DESIGN.md 13.5); `same_as` alone would let
+  # it run beside them.
   - type: aws_default_security_group
     touches:
       - { attribute: id, as: aws_security_group, mode: w }
@@ -382,19 +396,21 @@ rules:
     touches:
       - { attribute: target_group_arn, as: aws_lb_target_group, mode: c }
       - { attributes: [target_group_arn, target_id], as: aws_lb_target_group_attachment, mode: w }
-  # Another name: the aws_alb types are the aws_lb types. The `arn` is
-  # unknown in the plan that creates the object.
+  # Another name: the provider says that aws_alb "is known as" aws_lb, with
+  # identical function, and so for the listener and the target group. With
+  # `same_as` both names give one key for one object and one natural key for
+  # one name, and whatever touches the aws_lb type meets them. A create is a
+  # create like any other: it makes a new object, whose ARN nobody can name
+  # yet, so it needs no key for it.
   - type: aws_alb
+    same_as: aws_lb
     natural_key: [name]
-    touches:
-      - { attribute: arn, as: aws_lb, mode: w }
   - type: aws_alb_target_group
+    same_as: aws_lb_target_group
     natural_key: [name]
-    touches:
-      - { attribute: arn, as: aws_lb_target_group, mode: w }
   - type: aws_alb_listener
+    same_as: aws_lb_listener
     touches:
-      - { attribute: arn, as: aws_lb_listener, mode: w }
       - { attribute: load_balancer_arn, as: aws_lb, mode: c }
   - type: aws_alb_listener_rule
     natural_key: [listener_arn, priority]
@@ -449,12 +465,16 @@ rules:
     natural_key: [bucket]
     import_id: "{bucket}@{region}"
     stores_data: true
-  # Another name, for what touches a directory bucket by its name.
+  # Another name, for what touches a bucket by its name: a policy, an
+  # object, and the other parts of a directory bucket are resources of the
+  # same types as those of a general purpose bucket. The name of a directory
+  # bucket ends in "--x-s3", which the name of no other bucket may, so one
+  # name is one bucket of either kind, and both types can share their keys.
+  # The `id` is the name. A create makes a new bucket and adopts none.
   - type: aws_s3_directory_bucket
+    same_as: aws_s3_bucket
     natural_key: [bucket]
     stores_data: true
-    touches:
-      - { attribute: bucket, as: aws_s3_bucket, mode: w }
   # The parts of the configuration of a bucket. DESIGN.md 13.4 makes all of
   # them w: aws_s3_bucket reads and can write most of them, and S3 refuses
   # some changes of one bucket while another is in progress.

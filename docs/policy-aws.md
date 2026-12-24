@@ -20,7 +20,7 @@ that. A type that is in no table claims the object and nothing else.
 
 | Column | Meaning |
 |---|---|
-| Also claims | `` `aws_x` c by `attr` ``: the object of type `aws_x` whose ID or ARN the attribute `attr` holds, in mode `c`. Two changes that claim one object in mode `c` run together. A claim in mode `w` runs together with no other claim on that object. An attribute that holds a list claims every element |
+| Also claims | `` `aws_x` c by `attr` ``: the object of type `aws_x` whose ID or ARN the attribute `attr` holds, in mode `c`. Two changes that claim one object in mode `c` run together. A claim in mode `w` runs together with no other claim on that object. An attribute that holds a list claims every element. `` same as `aws_x` ``: the objects of the type are objects of `aws_x`, so the claim on the object itself and the natural key are made under `aws_x`, and meet whatever claims an `aws_x` |
 | Natural key | The attributes that name the object at AWS. Two transactions that both create an object with the same values wait for each other. A value that is unknown in the plan, such as a name that the provider generates, collides with nothing |
 | Undo | `stores data`: a create is lossy to undo, a delete and a replace are irreversible. `one-way`: an update that changes the attribute is irreversible. `delete: irreversible`: the class of that action. Empty: the classes of DESIGN.md 13.8 for the action alone |
 
@@ -51,10 +51,25 @@ keeps the default. So:
   empty when it does not. An attribute that the provider fills in when it is
   left out gets no entry, because its value is unknown in a plan although
   nobody creates the parent.
-- Some types are another name for a kind of object: `aws_alb` for `aws_lb`,
-  `aws_default_route_table` for the route table that a VPC is born with. Their
-  children claim the usual type, so the rule claims the object under that type
-  too, in mode `w`.
+- Some types are another name for a kind of object: `aws_alb` for `aws_lb`.
+  Their rule says `same as`, and both names then give one claim for one
+  object. A create of such a type makes a new object, like any create.
+- Other types manage an object that exists already: `aws_default_vpc`,
+  `aws_default_subnet`, `aws_default_security_group`,
+  `aws_default_route_table`, `aws_default_network_acl`. The provider does not
+  create that object: it adopts it, and for a security group, a route table,
+  and a network ACL it removes at once every rule or route that the resource
+  does not list. A plan shows the adoption as a create, and it must not run
+  beside a change of the object. So these rules do not say `same as`: they
+  claim the object under the usual type in mode `w`, by an attribute.
+  - `aws_default_route_table` and `aws_default_network_acl` name the object
+    in the configuration (`default_route_table_id`,
+    `default_network_acl_id`), so the plan of the adoption knows which object
+    it is and claims it.
+  - `aws_default_vpc`, `aws_default_subnet`, and `aws_default_security_group`
+    are claimed by their own `id`, which the plan of the adoption does not
+    know. The adoption therefore takes the whole state for itself, and runs
+    beside no other change. Later changes claim the object like any other.
 
 ## IAM
 
@@ -186,7 +201,12 @@ in by the provider when the configuration leaves it out.
 ## Load balancers
 
 The `id` of a load balancer, a listener, and a target group is its ARN. The
-`aws_alb` types are the `aws_lb` types under an older name.
+`aws_alb` types are the `aws_lb` types under an older name; the provider says
+that the function is identical. A load balancer, a listener, and a target
+group are therefore claimed as `aws_lb`, `aws_lb_listener`, and
+`aws_lb_target_group` whichever name the resource has, and two creates of one
+name collide across the two names. The other three `aws_alb` types need
+nothing for that: they claim their parents under the `aws_lb` names already.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
@@ -196,9 +216,9 @@ The `id` of a load balancer, a listener, and a target group is its ARN. The
 | `aws_lb_listener_rule` | `aws_lb_listener` c by `listener_arn` | `listener_arn`, `priority` |  |
 | `aws_lb_listener_certificate` | `aws_lb_listener` c by `listener_arn` |  |  |
 | `aws_lb_target_group_attachment` | `aws_lb_target_group` c by `target_group_arn`; `aws_lb_target_group_attachment` w by `target_group_arn`, `target_id` |  |  |
-| `aws_alb` | `aws_lb` w by `arn` | `name` |  |
-| `aws_alb_target_group` | `aws_lb_target_group` w by `arn` | `name` |  |
-| `aws_alb_listener` | `aws_lb_listener` w by `arn`; `aws_lb` c by `load_balancer_arn` |  |  |
+| `aws_alb` | same as `aws_lb` | `name` |  |
+| `aws_alb_target_group` | same as `aws_lb_target_group` | `name` |  |
+| `aws_alb_listener` | same as `aws_lb_listener`; `aws_lb` c by `load_balancer_arn` |  |  |
 | `aws_alb_listener_rule` | `aws_lb_listener` c by `listener_arn` | `listener_arn`, `priority` |  |
 | `aws_alb_listener_certificate` | `aws_lb_listener` c by `listener_arn` |  |  |
 | `aws_alb_target_group_attachment` | `aws_lb_target_group` c by `target_group_arn`; `aws_lb_target_group_attachment` w by `target_group_arn`, `target_id` |  |  |
@@ -224,12 +244,17 @@ because a create with `allow_overwrite` replaces what is there.
 The parts of the configuration of a bucket exclude each other and every other
 change of the bucket, as DESIGN.md 13.4 has it. Objects run together with each
 other, and wait for a change of the configuration: default encryption and
-versioning change what an upload does.
+versioning change what an upload does. A directory bucket is managed by a
+type of its own, and its policy, its objects, and the other parts by the same
+types as those of a general purpose bucket, which name it by `bucket`. Its
+name ends in `--x-s3`, as no general purpose bucket's may, so one name is one
+bucket of either kind, and `aws_s3_directory_bucket` is the same as
+`aws_s3_bucket` to the rules.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
 | `aws_s3_bucket` |  | `bucket` | stores data |
-| `aws_s3_directory_bucket` | `aws_s3_bucket` w by `bucket` | `bucket` | stores data |
+| `aws_s3_directory_bucket` | same as `aws_s3_bucket` | `bucket` | stores data |
 | `aws_s3_bucket_abac` | `aws_s3_bucket` w by `bucket` |  |  |
 | `aws_s3_bucket_accelerate_configuration` | `aws_s3_bucket` w by `bucket` |  |  |
 | `aws_s3_bucket_acl` | `aws_s3_bucket` w by `bucket` |  |  |
@@ -474,9 +499,11 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   natural key and rollback classes at most. `aws_lambda_permission`, the
   children of an ECS cluster or an API Gateway, and the like claim the object
   only.
-- **Other names for one type.** `aws_alb` and `aws_lb` have separate natural
-  keys, and so on for the other pairs. Aliases, grants, and policies of an
-  external or replica KMS key do not meet that key.
+- **Other kinds of one type.** Aliases, grants, and policies of an external or
+  replica KMS key do not meet that key: the four types of keys are not marked
+  as the same.
+- **The adoption of a default VPC, subnet, or security group** takes the
+  whole state, because its plan does not know which object it adopts.
 - **Ranges.** Two subnets with overlapping CIDR blocks do not collide; AWS
   refuses the second.
 - **Names written in two ways.** A record `www` and a record `www.example.com`

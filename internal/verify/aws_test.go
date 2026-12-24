@@ -145,6 +145,21 @@ func TestBuiltinMatchesAWSSchema(t *testing.T) {
 				t.Errorf("%s: %s: %q is a %s; want one of %v", typ, field, path, kind, allowed)
 			}
 		}
+		if rule.SameAs != "" {
+			// The other type must exist, and hold its identity where this
+			// one does: the keys of both are made from `id` and `arn`.
+			named[rule.SameAs] = true
+			if schema.Resources[rule.SameAs] == nil {
+				t.Errorf("%s: same_as: %s is not a resource type in %s; %s", typ, rule.SameAs, awsSchemaFile, awsSchemaHelp)
+			}
+			for _, attribute := range identity {
+				mine, other := schema.Resources[typ][attribute], schema.Resources[rule.SameAs][attribute]
+				if mine != other {
+					t.Errorf("%s: same_as: %s has %q as %s, and %s has it as %s; one object would get two keys",
+						typ, typ, attribute, orMissing(mine), rule.SameAs, orMissing(other))
+				}
+			}
+		}
 		for i, touch := range rule.Touches {
 			field := fmt.Sprintf("touches, entry %d", i+1)
 			named[touch.As] = true
@@ -178,10 +193,13 @@ func TestBuiltinMatchesAWSSchema(t *testing.T) {
 
 // parentMode returns the mode in which a write of an instance of typ claims
 // an object of the type parent that it belongs to: Self for the object itself,
-// the mode of the rule's entry for a parent, and "" if the rule names none.
+// under its own name or the one that `same_as` gives it, the mode of the
+// rule's entry for a parent, and "" if the rule names none.
 func parentMode(t *testing.T, policy *Policy, typ, parent string) footprint.Mode {
 	t.Helper()
-	if typ == parent {
+	if kind, ok := policy.Kind(typ); !ok {
+		t.Fatalf("%s has no single type for its keys", typ)
+	} else if kind == parent {
 		return Self
 	}
 	rule, _ := policy.Rule(typ)
@@ -500,6 +518,30 @@ func TestBuiltinAWSInvariants(t *testing.T) {
 				t.Errorf("%s reads %s: references are found in the configuration (DESIGN.md 13.1), not written as rules", typ, touch.As)
 			}
 		}
+		if rule.SameAs == "" {
+			continue
+		}
+		// Two names of one kind of object: a create under either name must
+		// collide with a create of the same name under the other, which it
+		// does only if both rules have one natural key.
+		other, listed := policy.Rule(rule.SameAs)
+		if !listed || !slices.Equal(rule.NaturalKey, other.NaturalKey) {
+			t.Errorf("%s is the same as %s, with the natural key %v against %v: one name would get two keys",
+				typ, rule.SameAs, rule.NaturalKey, other.NaturalKey)
+		}
+		// `same_as` is for a type whose create makes a new object. A type
+		// that adopts an object which exists needs the touch that makes its
+		// create exclusive (DESIGN.md 13.5), and these are such types.
+		if strings.HasPrefix(typ, "aws_default_") {
+			t.Errorf("%s adopts an object that exists; its rule must not say same_as", typ)
+		}
+		// The touch on its own identity is what same_as replaces. Both
+		// together would make every create of the type take the whole state.
+		for _, touch := range rule.Touches {
+			if len(touch.Attributes) == 1 && slices.Contains(identity, touch.Attributes[0]) {
+				t.Errorf("%s has same_as and touches %s by its own %s", typ, touch.As, touch.Attributes[0])
+			}
+		}
 	}
 }
 
@@ -584,8 +626,9 @@ func TestBuiltinAWSDocumented(t *testing.T) {
 	}
 }
 
-// docRow is the row of docs/policy-aws.md for a rule: the type, what it
-// claims beside itself, its natural key, and what the rule says about undoing.
+// docRow is the row of docs/policy-aws.md for a rule: the type, the type
+// that it is another name for and what it claims beside itself, its natural
+// key, and what the rule says about undoing.
 func docRow(rule Rule) string {
 	code := func(names []string) string {
 		quoted := make([]string, len(names))
@@ -595,6 +638,9 @@ func docRow(rule Rule) string {
 		return strings.Join(quoted, ", ")
 	}
 	var touches []string
+	if rule.SameAs != "" {
+		touches = append(touches, "same as `"+rule.SameAs+"`")
+	}
 	for _, touch := range rule.Touches {
 		touches = append(touches, fmt.Sprintf("`%s` %s by %s", touch.As, touch.Mode, code(touch.Attributes)))
 	}
@@ -999,4 +1045,138 @@ func TestImportIDProblems(t *testing.T) {
 	if got := importIDProblems(Rule{Type: "aws_vpc", ImportID: "{id}@{region}"}, schema, docs); len(got) != 1 || !strings.Contains(got[0], "has no entry for the type") {
 		t.Errorf("aws_vpc: problems %q, want the missing entry", got)
 	}
+}
+
+// The types that are another name for a kind of object, and the types that
+// adopt an object which exists (DESIGN.md 13.4, 13.5): what a plan of each
+// claims under the rules that ship.
+func TestBuiltinAWSOtherNames(t *testing.T) {
+	policy := builtinPolicy(t)
+	const provider = "registry.terraform.io/hashicorp/aws"
+	keys := func(t *testing.T, c Change) []string {
+		t.Helper()
+		c.Provider = provider
+		// Nothing is created beside it, and the configuration sets what it must.
+		c.OwnCreate = func(string) bool { return false }
+		claims, exclusive := policy.Keys(c)
+		if exclusive != "" {
+			t.Fatalf("%s: exclusive: %s", c.Address, exclusive)
+		}
+		var out []string
+		for _, claim := range claims {
+			out = append(out, string(claim.Mode)+" "+string(claim.Key))
+		}
+		slices.Sort(out)
+		return out
+	}
+	conflict := func(t *testing.T, a, b Change) bool {
+		t.Helper()
+		var sides [2]*footprint.Footprint
+		for i, c := range []Change{a, b} {
+			c.Provider = provider
+			claims, exclusive := policy.Keys(c)
+			if exclusive != "" {
+				t.Fatalf("%s: exclusive: %s", c.Address, exclusive)
+			}
+			fp, err := footprint.New(claims)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sides[i] = fp
+		}
+		return len(footprint.Conflicts(sides[0], sides[1])) > 0 && len(footprint.Conflicts(sides[1], sides[0])) > 0
+	}
+	created := object{"id": true, "arn": true}
+
+	const lbARN = "arn:aws:elasticloadbalancing:eu-west-1:123456789012:loadbalancer/app/web/50dc6c495c0c9188"
+	lb := object{"id": lbARN, "arn": lbARN, "name": "web"}
+	t.Run("aws_alb is an aws_lb", func(t *testing.T) {
+		create := Change{Address: "aws_alb.web", Type: "aws_alb", After: object{"name": "web"}, AfterUnknown: created}
+		if got := keys(t, create); !slices.Equal(got, []string{"w real:aws/aws_lb/name=web"}) {
+			t.Errorf("a create: %q", got)
+		}
+		update := Change{Address: "aws_alb.web", Type: "aws_alb", Before: lb, After: lb}
+		if got := keys(t, update); !slices.Equal(got, []string{"w real:aws/aws_lb/" + lbARN, "w real:aws/aws_lb/name=web"}) {
+			t.Errorf("an update: %q", got)
+		}
+		same := Change{Address: "aws_lb.web", Type: "aws_lb", Before: lb, After: lb}
+		if !slices.Equal(keys(t, same), keys(t, update)) {
+			t.Errorf("one load balancer under two types: %q and %q", keys(t, same), keys(t, update))
+		}
+		other := Change{Address: "aws_lb.new", Type: "aws_lb", After: object{"name": "web"}, AfterUnknown: created}
+		if !conflict(t, create, other) {
+			t.Error("two creates of one name, as aws_alb and as aws_lb, do not collide")
+		}
+		for _, typ := range []string{"aws_lb_listener", "aws_alb_listener"} {
+			listener := Change{Address: typ + ".l", Type: typ, After: object{"load_balancer_arn": lbARN}, AfterUnknown: created}
+			if !conflict(t, listener, update) {
+				t.Errorf("a new %s and an update of its aws_alb do not meet", typ)
+			}
+		}
+	})
+	t.Run("the other aws_alb types", func(t *testing.T) {
+		const listenerARN = "arn:aws:elasticloadbalancing:eu-west-1:123456789012:listener/app/web/50dc6c495c0c9188/f2f7dc8efc522ab2"
+		listener := object{"id": listenerARN, "arn": listenerARN, "load_balancer_arn": lbARN}
+		update := Change{Address: "aws_alb_listener.l", Type: "aws_alb_listener", Before: listener, After: listener}
+		if got := keys(t, update); !slices.Equal(got, []string{"c real:aws/aws_lb/" + lbARN, "w real:aws/aws_lb_listener/" + listenerARN}) {
+			t.Errorf("an update of a listener: %q", got)
+		}
+		rule := Change{Address: "aws_lb_listener_rule.r", Type: "aws_lb_listener_rule", After: object{"listener_arn": listenerARN, "priority": nil}, AfterUnknown: created}
+		if !conflict(t, rule, update) {
+			t.Error("a new rule and an update of its aws_alb_listener do not meet")
+		}
+		create := Change{Address: "aws_alb_target_group.g", Type: "aws_alb_target_group", After: object{"name": "web"}, AfterUnknown: created}
+		if got := keys(t, create); !slices.Equal(got, []string{"w real:aws/aws_lb_target_group/name=web"}) {
+			t.Errorf("a create of a target group: %q", got)
+		}
+	})
+	t.Run("a directory bucket is a bucket to what names it", func(t *testing.T) {
+		const name = "logs--euw1-az1--x-s3"
+		create := Change{Address: "aws_s3_directory_bucket.logs", Type: "aws_s3_directory_bucket", After: object{"bucket": name}, AfterUnknown: created}
+		if got := keys(t, create); !slices.Equal(got, []string{"w real:aws/aws_s3_bucket/bucket=" + name}) {
+			t.Errorf("a create: %q", got)
+		}
+		bucket := object{"id": name, "arn": "arn:aws:s3express:eu-west-1:123456789012:bucket/" + name, "bucket": name}
+		update := Change{Address: "aws_s3_directory_bucket.logs", Type: "aws_s3_directory_bucket", Before: bucket, After: bucket}
+		policyOf := Change{Address: "aws_s3_bucket_policy.logs", Type: "aws_s3_bucket_policy", After: object{"bucket": name}, AfterUnknown: object{"id": true}}
+		if !conflict(t, policyOf, update) {
+			t.Error("a policy and an update of its directory bucket do not meet")
+		}
+	})
+
+	// The types that adopt: a create must exclude whoever changes the object.
+	t.Run("a create that adopts an object which the plan cannot name takes the whole state", func(t *testing.T) {
+		for typ, after := range map[string]object{
+			"aws_default_vpc":            {},
+			"aws_default_subnet":         {"availability_zone": "eu-west-1a"},
+			"aws_default_security_group": {"vpc_id": "vpc-1"},
+		} {
+			c := Change{Address: typ + ".d", Type: typ, Provider: provider, After: after, AfterUnknown: created, OwnCreate: func(string) bool { return false }}
+			if claims, exclusive := policy.Keys(c); claims != nil || !strings.Contains(exclusive, typ+".d: id is not known") {
+				t.Errorf("%s: %d claims, %q", typ, len(claims), exclusive)
+			}
+		}
+	})
+	t.Run("once it is managed it is an object of the usual type", func(t *testing.T) {
+		group := object{"id": "sg-1", "arn": "arn:aws:ec2:eu-west-1:123456789012:security-group/sg-1", "vpc_id": "vpc-1"}
+		update := Change{Address: "aws_default_security_group.d", Type: "aws_default_security_group", Before: group, After: group}
+		rule := Change{Address: "aws_security_group_rule.r", Type: "aws_security_group_rule", After: object{"security_group_id": "sg-1"}, AfterUnknown: object{"id": true}}
+		if !conflict(t, rule, update) {
+			t.Error("a rule and an update of its default security group do not meet")
+		}
+	})
+	t.Run("a create that adopts an object which the configuration names claims it", func(t *testing.T) {
+		table := Change{Address: "aws_default_route_table.d", Type: "aws_default_route_table", After: object{"default_route_table_id": "rtb-1"}, AfterUnknown: created}
+		if got := keys(t, table); !slices.Equal(got, []string{"w real:aws/aws_route_table/rtb-1"}) {
+			t.Errorf("the default route table: %q", got)
+		}
+		route := Change{Address: "aws_route.r", Type: "aws_route", After: object{"route_table_id": "rtb-1"}, AfterUnknown: object{"id": true}}
+		if !conflict(t, route, table) {
+			t.Error("a new route and the adoption of its table do not meet")
+		}
+		acl := Change{Address: "aws_default_network_acl.d", Type: "aws_default_network_acl", After: object{"default_network_acl_id": "acl-1"}, AfterUnknown: created}
+		if got := keys(t, acl); !slices.Equal(got, []string{"w real:aws/aws_network_acl/acl-1"}) {
+			t.Errorf("the default network ACL: %q", got)
+		}
+	})
 }

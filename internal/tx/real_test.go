@@ -231,6 +231,75 @@ resource "terraform_data" "rule4" { input = terraform_data.group2.id }`})
 	})
 }
 
+// Two types for one kind of object (DESIGN.md 13.4, `same_as`). The built-in
+// resource stands for the second type of a load balancer, and its input for
+// the balancer that a listener belongs to.
+func TestPlanSameAs(t *testing.T) {
+	const sameAs = `version: 1
+rules:
+  - type: terraform_data
+    same_as: load_balancer
+    touches:
+      - { attribute: input, as: load_balancer, mode: c }
+`
+	// What the rules said before the field: a touch on the type's own ID.
+	const byTouch = `version: 1
+rules:
+  - type: terraform_data
+    touches:
+      - { attribute: id, as: load_balancer, mode: w }
+      - { attribute: input, as: load_balancer, mode: c }
+`
+	files := data("balancer", `input = "b0"`)
+	files[policyFile] = sameAs
+	f := newFixture(t, ".", "", files)
+	balancer := "real:terraform/load_balancer/" + f.id("balancer")
+	f.branch("create", data("second", `input = "s0"`))
+	f.branch("update", data("balancer", `input = "b1"`))
+	f.branch("listener", data("listener", "input = terraform_data.balancer.id"))
+
+	plans := map[string]report.Report{}
+	for _, name := range []string{"create", "update", "listener"} {
+		plans[name] = f.plan(name, nil)
+		if plans[name].Result != report.OK || len(plans[name].Findings) != 0 {
+			t.Fatalf("%s: %+v", name, plans[name])
+		}
+	}
+	// A create makes a new object: it needs no key for an ID that nobody can
+	// name yet, and so it does not take the whole state.
+	if p := plans["create"]; has(p, "w", "*") || !slices.Equal(realKeys(p), []string{"c real:terraform/load_balancer/s0"}) {
+		t.Errorf("a create of the second type: %+v", p.Footprint)
+	}
+	// The object is claimed under the one type, and under no other.
+	got := realKeys(plans["update"])
+	slices.Sort(got)
+	if want := []string{"c real:terraform/load_balancer/b0", "c real:terraform/load_balancer/b1", "w " + balancer}; !slices.Equal(got, want) {
+		t.Errorf("an update of the second type: %q, want %q", got, want)
+	}
+	if got := realKeys(plans["listener"]); !slices.Equal(got, []string{"c " + balancer}) {
+		t.Errorf("a listener: %q", got)
+	}
+	for pair, want := range map[string]string{
+		"listener update": "REAL_RESOURCE", // the child names the first type, the object is of the second
+		"create update":   "",
+		"create listener": "",
+	} {
+		x, y, _ := strings.Cut(pair, " ")
+		if got := conflicts(t, plans[x], plans[y]); got != want {
+			t.Errorf("%s: conflicts %q, want %q", pair, got, want)
+		}
+	}
+
+	t.Run("with a touch on its own ID a create takes the whole state", func(t *testing.T) {
+		f.commit(map[string]string{policyFile: byTouch})
+		defer f.run(f.repo, "git", "reset", "-q", "--hard", "HEAD~1")
+		p := f.plan("create", nil)
+		if p.Result != report.OK || !has(p, "w", "*") || !strings.Contains(p.Footprint[0].Reason, "terraform_data.second: id is not known") {
+			t.Errorf("%+v", p.Footprint)
+		}
+	})
+}
+
 // A pull request that brings a policy file does not get it: the base commit
 // has none, so the built-in rules hold. Without a rule a delete is lossy.
 func TestPlanIgnoresThePolicyOfTheChange(t *testing.T) {

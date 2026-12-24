@@ -594,3 +594,152 @@ func TestKeysMeet(t *testing.T) {
 		t.Errorf("creates of two names: %q", got)
 	}
 }
+
+// kindPolicy has two types for one kind of object, and children that name
+// that kind by either type.
+const kindPolicy = `
+version: 1
+rules:
+  - type: aws_balancer
+    natural_key: [name]
+  - type: aws_old_balancer
+    same_as: aws_balancer
+    natural_key: [name]
+  - type: aws_listener
+    touches:
+      - { attribute: balancer, as: aws_balancer, mode: c }
+  - type: aws_old_listener
+    touches:
+      - { attribute: balancer, as: aws_old_balancer, mode: c }
+      - { attributes: [balancer, port], as: aws_old_balancer, mode: w }
+`
+
+// Two types for one kind of object (`same_as`): both give one key for one
+// object, by ID, by ARN, and by its name before it exists, and a create is a
+// create like any other.
+func TestKeysOfTwoTypesForOneKind(t *testing.T) {
+	policy := mustParse(t, kindPolicy)
+	const arn = "arn:aws:lb:eu-west-1:123456789012:balancer/app"
+	keys := func(t *testing.T, c Change) []string {
+		t.Helper()
+		claims, exclusive := policy.Keys(c)
+		if exclusive != "" {
+			t.Fatalf("exclusive: %s", exclusive)
+		}
+		var out []string
+		for _, claim := range claims {
+			out = append(out, string(claim.Mode)+" "+string(claim.Key))
+		}
+		slices.Sort(out)
+		return out
+	}
+	balancer := func(typ string, before, after, unknown object) Change {
+		c := Change{Address: typ + ".b", Type: typ, Provider: awsProvider}
+		if before != nil {
+			c.Before = before
+		}
+		if after != nil {
+			c.After, c.AfterUnknown = after, unknown
+		}
+		return c
+	}
+	existing := object{"id": arn, "arn": arn, "name": "app"}
+	want := []string{"w real:aws/aws_balancer/" + arn, "w real:aws/aws_balancer/name=app"}
+
+	t.Run("an update under either name: the same keys", func(t *testing.T) {
+		for _, typ := range []string{"aws_balancer", "aws_old_balancer"} {
+			if got := keys(t, balancer(typ, existing, existing, object{})); !slices.Equal(got, want) {
+				t.Errorf("%s: %q, want %q", typ, got, want)
+			}
+		}
+	})
+	t.Run("a delete and a replace claim the old object under the one type", func(t *testing.T) {
+		if got := keys(t, balancer("aws_old_balancer", existing, nil, nil)); !slices.Equal(got, want) {
+			t.Errorf("delete: %q, want %q", got, want)
+		}
+		got := keys(t, balancer("aws_old_balancer", existing, object{"name": "app"}, object{"id": true, "arn": true}))
+		if !slices.Equal(got, want) {
+			t.Errorf("replace: %q, want %q", got, want)
+		}
+	})
+	t.Run("a create needs no key for an identity that does not exist yet", func(t *testing.T) {
+		// Nobody can tell where the values come from, and nobody has to.
+		c := balancer("aws_old_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true})
+		c.OwnCreate = func(string) bool { return false }
+		if got := keys(t, c); !slices.Equal(got, []string{"w real:aws/aws_balancer/name=app"}) {
+			t.Errorf("%q", got)
+		}
+	})
+	t.Run("two creates of one name under the two types collide", func(t *testing.T) {
+		a := keys(t, balancer("aws_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true}))
+		b := keys(t, balancer("aws_old_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true}))
+		if !slices.Equal(a, b) || len(a) != 1 {
+			t.Errorf("%q and %q", a, b)
+		}
+	})
+	listener := func(typ string) Change {
+		return Change{Address: typ + ".l", Type: typ, Provider: awsProvider, After: object{"balancer": arn, "port": json.Number("443")}, AfterUnknown: object{"id": true}}
+	}
+	t.Run("a child meets the object under either name of either", func(t *testing.T) {
+		if got := keys(t, listener("aws_listener")); !slices.Equal(got, []string{"c real:aws/aws_balancer/" + arn}) {
+			t.Errorf("%q", got)
+		}
+		// `as` names the other type: the key is made under the one type all
+		// the same, and so is the domain that is named like it.
+		got := keys(t, listener("aws_old_listener"))
+		if !slices.Equal(got, []string{"c real:aws/aws_balancer/" + arn, "w real:aws/aws_balancer/balancer=" + encode(arn) + ",port=443"}) {
+			t.Errorf("%q", got)
+		}
+		for _, child := range []string{"aws_listener", "aws_old_listener"} {
+			for _, parent := range []string{"aws_balancer", "aws_old_balancer"} {
+				mine, err := footprint.New(mustClaims(t, policy, listener(child)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				theirs, err := footprint.New(mustClaims(t, policy, balancer(parent, existing, existing, object{})))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if cs := footprint.Conflicts(mine, theirs); len(cs) != 1 || cs[0].Code != footprint.RealResource {
+					t.Errorf("%s and an update of its %s: %+v", child, parent, cs)
+				}
+			}
+		}
+	})
+	t.Run("nothing is claimed under the other name", func(t *testing.T) {
+		for _, c := range []Change{balancer("aws_old_balancer", existing, existing, object{}), listener("aws_old_listener")} {
+			for _, key := range keys(t, c) {
+				if strings.Contains(key, "aws_old_") {
+					t.Errorf("%s: %s", c.Address, key)
+				}
+			}
+		}
+	})
+
+	// A chain, which only two files can make (TestKind): the type has no
+	// single name, and neither has a child that names it. No key is the
+	// safe side, and the reason says what to change.
+	chained := Merge(policy, mustParse(t, "version: 1\nrules:\n  - type: aws_balancer\n    same_as: acme_balancer\n"))
+	for _, c := range []Change{balancer("aws_old_balancer", existing, existing, object{}), listener("aws_old_listener")} {
+		claims, exclusive := chained.Keys(c)
+		if claims != nil || !strings.Contains(exclusive, c.Address+": the policy says that aws_old_balancer is the same as aws_balancer, which is itself the same as another type") {
+			t.Errorf("%s in a chain: %d claims, %q", c.Address, len(claims), exclusive)
+		}
+	}
+	for _, c := range []Change{balancer("aws_balancer", existing, existing, object{}), listener("aws_listener")} {
+		for _, key := range mustClaims(t, chained, c) {
+			if !strings.HasPrefix(string(key.Key), "real:aws/acme_balancer/") {
+				t.Errorf("%s at the end of the chain: %s", c.Address, key.Key)
+			}
+		}
+	}
+}
+
+func mustClaims(t *testing.T, policy *Policy, c Change) []footprint.Claim {
+	t.Helper()
+	claims, exclusive := policy.Keys(c)
+	if exclusive != "" {
+		t.Fatalf("%s: exclusive: %s", c.Address, exclusive)
+	}
+	return claims
+}

@@ -100,6 +100,24 @@ rules:
 			[]Rule{{Type: "aws_db_instance", OneWay: []string{"engine_version", "storage.kind"}, StoresData: true}},
 		},
 		{
+			"another name for a type, whether that type has a rule or not, and in any order", `
+version: 1
+rules:
+  - type: aws_alb
+    same_as: aws_lb
+    natural_key: [name]
+  - type: aws_lb
+    natural_key: [name]
+  - type: acme_old_widget
+    same_as: acme_widget
+`,
+			[]Rule{
+				{Type: "acme_old_widget", SameAs: "acme_widget"},
+				{Type: "aws_alb", SameAs: "aws_lb", NaturalKey: []string{"name"}},
+				{Type: "aws_lb", NaturalKey: []string{"name"}},
+			},
+		},
+		{
 			"fields written as empty", "version: 1\nrules:\n  - type: aws_x\n    touches: []\n    natural_key: []\n    one_way: []\n    rollback: {}\n    stores_data: false\n",
 			[]Rule{{Type: "aws_x"}},
 		},
@@ -222,6 +240,24 @@ func TestParseRefuses(t *testing.T) {
 		{"stores data as a word", rule("    stores_data: yes\n"), []string{"line 4", "stores_data: must be true or false"}},
 		{"stores data as a number", rule("    stores_data: 1\n"), []string{"stores_data: must be true or false"}},
 		{"stores data as a string", rule("    stores_data: \"true\"\n"), []string{"stores_data: must be true or false"}},
+
+		{"same_as is a list", rule("    same_as: [aws_y]\n"), []string{"line 4", "rule 1 (aws_x): same_as: must be a string"}},
+		{"same_as is not a type", rule("    same_as: aws_y.main\n"), []string{"line 4", "same_as", `"aws_y.main"`, "not the name of a resource type"}},
+		{"same_as is empty", rule("    same_as: \"\"\n"), []string{"same_as", "not the name of a resource type"}},
+		{"same_as names the type itself", rule("    same_as: aws_x\n"), []string{"line 4", "rule 1 (aws_x): same_as", "the type of the rule itself"}},
+		{"same_as twice", rule("    same_as: aws_y\n    same_as: aws_z\n"), []string{"line 5", `field "same_as" is written twice`}},
+		{
+			"a chain of same_as", "version: 1\nrules:\n  - type: aws_a\n    same_as: aws_b\n  - type: aws_b\n    same_as: aws_c\n",
+			[]string{"line 3", "rule 1 (aws_a): same_as", "aws_b has same_as itself, on line 5", "aws_c"},
+		},
+		{
+			"a chain of same_as, the other way round in the file", "version: 1\nrules:\n  - type: aws_b\n    same_as: aws_c\n  - type: aws_a\n    same_as: aws_b\n",
+			[]string{"line 5", "rule 2 (aws_a): same_as", "aws_b has same_as itself, on line 3"},
+		},
+		{
+			"two types that are each other", "version: 1\nrules:\n  - type: aws_a\n    same_as: aws_b\n  - type: aws_b\n    same_as: aws_a\n",
+			[]string{"same_as", "has same_as itself"},
+		},
 
 		{
 			"an anchor and an alias", "version: 1\nrules:\n  - type: aws_x\n    natural_key: &key [name]\n  - type: aws_y\n    natural_key: *key\n",
@@ -404,6 +440,40 @@ rules:
 	}
 }
 
+// Kind is the one name under which the keys of a kind of object are made.
+func TestKind(t *testing.T) {
+	p := mustParse(t, "version: 1\nrules:\n  - type: aws_alb\n    same_as: aws_lb\n  - type: aws_lb\n    natural_key: [name]\n  - type: aws_old\n    same_as: aws_unlisted\n")
+	for typ, want := range map[string]string{
+		"aws_alb": "aws_lb", "aws_lb": "aws_lb", "aws_old": "aws_unlisted", "aws_unlisted": "aws_unlisted", "aws_other": "aws_other",
+	} {
+		if got, ok := p.Kind(typ); !ok || got != want {
+			t.Errorf("Kind(%s) = %q, %v; want %q", typ, got, ok, want)
+		}
+	}
+	if got, ok := (*Policy)(nil).Kind("aws_alb"); !ok || got != "aws_alb" {
+		t.Errorf("without a policy: %q, %v", got, ok)
+	}
+
+	// One file cannot hold a chain, and two files can: a rule of the
+	// repository for a type that a built-in rule names. Then the type has no
+	// single name, the other types keep theirs, and replacing the built-in
+	// rule ends it.
+	builtin := mustParse(t, "version: 1\nrules:\n  - type: aws_alb\n    same_as: aws_lb\n")
+	chained := Merge(builtin, mustParse(t, "version: 1\nrules:\n  - type: aws_lb\n    same_as: acme_balancer\n"))
+	if got, ok := chained.Kind("aws_alb"); ok {
+		t.Errorf("a chain through two files: Kind(aws_alb) = %q", got)
+	}
+	if got, ok := chained.Kind("aws_lb"); !ok || got != "acme_balancer" {
+		t.Errorf("the end of the chain: %q, %v", got, ok)
+	}
+	fixed := Merge(builtin, mustParse(t, "version: 1\nrules:\n  - type: aws_lb\n    same_as: acme_balancer\n  - type: aws_alb\n    same_as: acme_balancer\n"))
+	for _, typ := range []string{"aws_alb", "aws_lb"} {
+		if got, ok := fixed.Kind(typ); !ok || got != "acme_balancer" {
+			t.Errorf("with both rules replaced: Kind(%s) = %q, %v", typ, got, ok)
+		}
+	}
+}
+
 func TestBuiltin(t *testing.T) {
 	p, err := Builtin()
 	if err != nil {
@@ -449,11 +519,13 @@ func TestDesignExample(t *testing.T) {
 	p := mustParse(t, example)
 
 	want := []Rule{
+		{Type: "aws_alb", SameAs: "aws_lb", NaturalKey: []string{"name"}},
 		{Type: "aws_db_instance", OneWay: []string{"engine_version"}, Rollback: map[string]Class{"delete": Irreversible, "replace": Irreversible}},
 		{Type: "aws_iam_role", NaturalKey: []string{"name"}, ImportID: "{name}"},
 		{Type: "aws_iam_role_policy_attachment", Touches: []Touch{
 			{Attributes: []string{"role"}, As: "aws_iam_role", Mode: footprint.Change},
 		}, ImportID: "{role}/{policy_arn}"},
+		{Type: "aws_lb", NaturalKey: []string{"name"}},
 		{Type: "aws_route53_record", Touches: []Touch{
 			{Attributes: []string{"zone_id"}, As: "aws_route53_zone", Mode: footprint.Change},
 			{Attributes: []string{"zone_id", "name", "type"}, As: "aws_route53_record", Mode: footprint.Write},
@@ -472,7 +544,7 @@ func TestDesignExample(t *testing.T) {
 		t.Errorf("the example of DESIGN.md 13.4:\n got %+v\nwant %+v", got, want)
 	}
 	// The example shows every field of the format.
-	for _, field := range []string{"version", "rules", "type", "touches", "attribute", "attributes", "as", "mode", "natural_key", "rollback", "one_way", "stores_data", "import_id"} {
+	for _, field := range []string{"version", "rules", "type", "touches", "attribute", "attributes", "as", "mode", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as"} {
 		if !strings.Contains(example, field+":") {
 			t.Errorf("the example of DESIGN.md 13.4 does not show the field %s", field)
 		}

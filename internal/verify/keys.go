@@ -72,7 +72,8 @@ func Scope(provider string) string {
 // Keys returns the claims on real objects for one write: the object itself by
 // ID and by ARN, the objects that the rule of its type says it touches, and
 // its natural key. Each comes from the values before the change and from
-// those after it.
+// those after it. The object itself and its natural key are claimed under
+// the type that the rule names with `same_as`, if it names one.
 //
 // If exclusive is not empty, no such claims can stand for the write, and the
 // change must hold the whole state. It says why, and names the address and
@@ -83,7 +84,16 @@ func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
 		return nil, c.Address + ": the plan does not name the provider or the type of the resource"
 	}
 	rule, _ := p.Rule(c.Type)
-	k := keys{change: c, scope: scope}
+	k := keys{change: c, scope: scope, policy: p}
+	// Every type that a key of this write is made under, before any key is
+	// made: one that has no single name gives no key at all.
+	for _, typ := range append([]string{c.Type}, touched(rule)...) {
+		if _, ok := p.Kind(typ); !ok {
+			named, _ := p.Rule(typ)
+			return nil, fmt.Sprintf("%s: the policy says that %s is the same as %s, which is itself the same as another type; "+
+				"same_as must name a type whose rule has no same_as", c.Address, typ, named.SameAs)
+		}
+	}
 	for _, s := range []side{
 		{values: c.Before, sensitive: c.BeforeSensitive},
 		{values: c.After, unknown: c.AfterUnknown, sensitive: c.AfterSensitive},
@@ -111,15 +121,29 @@ func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
 	return k.claims, ""
 }
 
+// touched returns the types that the entries of a rule name with `as`.
+func touched(rule Rule) []string {
+	var out []string
+	for _, t := range rule.Touches {
+		out = append(out, t.As)
+	}
+	return out
+}
+
 // keys collects the claims of one write.
 type keys struct {
 	change    Change
 	scope     string
+	policy    *Policy
 	claims    []footprint.Claim
 	exclusive string // the first reason why no keys can stand for the write
 }
 
+// add claims the object id of the type typ. The key is made under the type
+// that the policy has for objects of typ (Policy.Kind), so that two names of
+// one kind of object give one key.
 func (k *keys) add(typ, id string, mode footprint.Mode, reason string) {
+	typ, _ = k.policy.Kind(typ) // Keys has made sure that there is one
 	if len(id) > maxID {
 		sum := sha256.Sum256([]byte(id))
 		id = "sha256:" + hex.EncodeToString(sum[:])

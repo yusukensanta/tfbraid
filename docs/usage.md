@@ -215,9 +215,22 @@ beside a change of the group itself. The second says that two buckets with one
 value of `bucket` are one object, also before either exists. All fields are in
 [DESIGN.md](DESIGN.md), section 13.4.
 
+Where a provider has two resource types for one kind of object, a rule says
+so, and both types then claim one object by one key:
+
+```yaml
+  - type: aws_alb
+    same_as: aws_lb                # an aws_alb is an aws_lb
+```
+
+Write it only for a type whose create makes a new object. A type that takes
+over an object which exists, as the `aws_default_` types do, needs more:
+[policy-aws.md](policy-aws.md) says what the built-in rules do for those.
+
 The claims show in the footprint of the JSON report as keys that begin with
 `real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,
-and the ID or name. Such a key holds an ID or a name as the plan has it. A
+and the ID or name. The type is the one that `same_as` names, if the rule of
+the resource has it. Such a key holds an ID or a name as the plan has it. A
 value that the plan marks sensitive is never put into one.
 
 Like `config.yaml`, the file counts as it is on the base branch: a pull request
