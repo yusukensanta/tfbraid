@@ -227,6 +227,21 @@ five archives; the image started from the registry (the `docker` job builds and 
 Dockerfile); and the action called from another repository at the tag (the
 `action` job calls it from this one, at the tagged commit).
 
+## The action with a release binary
+
+24 December 2026, `verify.yml` on a GitHub-hosted Linux runner (run
+51616374530): `action/install.sh`, given the commit of v0.1.0, downloaded the
+archive, verified its checksum and attestation, and installed the binary in 4.3
+seconds. The first use of the action in the same job built from source and took
+46 seconds, with a plan of about a second in it.
+
+`gh attestation verify` with another commit as `--source-digest` refused the
+same archive: `expected SourceRepositoryDigest to be fd04b18…, got 4ffdc1a…`.
+A token that can only read contents is enough for the attestation.
+
+Not checked: the whole action pinned to a release. v0.1.0 has the earlier
+`action.yml`, so the next release is the first that can show it. macOS runners.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform

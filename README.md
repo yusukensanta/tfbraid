@@ -54,7 +54,7 @@ After the branch is merged, `tfbraid land` releases what the change reserved.
 [docs/usage.md](docs/usage.md) has the whole flow, and the GitHub Action:
 
 ```yaml
-- uses: yusukensanta/tfbraid@<full commit SHA>
+- uses: yusukensanta/tfbraid@<full commit SHA of a release>
   with:
     command: plan
 ```

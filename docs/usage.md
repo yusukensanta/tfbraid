@@ -753,9 +753,9 @@ it there. How it is installed depends on the commit:
 
 - The commit of a release later than v0.1.0: the action downloads the binary of
   the release, on Linux and macOS runners with amd64 or arm64. This is the fast
-  way, and it leaves the Go version of the job alone.
+  way, about 5 seconds, and it leaves the Go version of the job alone.
 - Any other commit, v0.1.0, and other runners: the action builds tfbraid from the
-  source at that commit. This takes about a minute and installs Go, which
+  source at that commit. This takes about 45 seconds and installs Go, which
   replaces a Go version set up earlier in the job.
 
 This lists the releases. The commit to pin is in the line that ends in `^{}`:
