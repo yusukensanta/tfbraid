@@ -405,8 +405,9 @@ func WithoutData(data []byte) ([]byte, error) {
 	return json.MarshalIndent(fields, "", "  ")
 }
 
+// maps returns a copy of m that can be changed, never nil.
 func maps(m map[string]json.RawMessage) map[string]json.RawMessage {
-	out := make(map[string]json.RawMessage, len(m)+1)
+	out := make(map[string]json.RawMessage, len(m))
 	for k, v := range m {
 		out[k] = v
 	}
