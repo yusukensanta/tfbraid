@@ -632,19 +632,25 @@ func (w *walker) unset(address, attribute string) bool {
 }
 
 // ownCreate reports whether a value of the instance at address, which the
-// plan does not know, comes only from resources that the plan creates. Then
-// it names an object that nobody else can refer to yet (13.5). attribute is a
-// path as the policy writes it; where the value comes from is asked of the
-// whole argument or block that the path starts with, which can only find
-// more sources.
+// plan does not know, comes only from resources that the plan creates or
+// replaces. Then it names an object that nobody else can refer to yet (13.5).
+// attribute is a path as the policy writes it; where the value comes from is
+// asked of the whole argument or block that the path starts with, which can
+// only find more sources.
 //
 // The answer is yes only if the expression reads at least one resource that
-// the plan creates, and nothing that could make the value unknown otherwise:
-// no resource that the plan changes in another way, none that the plan does
-// not show, no data source, and no each.value. A resource that the plan
+// the plan creates or replaces, and nothing that could make the value unknown
+// otherwise: no resource that the plan updates or deletes, none that the plan
+// does not show, no data source, and no each.value. A resource that the plan
 // leaves alone is fine, since all of its values are known. An argument that
 // the configuration does not set is filled in by the provider, with an object
 // of its choice: that gives no.
+//
+// A replacement makes a new object like a create, and it also ends an object
+// that others may refer to. It counts only if its own write claims that old
+// object, by an ID that the plan knows: then whoever touches the old object
+// conflicts with this change, whatever the new one is called. Without such
+// an ID the answer is no.
 func (w *walker) ownCreate(final *tfjson.Plan, address, attribute string) bool {
 	inst, rest, err := splitAddress(address)
 	if err != nil || len(rest) < 2 {
@@ -684,6 +690,8 @@ func (w *walker) ownCreate(final *tfjson.Plan, address, attribute string) bool {
 			case err != nil:
 				return false
 			case a == "create":
+				created = true
+			case a == "replace" && verify.Identified(rc.Change.Before, rc.Change.BeforeSensitive):
 				created = true
 			case a != "":
 				return false

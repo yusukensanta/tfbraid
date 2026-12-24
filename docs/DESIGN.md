@@ -1117,26 +1117,50 @@ reason that names the address and the attribute, never a value:
   in reports and stored in the log (13.10), so the value never enters one.
   The same holds for a sensitive `id` or `arn`.
 - A value that a rule names is **not known before the apply**, unless it comes
-  only from resources that this same plan creates: nobody else can refer to
-  such an object yet, so it needs no key. In a list, the known elements are
-  claimed all the same.
+  only from resources that this same plan creates or replaces: nobody else
+  can refer to such an object yet, so it needs no key. In a list, the known
+  elements are claimed all the same.
 - The planned object does not fit the path of a rule (13.4), or the plan does
   not name the provider of the resource.
 
-"Comes only from resources that this plan creates" is decided from the
-configuration, without evaluating it. tfbraid takes the references of the
-argument or nested block that the path starts with, follows them through
-locals, variables, and module outputs to resources (13.1), and looks each
-resource up in the plan. The answer is yes if at least one of them is created
-and nothing else could make the value unknown. It is no, and the change takes
-the whole state, if one of them is updated, replaced, or deleted, or is not in
-the plan; if the value passes through a data source, which may look up an
-object that exists; if the expression reads `each.value`, whose source the
-reference does not name; and if the configuration does not set the argument at
-all, so that the provider fills it in. A resource that the plan leaves alone
-does not count, because all of its values are known. This is the careful
-reading: a replaced parent and a default that the provider computes both make
-the change exclusive today.
+"Comes only from resources that this plan creates or replaces" is decided
+from the configuration, without evaluating it. tfbraid takes the references
+of the argument or nested block that the path starts with, follows them
+through locals, variables, and module outputs to resources (13.1), and looks
+each resource up in the plan. The answer is yes if at least one of them is
+created or replaced and nothing else could make the value unknown. It is no,
+and the change takes the whole state, if one of them is updated or deleted,
+or is not in the plan; if the value passes through a data source, which may
+look up an object that exists; if the expression reads `each.value`, whose
+source the reference does not name; and if the configuration does not set the
+argument at all, so that the provider fills it in. A resource that the plan
+leaves alone does not count, because all of its values are known. This is the
+careful reading: a default that the provider computes makes the change
+exclusive.
+
+**A replaced parent.** A replacement destroys an object and makes a new one
+in the same plan. A child whose parent is replaced, such as a rule of a
+security group that must be created again, is planned with a parent that is
+not known. Two objects are in play, and each is taken care of:
+- The new parent does not exist while the plan is made, so no other
+  transaction can have its ID in a plan, and no key for it could meet
+  anything. In this it is the object of a create.
+- The old parent exists, and others may refer to it. The replacement is a
+  write of the parent, and like every write it claims the object by `id` and
+  `arn` from the values before the change, in mode `w`. Whoever touches the
+  old parent, with a claim in any mode, conflicts with that, under whatever
+  address. A child that exists claims the old parent as well, from its own
+  values before the change, in the mode of its rule.
+
+So a replaced resource counts like a created one, on one condition that is
+checked for each: the plan knows an `id` or `arn` of the object that goes
+away, so that the claim of the second point is really made. A replaced
+resource without one, whose `id` is empty or missing in the state, does not
+count, and the change takes the whole state as before. If the `id` is
+sensitive, the write of the parent has no keys and the change is exclusive
+for that reason. A plan that also deletes an older object of the same
+address, left over from a replacement that did not finish, is not counted
+either.
 
 One case is let through, for the natural key only: a part that is unknown
 because the configuration does not set it, as `name` is with `name_prefix`.
@@ -1191,7 +1215,10 @@ kept from its first attempt.
 One case is let through that should not be: a value taken from an attribute of
 a created resource which the provider fills with the ID of an object that
 exists, such as the default subnet of a new instance. The plan cannot tell it
-from the ID of the new object. Layer 3 and reconciliation are what find it.
+from the ID of the new object. The same holds for the new object of a
+replacement, whose attributes that the provider fills in are unknown in the
+plan although some of them will name what they named before. Layer 3 and
+reconciliation are what find it.
 
 **Provider scope.** The design is account, project, or subscription plus
 region, and the provider configuration address if those are unknown. Built is

@@ -747,3 +747,38 @@ func mustClaims(t *testing.T, policy *Policy, c Change) []footprint.Claim {
 	}
 	return claims
 }
+
+// Identified is true exactly when Keys claims the object before the change
+// by one of its identity attributes.
+func TestIdentified(t *testing.T) {
+	const arn = "arn:aws:iam::123456789012:role/app"
+	for _, tt := range []struct {
+		name              string
+		before, sensitive any
+		want              bool
+	}{
+		{"an ID", object{"id": "x-1"}, object{}, true},
+		{"an ARN only", object{"arn": arn, "name": "n"}, nil, true},
+		{"a number", object{"id": json.Number("42")}, nil, true},
+		{"an empty ID", object{"id": "", "arn": nil}, nil, false},
+		{"neither attribute", object{"name": "n"}, nil, false},
+		{"an ID that is no value", object{"id": []any{"x-1"}}, nil, false},
+		{"a sensitive ID", object{"id": "x-1"}, object{"id": true}, false},
+		{"a sensitive ID beside an ARN", object{"id": "x-1", "arn": arn}, object{"id": true}, true},
+		{"everything is sensitive", object{"id": "x-1", "arn": arn}, true, false},
+		{"nothing before: a create", nil, nil, false},
+	} {
+		if got := Identified(tt.before, tt.sensitive); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+		// What it promises: the write holds the old object in mode w, by
+		// a key of its own or, where an identity must not be shown, by
+		// the whole state.
+		c := Change{Address: "aws_x.a", Type: "aws_x", Provider: awsProvider, Before: tt.before, BeforeSensitive: tt.sensitive}
+		claims, exclusive := mustParse(t, testPolicy).Keys(c)
+		held := slices.ContainsFunc(claims, func(c footprint.Claim) bool { return c.Mode == footprint.Write })
+		if tt.want && !held && exclusive == "" {
+			t.Errorf("%s: Identified, and Keys claims nothing: %+v", tt.name, claims)
+		}
+	}
+}

@@ -330,6 +330,71 @@ rules:
 	})
 }
 
+// A rule of a group that the same change replaces (DESIGN.md 13.5). The new
+// group is an object that nobody else can refer to yet, so the rule needs no
+// key for it, and the change does not take the whole state. The old group is
+// held by the replacement itself, and whoever touches it conflicts.
+func TestPlanReplacedParent(t *testing.T) {
+	group := func(input, version string) string {
+		return "resource \"terraform_data\" \"group\" {\n  input            = \"" + input + "\"\n  triggers_replace = \"" + version + "\"\n}\n"
+	}
+	files := map[string]string{
+		policyFile: groupPolicy,
+		"group.tf": group("g0", "v1"),
+		"rule.tf":  data("rule", "input = terraform_data.group.id")["rule.tf"],
+		"other.tf": data("other", `input = "o0"`)["other.tf"],
+	}
+	f := newFixture(t, ".", "", files)
+	old, rule := "real:terraform/terraform_data/"+f.id("group"), "real:terraform/terraform_data/"+f.id("rule")
+
+	f.branch("replace", map[string]string{"group.tf": group("g0", "v2")})
+	f.branch("second", data("rule2", "input = terraform_data.group.id"))
+	f.branch("update", map[string]string{"group.tf": group("g1", "v1")})
+	f.branch("elsewhere", data("rule3", "input = terraform_data.other.id"))
+	plans := map[string]report.Report{}
+	for _, name := range []string{"replace", "second", "update", "elsewhere"} {
+		plans[name] = f.plan(name, nil)
+		if plans[name].Result != report.OK {
+			t.Fatalf("%s: %+v", name, plans[name])
+		}
+	}
+	p := plans["replace"]
+	if writes(p) != "group replace diff, rule update diff" {
+		t.Fatalf("writes %q", writes(p))
+	}
+	if has(p, "w", "*") {
+		t.Fatalf("the rule of a replaced group makes the change exclusive: %s", p.Footprint[0].Reason)
+	}
+	const natural = "real:terraform/terraform_data/triggers_replace="
+	got := realKeys(p)
+	slices.Sort(got)
+	want := []string{
+		"w " + old, // the replacement holds the group that goes away
+		"c " + old, // and the rule leaves it
+		"w " + rule,
+		"c real:terraform/terraform_data/g0",
+		"w " + natural + "v1", "w " + natural + "v2",
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("real keys %q, want %q", got, want)
+	}
+	for pair, want := range map[string]string{
+		"second replace":    "READ_WRITE REAL_RESOURCE", // a new rule of the old group
+		"update replace":    "REAL_RESOURCE WRITE_WRITE",
+		"elsewhere replace": "",
+	} {
+		x, y, _ := strings.Cut(pair, " ")
+		if got := conflicts(t, plans[x], plans[y]); got != want {
+			t.Errorf("%s: conflicts %q, want %q", pair, got, want)
+		}
+	}
+	// The key that the two meet on is the old group, held for writing.
+	if !has(plans["second"], "c", old) {
+		t.Errorf("a second rule of the old group: %+v", plans["second"].Footprint)
+	}
+}
+
 // A pull request that brings a policy file does not get it: the base commit
 // has none, so the built-in rules hold. Without a rule a delete is lossy.
 func TestPlanIgnoresThePolicyOfTheChange(t *testing.T) {

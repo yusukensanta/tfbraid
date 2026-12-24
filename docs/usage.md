@@ -273,7 +273,7 @@ When a rule names a value that the plan cannot give, the change takes the
 whole state for itself, and the reason is on the key `*` of the footprint. That
 happens when the value is sensitive, when the type has no such attribute, and
 when the value is not known before the apply, unless it comes only from
-resources that the same pull request creates. A rule that names an attribute
+resources that the same pull request creates or replaces. A rule that names an attribute
 which is often computed makes many changes exclusive: name the attributes that
 the configuration sets.
 

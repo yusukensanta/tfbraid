@@ -37,9 +37,10 @@ type Change struct {
 	// place of a value, or of anything that holds it.
 	AfterUnknown, BeforeSensitive, AfterSensitive any
 	// OwnCreate reports whether the value of an attribute, which the plan does
-	// not know, comes only from resources that the same plan creates. Nobody
-	// else can refer to such an object yet, so it needs no key. Nil means that
-	// this cannot be told.
+	// not know, comes only from resources that the same plan creates, or
+	// replaces while it claims the object that goes away (Identified). Nobody
+	// else can refer to the new object yet, so it needs no key. Nil means
+	// that this cannot be told.
 	OwnCreate func(attribute string) bool
 	// Generated reports whether the configuration leaves an attribute unset,
 	// so that an unknown value of it is one that the provider makes up. It
@@ -128,6 +129,26 @@ func touched(rule Rule) []string {
 		out = append(out, t.As)
 	}
 	return out
+}
+
+// Identified reports whether a write claims the object that it finds, by one
+// of its identity attributes: before are the values before the change, and
+// sensitive their marks, as in a Change.
+//
+// It is what must hold of a resource that a plan replaces before a value
+// from the new object can go without a key (DESIGN.md 13.5): the replacement
+// itself then holds the old object in mode w, against everyone who touches
+// it, so nothing that names the old object can slip past the change.
+func Identified(before, sensitive any) bool {
+	s := side{values: before, sensitive: sensitive}
+	for _, attribute := range identity {
+		if v := s.look(attribute); v.state == isKnown {
+			if id, ok := text(v.value); ok && id != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // keys collects the claims of one write.

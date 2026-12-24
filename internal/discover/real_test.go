@@ -69,6 +69,7 @@ func realInput(t *testing.T, policy string, final ...*tfjson.ResourceChange) Inp
 		}
 	}
 	slices.Sort(in.Delta.Targets)
+	in.Delta.Targets = slices.Compact(in.Delta.Targets) // a deposed object has the address of the current one
 	if policy != "" {
 		p, err := verify.Parse([]byte(policy))
 		if err != nil {
@@ -214,7 +215,8 @@ func TestFootprintRealKeysNameTheirWrites(t *testing.T) {
 }
 
 // A value that the plan does not know needs no key only if nothing but the
-// plan's own creates decides it (13.5). Everything else takes the whole state.
+// plan's own creates and replacements decides it (13.5). Everything else
+// takes the whole state.
 func TestFootprintRealKeysUnknown(t *testing.T) {
 	group := existing("t.group", "g-1", attrs{"input": "g"})
 	newGroup := create("t.new_group", attrs{"input": "n"})
@@ -224,6 +226,20 @@ func TestFootprintRealKeysUnknown(t *testing.T) {
 	replaced := change("t.new_group", values(attrs{"id": "n-1", "input": "n"}), values(attrs{"input": "n2"}))
 	replaced.Change.Actions = tfjson.Actions{tfjson.ActionDelete, tfjson.ActionCreate}
 	replaced.Change.AfterUnknown = attrs{"id": true}
+	// The same, of an object whose ID the plan does not have, or must not show.
+	replace := func(before attrs) *tfjson.ResourceChange {
+		c := change("t.new_group", values(before), values(attrs{"input": "n2"}))
+		c.Change.Actions = tfjson.Actions{tfjson.ActionCreate, tfjson.ActionDelete}
+		c.Change.AfterUnknown = attrs{"id": true}
+		return c
+	}
+	hidden := replace(attrs{"id": "n-1", "input": "n"})
+	hidden.Change.BeforeSensitive = attrs{"id": true}
+	// A rule that exists and moves with its group to the new object.
+	moved := change("t.new_rule", values(attrs{"id": "r-1", "input": "n-1"}), values(attrs{"id": "r-1"}))
+	moved.Change.AfterUnknown = attrs{"input": true}
+	deposed := change("t.new_group", values(attrs{"id": "n-0", "input": "n"}), nil)
+	deposed.DeposedKey = "00000001"
 	partly := create("t.of_both", attrs{"list": []any{"g-1", nil}})
 	partly.Change.AfterUnknown = attrs{"id": true, "list": []any{false, true}}
 
@@ -237,10 +253,16 @@ func TestFootprintRealKeysUnknown(t *testing.T) {
 		{"through a module variable", []*tfjson.ResourceChange{newGroup, create("module.m.t.inner", nil, "input")}, nil},
 		{"every instance is created", append(slices.Clone(set), create("t.of_set", nil, "input")), nil},
 		{"a list: the known element is claimed", []*tfjson.ResourceChange{group, newGroup, partly}, []string{"c real:test/t/g-1"}},
+		// A replacement makes a new object, too, and holds the old one: the
+		// group claims its old ID for writing, and the rule nothing.
+		{"the group is replaced by the same plan", []*tfjson.ResourceChange{replaced, create("t.new_rule", nil, "input")}, []string{"w real:test/t/n-1"}},
+		{"through a module variable, of a replaced group", []*tfjson.ResourceChange{replaced, create("module.m.t.inner", nil, "input")}, []string{"w real:test/t/n-1"}},
+		{"a rule that exists claims the group that it leaves", []*tfjson.ResourceChange{replaced, moved},
+			[]string{"c real:test/t/n-1", "w real:test/t/n-1", "w real:test/t/r-1"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := slices.DeleteFunc(realClaims(t, realInput(t, groupPolicy, tt.final...)), func(c string) bool {
-				return c == "c real:test/t/n" || c == "c real:test/t/s"
+				return c == "c real:test/t/n" || c == "c real:test/t/n2" || c == "c real:test/t/s"
 			})
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("%q, want %q", got, tt.want)
@@ -254,7 +276,15 @@ func TestFootprintRealKeysUnknown(t *testing.T) {
 		want  string
 	}{
 		{"the source is not in the plan", []*tfjson.ResourceChange{create("t.new_rule", nil, "input")}, "t.new_rule: input is not known"},
-		{"the source exists and is replaced", []*tfjson.ResourceChange{replaced, create("t.new_rule", nil, "input")}, "t.new_rule: input is not known"},
+		// A replacement counts only while its own write holds the old
+		// object: without an ID that the plan knows, nothing does.
+		{"the source is replaced and has no ID", []*tfjson.ResourceChange{replace(attrs{"input": "n"}), create("t.new_rule", nil, "input")}, "t.new_rule: input is not known"},
+		{"the source is replaced and its ID is empty", []*tfjson.ResourceChange{replace(attrs{"id": "", "input": "n"}), create("t.new_rule", nil, "input")},
+			"t.new_rule: input is not known"},
+		{"the source is replaced and its ID is sensitive", []*tfjson.ResourceChange{hidden, create("t.new_rule", nil, "input")}, "t.new_group: id is sensitive"},
+		{"the source is replaced, and an older object of it is deleted", []*tfjson.ResourceChange{replaced, deposed, create("t.new_rule", nil, "input")},
+			"t.new_rule: input is not known"},
+		{"one source is replaced, one is updated", []*tfjson.ResourceChange{replaced, updated, create("t.mixed", nil, "input")}, "t.mixed: input is not known"},
 		{"one source is created, one is updated", []*tfjson.ResourceChange{newGroup, updated, create("t.mixed", nil, "input")}, "t.mixed: input is not known"},
 		{"one instance exists", []*tfjson.ResourceChange{set[0], existing("t.set[1]", "s-1", attrs{"input": "s"}), create("t.of_set", nil, "input")}, ""},
 		{"one instance is deleted", []*tfjson.ResourceChange{set[0], change("t.set[1]", values(attrs{"id": "s-1"}), nil), create("t.of_set", nil, "input")},
@@ -344,6 +374,63 @@ func TestFootprintRealKeysSameAs(t *testing.T) {
 	b, _ := footprint.New(theirs.Claims)
 	if cs := footprint.Conflicts(a, b); len(cs) != 1 || cs[0].Code != footprint.RealResource || cs[0].Mine.Key != "real:test/t/g-1" {
 		t.Errorf("an update of the second type and a rule of the object under the first: %+v", cs)
+	}
+}
+
+// A rule of a group that the same change replaces needs no key for the new
+// group. Whoever touches the old group still meets the change, because the
+// replacement holds the old group for writing (13.5).
+func TestFootprintRealKeysOfAReplacedParent(t *testing.T) {
+	replaced := change("t.new_group", values(attrs{"id": "n-1", "input": "n"}), values(attrs{"input": "n2"}))
+	replaced.Change.Actions = tfjson.Actions{tfjson.ActionDelete, tfjson.ActionCreate}
+	replaced.Change.AfterUnknown = attrs{"id": true}
+	mine, err := Footprint(realInput(t, groupPolicy, replaced, create("t.new_rule", nil, "input")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mine.Claims[0].Key == footprint.All {
+		t.Fatalf("exclusive: %s", mine.Claims[0].Reason)
+	}
+	a, err := footprint.New(mine.Claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := existing("t.new_group", "n-1", attrs{"input": "n"})
+	for name, tt := range map[string]struct {
+		final []*tfjson.ResourceChange
+		want  string
+	}{
+		// Planned on the base branch, where the group is not replaced.
+		"another rule of the old group":       {[]*tfjson.ResourceChange{old, create("t.via_local", attrs{"input": "n-1"})}, "c real:test/t/n-1"},
+		"a change of the old group itself":    {[]*tfjson.ResourceChange{change("t.new_group", values(attrs{"id": "n-1", "input": "n"}), values(attrs{"id": "n-1", "input": "n3"}))}, "w real:test/t/n-1"},
+		"the old group under another address": {[]*tfjson.ResourceChange{old, change("t.computed", values(attrs{"id": "n-1"}), values(attrs{"id": "n-1", "name": "x"}))}, "w real:test/t/n-1"},
+	} {
+		theirs, err := Footprint(realInput(t, groupPolicy, tt.final...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := footprint.New(theirs.Claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, c := range footprint.Conflicts(b, a) {
+			if c.Code == footprint.RealResource && string(c.Mine.Mode)+" "+string(c.Mine.Key) == tt.want && c.Theirs.Key == "real:test/t/n-1" && c.Theirs.Mode == footprint.Write {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: no conflict of %s with the replacement, which holds the old group", name, tt.want)
+		}
+	}
+	// A rule of another group runs beside it.
+	other, err := Footprint(realInput(t, groupPolicy, existing("t.group", "g-1", attrs{"input": "g"}), create("t.rule", attrs{"input": "g-1"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := footprint.New(other.Claims)
+	if cs := footprint.Conflicts(b, a); len(cs) != 0 {
+		t.Errorf("a rule of another group: %+v", cs)
 	}
 }
 
