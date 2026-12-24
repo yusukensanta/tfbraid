@@ -258,6 +258,15 @@ Not scripted, because they need provider downloads and an AWS emulator. Terrafor
   that recover takes for "no such object". The other 46 import IDs of the
   built-in rules were compared with the provider's documentation and schema
   only.
+- **Reconcile with `-apply` against the emulator.** With the AWS provider
+  6.75.0 on Terraform 1.17.3 and OpenTofu 1.13.11: three queues were changed
+  with the AWS CLI. One was repaired in the state and the configuration was
+  changed to match, and the output that reads it followed; one was put back by
+  `reconcile -apply -auto-approve`; one was refused without an approval and
+  applied with the digest. Not on real AWS yet.
+- **A reader of a changed resource.** Terraform 1.6.6 plans a resource that
+  reads a changed one as an update where newer engines plan nothing. Tests must
+  not rely on either.
 
 ## Not checked
 

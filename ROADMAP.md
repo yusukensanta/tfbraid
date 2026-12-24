@@ -54,7 +54,7 @@ Left before the tag:
       recorded in docs/validation
 - [x] A change that the base branch also plans can be left out of a transaction
       ([#66](https://github.com/yusukensanta/tfbraid/issues/66))
-- [ ] Keep what only the private state knows when a push is refused, where the
+- [x] Keep what only the private state knows when a push is refused, where the
       user allows it ([#71](https://github.com/yusukensanta/tfbraid/issues/71))
 - [ ] Require the `check` job in the ruleset of main ([#16](https://github.com/yusukensanta/tfbraid/issues/16))
 - [ ] Make the release and check what only a tag runs ([#17](https://github.com/yusukensanta/tfbraid/issues/17))
@@ -74,7 +74,10 @@ it closes the gap in guarantee G3.
 - [x] Provisioners and external programs as one exclusive domain
       ([#53](https://github.com/yusukensanta/tfbraid/issues/53))
 - [x] Rollback classes from the policy ([#54](https://github.com/yusukensanta/tfbraid/issues/54))
-- [ ] Policy format and keys: what the first rules could not say ([#67](https://github.com/yusukensanta/tfbraid/issues/67))
+- [ ] Policy format and keys: what the first rules could not say ([#67](https://github.com/yusukensanta/tfbraid/issues/67)).
+      Built: another name for a type, one finding for one address, a replaced
+      parent, a note for a rule that does not fit. Open: the scope of a name,
+      domains over lists, normal forms, and the rest of the issue
 - [ ] Compare predicted real IDs with the calls the provider makes
       ([#55](https://github.com/yusukensanta/tfbraid/issues/55))
 - [x] Recover: find objects in doubt by natural key, import by other IDs
@@ -94,7 +97,7 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
 - [x] Recover: update the recorded writes; bind them to the epoch
       ([#62](https://github.com/yusukensanta/tfbraid/issues/62))
 - [x] `tfbraid reconcile` ([#21](https://github.com/yusukensanta/tfbraid/issues/21))
-- [ ] Reconcile: apply the base branch, settle outputs, record what metrics need
+- [x] Reconcile: apply the base branch, settle outputs, record what metrics need
       ([#68](https://github.com/yusukensanta/tfbraid/issues/68))
 - [ ] Block rate, conflict rate, drift repair rate; `tfbraid export`
       ([#22](https://github.com/yusukensanta/tfbraid/issues/22))
