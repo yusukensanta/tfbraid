@@ -371,15 +371,17 @@ How the IDs were written:
 What an import ID changes beside that:
 
 - **Names that the provider makes up.** With `name_prefix`, or with no name at
-  all, the name is not known in a plan, and the import ID cannot be made. A
-  type that has an import ID is imported by nothing else, so such an object is
-  IN_DOUBT after a crash even when its creation had ended and the ID that the
-  apply recorded would have found it.
+  all, the name is not known in a plan, and the import ID cannot be made. An
+  object whose creation had ended is then imported by the ID that the apply
+  recorded, without the Region: that finds it where the `id` of the type is its
+  name and the resource is in the provider's Region, and leaves it IN_DOUBT
+  otherwise. A creation without a recorded end cannot be looked for.
 - **Keys that cannot be read back.** An import of `aws_key_pair` does not have
   the public key, as its page says, and one of `aws_iam_server_certificate`
   does not have the private key. The plan after it replaces what was found.
-- **Not tried.** The IDs were compared with the documentation and with the
-  schema, and no import was run with them against AWS.
+- **Hardly tried.** The IDs were compared with the documentation and with the
+  schema. Imports were run for two of them, `aws_s3_bucket` and `aws_iam_role`,
+  against an emulator (docs/validation), and for none against AWS.
 
 | Type | Import ID | Why none |
 |---|---|---|

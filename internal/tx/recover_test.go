@@ -955,6 +955,35 @@ func TestRecoverDoesNotGuess(t *testing.T) {
 // no natural key: what was created is imported by the ID of the template,
 // and a create without a recorded end is left to a person, as it is for a
 // type without a rule.
+// The template needs a value that no plan has: the output of a terraform_data
+// is known only after the apply, as a name is that the provider makes up. An
+// object whose creation ended is then imported by the ID in the journal.
+func TestRecoverFallsBackToTheRecordedID(t *testing.T) {
+	f := newApplyFixture(t)
+	f.commit(map[string]string{policyFile: "version: 1\nrules:\n  - type: terraform_data\n    import_id: \"by-{output}\"\n"})
+	f.branch("pr", map[string]string{"new.tf": twoNew})
+	opt := f.options("pr")
+	opt.Coordinator = &lossy{Coordinator: f.c, lost: []string{"terraform_data.bad"}}
+	id := f.dies(opt)
+	created := createdID(t, f.c, id, "terraform_data.ok")
+
+	commands := f.answering(nil)
+	rep, log := f.recoverLogged(id)
+	if !strings.Contains(log, "terraform_data.ok: the ID that its type is imported by could not be made") {
+		t.Errorf("the output does not say that the template could not be filled: %s", log)
+	}
+	if got := f.attribute("ok", "id"); got != created {
+		t.Errorf("ok has ID %q, the journal has %q\n%+v", got, created, rep.Findings)
+	}
+	imports, _ := readsOnly(t, commands())
+	if want := map[string]string{"terraform_data.ok": created}; !reflect.DeepEqual(imports, want) {
+		t.Errorf("imported %v, want %v", imports, want)
+	}
+	if recorded := f.recorded(id); recorded["ok"].Outcome != "applied" {
+		t.Errorf("recorded %+v", recorded)
+	}
+}
+
 func TestRecoverImportsByTheIDOfTheType(t *testing.T) {
 	f := newApplyFixture(t)
 	f.commit(map[string]string{policyFile: "version: 1\nrules:\n  - type: terraform_data\n    import_id: \"by-{id}\"\n"})

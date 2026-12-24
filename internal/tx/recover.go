@@ -302,9 +302,14 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		default:
 			id, err := look.importID(a, j)
 			if err != nil {
-				doubt = append(doubt, a)
-				notes = append(notes, fmt.Sprintf("%s: the object %s was created, but the ID that its type is imported by could not be made: %v", a, j.id, err))
-				continue
+				// The template needs a value that no plan has, such as a name
+				// that the provider made up. The ID in the journal is the
+				// provider's own name for the object that was created, and it
+				// is what every type without a template is imported by: try
+				// it. For a type that is imported by something else, the
+				// import fails, and the object is in doubt as before.
+				logf("%s: the ID that its type is imported by could not be made (%v); importing by the ID that was recorded", a, err)
+				id = j.id
 			}
 			logf("importing %s", a)
 			if err := head.Import(ctx, a, id); err != nil {

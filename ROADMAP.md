@@ -78,7 +78,8 @@ it closes the gap in guarantee G3.
 - [ ] Compare predicted real IDs with the calls the provider makes
       ([#55](https://github.com/yusukensanta/tfbraid/issues/55))
 - [x] Recover: find objects in doubt by natural key, import by other IDs
-      ([#56](https://github.com/yusukensanta/tfbraid/issues/56)). The built-in rules for AWS name no import IDs yet
+      ([#56](https://github.com/yusukensanta/tfbraid/issues/56))
+- [x] Import IDs in the built-in rules for AWS ([#76](https://github.com/yusukensanta/tfbraid/issues/76))
 
 ## v0.3.0: Reconciliation and measurement
 

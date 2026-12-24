@@ -249,6 +249,15 @@ Not scripted, because they need provider downloads and an AWS emulator. Terrafor
   names exists in the schema of hashicorp/aws 6.75.0. Whether two changes that
   the rules let run together really commute was not observed at the API: it
   rests on how the provider is known to call it.
+- **Import IDs with a Region.** With the AWS provider 6.75.0 against moto, on
+  OpenTofu 1.13.11: the plan of a create knows `region` of an `aws_s3_bucket`
+  (the provider's Region, not "known after apply"); an import by
+  `<bucket>@<region>` finds the bucket; an `aws_iam_role`, which has no
+  Region, is imported by its name; and an import of a bucket that does not
+  exist ends with `Error: Cannot import non-existent remote object`, the text
+  that recover takes for "no such object". The other 46 import IDs of the
+  built-in rules were compared with the provider's documentation and schema
+  only.
 
 ## Not checked
 

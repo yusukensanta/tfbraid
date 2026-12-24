@@ -11,7 +11,7 @@ This document describes the design, and not all of it is built. As of December
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
 | Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
-| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk and is recovered like a crash; what only the private state knew is then lost ([#71](https://github.com/yusukensanta/tfbraid/issues/71)). The built-in rules name no import IDs yet |
+| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk and is recovered like a crash; what only the private state knew is then lost ([#71](https://github.com/yusukensanta/tfbraid/issues/71)). The built-in rules for AWS name import IDs for 48 types, from the provider's documentation; two were tried, against an emulator |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback` |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
@@ -1427,8 +1427,11 @@ is the one that the change was planned with: that of its base commit (13.5).
 The planned values come from one plan of the written addresses whose type has
 a template, made in the private workspace without a refresh, and only when a
 value is needed that the journal does not have. If the template cannot be
-filled in, the object is IN_DOUBT: its type is not imported by the journalled
-ID, so that one is not tried in its place.
+filled in, because it needs a value that no plan has, such as a name that the
+provider made up (`name_prefix`), the ID in the journal is tried in its place.
+That ID is the provider's own name for the object that was created, so it
+cannot lead to another object of the type; for a type that is imported by
+something else the import fails, and the object is IN_DOUBT.
 
 **A creation without a recorded end** may have left an object, and nothing
 knows its ID. Recover looks for it if the rule of the type has both a
