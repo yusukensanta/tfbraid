@@ -1,0 +1,105 @@
+package tx
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+)
+
+// reserveAndForget completes the change that a reservation makes to the
+// registry: if it was granted, transactions that ended long ago are taken out
+// in the same swap (DESIGN.md 13.2, "Forgetting"). Every apply reserves, so
+// the registry stays small without a swap that is made for that alone.
+func reserveAndForget(next registry.Registry, d registry.Decision, now time.Time, opt registry.Options) registry.Registry {
+	if d.Outcome != registry.Granted {
+		return next
+	}
+	return registry.Prune(next, now, opt)
+}
+
+// findAnywhere returns the transaction with the given ID, from the registry, or
+// from the history if the registry has forgotten it.
+func findAnywhere(ctx context.Context, c coord.Coordinator, reg registry.Registry, id string) (registry.Tx, error) {
+	if tx, ok := reg.Find(id); ok {
+		return tx, nil
+	}
+	tx, err := c.Transaction(ctx, id)
+	if errors.Is(err, registry.ErrNotFound) {
+		return tx, fmt.Errorf("the coordinator has no transaction %s, among those that hold something or among those that ended: %w", id, registry.ErrNotFound)
+	}
+	if err != nil {
+		return tx, fmt.Errorf("read the history of the coordinator: %w", err)
+	}
+	return tx, nil
+}
+
+// clockSkew is how far the clocks of the machines that write to one
+// coordinator may be apart where a time limits what is read of the history.
+// If they are further apart, past.with finds that something is missing.
+const clockSkew = 24 * time.Hour
+
+// past is what ended after a position of the log. The registry has forgotten
+// a part of that if its Floor is beyond the position; the history still has
+// it, unless somebody deleted it.
+type past struct {
+	c     coord.Coordinator
+	after int64
+	// since is a time before anything after the position ended, by any clock.
+	since time.Time
+
+	txs   []registry.Tx // the history, as of floor
+	floor int64
+}
+
+// with returns reg with the transactions that it has forgotten and that
+// released their footprint after the position, in the order in which they
+// ended; those that still hold follow. It reads the history only if there
+// are any, and again only if reg has forgotten more since.
+//
+// whole is false if the history lacks something. That can be told: every
+// position of the log is the commit or the release of one transaction, so
+// each one up to Floor has to be that of a transaction that is there.
+func (p *past) with(ctx context.Context, reg registry.Registry) (view registry.Registry, whole bool, err error) {
+	if reg.Floor <= p.after {
+		return reg, true, nil
+	}
+	if reg.Floor > p.floor {
+		if p.txs, err = p.c.Transactions(ctx, p.since); err != nil {
+			return reg, false, fmt.Errorf("read the history of the coordinator: %w", err)
+		}
+		p.floor = reg.Floor
+	}
+	view = reg
+	view.Txs = slices.Clone(reg.Txs)
+	for _, tx := range p.txs {
+		// One that ended after Floor and is not in reg began after reg was
+		// read, and is none of its business.
+		forgotten := !tx.Status.Holds() && tx.ReleasedSeq > p.after && tx.ReleasedSeq <= reg.Floor
+		if _, known := reg.Find(tx.ID); forgotten && !known {
+			view.Txs = append(view.Txs, tx)
+		}
+	}
+	seen := map[int64]bool{}
+	for _, tx := range view.Txs {
+		seen[tx.CommittedSeq], seen[tx.ReleasedSeq] = true, true
+	}
+	whole = true
+	for seq := p.after + 1; whole && seq <= reg.Floor; seq++ {
+		whole = seen[seq]
+	}
+	ended := func(tx registry.Tx) int64 {
+		if tx.Status.Holds() {
+			return math.MaxInt64
+		}
+		return tx.ReleasedSeq
+	}
+	slices.SortStableFunc(view.Txs, func(a, b registry.Tx) int { return cmp.Compare(ended(a), ended(b)) })
+	return view, whole, nil
+}

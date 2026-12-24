@@ -132,11 +132,17 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		tx, err = find(reg, opt.TxID, "")
 		return reg, err
 	})
+	if errors.Is(err, registry.ErrNotFound) {
+		// The registry forgets only what has ended: say that it has.
+		tx, err = findAnywhere(ctx, c, registry.Registry{}, opt.TxID)
+	}
 	if err != nil {
 		return report.Report{}, err
 	}
 	rep := txReport("recover", now, tx)
 	switch {
+	case !tx.Status.Holds():
+		return rep, fmt.Errorf("transaction %s has ended, it is %s: there is nothing to recover", tx.ID, tx.Status)
 	case tx.Status == registry.Quarantined, tx.Status == registry.Partial && (opt.Release || opt.Show):
 	case tx.Status == registry.Partial:
 		return rep, fmt.Errorf("transaction %s is PARTIAL: what it did is in the state already. Apply its change again, or land it", tx.ID)

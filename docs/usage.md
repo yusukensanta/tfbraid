@@ -69,7 +69,8 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    tfbraid land -coordinator s3://my-bucket/tfbraid/v1/prod -pr owner/repo#12
    ```
 
-   This brings outputs up to date and releases the reservation.
+   This brings outputs up to date and releases the reservation. Landing again
+   does nothing, so the job can be run again.
 
 `tfbraid status` shows who holds or waits for what. `tfbraid reconcile` checks,
 apart from any change, that state, configuration, and resources still agree:
@@ -87,7 +88,8 @@ Processes find each other through the coordinator.
 | One machine | `sqlite:/path/to/log.db` | a local disk |
 
 The state bucket with its own prefix is a good place. Plan needs read access
-only. Do not expire objects under the prefix.
+only. Do not expire objects under the prefix with a rule for the whole prefix:
+see [what can be deleted](#what-can-be-deleted).
 
 Without `-coordinator`, `TFBRAID_COORDINATOR`, and `coordinator` in the file
 below, tfbraid puts the coordinator beside the state. It reads the backend block
@@ -137,6 +139,48 @@ On a runner that GitHub hosts, every job is a new machine, so a SQLite
 coordinator would be empty in every job. Apply, land, and recover refuse it
 there, and plan, status, and export warn. If one job runs every tfbraid command, set
 `TFBRAID_ALLOW_LOCAL_COORDINATOR=1`.
+
+### What can be deleted
+
+Every command reads the list of transactions, `registry.json` in S3. A
+transaction that has ended leaves that list with one of the applies from 24
+hours later on, so it stays small. A plan that was made from a state older
+than that is made again. Nothing is lost by it: tfbraid keeps every
+transaction in its history, and `rollback`, `reconcile`, `land`, `recover`,
+and `export` find it there.
+
+tfbraid never deletes the history. It is small, a few small files for each
+transaction, so the safe choice is to keep it. If you want a lifecycle rule in
+S3, give it one of the prefixes below, never the prefix of the coordinator
+itself:
+
+| Under the prefix of the coordinator | May expire | What is lost |
+|---|---|---|
+| `registry.json`, `probe.json`, `digest-key.json` | **never**, however old | the reservations; the check that they are there; the comparison with every digest in the log |
+| `tx/` | only after a time that no transaction holds its reservation for, and that you will not look back beyond: a year, not a month | see below |
+| `verifications/` | after 90 days, if `tfbraid reconcile` runs on a schedule. The latest must stay: without it, reconcile takes every transaction for new | the drift repair rate of that time |
+| `attempts/` | after the longest time that you give to `tfbraid export -since` | the block and conflict rates of that time |
+| versions that are not current, in a bucket with versioning | at any time | nothing: tfbraid reads the current ones |
+
+**`tx/` holds what is in use, too.** A transaction that still holds its
+reservation has its journal and the record of its writes there, and a rule
+goes by the age of an object, not by what it is for. Without them `recover`
+does not find what was created, and a rollback is not possible. Before you
+turn such a rule on, look at `tfbraid status` for transactions that are older
+than it. Afterwards:
+- a transaction whose files are gone cannot be rolled back, and neither can any
+  transaction that began before it ended, because it may depend on them;
+- `reconcile` says `unknown` where it cannot name a cause, if its last run is
+  longer ago than the rule;
+- `export` counts what is left.
+
+With SQLite, all of this is in one file: keep it.
+
+Upgrading from v0.1.0, whose list kept everything: a long list gets shorter by
+up to 50 transactions with each apply. v0.1.0 cannot work with a list that is
+not complete: it stops with "registry format 2 is not supported" from the first
+apply that takes something out of it, which is a day after the first landing at
+the earliest. Upgrade every job that uses the same coordinator within that day.
 
 ## Settings in the repository
 
@@ -588,6 +632,9 @@ A rollback is refused, and nothing is reserved or applied, when:
   like any change.
 - **The log does not know what the transaction wrote** (exit code 5): it was
   applied by a version of tfbraid that did not record writes.
+- **The history has a gap** (exit code 5): the record of a transaction that
+  ended after this one began was deleted, so nobody can say whether it builds
+  on it. See [what can be deleted](#what-can-be-deleted).
 
 When the rollback is applied, tfbraid compares each resource that the
 transaction wrote with the digest that the log has from before the
@@ -639,7 +686,8 @@ compares three things:
 
 Every difference comes with its likely cause: a transaction that touched the
 address since the last run, with its pull request, `outside` for a change that
-no transaction made, or `unknown`. It is the likely cause, not a proof. For a
+no transaction made, or `unknown`. How long ago the transaction ended does not
+matter. It is the likely cause, not a proof. For a
 resource that a transaction wrote, the log has a digest of what the
 transaction left in the state, and reconcile compares it with what the state
 has:

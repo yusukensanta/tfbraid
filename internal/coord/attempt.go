@@ -113,10 +113,14 @@ func (a Attempt) Same(o Attempt) bool {
 	return same && a == o
 }
 
-// History returns tx as Coordinator.Transactions gives it: without what only
-// a transaction that the registry still has needs, or has in full.
+// History returns tx as Coordinator.Transactions gives it: with its claims,
+// which say what it read and wrote, and without what only a transaction that
+// still holds them needs.
 func History(tx registry.Tx) registry.Tx {
-	tx.Claims, tx.Inputs, tx.LeaseUntil, tx.Dirty = nil, nil, time.Time{}, false
+	tx.Inputs, tx.LeaseUntil, tx.Dirty = nil, time.Time{}, false
+	if len(tx.Claims) == 0 {
+		tx.Claims = nil
+	}
 	tx.CreatedAt, tx.UpdatedAt = tx.CreatedAt.UTC(), tx.UpdatedAt.UTC()
 	return tx
 }

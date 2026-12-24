@@ -18,7 +18,7 @@ This document describes the design, and not all of it is built. As of December
 | Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. Tested with the built-in resource only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. Not built: dependents by real object, undoing side effects, the action |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`. Not built: opening a repair pull request, strict mode |
 | `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus |
-| Log tables `tx_writes`, `tx_api_calls`, `verifications`, `attempts` | 13.3 | Both coordinators store all but `tx_api_calls`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`, with what the drift repair rate is computed from. Every apply and rollback leaves one row in `attempts` when it ends (SQLite schema version 5). `tx_api_calls` needs the proxy. Finished transactions are never taken out of the registry ([#81](https://github.com/yusukensanta/tfbraid/issues/81)) |
+| Log tables `tx_writes`, `tx_api_calls`, `verifications`, `attempts` | 13.3 | Both coordinators store all but `tx_api_calls`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`, with what the drift repair rate is computed from. Every apply and rollback leaves one row in `attempts` when it ends (SQLite schema version 5). `tx_api_calls` needs the proxy. Transactions leave the registry a day after they end, and the history keeps them |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
 far as footprints are complete. Two changes to one real object under different
@@ -764,6 +764,45 @@ keeps the old footprint too and falls back to PARTIAL, never to ABORTED. Leases 
 different machines, but skew can only release or quarantine early; it cannot let
 two conflicting applies run.
 
+**Forgetting.** Every command reads the registry as a whole, and every
+reservation, change of status, and landing writes it as a whole. So it must not
+keep what has ended. The compare-and-swap that grants a reservation, which every
+apply makes anyway, also takes out transactions that are LANDED or ABORTED and
+ended more than 24 hours ago. No other step does, and no command that only
+reads. The time is not a setting: it is far longer than a plan or an apply in
+the queue lives. At most 50 go in one step, those that released first, because
+a coordinator may have to store a record of each before the swap (13.6); a
+backlog, as an upgrade can find it, goes away over the next applies. What still
+holds is never taken out.
+- **Snapshots.** `floor` is the highest position at which a transaction that
+  was taken out had released. A reservation with an older snapshot is refused
+  as stale, because what it could conflict with is not known any more. It is
+  planned again, and the new snapshot is never older than `floor`. This is
+  sound whichever transactions are taken out: each of them released at or
+  before `floor`, so none ran beside a snapshot that is still accepted. An
+  ABORTED transaction raises `floor` as well. It would not have to, but this
+  way `floor` also says what is missing: every transaction that released after
+  it is in the registry.
+- **The history** (13.6) keeps what the registry forgets. A command whose
+  answer depends on what has ended goes there when `floor` says that the
+  registry is not enough: rollback for the dependents (13.8), reconcile for the
+  causes (13.9), and every command that is given a transaction, for that one.
+  `land` by pull request looks back 30 days, so that a job that is run again
+  finds that it is done.
+- **Whether the history is whole** can be told, because every position of the
+  log is the commit or the release of one transaction. If a position has none,
+  a record was deleted. What cannot be told then is said: a rollback is
+  refused, a cause is `unknown`.
+- **An ID is used once.** `apply -tx` with an ID that the registry does not
+  have is refused, because reserving under it would write over the history of
+  the transaction that had it.
+- **Older versions.** tfbraid v0.1.0 looks for dependents in the registry
+  alone, and would roll a transaction back without seeing those that are gone.
+  So the swap that first takes one out raises the version of the format from 1
+  to 2, and v0.1.0 refuses to work with that registry from then on. Until then
+  both versions can share a scope in S3. A SQLite log is refused by v0.1.0 as
+  soon as a newer version has opened it (13.3).
+
 **Approval.** Approval binds to the plan digest: a SHA-256 over sorted
 addresses, actions, changed paths, and keyed digests of planned values. Apply
 re-plans and compares. Same digest: proceed, even if unrelated state moved.
@@ -1372,17 +1411,22 @@ type Coordinator interface {
     RecordAttempt(ctx context.Context, a Attempt) error
     Attempts(ctx context.Context, since time.Time) ([]Attempt, error)
     // Transactions that changed last at since or later, with those that the
-    // registry has forgotten; without claims and inputs.
+    // registry has forgotten; with their claims, without inputs.
     Transactions(ctx context.Context, since time.Time) ([]registry.Tx, error)
+    // One of them, by its ID.
+    Transaction(ctx context.Context, txID string) (registry.Tx, error)
     Close() error
 }
 ```
 Every implementation must pass `internal/coord/coordtest`.
 
 The registry holds the sequence number, active reservations, tickets, and
-recently released footprints. All decisions are pure functions of a registry
-value, so conflict logic is tested without any backend. If a snapshot is older
-than the oldest retained release, the transaction must re-snapshot.
+the footprints that were released in the last 24 hours (13.2, "Forgetting").
+All decisions are pure functions of a registry value, so conflict logic is
+tested without any backend. If a snapshot is older than the last release that
+the registry has forgotten, the transaction must re-snapshot. The history is
+never deleted by tfbraid; [usage.md](usage.md#what-can-be-deleted) says what a
+lifecycle rule may delete, and what is lost with it.
 
 | Implementation | Compare-and-swap |
 |---|---|
@@ -1403,7 +1447,7 @@ layout gets a version of its own is decided with the format freeze for 1.0:
 | `digest-key.json` | once, by whoever asks first |
 | `tx/<id>/lease.json` | by heartbeats |
 | `tx/<id>/events/<n>.json` | one per event, with `If-None-Match: *` |
-| `tx/<id>/record.json` | before a swap that prunes the transaction |
+| `tx/<id>/record.json` | before a swap that takes the transaction out of the registry; as the registry had it last, with its claims |
 | `tx/<id>/writes-<epoch>.json` | by whoever holds the transaction at that epoch, as a whole and without a condition: before the apply, after it, and by recover (13.3); `<epoch>` has 20 digits |
 | `verifications/<seq>.json` | once per log position, with `If-None-Match: *`; `<seq>` has 20 digits |
 | `attempts/<id>.json` | once per run, when it ends, with `If-None-Match: *`; `<id>` is a ULID |
@@ -1436,7 +1480,13 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   `floor` of 0 says that it has forgotten none, and nothing is listed then.
   Otherwise `tx/` is listed as a whole, because a transaction that ended lately
   can have begun, and have its ID, at any time before; only records that were
-  written since a day before the time that is asked for are read.
+  written since a day before the time that is asked for are read. A single
+  transaction is one read. In SQLite, the tables `transactions` and `tx_keys`
+  have every transaction with its claims from its first reservation on.
+- **Forgetting** stores one `record.json` for each transaction that leaves the
+  registry, 16 at a time, before the swap. A swap that loses the race repeats
+  that, so its number is bounded (13.2). Two processes that forget the same
+  transaction store the same.
 - **409.** S3 answers this when writes collide. Nothing was stored and the
   condition may still hold, so the same write is repeated.
 - **Stores that ignore conditions** would void G1. Opening the coordinator sends
@@ -1866,7 +1916,12 @@ that never started do not count. Not counted either:
 A rollback of X itself that is COMMITTED or LANDED wrote what X wrote: a
 second rollback of X is refused with it in the list. The check is made before
 anything is planned, and again in the compare-and-swap that reserves, so that
-a transaction that reserved in between is seen. Only addresses are compared.
+a transaction that reserved in between is seen. If the registry has forgotten a
+transaction that ended after the log position that X read before its snapshot
+(`floor` in 13.2), the history is read as well, with its claims. If a record is
+missing there, the rollback is refused with an explanation, whatever the
+missing one did: nobody can say that it is no dependent. X itself is taken from
+the history if the registry has forgotten it. Only addresses are compared.
 A later transaction that touched the same real object under another address
 (13.5) is no dependent by this check: while it holds its reservation, the
 rollback waits for it like any transaction, and once it has landed, nothing
@@ -2082,7 +2137,8 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    log. A failure here is a warning, and the next run tries again.
 6. **Attribution**: for each instance with a difference, the likely cause.
    The candidates are the transactions that landed after the last verified
-   position and up to S. Repairs of the state do not count: they change no
+   position and up to S; those that the registry has forgotten (13.2) come from
+   the history. Repairs of the state do not count: they change no
    resource. A repair that applied the base branch counts.
    - **By digest**, where a candidate recorded what it left at the address
      (`tx_writes` with an outcome other than `not_started`, 13.3). The digest
@@ -2106,9 +2162,9 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
      digests cannot be read (a dry run with a coordinator that it may only
      read, before a digest key exists): the latest candidate whose recorded
      writes or footprint write the address; if none wrote it, the latest whose
-     footprint reads it; else `outside`. If the log has forgotten transactions
-     since the last verified position, a difference without a match has the
-     cause `unknown`.
+     footprint reads it; else `outside`. If the record of a transaction that ended
+     since the last verified position was deleted from the history, a
+     difference without a match has the cause `unknown`.
 
    The finding carries the transaction, its pull request, and how it names
    the address. An instance has one cause, also when both its state and its

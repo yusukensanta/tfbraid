@@ -213,7 +213,8 @@ func (s *store) put(ctx context.Context, key string, v any, etag string) error {
 }
 
 // replace stores v whatever the object holds. It is for objects that only the
-// holder of a transaction writes.
+// holder of a transaction writes, and for final records, which are the same
+// whoever writes them.
 func (s *store) replace(ctx context.Context, key string, v any) error {
 	return s.patiently(ctx, key, v, &s3.PutObjectInput{})
 }
@@ -280,7 +281,7 @@ func (s *store) registry(ctx context.Context) (envelope, string, error) {
 	if err != nil {
 		return env, "", err
 	}
-	if v := env.Registry.Version; v != registry.FormatVersion {
+	if v := env.Registry.Version; !registry.Supported(v) {
 		return env, "", fmt.Errorf("registry format %d is not supported by this tfbraid", v)
 	}
 	return env, etag, nil
@@ -331,12 +332,13 @@ func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registr
 	// While the registry has a transaction, it is the record of it. Store the
 	// final record before the registry forgets the transaction, so that a crash
 	// in between loses nothing. It stays correct if the swap fails, because a
-	// finished transaction does not change.
+	// finished transaction does not change. Two processes that forget the same
+	// one at the same time store the same.
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(parallel)
 	for _, tx := range env.Registry.Txs {
 		if _, kept := next.Find(tx.ID); !kept {
-			g.Go(func() error { return s.send(gctx, recordKey(tx.ID), tx, &s3.PutObjectInput{}) })
+			g.Go(func() error { return s.replace(gctx, recordKey(tx.ID), tx) })
 		}
 	}
 	if err := g.Wait(); err != nil {
@@ -453,13 +455,23 @@ func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) err
 	}
 }
 
+func (s *store) Transaction(ctx context.Context, txID string) (registry.Tx, error) {
+	tx, err := s.transaction(ctx, txID)
+	if errors.Is(err, errMissing) || err == nil && tx.ID != txID {
+		return registry.Tx{}, fmt.Errorf("transaction %s: %w", txID, registry.ErrNotFound)
+	}
+	return coord.History(tx), err
+}
+
 func (s *store) exists(ctx context.Context, txID string) error {
 	_, err := s.transaction(ctx, txID)
 	return err
 }
 
 // transaction returns a transaction as the registry has it, or, for one that
-// the registry has forgotten, its final record.
+// the registry has forgotten, its final record. A person may have typed the ID,
+// and it becomes a part of a key: what cannot be one is not asked for, as a
+// store answers it with an error of its own.
 func (s *store) transaction(ctx context.Context, txID string) (registry.Tx, error) {
 	env, _, err := s.registry(ctx)
 	if err != nil {
@@ -468,11 +480,21 @@ func (s *store) transaction(ctx context.Context, txID string) (registry.Tx, erro
 	if tx, ok := env.Registry.Find(txID); ok {
 		return tx, nil
 	}
+	if !isID(txID) {
+		return registry.Tx{}, fmt.Errorf("transaction %q: %w", txID, registry.ErrNotFound)
+	}
 	var tx registry.Tx
 	if _, err := s.getJSON(ctx, recordKey(txID), &tx); err != nil {
 		return registry.Tx{}, fmt.Errorf("transaction %s: %w", txID, err)
 	}
 	return tx, nil
+}
+
+// isID reports whether a text has the form of an ID: letters and digits.
+func isID(id string) bool {
+	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {
+		return (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z')
+	})
 }
 
 // list returns the keys that start with prefix, in order and without s.prefix.

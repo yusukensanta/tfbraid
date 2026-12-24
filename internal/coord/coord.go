@@ -215,6 +215,10 @@ type Coordinator interface {
 	// or later, ordered by ID: those of the registry and those that it has
 	// forgotten, each as History gives it.
 	Transactions(ctx context.Context, since time.Time) ([]registry.Tx, error)
+	// Transaction returns one transaction, also if the registry has forgotten
+	// it, as History gives it. The error is registry.ErrNotFound if neither
+	// the registry nor the history has it.
+	Transaction(ctx context.Context, txID string) (registry.Tx, error)
 	Close() error
 }
 

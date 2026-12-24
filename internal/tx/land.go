@@ -3,6 +3,7 @@ package tx
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -76,6 +77,9 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		return report.Report{}, fmt.Errorf("read the coordinator: %w", err)
 	}
 	tx, err := find(reg, opt.TxID, opt.PRRef, registry.Committed, registry.Partial, registry.Landed)
+	if errors.Is(err, registry.ErrNotFound) {
+		tx, err = opt.forgotten(ctx, reg, err)
+	}
 	if err != nil {
 		return report.Report{}, err
 	}
@@ -94,7 +98,8 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	}
 	crash("land:settled")
 	_, err = coord.Update(ctx, opt.Coordinator, func(reg registry.Registry) (registry.Registry, error) {
-		if now, ok := reg.Find(tx.ID); ok && now.Status == registry.Landed {
+		// It held when it was read. If it is gone, another run has landed it.
+		if now, ok := reg.Find(tx.ID); !ok || now.Status == registry.Landed {
 			return reg, nil
 		}
 		return registry.Advance(reg, tx.ID, tx.Epoch, registry.Landed, opt.plan().now(), registry.DefaultOptions())
@@ -104,6 +109,34 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	}
 	rep.Transaction.Status = string(registry.Landed)
 	return rep, nil
+}
+
+// landedWindow is how far back a landing by pull request looks in the history.
+// It covers a job that is run again, and keeps the landing of a pull request
+// without a transaction from reading all that ever was.
+const landedWindow = 30 * 24 * time.Hour
+
+// forgotten finds the transaction to land when the registry does not have it,
+// which is the case for one that landed long ago: a second run of the same job
+// then finds that there is nothing to do, as it does right after the first.
+// notFound is what to return if there is none.
+func (opt LandOptions) forgotten(ctx context.Context, reg registry.Registry, notFound error) (registry.Tx, error) {
+	if opt.TxID != "" {
+		return findAnywhere(ctx, opt.Coordinator, reg, opt.TxID)
+	}
+	if reg.Floor == 0 {
+		return registry.Tx{}, notFound // nothing was ever forgotten
+	}
+	txs, err := opt.Coordinator.Transactions(ctx, opt.plan().now().Add(-landedWindow))
+	if err != nil {
+		return registry.Tx{}, fmt.Errorf("read the history of the coordinator: %w", err)
+	}
+	tx, err := find(registry.Registry{Txs: txs}, "", opt.PRRef, registry.Landed)
+	if err != nil {
+		return tx, fmt.Errorf("%w. None holds anything, and none landed in the last %d days: "+
+			"if its change was applied and landed before that, nothing is left to do", notFound, landedWindow/(24*time.Hour))
+	}
+	return tx, nil
 }
 
 // settle applies a plan that changes outputs only. Two transactions that ran

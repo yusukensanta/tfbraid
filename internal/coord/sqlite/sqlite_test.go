@@ -117,7 +117,7 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 		})
 	}
 	update(func(reg registry.Registry) (registry.Registry, error) {
-		return registry.Prune(reg, now.Add(time.Hour)), nil
+		return registry.Prune(reg, now.Add(time.Hour), registry.Options{}), nil
 	})
 	reg, _, err := c.Load(ctx)
 	if err != nil {
@@ -301,10 +301,10 @@ func TestOpenMigrates(t *testing.T) {
 
 func TestLoadRefusesNewerRegistryFormat(t *testing.T) {
 	c := open(t, filepath.Join(t.TempDir(), "log.db"))
-	if _, err := c.(*store).db.Exec(`UPDATE registry SET body = '{"version": 2}'`); err != nil {
+	if _, err := c.(*store).db.Exec(`UPDATE registry SET body = '{"version": 3}'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), "format 2") {
+	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), "format 3") {
 		t.Errorf("err = %v", err)
 	}
 }

@@ -141,6 +141,12 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	var decision registry.Decision
 	for {
 		_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+			if _, ok := reg.Find(opt.TxID); opt.TxID != "" && !ok {
+				// Reserving would begin another transaction under an ID that
+				// the history may have already.
+				return reg, fmt.Errorf("transaction %s cannot be continued: %w. It has ended, or there never was one; "+
+					"without its ID, the change is applied as a new transaction", opt.TxID, registry.ErrNotFound)
+			}
 			if opt.TxID == "" && tx.PRRef != "" {
 				// Continue what an earlier, failed apply of this pull request began.
 				for _, old := range reg.Txs {
@@ -151,7 +157,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			}
 			next, d, err := registry.Reserve(reg, tx, opt.Wait > 0, opt.now(), opt.Registry)
 			decision = d
-			return next, err
+			return reserveAndForget(next, d, opt.now(), opt.Registry), err
 		})
 		if err != nil {
 			return rep, false, fmt.Errorf("reserve: %w", err)
