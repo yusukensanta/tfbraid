@@ -48,7 +48,8 @@ jobs:
   # and land. The state and the coordinator are in S3, as in real use.
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The run takes about 13 minutes.
+    timeout-minutes: 25
     services:
       moto:
         image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
