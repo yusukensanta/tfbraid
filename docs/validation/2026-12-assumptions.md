@@ -216,13 +216,14 @@ Checked afterwards, from outside the workflow:
 - The image `ghcr.io/yusukensanta/tfbraid` can be read without signing in. The
   tags `0.1.0`, `0.1`, and `latest` name one image, for linux/amd64 and
   linux/arm64.
-- GitHub has one attestation for the archive that was looked at, and one for
-  the image.
+- `gh attestation verify` passes for the archive for Linux on amd64, run by the
+  maintainer on their own machine: it was built and signed by
+  `.github/workflows/release.yml` of this repository at `refs/tags/v0.1.0`.
+- GitHub has an attestation for the image, too.
 - The notes of the release are the file `docs/releases/v0.1.0.md` at the tag.
 
-Not checked: the signatures of the attestations (`gh attestation verify`),
-which needs hosts that were not reachable from where this was done; the image
-started from the registry (the `docker` job builds and starts the same
+Not checked: the signatures of the attestations of the image and of the other
+five archives; the image started from the registry (the `docker` job builds and starts the same
 Dockerfile); and the action called from another repository at the tag (the
 `action` job calls it from this one, at the tagged commit).
 
