@@ -52,10 +52,11 @@
 #   be unknown in a plan although nobody creates the parent. The exceptions
 #   are marked "another name".
 #
-# - "Another name": some types are a second name for a kind of object, such
-#   as aws_alb for aws_lb, or manage an object that exists already, such as
-#   aws_default_route_table. Their children touch the usual type, so the rule
-#   touches the object under that type too, in mode w.
+# - "Another name": a type that is a second name for a kind of object, such
+#   as aws_alb for aws_lb, says `same_as`. A type that manages an object which
+#   exists already, such as aws_default_route_table, touches that object under
+#   the usual type in mode w, and has no `same_as`: its create adopts the
+#   object.
 version: 1
 rules:
   # ---- IAM: roles, users, groups, policies -------------------------------
@@ -405,9 +406,11 @@ rules:
   - type: aws_alb
     same_as: aws_lb
     natural_key: [name]
+    # no import_id: imported by its ARN, a part of which AWS makes
   - type: aws_alb_target_group
     same_as: aws_lb_target_group
     natural_key: [name]
+    # no import_id: imported by its ARN, a part of which AWS makes
   - type: aws_alb_listener
     same_as: aws_lb_listener
     touches:
@@ -474,6 +477,7 @@ rules:
   - type: aws_s3_directory_bucket
     same_as: aws_s3_bucket
     natural_key: [bucket]
+    import_id: "{bucket}@{region}"
     stores_data: true
   # The parts of the configuration of a bucket. DESIGN.md 13.4 makes all of
   # them w: aws_s3_bucket reads and can write most of them, and S3 refuses

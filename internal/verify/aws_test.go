@@ -746,7 +746,7 @@ func loadAWSImport(t *testing.T, schema awsSchema) awsImport {
 // written, so theirs are not decided: the rules have a natural key, no import
 // ID, and no reason. Take a type out of this list with the change that gives
 // its rule one or the other.
-var importIDPending = []string{"aws_alb", "aws_alb_target_group", "aws_s3_directory_bucket"}
+var importIDPending = []string{}
 
 // ruleLine is the first line of a rule in builtin.yaml.
 var ruleLine = regexp.MustCompile(`^  - type: (\S+)$`)
@@ -793,6 +793,9 @@ var importIDReadByAPerson = map[string]struct{ says, id string }{
 	"aws_db_snapshot":         {"using the snapshot identifier", "{db_snapshot_identifier}"},
 	"aws_db_cluster_snapshot": {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
 	"aws_neptune_cluster":     {"using the cluster identifier", "{cluster_identifier}"},
+	// The page's example of the identity is of another bucket than its
+	// example of the ID, so the two cannot be compared.
+	"aws_s3_directory_bucket": {"import S3 bucket using `bucket`", "{bucket}"},
 }
 
 // importIDProblems says what is wrong with the import ID of a rule, measured
@@ -861,6 +864,10 @@ func importIDProblems(rule Rule, schema awsSchema, docs awsImport) []string {
 	// The page names these parts, in this order.
 	read := importIDReadByAPerson[rule.Type]
 	switch {
+	case read.id != "":
+		if read.id != own || !strings.Contains(page.Says, read.says) {
+			bad("importIDReadByAPerson holds for the template %q and a page that says %q; the template is %q, and the page says %q", read.id, read.says, own, page.Says)
+		}
 	case page.Identity != nil:
 		// It has an example of the identity by its parts, and the same
 		// object as an example of the ID: the template must make one from
@@ -876,10 +883,6 @@ func importIDProblems(rule Rule, schema awsSchema, docs awsImport) []string {
 		}
 		if !slices.Contains(page.ids(), id.String()) {
 			bad("with the values of the page's example of the identity the template gives %q, and the page imports by %q", id.String(), page.ids())
-		}
-	case read.id != "":
-		if read.id != own || !strings.Contains(page.Says, read.says) {
-			bad("importIDReadByAPerson holds for the template %q and a page that says %q; the template is %q, and the page says %q", read.id, read.says, own, page.Says)
 		}
 	default:
 		at := 0

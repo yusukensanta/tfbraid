@@ -432,9 +432,12 @@ What an import ID changes beside that:
 | `aws_security_group` | none | imported by its ID, which AWS makes |
 | `aws_lb` | none | imported by its ARN, a part of which AWS makes |
 | `aws_lb_target_group` | none | imported by its ARN, a part of which AWS makes |
+| `aws_alb` | none | imported by its ARN, a part of which AWS makes |
+| `aws_alb_target_group` | none | imported by its ARN, a part of which AWS makes |
 | `aws_lb_listener_rule` | none | imported by its ARN, a part of which AWS makes |
 | `aws_alb_listener_rule` | none | imported by its ARN, a part of which AWS makes |
 | `aws_s3_bucket` | `{bucket}@{region}` |  |
+| `aws_s3_directory_bucket` | `{bucket}@{region}` |  |
 | `aws_dynamodb_table` | `{name}@{region}` |  |
 | `aws_db_instance` | `{identifier}@{region}` |  |
 | `aws_rds_cluster` | `{cluster_identifier}@{region}` |  |
@@ -480,10 +483,6 @@ What an import ID changes beside that:
 | `aws_rds_cluster_parameter_group` | `{name}@{region}` |  |
 | `aws_elasticache_subnet_group` | `{name}@{region}` |  |
 | `aws_elasticache_parameter_group` | `{name}@{region}` |  |
-
-Not decided yet: `aws_alb`, `aws_alb_target_group`, and
-`aws_s3_directory_bucket` have a natural key and neither an import ID nor a
-reason.
 
 ## What is left out
 
