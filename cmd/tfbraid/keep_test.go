@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,8 +141,31 @@ printf 'keep_state: of-the-work-tree\n' > .tfbraid/config.yaml`)
 			t.Errorf("recover %s: %+v, the file is there: %t\n%s", id, r, exists(file), stderr)
 		}
 	}
+	// By content, not by text: the engines differ in how they write the file.
 	state, err := os.ReadFile(filepath.Join(root, "terraform.tfstate"))
-	if err != nil || strings.Count(string(state), `"input": {`) != 2 || strings.Contains(string(state), `"value": "0"`) {
-		t.Errorf("the shared state does not have both changes: %v\n%s", err, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Resources []struct {
+			Name      string
+			Instances []struct {
+				Attributes struct {
+					Input struct{ Value string }
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(state, &file); err != nil {
+		t.Fatalf("%v\n%s", err, state)
+	}
+	inputs := map[string]string{}
+	for _, r := range file.Resources {
+		for _, i := range r.Instances {
+			inputs[r.Name] = i.Attributes.Input.Value
+		}
+	}
+	if want := map[string]string{"a": "1", "b": "1"}; !maps.Equal(inputs, want) {
+		t.Errorf("the shared state has the inputs %v, want %v\n%s", inputs, want, state)
 	}
 }
