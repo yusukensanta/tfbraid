@@ -447,8 +447,11 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		}
 		want := []coord.Verification{
 			{Seq: 2, Serial: 7, CommitSHA: "c2", At: t0},
-			{Seq: 5, Serial: 9, CommitSHA: "c5", Drifted: 3, Repaired: 2, At: t0.Add(time.Hour)},
-			{Seq: 10, Serial: 9, CommitSHA: "c5", At: t0.Add(2 * time.Hour)},
+			{
+				Seq: 5, Serial: 9, CommitSHA: "c5", Checked: 40, Drifted: 3, Repaired: 2, ConfigDifferences: 4, Skipped: 1,
+				ByTransaction: 3, ByOutside: 2, ByUnknown: 1, Transactions: []string{"A", "B"}, At: t0.Add(time.Hour),
+			},
+			{Seq: 10, Serial: 9, CommitSHA: "c5", Checked: 41, At: t0.Add(2 * time.Hour)},
 		}
 		// Positions are ordered as numbers, in whatever order they arrive.
 		for _, i := range []int{2, 0, 1} {
@@ -468,15 +471,35 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		again := want[1]
 		again.At = again.At.In(time.FixedZone("", 3600))
 		check(t, b.RecordVerification(ctx, again))
-		other := want[1]
-		other.Drifted = 0
-		if err := b.RecordVerification(ctx, other); err == nil {
-			t.Error("a second verification of one position was accepted")
+		for name, change := range map[string]func(*coord.Verification){
+			"another count":       func(v *coord.Verification) { v.Drifted = 0 },
+			"another new count":   func(v *coord.Verification) { v.Skipped = 0 },
+			"another cause":       func(v *coord.Verification) { v.ByOutside, v.ByUnknown = 1, 2 },
+			"other transactions":  func(v *coord.Verification) { v.Transactions = []string{"A", "C"} },
+			"a transaction fewer": func(v *coord.Verification) { v.Transactions = []string{"A"} },
+			"another time":        func(v *coord.Verification) { v.At = v.At.Add(time.Second) },
+			"the counts of before": func(v *coord.Verification) {
+				*v = coord.Verification{Seq: 5, Serial: 9, CommitSHA: "c5", Drifted: 3, Repaired: 2, At: v.At}
+			},
+		} {
+			other := want[1]
+			change(&other)
+			if err := b.RecordVerification(ctx, other); err == nil {
+				t.Errorf("%s: a second verification of one position was accepted", name)
+			}
 		}
 		for name, v := range map[string]coord.Verification{
-			"no commit":       {Seq: 11, Serial: 9, At: t0},
-			"no time":         {Seq: 11, Serial: 9, CommitSHA: "c"},
-			"negative number": {Seq: 11, Serial: 9, CommitSHA: "c", Drifted: -1, At: t0},
+			"no commit":                   {Seq: 11, Serial: 9, At: t0},
+			"no time":                     {Seq: 11, Serial: 9, CommitSHA: "c"},
+			"negative number":             {Seq: 11, Serial: 9, CommitSHA: "c", Drifted: -1, At: t0},
+			"negative new number":         {Seq: 11, Serial: 9, CommitSHA: "c", ByUnknown: -1, At: t0},
+			"a transaction without an ID": {Seq: 11, Serial: 9, CommitSHA: "c", ByTransaction: 2, Transactions: []string{"", "A"}, At: t0},
+			"transactions out of order":   {Seq: 11, Serial: 9, CommitSHA: "c", ByTransaction: 2, Transactions: []string{"B", "A"}, At: t0},
+			"a transaction twice":         {Seq: 11, Serial: 9, CommitSHA: "c", ByTransaction: 2, Transactions: []string{"A", "A"}, At: t0},
+			"more transactions than differences": {
+				Seq: 11, Serial: 9, CommitSHA: "c", ByTransaction: 1, Transactions: []string{"A", "B"}, At: t0,
+			},
+			"differences of no transaction": {Seq: 11, Serial: 9, CommitSHA: "c", ByTransaction: 1, At: t0},
 		} {
 			if err := a.RecordVerification(ctx, v); err == nil {
 				t.Errorf("%s: a verification that is not valid was recorded", name)

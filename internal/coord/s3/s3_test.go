@@ -385,7 +385,7 @@ func TestWritesOfEachEpoch(t *testing.T) {
 func TestVerificationWithLostResponseIsStoredOnce(t *testing.T) {
 	f, client := newFake(t)
 	a, b := open(t, client), open(t, client)
-	v := coord.Verification{Seq: 5, Serial: 3, CommitSHA: "c", Drifted: 1, At: t0}
+	v := coord.Verification{Seq: 5, Serial: 3, CommitSHA: "c", Checked: 9, Drifted: 1, ByTransaction: 1, Transactions: []string{"A"}, At: t0}
 	// The SDK repeats the write, and the repetition is refused because of our
 	// own first attempt. That is not another verification.
 	f.next(".json", loseResponse)
@@ -403,11 +403,33 @@ func TestVerificationWithLostResponseIsStoredOnce(t *testing.T) {
 		t.Errorf("a second verification of position 5: %v", err)
 	}
 	got, err := b.Verifications(ctx)
-	if err != nil || !slices.Equal(got, []coord.Verification{v, later}) {
+	if err != nil || len(got) != 2 || !got[0].Same(v) || !got[1].Same(later) {
 		t.Errorf("verifications = %+v, %v", got, err)
 	}
 	if _, ok := f.objects[prefix+"/verifications/00000000000000000005.json"]; !ok {
 		t.Errorf("the verification is not where DESIGN.md 13.6 says: %v", f.puts)
+	}
+}
+
+// A verification that an older tfbraid stored has two counts. The others read
+// as zero, and the record still counts as the one of its position.
+func TestVerificationFromBeforeTheCountsIsRead(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	old := `{"seq":5,"serial":3,"commit_sha":"c","drifted":2,"repaired":1,"at":"2026-12-01T03:00:00Z"}`
+	f.objects[prefix+"/verifications/00000000000000000005.json"] = []byte(old)
+	want := coord.Verification{Seq: 5, Serial: 3, CommitSHA: "c", Drifted: 2, Repaired: 1, At: time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)}
+	got, err := c.Verifications(ctx)
+	if err != nil || len(got) != 1 || !got[0].Same(want) || got[0].Transactions != nil {
+		t.Errorf("verifications = %+v, %v", got, err)
+	}
+	if err := c.RecordVerification(ctx, want); err != nil {
+		t.Errorf("the same verification again: %v", err)
+	}
+	other := want
+	other.Checked = 4
+	if err := c.RecordVerification(ctx, other); err == nil {
+		t.Error("a second verification of the position was accepted")
 	}
 }
 

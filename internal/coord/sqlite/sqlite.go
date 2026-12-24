@@ -26,10 +26,21 @@ import (
 var schema string
 
 // schemaVersion is stored in PRAGMA user_version.
-const schemaVersion = 3
+const schemaVersion = 4
 
 // migrations lead from an older schema version to the next one.
-var migrations = map[int]string{2: "ALTER TABLE tx_events ADD COLUMN action TEXT"}
+var migrations = map[int]string{
+	2: "ALTER TABLE tx_events ADD COLUMN action TEXT",
+	// What the rates of DESIGN.md 13.9 are computed from. A row from before
+	// has zeros: it did not record them.
+	3: `ALTER TABLE verifications ADD COLUMN checked INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE verifications ADD COLUMN config_differences INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE verifications ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE verifications ADD COLUMN by_transaction INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE verifications ADD COLUMN by_outside INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE verifications ADD COLUMN by_unknown INTEGER NOT NULL DEFAULT 0;
+		ALTER TABLE verifications ADD COLUMN transactions TEXT NOT NULL DEFAULT '[]'`,
+}
 
 type store struct{ db *sql.DB }
 
@@ -391,10 +402,17 @@ func (s *store) RecordVerification(ctx context.Context, v coord.Verification) er
 	if err := v.Check(); err != nil {
 		return err
 	}
+	ids, err := json.Marshal(append([]string{}, v.Transactions...))
+	if err != nil {
+		return err
+	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx, `
-			INSERT INTO verifications (seq, serial, commit_sha, drifted, repaired, at) VALUES (?,?,?,?,?,?)
-			ON CONFLICT (seq) DO NOTHING`, v.Seq, v.Serial, v.CommitSHA, v.Drifted, v.Repaired, stamp(v.At))
+			INSERT INTO verifications (seq, serial, commit_sha, drifted, repaired, at,
+				checked, config_differences, skipped, by_transaction, by_outside, by_unknown, transactions)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT (seq) DO NOTHING`, v.Seq, v.Serial, v.CommitSHA, v.Drifted, v.Repaired, stamp(v.At),
+			v.Checked, v.ConfigDifferences, v.Skipped, v.ByTransaction, v.ByOutside, v.ByUnknown, string(ids))
 		if err != nil {
 			return err
 		}
@@ -416,7 +434,8 @@ func (s *store) RecordVerification(ctx context.Context, v coord.Verification) er
 	})
 }
 
-const verifications = "SELECT seq, serial, commit_sha, drifted, repaired, at FROM verifications"
+const verifications = `SELECT seq, serial, commit_sha, drifted, repaired, at,
+	checked, config_differences, skipped, by_transaction, by_outside, by_unknown, transactions FROM verifications`
 
 func (s *store) Verifications(ctx context.Context) ([]coord.Verification, error) {
 	rows, err := s.db.QueryContext(ctx, verifications+" ORDER BY seq")
@@ -431,13 +450,20 @@ func scanVerifications(rows *sql.Rows) ([]coord.Verification, error) {
 	var out []coord.Verification
 	for rows.Next() {
 		var v coord.Verification
-		var at string
-		err := rows.Scan(&v.Seq, &v.Serial, &v.CommitSHA, &v.Drifted, &v.Repaired, &at)
+		var at, ids string
+		err := rows.Scan(&v.Seq, &v.Serial, &v.CommitSHA, &v.Drifted, &v.Repaired, &at,
+			&v.Checked, &v.ConfigDifferences, &v.Skipped, &v.ByTransaction, &v.ByOutside, &v.ByUnknown, &ids)
 		if err == nil {
 			v.At, err = time.Parse(time.RFC3339Nano, at)
 		}
+		if err == nil {
+			err = json.Unmarshal([]byte(ids), &v.Transactions)
+		}
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode the verification of position %d: %w", v.Seq, err)
+		}
+		if len(v.Transactions) == 0 {
+			v.Transactions = nil
 		}
 		out = append(out, v)
 	}

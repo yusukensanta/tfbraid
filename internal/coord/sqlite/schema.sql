@@ -1,4 +1,4 @@
--- tfbraid transaction log, schema version 3 (DESIGN.md 13.3).
+-- tfbraid transaction log, schema version 4 (DESIGN.md 13.3).
 --
 -- registry holds the value that every decision is made on. The other tables are
 -- history for queries and audit, written in the same database transaction.
@@ -101,12 +101,21 @@ CREATE TABLE tx_api_calls (
   observed_at      TEXT NOT NULL
 );
 
--- Written by reconciliation (DESIGN.md 13.9). One per position.
+-- Written by reconciliation (DESIGN.md 13.9). One per position. The counts
+-- are resource instances. The columns after "at" came with schema version 4;
+-- a row from before has their defaults.
 CREATE TABLE verifications (
   seq        INTEGER PRIMARY KEY,                 -- log position proven clean
   serial     INTEGER NOT NULL,
   commit_sha TEXT NOT NULL,
   drifted    INTEGER NOT NULL,
   repaired   INTEGER NOT NULL,
-  at         TEXT NOT NULL
+  at         TEXT NOT NULL,
+  checked            INTEGER NOT NULL DEFAULT 0,
+  config_differences INTEGER NOT NULL DEFAULT 0,
+  skipped            INTEGER NOT NULL DEFAULT 0,  -- differed, left alone: a transaction was in flight
+  by_transaction     INTEGER NOT NULL DEFAULT 0,  -- differences put down to a transaction,
+  by_outside         INTEGER NOT NULL DEFAULT 0,  -- to a change from outside,
+  by_unknown         INTEGER NOT NULL DEFAULT 0,  -- or to nothing that can be told
+  transactions       TEXT NOT NULL DEFAULT '[]'   -- JSON array of the IDs that differences were put down to
 );

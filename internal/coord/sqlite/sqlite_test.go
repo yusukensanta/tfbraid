@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -218,13 +219,26 @@ func TestOpenMigrates(t *testing.T) {
 	if out, err := coordtest.Reserve(ctx, c, coordtest.Tx("A", "t.a"), time.Now()); err != nil || out != registry.Granted {
 		t.Fatal(out, err)
 	}
+	// Back to version 2: no action in the journal, and a verification with
+	// two counts.
 	db := c.(*store).db
-	for _, statement := range []string{"ALTER TABLE tx_events DROP COLUMN action", "PRAGMA user_version = 2"} {
+	at := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	for _, statement := range []string{
+		"ALTER TABLE tx_events DROP COLUMN action",
+		"ALTER TABLE verifications DROP COLUMN checked", "ALTER TABLE verifications DROP COLUMN config_differences",
+		"ALTER TABLE verifications DROP COLUMN skipped", "ALTER TABLE verifications DROP COLUMN by_transaction",
+		"ALTER TABLE verifications DROP COLUMN by_outside", "ALTER TABLE verifications DROP COLUMN by_unknown",
+		"ALTER TABLE verifications DROP COLUMN transactions",
+		"PRAGMA user_version = 2",
+	} {
 		if _, err := db.Exec(statement); err != nil {
-			t.Fatal(err)
+			t.Fatal(statement, err)
 		}
 	}
 	if _, err := db.Exec("INSERT INTO tx_events (tx_id, n, at, type, address) VALUES ('A', 1, ?, 'apply_start', 't.a')", stamp(time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO verifications (seq, serial, commit_sha, drifted, repaired, at) VALUES (3, 7, 'c3', 2, 1, ?)", stamp(at)); err != nil {
 		t.Fatal(err)
 	}
 	c.Close()
@@ -239,6 +253,27 @@ func TestOpenMigrates(t *testing.T) {
 	}
 	if reg, _, err := c.Load(ctx); err != nil || len(reg.Txs) != 1 {
 		t.Errorf("registry = %+v, %v", reg, err)
+	}
+	// The old verification reads with zeros where it recorded nothing, and a
+	// new one has all of it.
+	old := coord.Verification{Seq: 3, Serial: 7, CommitSHA: "c3", Drifted: 2, Repaired: 1, At: at}
+	now := coord.Verification{
+		Seq: 9, Serial: 8, CommitSHA: "c9", Checked: 12, Drifted: 2, Repaired: 2, ConfigDifferences: 1, Skipped: 3,
+		ByTransaction: 1, ByOutside: 1, ByUnknown: 1, Transactions: []string{"A"}, At: at.Add(time.Hour),
+	}
+	if err := c.RecordVerification(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.Verifications(ctx); err != nil || !reflect.DeepEqual(got, []coord.Verification{old, now}) {
+		t.Errorf("verifications = %+v, %v", got, err)
+	}
+	if err := c.RecordVerification(ctx, old); err != nil {
+		t.Errorf("the old verification again: %v", err)
+	}
+	// A log of the version in between is migrated, too.
+	var version int
+	if err := c.(*store).db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != schemaVersion {
+		t.Errorf("schema version %d, %v", version, err)
 	}
 }
 
