@@ -177,9 +177,10 @@ than it. Afterwards:
 With SQLite, all of this is in one file: keep it.
 
 Upgrading from v0.1.0, whose list kept everything: a long list gets shorter by
-up to 50 transactions with each apply. v0.1.0 does not know that the list can
-be incomplete, so once a newer version has applied something, do not roll back
-with v0.1.0.
+up to 50 transactions with each apply. v0.1.0 cannot work with a list that is
+not complete: it stops with "registry format 2 is not supported" from the first
+apply that takes something out of it, which is a day after the first landing at
+the earliest. Upgrade every job that uses the same coordinator within that day.
 
 ## Settings in the repository
 

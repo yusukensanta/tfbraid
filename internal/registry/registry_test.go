@@ -272,10 +272,16 @@ func TestPrune(t *testing.T) {
 	reg, _ = reserve(t, reg, newTx("H", reg.Seq, write("h")), t0, Granted)
 	if kept := Prune(reg, t0.Add(opt.Retention), opt); len(kept.Txs) != 2 || kept.Floor != 0 {
 		t.Errorf("forgotten before the retention is over: %+v", kept)
+	} else if kept.Version != FormatVersion {
+		t.Errorf("version %d of a registry that has everything, want %d", kept.Version, FormatVersion)
 	}
 	reg = Prune(reg, t0.Add(opt.Retention+time.Second), opt)
 	if _, ok := reg.Find("A"); ok {
 		t.Error("A was not forgotten")
+	}
+	// An older tfbraid must not take this registry for a complete one.
+	if reg.Version != PrunedVersion || !Supported(reg.Version) || Supported(PrunedVersion+1) || Supported(0) {
+		t.Errorf("version %d, want %d", reg.Version, PrunedVersion)
 	}
 	status(t, reg, "H", Reserved)
 	// Whether A conflicted can no longer be told, so an old snapshot is refused

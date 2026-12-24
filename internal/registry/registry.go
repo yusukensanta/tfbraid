@@ -16,8 +16,20 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 )
 
-// FormatVersion is the version of the serialized Registry.
-const FormatVersion = 1
+// The versions of the serialized Registry.
+const (
+	// FormatVersion is that of a registry that has every transaction there was.
+	FormatVersion = 1
+	// PrunedVersion is that of a registry that has forgotten some. The fields
+	// are the same. The number is another one because tfbraid v0.1.0 looks for
+	// what depends on a transaction in the registry alone, and would roll one
+	// back without seeing the dependents that are gone. It refuses this
+	// version.
+	PrunedVersion = 2
+)
+
+// Supported reports whether this package can work with a serialized version.
+func Supported(version int) bool { return version == FormatVersion || version == PrunedVersion }
 
 // Status is the state of a transaction. DESIGN.md 8.1 has the diagram. PLANNED
 // and WAITING are absent because such transactions hold nothing; a waiting one
@@ -413,6 +425,7 @@ func Prune(reg Registry, now time.Time, opt Options) Registry {
 	last := released[min(len(released), maxPrune)-1]
 	reg.Txs = slices.DeleteFunc(slices.Clone(reg.Txs), func(tx Tx) bool { return old(tx) && tx.ReleasedSeq <= last })
 	reg.Floor = max(reg.Floor, last)
+	reg.Version = PrunedVersion
 	return reg
 }
 

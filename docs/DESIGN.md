@@ -18,7 +18,7 @@ This document describes the design, and not all of it is built. As of December
 | Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. Tested with the built-in resource only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. Not built: dependents by real object, undoing side effects, the action |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`. Not built: opening a repair pull request, strict mode |
 | `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus |
-| Log tables `tx_writes`, `tx_api_calls`, `verifications`, `attempts` | 13.3 | Both coordinators store all but `tx_api_calls`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`, with what the drift repair rate is computed from. Every apply and rollback leaves one row in `attempts` when it ends (SQLite schema version 5). `tx_api_calls` needs the proxy. Finished transactions are never taken out of the registry ([#81](https://github.com/yusukensanta/tfbraid/issues/81)) |
+| Log tables `tx_writes`, `tx_api_calls`, `verifications`, `attempts` | 13.3 | Both coordinators store all but `tx_api_calls`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`, with what the drift repair rate is computed from. Every apply and rollback leaves one row in `attempts` when it ends (SQLite schema version 5). `tx_api_calls` needs the proxy. Transactions leave the registry a day after they end, and the history keeps them |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
 far as footprints are complete. Two changes to one real object under different
@@ -796,9 +796,12 @@ holds is never taken out.
 - **An ID is used once.** `apply -tx` with an ID that the registry does not
   have is refused, because reserving under it would write over the history of
   the transaction that had it.
-- **Older versions.** A tfbraid from before this looks for dependents in the
-  registry alone. It must not roll back in a scope in which a newer one has
-  applied.
+- **Older versions.** tfbraid v0.1.0 looks for dependents in the registry
+  alone, and would roll a transaction back without seeing those that are gone.
+  So the swap that first takes one out raises the version of the format from 1
+  to 2, and v0.1.0 refuses to work with that registry from then on. Until then
+  both versions can share a scope in S3. A SQLite log is refused by v0.1.0 as
+  soon as a newer version has opened it (13.3).
 
 **Approval.** Approval binds to the plan digest: a SHA-256 over sorted
 addresses, actions, changed paths, and keyed digests of planned values. Apply

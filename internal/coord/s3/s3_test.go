@@ -669,8 +669,8 @@ func TestOpenErrors(t *testing.T) {
 func TestLoadRefusesNewerRegistryFormat(t *testing.T) {
 	f, client := newFake(t)
 	c := open(t, client)
-	f.objects[prefix+"/registry.json"] = []byte(`{"registry": {"version": 2}}`)
-	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), "format 2") {
+	f.objects[prefix+"/registry.json"] = []byte(`{"registry": {"version": 3}}`)
+	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), "format 3") {
 		t.Errorf("err = %v", err)
 	}
 }

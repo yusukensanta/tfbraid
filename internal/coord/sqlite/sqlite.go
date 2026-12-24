@@ -162,7 +162,7 @@ func decode(body string) (registry.Registry, error) {
 	if err := json.Unmarshal([]byte(body), &reg); err != nil {
 		return reg, fmt.Errorf("decode registry: %w", err)
 	}
-	if reg.Version != registry.FormatVersion {
+	if !registry.Supported(reg.Version) {
 		return reg, fmt.Errorf("registry format %d is not supported by this tfbraid", reg.Version)
 	}
 	return reg, nil

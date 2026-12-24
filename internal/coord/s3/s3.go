@@ -281,7 +281,7 @@ func (s *store) registry(ctx context.Context) (envelope, string, error) {
 	if err != nil {
 		return env, "", err
 	}
-	if v := env.Registry.Version; v != registry.FormatVersion {
+	if v := env.Registry.Version; !registry.Supported(v) {
 		return env, "", fmt.Errorf("registry format %d is not supported by this tfbraid", v)
 	}
 	return env, etag, nil
