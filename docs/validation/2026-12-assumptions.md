@@ -91,7 +91,7 @@ took about 15 seconds, most of it starting the provider five times.
 An earlier run that was cut off had left two transactions COMMITTED. Until they
 were landed, applies of the same changes were blocked, as they must be.
 
-Moto accepts what AWS might refuse, and answers faster. The same flow has run on real AWS once: see "On a real AWS account".
+Moto accepts what AWS might refuse, and answers faster. The same flow has run on real AWS: see "On a real AWS account".
 
 ## Crashes
 
@@ -156,12 +156,17 @@ gh workflow run trial-aws -f do=run -f engine=tofu
 ```
 
 The same script, `e2e/aws.sh`, on a real account, started by hand from the
-workflow `trial-aws` ([e2e/trial/](../../e2e/trial/README.md)). One run so far:
-23 December 2026, region ap-northeast-1, OpenTofu 1.13.13, AWS provider 6.75.0,
-Go 1.27.5, on a GitHub-hosted runner, commit 1508009. The job took its
-credentials through OpenID Connect, with no stored key.
+workflow `trial-aws` ([e2e/trial/](../../e2e/trial/README.md)). Two runs so
+far, in region ap-northeast-1, with the AWS provider 6.75.0 and Go 1.27.5 on a
+GitHub-hosted runner. The jobs took their credentials through OpenID Connect,
+with no stored key.
 
-Every step passed, in eight and a half minutes:
+| Date | Engine | Commit | Result |
+|---|---|---|---|
+| 23 December 2026 | OpenTofu 1.13.13 | 1508009 | every step passed, in eight and a half minutes; the job ended with an error of the cleanup (below) |
+| 24 December 2026 | Terraform 1.17.3 | dfb7df8 | every step passed, in nine minutes; the job ended without an error |
+
+In both runs:
 - The state in a real S3 backend with `use_lockfile`, and the coordinator in S3:
   the compare-and-swap of the registry with `If-Match` and `If-None-Match`
   works on real S3 as it does on the stand-ins.
@@ -181,12 +186,12 @@ Every step passed, in eight and a half minutes:
 
 Differences from the emulator:
 - None in what tfbraid does. The run needed no change to tfbraid.
-- The job itself ended with an error, wrongly: the cleanup took the word `None`,
-  which the AWS CLI prints for an empty list, for a queue that was left. Fixed
-  in `e2e/aws-clean.sh`.
+- The job of the first run ended with an error, wrongly: the cleanup took the
+  word `None`, which the AWS CLI prints for an empty list, for a queue that was
+  left. Fixed in `e2e/aws-clean.sh`; the second run shows it.
 - Real SQS takes up to a minute to show a changed attribute. The script waits
   where it changes one from outside.
-- Before that run, two runs failed before anything was created, on the setup
+- Before the first run, two runs failed before anything was created, on the setup
   and not on tfbraid: the account had no identity provider for GitHub yet
   ("The web identity token provided could not be validated"), and the account
   ID was not set ("Request ARN is invalid"). The workflow now checks the second
@@ -194,9 +199,8 @@ Differences from the emulator:
 - The subject of the token has the form with immutable IDs for this
   repository: `repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:<name>`.
 
-Not part of that run: Terraform as the engine, the steps with security groups
-(the roles of the trial cannot make them), rollback, and more than one run at a
-time.
+Not part of these runs: the steps with security groups (the roles of the trial
+cannot make them), rollback, and more than one run at a time.
 
 ## One-off checks
 
@@ -259,5 +263,4 @@ provider action: their handling is tested on parsed configurations.
 
 Azure and GCP providers and accounts, conditional writes on object stores other
 than S3, encrypted OpenTofu state, and states with thousands of instances. On
-real AWS: more than the one run above, Terraform as the engine, security
-groups, and rollback.
+real AWS: security groups, rollback, and anything beyond the two runs above.

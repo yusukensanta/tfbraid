@@ -50,7 +50,7 @@ Built:
       ([#15](https://github.com/yusukensanta/tfbraid/issues/15))
 
 Left before the tag:
-- [x] Try the whole flow on a real AWS account ([#14](https://github.com/yusukensanta/tfbraid/issues/14)): one run,
+- [x] Try the whole flow on a real AWS account ([#14](https://github.com/yusukensanta/tfbraid/issues/14)): two runs,
       recorded in docs/validation
 - [x] A change that the base branch also plans can be left out of a transaction
       ([#66](https://github.com/yusukensanta/tfbraid/issues/66))
