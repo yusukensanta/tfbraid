@@ -1,0 +1,236 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
+	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/metrics"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+)
+
+func TestSpan(t *testing.T) {
+	for text, want := range map[string]time.Duration{
+		"28d": 28 * day, "72h": 72 * time.Hour, "1d12h": 36 * time.Hour, "90m": 90 * time.Minute, "1d": day,
+	} {
+		var s span
+		if err := s.Set(text); err != nil || time.Duration(s) != want {
+			t.Errorf("%s = %s, %v", text, time.Duration(s), err)
+		}
+	}
+	for _, text := range []string{"", "d", "28", "-1d", "-3h", "1.5d", "2d-1h", "1d1d", "99999999d", "0", "0d", "1w"} {
+		s := span(5)
+		if err := s.Set(text); err == nil || s != 5 {
+			t.Errorf("%q was taken as %s", text, time.Duration(s))
+		}
+	}
+}
+
+// aHistory returns what a scope recorded: an attempt that was committed, one
+// that waited and gave up, and one of 40 days ago, and the transaction of the
+// first, which landed and was found to have caused a difference.
+func aHistory(t *testing.T, now time.Time) ([]coord.Attempt, registry.Registry, coord.Verification) {
+	t.Helper()
+	committed, refused, old := coordtest.Attempt(now.Add(-time.Hour), 1), coordtest.Attempt(now.Add(-2*time.Hour), 2), coordtest.Attempt(now.Add(-40*day), 3)
+	committed.Queued, committed.Replans = 0, 0
+	refused.Outcome, refused.Replans, old.Outcome = coord.AttemptBlocked, 0, coord.AttemptBlocked
+	at, opt := now.Add(-50*day), registry.DefaultOptions()
+	reg, _, err := registry.Reserve(registry.New(), coordtest.Tx(committed.TxID, "aws_instance.secret_name"), false, at, opt)
+	for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed, registry.Landed} {
+		if err == nil {
+			reg, err = registry.Advance(reg, committed.TxID, 1, to, now.Add(-30*time.Minute), opt)
+		}
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []coord.Attempt{committed, refused, old}, reg, coord.Verification{
+		Seq: reg.Seq, CommitSHA: "c0ffee", Checked: 5, ConfigDifferences: 1, ByTransaction: 1, Transactions: []string{committed.TxID}, At: now,
+	}
+}
+
+func TestExportCommand(t *testing.T) {
+	attempts, reg, verification := aHistory(t, time.Now())
+	setup := map[string]func(t *testing.T) (where string){
+		"sqlite": func(t *testing.T) string {
+			path := filepath.Join(t.TempDir(), "log.db")
+			c, err := sqlite.Open(t.Context(), path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			for _, a := range attempts {
+				if err := c.RecordAttempt(t.Context(), a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := coord.Update(t.Context(), c, func(registry.Registry) (registry.Registry, error) { return reg, nil }); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.RecordVerification(t.Context(), verification); err != nil {
+				t.Fatal(err)
+			}
+			return "sqlite:" + path
+		},
+		"s3": func(t *testing.T) string {
+			objects := map[string]any{
+				"registry.json": map[string]any{"writes": []string{}, "registry": reg},
+				"verifications/00000000000000000002.json":   verification,
+				"tx/" + attempts[0].TxID + "/lease.json":    "not for export",
+				"tx/" + attempts[0].TxID + "/events/n.json": "not for export",
+				"attempts/" + attempts[0].ID + ".json":      attempts[0],
+				"attempts/" + attempts[1].ID + ".json":      attempts[1],
+				"attempts/" + attempts[2].ID + ".json":      "older than the window, so nobody reads it",
+			}
+			readOnlyStore(t, "/log/team/scope/", objects)
+			return "s3://log/team/scope"
+		},
+	}
+	for name, open := range setup {
+		t.Run(name, func(t *testing.T) {
+			plainEnvironment(t)
+			t.Chdir(t.TempDir())
+			where := open(t)
+			export := func(args ...string) string {
+				t.Helper()
+				var stdout, stderr bytes.Buffer
+				if code := run(context.Background(), append([]string{"export", "-coordinator", where}, args...), &stdout, &stderr); code != exitOK || stderr.Len() != 0 {
+					t.Fatalf("%v: exit code %d\n%s", args, code, stderr.String())
+				}
+				return stdout.String()
+			}
+			decode := func(doc string) (e metrics.Export) {
+				t.Helper()
+				if err := json.Unmarshal([]byte(doc), &e); err != nil {
+					t.Fatalf("%v\n%s", err, doc)
+				}
+				return e
+			}
+			share := func(r metrics.Rate, numerator, denominator int) {
+				t.Helper()
+				if r.Numerator != numerator || r.Denominator != denominator || r.Rate == nil || *r.Rate != float64(numerator)/float64(denominator) {
+					t.Errorf("%+v, want %d/%d", r, numerator, denominator)
+				}
+			}
+			doc := export()
+			e := decode(doc)
+			share(e.Rates.Block, 1, 2)
+			share(e.Rates.Conflict, 0, 2)
+			// It began long before the window and landed in it.
+			share(e.Rates.DriftRepair, 1, 1)
+			if e.Window.Seconds != 28*24*3600 || e.SchemaVersion != metrics.SchemaVersion {
+				t.Errorf("%+v", e.Window)
+			}
+			if e := decode(export("-since", "90m", "-format", "json")); e.Rates.Block.Denominator != 1 || e.Window.Seconds != 5400 {
+				t.Errorf("the last 90 minutes: %+v", e)
+			}
+			text := export("-format", "prometheus")
+			for _, want := range []string{
+				"# TYPE tfbraid_block_ratio gauge\ntfbraid_block_ratio{kind=\"change\"} 0.5\n",
+				"tfbraid_attempts{kind=\"change\",outcome=\"committed\"} 1\n", "tfbraid_drift_repair_ratio{kind=\"change\"} 1\n",
+			} {
+				if !strings.Contains(text, want) {
+					t.Errorf("no %q in\n%s", want, text)
+				}
+			}
+			// Nothing that names anything (DESIGN.md 13.10).
+			for _, name := range []string{"aws_", "secret_name", "t.shared", "o/r", "bot", "c0ffee", attempts[0].ID, attempts[0].TxID, "scope"} {
+				if strings.Contains(doc+text, name) {
+					t.Errorf("the export has %q", name)
+				}
+			}
+			if name == "sqlite" {
+				if e := decode(export("-since", "60d")); e.Rates.Block.Denominator != 3 {
+					t.Errorf("the last 60 days: %+v", e.Rates)
+				}
+			}
+		})
+	}
+}
+
+// An export finds the coordinator as status does, and goes on where a list may.
+func TestExportFindsTheCoordinator(t *testing.T) {
+	plainEnvironment(t)
+	repo := gitRepository(t, `
+printf 'terraform {\n  backend "local" {}\n}\n' > main.tf
+echo .terraform > .gitignore && git add -A && git commit -q -m base`)
+	t.Setenv("GITHUB_ACTIONS", "true")
+	t.Setenv("RUNNER_ENVIRONMENT", "github-hosted")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"export", "-dir", repo}, &stdout, &stderr); code != exitOK || !json.Valid(stdout.Bytes()) {
+		t.Fatalf("exit code %d: %s%s", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "tfbraid export: warning: a SQLite coordinator") {
+		t.Errorf("no warning: %s", stderr.String())
+	}
+	if !exists(filepath.Join(repo, ".terraform", "tfbraid.db")) {
+		t.Error("the coordinator beside the state was not asked")
+	}
+	// A log of nothing has no rates, and says so.
+	if !strings.Contains(stdout.String(), `"rate": null`) {
+		t.Errorf("%s", stdout.String())
+	}
+}
+
+// readOnlyStore is an S3 store with the objects under prefix, and the
+// environment that points the AWS SDK at it. Anything but a read is an error
+// of the test: an export needs no right to write.
+func readOnlyStore(t *testing.T, prefix string, objects map[string]any) {
+	t.Helper()
+	bodies := map[string][]byte{}
+	for key, value := range objects {
+		body, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies[prefix+key] = body
+	}
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch body, ok := bodies[r.URL.Path]; {
+		case r.Method != http.MethodGet:
+			t.Errorf("%s %s", r.Method, r.URL)
+			w.WriteHeader(http.StatusForbidden)
+		case q.Get("list-type") == "2":
+			type content struct{ Key string }
+			result := struct {
+				XMLName  xml.Name `xml:"ListBucketResult"`
+				Contents []content
+			}{}
+			bucket := strings.TrimSuffix(r.URL.Path, "/") + "/"
+			for path := range bodies {
+				if key, ok := strings.CutPrefix(path, bucket); ok && strings.HasPrefix(key, q.Get("prefix")) && key > q.Get("start-after") {
+					result.Contents = append(result.Contents, content{key})
+				}
+			}
+			slices.SortFunc(result.Contents, func(a, b content) int { return strings.Compare(a.Key, b.Key) })
+			xml.NewEncoder(w).Encode(result)
+		case ok:
+			w.Header().Set("ETag", `"x"`)
+			w.Write(body)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte(`<Error><Code>NoSuchKey</Code></Error>`))
+		}
+	}))
+	t.Cleanup(store.Close)
+	for name, value := range map[string]string{
+		"AWS_ENDPOINT_URL": store.URL, "AWS_ENDPOINT_URL_S3": "", "AWS_REGION": "us-east-1", "AWS_ACCESS_KEY_ID": "test",
+		"AWS_SECRET_ACCESS_KEY": "test", "AWS_SESSION_TOKEN": "", "AWS_PROFILE": "", "AWS_MAX_ATTEMPTS": "1",
+		"AWS_EC2_METADATA_DISABLED": "true", "AWS_CONFIG_FILE": os.DevNull, "AWS_SHARED_CREDENTIALS_FILE": os.DevNull,
+	} {
+		t.Setenv(name, value)
+	}
+}

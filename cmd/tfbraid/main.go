@@ -34,6 +34,7 @@ Commands:
   status     List the transactions that hold or wait for a reservation
   recover    Bring the state up to date after an apply that stopped part way
   reconcile  Compare state, configuration, and real resources; repair the state
+  export     Print how often changes blocked each other, as JSON or for Prometheus
   help       Show this text
   version    Print the version
 
@@ -72,6 +73,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return recoverTx(ctx, args[1:], stdout, stderr)
 	case "reconcile":
 		return reconcile(ctx, args[1:], stdout, stderr)
+	case "export":
+		return export(ctx, args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return exitOK

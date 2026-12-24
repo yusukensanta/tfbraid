@@ -205,6 +205,16 @@ type Coordinator interface {
 	RecordVerification(ctx context.Context, v Verification) error
 	// Verifications returns all verifications, ordered by position.
 	Verifications(ctx context.Context) ([]Verification, error)
+	// RecordAttempt stores how a run ended. Recording the same attempt again
+	// changes nothing; another one with its ID is refused.
+	RecordAttempt(ctx context.Context, a Attempt) error
+	// Attempts returns the attempts that ended at since or later, to the
+	// millisecond, ordered by ID.
+	Attempts(ctx context.Context, since time.Time) ([]Attempt, error)
+	// Transactions returns the transactions whose status changed last at since
+	// or later, ordered by ID: those of the registry and those that it has
+	// forgotten, each as History gives it.
+	Transactions(ctx context.Context, since time.Time) ([]registry.Tx, error)
 	Close() error
 }
 

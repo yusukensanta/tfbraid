@@ -95,6 +95,7 @@ func Rollback(ctx context.Context, opt RollbackOptions) (report.Report, error) {
 	if opt.Poll == 0 {
 		opt.Poll = 5 * time.Second
 	}
+	m := opt.apply().measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
 	if err != nil {
 		return report.Report{}, fmt.Errorf("read the coordinator: %w", err)
@@ -102,17 +103,19 @@ func Rollback(ctx context.Context, opt RollbackOptions) (report.Report, error) {
 	// One ID for all attempts, so that the place in the queue is kept.
 	id := newID(opt.apply().now())
 	for attempt := 1; ; attempt++ {
-		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale)
+		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale, m)
 		if !stale {
+			m.record(ctx, rep, err)
 			return rep, err
 		}
+		m.a.Replans++
 		opt.apply().logf("a transaction that conflicts with the rollback landed meanwhile: planning again")
 	}
 }
 
 // attempt is one run from the checks to the comparison. It returns stale if
 // the plan has to be made again on a newer state.
-func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, last bool) (rep report.Report, stale bool, err error) {
+func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, last bool, m *measured) (rep report.Report, stale bool, err error) {
 	apply := opt.apply()
 	c, now, logf := opt.Coordinator, apply.now, apply.logf
 	rep = report.New("rollback", now())
@@ -214,7 +217,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 	defer removeWorkspace(tmp, logf)
 	apply.Base, apply.Head = target.base, target.head
+	made := m.during(&m.a.Planning)
 	p, err := prepare(ctx, apply.PlanOptions, tmp, "rollback")
+	made()
 	// The commits that were planned exist only to plan: the report and the
 	// log name the ones that say the same and that others can have.
 	p.rep.BaseSHA, p.rep.HeadSHA, p.rep.Rollback = target.recordedBase, target.recordedHead, summary
@@ -254,7 +259,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		err := opt.compare(key, &rep, records, p.snapshot)
 		return rep, false, err
 	}
-	if !opt.AutoApprove && tx.PlanDigest != opt.Digest {
+	approved := opt.AutoApprove || tx.PlanDigest == opt.Digest
+	m.planned(tx, len(p.found.Writes), opt.Digest, approved)
+	if !approved {
 		message := "The plan of the rollback is not the one that was approved. Review it and approve its digest."
 		if opt.Digest == "" {
 			message = "The rollback is planned, and nothing is reserved or applied. Review what it would write, " +
@@ -304,6 +311,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		if decision.Outcome != registry.Blocked {
 			break
 		}
+		if opt.Wait > 0 {
+			m.refused()
+		}
 		wait := time.NewTimer(opt.Poll)
 		if !now().Before(deadline) {
 			wait.Reset(0)
@@ -316,12 +326,15 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		case <-wait.C:
 		}
 		if err != nil || !now().Before(deadline) {
+			m.unqueued()
 			apply.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
 			rep.Result, rep.Transaction.Status = report.Blocked, "WAITING"
 			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
 			return rep, false, err
 		}
 	}
+	m.unqueued()
+
 	if decision.Outcome == registry.Stale {
 		if !last {
 			return rep, true, nil
@@ -364,6 +377,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	var applyErr error
 	if p.planFile != "" {
 		logf("applying %d changes as transaction %s, the rollback of %s", len(p.found.Writes), tx.ID, x.ID)
+		applied := m.during(&m.a.Applying)
 		applyErr = p.head.Apply(ctx, p.planFile, func(e engine.ApplyEvent) {
 			if e.Type == "apply_errored" {
 				failed = append(failed, e.Address)
@@ -374,6 +388,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 				logf("warning: could not record %s of %s: %v", e.Type, e.Address, err)
 			}
 		})
+		applied()
 	}
 	after := context.WithoutCancel(ctx)
 

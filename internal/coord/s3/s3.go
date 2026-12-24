@@ -13,6 +13,7 @@
 //	tx/<id>/record.json        final state of a transaction the registry forgot
 //	tx/<id>/writes-<epoch>.json  what the transaction writes, replaced as a whole
 //	verifications/<seq>.json   written once per log position by reconciliation
+//	attempts/<id>.json         written once per run, when it ends
 package s3
 
 import (
@@ -32,6 +33,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
@@ -476,20 +478,32 @@ func (s *store) transaction(ctx context.Context, txID string) (registry.Tx, erro
 // list returns the keys that start with prefix, in order and without s.prefix.
 func (s *store) list(ctx context.Context, prefix string) ([]string, error) {
 	var keys []string
-	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{
-		Bucket: &s.bucket, Prefix: aws.String(s.prefix + prefix),
-	})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, o := range page.Contents {
-			keys = append(keys, strings.TrimPrefix(aws.ToString(o.Key), s.prefix))
-		}
+	err := s.each(ctx, prefix, "", func(key string, _ types.Object) { keys = append(keys, key) })
+	if err != nil {
+		return nil, err
 	}
 	slices.Sort(keys) // S3 Express One Zone does not list in order
 	return keys, nil
+}
+
+// each calls visit for every object that starts with prefix, with its key
+// without s.prefix. With after, the store skips the keys up to that one.
+func (s *store) each(ctx context.Context, prefix, after string, visit func(key string, o types.Object)) error {
+	in := &s3.ListObjectsV2Input{Bucket: &s.bucket, Prefix: aws.String(s.prefix + prefix)}
+	if after != "" {
+		in.StartAfter = aws.String(s.prefix + after)
+	}
+	pages := s3.NewListObjectsV2Paginator(s.client, in)
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return err
+		}
+		for _, o := range page.Contents {
+			visit(strings.TrimPrefix(aws.ToString(o.Key), s.prefix), o)
+		}
+	}
+	return nil
 }
 
 func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) {
@@ -635,5 +649,119 @@ func (s *store) Verifications(ctx context.Context) ([]coord.Verification, error)
 		return nil, err
 	}
 	slices.SortFunc(out, func(a, b coord.Verification) int { return cmp.Compare(a.Seq, b.Seq) })
+	return out, nil
+}
+
+const attemptsKey = "attempts/"
+
+func (s *store) RecordAttempt(ctx context.Context, a coord.Attempt) error {
+	if s.readOnly {
+		return coord.ErrReadOnly
+	}
+	if err := a.Check(); err != nil {
+		return err
+	}
+	key := attemptsKey + a.ID + ".json"
+	a.BeganAt, a.EndedAt = a.BeganAt.UTC(), a.EndedAt.UTC()
+	err := s.put(ctx, key, a, "")
+	if !errors.Is(err, errCondition) {
+		return err
+	}
+	// It is there: from our own first attempt at the write, whose response was
+	// lost, or from an earlier call.
+	var old coord.Attempt
+	if _, err := s.getJSON(ctx, key, &old); err != nil {
+		return err
+	}
+	if !old.Same(a) {
+		return fmt.Errorf("the ID %s has another attempt already", a.ID)
+	}
+	return nil
+}
+
+func (s *store) Attempts(ctx context.Context, since time.Time) ([]coord.Attempt, error) {
+	// The IDs sort by time, so what is older is not even listed. A store that
+	// ignores where to start costs time and changes nothing.
+	from := attemptsKey + coord.IDTime(since)
+	var keys []string
+	err := s.each(ctx, attemptsKey, from, func(key string, _ types.Object) {
+		if key > from {
+			keys = append(keys, key)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(keys)
+	return readAll[coord.Attempt](ctx, s, keys)
+}
+
+// readAll returns the content of the objects, in the order of the keys.
+func readAll[T any](ctx context.Context, s *store, keys []string) ([]T, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	out := make([]T, len(keys))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(parallel)
+	for i, key := range keys {
+		g.Go(func() error {
+			_, err := s.getJSON(gctx, key, &out[i])
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// maxSkew is how far the clocks of the store and of the processes that write
+// to it are trusted to be together, where that only saves reading objects.
+const maxSkew = 24 * time.Hour
+
+// Transactions reads the registry, and the final record of each transaction
+// that it has forgotten. The registry comes first: what is forgotten after
+// that is in what was read, and has its record before it is forgotten.
+func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.Tx, error) {
+	env, _, err := s.registry(ctx)
+	if err != nil {
+		return nil, err
+	}
+	found := env.Registry.Txs
+	// Every transaction that ended released its footprint at a position of the
+	// log, so a floor of 0 says that none was forgotten.
+	if env.Registry.Floor > 0 {
+		var keys []string
+		err := s.each(ctx, "tx/", "", func(key string, o types.Object) {
+			id, ok := strings.CutSuffix(strings.TrimPrefix(key, "tx/"), "/record.json")
+			if !ok {
+				return
+			}
+			if _, known := env.Registry.Find(id); known {
+				return // the registry is the record as long as it has it
+			}
+			// The record is written after the transaction has ended.
+			if o.LastModified != nil && o.LastModified.Before(since.Add(-maxSkew)) {
+				return
+			}
+			keys = append(keys, key)
+		})
+		if err != nil {
+			return nil, err
+		}
+		records, err := readAll[registry.Tx](ctx, s, keys)
+		if err != nil {
+			return nil, err
+		}
+		found = slices.Concat(found, records)
+	}
+	var out []registry.Tx
+	for _, tx := range found {
+		if !tx.UpdatedAt.Before(since) {
+			out = append(out, coord.History(tx))
+		}
+	}
+	slices.SortFunc(out, func(a, b registry.Tx) int { return cmp.Compare(a.ID, b.ID) })
 	return out, nil
 }

@@ -219,8 +219,8 @@ func TestOpenMigrates(t *testing.T) {
 	if out, err := coordtest.Reserve(ctx, c, coordtest.Tx("A", "t.a"), time.Now()); err != nil || out != registry.Granted {
 		t.Fatal(out, err)
 	}
-	// Back to version 2: no action in the journal, and a verification with
-	// two counts.
+	// Back to version 2: no action in the journal, a verification with two
+	// counts, and no attempts.
 	db := c.(*store).db
 	at := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
 	for _, statement := range []string{
@@ -229,6 +229,7 @@ func TestOpenMigrates(t *testing.T) {
 		"ALTER TABLE verifications DROP COLUMN skipped", "ALTER TABLE verifications DROP COLUMN by_transaction",
 		"ALTER TABLE verifications DROP COLUMN by_outside", "ALTER TABLE verifications DROP COLUMN by_unknown",
 		"ALTER TABLE verifications DROP COLUMN transactions",
+		"DROP TABLE attempts",
 		"PRAGMA user_version = 2",
 	} {
 		if _, err := db.Exec(statement); err != nil {
@@ -269,6 +270,27 @@ func TestOpenMigrates(t *testing.T) {
 	}
 	if err := c.RecordVerification(ctx, old); err != nil {
 		t.Errorf("the old verification again: %v", err)
+	}
+	// Nobody recorded attempts then. New ones are, as in a log made now.
+	attempt := coordtest.Attempt(at, 1)
+	if got, err := c.Attempts(ctx, time.Time{}); err != nil || len(got) != 0 {
+		t.Errorf("attempts = %+v, %v", got, err)
+	}
+	if err := c.RecordAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.Attempts(ctx, at); err != nil || !reflect.DeepEqual(got, []coord.Attempt{attempt}) {
+		t.Errorf("attempts = %+v, %v", got, err)
+	}
+	columns := func(c coord.Coordinator) (out string) {
+		t.Helper()
+		if err := c.(*store).db.QueryRow(`SELECT group_concat(name || ' ' || type || ' ' || "notnull" || ' ' || pk, ', ') FROM pragma_table_info('attempts')`).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if got, want := columns(c), columns(open(t, filepath.Join(t.TempDir(), "new.db"))); got != want || !strings.Contains(got, "queued_ns") {
+		t.Errorf("columns of a migrated log: %s\nof a new one: %s", got, want)
 	}
 	// A log of the version in between is migrated, too.
 	var version int

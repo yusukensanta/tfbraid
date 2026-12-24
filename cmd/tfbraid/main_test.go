@@ -98,6 +98,18 @@ func TestRun(t *testing.T) {
 		{"reconcile with a bad actor", []string{"reconcile", "-apply", "-actor", "claude"}, exitError, "", "want kind:name"},
 		{"reconcile that applies without a coordinator", []string{"reconcile", "-apply", "-auto-approve"}, exitError, "", "-coordinator is required"},
 		{"reconcile failure as JSON", []string{"reconcile", "-json", "-dry-run", "-coordinator", "x://y"}, exitError, `"command": "reconcile"`, "want s3://bucket/prefix"},
+		{"help names export", []string{"help"}, exitOK, "export     Print how often", ""},
+		{"export help", []string{"export", "-help"}, exitOK, "", "-format json"},
+		{"export help has the window", []string{"export", "-help"}, exitOK, "", "such as 28d or 72h (default 28d)"},
+		{"export help has the directory", []string{"export", "-help"}, exitOK, "", "-dir directory"},
+		{"export without a coordinator", []string{"export"}, exitError, "", "tfbraid export: -coordinator is required"},
+		{"export with an unknown coordinator", []string{"export", "-coordinator", "redis://x"}, exitError, "", "want s3://bucket/prefix"},
+		{"export in an unknown format", []string{"export", "-format", "csv"}, exitError, "", `-format "csv": want json or prometheus`},
+		{"export with a stray argument", []string{"export", "prometheus"}, exitError, "", `unexpected argument "prometheus"`},
+		{"export of a time that is none", []string{"export", "-since", "yesterday"}, exitError, "", "want a duration such as 28d or 72h"},
+		{"export of no time", []string{"export", "-since", "0d"}, exitError, "", "must be more than nothing"},
+		{"export writes no report", []string{"export", "-markdown", "x"}, exitError, "", "not defined: -markdown"},
+		{"export in a directory that does not exist", []string{"export", "-dir", "nowhere"}, exitError, "", "nowhere"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

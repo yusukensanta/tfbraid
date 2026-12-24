@@ -7,7 +7,9 @@ branding:
 
 inputs:
   command:
-    description: plan, apply, land, status, or reconcile
+    description: >-
+      plan, apply, land, status, reconcile, or export. export writes the block rate, the conflict
+      rate, and the drift repair rate of the last 28 days to the output report and the step summary.
     required: true
   working-directory:
     description: Root module directory. It must be initialized (terraform init) before this action runs.
@@ -91,7 +93,7 @@ outputs:
     description: ID of the transaction
     value: ${{ steps.run.outputs.transaction }}
   report:
-    description: Path of the report as JSON (docs/spec/report.schema.json)
+    description: Path of the report as JSON (docs/spec/report.schema.json; for export, docs/spec/export.schema.json)
     value: ${{ steps.run.outputs.report }}
   comment-file:
     description: Path of the report as Markdown

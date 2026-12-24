@@ -1,4 +1,4 @@
--- tfbraid transaction log, schema version 4 (DESIGN.md 13.3).
+-- tfbraid transaction log, schema version 5 (DESIGN.md 13.3).
 --
 -- registry holds the value that every decision is made on. The other tables are
 -- history for queries and audit, written in the same database transaction.
@@ -118,4 +118,25 @@ CREATE TABLE verifications (
   by_outside         INTEGER NOT NULL DEFAULT 0,  -- to a change from outside,
   by_unknown         INTEGER NOT NULL DEFAULT 0,  -- or to nothing that can be told
   transactions       TEXT NOT NULL DEFAULT '[]'   -- JSON array of the IDs that differences were put down to
+);
+
+-- How each run of an apply, a rollback, or a repair ended, for the rates of
+-- DESIGN.md 13.9. Written once, at its end; nothing is decided from it. No
+-- address, key, pull request, commit, or name belongs here. It does not refer
+-- to transactions: a run that was refused has none there. Since version 5.
+CREATE TABLE attempts (
+  id          TEXT PRIMARY KEY,                   -- ULID of ended_at
+  tx_id       TEXT NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('change','rollback','repair')),
+  actor_kind  TEXT NOT NULL CHECK (actor_kind IN ('human','agent','system')),
+  began_at    TEXT NOT NULL,
+  ended_at    TEXT NOT NULL,
+  outcome     TEXT NOT NULL CHECK (outcome IN ('committed','partial','needs_attention','blocked',
+                'plan_changed','stale','nothing_to_do','error')),
+  queued_ns   INTEGER NOT NULL,                   -- waited for other transactions
+  replans     INTEGER NOT NULL,                   -- planned again because the plan was stale
+  planning_ns INTEGER NOT NULL,                   -- all plans together
+  applying_ns INTEGER NOT NULL,                   -- the apply of the engine
+  claims      INTEGER NOT NULL,                   -- keys of the last footprint
+  writes      INTEGER NOT NULL                    -- of the last plan
 );

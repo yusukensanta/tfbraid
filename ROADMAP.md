@@ -17,7 +17,7 @@ the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/
 |---|---|---|
 | [v0.1.0](#v010-first-release) | plan, apply, land, and recover changes in parallel; conflicts by address, symbol, and file | in v0.1.0 |
 | [v0.2.0](#v020-conflicts-on-real-resources) | rely on conflicts being found on real objects, such as two rules of one security group | built for AWS; in v0.1.0 |
-| [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0, the rates are not built |
+| [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0; the rates are built, not released |
 | [v0.4.0](#v040-rollback) | roll a transaction back | in v0.1.0 |
 | [v0.5.0](#v050-workflow-and-configuration) | configure by file, apply on merge, approve in the pull request; start faster | the config file is in v0.1.0, the rest is planned |
 | [v0.6.0](#v060-more-clouds-and-coordinators) | use GCP and Azure, and a coordinator in GCS, Azure Blob, or Postgres | planned |
@@ -75,6 +75,7 @@ it closes the gap in guarantee G3.
 - [x] Provisioners and external programs as one exclusive domain
       ([#53](https://github.com/yusukensanta/tfbraid/issues/53))
 - [x] Rollback classes from the policy ([#54](https://github.com/yusukensanta/tfbraid/issues/54))
+- [ ] The registry never forgets finished transactions ([#81](https://github.com/yusukensanta/tfbraid/issues/81))
 - [ ] Policy format and keys: what the first rules could not say ([#67](https://github.com/yusukensanta/tfbraid/issues/67)).
       Built: another name for a type, one finding for one address, a replaced
       parent, a note for a rule that does not fit. Open: the scope of a name,
@@ -100,7 +101,7 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
 - [x] `tfbraid reconcile` ([#21](https://github.com/yusukensanta/tfbraid/issues/21))
 - [x] Reconcile: apply the base branch, settle outputs, record what metrics need
       ([#68](https://github.com/yusukensanta/tfbraid/issues/68))
-- [ ] Block rate, conflict rate, drift repair rate; `tfbraid export`
+- [x] Block rate, conflict rate, drift repair rate; `tfbraid export`
       ([#22](https://github.com/yusukensanta/tfbraid/issues/22))
 - [ ] Strict mode when the drift repair rate passes the threshold
       ([#23](https://github.com/yusukensanta/tfbraid/issues/23))

@@ -26,7 +26,7 @@ import (
 var schema string
 
 // schemaVersion is stored in PRAGMA user_version.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // migrations lead from an older schema version to the next one.
 var migrations = map[int]string{
@@ -40,6 +40,23 @@ var migrations = map[int]string{
 		ALTER TABLE verifications ADD COLUMN by_outside INTEGER NOT NULL DEFAULT 0;
 		ALTER TABLE verifications ADD COLUMN by_unknown INTEGER NOT NULL DEFAULT 0;
 		ALTER TABLE verifications ADD COLUMN transactions TEXT NOT NULL DEFAULT '[]'`,
+	// How each run ended, for the same rates. Nobody recorded earlier ones.
+	4: `CREATE TABLE attempts (
+		  id          TEXT PRIMARY KEY,
+		  tx_id       TEXT NOT NULL,
+		  kind        TEXT NOT NULL CHECK (kind IN ('change','rollback','repair')),
+		  actor_kind  TEXT NOT NULL CHECK (actor_kind IN ('human','agent','system')),
+		  began_at    TEXT NOT NULL,
+		  ended_at    TEXT NOT NULL,
+		  outcome     TEXT NOT NULL CHECK (outcome IN ('committed','partial','needs_attention','blocked',
+		                'plan_changed','stale','nothing_to_do','error')),
+		  queued_ns   INTEGER NOT NULL,
+		  replans     INTEGER NOT NULL,
+		  planning_ns INTEGER NOT NULL,
+		  applying_ns INTEGER NOT NULL,
+		  claims      INTEGER NOT NULL,
+		  writes      INTEGER NOT NULL
+		)`,
 }
 
 type store struct{ db *sql.DB }
@@ -466,6 +483,108 @@ func scanVerifications(rows *sql.Rows) ([]coord.Verification, error) {
 			v.Transactions = nil
 		}
 		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+const attempts = `SELECT id, tx_id, kind, actor_kind, began_at, ended_at, outcome,
+	queued_ns, replans, planning_ns, applying_ns, claims, writes FROM attempts`
+
+func (s *store) RecordAttempt(ctx context.Context, a coord.Attempt) error {
+	if err := a.Check(); err != nil {
+		return err
+	}
+	return s.write(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			INSERT INTO attempts (id, tx_id, kind, actor_kind, began_at, ended_at, outcome,
+				queued_ns, replans, planning_ns, applying_ns, claims, writes)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+			ON CONFLICT (id) DO NOTHING`, a.ID, a.TxID, a.Kind, a.ActorKind, stamp(a.BeganAt), stamp(a.EndedAt), a.Outcome,
+			int64(a.Queued), a.Replans, int64(a.Planning), int64(a.Applying), a.Claims, a.Writes)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 1 {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, attempts+" WHERE id = ?", a.ID)
+		if err != nil {
+			return err
+		}
+		old, err := scanAttempts(rows)
+		if err != nil {
+			return err
+		}
+		if len(old) != 1 || !old[0].Same(a) {
+			return fmt.Errorf("the ID %s has another attempt already", a.ID)
+		}
+		return nil
+	})
+}
+
+func (s *store) Attempts(ctx context.Context, since time.Time) ([]coord.Attempt, error) {
+	rows, err := s.db.QueryContext(ctx, attempts+" WHERE id >= ? ORDER BY id", coord.IDTime(since))
+	if err != nil {
+		return nil, err
+	}
+	return scanAttempts(rows)
+}
+
+func scanAttempts(rows *sql.Rows) ([]coord.Attempt, error) {
+	defer rows.Close()
+	var out []coord.Attempt
+	for rows.Next() {
+		var a coord.Attempt
+		var began, ended string
+		err := rows.Scan(&a.ID, &a.TxID, &a.Kind, &a.ActorKind, &began, &ended, &a.Outcome,
+			&a.Queued, &a.Replans, &a.Planning, &a.Applying, &a.Claims, &a.Writes)
+		if err == nil {
+			a.BeganAt, err = time.Parse(time.RFC3339Nano, began)
+		}
+		if err == nil {
+			a.EndedAt, err = time.Parse(time.RFC3339Nano, ended)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decode the attempt %s: %w", a.ID, err)
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// Transactions reads the history table: it has a row for every transaction,
+// written in the same step as each change of the registry.
+func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.Tx, error) {
+	// The texts of times have the same length up to the second only, so that
+	// is what they are compared by here. The rest is compared below.
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, kind, status, epoch, actor_kind, actor, coalesce(pr_ref, ''), base_sha, head_sha, lineage,
+			base_serial, snapshot_seq, coalesce(committed_seq, 0), coalesce(released_seq, 0), plan_digest, engine,
+			coalesce(reverts, ''), created_at, updated_at
+		FROM transactions WHERE substr(updated_at, 1, 19) >= ? ORDER BY id`, since.UTC().Format("2006-01-02T15:04:05"))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []registry.Tx
+	for rows.Next() {
+		var t registry.Tx
+		var created, updated string
+		err := rows.Scan(&t.ID, &t.Kind, &t.Status, &t.Epoch, &t.Actor.Kind, &t.Actor.Name, &t.PRRef, &t.BaseSHA, &t.HeadSHA, &t.Lineage,
+			&t.BaseSerial, &t.SnapshotSeq, &t.CommittedSeq, &t.ReleasedSeq, &t.PlanDigest, &t.Engine,
+			&t.Reverts, &created, &updated)
+		if err == nil {
+			t.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
+		}
+		if err == nil {
+			t.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("decode transaction %s: %w", t.ID, err)
+		}
+		if !t.UpdatedAt.Before(since) {
+			out = append(out, t)
+		}
 	}
 	return out, rows.Err()
 }

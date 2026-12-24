@@ -10,8 +10,8 @@ fail() {
 
 cmd=$INPUT_COMMAND
 case $cmd in
-  plan | apply | land | status | reconcile) ;;
-  *) fail "command must be plan, apply, land, status, or reconcile" ;;
+  plan | apply | land | status | reconcile | export) ;;
+  *) fail "command must be plan, apply, land, status, reconcile, or export" ;;
 esac
 
 # pull_request_target runs with the secrets of the base repository. A plan runs
@@ -28,7 +28,7 @@ dir=$INPUT_WORKING_DIRECTORY
 # also goes around the wrapper script that hashicorp/setup-terraform and
 # opentofu/setup-opentofu put in front of the binary by default.
 engine=$INPUT_ENGINE
-if [ "$cmd" != status ] && [ -z "$engine" ] && [ -z "${TFBRAID_ENGINE:-}" ] &&
+if [ "$cmd" != status ] && [ "$cmd" != export ] && [ -z "$engine" ] && [ -z "${TFBRAID_ENGINE:-}" ] &&
   ! command -v terraform >/dev/null && ! command -v tofu >/dev/null; then
   fail "neither terraform nor tofu is installed: add hashicorp/setup-terraform or opentofu/setup-opentofu before this action"
 fi
@@ -105,7 +105,7 @@ case $cmd in
     args+=(-pr "$pr")
     [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
     ;;
-  status)
+  status | export)
     # Without a coordinator, tfbraid takes it from the backend of the root module.
     args+=(-dir "$dir")
     ;;
@@ -127,6 +127,8 @@ case $cmd in
     fi
     ;;
 esac
+# An export is no report: it has options and a format of its own.
+if [ "$cmd" = export ]; then args+=(-format json); fi
 
 report="$RUNNER_TEMP/tfbraid-$cmd-report.json"
 markdown="$RUNNER_TEMP/tfbraid-$cmd-comment.md"
@@ -136,10 +138,32 @@ markdown="$RUNNER_TEMP/tfbraid-$cmd-comment.md"
 token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 echo "::stop-commands::$token"
 code=0
-"$TFBRAID_BIN" "$cmd" "${args[@]}" -json -markdown "$markdown" >"$report" || code=$?
+if [ "$cmd" = export ]; then
+  rm -f "$markdown" # of an earlier use in this job
+  "$TFBRAID_BIN" "$cmd" "${args[@]}" >"$report" || code=$?
+else
+  "$TFBRAID_BIN" "$cmd" "${args[@]}" -json -markdown "$markdown" >"$report" || code=$?
+fi
 echo "::$token::"
 
-result=$(jq -r '.result // "error"' "$report" 2>/dev/null || echo error)
+if [ "$cmd" != export ]; then
+  result=$(jq -r '.result // "error"' "$report" 2>/dev/null || echo error)
+elif [ "$code" = 0 ] && jq -r '
+  def percent: if . == null then "none" else "\(. * 1000 | round / 10)%" end;
+  def row($name): "| \($name) | \(.rate | percent) | \(.numerator)/\(.denominator) |";
+  "### tfbraid: the last \(.window.seconds / 8640 | round / 10) days\n",
+  "| Metric | Rate | Count |", "|---|---|---|",
+  (.rates.block | row("Block rate: applies that waited or were refused for another transaction")),
+  (.rates.conflict | row("Conflict rate: applies whose plan was invalidated after it was made")),
+  (.rates.drift_repair | row("Drift repair rate: landed transactions that a difference was put down to")),
+  (.kinds.change.not_reconciled | select(. > 0) | "\nReconcile has not looked at \(.) of the landed transactions yet.")
+' "$report" >"$markdown"; then
+  # The numbers are not judged, so an export that worked is ok.
+  result=ok
+else
+  result=error
+  [ "$code" != 0 ] || code=1
+fi
 digest=$(jq -r '.transaction.plan_digest // ""' "$report" 2>/dev/null || true)
 transaction=$(jq -r '.transaction.id // ""' "$report" 2>/dev/null || true)
 # Only values of the expected form become outputs.
@@ -157,8 +181,8 @@ transaction=$(jq -r '.transaction.id // ""' "$report" 2>/dev/null || true)
 
 if [ -s "$markdown" ]; then
   cat "$markdown" >>"$GITHUB_STEP_SUMMARY"
-  # status and reconcile are about no pull request: their report is the summary.
-  if [ "$INPUT_COMMENT" = true ] && [ -n "${PR_NUMBER:-}" ] && [ "$cmd" != status ] && [ "$cmd" != reconcile ]; then
+  # These are about no pull request: their report is the summary.
+  if [ "$INPUT_COMMENT" = true ] && [ -n "${PR_NUMBER:-}" ] && [[ ! $cmd =~ ^(status|reconcile|export)$ ]]; then
     # One comment for each command and directory, replaced by every run.
     key=$(printf '%s' "$dir" | sha256sum | cut -c1-12)
     marker="<!-- tfbraid:$cmd:$key -->"
