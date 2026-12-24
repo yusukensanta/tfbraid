@@ -57,7 +57,8 @@ Left before the tag:
 - [x] Keep what only the private state knows when a push is refused, where the
       user allows it ([#71](https://github.com/yusukensanta/tfbraid/issues/71))
 - [ ] Require the `check` job in the ruleset of main ([#16](https://github.com/yusukensanta/tfbraid/issues/16))
-- [ ] Make the release and check what only a tag runs ([#17](https://github.com/yusukensanta/tfbraid/issues/17))
+- [x] Make the release and check what only a tag runs ([#17](https://github.com/yusukensanta/tfbraid/issues/17)):
+      [v0.1.0](https://github.com/yusukensanta/tfbraid/releases/tag/v0.1.0), 24 December 2026
 
 ## v0.2.0: Conflicts on real resources
 

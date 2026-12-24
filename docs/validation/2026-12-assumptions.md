@@ -202,6 +202,30 @@ Differences from the emulator:
 Not part of these runs: the steps with security groups (the roles of the trial
 cannot make them), rollback, and more than one run at a time.
 
+## The release v0.1.0
+
+The tag `v0.1.0` on commit 4ffdc1a, 24 December 2026. The release workflow ran
+all of `verify.yml` on that commit first, and published when it had passed.
+Checked afterwards, from outside the workflow:
+
+- The release has the six archives and `checksums.txt`, and
+  `sha256sum -c checksums.txt` passes for all six.
+- The binary for Linux on amd64 runs and prints `tfbraid v0.1.0`.
+- `go install github.com/yusukensanta/tfbraid/cmd/tfbraid@v0.1.0` gives a
+  binary that prints `tfbraid v0.1.0`.
+- The image `ghcr.io/yusukensanta/tfbraid` can be read without signing in. The
+  tags `0.1.0`, `0.1`, and `latest` name one image, for linux/amd64 and
+  linux/arm64.
+- GitHub has one attestation for the archive that was looked at, and one for
+  the image.
+- The notes of the release are the file `docs/releases/v0.1.0.md` at the tag.
+
+Not checked: the signatures of the attestations (`gh attestation verify`),
+which needs hosts that were not reachable from where this was done; the image
+started from the registry (the `docker` job builds and starts the same
+Dockerfile); and the action called from another repository at the tag (the
+`action` job calls it from this one, at the tagged commit).
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
