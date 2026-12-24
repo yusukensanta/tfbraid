@@ -79,7 +79,7 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	if err != nil {
 		return report.Report{}, err
 	}
-	defer os.RemoveAll(tmp)
+	defer removeWorkspace(tmp, opt.logf)
 	p, err := prepare(ctx, opt, tmp, "plan")
 	if err != nil || p.rep.Result != report.OK || opt.Coordinator == nil || len(p.found.Claims) == 0 {
 		return p.rep, err

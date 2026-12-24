@@ -153,7 +153,7 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer removeWorkspace(tmp, logf)
 	file := filepath.Join(tmp, "settle.plan")
 	plan, err := planAndShow(ctx, shared, file, engine.PlanOptions{Targets: targets})
 	if err != nil {

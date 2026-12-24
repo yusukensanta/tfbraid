@@ -178,7 +178,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	if err != nil {
 		return rep, err
 	}
-	defer os.RemoveAll(tmp)
+	defer removeWorkspace(tmp, logf)
 	checkout := filepath.Join(tmp, "base")
 	if err := extract(ctx, repo, rep.BaseSHA, checkout); err != nil {
 		return rep, err
