@@ -117,7 +117,7 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 		})
 	}
 	update(func(reg registry.Registry) (registry.Registry, error) {
-		return registry.Prune(reg, now.Add(time.Hour)), nil
+		return registry.Prune(reg, now.Add(time.Hour), registry.Options{}), nil
 	})
 	reg, _, err := c.Load(ctx)
 	if err != nil {

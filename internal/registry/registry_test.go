@@ -270,7 +270,10 @@ func TestPrune(t *testing.T) {
 	reg, _ := reserve(t, New(), newTx("A", 0, write("a")), t0, Granted)
 	reg = advance(t, reg, "A", t0, Applying, Applied, Committed, Landed)
 	reg, _ = reserve(t, reg, newTx("H", reg.Seq, write("h")), t0, Granted)
-	reg = Prune(reg, t0.Add(time.Hour))
+	if kept := Prune(reg, t0.Add(opt.Retention), opt); len(kept.Txs) != 2 || kept.Floor != 0 {
+		t.Errorf("forgotten before the retention is over: %+v", kept)
+	}
+	reg = Prune(reg, t0.Add(opt.Retention+time.Second), opt)
 	if _, ok := reg.Find("A"); ok {
 		t.Error("A was not forgotten")
 	}
@@ -282,6 +285,59 @@ func TestPrune(t *testing.T) {
 		t.Errorf("blockers = %+v", d.Blockers)
 	}
 	reserve(t, reg, newTx("B", reg.Seq, write("b")), t0, Granted)
+}
+
+// A backlog goes away over several calls, those that ended first at first, and
+// Floor rises only as far as what is gone.
+func TestPruneIsBounded(t *testing.T) {
+	const ended = 2*maxPrune + 7
+	reg := New()
+	reg, _ = reserve(t, reg, newTx("HOLDS", 0, write("h")), t0, Granted)
+	reg = advance(t, reg, "HOLDS", t0, Applying, Applied, Committed)
+	for i := range ended {
+		// Each one begins before the one before it ends, and every third gives up.
+		id := fmt.Sprintf("T%d", i)
+		reg, _ = reserve(t, reg, newTx(id, reg.Seq, write(id)), t0, Granted)
+		if i > 0 {
+			before := fmt.Sprintf("T%d", i-1)
+			if i%3 == 0 {
+				reg = advance(t, reg, before, t0, Aborted)
+			} else {
+				reg = advance(t, reg, before, t0, Applying, Partial, Landed)
+			}
+		}
+	}
+	reg = advance(t, reg, fmt.Sprintf("T%d", ended-1), t0, Aborted)
+	now, none := t0.Add(time.Hour), Options{}
+	for _, left := range []int{ended - maxPrune, ended - 2*maxPrune, 0, 0} {
+		before := reg
+		reg = Prune(reg, now, none)
+		if len(reg.Txs) != left+1 {
+			t.Fatalf("%d transactions, want %d and the one that holds", len(reg.Txs), left)
+		}
+		status(t, reg, "HOLDS", Committed)
+		for _, tx := range before.Txs {
+			if _, kept := reg.Find(tx.ID); !tx.Status.Holds() && kept != (tx.ReleasedSeq > reg.Floor) {
+				t.Errorf("%s released at %d, the floor is %d, kept %t", tx.ID, tx.ReleasedSeq, reg.Floor, kept)
+			}
+		}
+	}
+	if reg.Floor != reg.Seq {
+		t.Errorf("floor = %d, want that of the last release, %d", reg.Floor, reg.Seq)
+	}
+	// Retention is by when a transaction ended. A clock that was behind can
+	// give a later one the older time, and then it goes first.
+	skewed := New()
+	for i, at := range []time.Time{t0.Add(time.Hour), t0} {
+		id := fmt.Sprintf("S%d", i)
+		skewed, _ = reserve(t, skewed, newTx(id, skewed.Seq, write(id)), at, Granted)
+		skewed = advance(t, skewed, id, at, Aborted)
+	}
+	skewed = Prune(skewed, t0.Add(time.Minute), none)
+	if s0, ok := skewed.Find("S0"); !ok || len(skewed.Txs) != 1 || skewed.Floor <= s0.ReleasedSeq {
+		t.Errorf("%+v", skewed)
+	}
+	reserve(t, skewed, newTx("B", skewed.Floor-1, write("b")), t0, Stale)
 }
 
 func TestReserveRejectsInvalidInput(t *testing.T) {
@@ -389,7 +445,7 @@ func TestRandomInterleavings(t *testing.T) {
 			case op == 8:
 				next = Expire(reg, now.Add(time.Duration(rng.IntN(10))*time.Minute))
 			default:
-				next = Prune(reg, now.Add(-30*time.Minute))
+				next = Prune(reg, now, Options{Retention: 30 * time.Minute})
 			}
 			if after, _ := json.Marshal(input); string(after) != string(before) {
 				t.Fatalf("seed %d: the input was modified", seed)
@@ -425,6 +481,87 @@ func TestRandomInterleavings(t *testing.T) {
 	}
 	t.Logf("%d granted (%d retries), %d stale", granted, retried, stale)
 	if granted == 0 || stale == 0 || retried == 0 {
+		t.Error("the test did not reach every outcome")
+	}
+}
+
+// Two registries go through the same random history, and one of them forgets.
+// What it still accepts, the one with the whole memory accepts, too: what was
+// forgotten can make a snapshot stale that is not, and never the reverse.
+func TestForgettingAcceptsNothingMore(t *testing.T) {
+	const runs, steps = 100, 300
+	names := []string{"a", "b", "c", "d", "e", "f"}
+	forgotten, stale, tooOld, granted := 0, 0, 0, 0
+	for seed := range uint64(runs) {
+		rng := rand.New(rand.NewPCG(seed, 1))
+		whole, reg, now := New(), New(), t0
+		for step := range steps {
+			now = now.Add(time.Duration(rng.IntN(90)) * time.Second)
+			if op := rng.IntN(10); op < 5 || len(reg.Txs) == 0 {
+				var claims []footprint.Claim
+				for range 1 + rng.IntN(2) {
+					claims = append(claims, footprint.Claim{
+						Key:  footprint.Addr("t." + names[rng.IntN(len(names))]),
+						Mode: []footprint.Mode{footprint.Read, footprint.Write}[rng.IntN(2)],
+					})
+				}
+				tx := newTx(fmt.Sprintf("T%d", step), max(0, reg.Seq-int64(rng.IntN(12))), claims)
+				nextWhole, want, err := Reserve(whole, tx, false, now, opt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				next, got, err := Reserve(reg, tx, false, now, opt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch {
+				case got.Outcome == want.Outcome:
+				case got.Outcome == Stale && want.Outcome == Granted && tx.SnapshotSeq < reg.Floor:
+					tooOld++
+					continue // refused for its age alone: neither registry has it
+				default:
+					t.Fatalf("seed %d: %s with what was forgotten, %s without", seed, got.Outcome, want.Outcome)
+				}
+				switch got.Outcome {
+				case Stale:
+					stale++
+				case Granted:
+					granted++
+				}
+				whole, reg = nextWhole, next
+			} else if op < 9 {
+				tx := reg.Txs[rng.IntN(len(reg.Txs))]
+				if len(transitions[tx.Status]) == 0 {
+					continue
+				}
+				to := transitions[tx.Status][rng.IntN(len(transitions[tx.Status]))]
+				next, err := Advance(reg, tx.ID, tx.Epoch, to, now, opt)
+				if err != nil {
+					continue
+				}
+				if whole, err = Advance(whole, tx.ID, tx.Epoch, to, now, opt); err != nil {
+					t.Fatal(err)
+				}
+				reg = next
+			} else {
+				next := Prune(reg, now, Options{Retention: time.Duration(rng.IntN(20)) * time.Minute})
+				forgotten += len(reg.Txs) - len(next.Txs)
+				reg = next
+			}
+			// All that is gone had ended, at or before the floor, and all
+			// that ended after the floor is there.
+			if reg.Seq != whole.Seq {
+				t.Fatalf("seed %d: the positions differ", seed)
+			}
+			for _, tx := range whole.Txs {
+				if _, ok := reg.Find(tx.ID); !ok && (tx.Status.Holds() || tx.ReleasedSeq > reg.Floor) {
+					t.Fatalf("seed %d: %s is %s, released at %d, and gone with the floor at %d", seed, tx.ID, tx.Status, tx.ReleasedSeq, reg.Floor)
+				}
+			}
+		}
+	}
+	t.Logf("%d forgotten, %d granted, %d stale, %d too old to tell", forgotten, granted, stale, tooOld)
+	if forgotten == 0 || granted == 0 || stale == 0 || tooOld == 0 {
 		t.Error("the test did not reach every outcome")
 	}
 }

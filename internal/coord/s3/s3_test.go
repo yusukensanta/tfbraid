@@ -514,7 +514,7 @@ func TestTransactionsReadsOnlyWhatItNeeds(t *testing.T) {
 		t.Errorf("%s: listed %v, read %v", got, f.listed, f.gets)
 	}
 	update(t, c, func(reg registry.Registry) (registry.Registry, error) {
-		return registry.Prune(reg, t0.Add(35*day)), nil
+		return registry.Prune(reg, t0.Add(35*day), registry.Options{}), nil
 	})
 	f.modified = map[string]time.Time{prefix + "/tx/OLD/record.json": t0.Add(day), prefix + "/tx/NEW/record.json": t0.Add(30 * day)}
 	if got := ids(t0); got != "KEPT NEW OLD " {
@@ -692,7 +692,7 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 		t.Fatal(err)
 	}
 	want, _ := reg.Find("A")
-	pruned := registry.Prune(reg, t0.Add(time.Hour))
+	pruned := registry.Prune(reg, t0.Add(time.Hour), registry.Options{})
 
 	// If the record cannot be stored, the registry must keep the transaction.
 	f.next("record.json", loseRequest, loseRequest, loseRequest)
@@ -757,5 +757,39 @@ func TestLeaseOfOldEpoch(t *testing.T) {
 	}
 	if reg, _, _ := c.Load(ctx); !reg.Txs[0].LeaseUntil.Equal(t0.Add(2 * time.Minute)) {
 		t.Errorf("lease = %s", reg.Txs[0].LeaseUntil)
+	}
+}
+
+// A registry that never forgot anything, as v0.1.0 left it, does not make the
+// first reservation after the upgrade store all of it.
+func TestABacklogIsForgottenInParts(t *testing.T) {
+	const backlog = 1000
+	f, client := newFake(t)
+	c := open(t, client)
+	opt := registry.DefaultOptions()
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+		for i := range backlog {
+			tx := coordtest.Tx(fmt.Sprintf("OLD%04d", i), "t.a")
+			reg.Seq++
+			tx.Status, tx.Epoch, tx.ReleasedSeq, tx.CreatedAt, tx.UpdatedAt = registry.Aborted, 1, reg.Seq, t0, t0
+			reg.Txs = append(reg.Txs, tx)
+		}
+		return reg, nil
+	})
+	now := t0.Add(48 * time.Hour)
+	for i := range 3 {
+		before := f.count("/record.json")
+		update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+			tx := coordtest.Tx(fmt.Sprintf("NEW%d", i), fmt.Sprintf("t.new%d", i))
+			tx.SnapshotSeq = reg.Seq
+			next, _, err := registry.Reserve(reg, tx, false, now, opt)
+			return registry.Prune(next, now, opt), err
+		})
+		if n := f.count("/record.json") - before; n == 0 || n > 50 {
+			t.Errorf("a reservation stored %d records", n)
+		}
+	}
+	if all, err := c.Transactions(ctx, time.Time{}); err != nil || len(all) != backlog+3 {
+		t.Errorf("the history has %d transactions, %v", len(all), err)
 	}
 }

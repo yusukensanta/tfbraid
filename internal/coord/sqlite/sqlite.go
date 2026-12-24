@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -168,12 +169,15 @@ func decode(body string) (registry.Registry, error) {
 }
 
 func (s *store) Load(ctx context.Context) (registry.Registry, coord.Version, error) {
-	// One statement, so that the registry and the leases belong together.
+	// One statement, so that the registry and the leases belong together. The
+	// leases of transactions that have ended say nothing, and there is one for
+	// each that ever renewed: they are not read.
 	var version int64
 	var body, leasesJSON string
 	err := s.db.QueryRowContext(ctx, `
 		SELECT version, body, (
 			SELECT json_group_object(tx_id, json_object('epoch', epoch, 'until', until)) FROM leases
+			WHERE tx_id IN (SELECT id FROM transactions WHERE released_seq IS NULL)
 		) FROM registry`).Scan(&version, &body, &leasesJSON)
 	if err != nil {
 		return registry.Registry{}, "", err
@@ -552,39 +556,70 @@ func scanAttempts(rows *sql.Rows) ([]coord.Attempt, error) {
 	return out, rows.Err()
 }
 
-// Transactions reads the history table: it has a row for every transaction,
-// written in the same step as each change of the registry.
+// transactions selects from the history tables: they have every transaction,
+// with its claims as it reserved them last, written in the same step as each
+// change of the registry. The claims are part of the statement, so that they
+// belong to the row they come with.
+const transactions = `SELECT id, kind, status, epoch, actor_kind, actor, coalesce(pr_ref, ''), base_sha, head_sha, lineage,
+	base_serial, snapshot_seq, coalesce(committed_seq, 0), coalesce(released_seq, 0), plan_digest, engine,
+	coalesce(reverts, ''), created_at, updated_at, (
+		SELECT json_group_array(json_object('key', key, 'mode', mode, 'changed', json(changed), 'reason', reason) ORDER BY k.rowid)
+		FROM tx_keys k WHERE k.tx_id = transactions.id
+	) FROM transactions`
+
 func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.Tx, error) {
 	// The texts of times have the same length up to the second only, so that
 	// is what they are compared by here. The rest is compared below.
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, kind, status, epoch, actor_kind, actor, coalesce(pr_ref, ''), base_sha, head_sha, lineage,
-			base_serial, snapshot_seq, coalesce(committed_seq, 0), coalesce(released_seq, 0), plan_digest, engine,
-			coalesce(reverts, ''), created_at, updated_at
-		FROM transactions WHERE substr(updated_at, 1, 19) >= ? ORDER BY id`, since.UTC().Format("2006-01-02T15:04:05"))
+	rows, err := s.db.QueryContext(ctx, transactions+" WHERE substr(updated_at, 1, 19) >= ? ORDER BY id", since.UTC().Format("2006-01-02T15:04:05"))
 	if err != nil {
 		return nil, err
 	}
+	all, err := scanTransactions(rows)
+	return slices.DeleteFunc(all, func(t registry.Tx) bool { return t.UpdatedAt.Before(since) }), err
+}
+
+func (s *store) Transaction(ctx context.Context, txID string) (registry.Tx, error) {
+	rows, err := s.db.QueryContext(ctx, transactions+" WHERE id = ?", txID)
+	if err != nil {
+		return registry.Tx{}, err
+	}
+	found, err := scanTransactions(rows)
+	if err == nil && len(found) == 0 {
+		err = fmt.Errorf("transaction %s: %w", txID, registry.ErrNotFound)
+	}
+	if err != nil {
+		return registry.Tx{}, err
+	}
+	return found[0], nil
+}
+
+func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 	defer rows.Close()
 	var out []registry.Tx
 	for rows.Next() {
 		var t registry.Tx
-		var created, updated string
+		var created, updated, claims string
 		err := rows.Scan(&t.ID, &t.Kind, &t.Status, &t.Epoch, &t.Actor.Kind, &t.Actor.Name, &t.PRRef, &t.BaseSHA, &t.HeadSHA, &t.Lineage,
 			&t.BaseSerial, &t.SnapshotSeq, &t.CommittedSeq, &t.ReleasedSeq, &t.PlanDigest, &t.Engine,
-			&t.Reverts, &created, &updated)
+			&t.Reverts, &created, &updated, &claims)
 		if err == nil {
 			t.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
 		}
 		if err == nil {
 			t.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
 		}
+		if err == nil {
+			err = json.Unmarshal([]byte(claims), &t.Claims)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("decode transaction %s: %w", t.ID, err)
 		}
-		if !t.UpdatedAt.Before(since) {
-			out = append(out, t)
+		for i, c := range t.Claims {
+			if len(c.Changed) == 0 {
+				t.Claims[i].Changed = nil // as the registry has it
+			}
 		}
+		out = append(out, coord.History(t))
 	}
 	return out, rows.Err()
 }

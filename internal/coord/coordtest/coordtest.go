@@ -3,6 +3,7 @@ package coordtest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -620,7 +621,7 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		for _, tx := range reg.Txs {
 			known[tx.ID] = coord.History(tx)
 		}
-		if known["A"].Claims != nil || known["A"].PRRef == "" || known["B"].ReleasedSeq != 4 {
+		if len(known["A"].Claims) != 2 || known["A"].Inputs != nil || known["A"].PRRef == "" || known["B"].ReleasedSeq != 4 {
 			t.Fatalf("%+v", known)
 		}
 		stored := func(since time.Time, ids ...string) {
@@ -644,13 +645,90 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 			stored(second.Add(time.Millisecond), "B", "C")
 			stored(second.Add(501*time.Millisecond), "C")
 			stored(second.Add(2 * time.Hour))
+			// One by its ID, with its claims, whoever still has it.
+			for id, want := range known {
+				if got, err := b.Transaction(ctx, id); err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("transaction %s:\ngot  %+v, %v\nwant %+v", id, got, err, want)
+				}
+			}
+			for _, id := range []string{"E", ""} {
+				if got, err := b.Transaction(ctx, id); !errors.Is(err, registry.ErrNotFound) {
+					t.Errorf("transaction %q: %+v, %v, want ErrNotFound", id, got, err)
+				}
+			}
 			_, err := coord.Update(ctx, a, func(reg registry.Registry) (registry.Registry, error) {
-				return registry.Prune(reg, second.Add(time.Minute)), nil
+				return registry.Prune(reg, second.Add(time.Minute), registry.Options{}), nil
 			})
 			check(t, err)
 			if reg, _, err := a.Load(ctx); err != nil || len(reg.Txs) != 2 {
 				t.Fatalf("not pruned: %+v, %v", reg.Txs, err)
 			}
+		}
+	})
+
+	t.Run("the registry stays small", func(t *testing.T) {
+		const txs, hold = 200, 3
+		c := newStore(t)()
+		opt := registry.DefaultOptions()
+		now := t0
+		size := func() int {
+			t.Helper()
+			reg, _, err := c.Load(ctx)
+			check(t, err)
+			body, err := json.Marshal(reg)
+			check(t, err)
+			return len(body)
+		}
+		id := func(i int) string { return fmt.Sprintf("T%04d", i) }
+		largest := 0
+		for i := range txs {
+			// One each hour, as an apply does it: 24 of them are kept.
+			now = now.Add(time.Hour)
+			_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+				tx := Tx(id(i), "t."+id(i))
+				tx.SnapshotSeq = reg.Seq
+				next, d, err := registry.Reserve(reg, tx, false, now, opt)
+				if err != nil || d.Outcome != registry.Granted {
+					return reg, fmt.Errorf("Reserve(%s) = %s, %v", tx.ID, d.Outcome, err)
+				}
+				return registry.Prune(next, now, opt), nil
+			})
+			check(t, err)
+			path := []registry.Status{registry.Applying, registry.Applied, registry.Committed, registry.Landed}
+			if i < hold {
+				path = path[:3] // these are never merged, and hold to the end
+			}
+			_, err = coord.Update(ctx, c, func(reg registry.Registry) (next registry.Registry, err error) {
+				next = reg
+				for _, to := range path {
+					if next, err = registry.Advance(next, id(i), 1, to, now, opt); err != nil {
+						return next, err
+					}
+				}
+				return next, nil
+			})
+			check(t, err)
+			largest = max(largest, size())
+		}
+		one, err := json.Marshal(Tx(id(0), "t."+id(0)))
+		check(t, err)
+		// Twice what a transaction is without what the registry adds to it.
+		if limit := (24 + hold + 2) * 2 * len(one); largest > limit {
+			t.Errorf("the registry had up to %d bytes, want at most %d", largest, limit)
+		}
+		reg, _, err := c.Load(ctx)
+		check(t, err)
+		for i := range hold {
+			if tx, ok := reg.Find(id(i)); !ok || tx.Status != registry.Committed {
+				t.Errorf("%s holds and was forgotten: %+v", id(i), tx)
+			}
+		}
+		if n := len(reg.Txs); n > 24+hold+2 || n < 24 {
+			t.Errorf("the registry has %d transactions", n)
+		}
+		// Nothing is lost.
+		if all, err := c.Transactions(ctx, time.Time{}); err != nil || len(all) != txs || len(all[txs/2].Claims) != 2 {
+			t.Errorf("the history has %d transactions, %v", len(all), err)
 		}
 	})
 }

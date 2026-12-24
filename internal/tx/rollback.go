@@ -125,7 +125,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		return rep, false, fmt.Errorf("read the coordinator: %w", err)
 	}
 	reg = registry.Expire(reg, now()) // as the next reservation would see it
-	x, err := find(reg, opt.TxID, "")
+	x, err := findAnywhere(ctx, c, reg, opt.TxID)
 	if err != nil {
 		return rep, false, err
 	}
@@ -166,8 +166,19 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	if err != nil {
 		return rep, false, err
 	}
-	// 1. Does anything build on what the transaction wrote?
-	deps, err := dependents(reg, x, probe, id)
+	// 1. Does anything build on what the transaction wrote? The registry
+	// forgets transactions, so what ended after this one began is taken from
+	// the history as well.
+	later := past{c: c, after: x.SnapshotSeq, since: x.CreatedAt.Add(-clockSkew)}
+	view, whole, err := later.with(ctx, reg)
+	if err != nil {
+		return rep, false, err
+	}
+	if !whole {
+		rep.Result, rep.Findings = report.Unsupported, []report.Finding{historyGone(x.ID)}
+		return rep, false, nil
+	}
+	deps, err := dependents(view, x, probe, id)
 	if err != nil {
 		return rep, false, err
 	}
@@ -280,14 +291,16 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	var late []dependent
 	reserve := func(reg registry.Registry) (registry.Registry, error) {
 		late, decision = nil, registry.Decision{}
-		current, ok := reg.Find(x.ID)
-		if !ok {
-			return reg, fmt.Errorf("transaction %s: %w", x.ID, registry.ErrNotFound)
+		current, err := findAnywhere(ctx, c, reg, x.ID)
+		if err != nil {
+			return reg, err
 		}
 		// Asked again where it counts: a transaction that reserved since the
-		// first look is in this registry.
-		var err error
-		if late, err = dependents(reg, current, probe, tx.ID); err != nil || len(late) > 0 {
+		// first look is in this registry, or was forgotten by it since.
+		if view, whole, err = later.with(ctx, reg); err != nil || !whole {
+			return reg, err
+		}
+		if late, err = dependents(view, current, probe, tx.ID); err != nil || len(late) > 0 {
 			return reg, err
 		}
 		next, d, err := reserveOver(reg, tx, current, opt.Wait > 0, now(), opt.Registry)
@@ -295,17 +308,21 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			return reg, err
 		}
 		decision = d
-		return next, nil
+		return reserveAndForget(next, d, now(), opt.Registry), nil
 	}
 	deadline := now().Add(opt.Wait)
 	for {
 		if _, err := coord.Update(ctx, c, reserve); err != nil {
 			return rep, false, fmt.Errorf("reserve: %w", err)
 		}
-		if len(late) > 0 {
+		if len(late) > 0 || !whole {
 			apply.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
 			rep.Result, rep.Transaction = report.Blocked, nil
-			rep.Findings = append(rep.Findings, dependentTx(x.ID, late))
+			if !whole {
+				rep.Result, rep.Findings = report.Unsupported, append(rep.Findings, historyGone(x.ID))
+			} else {
+				rep.Findings = append(rep.Findings, dependentTx(x.ID, late))
+			}
 			return rep, false, nil
 		}
 		if decision.Outcome != registry.Blocked {
@@ -590,6 +607,8 @@ type dependent struct {
 // x wrote it: undoing x under them would take away what they were planned
 // from. The newest comes first, which is the order to roll them back in.
 // probe claims the recorded writes of x, and self is the rollback that asks.
+// reg is the registry with what it has forgotten since x read the state
+// (past.with): a dependent transaction counts however long ago it ended.
 //
 // Later is said by the log, not by a clock: every transaction counts unless
 // it released its footprint before x read the state. One that held a
@@ -625,7 +644,9 @@ func dependents(reg registry.Registry, x registry.Tx, probe *footprint.Footprint
 	}
 	var out []dependent
 	undone := map[string]bool{}
-	// The registry keeps transactions in the order in which they reserved.
+	// A rollback comes after what it reverts: the registry keeps transactions
+	// in the order in which they reserved, and past.with orders them by when
+	// they ended.
 	for i := len(reg.Txs) - 1; i >= 0; i-- {
 		tx := reg.Txs[i]
 		if !later[tx.ID] || undone[tx.ID] {
@@ -644,6 +665,17 @@ func dependents(reg registry.Registry, x registry.Tx, probe *footprint.Footprint
 		}
 	}
 	return out, nil
+}
+
+// historyGone is the finding for a rollback of which nobody can tell whether
+// later transactions forbid it.
+func historyGone(id string) report.Finding {
+	return report.Finding{
+		Code: "UNSUPPORTED", Blocking: true, NextActions: []report.Action{{Action: "ask_human"}},
+		Message: "Transactions that ended after transaction " + id + " began are missing in the history of the coordinator: their records were deleted. " +
+			"One of them may have read or changed what the transaction wrote, and undoing it would then take away what that one was planned from. " +
+			"tfbraid does not roll this transaction back. Write the change that undoes it as a pull request, and apply that like any change.",
+	}
 }
 
 // dependentTx is the finding for a rollback that later transactions forbid.

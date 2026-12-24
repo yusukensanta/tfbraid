@@ -101,7 +101,8 @@ type Registry struct {
 	// Seq is the log position. It grows with every commit and release.
 	Seq int64 `json:"seq"`
 	// Floor is the highest released position that Prune has forgotten. A
-	// snapshot older than it cannot be validated.
+	// snapshot older than it cannot be validated. Every transaction that
+	// released its footprint after it is in Txs.
 	Floor   int64    `json:"floor"`
 	Txs     []Tx     `json:"txs"`
 	Tickets []Ticket `json:"tickets"`
@@ -115,11 +116,16 @@ type Options struct {
 	Lease        time.Duration // how long a holder may be silent
 	TicketTTL    time.Duration // how long a waiting transaction may be silent
 	OvertakeTime time.Duration // ticket age after which it cannot be overtaken
+	Retention    time.Duration // how long Prune leaves a finished transaction in
 }
 
 // DefaultOptions returns the documented defaults.
 func DefaultOptions() Options {
-	return Options{Lease: 5 * time.Minute, TicketTTL: 2 * time.Minute, OvertakeTime: 10 * time.Minute}
+	return Options{
+		Lease: 5 * time.Minute, TicketTTL: 2 * time.Minute, OvertakeTime: 10 * time.Minute,
+		// Far longer than a plan or an apply in the queue lives.
+		Retention: 24 * time.Hour,
+	}
 }
 
 var (
@@ -376,17 +382,37 @@ func Expire(reg Registry, now time.Time) Registry {
 	return reg
 }
 
-// Prune forgets transactions that finished before the given time.
-func Prune(reg Registry, before time.Time) Registry {
-	var kept []Tx
+// maxPrune is how many transactions one call of Prune forgets. A coordinator
+// may have to store a record of each before the swap, so a long backlog goes
+// away over many swaps and never makes a single one slow.
+const maxPrune = 50
+
+// Prune forgets transactions that hold nothing and finished longer ago than
+// the retention: at most maxPrune, those that released first.
+//
+// What it takes out can no longer be compared with a snapshot, so Floor rises
+// to the last position that was taken out, and Reserve refuses every snapshot
+// before that. This is sound for any selection: a transaction that is gone
+// released at or before Floor, and so did not run beside a snapshot that is
+// still accepted. Taking the first ones first keeps Floor as low as it can
+// be. An aborted transaction changed nothing and would not need to raise it;
+// it does all the same, so that Floor says what is no longer in Txs.
+func Prune(reg Registry, now time.Time, opt Options) Registry {
+	before := now.Add(-opt.Retention)
+	old := func(tx Tx) bool { return !tx.Status.Holds() && tx.UpdatedAt.Before(before) }
+	var released []int64
 	for _, tx := range reg.Txs {
-		if tx.Status.Holds() || !tx.UpdatedAt.Before(before) {
-			kept = append(kept, tx)
-			continue
+		if old(tx) {
+			released = append(released, tx.ReleasedSeq)
 		}
-		reg.Floor = max(reg.Floor, tx.ReleasedSeq)
 	}
-	reg.Txs = kept
+	if len(released) == 0 {
+		return reg
+	}
+	slices.Sort(released)
+	last := released[min(len(released), maxPrune)-1]
+	reg.Txs = slices.DeleteFunc(slices.Clone(reg.Txs), func(tx Tx) bool { return old(tx) && tx.ReleasedSeq <= last })
+	reg.Floor = max(reg.Floor, last)
 	return reg
 }
 

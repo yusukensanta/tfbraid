@@ -128,9 +128,10 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, fmt.Errorf("read the coordinator: %w", err)
 	}
 	summary := &report.Reconciliation{Seq: seq, DryRun: opt.DryRun}
-	var last int64 // the last verified position; nothing is released at 0
+	var last int64         // the last verified position; nothing is released at 0
+	var lastTime time.Time // and when that was
 	if n := len(verified); n > 0 {
-		last = verified[n-1].Seq
+		last, lastTime = verified[n-1].Seq, verified[n-1].At.Add(-clockSkew)
 		summary.LastVerifiedSeq = &last
 	}
 	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
@@ -324,12 +325,20 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 
 	// Who caused what is left, and what was repaired.
 	var candidates []candidate
+	whole := true // every transaction that could be the cause is known
 	if len(drifted)+len(differing) > 0 {
-		if candidates, err = attributable(ctx, c, reg, last, seq); err != nil {
+		// What the registry has forgotten since the last verified position is
+		// in the history.
+		sinceLast := past{c: c, after: last, since: lastTime}
+		var view registry.Registry
+		if view, whole, err = sinceLast.with(ctx, reg); err != nil {
+			return rep, err
+		}
+		if candidates, err = attributable(ctx, c, view, last, seq); err != nil {
 			return rep, err
 		}
 	}
-	causes := attributeAll(union(drifted, differing), candidates, reg.Floor > last, func(a string) *stateAt {
+	causes := attributeAll(union(drifted, differing), candidates, !whole, func(a string) *stateAt {
 		if before == nil {
 			return nil
 		}
@@ -666,7 +675,8 @@ func refreshOnly(tx registry.Tx) bool {
 // verified position and up to seq, the latest first, with what they wrote.
 // Earlier ones were looked at by the run that verified that position, and
 // later ones are in flight. The repairs of the state are left out: they
-// change no resource. A repair that applied the base branch is in.
+// change no resource. A repair that applied the base branch is in. reg is the
+// registry with what it has forgotten since that position (past.with).
 func attributable(ctx context.Context, c coord.Coordinator, reg registry.Registry, last, seq int64) ([]candidate, error) {
 	var out []candidate
 	for _, tx := range reg.Txs {
@@ -702,9 +712,9 @@ type stateAt struct {
 // By digest, where the log has what a candidate left at the address (13.3)
 // and st says what the state had: see byDigest. Else by position: the latest
 // candidate that wrote the address, else the latest that read it, else a
-// change from outside. pruned says that the log has forgotten transactions
-// that could have been candidates; without a match the cause is then not
-// known.
+// change from outside. pruned says that transactions that could have been
+// candidates are gone, from the history as well; without a match the cause is
+// then not known.
 func attribute(address string, candidates []candidate, pruned bool, st *stateAt) (report.Cause, error) {
 	if st != nil {
 		if cause, ok := byDigest(address, candidates, *st); ok {
@@ -866,7 +876,7 @@ func (w *reconcileWorkspace) registered(ctx context.Context, c coord.Coordinator
 	if err != nil {
 		return w.tx, true
 	}
-	if tx, ok := reg.Find(w.tx.ID); ok {
+	if tx, err := findAnywhere(context.WithoutCancel(ctx), c, reg, w.tx.ID); err == nil {
 		return tx, true
 	}
 	return w.tx, true
@@ -899,7 +909,7 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 		_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
 			next, d, err := registry.Reserve(reg, w.tx, false, plan.now(), opt.Registry)
 			decision = d
-			return next, err
+			return reserveAndForget(next, d, plan.now(), opt.Registry), err
 		})
 		if err != nil {
 			return refused, fmt.Errorf("reserve: %w", err)
