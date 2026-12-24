@@ -14,8 +14,8 @@ on a state you can afford to repair.
 
 - The GitHub Action, described below, needs no install.
 - With Go: `go install github.com/yusukensanta/tfbraid/cmd/tfbraid@latest`
-- Once there is a release: a binary from the release page, or the image
-  `ghcr.io/yusukensanta/tfbraid`.
+- A binary from the [release page](https://github.com/yusukensanta/tfbraid/releases),
+  or the image `ghcr.io/yusukensanta/tfbraid`.
 
 The image contains tfbraid and git, and no engine. Add yours:
 

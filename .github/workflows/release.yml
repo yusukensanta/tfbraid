@@ -72,7 +72,14 @@ jobs:
       - if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$VERSION" dist/* --verify-tag --generate-notes
+        # The notes are written for a release that has some, in the repository
+        # at the tag, and made from the pull requests otherwise.
+        run: |
+          if [ -f "docs/releases/$VERSION.md" ]; then
+            gh release create "$VERSION" dist/* --verify-tag --notes-file "docs/releases/$VERSION.md"
+          else
+            gh release create "$VERSION" dist/* --verify-tag --generate-notes
+          fi
 
   image:
     needs: verify
