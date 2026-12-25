@@ -227,6 +227,11 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			return reserveAndForget(next, d, now, opt.Registry), err
 		})
 		if err != nil {
+			if opt.Wait > 0 {
+				// It may stand in the queue from an earlier round: a place
+				// that nobody comes for is in the way of others.
+				opt.leave([]string{tx.ID})
+			}
 			return rep, false, fmt.Errorf("reserve: %w", err)
 		}
 		if decision.Outcome != registry.Blocked {
@@ -250,7 +255,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			m.unqueued()
 			// A retry goes on under the ID of the transaction that it continues.
 			rep.Transaction.ID = tx.ID
-			rep.Result, rep.Transaction.Status = report.Blocked, opt.gaveUp(tx.ID)
+			rep.Result, rep.Transaction.Status = report.Blocked, opt.gaveUp(tx.ID, reserved)
 			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
 			return rep, false, err
 		}
@@ -635,12 +640,18 @@ func (opt ApplyOptions) update(id string, change func(registry.Registry) (regist
 // was interrupted, and returns the status that it has from then on (DESIGN.md
 // 8.1): ABORTED, for it reserved nothing and the registry forgets it; or what
 // the registry keeps of it, as for a retry, which stays PARTIAL and holds what
-// its earlier attempt wrote. If the registry cannot be written, the ticket may
-// still be in the queue, and the status says so.
-func (opt ApplyOptions) gaveUp(id string) string {
+// its earlier attempt wrote. asked is the registry as the last, refused
+// reservation left it. If the registry cannot be written now, a transaction
+// that asked for a place in the queue may still have it, and the status says
+// so; one that did not ask is what it was when it was refused.
+func (opt ApplyOptions) gaveUp(id string, asked registry.Registry) string {
 	left, err := opt.update(id, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, id), nil })
 	if err != nil {
-		return "WAITING"
+		if opt.Wait > 0 {
+			opt.logf("warning: could not give up the place of %s in the queue; it runs out by itself: %v", id, err)
+			return "WAITING"
+		}
+		left = asked
 	}
 	if tx, ok := left.Find(id); ok {
 		return string(tx.Status)

@@ -101,7 +101,7 @@ func attemptOutcome(rep report.Report, err error) string {
 		return coord.AttemptPartial
 	case rep.Result == report.NeedsAttention:
 		return coord.AttemptNeedsAttention
-	case status == registry.Committed:
+	case status == registry.Committed && rep.Result != report.Blocked:
 		return coord.AttemptCommitted
 	case err != nil:
 		return coord.AttemptError
@@ -113,9 +113,12 @@ func attemptOutcome(rep report.Report, err error) string {
 		return coord.AttemptStale
 	case has("DEPENDENT_TX"):
 		return coord.AttemptBlocked
-	case status == "WAITING" || status == registry.Aborted || status == registry.Partial:
+	case rep.Result == report.Blocked && status != "" && status != "PLANNED":
 		// It left the queue without a reservation (gaveUp): a transaction was
-		// in its way to the end.
+		// in its way to the end. The status is what the transaction has from
+		// then on, which is ABORTED, PARTIAL for a retry, or, if another run
+		// of the pull request went on with it meanwhile, whatever that run
+		// made of it: this run committed nothing.
 		return coord.AttemptBlocked
 	}
 	// The plan was made again and could not go on, as when it does not merge

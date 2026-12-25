@@ -29,15 +29,18 @@ func TestAttemptOutcome(t *testing.T) {
 	}{
 		"committed": {report.OK, "COMMITTED", "", nil, "committed"},
 		// The rollback is done; what failed came after it.
-		"committed and not compared":          {report.OK, "COMMITTED", "", boom, "committed"},
-		"partial":                             {report.NeedsAttention, "PARTIAL", "PARTIAL_APPLY", nil, "partial"},
-		"a foreign write":                     {report.NeedsAttention, "QUARANTINED", "FOREIGN_WRITE", nil, "needs_attention"},
-		"the state was refused":               {report.NeedsAttention, "APPLIED", "STATE_NOT_COMMITTED", nil, "needs_attention"},
-		"applied, and the log is not":         {report.NeedsAttention, "APPLYING", "", boom, "needs_attention"},
-		"partial, and the log is not":         {report.NeedsAttention, "PARTIAL", "PARTIAL_APPLY", boom, "needs_attention"},
-		"blocked":                             {report.Blocked, "ABORTED", "WRITE_WRITE", nil, "blocked"},
-		"a retry that is blocked":             {report.Blocked, "PARTIAL", "WRITE_WRITE", nil, "blocked"},
-		"blocked, and still in the queue":     {report.Blocked, "WAITING", "WRITE_WRITE", nil, "blocked"},
+		"committed and not compared":      {report.OK, "COMMITTED", "", boom, "committed"},
+		"partial":                         {report.NeedsAttention, "PARTIAL", "PARTIAL_APPLY", nil, "partial"},
+		"a foreign write":                 {report.NeedsAttention, "QUARANTINED", "FOREIGN_WRITE", nil, "needs_attention"},
+		"the state was refused":           {report.NeedsAttention, "APPLIED", "STATE_NOT_COMMITTED", nil, "needs_attention"},
+		"applied, and the log is not":     {report.NeedsAttention, "APPLYING", "", boom, "needs_attention"},
+		"partial, and the log is not":     {report.NeedsAttention, "PARTIAL", "PARTIAL_APPLY", boom, "needs_attention"},
+		"blocked":                         {report.Blocked, "ABORTED", "WRITE_WRITE", nil, "blocked"},
+		"a retry that is blocked":         {report.Blocked, "PARTIAL", "WRITE_WRITE", nil, "blocked"},
+		"blocked, and still in the queue": {report.Blocked, "WAITING", "WRITE_WRITE", nil, "blocked"},
+		// Another run of the pull request went on with the transaction while
+		// this one gave up: this one committed nothing.
+		"blocked, and another run committed":  {report.Blocked, "COMMITTED", "WRITE_WRITE", nil, "blocked"},
 		"a rollback with a late dependent":    {report.Blocked, "", "DEPENDENT_TX", nil, "blocked"},
 		"another digest":                      {report.Blocked, "PLANNED", "PLAN_CHANGED", nil, "plan_changed"},
 		"stale to the end":                    {report.Blocked, "PLANNED", "STALE_SNAPSHOT", nil, "stale"},
@@ -151,6 +154,48 @@ func TestTimeInTheQueueHasTheAsking(t *testing.T) {
 	all := f.attempts()
 	if len(all) != 1 || all[0].Outcome != coord.AttemptBlocked || all[0].Queued != 900*time.Millisecond {
 		t.Errorf("%+v, want one attempt that was in the queue for 900ms", all)
+	}
+}
+
+// stuck is a coordinator that cannot take a ticket out of the queue.
+type stuck struct {
+	coord.Coordinator
+	tickets int
+}
+
+func (s *stuck) Load(ctx context.Context) (registry.Registry, coord.Version, error) {
+	reg, v, err := s.Coordinator.Load(ctx)
+	s.tickets = len(reg.Tickets)
+	return reg, v, err
+}
+
+func (s *stuck) Swap(ctx context.Context, v coord.Version, next registry.Registry) error {
+	if len(next.Tickets) < s.tickets {
+		return errors.New("not reachable")
+	}
+	return s.Coordinator.Swap(ctx, v, next)
+}
+
+// A run that cannot give up its place in the queue says that it may still
+// stand there: the status is WAITING, not ABORTED, and the log says why.
+func TestGivingUpThatCannotLeaveTheQueueSaysSo(t *testing.T) {
+	f := newApplyFixture(t)
+	f.another("HOLDS")
+	var log strings.Builder
+	opt := f.options("d")
+	opt.Coordinator, opt.Wait, opt.Poll, opt.Log = &stuck{Coordinator: f.c}, 200*time.Millisecond, 50*time.Millisecond, &log
+	rep := f.apply(opt)
+	if rep.Result != report.Blocked || rep.ExitCode() != 3 || rep.Transaction.Status != "WAITING" {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	if reg, _, _ := f.c.Load(ctx); len(reg.Tickets) != 1 || reg.Tickets[0].TxID != rep.Transaction.ID {
+		t.Errorf("the queue: %+v", reg.Tickets)
+	}
+	if !strings.Contains(log.String(), "could not give up the place of "+rep.Transaction.ID) {
+		t.Errorf("the log does not say that the place is kept:\n%s", log.String())
+	}
+	if all := f.attempts(); len(all) != 1 || all[0].Outcome != coord.AttemptBlocked {
+		t.Errorf("%+v, want one attempt that was blocked", all)
 	}
 }
 

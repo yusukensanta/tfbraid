@@ -327,6 +327,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	var reserved registry.Registry
 	for {
 		if reserved, err = coord.Update(ctx, c, reserve); err != nil {
+			if opt.Wait > 0 {
+				apply.leave([]string{tx.ID}) // as in an apply
+			}
 			return rep, false, fmt.Errorf("reserve: %w", err)
 		}
 		if len(late) > 0 || !whole {
@@ -358,7 +361,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		}
 		if err != nil || !now().Before(deadline) {
 			m.unqueued()
-			rep.Result, rep.Transaction.Status = report.Blocked, apply.gaveUp(tx.ID)
+			rep.Result, rep.Transaction.Status = report.Blocked, apply.gaveUp(tx.ID, reserved)
 			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
 			return rep, false, err
 		}

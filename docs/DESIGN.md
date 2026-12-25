@@ -283,13 +283,17 @@ QUARANTINED. It is released only by LANDED or ABORTED.
 
 A transaction that is PLANNED or WAITING has reserved nothing. The registry has
 at most a ticket of it in the queue, and when its wait time is over or it is
-interrupted, the ticket goes and nothing is left of it: its report says
+interrupted while it waits, the ticket goes and nothing is left of it: its report says
 `blocked` with the status ABORTED, and `tfbraid status` does not list it. A
 retry that gives up waiting is the exception. Its transaction holds what the
 earlier attempt wrote, so it stays PARTIAL, and the report names that
-transaction and says so. A report says WAITING only for a transaction whose
-ticket could not be taken out of the queue because the registry was not
-reachable.
+transaction and says so. If another run of the same pull request went on with
+that transaction in the meantime, the report has the status that it has by
+then, and the run is recorded as blocked all the same: it wrote nothing. A
+report says WAITING only for a run that asked for a place in the queue and
+could not give it up because the registry was not reachable; the place runs
+out by itself. A run that fails while it asks the registry ends with an error
+and the status PLANNED, and gives up its place in the same way if it can.
 
 `recover -release` ends a QUARANTINED transaction by way of PARTIAL: it goes
 QUARANTINED, PARTIAL, LANDED in one write of the registry, so nothing sees it
