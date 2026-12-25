@@ -22,6 +22,7 @@ import (
 	s3coord "github.com/yusukensanta/tfbraid/internal/coord/s3"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/tx"
@@ -159,7 +160,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 		if c.name != "plan" && !c.onlyReads() {
 			return err
 		}
-		fmt.Fprintf(c.stderr, "tfbraid %s: warning: %v\n", c.name, err)
+		c.logf("warning: %v", err)
 	}
 	if path, local := strings.CutPrefix(set.Coordinator, "sqlite:"); derived && local {
 		// The file is in .terraform, which an engine only makes when it has
@@ -204,12 +205,19 @@ func defaultEngine(binary string) string {
 // sayWrapped tells the user when the file that runs for an engine named
 // without a directory is not the file of that name: engine.Find goes around
 // the wrapper script that the setup actions of GitHub install by default.
+// logf writes a line of the command to standard error. What an engine
+// printed, inside an error, follows on lines that are marked as passed on,
+// and no name can break the line (package logline).
+func (c *command) logf(format string, args ...any) {
+	logline.Printf(c.stderr, "tfbraid "+c.name+": ", format, args...)
+}
+
 func (c *command) sayWrapped(name string) {
 	found, err := engine.Find(name)
 	if err != nil || filepath.Base(name) != name || !strings.HasPrefix(filepath.Base(found), name+"-bin") {
 		return // not found: the command that needs the engine says so
 	}
-	fmt.Fprintf(c.stderr, "tfbraid %s: engine %s, the binary behind the wrapper script %s\n", c.name, found, name)
+	c.logf("engine %s, the binary behind the wrapper script %s", found, name)
 }
 
 // run parses the arguments and shows the report of do. args are the arguments
@@ -241,7 +249,7 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 		// Standard error gets the error as it is, with what an engine
 		// printed. The report, which becomes a comment on a pull request and
 		// goes wherever its JSON is sent, gets it without (DESIGN.md 13.10).
-		fmt.Fprintf(c.stderr, "tfbraid %s: %v\n", c.name, err)
+		c.logf("%v", err)
 		public := errors.New(engine.Public(err))
 		if rep.Result == "" || rep.Result == report.OK {
 			failed := report.Failed(c.name, time.Now(), public)
@@ -253,7 +261,7 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 	}
 	if *c.markdown != "" {
 		if err := os.WriteFile(*c.markdown, []byte(rep.Markdown()), 0o644); err != nil {
-			fmt.Fprintf(c.stderr, "tfbraid %s: %v\n", c.name, err)
+			c.logf("%v", err)
 			return exitError
 		}
 	}
@@ -278,7 +286,7 @@ func (c *command) coordinator(ctx context.Context, readOnly, required bool) (coo
 	case where == "" && required:
 		return nil, fmt.Errorf("-coordinator is required: s3://bucket/prefix or sqlite:path, here or as \"coordinator\" in %s of the base branch. None follows from the backend: %w", config.Path, c.underived)
 	case where == "":
-		fmt.Fprintf(c.stderr, "tfbraid %s: no coordinator, so no conflicts are forecast. None follows from the backend: %v\n", c.name, c.underived)
+		c.logf("no coordinator, so no conflicts are forecast. None follows from the backend: %v", c.underived)
 		return nil, nil
 	case scheme == "sqlite" && rest != "":
 		return sqlite.Open(ctx, rest)

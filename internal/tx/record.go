@@ -87,11 +87,13 @@ func (opt ApplyOptions) logApproval(id, what string, a approval, given string, p
 	opt.logf("  base commit %s", a.Base)
 	opt.logf("  %s; the digest of the plan is %s", by, a.PlanDigest)
 	opt.logf("  engine %s", p.shared)
+	// The names below are of the change: each is quoted, so that it is one
+	// word of one line whatever it holds.
 	if len(p.fetchedBy.providers) == 0 {
 		opt.logf("  init selected no provider from a registry")
 	}
 	for _, provider := range p.fetchedBy.providers {
-		opt.logf("  provider %s %s", provider[0], provider[1])
+		opt.logf("  provider %q, version %q", provider[0], provider[1])
 	}
 	if len(p.fetchedBy.modules) == 0 {
 		opt.logf("  init downloaded no module")
@@ -100,27 +102,60 @@ func (opt ApplyOptions) logApproval(id, what string, a approval, given string, p
 	for _, m := range p.fetchedBy.modules {
 		source, cut := withoutCredentials(m.Source)
 		shortened = shortened || cut
-		version := ""
 		if m.Version != "" {
-			version = ", version " + m.Version
+			opt.logf("  module %q from %q, version %q", m.Key, source, m.Version)
+		} else {
+			opt.logf("  module %q from %q", m.Key, source)
 		}
-		opt.logf("  module %s from %s%s", m.Key, source, version)
 	}
 	if shortened {
-		opt.logf("  (a source is printed without the user and without what follows a question mark: either can hold a credential)")
+		opt.logf("  (%s)", sourceCut)
 	}
 }
 
-// userInSource is the user information of an address in the source of a
-// module: what stands before an "@", at the start, after the "::" of a
-// getter, or after the "//" of a URL.
-var userInSource = regexp.MustCompile(`(^|::|//)[^/@]*@`)
+// sourceCut is what the log says when it printed less than the source of a
+// module.
+const sourceCut = "a source is printed without its user, without what follows a number sign, and with nothing of what follows a question mark but ref: " +
+	"each of these can hold a credential"
+
+// refInSource is a value of ref in the query of a source that is printed:
+// the name of a branch or a tag, or the ID of a commit. Anything else could
+// be anything.
+var refInSource = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._/+-]{0,199}$`)
 
 // withoutCredentials returns the source of a module without the parts that
-// can hold a credential: the user information of a URL, and its query. It
-// reports whether it left something out.
+// can hold a credential, and reports whether it left something out:
+//   - the user information of an address, which is everything up to the last
+//     "@" of the authority of a URL, as a URL is read (a password can have an
+//     "@" of its own), or of the host of an address like git@host:path;
+//   - the fragment;
+//   - the query, but for ref, which says what was asked for: it is kept if
+//     it has the form of a branch, a tag, or a commit.
+//
+// A secret in the path of a URL is not known as one and stays.
 func withoutCredentials(source string) (string, bool) {
-	short, _, _ := strings.Cut(source, "?")
-	short = userInSource.ReplaceAllString(short, "$1")
+	short, _, _ := strings.Cut(source, "#")
+	short, query, _ := strings.Cut(short, "?")
+	// Where the address begins: after the scheme of a URL, or else after
+	// the name of a getter ("git::").
+	start := 0
+	if i := strings.Index(short, "://"); i >= 0 {
+		start = i + len("://")
+	} else if i := strings.LastIndex(short, "::"); i >= 0 {
+		start = i + len("::")
+	}
+	end := len(short)
+	if i := strings.Index(short[start:], "/"); i >= 0 {
+		end = start + i
+	}
+	if i := strings.LastIndex(short[start:end], "@"); i >= 0 {
+		short = short[:start] + short[start+i+1:]
+	}
+	for pair := range strings.SplitSeq(query, "&") {
+		if ref, ok := strings.CutPrefix(pair, "ref="); ok && refInSource.MatchString(ref) {
+			short += "?ref=" + ref
+			break
+		}
+	}
 	return short, short != source
 }

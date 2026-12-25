@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -105,18 +106,18 @@ func TestApplyRecordsWhatItWasApprovedFor(t *testing.T) {
 		got[0].PlanDigest != rep.Transaction.PlanDigest || !regexp.MustCompile(`^hmac-sha256:[0-9a-f]{64}$`).MatchString(got[0].Fetched) {
 		t.Errorf("the journal says %+v", got)
 	}
-	shortened, _, _ := strings.Cut(source, "?")
+	// The source is quoted and whole: it has no user, and of its query only
+	// the ref that was asked for, which is kept.
 	for _, line := range []string{
 		"tfbraid:   no digest was given (-auto-approve); the digest of the plan is " + rep.Transaction.PlanDigest + "\n",
-		"tfbraid:   module m from " + shortened + "\n",
-		"tfbraid:   (a source is printed without the user and without what follows a question mark",
+		"tfbraid:   module \"m\" from " + strconv.Quote(source) + "\n",
 	} {
 		if !strings.Contains(log.String(), line) {
 			t.Errorf("the log lacks %q:\n%s", line, log.String())
 		}
 	}
-	if strings.Contains(log.String(), "ref=main") {
-		t.Errorf("the log has the query of a source:\n%s", log.String())
+	if !strings.Contains(source, "?ref=") || strings.Contains(log.String(), sourceCut) {
+		t.Errorf("the source %s, of which nothing is cut:\n%s", source, log.String())
 	}
 
 	// A rollback is an apply, and says the same of itself.
@@ -182,16 +183,31 @@ func TestApplyNeedsItsApprovalOnRecord(t *testing.T) {
 // neither the user information of a URL nor what follows its question mark.
 func TestLogOfAnApprovalHasNoCredential(t *testing.T) {
 	for source, want := range map[string]string{
-		"git::https://user:tok3n@example.invalid/org/mod.git?ref=v1&token=s3cr3t":                          "git::https://example.invalid/org/mod.git",
-		"https://oauth2:tok3n@example.invalid/a.zip":                                                       "https://example.invalid/a.zip",
-		"tok3n@github.com:org/repo.git":                                                                    "github.com:org/repo.git",
-		"git::ssh://tok3n@example.invalid/org/repo.git//modules/x?ref=main":                                "git::ssh://example.invalid/org/repo.git//modules/x",
+		"git::https://user:tok3n@example.invalid/org/mod.git?ref=v1&token=s3cr3t": "git::https://example.invalid/org/mod.git?ref=v1",
+		"https://oauth2:tok3n@example.invalid/a.zip":                              "https://example.invalid/a.zip",
+		// A password with an "@" of its own: the last one ends the user
+		// information, as a URL is read.
+		"git::https://user:p@ss-s3cr3t@example.invalid/repo.git": "git::https://example.invalid/repo.git",
+		"hg::http://user:s3cr3t@example.invalid/repo":            "hg::http://example.invalid/repo",
+		// Without a password, and the form of scp.
+		"git::ssh://git@example.invalid/org/repo.git//modules/x?ref=main": "git::ssh://example.invalid/org/repo.git//modules/x?ref=main",
+		"git@github.com:org/repo.git":                                     "github.com:org/repo.git",
+		"git::tok3n@github.com:org/repo.git?ref=v2.0.1":                   "git::github.com:org/repo.git?ref=v2.0.1",
+		// An "@" of the path is no user.
+		"git::https://example.invalid/org/repo.git//sub@dir/x?ref=a": "git::https://example.invalid/org/repo.git//sub@dir/x?ref=a",
+		// Of a query only ref, and only one that looks like a ref.
 		"s3::https://s3.amazonaws.com/bucket/mod.zip?aws_access_key_id=AKIA1&aws_access_key_secret=s3cr3t": "s3::https://s3.amazonaws.com/bucket/mod.zip",
+		"git::https://example.invalid/mod.git?sshkey=s3cr3t&ref=0123abc":                                   "git::https://example.invalid/mod.git?ref=0123abc",
+		"git::https://example.invalid/mod.git?ref=s3cr3t%20x":                                              "git::https://example.invalid/mod.git",
+		"git::https://example.invalid/mod.git?ref=a b":                                                     "git::https://example.invalid/mod.git",
+		"git::https://example.invalid/mod.git?xref=s3cr3t":                                                 "git::https://example.invalid/mod.git",
+		"git::https://example.invalid/repo.git#frag-s3cr3t":                                                "git::https://example.invalid/repo.git",
 		"registry.terraform.io/acme/net/aws":                                                               "registry.terraform.io/acme/net/aws",
 		"git::https://example.invalid/org/mod.git":                                                         "git::https://example.invalid/org/mod.git",
+		"git::https://example.invalid/org/mod.git?ref=v1.2.3":                                              "git::https://example.invalid/org/mod.git?ref=v1.2.3",
 	} {
 		got, cut := withoutCredentials(source)
-		if got != want || cut != (got != source) {
+		if got != want || cut != (got != source) || strings.Contains(got, "s3cr3t") || strings.Contains(got, "tok3n") {
 			t.Errorf("%s: %q (shortened %t), want %q", source, got, cut, want)
 		}
 	}
@@ -200,29 +216,42 @@ func TestLogOfAnApprovalHasNoCredential(t *testing.T) {
 	p := &prepared{
 		shared: &engine.Dir{Kind: engine.OpenTofu, Version: version.Must(version.NewVersion("1.13.11"))},
 		fetchedBy: fetchedSet{
-			providers: [][2]string{{"registry.opentofu.org/hashicorp/aws", "6.1.0"}},
+			providers: [][2]string{{"registry.opentofu.org/hashicorp/aws", "6.1.0"}, {"example.invalid/x/y\ntfbraid: forged", "1.0.0\u202e"}},
 			modules: []fetchedModule{
 				{Key: "net", Source: "registry.terraform.io/acme/net/aws", Version: "1.2.3"},
 				{Key: "priv", Source: "git::https://user:tok3n@example.invalid/org/mod.git?ref=v1&token=s3cr3t"},
+				// Names that try to write lines of their own.
+				{Key: "k\ntfbraid: forged", Source: "git::https://example.invalid/mo d\u2028tfbraid:   head commit 0000, tree 0000", Version: "1\r2"},
 			},
 		},
 	}
 	opt.logApproval("TX1", "applying", approval{By: "digest", Base: "b", Head: "h", Tree: "t", PlanDigest: "sha256:p"}, "sha256:p", p)
 	for _, line := range []string{
 		"tfbraid:   engine opentofu 1.13.11\n",
-		"tfbraid:   provider registry.opentofu.org/hashicorp/aws 6.1.0\n",
-		"tfbraid:   module net from registry.terraform.io/acme/net/aws, version 1.2.3\n",
-		"tfbraid:   module priv from git::https://example.invalid/org/mod.git\n",
-		"tfbraid:   (a source is printed without the user and without what follows a question mark: either can hold a credential)\n",
+		`tfbraid:   provider "registry.opentofu.org/hashicorp/aws", version "6.1.0"` + "\n",
+		`tfbraid:   provider "example.invalid/x/y\ntfbraid: forged", version "1.0.0\u202e"` + "\n",
+		`tfbraid:   module "net" from "registry.terraform.io/acme/net/aws", version "1.2.3"` + "\n",
+		`tfbraid:   module "priv" from "git::https://example.invalid/org/mod.git?ref=v1"` + "\n",
+		`tfbraid:   module "k\ntfbraid: forged" from "git::https://example.invalid/mo d\u2028tfbraid:   head commit 0000, tree 0000", version "1\r2"` + "\n",
+		"tfbraid:   (" + sourceCut + ")\n",
 	} {
 		if !strings.Contains(log.String(), line) {
 			t.Errorf("the log lacks %q:\n%s", line, log.String())
 		}
 	}
-	for _, secret := range []string{"tok3n", "s3cr3t", "user:", "ref=v1"} {
+	for _, secret := range []string{"tok3n", "s3cr3t", "user:"} {
 		if strings.Contains(log.String(), secret) {
 			t.Errorf("the log has %q:\n%s", secret, log.String())
 		}
+	}
+	// Every line of the block is a line of tfbraid: no name made one.
+	for line := range strings.Lines(log.String()) {
+		if !strings.HasPrefix(line, "tfbraid: applying as transaction TX1:") && !strings.HasPrefix(line, "tfbraid:   ") {
+			t.Errorf("a line that the block did not write: %q", line)
+		}
+	}
+	if n := strings.Count(log.String(), "\n"); n != 11 {
+		t.Errorf("%d lines:\n%s", n, log.String())
 	}
 	// The record of the journal has the keyed digest that the plan digest
 	// covers, and nothing of the sources.

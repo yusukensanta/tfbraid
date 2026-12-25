@@ -53,7 +53,8 @@ func (u unsupported) logLine() string {
 
 func (u unsupported) Error() string {
 	if u.file != "" {
-		return "not supported: " + u.what + ": " + u.file
+		// Quoted: the name is one that a commit chose.
+		return "not supported: " + u.what + ": " + strconv.Quote(u.file)
 	}
 	return "not supported: " + u.what
 }

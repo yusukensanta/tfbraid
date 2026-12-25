@@ -25,6 +25,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/verify"
@@ -175,9 +176,12 @@ func (opt PlanOptions) now() time.Time {
 	return time.Now()
 }
 
+// A message is one line that begins with "tfbraid: ". What an engine printed
+// comes in an error, and its lines follow behind a mark of their own; a name
+// that a change chose stays on the line (package logline).
 func (opt PlanOptions) logf(format string, args ...any) {
 	if opt.Log != nil {
-		fmt.Fprintf(opt.Log, "tfbraid: "+format+"\n", args...)
+		logline.Printf(opt.Log, "tfbraid: ", format, args...)
 	}
 }
 

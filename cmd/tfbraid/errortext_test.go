@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yusukensanta/tfbraid/internal/logline"
 )
 
 // A command that ends with an error prints the error on standard error as it
@@ -77,5 +79,14 @@ git commit -q -a -m change`
 	}
 	if !strings.Contains(stderr.String(), "s3cr3t-0f-the-test") {
 		t.Errorf("standard error does not have what the engine printed:\n%s", stderr.String())
+	}
+	// There, a line is either one of tfbraid, which begins with its name, or
+	// text that tfbraid passes on, which begins with the mark of that; and
+	// what the engine printed is of the second kind.
+	for line := range strings.Lines(stderr.String()) {
+		own, passed := strings.HasPrefix(line, "tfbraid: ") || strings.HasPrefix(line, "tfbraid plan: "), strings.HasPrefix(line, logline.Passed)
+		if own == passed || (own && (strings.Contains(line, "s3cr3t") || strings.Contains(line, "Invalid function argument"))) {
+			t.Errorf("a line of standard error that is neither, or of the engine under the name of tfbraid: %q", line)
+		}
 	}
 }
