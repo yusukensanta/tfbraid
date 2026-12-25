@@ -227,7 +227,10 @@ func TestCommandLine(t *testing.T) {
 	}
 	env := strings.Join(got.Env, "\n")
 	if strings.Contains(env, "TF_DATA_DIR") || !strings.Contains(env, "TF_WORKSPACE=prod") || !strings.Contains(env, "TF_INPUT=0") {
-		t.Errorf("env = %s", env)
+		// Only the engine's own variables: the rest of the environment of a
+		// job has no place in its log.
+		own := slices.DeleteFunc(slices.Clone(got.Env), func(v string) bool { return !strings.HasPrefix(v, "TF_") })
+		t.Errorf("env = %q", own)
 	}
 }
 
