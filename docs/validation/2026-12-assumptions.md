@@ -561,6 +561,28 @@ of a person; engines other than the two above for these cases; the tests of
 the check of a merged head reads from it, the commit position and what a
 rollback reverts, was read in the code for both stores and not run on S3.
 
+## The release v0.2.3
+
+25 December 2026, the tag `v0.2.3` on commit 0ca28d4, made by the workflow
+`tag`. Before it: `verify.yml` passed in every job on that commit (run
+51772384916), and the workflow without `publish` changed nothing (run
+51773982594). With `publish` it made the tag and started one release run,
+which passed (runs 51774050256 and 51774074785).
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.2.3` print `tfbraid v0.2.3`; the image tags `0.2.3`, `0.2`,
+and `latest` name one image for linux/amd64 and linux/arm64, and `0.2.2` still
+names the image of v0.2.2; GitHub has an attestation for the archive for Linux
+on amd64 and for the image; the notes are `docs/releases/v0.2.3.md`.
+
+The action pinned to the release (job `action-release`, run 51775880252)
+installed the verified binary of v0.2.3 and made the plan, on a Linux and on a
+macOS runner.
+
+Not checked: what the lines above leave out, as for the releases before; and
+the list under "The checks before v0.2.3".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
