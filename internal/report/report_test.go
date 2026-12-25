@@ -472,3 +472,50 @@ func TestMarkdown(t *testing.T) {
 		t.Error(failed)
 	}
 }
+
+// A run of reconcile that found resources in the state in another form than
+// their provider reads them: the report has their number apart from what
+// drifted, and says so for people. A report without the number, as versions
+// before it wrote them, is valid as well.
+func TestRepresentationOnlyInTheReport(t *testing.T) {
+	r := reconciled()
+	if md := r.Markdown(); strings.Contains(md, "another form") {
+		t.Errorf("a run that found none says so:\n%s", md)
+	}
+	r.Reconciliation.RepresentationOnly = 3
+	doc, err := json.Marshal(r)
+	if err != nil || !strings.Contains(string(doc), `"representation_only":3`) {
+		t.Fatalf("%s, %v", doc, err)
+	}
+	if err := validate(t, doc); err != nil {
+		t.Error(err)
+	}
+	// It is not among what drifted: the sentence about that is as before.
+	md := r.Markdown()
+	for _, want := range []string{
+		"Compared 12 resources at log position 9: 1 were not in the state as they really are (1 repaired), 2 differ from the configuration, 1 were left alone",
+		"\n3 more were in the state in another form than the provider reads them, a null value against an empty collection. " +
+			"Nobody changed them; the state is up to date there now.\n",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q in:\n%s", want, md)
+		}
+	}
+	r.Reconciliation.DryRun = true
+	if md := r.Markdown(); !strings.Contains(md, "Nobody changed them.\n") || strings.Contains(md, "up to date there now") {
+		t.Errorf("a dry run:\n%s", md)
+	}
+
+	without := bytes.Replace(doc, []byte(`"representation_only":3,`), nil, 1)
+	if bytes.Equal(without, doc) {
+		t.Fatalf("the report has the number in another place than the test assumes: %s", doc)
+	}
+	if err := validate(t, without); err != nil {
+		t.Errorf("a report without the number: %v", err)
+	}
+	r.Reconciliation.RepresentationOnly = -1
+	doc, _ = json.Marshal(r)
+	if validate(t, doc) == nil {
+		t.Error("a negative number was accepted")
+	}
+}

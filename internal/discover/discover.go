@@ -65,6 +65,11 @@ type Result struct {
 	// Drift are the addresses in range whose real object differs from the
 	// state.
 	Drift []string
+	// RepresentationOnly are those of Drift at which nobody changed the
+	// object: the state has a null value where the provider reads an empty
+	// collection, or the other way round (RepresentationOnly). A plan must be
+	// made from what was read all the same, so they are in Drift.
+	RepresentationOnly []string
 	// Unforeseen are the addresses that the plan with refresh changes and the
 	// head plan without refresh does not: something that the plans read has
 	// changed since they were made.
@@ -106,6 +111,8 @@ type Input struct {
 	// found to differ from the state, before the plans were made again from
 	// what was read (DESIGN.md 13.1 step 5). The base plan then has the change
 	// that brings such an object back, and it is a "drift" write all the same.
+	// An address whose difference was one of representation only is among them
+	// only if that round had a write there that came from reading the object.
 	Drifted []string
 	// Policy says which real objects a type touches (DESIGN.md 13.4). It must
 	// come from the base commit, never from the change. Nil has no rules: a
@@ -388,6 +395,7 @@ func Footprint(in Input) (Result, error) {
 		}
 		slices.Sort(res.Drift)
 		res.Drift = slices.Compact(res.Drift)
+		res.RepresentationOnly = RepresentationOnlyAddresses(in.Final.ResourceDrift)
 		slices.Sort(res.Unforeseen)
 		res.Unforeseen = slices.Compact(res.Unforeseen)
 	}
@@ -569,7 +577,8 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 // real object differs from the state and which the footprint names, for reading
 // or for writing, and those with a change that only the plan with refresh has.
 // What these plans gave may then be incomplete, because another resource can
-// change with the new values.
+// change with the new values. A difference of representation only counts like
+// any other here: a configuration can tell null from an empty collection.
 //
 // An object that differs but that the footprint does not name was not read to
 // make the plan. It is not returned: reconciliation deals with it (13.9).

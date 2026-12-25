@@ -143,7 +143,7 @@ jobs:
         run: |
           {
             echo '```'
-            grep -E '^(== |FAILED|OBSERVED|All end-to-end)' "$RUNNER_TEMP/trial.log" || echo "the test did not start"
+            grep -E '^(== |FAILED|NOTE|All end-to-end)' "$RUNNER_TEMP/trial.log" || echo "the test did not start"
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
       # The test removes what it made when it ends. This is for a run that was

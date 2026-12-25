@@ -62,7 +62,11 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    tfbraid plans again and applies only if the digest is the same. It reserves
    what the change writes and reads, applies in a private copy, and merges only
    what it wrote into the shared state, with what its plan read again of data
-   sources. `-wait` queues instead of giving up.
+   sources. `-wait` queues instead of giving up. An apply that is still
+   blocked when its wait is over ends with 3 and the result `blocked`; its
+   report gives the transaction the status `ABORTED`, because it reserved
+   nothing and nothing waits any more, or `PARTIAL` if it was the retry of a
+   transaction that had applied a part.
 
 3. **Merge** the pull request. Until then the change is applied but not on the
    base branch, so tfbraid keeps the reservation: any plan from the base branch
@@ -728,6 +732,19 @@ state changes when a transaction is applied.
   is reserved or applied. Stop what changes them, then plan again.
 - A resource that was changed outside and that no plan depends on is not
   reported.
+- A resource that nobody changed can still read back in another form than the
+  state has it: with many providers, tags that were never set are null in the
+  state after the creation and an empty map when they are read. tfbraid plans
+  again from what it read, because a configuration can tell the two apart, and
+  does not report it: such a resource is not in the note `DRIFT_IN_RANGE` of a
+  plan that is `ok`, and a line of the log says how many were read again. If
+  someone does change it while tfbraid plans, between the two times that it is
+  read, the note names it. The refusal after three rounds names every resource
+  that was still out of date, of either kind. The shared state keeps its form
+  until a run of `tfbraid reconcile` without `-dry-run` has brought the
+  resource up to date, which it does not do while a transaction holds it, or
+  until a change writes the resource; until then each plan that depends on it
+  is made twice. Only null against an empty list or map counts as this.
 
 ### Provisioners and external programs
 
@@ -1069,6 +1086,20 @@ compares three things:
   the resource again and writes what it read to the state. It reserves the
   address for that like any transaction, and it changes no resource, so this
   needs no approval.
+
+  Where the state only has a resource in another form than its provider reads
+  it, null where the provider reads an empty list or map, nobody changed
+  anything. Reconcile brings the state up to date there in the same way and
+  does not call it drift: no `STATE_DRIFT`, no cause, and nothing in the counts
+  of what drifted. The report has how many there were
+  (`reconciliation.representation_only`), and a line of the log says it. A run
+  that finds nothing else ends `ok`. Such a resource can be in `CONFIG_DRIFT`
+  as well, with a cause, if the configuration wants it otherwise.
+
+  Reconcile reads a resource twice, once to compare and once to write the
+  state, and it goes by what it wrote: a resource that someone changed or
+  deleted between the two is `STATE_DRIFT` like any other. A dry run reads
+  once and goes by that.
 - **A resource is not as the configuration wants it** (`CONFIG_DRIFT`).
   Repairing that changes infrastructure, so reconcile reports it, and the exit
   code is 4. There are two ways out, and the report names both as next
@@ -1118,7 +1149,9 @@ Each run records how far it compared the log, so that the next one knows which
 transactions are new, and what it found: how many resources it compared, how
 many differed in which way, and which transactions it put differences down
 to. `-dry-run` reports and does nothing else: no reservation, no write to the
-state or the outputs, no record; any difference then gives exit code 4.
+state or the outputs, no record; any difference then gives exit code 4. A
+state that only has resources in another form than they are read is no
+difference: a dry run counts them and ends with exit code 0.
 `-json` prints the report ([example](spec/examples/reconcile.json)), and
 `-markdown file` writes it for people. `-base`, `-dir`, `-engine`,
 `-coordinator`, and `-input` are as for a plan; `-base` is `HEAD` by default.
@@ -1211,7 +1244,11 @@ What to know when you read the numbers:
 - Applies are counted from the version of tfbraid on that records them.
 - The drift repair rate says nothing without `tfbraid reconcile` on a schedule.
   `not_reconciled` is how many of the landed transactions no run has looked at
-  yet. The cause that reconcile names is the likely one.
+  yet. The cause that reconcile names is the likely one. A resource that only
+  reads back in another form than the state had it, null against an empty list
+  or map, has no cause and does not count against the transaction that wrote
+  it. Versions before this one put such a resource down to `outside` or to
+  that transaction, and the records of their runs stay as they are.
 
 `-since` takes hours, minutes, and days (`d`). `-coordinator` and `-dir` are as
 for `tfbraid status`. Export only reads, so with S3 read access to the

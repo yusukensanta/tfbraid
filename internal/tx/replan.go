@@ -13,6 +13,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
 // maxRounds is how often a change is planned in all when the plans turn out to
@@ -29,22 +30,38 @@ type planner struct {
 	base, head *engine.Dir
 }
 
+// readings is what the rounds of planning learned when they read the real
+// objects.
+type readings struct {
+	// read are the addresses whose real object a round found changed and whose
+	// values the plan depended on in that round: those of the finding
+	// DRIFT_IN_RANGE.
+	read []string
+	// changed are all that any round found changed, whether the plan depends
+	// on them or not. form are all whose object a round found in the state in
+	// another form than the provider reads it, a null value against an empty
+	// collection (discover.RepresentationOnly). An address can be in both:
+	// then it was changed.
+	changed, form []string
+	// stale is empty unless the last round allowed was out of date, too: then
+	// what was found must not be used.
+	stale []string
+}
+
 // rounds runs steps 2 to 5 of DESIGN.md 13.1. in has the plans of base and head
 // without refresh; rounds computes what differs, plans that with refresh, and
 // derives the footprint. If the refresh shows that the plans without refresh
 // read values that are out of date, it brings the private state up to what the
-// real objects are and starts again from the two plans.
-//
-// read are the addresses whose real object a round found changed and whose
-// values the plan depends on. stale is empty unless the last round allowed was
-// out of date, too: then found must not be used.
-func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discover.Result, read, stale []string, err error) {
+// real objects are and starts again from the two plans. That holds for a
+// difference of representation only as well: a configuration can tell null
+// from an empty collection.
+func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discover.Result, got readings, err error) {
 	logf := pl.opt.logf
 	final := filepath.Join(pl.tmp, "final.plan")
 	var targets, own []string // of the rounds so far
 	for round := 1; ; round++ {
 		if in.Delta, err = discover.Diff(*in); err != nil {
-			return found, nil, nil, err
+			return found, readings{}, err
 		}
 		// A repeat never drops a target. When the refreshed state makes the
 		// base plan change a resource, what reads it can be planned with a
@@ -68,41 +85,91 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 			in.Final, err = pl.plan(ctx, pl.head, final, engine.PlanOptions{Refresh: true, Targets: in.Delta.Targets})
 		}
 		if err != nil {
-			return found, nil, nil, err
+			return found, readings{}, err
 		}
 		if found, err = discover.Footprint(*in); err != nil {
-			return found, nil, nil, err
+			return found, readings{}, err
 		}
 		var now []string
 		if now, err = discover.Stale(found); err != nil {
-			return found, nil, nil, err
+			return found, readings{}, err
 		}
+		form := func(a string) bool { return slices.Contains(found.RepresentationOnly, a) }
+		got.form = union(got.form, found.RepresentationOnly)
+		got.changed = union(got.changed, filter(found.Drift, func(a string) bool { return !form(a) }))
+		// What makes this round out of date, by what the engine said of it.
+		var changed, same, appeared []string
 		for _, address := range now {
-			// The others change only in the plan with refresh, and are
-			// among its writes.
-			if slices.Contains(found.Drift, address) {
-				read = union(read, []string{address})
+			switch {
+			case !slices.Contains(found.Drift, address):
+				// It changes only in the plan with refresh, and is among
+				// its writes.
+				appeared = append(appeared, address)
+			case form(address):
+				same = append(same, address)
+			default:
+				changed = append(changed, address)
 			}
 		}
+		got.read = union(got.read, changed)
 		if len(now) == 0 || in.Delta.Exclusive != "" {
 			// In line. A change that needs the whole state is in line as it
 			// is: its plan with refresh covers every resource, and nothing
 			// that it could have missed is outside its footprint.
-			return found, read, nil, nil
+			return found, got, nil
 		}
 		if round == maxRounds {
-			return found, read, now, nil
+			got.stale = now
+			return found, got, nil
 		}
-		logf("%d resources that the plan depends on were changed outside tfbraid: planning again from what they are now (round %d of %d)",
-			len(now), round+1, maxRounds)
-		if err := pl.refresh(ctx, in.Delta.Targets); err != nil {
-			return found, nil, nil, err
+		// Each line says what the engine said, and no more. A write that only
+		// the plan with refresh has can follow from an object that was changed
+		// outside, from one that reads back in another form, or from a data
+		// source: it is not said to be changed outside.
+		if len(changed) > 0 {
+			logf("%d resources that the plan depends on were changed outside tfbraid: planning again from what they are now (round %d of %d)",
+				len(changed), round+1, maxRounds)
 		}
-		in.Drifted = union(in.Drifted, found.Drift)
+		if len(same) > 0 {
+			logf("%d resources that the plan depends on read back in another form than the state has them, a null value against an empty collection, "+
+				"which a configuration can tell apart: planning again from what is read now (round %d of %d)", len(same), round+1, maxRounds)
+		}
+		if len(appeared) > 0 {
+			logf("%d resources change only in the plan that read the real objects: planning again from what is read now (round %d of %d)",
+				len(appeared), round+1, maxRounds)
+		}
+		// The refresh reads the objects a second time. One that the plan found
+		// in another form only can have been changed in between: the next
+		// round finds the private state in line with it and lists nothing, so
+		// this is where it is seen.
+		var late []string
+		if late, err = pl.refresh(ctx, in.Delta.Targets, found.RepresentationOnly); err != nil {
+			return found, readings{}, err
+		}
+		if len(late) > 0 {
+			logf("%d resources that read back in another form only were changed outside tfbraid before they were read again", len(late))
+			got.changed = union(got.changed, late)
+			got.read = union(got.read, filter(late, func(a string) bool { return slices.Contains(same, a) }))
+		}
+		in.Drifted = union(in.Drifted, union(broughtBack(found), late))
 		if err := pl.withoutRefresh(ctx, in); err != nil {
-			return found, nil, nil, err
+			return found, readings{}, err
 		}
 	}
+}
+
+// broughtBack returns the addresses of a round at which a write of a later
+// round keeps the label "drift" (discover.Input, "Drifted"): where the real
+// object was found changed. Where the difference was one of representation
+// only, the address is among them only if this round has a write there that
+// came from reading the object, as with a provider that plans a change for
+// such a difference. A write that the base branch had planned before stays
+// "pending": nothing about the object brought it.
+func broughtBack(found discover.Result) []string {
+	return filter(found.Drift, func(a string) bool {
+		return !slices.Contains(found.RepresentationOnly, a) ||
+			slices.ContainsFunc(found.Writes, func(w discover.Write) bool { return w.Address == a && w.Origin == "drift" })
+	})
 }
 
 // refresh writes what the real objects at the targets, and at what these
@@ -113,21 +180,38 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 // The real objects are read once, in the head workspace, and base gets a copy
 // of the result: the two plans must start from one state (3.1), and the base
 // configuration may lack a target.
-func (pl planner) refresh(ctx context.Context, targets []string) error {
+//
+// form are the addresses at which that plan found a difference of
+// representation only. refresh returns those of them at which the state after
+// the refresh is not what it was before, null and empty collections apart: the
+// object was changed, or is gone, since the plan read it.
+func (pl planner) refresh(ctx context.Context, targets, form []string) (changed []string, err error) {
+	file := statePath(pl.head.Path, pl.workspace)
+	var before []byte
+	if len(form) > 0 {
+		if before, err = os.ReadFile(file); err != nil {
+			return nil, err // the plan found objects in it
+		}
+	}
 	if err := pl.head.Refresh(ctx, targets); err != nil {
-		return fmt.Errorf("read the real resources: %w", err)
+		return nil, fmt.Errorf("read the real resources: %w", err)
 	}
-	if pl.base == nil {
-		return nil
-	}
-	state, err := os.ReadFile(statePath(pl.head.Path, pl.workspace))
+	after, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil // nothing was ever applied, so there was nothing to read
+		return nil, nil // nothing was ever applied, so there was nothing to read
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return os.WriteFile(statePath(pl.base.Path, pl.workspace), state, 0o600)
+	if len(form) > 0 {
+		if changed, err = state.Changed(before, after, form, discover.SameButEmpty); err != nil {
+			return nil, err
+		}
+	}
+	if pl.base == nil {
+		return changed, nil
+	}
+	return changed, os.WriteFile(statePath(pl.base.Path, pl.workspace), after, 0o600)
 }
 
 // withoutRefresh makes the plans of base and head again, from the private

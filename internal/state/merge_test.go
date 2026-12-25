@@ -500,3 +500,130 @@ func TestWithoutData(t *testing.T) {
 		t.Errorf("into no state: %s", got)
 	}
 }
+
+// Changed says what a refresh found changed: the objects of an address in two
+// states, compared by a rule for their attributes.
+func TestChanged(t *testing.T) {
+	// nullIsEmpty is the rule of discover.SameButEmpty for flat attributes.
+	var nullIsEmpty func(a, b any) bool
+	empty := func(v any) bool {
+		switch v := v.(type) {
+		case nil:
+			return true
+		case map[string]any:
+			return len(v) == 0
+		case []any:
+			return len(v) == 0
+		}
+		return false
+	}
+	nullIsEmpty = func(a, b any) bool {
+		x, isMap := a.(map[string]any)
+		y, alsoMap := b.(map[string]any)
+		if empty(a) && empty(b) {
+			return (a == nil || b == nil) || isMap == alsoMap
+		}
+		if !isMap || !alsoMap {
+			return reflect.DeepEqual(a, b)
+		}
+		if len(x) != len(y) {
+			return false
+		}
+		for k, v := range x {
+			if w, ok := y[k]; !ok || !nullIsEmpty(v, w) {
+				return false
+			}
+		}
+		return true
+	}
+	file := func(resources string) []byte {
+		return []byte(`{"version": 4, "serial": 3, "lineage": "l", "resources": [` + resources + `]}`)
+	}
+	res := func(name, instances string) string {
+		return `{"mode": "managed", "type": "t", "name": "` + name + `", "provider": "p", "instances": [` + instances + `]}`
+	}
+	const null = `{"schema_version": 0, "attributes": {"id": "1", "n": 9007199254740993, "tags": null, "tags_all": {}}, "sensitive_attributes": [], "private": "cA==", "dependencies": ["t.x"]}`
+	for name, tt := range map[string]struct {
+		before, after string
+		changed       bool
+	}{
+		"the same":                     {res("a", null), res("a", null), false},
+		"null and an empty map":        {res("a", null), res("a", strings.Replace(null, `"tags": null`, `"tags": {}`, 1)), false},
+		"an empty map and null":        {res("a", null), res("a", strings.Replace(null, `"tags_all": {}`, `"tags_all": null`, 1)), false},
+		"a tag was set":                {res("a", null), res("a", strings.Replace(null, `"tags": null`, `"tags": {"k": "v"}`, 1)), true},
+		"another value beside it":      {res("a", null), res("a", strings.NewReplacer(`"tags": null`, `"tags": {}`, `"id": "1"`, `"id": "2"`).Replace(null)), true},
+		"a large number, off by one":   {res("a", null), res("a", strings.Replace(null, "9007199254740993", "9007199254740992", 1)), true},
+		"an attribute less":            {res("a", null), res("a", strings.Replace(null, `"tags": null, `, ``, 1)), true},
+		"the object is gone":           {res("a", null), ``, true},
+		"the resource has no instance": {res("a", null), res("a", ``), true},
+		"there was none before":        {``, res("a", null), true},
+		"neither state has it":         {res("b", null), res("b", null), true},
+		"no attributes":                {res("a", `{"schema_version": 0}`), res("a", `{"schema_version": 0}`), true},
+		// What the configuration decides is not the object.
+		"other dependencies":    {res("a", null), res("a", strings.Replace(null, `["t.x"]`, `["t.y", "t.x"]`, 1)), false},
+		"other sensitive paths": {res("a", null), res("a", strings.Replace(null, `"sensitive_attributes": []`, `"sensitive_attributes": [[{"type": "get_attr", "value": "tags"}]]`, 1)), false},
+		"create before destroy": {res("a", null), res("a", strings.Replace(null, `"private"`, `"create_before_destroy": true, "private"`, 1)), false},
+		// Everything else is.
+		"other private data":     {res("a", null), res("a", strings.Replace(null, `"cA=="`, `"cQ=="`, 1)), true},
+		"another schema version": {res("a", null), res("a", strings.Replace(null, `"schema_version": 0`, `"schema_version": 1`, 1)), true},
+		"marked as failed":       {res("a", null), res("a", strings.Replace(null, `"private"`, `"status": "tainted", "private"`, 1)), true},
+		"another identity":       {res("a", strings.Replace(null, `"private"`, `"identity": {"id": "1"}, "private"`, 1)), res("a", strings.Replace(null, `"private"`, `"identity": {"id": "2"}, "private"`, 1)), true},
+		// A deposed object is one more object of the address.
+		"a deposed object beside it, the same": {
+			res("a", null+`, `+strings.Replace(null, `"private"`, `"deposed": "ab12", "private"`, 1)),
+			res("a", strings.Replace(null, `"tags": null`, `"tags": {}`, 1)+`, `+strings.Replace(null, `"private"`, `"deposed": "ab12", "private"`, 1)), false,
+		},
+		"the deposed object changed": {
+			res("a", null+`, `+strings.Replace(null, `"private"`, `"deposed": "ab12", "private"`, 1)),
+			res("a", null+`, `+strings.NewReplacer(`"private"`, `"deposed": "ab12", "private"`, `"id": "1"`, `"id": "0"`).Replace(null)), true,
+		},
+		"the deposed object is gone": {res("a", null+`, `+strings.Replace(null, `"private"`, `"deposed": "ab12", "private"`, 1)), res("a", null), true},
+		"a deposed object under another key": {
+			res("a", null+`, `+strings.Replace(null, `"private"`, `"deposed": "ab12", "private"`, 1)),
+			res("a", null+`, `+strings.Replace(null, `"private"`, `"deposed": "cd34", "private"`, 1)), true,
+		},
+		"the current object became the deposed one": {res("a", null), res("a", strings.Replace(null, `"private"`, `"deposed": "ab12", "private"`, 1)), true},
+		"two objects under one key":                 {res("a", null+`, `+null), res("a", null+`, `+null), true},
+		// A value without a fixed type: the state writes its null plainly and
+		// anything else as value and type. Nothing is done about it.
+		"a null without a type and an empty object": {
+			res("a", `{"attributes": {"id": "1", "output": null}}`),
+			res("a", `{"attributes": {"id": "1", "output": {"value": {}, "type": ["object", {}]}}}`), true,
+		},
+		"a null with a type and an empty map": {
+			res("a", `{"attributes": {"id": "1", "output": {"value": null, "type": ["map", "string"]}}}`),
+			res("a", `{"attributes": {"id": "1", "output": {"value": {}, "type": ["map", "string"]}}}`), false,
+		},
+		"another type of the same null": {
+			res("a", `{"attributes": {"id": "1", "output": {"value": null, "type": ["map", "string"]}}}`),
+			res("a", `{"attributes": {"id": "1", "output": {"value": null, "type": ["list", "string"]}}}`), true,
+		},
+	} {
+		got, err := Changed(file(tt.before), file(tt.after), []string{"t.a"}, nullIsEmpty)
+		if err != nil || (len(got) == 1) != tt.changed || len(got) > 1 {
+			t.Errorf("%s: changed %q, %v; want %v", name, got, err, tt.changed)
+		}
+	}
+
+	// Several instances of one resource, and a module: each address by itself,
+	// in the order asked.
+	set := strings.Replace(null, `"tags": null`, `"tags": {"k": "v"}`, 1)
+	keyed := func(key, object string) string {
+		return strings.Replace(object, `{"schema_version"`, `{"index_key": `+key+`, "schema_version"`, 1)
+	}
+	module := func(resource string) string {
+		return strings.Replace(resource, `{"mode"`, `{"module": "module.m", "mode"`, 1)
+	}
+	before := file(res("e", keyed(`"x"`, null)+`, `+keyed(`"y"`, null)+`, `+keyed(`0`, null)) + `, ` + module(res("e", null)))
+	after := file(res("e", keyed(`"x"`, null)+`, `+keyed(`"y"`, set)+`, `+keyed(`0`, strings.Replace(null, `"tags": null`, `"tags": {}`, 1))) + `, ` + module(res("e", set)))
+	got, err := Changed(before, after, []string{"module.m.t.e", `t.e["y"]`, `t.e["x"]`, "t.e[0]", "t.e"}, nullIsEmpty)
+	if want := []string{"module.m.t.e", `t.e["y"]`, "t.e"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("changed %q, %v; want %q", got, err, want)
+	}
+	if _, err := Changed([]byte("{"), after, []string{"t.a"}, nullIsEmpty); err == nil {
+		t.Error("a state that cannot be read was compared")
+	}
+	if got, err := Changed(nil, nil, []string{"t.a"}, nullIsEmpty); err != nil || !slices.Equal(got, []string{"t.a"}) {
+		t.Errorf("of two empty states: %q, %v", got, err)
+	}
+}

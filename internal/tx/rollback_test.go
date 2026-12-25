@@ -895,7 +895,7 @@ func TestRollbackWaitsForWhatIsInItsWay(t *testing.T) {
 	opt := f.rollbackOptions(x)
 	opt.Wait = 200 * time.Millisecond
 	rep := f.rollback(opt)
-	if rep.Result != report.Blocked || rep.Transaction.Status != "WAITING" || finding(rep, "CONFIG_SYMBOL").ConflictsWith[0].Tx != user.Transaction.ID ||
+	if rep.Result != report.Blocked || rep.Transaction.Status != "ABORTED" || finding(rep, "CONFIG_SYMBOL").ConflictsWith[0].Tx != user.Transaction.ID ||
 		finding(rep, "DEPENDENT_TX").Code != "" {
 		t.Fatalf("%+v %+v", rep, rep.Findings)
 	}

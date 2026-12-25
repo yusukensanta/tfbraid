@@ -1,0 +1,78 @@
+{
+  "address": "aws_sqs_queue.q",
+  "change": {
+    "actions": [
+      "update"
+    ],
+    "after": {
+      "arn": "arn:aws:sqs:us-east-1:123456789012:probe-q",
+      "content_based_deduplication": false,
+      "deduplication_scope": "",
+      "delay_seconds": 0,
+      "fifo_queue": false,
+      "fifo_throughput_limit": "",
+      "id": "http://127.0.0.1:5000/123456789012/probe-q",
+      "kms_data_key_reuse_period_seconds": 300,
+      "kms_master_key_id": "",
+      "max_message_size": 262144,
+      "message_retention_seconds": 345600,
+      "name": "probe-q",
+      "name_prefix": "",
+      "policy": "",
+      "receive_wait_time_seconds": 0,
+      "redrive_allow_policy": "",
+      "redrive_policy": "",
+      "region": "us-east-1",
+      "sqs_managed_sse_enabled": true,
+      "tags": {},
+      "tags_all": {},
+      "timeouts": null,
+      "url": "http://127.0.0.1:5000/123456789012/probe-q",
+      "visibility_timeout_seconds": 30
+    },
+    "after_identity": {
+      "url": "http://127.0.0.1:5000/123456789012/probe-q"
+    },
+    "after_sensitive": {
+      "tags": {},
+      "tags_all": {}
+    },
+    "after_unknown": {},
+    "before": {
+      "arn": "arn:aws:sqs:us-east-1:123456789012:probe-q",
+      "content_based_deduplication": false,
+      "deduplication_scope": "",
+      "delay_seconds": 0,
+      "fifo_queue": false,
+      "fifo_throughput_limit": "",
+      "id": "http://127.0.0.1:5000/123456789012/probe-q",
+      "kms_data_key_reuse_period_seconds": 300,
+      "kms_master_key_id": "",
+      "max_message_size": 262144,
+      "message_retention_seconds": 345600,
+      "name": "probe-q",
+      "name_prefix": "",
+      "policy": "",
+      "receive_wait_time_seconds": 0,
+      "redrive_allow_policy": "",
+      "redrive_policy": "",
+      "region": "us-east-1",
+      "sqs_managed_sse_enabled": true,
+      "tags": null,
+      "tags_all": {},
+      "timeouts": null,
+      "url": "http://127.0.0.1:5000/123456789012/probe-q",
+      "visibility_timeout_seconds": 30
+    },
+    "before_identity": {
+      "url": "http://127.0.0.1:5000/123456789012/probe-q"
+    },
+    "before_sensitive": {
+      "tags_all": {}
+    }
+  },
+  "mode": "managed",
+  "name": "q",
+  "provider_name": "registry.opentofu.org/hashicorp/aws",
+  "type": "aws_sqs_queue"
+}

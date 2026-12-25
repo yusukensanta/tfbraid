@@ -54,10 +54,11 @@ E2E_FULL=1 AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
 - a second clone that was not fetched: `STALE_BASE`, and the apply after the
   fetch.
 
-A line of the run that begins with `OBSERVED:` says that tfbraid did something
-with the provider that it should not, which is known and not fixed yet; the
-script has the details where it prints the line. `E2E_STRICT=1` makes each of
-them a failure.
+With the emulator, a queue or a topic reads back with `tags = {}` where its
+creation left null in the state. Nobody changed it, and the run fails if
+tfbraid reports it as drift: as `STATE_DRIFT` from reconcile, or as
+`DRIFT_IN_RANGE` from an apply. A line of the run that begins with `NOTE:` says
+how many such resources there were.
 
 The same flow runs on a real AWS account from the workflow `trial-aws`, which
 only a person starts and approves; [e2e/trial/](e2e/trial/README.md) says how

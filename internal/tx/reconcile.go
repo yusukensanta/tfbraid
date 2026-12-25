@@ -65,6 +65,9 @@ type ReconcileOptions struct {
 type fakeReality struct {
 	// drifted are addresses to treat as the resource_drift of the plan.
 	drifted []string
+	// form are addresses to treat as entries of resource_drift that differ in
+	// representation only (discover.RepresentationOnly).
+	form []string
 	// refreshed is called when the engine has read the real objects again,
 	// with the file of the private state, to put there what it would have
 	// found.
@@ -80,7 +83,12 @@ var reconcileActor = registry.Actor{Kind: "system", Name: "tfbraid reconcile"}
 //
 //   - Where the state differs from reality, it reserves the addresses, lets
 //     the engine read them again in a private workspace, and merges what was
-//     read into the shared state. No resource is changed.
+//     read into the shared state. No resource is changed. Where the two differ
+//     in representation only, a null value against an empty collection, it
+//     does the same and counts it apart: nobody changed anything there, so it
+//     is no drift and has no cause. What decides that is what the repair read
+//     and wrote, not what the plan saw before it: an object that was changed
+//     in between is drift like any other.
 //   - Where the configuration differs from reality, it only reports: that
 //     would change a resource, which is for a person or an agent to decide.
 //     With Apply, and the approval of an apply, it applies the base branch
@@ -226,10 +234,18 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	found := planDifferences(full)
+	// Of what the engine lists as drift, the addresses that nobody changed
+	// when the plan read them: the state has them in another form than the
+	// provider reads them.
+	form := discover.RepresentationOnlyAddresses(full.ResourceDrift)
 	if opt.fake != nil {
 		for _, a := range opt.fake.drifted {
 			found.add(a, true, false)
 		}
+		for _, a := range opt.fake.form {
+			found.add(a, true, false)
+		}
+		form = union(form, opt.fake.form)
 	}
 
 	// Leave out what is in flight: a transaction that holds an address has
@@ -248,7 +264,12 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	skipped := map[string][]report.TxRef{}
-	var compared, drifted, differing []string
+	// same are the addresses that the state has in another form than the
+	// provider reads them, and that nobody changed. The state is brought up to
+	// date there like at the drifted ones, and that is all they share. The
+	// plan says which they are for a dry run; for a run that reads the objects
+	// again, what it reads does (below).
+	var compared, drifted, same, differing []string
 	for _, a := range found.addresses() {
 		d := found[a]
 		holders, err := flying.holders(a)
@@ -260,7 +281,10 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		case len(holders) > 0:
 		default:
 			compared = append(compared, a)
-			if d.drift {
+			switch {
+			case d.drift && slices.Contains(form, a):
+				same = append(same, a)
+			case d.drift:
 				drifted = append(drifted, a)
 			}
 			if d.change {
@@ -271,14 +295,14 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	summary.Drifted = len(drifted)
 	// What the state had where something differs, for the cause: afterwards
 	// the state has what was read.
-	before, err := digestsBefore(ctx, c, snapshot, union(drifted, differing))
+	before, err := digestsBefore(ctx, c, snapshot, slices.Concat(drifted, same, differing))
 	if err != nil {
 		return rep, err
 	}
 
 	// State differs from reality: bring the state up to date.
 	var repaired []string
-	if len(drifted) > 0 && !opt.DryRun {
+	if len(drifted)+len(same) > 0 && !opt.DryRun {
 		w := &reconcileWorkspace{
 			shared: shared, private: priv, stateFile: statePath(root, workspace), tmp: tmp, snapshot: snapshot,
 			tx: registry.Tx{
@@ -286,7 +310,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 				Lineage: header.Lineage, BaseSerial: header.Serial, SnapshotSeq: seq, Engine: shared.String(),
 			},
 		}
-		refused, err := opt.repair(ctx, plan, w, drifted)
+		refused, err := opt.repair(ctx, plan, w, union(drifted, same))
 		// The transaction is shown even if it failed: the log has it.
 		if tx, ok := w.registered(ctx, c); ok {
 			rep.Transaction = &report.Transaction{
@@ -301,10 +325,34 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			skipped[a] = refs
 		}
 		settled := func(a string) bool { return refused[a] == nil }
+		// The plan read the objects, and the repair has read them a second
+		// time and written what it read. An object that was changed or deleted
+		// in between is in the state as it is now: that is drift, whatever the
+		// plan called it. So what was read is compared with what the state
+		// had, by the rule that the plan's entries were told apart with.
+		changed, err := state.Changed(snapshot, w.refreshed, filter(same, settled), discover.SameButEmpty)
+		if err != nil {
+			return rep, fmt.Errorf("the state is up to date, but what was read could not be compared with what it had: %w", err)
+		}
+		if len(changed) > 0 {
+			logf("%d resources that the plan found in another form only are not what the state had when they were read again: they are drift", len(changed))
+			drifted = union(drifted, changed)
+			same = filter(same, func(a string) bool { return !slices.Contains(changed, a) })
+			summary.Drifted += len(changed)
+		}
 		repaired = filter(drifted, settled)
 		compared, drifted, differing = filter(compared, settled), repaired, filter(differing, settled)
+		same = filter(same, settled)
 	}
 	summary.Checked, summary.Repaired, summary.ConfigDifferences, summary.Skipped = len(compared), len(repaired), len(differing), len(skipped)
+	if summary.RepresentationOnly = len(same); len(same) > 0 {
+		how := "It is up to date now"
+		if opt.DryRun {
+			how = "A run without -dry-run brings it up to date"
+		}
+		logf("the state had %d resources in another form than the provider reads them, a null value against an empty collection. "+
+			"%s. Nobody changed them: they are no drift", len(same), how)
+	}
 
 	// Config differs from reality: apply the base branch, if that was asked
 	// for. The state has what is real at these addresses by now.
@@ -331,7 +379,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 
 	// Outputs follow, as at a landing: after a repair, and whenever the plan
 	// showed one that is not as the state has it.
-	if !opt.DryRun && (len(repaired) > 0 || ended(repair) || outputsDiffer(full)) {
+	if !opt.DryRun && (len(repaired)+len(same) > 0 || ended(repair) || outputsDiffer(full)) {
 		opt.settleOutputs(ctx, plan, rep.BaseSHA, compared)
 	}
 
@@ -354,7 +402,9 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		if before == nil {
 			return nil
 		}
-		return &stateAt{digest: before[a], drift: found[a].drift}
+		// At an address of representation only the real object was as the
+		// state had it.
+		return &stateAt{digest: before[a], drift: found[a].drift && !slices.Contains(same, a)}
 	})
 	stateDrift := report.Finding{
 		Code:    "STATE_DRIFT",
@@ -877,6 +927,9 @@ type reconcileWorkspace struct {
 	snapshot        []byte
 	tx              registry.Tx
 	reserved        bool
+	// refreshed is the private state as the repair read it after the engine
+	// had read the real objects again: what was committed.
+	refreshed []byte
 }
 
 // registered returns the transaction of the repair as the log has it now.
@@ -984,6 +1037,7 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 		return refused, fmt.Errorf("the reservation was lost before the state was written: %w", err)
 	}
 	after := context.WithoutCancel(ctx)
+	w.refreshed = ours
 	if err := commit(after, w.shared, w.tmp, w.snapshot, ours, addresses); err != nil {
 		// No resource was changed, so there is nothing to recover: release.
 		// The next run compares again whatever the state has by then.

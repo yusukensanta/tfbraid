@@ -49,8 +49,7 @@ jobs:
   # the coordinator are in S3, as in real use.
   e2e:
     runs-on: ubuntu-latest
-    # The run took about 13 minutes before E2E_FULL added its steps; against
-    # moto on another machine those added about two thirds.
+    # The run takes about 21 minutes.
     timeout-minutes: 45
     services:
       moto:

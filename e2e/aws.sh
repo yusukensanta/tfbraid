@@ -84,13 +84,6 @@ expect() {
     fail "exit code $code, want $want: $*"
   fi
 }
-# observed <what>: tfbraid did something with the real provider that it should
-# not, which is known and has no fix yet. The run says so and goes on;
-# E2E_STRICT=1 makes it a failure.
-observed() {
-  echo "OBSERVED: $1"
-  [ -z "${E2E_STRICT:-}" ] || fail "$1"
-}
 # attribute <address> <name>: from the shared state.
 attribute() {
   "$engine" state pull | jq -r --arg a "$1" --arg n "$2" \
@@ -293,14 +286,23 @@ step "reconcile finds state, configuration, and resources in agreement"
 expect 0 "$tfbraid" reconcile -json
 [ "$(jq -r '.reconciliation | "\(.config_differences) \(.skipped) \(.recorded)"' "$work/out")" = "0 0 true" ] ||
   fail "reconcile: $(cat "$work/out")"
-# Nobody changed a resource outside tfbraid so far, so the state should be
-# found as the resources are. With the emulator it is not: a queue or a topic
-# reads back with tags = {} where its creation left null in the state, the
-# engine calls that a change, and reconcile reports it as one that came from
-# outside. This run has brought the state up to date; the checks below start
-# from there.
-drifted=$(jq -r '[.findings[] | select(.code == "STATE_DRIFT") | .addresses[]] | join(" ")' "$work/out")
-[ -z "$drifted" ] || observed "reconcile reports STATE_DRIFT for resources that nobody changed outside tfbraid: $drifted"
+# Nobody changed a resource outside tfbraid so far, so no drift is found. With
+# the emulator a queue or a topic reads back with tags = {} where its creation
+# left null in the state, and the engine lists that as a change of the object.
+# It is none: reconcile brings the state up to date there, counts it apart, and
+# reports no STATE_DRIFT for it. That is all that is asked here beyond what the
+# lines above ask: STATE_DRIFT for resources that nobody changed is the fault.
+drifted=$(jq -r '[(.findings // [])[] | select(.code == "STATE_DRIFT") | .addresses[]] | join(" ")' "$work/out")
+[ -z "$drifted" ] || fail "reconcile reports STATE_DRIFT for resources that nobody changed outside tfbraid: $drifted"
+# How many there were is for whoever reads the run: with another provider, or
+# with real AWS, it may be none.
+echo "NOTE: reconcile found $(jq -r .reconciliation.representation_only "$work/out") resources in the state in another form than the provider reads them, and no drift"
+# The state has them as they are read now: a dry run finds none in another
+# form. Whatever else it finds does not fail the run here: on a real account a
+# resource can read back otherwise for a while, and the steps below start from
+# what they change themselves.
+"$tfbraid" reconcile -dry-run -json >"$work/out" 2>"$work/err" || true
+[ "$(jq -r '.reconciliation.representation_only' "$work/out")" = 0 ] || fail "the state is still in another form after reconcile: $(cat "$work/out" "$work/err")"
 
 step "a queue that an output reads is changed outside tfbraid; a dry run of reconcile finds it and writes nothing"
 sqs() { cloud sqs "$@"; }
@@ -511,10 +513,14 @@ wait "$second" || code=$?
 # marked in the state, and is replaced.
 [ "$(jq -r '[.writes[] | .address + " " + .action] | join(", ")' "$work/a2")" = "terraform_data.fails replace" ] ||
   fail "writes of the second apply: $(cat "$work/a2")"
-# The same as after the first reconcile: the topic reads back with other tags
-# than its creation left in the state.
-drifted=$(jq -r '[.findings[] | select(.code == "DRIFT_IN_RANGE") | .addresses[]] | join(" ")' "$work/a2")
-[ -z "$drifted" ] || observed "the second apply reports DRIFT_IN_RANGE, changed outside tfbraid, for what the first apply created: $drifted"
+# Nobody changed the topic outside tfbraid. With the emulator it reads back
+# with tags = {} where its creation left null in the state: the apply plans
+# from what it read and does not report that as a change from outside. The
+# fault is DRIFT_IN_RANGE that names what the first apply created, and only
+# that fails the run: what else the apply notes is not asked here.
+drifted=$(jq -r '[(.findings // [])[] | select(.code == "DRIFT_IN_RANGE") | .addresses[] | select(. == "aws_sns_topic.once")] | join(" ")' "$work/a2")
+[ -z "$drifted" ] || fail "the second apply reports DRIFT_IN_RANGE, changed outside tfbraid, for what the first apply created: $drifted"
+sed -n 's/^tfbraid: \([0-9]* resources were read again and are as they were\).*/NOTE: the second apply: \1/p' "$work/a2.err"
 touch "$TWICE/pass"
 expect 0 "$tfbraid" apply -base main -head pr-twice -pr e2e/infra#9 -auto-approve -json
 [ "$(jq -r '.transaction.id + " " + ([.writes[] | .address + " " + .action] | join(", "))' "$work/out")" = "$tx terraform_data.fails replace" ] ||

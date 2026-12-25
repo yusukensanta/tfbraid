@@ -156,7 +156,7 @@ gh workflow run trial-aws -f do=run -f engine=tofu
 ```
 
 The same script, `e2e/aws.sh`, on a real account, started by hand from the
-workflow `trial-aws` ([e2e/trial/](../../e2e/trial/README.md)). Two runs so
+workflow `trial-aws` ([e2e/trial/](../../e2e/trial/README.md)). Three runs so
 far, in region ap-northeast-1, with the AWS provider 6.75.0 and Go 1.27.5 on a
 GitHub-hosted runner. The jobs took their credentials through OpenID Connect,
 with no stored key.
@@ -165,8 +165,9 @@ with no stored key.
 |---|---|---|---|
 | 23 December 2026 | OpenTofu 1.13.13 | 1508009 | every step passed, in eight and a half minutes; the job ended with an error of the cleanup (below) |
 | 24 December 2026 | Terraform 1.17.3 | dfb7df8 | every step passed, in nine minutes; the job ended without an error |
+| 25 December 2026 | OpenTofu 1.13.13 | 0d65890 | with `E2E_FULL`: every step passed, in 21 minutes (run 51795553416); what it added is under "The fixes of v0.2.1 to v0.2.3 with the AWS provider" |
 
-In both runs:
+In the first two runs (the third has these steps as well, and more):
 - The state in a real S3 backend with `use_lockfile`, and the coordinator in S3:
   the compare-and-swap of the registry with `If-Match` and `If-None-Match`
   works on real S3 as it does on the stand-ins.
@@ -614,19 +615,118 @@ and documents):
 Each comparison with an older release was run once by hand, with the binaries
 of those releases.
 
-Found by these runs, and not fixed: tfbraid reports drift that nobody caused.
-A queue or a topic reads back with `tags = {}` where its creation left `null`
-in the state; the engine lists that as drift, reconcile reports `STATE_DRIFT`
-from outside, and an apply that reads such a resource reports
-`DRIFT_IN_RANGE` and plans a second time
-([#103](https://github.com/yusukensanta/tfbraid/issues/103)). The script
-prints a line `OBSERVED:` there and goes on; `E2E_STRICT=1` makes it a failure.
+Found by these runs: tfbraid reported drift that nobody caused. A queue or a
+topic reads back with `tags = {}` where its creation left `null` in the state;
+the engine lists that as drift, reconcile reported `STATE_DRIFT` from outside,
+and an apply that reads such a resource reported `DRIFT_IN_RANGE` and planned
+a second time ([#103](https://github.com/yusukensanta/tfbraid/issues/103)).
+The script of that day printed a line `OBSERVED:` there and went on.
 
-Not checked: any of this on a real AWS account, so also not whether real AWS
-reads the tags back as moto does, the lookup of a bucket with the roles of the
-trial, and how long a run takes there; a reference to an instance with an
-unusual key from another change; a creation that began and whose start is not
-in the journal, which a shell script cannot force.
+**On the real account**, the same day: the workflow `trial-aws` ran the script
+of commit 0d65890 with `E2E_FULL` and OpenTofu (run 51795553416, 21 minutes),
+with tfbraid as of v0.2.3. Every step passed, the new ones included, without
+a change to tfbraid or to the script:
+- the three topics with unusual keys, and the two applies of one pull request;
+- the job killed while the provider creates: recover found the bucket by its
+  name with the role of the trial and imported it, learned that the other
+  bucket did not exist, and left the topic `IN_DOUBT`; after the import by
+  hand, recover ended PARTIAL for the bucket that was never begun, and the
+  apply created it. The VPC is not part of a run there;
+- `MERGED_NOT_APPLIED` and `reconcile -apply`; `STALE_BASE` and the apply
+  after the fetch.
+
+Real AWS reads the tags back as moto does: the run printed both `OBSERVED:`
+lines, `STATE_DRIFT` for `aws_sqs_queue.dead` at the first reconcile and
+`DRIFT_IN_RANGE` for `aws_sns_topic.once` in the second of the two applies. So
+issue 103 is what a user of the AWS provider sees, not a habit of the emulator.
+What the run made was removed at its end: five queues, six topics, four
+buckets.
+
+Not checked: the new steps on the real account with Terraform; a reference to
+an instance with an unusual key from another change; a creation that began and
+whose start is not in the journal, which a shell script cannot force.
+
+## The checks before v0.2.4
+
+25 December 2026. Two changes of behaviour.
+
+**A null that reads back as an empty collection is no drift** (issue 103).
+Seen first, as above, with the AWS provider on moto and on the real account.
+The entry of the engine for such a queue (`before` with `tags: null`, `after`
+with `tags: {}`, action `update`, the full plan a no-op) is kept as a test
+file. The rule is tested on it and on made-up values (nested, a real change
+beside it, the marks of sensitive and unknown values, what must be refused);
+plan, apply, and reconcile are tested with an engine and a stand-in for a
+provider that reads an attribute back as an empty object where the state has
+null: the plan repeats without a finding; with both kinds at once only the
+real change is in `DRIFT_IN_RANGE` and in `STATE_DRIFT`, with the cause
+`outside`; reconcile writes all of them to the state; the drift repair rate
+counts the real one alone. With the rule switched off, six of these tests
+fail. No assertion of an older test changed.
+
+A reader of the change found a fault before the release, and ran it: reconcile
+took such an address from its plan, then read the objects a second time for
+the repair and wrote what it read. An object that was really changed between
+the two reads went into the state as a difference that nobody made, with the
+result `ok` and nothing counted, where the code before gave `STATE_DRIFT`.
+Reconcile now compares, at each such address, the instance that the state had
+with the one that it read and wrote, by the same rule, and what differs
+otherwise is drift: reported, attributed, repaired, counted, also when the
+object is gone. A plan does the same with its private state around the
+refresh of a repeat. Tests run the change and the deletion between the reads,
+with a stand-in for a provider; with the comparison switched off they give
+`ok` and no finding. Two state files of the AWS provider from before and after
+a refresh are test files: they differ in `tags` alone.
+
+The reader's mutations that no test had noticed now each fail a test: the
+cause of a difference of the configuration at such an address, an address that
+a transaction holds or that is refused at the reservation, a write that stays
+`pending` after a repeat, and an address that a later round finds changed.
+
+The reader then took a second look at the fixes and found nothing that stops
+the release. The race, run again by the clock, gives `STATE_DRIFT` from
+outside in reconcile and names the address in `DRIFT_IN_RANGE` in a plan. A
+state with `count`, `for_each` (keys with a quote, `${`, a tab, a letter
+outside ASCII), and a module in `for_each`: with one instance changed at a
+time, the comparison names exactly that address, in 14 cases. Another
+`private`, a mark, and another schema version at the second read are drift;
+`dependencies` alone is not. What is committed is what was compared. Left
+without a test, by the reader's mutations: that a write at an address found
+changed at the second read keeps the label `drift`, and that a run whose
+reservation fails while it waits gives up its place. Found and written into
+the design as a limit: an instance from before its provider gained an
+attribute is drift at its first reading, once.
+
+Skipping the repeat of planning was looked at and not built: with the AWS
+provider, an output `aws_sqs_queue.q.tags == null` planned `true -> false`
+after the read, so a plan from the state as it was would be another plan.
+
+`E2E_FULL=1 e2e/aws.sh`, which now fails where it printed `OBSERVED:`, passed
+against moto with OpenTofu 1.13.11 and Terraform 1.17.3: the first reconcile
+finds one resource in another form and no drift, a dry run after it finds
+neither, and the second of two applies names no drift. With the fix that the
+reader's finding led to, it passed again with OpenTofu 1.13.11.
+
+**The status of an apply that gave up waiting** (issue 104). A test with an
+engine for the first apply (ABORTED), for the rollback, and for a retry that
+gives up behind another transaction (PARTIAL, under the ID of the transaction
+that it continues, the registry unchanged, the attempt recorded as blocked).
+From the reader: a run that cannot give up its place in the queue says
+WAITING and logs why (a test with a coordinator that refuses it), and a
+blocked run is recorded as blocked whatever status another run has given the
+transaction meanwhile (a case of the table of outcomes).
+
+Engine suites of `internal/tx` and `cmd/tfbraid` on the final code of each
+change: OpenTofu 1.13.11 and Terraform 1.6.6. `verify.yml` on the branch with
+both: run 51800632970.
+
+Not checked: the fix of issue 103 on the real account (the run above was
+before it); the change between the two reads with a real provider; a retried
+rollback that gives up waiting; a run with no place in the queue whose
+registry fails as it gives up; a provider that plans a change for null against an empty
+collection, which the rule's handling of a difference of the configuration at
+such an address is written for and which was not seen; any other difference
+of form, such as null against `""`.
 
 ## One-off checks
 

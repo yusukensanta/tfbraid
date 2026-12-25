@@ -227,6 +227,11 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			return reserveAndForget(next, d, now, opt.Registry), err
 		})
 		if err != nil {
+			if opt.Wait > 0 {
+				// It may stand in the queue from an earlier round: a place
+				// that nobody comes for is in the way of others.
+				opt.leave([]string{tx.ID})
+			}
 			return rep, false, fmt.Errorf("reserve: %w", err)
 		}
 		if decision.Outcome != registry.Blocked {
@@ -248,8 +253,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		}
 		if err != nil || !opt.now().Before(deadline) {
 			m.unqueued()
-			opt.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
-			rep.Result, rep.Transaction.Status = report.Blocked, "WAITING"
+			// A retry goes on under the ID of the transaction that it continues.
+			rep.Transaction.ID = tx.ID
+			rep.Result, rep.Transaction.Status = report.Blocked, opt.gaveUp(tx.ID, reserved)
 			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
 			return rep, false, err
 		}
@@ -628,6 +634,29 @@ func (opt ApplyOptions) update(id string, change func(registry.Registry) (regist
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	return coord.Update(ctx, opt.Coordinator, change)
+}
+
+// gaveUp takes a transaction out of the queue that has waited long enough or
+// was interrupted, and returns the status that it has from then on (DESIGN.md
+// 8.1): ABORTED, for it reserved nothing and the registry forgets it; or what
+// the registry keeps of it, as for a retry, which stays PARTIAL and holds what
+// its earlier attempt wrote. asked is the registry as the last, refused
+// reservation left it. If the registry cannot be written now, a transaction
+// that asked for a place in the queue may still have it, and the status says
+// so; one that did not ask is what it was when it was refused.
+func (opt ApplyOptions) gaveUp(id string, asked registry.Registry) string {
+	left, err := opt.update(id, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, id), nil })
+	if err != nil {
+		if opt.Wait > 0 {
+			opt.logf("warning: could not give up the place of %s in the queue; it runs out by itself: %v", id, err)
+			return "WAITING"
+		}
+		left = asked
+	}
+	if tx, ok := left.Find(id); ok {
+		return string(tx.Status)
+	}
+	return string(registry.Aborted)
 }
 
 // commit merges the written instances into the shared state and pushes it,
