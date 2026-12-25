@@ -1740,6 +1740,13 @@ your organization where it depends on a setting.
   pull requests can be taken by any workflow of any pull request, an edited
   one included.
 
+A fourth holds for runners that you keep yourself: **a job that ran code of
+a pull request leaves a runner that cannot be trusted afterwards.** The
+examples use runners of GitHub, which are new for every job. On runners of
+your own that are kept between jobs, the plan must not share a runner, or a
+group of runners, with the jobs that comment, apply, or land: a process or a
+file that the plan left behind would be in their job.
+
 What follows from them:
 
 | Workflow | Runs the file of | Runs code of the change | May hold |
@@ -1917,6 +1924,13 @@ be found through the API by the commit, in this same job; the name of the
 branch of a fork is text that its author chose, so it must not become part
 of a command. This example leaves forks out.
 
+GitHub lists in this event the open pull requests whose head is the commit or
+the branch of the run, not only the one that started it. The job takes the
+first and checks that its head is the commit. Two pull requests on one commit
+against different base branches can so get the plan of the other under the
+first paragraph: the paragraph names the commit truly, and the plan below it
+is of another base. Give such pull requests a commit of their own.
+
 ### Apply
 
 What a reviewer approved. Started by hand, with the number of the pull
@@ -1934,7 +1948,7 @@ role that can apply trusts the subject of this environment and nothing else.
 
 ```yaml
 name: tfbraid apply
-run-name: apply pull request ${{ inputs.pr }} at ${{ inputs.commit }}
+run-name: apply pull request ${{ inputs.pr }} at ${{ inputs.commit }} with ${{ inputs.digest }}
 on:
   workflow_dispatch:
     inputs:
@@ -1956,6 +1970,11 @@ jobs:
     env:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
+      # A name that can move is no approval: stop before anything is checked
+      # out or initialized. tfbraid refuses it as well, later.
+      - env:
+          COMMIT: ${{ inputs.commit }}
+        run: '[[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, ref: "${{ inputs.commit }}" }
       # ... credentials that may change resources, setup-terraform ...
@@ -2010,7 +2029,10 @@ and no property of this file.
 
 The reviewers of the environment are the one check that an apply has, so
 they are people who read the commit: the run shows them the pull request,
-the commit, and the digest that it was started with (`run-name`).
+the commit, and the digest that it was started with (`run-name`). Turn on
+"Prevent self-review" for the environment: without it, one person who may
+write to the repository and is a reviewer can start an apply and approve it
+alone.
 
 The apply job has no token for the action. What it holds is the credentials
 of the apply, which the approved code runs with in any case. The log of that
