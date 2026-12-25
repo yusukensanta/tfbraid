@@ -629,8 +629,9 @@ Limits:
   another ID, every plan is refused until the base branch contains the
   recorded commit again, as with a landing in the wrong checkout. To go back,
   the base branch gets a commit on top that reverts.
-- In a shallow clone git cannot tell what a commit contains and answers no:
-  the plan is refused.
+- A shallow clone has only the commits that were fetched. A recorded commit
+  beyond them is not contained, whatever the base branch really has, and the
+  plan is refused.
 
 **Head configuration** is always the PR merged into the current base branch. A
 text merge conflict is reported with `rebase` as the next action. "Current" is

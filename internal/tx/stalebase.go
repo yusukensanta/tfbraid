@@ -19,8 +19,8 @@ import (
 // does not, and the plan would undo it.
 //
 // A commit that the clone does not have at all is not contained: the fetch
-// that brings a base branch with it brings the commit, too. In a shallow
-// clone git cannot tell and says no, which is the safe side.
+// that brings a base branch with it brings the commit, too. That includes a
+// commit beyond what a shallow clone fetched, which is the safe side.
 func baseLacks(ctx context.Context, repo, base string, landings []registry.Landing) ([]registry.Landing, error) {
 	var lacking []registry.Landing
 	contained := map[string]bool{} // many landings record one commit

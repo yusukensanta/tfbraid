@@ -224,7 +224,8 @@ With SQLite, all of this is in one file: keep it.
 Upgrading from v0.2.1 or older: this version records, with each landing, the
 commit of the base branch that has the change, in the list of transactions. An
 older tfbraid does not know that record and would write the list without it.
-So the first `tfbraid land` of this version that records a commit changes the
+So the first landing by this version that records a commit, with
+`tfbraid land` or by a repair of `tfbraid reconcile -apply`, changes the
 format of the list, and every older version then stops, in every command, with
 "registry format 3 is not supported". An apply of an older version that is
 running at that moment still changes its resources and the state, can no
@@ -549,8 +550,9 @@ Limits: a landing by tfbraid v0.2.1 or older, and one that ran outside a git
 checkout, record no commit, and a base from before them is not noticed. A
 transaction leaves the list a day after it ended, and of those that left, one
 commit is kept: the one of the last landing. A clone that was not fetched for
-more than a day is still refused if its base lacks that one. In a shallow
-clone the check cannot tell and refuses.
+more than a day is still refused if its base lacks that one. A shallow clone
+has only the commits that were fetched: for a recorded commit beyond them, the
+plan is refused.
 
 ### Changes that wait on the base branch
 
