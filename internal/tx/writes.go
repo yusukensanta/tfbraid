@@ -90,6 +90,17 @@ const (
 // Recover knows the journal, which has the events of every attempt, and what
 // a plan says once the real objects have been read again; what it leaves to a
 // person is in doubt whatever this says.
+//
+// seenOutcome is the outcome as an apply records it. If the output of its
+// engine was cut, the events that it saw may not be all: an address without a
+// start may have begun, and is in doubt.
+func seenOutcome(action string, p progress, left rest, changed, cut bool) string {
+	if o := outcome(action, p, left, changed); !cut || o != "not_started" {
+		return o
+	}
+	return "in_doubt"
+}
+
 func outcome(action string, p progress, left rest, changed bool) string {
 	switch {
 	case left == restNone:
@@ -225,7 +236,11 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 // happens here, so a failure is only a warning: the records then keep their
 // before-digests and have no outcome. That is also how it ends for a process
 // that lost the transaction: the epoch shuts it out, and recover records.
-func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, epoch int64, p *prepared, records []coord.Write, private map[string]string, seen map[string]progress, succeeded bool) {
+//
+// cut: the output of the engine was not read to its end, so seen may lack
+// events. An address without a start is then in doubt and not "not started":
+// it may have begun, and recover keeps what is recorded here.
+func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, epoch int64, p *prepared, records []coord.Write, private map[string]string, seen map[string]progress, succeeded, cut bool) {
 	err := func() error {
 		ours, err := os.ReadFile(p.headState)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -245,7 +260,7 @@ func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id strin
 				continue // of an earlier attempt, and not touched by this one
 			}
 			records[i].AfterDigest = after[r.Address]
-			records[i].Outcome = outcome(r.Action, seen[r.Address], left, after[r.Address] != private[r.Address])
+			records[i].Outcome = seenOutcome(r.Action, seen[r.Address], left, after[r.Address] != private[r.Address], cut)
 		}
 		return opt.Coordinator.RecordWrites(ctx, id, epoch, records)
 	}()

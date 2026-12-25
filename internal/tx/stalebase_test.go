@@ -492,6 +492,12 @@ func (f *staleFixture) applyWaiting(sc staleCase, fetch, digest bool) (first, re
 	if !strings.Contains(log.String(), "landed meanwhile: planning again") {
 		t.Fatalf("the apply of B did not plan again after A landed: %s\n%s", observed(rep, f.state()), log)
 	}
+	// However it ended, it is no longer in the queue: a place that was kept
+	// while the plan was made again, and that nobody comes for when that plan
+	// is refused, would be in the way of the next run.
+	if reg, _, err := f.c.Load(ctx); err != nil || len(reg.Tickets) != 0 {
+		t.Errorf("the apply of B ended and left a place in the queue: %+v, %v", reg.Tickets, err)
+	}
 	return first, rep
 }
 

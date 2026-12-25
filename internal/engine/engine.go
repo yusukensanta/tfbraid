@@ -280,12 +280,20 @@ var ErrNoObject = errors.New("no real object has this ID")
 // ErrNoObject; any other failure says nothing about whether one exists.
 func (d *Dir) Import(ctx context.Context, address, id string) error {
 	_, err := d.run(ctx, "import", "-input=false", "-no-color", lockTimeout, address, id)
-	var failed *Error
-	var exit *exec.ExitError
-	if errors.As(err, &failed) && errors.As(failed.Err, &exit) && exit.ExitCode() == 1 && noObject(failed.Output) {
+	if saysNoObject(err) {
 		return fmt.Errorf("%w: %w", ErrNoObject, err)
 	}
 	return err
+}
+
+// saysNoObject reports whether the error of an import is the provider's
+// answer that there is no such object. An import whose output was not read to
+// its end gives no such answer, whatever the part that was read says.
+func saysNoObject(err error) bool {
+	var failed *Error
+	var exit *exec.ExitError
+	return !errors.Is(err, ErrOutputCut) &&
+		errors.As(err, &failed) && errors.As(failed.Err, &exit) && exit.ExitCode() == 1 && noObject(failed.Output)
 }
 
 // noObjectSummary is how Terraform and OpenTofu, from 1.6 to the newest

@@ -296,3 +296,30 @@ func TestReleasedWrites(t *testing.T) {
 		t.Errorf("no records: %+v, changed %t", got, changed)
 	}
 }
+
+// An apply whose engine output was cut did not see every event. What has no
+// start for it may have begun: it is recorded as in doubt, and never as not
+// started, which recover would keep. The engine failed, so nothing says that
+// the plan was applied as a whole (restUnknown).
+func TestSeenOutcomeWhenTheOutputWasCut(t *testing.T) {
+	var none progress
+	started := none.with("apply_start")
+	for name, c := range map[string]struct {
+		p       progress
+		left    rest
+		changed bool
+		cut     bool
+		want    string
+	}{
+		"no event, all read":        {none, restUnknown, false, false, "not_started"},
+		"no event, cut":             {none, restUnknown, false, true, "in_doubt"},
+		"begun, no end, all read":   {started, restUnknown, false, false, "in_doubt"},
+		"begun, no end, cut":        {started, restUnknown, false, true, "in_doubt"},
+		"the engine succeeded":      {none, restNone, true, false, "applied"},
+		"the engine succeeded, cut": {none, restNone, true, true, "applied"},
+	} {
+		if got := seenOutcome("create", c.p, c.left, c.changed, c.cut); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

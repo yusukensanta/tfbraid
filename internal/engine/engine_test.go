@@ -526,3 +526,22 @@ func TestOutputThatWasCutIsSaid(t *testing.T) {
 		t.Fatalf("a failing engine: %v", err)
 	}
 }
+
+// "No such object" is an answer only if all of the import's output was read.
+func TestNoObjectNeedsTheWholeOutput(t *testing.T) {
+	status := exec.Command(os.Args[0], "-test.run=^$")
+	status.Env = append(os.Environ(), fakeEnv+"=crash")
+	err := status.Run() // the stand-in ends with 1
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("the stand-in ended with %v", err)
+	}
+	whole := &Error{Command: "tofu import", Err: exit, Output: noObjectTerraform}
+	if !saysNoObject(whole) {
+		t.Fatal("the answer of a provider is not taken for one")
+	}
+	cut := &Error{Command: "tofu import", Err: errors.Join(exit, ErrOutputCut), Output: noObjectTerraform}
+	if saysNoObject(cut) {
+		t.Error("an import whose output was cut was taken to say that there is no such object")
+	}
+}

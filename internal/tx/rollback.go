@@ -102,12 +102,15 @@ func Rollback(ctx context.Context, opt RollbackOptions) (report.Report, error) {
 	}
 	// One ID for all attempts, so that the place in the queue is kept.
 	id := newID(opt.apply().now())
+	var queued []string
 	for attempt := 1; ; attempt++ {
 		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale, m)
 		if !stale {
+			opt.apply().leave(queued)
 			m.record(ctx, rep, err)
 			return rep, err
 		}
+		queued = kept(queued, id, rep)
 		m.a.Replans++
 		opt.apply().logf("a transaction that conflicts with the rollback landed meanwhile: planning again")
 	}
@@ -434,7 +437,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	if commitErr == nil && len(written) > 0 {
 		commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 	}
-	apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, private, seen, applyErr == nil)
+	apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, private, seen, applyErr == nil, errors.Is(applyErr, engine.ErrOutputCut))
 
 	again := []string{"tfbraid", "rollback", x.ID}
 	var foreign *state.ForeignWriteError

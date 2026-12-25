@@ -95,8 +95,11 @@ fetch_base() {
       branch=${1#origin/}
       if git check-ref-format "refs/heads/$branch" &&
         ! fetched=$(git -C "$dir" fetch --quiet --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
-        echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
         printf '%s\n' "$fetched" | sed 's/^/  git: /'
+        # A landing records the commit that it is given. One from before the
+        # merge would be recorded as the commit that has the change.
+        [ "${2:-}" != must ] || fail "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
+        echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
       fi
       ;;
   esac
@@ -133,7 +136,7 @@ case $cmd in
     # change is what is checked out, unless base names it: for a job whose
     # checkout is not the base branch.
     if [ -n "$INPUT_BASE" ]; then
-      fetch_base "$INPUT_BASE"
+      fetch_base "$INPUT_BASE" must
       args+=(-base "$INPUT_BASE")
     fi
     ;;

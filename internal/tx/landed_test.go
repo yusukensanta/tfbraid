@@ -563,6 +563,46 @@ func TestLandAgainCorrectsTheRecord(t *testing.T) {
 		t.Errorf("a run that corrects nothing changed the registry")
 	}
 
+	// Run again in a checkout from before the landing: the record stays.
+	// An older commit in its place would let plans from before the change
+	// pass again. Whoever means it names the commit with -base.
+	gitScript(t, r.clone, "git checkout -q --detach origin/main~1")
+	older := r.sha(r.clone, "HEAD")
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "A"}); err != nil || tx.LandedSHA != main {
+		t.Fatalf("landed again in an older checkout: %q, want %s kept, %v", tx.LandedSHA, main, err)
+	}
+	for _, text := range []string{"keeps commit " + main, older, "-base"} {
+		if !strings.Contains(log.String(), text) {
+			t.Errorf("the log of the run in an older checkout lacks %q: %q", text, log.String())
+		}
+	}
+	if after := loaded(t, c); !reflect.DeepEqual(after, corrected) {
+		t.Errorf("a run in an older checkout changed the registry")
+	}
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "A", Base: older}); err != nil || tx.LandedSHA != older {
+		t.Errorf("landed again with -base and an older commit: %q, want %s, %v", tx.LandedSHA, older, err)
+	}
+	// A clone that does not have the recorded commit cannot tell older from
+	// newer: the record stays as well.
+	elsewhere := r.commit("main")
+	applied(t, c, registry.Tx{ID: "ELSEWHERE"})
+	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		tx, _ := reg.Find("ELSEWHERE")
+		return registry.Land(reg, "ELSEWHERE", tx.Epoch, elsewhere, time.Now(), registry.DefaultOptions())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "ELSEWHERE"}); err != nil || tx.LandedSHA != elsewhere {
+		t.Errorf("landed again in a clone without the recorded commit: %q, want %s kept, %v", tx.LandedSHA, elsewhere, err)
+	}
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "ELSEWHERE", Base: "origin/main"}); err != nil || tx.LandedSHA != main {
+		t.Fatalf("named with -base: %q, %v", tx.LandedSHA, err)
+	}
+	gitScript(t, r.clone, "git checkout -q --detach origin/main")
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "A", Base: "origin/main"}); err != nil || tx.LandedSHA != main {
+		t.Fatalf("put back: %q, %v", tx.LandedSHA, err)
+	}
+
 	// With -base the checkout does not count: the commit that is named does.
 	gitScript(t, r.clone, "git checkout -q tested")
 	if tx, err := land(LandOptions{Dir: r.clone, TxID: "A"}); err != nil || tx.LandedSHA != tested {

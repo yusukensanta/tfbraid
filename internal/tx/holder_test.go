@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
 // A retry of a PARTIAL transaction reserves it again, at a new epoch. Two
@@ -192,5 +194,19 @@ func TestJournalIsNotCompleteWhenTheOutputWasCut(t *testing.T) {
 	failed.complete(ctx, errors.New("tofu apply: exit status 1"))
 	if got := marks(); len(got) != 3 || got[2] != eventJournalComplete {
 		t.Fatalf("after an apply that failed and was read to its end: %q", got)
+	}
+}
+
+// The places that stale attempts kept in the queue are under the ID of all
+// attempts and, for a retry, under the ID of the transaction that it went on
+// with. Each is named once.
+func TestKeptPlaces(t *testing.T) {
+	var queued []string
+	queued = kept(queued, "NEW", report.Report{})
+	queued = kept(queued, "NEW", report.Report{Transaction: &report.Transaction{ID: "NEW"}})
+	queued = kept(queued, "NEW", report.Report{Transaction: &report.Transaction{ID: "PARTIAL"}})
+	queued = kept(queued, "NEW", report.Report{Transaction: &report.Transaction{ID: "PARTIAL"}})
+	if strings.Join(queued, " ") != "NEW PARTIAL" {
+		t.Fatalf("%q", queued)
 	}
 }

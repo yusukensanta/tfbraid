@@ -87,14 +87,44 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	// One ID for all attempts, so that the place in the queue is kept.
 	id := cmpOr(opt.TxID, newID(opt.now()))
 	opt.retry = opt.TxID // the plan keeps what that transaction wrote before
+	var queued []string
 	for attempt := 1; ; attempt++ {
 		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale, m)
 		if !stale {
+			opt.leave(queued)
 			m.record(ctx, rep, err)
 			return rep, err
 		}
+		queued = kept(queued, id, rep)
 		m.a.Replans++
 		opt.logf("a transaction that conflicts with this one landed meanwhile: planning again")
+	}
+}
+
+// kept adds the IDs under which a stale attempt kept its place in the queue:
+// the one of all attempts, and the one of the transaction that it went on
+// with, if that is another.
+func kept(queued []string, id string, rep report.Report) []string {
+	if !slices.Contains(queued, id) {
+		queued = append(queued, id)
+	}
+	if rep.Transaction != nil && rep.Transaction.ID != "" && !slices.Contains(queued, rep.Transaction.ID) {
+		queued = append(queued, rep.Transaction.ID)
+	}
+	return queued
+}
+
+// leave gives up the places that earlier attempts kept while the plan was
+// made again. A reservation has taken its own place already; an attempt that
+// ends without one, because the new plan is refused or has nothing to do,
+// would leave a place that nobody comes for, and one that is old enough is
+// in the way of others until it runs out, the next run of this change among
+// them.
+func (opt ApplyOptions) leave(queued []string) {
+	for _, id := range queued {
+		if _, err := opt.update(id, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, id), nil }); err != nil {
+			opt.logf("warning: could not give up the place of %s in the queue; it runs out by itself: %v", id, err)
+		}
 	}
 }
 
@@ -283,7 +313,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		}
 	}
 	crash("apply:pushed")
-	opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, private, seen, applyErr == nil)
+	opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, private, seen, applyErr == nil, errors.Is(applyErr, engine.ErrOutputCut))
 
 	var foreign *state.ForeignWriteError
 	switch {

@@ -22,8 +22,8 @@ inputs:
     default: ""
   base:
     description: >-
-      Commit of the base branch. Defaults to the base of the pull request. A branch of origin,
-      such as origin/main, is fetched first. For reconcile, the commit whose configuration is
+      Commit of the base branch. Defaults to the base of the pull request. For plan, apply and
+      land, a branch of origin, such as origin/main, is fetched first. For reconcile, the commit whose configuration is
       compared, which defaults to HEAD. For land, the commit to record as the one of the base
       branch that has the change, which defaults to HEAD: set it where the checkout of the job
       is not the base branch.

@@ -1028,8 +1028,10 @@ normative schema. Its principles:
     APPLYING, the apply appends `journal_begun`; if the log does not take it,
     nothing is applied and the reservation is given up, as for the list of
     writes. When the engine has ended, however it ended, and every event that
-    it reported was stored, the apply appends `journal_complete`. If an event
-    was refused, it does not, and warns; if the mark itself is refused, that
+    it reported was read and stored, the apply appends `journal_complete`. If
+    an event was refused, or if the output of the engine was not read to its
+    end because something that the engine had started still held it, it does
+    not, and warns; if the mark itself is refused, that
     is a warning, too. Both events have no address, `epoch` in the column of
     the ID key, and the epoch in the column of the ID. Neither makes the
     engine wait: one is written before it starts and one after it ended.
@@ -2009,7 +2011,9 @@ What `land` does with the transaction that it is given:
     checked out all the same. A ref that names no commit is an error, and
     nothing is released or recorded.
   - Where `-dir` is no checkout of a git repository, the landing records no
-    commit, with a warning, and releases all the same.
+    commit, with a warning. With `-skip-outputs` it releases all the same;
+    without, the outputs are settled first, and that needs the configuration
+    of the checkout, so the transaction stays as it is if there is none.
   - A repair of reconcile (13.9) records the base commit that it applied,
     which its transaction has, wherever its landing runs: that commit is what
     the resources follow now. `-base` goes before it.
@@ -2021,10 +2025,17 @@ What `land` does with the transaction that it is given:
   Nothing else of the transaction changes: it released where it did and
   ended when it did. A run in the same checkout as before changes nothing,
   and neither does a run that can read no commit. This is the way out for a
-  landing that ran in the wrong checkout (13.1). It also means that the
-  record follows the last run: a job that is run again in a checkout that
-  has moved on records the newer commit, which is stricter and still true,
-  and one that is run again in a wrong checkout makes a right record wrong.
+  landing that ran in the wrong checkout (13.1). Without `-base` the record
+  only moves forward, or away from a commit that the history of the checkout
+  does not lead to: a job that is run again in a checkout that has moved on
+  records the newer commit, which is stricter and still true. A run in a
+  checkout from before the landing, or in a clone that does not have the
+  recorded commit, keeps the record and says so in the log: an older commit
+  in its place would let a plan on a base from before the change pass again.
+  A run in a wrong checkout, such as a branch of the pull request, still
+  makes a right record wrong; the next plan is then refused, which is the
+  safe side. With `-base` the commit that is named is recorded, whatever it
+  is.
   A transaction that the registry has forgotten has no record of its own;
   if its commit is the one that stands for the forgotten landings, a line of
   the log says that only `recover -forget-base` removes it.
@@ -2230,7 +2241,9 @@ recover does not take it for "not begun".
   the state says nothing, and the rules above hold whatever the state has.
 - *What the apply recorded stands in for the events.* An apply that lived to
   store its outcomes knew more than a journal that lacks events: it saw every
-  event of its engine. A row that it recorded as `not_started` was not begun.
+  event of its engine, unless the output of the engine was cut, and then it
+  records an address without a start as `in_doubt`. A row that it recorded as
+  `not_started` was not begun.
   A row recorded as `applied` or `failed` is settled if the state has at the
   address what the row says was left there (the after-digest). If it has not,
   as after a push that the backend refused, the object exists, or may exist,

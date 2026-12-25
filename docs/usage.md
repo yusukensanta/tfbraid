@@ -74,8 +74,9 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    tfbraid land -coordinator s3://my-bucket/tfbraid/v1/prod -pr owner/repo#12
    ```
 
-   This brings outputs up to date and releases the reservation. Landing again
-   does nothing, so the job can be run again.
+   This brings outputs up to date and releases the reservation. The job can
+   be run again: landing again releases nothing more, and in the same checkout
+   it changes nothing.
 
    `land` records the commit that is checked out where it runs as the commit
    of the base branch that has the change. From then on, a plan or an apply
@@ -597,9 +598,16 @@ right. Two ways to get it wrong:
   the commit.
 
 A job that lands is safe to run again, in the same checkout. In another
-checkout it records the commit of that one: a second run on a base branch
-that has moved on records the newer commit, which is fine, and a second run
-in a wrong checkout makes a right record wrong.
+checkout, without `-base`, the record only moves forward or away from a commit
+that the checkout's history does not lead to: a second run on a base branch
+that has moved on records the newer commit, which is fine; a second run in a
+checkout from before the landing, or in a clone that does not have the
+recorded commit, keeps the record and says so; and a second run in a wrong
+checkout, such as a branch of a pull request, makes a right record wrong.
+With `-base` the commit that is named is recorded, whatever it is. In the
+action, a `base` for `land` is fetched first, and the landing fails if that
+fetch fails: an old commit must not be recorded as the one that has the
+change.
 
 Limits: a landing by tfbraid v0.2.1 or older, and one that ran outside a git
 checkout, record no commit, and a base from before them is not noticed. A

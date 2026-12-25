@@ -192,6 +192,22 @@ func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx re
 	if err != nil || commit == "" || commit == tx.LandedSHA {
 		return err
 	}
+	if opt.Base == "" && tx.LandedSHA != "" {
+		// Without Base, the record only moves forward, or away from a commit
+		// that this history does not lead to. A checkout from before the
+		// landing, or one that does not have the recorded commit at all, must
+		// not put an older commit in its place: plans on a base from before
+		// the change would pass again (13.1).
+		rel, err := relate(ctx, opt.Dir, commit, tx.LandedSHA)
+		if err != nil {
+			return err
+		}
+		if rel == behind {
+			logf("transaction %s keeps commit %s as the one of the base branch that has its change: this checkout is at %s, which is older, "+
+				"or its clone does not have that commit. To record another commit all the same, name it with -base", tx.ID, tx.LandedSHA, commit)
+			return nil
+		}
+	}
 	was, changed := tx.LandedSHA, false
 	_, err = coord.Update(ctx, opt.Coordinator, func(reg registry.Registry) (registry.Registry, error) {
 		// If it is gone, the registry has forgotten it since. If another run
