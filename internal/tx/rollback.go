@@ -393,7 +393,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 
 	// What will be written goes to the log first, as for any apply: the
 	// rollback can be rolled back by it.
-	planned, private, err := apply.recordPlanned(ctx, key, tx.ID, held.epoch, p)
+	planned, private, before, err := apply.recordPlanned(ctx, key, tx.ID, held.epoch, p)
 	if err != nil {
 		held.giveUp()
 		status()
@@ -414,6 +414,11 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		held.giveUp()
 		status()
 		return rep, false, fmt.Errorf("record what the rollback was approved for: %w", err)
+	}
+	if err := log.planned(ctx, p.found.Writes, before); err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("say in the journal what the rollback is about to write: %w", err)
 	}
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.

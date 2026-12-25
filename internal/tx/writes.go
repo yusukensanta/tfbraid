@@ -214,25 +214,28 @@ func addresses(writes []discover.Write) []string {
 // now, before the apply. They differ from the before-digests where planning
 // read an object again (DESIGN.md 13.1 step 5), and they are what tells
 // afterwards whether the apply changed anything.
-func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string, epoch int64, p *prepared) (records []coord.Write, private map[string]string, err error) {
+//
+// before are the digests of the snapshot of this attempt. For a retry they
+// are not the before-digests of the records, which are from before the first
+// attempt: the journal of the attempt keeps them (attemptJournal.begin).
+func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string, epoch int64, p *prepared) (records []coord.Write, private, before map[string]string, err error) {
 	earlier, err := opt.Coordinator.Writes(ctx, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	written := addresses(p.found.Writes)
-	before, err := state.Digests(p.snapshot, key, written)
-	if err != nil {
-		return nil, nil, err
+	if before, err = state.Digests(p.snapshot, key, written); err != nil {
+		return nil, nil, nil, err
 	}
 	ours, err := os.ReadFile(p.headState)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if private, err = state.Digests(ours, key, written); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	records = planned(p.policy, earlier, p.found.Writes, before)
-	return records, private, opt.Coordinator.RecordWrites(ctx, id, epoch, records)
+	return records, private, before, opt.Coordinator.RecordWrites(ctx, id, epoch, records)
 }
 
 // recordOutcomes completes the records when the apply has ended, from the

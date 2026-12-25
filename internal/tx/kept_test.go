@@ -523,6 +523,11 @@ func TestRecoverTakesAReplacementFromTheKeptState(t *testing.T) {
 	if w := f.recorded(id)["d"]; w.Outcome != "applied" || w.AfterDigest != f.digest("d") {
 		t.Errorf("recorded %+v", w)
 	}
+	// With the file, recover looked at no event of the journal, and does not
+	// say that it has settled any (DESIGN.md 13.7, "The last attempt").
+	if n := settledMarks(t, f.c, id); n != 0 {
+		t.Errorf("the journal says %d times that it is settled, after a recover with the kept state", n)
+	}
 	// Its file is gone, and the one of the other transaction is not touched:
 	// neither the file nor what that transaction wrote.
 	if _, err := os.Stat(file); !os.IsNotExist(err) {

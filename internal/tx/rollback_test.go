@@ -564,10 +564,18 @@ func TestRollbackOfALandedTransaction(t *testing.T) {
 	// Its journal says that it is complete, as the journal of an apply does:
 	// after a crash, recover goes by that (DESIGN.md 13.7).
 	events, err := f.c.Events(ctx, tx.ID)
-	// (What it was approved for, two events for each of the two objects,
-	// and the mark at the end.)
-	if own, complete := lastAttempt(events); err != nil || !complete || len(events) != len(own)+1 || len(own) != 6 || own[0].Type != eventApprovalChecked {
+	// (What it was approved for, what it was about to write and two events of
+	// the engine for each of the two objects, and the mark at the end.)
+	if own, complete := lastAttempt(events); err != nil || !complete || len(events) != len(own)+1 || len(own) != 8 || own[0].Type != eventApprovalChecked ||
+		len(ofActions(own)) != 4 {
 		t.Errorf("the journal of the rollback, complete %t: %+v, %v", complete, events, err)
+	}
+	// And it says what the rollback was about to write, with the digests of
+	// what the state had there, which are those of its record: it has one
+	// attempt.
+	if plan, w := planOfLast(events), f.recorded(tx.ID); !plan.listed || len(plan.before) != 2 || w["d"].BeforeDigest == "" ||
+		plan.before["terraform_data.d"] != w["d"].BeforeDigest || plan.before["terraform_data.n"] != w["n"].BeforeDigest {
+		t.Errorf("what the rollback said that it was about to write: %+v, recorded %+v", plan, w)
 	}
 	// tfbraid wrote no branch. The report names the commit that the base
 	// branch needs, and how to get it there.

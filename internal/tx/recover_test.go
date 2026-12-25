@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,194 @@ func TestLastAttempt(t *testing.T) {
 		own, complete := lastAttempt(tt.events)
 		if len(own) != tt.own || complete != tt.complete {
 			t.Errorf("%s: %d events of the last attempt, complete %t; want %d, %t", tt.name, len(own), complete, tt.own, tt.complete)
+		}
+	}
+}
+
+// settledAt is the event with which recover says that it has settled the
+// first n events of a journal, and planned the one with which an attempt says
+// that it is about to write an address at which the state has the digest.
+func settledAt(n string) coord.Event {
+	return coord.Event{Type: "journal_settled", IDKey: "events", IDValue: n}
+}
+
+func plannedAt(address, action, digest string) coord.Event {
+	return coord.Event{Type: "write_planned", Address: address, Action: action, IDKey: "before", IDValue: digest}
+}
+
+// From which events recover reads what is open: the journal of the last
+// attempt, and of the attempts before it the start of a creation that has no
+// end, unless a run of recover has settled it since (DESIGN.md 13.7, "The
+// last attempt").
+func TestUnsettled(t *testing.T) {
+	e := func(typ, address, action string) coord.Event {
+		return coord.Event{Type: typ, Address: address, Action: action}
+	}
+	start, update := e("apply_start", "t.a", "create"), e("apply_start", "t.a", "update")
+	ended := coord.Event{Type: "apply_complete", Address: "t.a", Action: "create", IDKey: "id", IDValue: "i-1"}
+	other, failed := e("apply_start", "t.b", "create"), e("apply_errored", "t.b", "create")
+	late := e("apply_start", "t.c", "create")
+	tests := []struct {
+		name   string
+		events []coord.Event
+		want   []coord.Event
+		// doubt are the addresses of which a creation is open.
+		doubt []string
+	}{
+		{"an empty journal", nil, nil, nil},
+		// From before journal_begun: nothing tells the attempts apart.
+		{"a journal without a beginning is read whole", []coord.Event{start, ended, other}, []coord.Event{start, ended, other}, []string{"t.b"}},
+		{"such a journal with a mark of recover is read whole, too", []coord.Event{start, settledAt("1"), other}, []coord.Event{start, settledAt("1"), other}, []string{"t.a", "t.b"}},
+		{"one attempt", []coord.Event{begun("1"), start, other, failed}, []coord.Event{start, other, failed}, []string{"t.a", "t.b"}},
+		// The first case of issue 100: recover settled the creation that the
+		// first attempt began, and the retry updates the object.
+		{
+			"a retry after recover settled what the first attempt began",
+			[]coord.Event{begun("1"), start, settledAt("2"), begun("3"), update}, []coord.Event{update}, nil,
+		},
+		// No run of recover was in between: the first attempt ended by itself,
+		// with a creation that its engine began and never ended. Nobody has
+		// looked for that object.
+		{
+			"a retry after an attempt that ended by itself with a creation open",
+			[]coord.Event{begun("1"), start, complete("1"), begun("2"), update}, []coord.Event{start, update}, []string{"t.a"},
+		},
+		{
+			"the same, and the retry did nothing at the address",
+			[]coord.Event{begun("1"), start, complete("1"), begun("2"), complete("2")}, []coord.Event{start, complete("2")}, []string{"t.a"},
+		},
+		// What an earlier attempt ended is in the state as its engine left it,
+		// or as recover found it: its ID is not read again, nor its error.
+		{
+			"a retry after an attempt whose creations ended",
+			[]coord.Event{begun("1"), start, ended, other, failed, complete("1"), begun("2"), late}, []coord.Event{late}, []string{"t.c"},
+		},
+		{
+			"a creation that an earlier attempt began again after it had ended",
+			[]coord.Event{begun("1"), start, ended, start, begun("2")}, []coord.Event{start}, []string{"t.a"},
+		},
+		{
+			"two attempts that ended by themselves",
+			[]coord.Event{begun("1"), start, begun("2"), other, begun("3"), late}, []coord.Event{start, other, late}, []string{"t.a", "t.b", "t.c"},
+		},
+		{
+			"recover settled the first of them",
+			[]coord.Event{begun("1"), start, settledAt("2"), begun("3"), other, begun("4"), late}, []coord.Event{other, late}, []string{"t.b", "t.c"},
+		},
+		// The mark says how many events recover had read. One that was
+		// appended while recover worked, by a process that had lost the
+		// transaction, is not among them, wherever the mark came to stand.
+		{
+			"an event that came in while recover worked",
+			[]coord.Event{begun("1"), start, late, settledAt("2"), begun("3")}, []coord.Event{late}, []string{"t.c"},
+		},
+		{
+			"an event that came in after recover had ended",
+			[]coord.Event{begun("1"), start, settledAt("2"), late, begun("3")}, []coord.Event{late}, []string{"t.c"},
+		},
+		// Recover wrote its mark and did not get to end the transaction: the
+		// next run reads what came after the events of the first.
+		{
+			"a second run of recover",
+			[]coord.Event{begun("1"), start, settledAt("2"), late}, []coord.Event{settledAt("2"), late}, []string{"t.c"},
+		},
+		{"the larger of two marks counts", []coord.Event{begun("1"), start, settledAt("2"), settledAt("1"), begun("3")}, nil, nil},
+		// A mark cannot speak of what follows it, and one that names no number
+		// of events counts for nothing.
+		{"a mark that names more events than precede it", []coord.Event{begun("1"), start, settledAt("9"), begun("3")}, []coord.Event{start}, []string{"t.a"}},
+		{"a mark without a number", []coord.Event{begun("1"), start, settledAt(""), begun("3")}, []coord.Event{start}, []string{"t.a"}},
+		{"a mark with a negative number", []coord.Event{begun("1"), start, settledAt("-1"), begun("3")}, []coord.Event{start}, []string{"t.a"}},
+		{"a mark with the number in another column", []coord.Event{begun("1"), start, {Type: "journal_settled", IDKey: "epoch", IDValue: "2"}, begun("3")}, []coord.Event{start}, []string{"t.a"}},
+	}
+	for _, tt := range tests {
+		got := unsettled(tt.events)
+		if len(got) != len(tt.want) || len(got) > 0 && !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s:\ngot  %+v\nwant %+v", tt.name, got, tt.want)
+		}
+		var doubt []string
+		for address, j := range journal(got) {
+			if j.doubt {
+				doubt = append(doubt, address)
+			}
+		}
+		if slices.Sort(doubt); !slices.Equal(doubt, tt.doubt) {
+			t.Errorf("%s: open creations %v, want %v", tt.name, doubt, tt.doubt)
+		}
+	}
+}
+
+// What the last attempt said that it was about to write, and when that list
+// counts (DESIGN.md 13.7, "The last attempt").
+func TestPlanOfLast(t *testing.T) {
+	e := func(typ, address, action string) coord.Event {
+		return coord.Event{Type: typ, Address: address, Action: action}
+	}
+	start := e("apply_start", "t.a", "create")
+	tests := []struct {
+		name   string
+		events []coord.Event
+		listed bool
+		before map[string]string
+		unsure []string
+	}{
+		{"an empty journal", nil, false, nil, nil},
+		{"a journal without a beginning", []coord.Event{plannedAt("t.a", "create", ""), start}, false, nil, nil},
+		// Written by a tfbraid from before the list.
+		{"an attempt that says nothing of its plan", []coord.Event{begun("1"), start, complete("1")}, false, nil, nil},
+		{
+			"an attempt that says what it planned", []coord.Event{begun("1"), plannedAt("t.a", "create", ""), plannedAt("t.r", "replace", "r0"), start},
+			true, map[string]string{"t.a": "", "t.r": "r0"}, nil,
+		},
+		{
+			"a retry: its own list counts, not the one of the first attempt",
+			[]coord.Event{begun("1"), plannedAt("t.a", "create", ""), plannedAt("t.r", "replace", "r0"), start, complete("1"), begun("2"), plannedAt("t.r", "replace", "r1")},
+			true, map[string]string{"t.r": "r1"}, nil,
+		},
+		{
+			"a retry of a tfbraid from before the list, after an attempt with one",
+			[]coord.Event{begun("1"), plannedAt("t.a", "create", ""), start, complete("1"), begun("2"), start}, false, nil, nil,
+		},
+		// A process that had lost the transaction opened its journal late:
+		// the list after it is its own, and the retry may have planned more.
+		{
+			"the late beginning of an earlier attempt",
+			[]coord.Event{begun("2"), plannedAt("t.a", "create", ""), start, begun("1"), plannedAt("t.b", "create", "")}, false, nil, nil,
+		},
+		{"a second beginning at one epoch", []coord.Event{begun("1"), plannedAt("t.a", "create", ""), begun("1"), plannedAt("t.b", "create", "")}, false, nil, nil},
+		{"a beginning that names no epoch", []coord.Event{{Type: "journal_begun"}, plannedAt("t.a", "create", "")}, false, nil, nil},
+		// Such a process wrote its list late, into the journal of the retry.
+		// The list is then longer, which only says less; where two digests
+		// differ, neither is taken.
+		{
+			"two digests for one address",
+			[]coord.Event{begun("2"), plannedAt("t.r", "replace", "r1"), plannedAt("t.a", "create", ""), plannedAt("t.r", "replace", "r0"), plannedAt("t.a", "create", "")},
+			true, map[string]string{"t.a": ""}, []string{"t.r"},
+		},
+		{"an event that names no digest column", []coord.Event{begun("1"), {Type: "write_planned", Address: "t.a", Action: "create"}}, false, nil, nil},
+	}
+	for _, tt := range tests {
+		plan := planOfLast(tt.events)
+		if plan.listed != tt.listed {
+			t.Errorf("%s: listed %t, want %t", tt.name, plan.listed, tt.listed)
+			continue
+		}
+		got := map[string]string{}
+		var unsure []string
+		for address := range plan.before {
+			if !plan.wrote(address) {
+				t.Errorf("%s: %s is on the list and was not planned", tt.name, address)
+			}
+			if digest, ok := plan.base(address); ok {
+				got[address] = digest
+			} else {
+				unsure = append(unsure, address)
+			}
+		}
+		if _, ok := plan.base("t.none"); ok || plan.wrote("t.none") {
+			t.Errorf("%s: an address that is not on the list counts as planned", tt.name)
+		}
+		if slices.Sort(unsure); tt.listed && (!reflect.DeepEqual(got, tt.before) || !slices.Equal(unsure, tt.unsure)) {
+			t.Errorf("%s: before %v and unsure %v, want %v and %v", tt.name, got, unsure, tt.before, tt.unsure)
 		}
 	}
 }
@@ -269,6 +458,58 @@ func TestUnjournalled(t *testing.T) {
 			died, nil, map[string]journalled{"t.new": unknown, "t.said": applied, "t.none": failed},
 		},
 		{"a transaction without records", nil, died, state, map[string]journalled{}},
+		{
+			// The third case of issue 100. The first attempt created t.done
+			// and t.seen and the transaction was PARTIAL, so the state had
+			// them. The retry says what it planned, and they are not on its
+			// list: it did nothing there, and an object that the state has no
+			// more was deleted since. What the retry did plan is in doubt as
+			// before, and so is what was recorded as in doubt before it.
+			"a retry that did not plan an address whose object is gone since",
+			[]coord.Write{
+				w("t.seen", "create", "", "s1", "applied"), w("t.done", "replace", "n0", "n1", "applied"), w("t.err", "create", "", "e1", "failed"),
+				w("t.open", "create", "", "", "in_doubt"), w("t.blank", "create", "", "", ""),
+				w("t.new", "create", "", "", ""), w("t.again", "create", "", "private", "applied"),
+			},
+			slices.Concat(ended, []coord.Event{begun("2"), plannedAt("t.new", "create", ""), plannedAt("t.again", "create", "")}),
+			map[string]string{},
+			map[string]journalled{"t.open": unknown, "t.blank": unknown, "t.new": unknown, "t.again": applied},
+		},
+		{
+			"the same, and the journal of the retry is complete",
+			[]coord.Write{
+				w("t.seen", "create", "", "s1", "applied"), w("t.done", "replace", "n0", "n1", "applied"), w("t.err", "create", "", "e1", "failed"),
+				w("t.open", "create", "", "", "in_doubt"), w("t.blank", "create", "", "", ""),
+				w("t.new", "create", "", "", ""), w("t.again", "create", "", "private", "applied"),
+			},
+			slices.Concat(ended, []coord.Event{begun("2"), plannedAt("t.new", "create", ""), plannedAt("t.again", "create", ""), complete("2")}),
+			map[string]string{},
+			map[string]journalled{"t.open": doubt, "t.again": applied},
+		},
+		{
+			// Without the list nothing says that the retry did not plan them:
+			// it may have lived to record, with a state that was not taken.
+			"the same records after a retry of a tfbraid from before the list",
+			[]coord.Write{w("t.seen", "create", "", "s1", "applied"), w("t.done", "replace", "n0", "n1", "applied"), w("t.err", "create", "", "e1", "failed")},
+			slices.Concat(ended, []coord.Event{begun("2")}), map[string]string{},
+			map[string]journalled{"t.seen": applied, "t.done": applied, "t.err": failed},
+		},
+		{
+			// A list after the late beginning of an attempt that had lost the
+			// transaction is not the list of the attempt that applied.
+			"the same records, and the list is not known to be of the last attempt",
+			[]coord.Write{w("t.seen", "create", "", "s1", "applied")},
+			slices.Concat([]coord.Event{begun("3")}, acted, []coord.Event{begun("2"), plannedAt("t.new", "create", "")}), map[string]string{},
+			map[string]journalled{"t.seen": applied},
+		},
+		{
+			// recover -show does not read the state, and does not list what
+			// the last attempt did not plan either.
+			"a retry that did not plan an address, and the state was not looked at",
+			[]coord.Write{w("t.seen", "create", "", "s1", "applied"), w("t.new", "create", "", "", "")},
+			slices.Concat(ended, []coord.Event{begun("2"), plannedAt("t.new", "create", "")}), nil,
+			map[string]journalled{"t.new": unknown},
+		},
 	}
 	for _, tt := range tests {
 		if got := unjournalled(tt.records, tt.events, tt.state); !reflect.DeepEqual(got, tt.want) {
@@ -284,48 +525,69 @@ func TestSettledByState(t *testing.T) {
 	w := func(action, before, after, outcome string) coord.Write {
 		return coord.Write{Address: "t.x", Action: action, BeforeDigest: before, AfterDigest: after, Outcome: outcome, RollbackClass: "lossy"}
 	}
+	// What the journal of a retry says that the state had when it began.
+	const address = "t.x"
+	retry := func(before string) lastPlan {
+		return lastPlan{listed: true, before: map[string]string{address: before}}
+	}
+	silent := lastPlan{}
 	tests := []struct {
 		name    string
 		record  coord.Write
 		now     string
 		retried bool
+		plan    lastPlan
 		want    bool
 	}{
-		{"another object than before the transaction", w("replace", "x0", "", ""), "x1", false, true},
+		{"another object than before the transaction", w("replace", "x0", "", ""), "x1", false, silent, true},
 		// The old object is still there. Whether a new one exists beside it,
 		// as after create_before_destroy, nobody knows.
-		{"the object from before", w("replace", "x0", "", ""), "x0", false, false},
+		{"the object from before", w("replace", "x0", "", ""), "x0", false, silent, false},
 		// The old object is gone, and that says nothing about the new one.
-		{"nothing", w("replace", "x0", "", ""), "", false, false},
+		{"nothing", w("replace", "x0", "", ""), "", false, silent, false},
 		// The digest in the record is from before the first attempt, and the
 		// state has what an earlier attempt left: here the marked object of a
-		// creation that failed, at an address that had nothing before.
-		{"a retry, and the state has what an earlier attempt left", w("replace", "", "", ""), "x1", true, false},
-		{"a retry, where the state had another object before the transaction", w("replace", "x0", "", ""), "x1", true, false},
+		// creation that failed, at an address that had nothing before. Without
+		// the digest of the retry, nothing says what the state had when the
+		// retry began.
+		{"a retry of a tfbraid from before the digest of an attempt, and the state has what an earlier attempt left", w("replace", "", "", ""), "x1", true, silent, false},
+		{"such a retry, where the state had another object before the transaction", w("replace", "x0", "", ""), "x1", true, silent, false},
+		// With it, a retry is settled as a first attempt is, by its own
+		// digest and not by the one of the record.
+		{"a retry, and the state has what it had when the retry began", w("replace", "", "", ""), "x1", true, retry("x1"), false},
+		{"a retry, and the state has another object than when the retry began", w("replace", "", "", ""), "x2", true, retry("x1"), true},
+		{"a retry, and the state has what it had before the transaction, which the retry did not find", w("replace", "x0", "", ""), "x0", true, retry("x1"), true},
+		{"a retry, and the state has nothing", w("replace", "x0", "", ""), "", true, retry("x1"), false},
+		{"a retry that did not plan the address", w("replace", "x0", "", "in_doubt"), "x2", true, lastPlan{listed: true, before: map[string]string{"t.other": "o1"}}, false},
+		{"a retry whose journal has two digests for the address", w("replace", "x0", "", ""), "x2", true, lastPlan{listed: true, before: map[string]string{address: "x1"}, unsure: map[string]bool{address: true}}, false},
+		// A first attempt goes by its record, whatever a journal says.
+		{"a first attempt goes by its record", w("replace", "x0", "", ""), "x1", false, retry("x1"), true},
 		// A run of recover from before it left such an address alone read the
 		// old object again, committed what it read, and recorded that.
-		{"what an earlier run left in doubt there", w("replace", "x0", "x0-read-again", "in_doubt"), "x0-read-again", false, false},
-		{"written since an earlier run left it in doubt", w("replace", "x0", "x0-read-again", "in_doubt"), "x1", false, true},
-		{"written since an earlier run left it in doubt with nothing there", w("replace", "x0", "", "in_doubt"), "x1", false, true},
+		{"what an earlier run left in doubt there", w("replace", "x0", "x0-read-again", "in_doubt"), "x0-read-again", false, silent, false},
+		{"written since an earlier run left it in doubt", w("replace", "x0", "x0-read-again", "in_doubt"), "x1", false, silent, true},
+		{"written since an earlier run left it in doubt with nothing there", w("replace", "x0", "", "in_doubt"), "x1", false, silent, true},
+		{"what an earlier run left in doubt there, of a retry", w("replace", "x0", "x1-read-again", "in_doubt"), "x1-read-again", true, retry("x1"), false},
 		// The apply lived to record, the backend refused its state, and a
 		// person put the new object there.
-		{"recorded as applied, and the state has the object from before", w("replace", "x0", "private", "applied"), "x0", false, false},
-		{"recorded as applied, and the state has another object", w("replace", "x0", "private", "applied"), "x1", false, true},
+		{"recorded as applied, and the state has the object from before", w("replace", "x0", "private", "applied"), "x0", false, silent, false},
+		{"recorded as applied, and the state has another object", w("replace", "x0", "private", "applied"), "x1", false, silent, true},
 		// A create where the state had nothing before the transaction: any
 		// object was put there since, by an attempt, by recover, or by a
 		// person. A retry planned a create only on a state without one.
-		{"a create, and the state has an object", w("create", "", "", ""), "x1", false, true},
-		{"a create, and the state has nothing", w("create", "", "", ""), "", false, false},
-		{"a create of a retry, and the state has an object", w("create", "", "", ""), "x1", true, true},
-		{"a create that was left in doubt, and the state has an object", w("create", "", "", "in_doubt"), "x1", false, true},
-		{"a create that the apply recorded, and the state has an object", w("create", "", "private", "applied"), "x1", false, true},
+		{"a create, and the state has an object", w("create", "", "", ""), "x1", false, silent, true},
+		{"a create, and the state has nothing", w("create", "", "", ""), "", false, silent, false},
+		{"a create of a retry, and the state has an object", w("create", "", "", ""), "x1", true, silent, true},
+		{"a create that was left in doubt, and the state has an object", w("create", "", "", "in_doubt"), "x1", false, silent, true},
+		{"a create that the apply recorded, and the state has an object", w("create", "", "private", "applied"), "x1", false, silent, true},
 		// Only a replacement has an object before and another one after.
-		{"a create beside a deposed object", w("create", "x0", "", ""), "x1", false, false},
-		{"an update", w("update", "x0", "", ""), "x1", false, false},
-		{"a delete", w("delete", "x0", "", ""), "x1", false, false},
+		{"a create beside a deposed object", w("create", "x0", "", ""), "x1", false, silent, false},
+		{"an update", w("update", "x0", "", ""), "x1", false, silent, false},
+		{"a delete", w("delete", "x0", "", ""), "x1", false, silent, false},
 	}
 	for _, tt := range tests {
-		if got := settledByState(tt.record, tt.now, tt.retried); got != tt.want {
+		before, said := attemptBase(tt.record, tt.plan, tt.retried)
+		if got := settledByState(tt.record, tt.now, before, said); got != tt.want {
 			t.Errorf("%s: %t, want %t", tt.name, got, tt.want)
 		}
 	}
@@ -448,6 +710,19 @@ func TestJournalAndState(t *testing.T) {
 			},
 		},
 		{
+			// Issue 100: a retry has its own digest of what the state had
+			// when it began, in its journal. t.none and t.open are replaced
+			// by the retry, and the state has other objects than then. t.half
+			// has what it had then, t.blank nothing, and t.known was not
+			// planned by the retry: its digest is not known.
+			"a retry that says what the state had when it began: the state settles a replacement as on a first attempt",
+			records[:5],
+			slices.Concat([]coord.Event{begun("1"), e("apply_start", "t.none", "create"), settledAt("2"), begun("3"),
+				plannedAt("t.none", "replace", "n1"), plannedAt("t.half", "replace", "h1"), plannedAt("t.open", "replace", "o1"), plannedAt("t.blank", "replace", "b1")}, died[1:]),
+			map[string]string{"t.none": "n2", "t.half": "h1", "t.open": "o2", "t.known": "k2"}, true,
+			map[string]journalled{"t.none": settled, "t.half": unknown, "t.open": {started: true, settled: true}, "t.blank": blank, "t.known": known, "t.begun": open},
+		},
+		{
 			"the state was not looked at",
 			records[:3], died, nil, false,
 			map[string]journalled{"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known, "t.begun": open},
@@ -544,6 +819,26 @@ func TestShown(t *testing.T) {
 		t.Errorf("%+v", again)
 	}
 	tx.Status = registry.Partial
+	// What a run of recover has settled is not listed again: the creation of
+	// t.open began in the first attempt, recover settled it, and the journal
+	// says so. Without that mark it is listed, after a retry as well.
+	records[0].Outcome, records[0].AfterDigest = "", ""
+	settled := slices.Concat(acted, []coord.Event{settledAt("4")})
+	if after := shown(tx, written, records, settled); after.Addresses != nil || !strings.Contains(after.Message, "the journal has a start for 2.") {
+		t.Errorf("%+v", after)
+	}
+	// Recover recorded that the object exists, and the retry says that it
+	// planned t.new only.
+	tx.Status = registry.Quarantined
+	records[1].Outcome, records[1].AfterDigest = "applied", "hmac-sha256:03"
+	if again := shown(tx, written, records, append(settled, begun("3"), plannedAt("t.new", "create", ""))); !reflect.DeepEqual(again.Addresses, []string{"t.new"}) {
+		t.Errorf("%+v", again)
+	}
+	records[1].Outcome, records[1].AfterDigest = "", ""
+	if again := shown(tx, written, records, append(slices.Clone(acted), complete("1"), begun("2"))); !reflect.DeepEqual(again.Addresses, []string{"t.new", "t.open"}) {
+		t.Errorf("%+v", again)
+	}
+	tx.Status = registry.Partial
 	// Nothing to list is no list.
 	if none := shown(tx, written, records[3:], nil); none.Addresses != nil || !strings.Contains(none.Message, "the journal has a start for 0.") {
 		t.Errorf("%+v", none)
@@ -592,6 +887,22 @@ func doubtAbout(rep report.Report, address string) (why string, doubt bool) {
 		return why, true
 	}
 	return "", false
+}
+
+// settledMarks returns how often the journal of a transaction says that
+// recover has settled it.
+func settledMarks(t *testing.T, c coord.Coordinator, tx string) (n int) {
+	t.Helper()
+	events, err := c.Events(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if e.Type == "journal_settled" {
+			n++
+		}
+	}
+	return n
 }
 
 func createdID(t *testing.T, c coord.Coordinator, tx, address string) string {
@@ -748,6 +1059,11 @@ func TestRecoverLeavesDoubtToAPerson(t *testing.T) {
 		}
 	}
 	inDoubt("after recover")
+	// A run that leaves something in doubt has not settled the journal, and
+	// does not say that it has.
+	if n := settledMarks(t, f.c, id); n != 0 {
+		t.Errorf("the journal says %d times that it is settled, with a creation in doubt", n)
+	}
 	// The old holder cannot replace that either, with what it believes.
 	believed := []coord.Write{{Address: "terraform_data.bad", Action: "create", RollbackClass: "reversible", Outcome: "applied"}}
 	if err := f.c.RecordWrites(ctx, id, 1, believed); !errors.Is(err, coord.ErrStaleEpoch) {
@@ -769,15 +1085,36 @@ func TestRecoverLeavesDoubtToAPerson(t *testing.T) {
 	// The person has dealt with it. tfbraid has not seen how, so the log goes
 	// on saying that it does not know.
 	inDoubt("after the release")
+	if n := settledMarks(t, f.c, id); n != 0 {
+		t.Errorf("the journal says %d times that it is settled, after a release", n)
+	}
+}
+
+// ofEngine reports whether an event is one that the engine reported: the
+// start, the end, or the error of an action. The others are what the journal
+// says about itself and what an attempt says that it is about to write, both
+// stored before the engine starts or after it has ended.
+func ofEngine(e coord.Event) bool { return strings.HasPrefix(e.Type, "apply_") }
+
+// ofActions returns the events that describe an action of the engine, without
+// those that the journal has about itself and about what an attempt planned.
+func ofActions(events []coord.Event) (out []coord.Event) {
+	for _, e := range events {
+		if ofEngine(e) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // deaf takes no event of the engine, as when the coordinator cannot be
 // reached while the engine runs, or when the process dies before the first
-// event is stored. What the journal says about itself is taken.
+// event is stored. What the journal says about itself, and about what the
+// attempt is about to write, is taken: that is stored before the engine runs.
 type deaf struct{ coord.Coordinator }
 
 func (d deaf) AppendEvent(ctx context.Context, id string, e coord.Event) error {
-	if e.Address != "" {
+	if ofEngine(e) {
 		return errors.New("not reachable")
 	}
 	return d.Coordinator.AppendEvent(ctx, id, e)
@@ -818,11 +1155,17 @@ func TestRecoverDoesNotTakeTheMarkOfAnEarlierAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// All that the journal has of the retry is that it began, and what it
-	// was approved for: nothing of an engine.
-	if own, complete := lastAttempt(after); len(after) != len(events)+2 || len(own) != 1 || own[0].Type != eventApprovalChecked || own[0].Address != "" ||
-		complete || !reflect.DeepEqual(after[len(events)], begunAt(after[len(events)], "2")) {
+	// All that the journal has of the retry is that it began, what it was
+	// approved for, and what it was about to write: the replacement of the
+	// object that the first attempt left marked, with the digest of that
+	// object, and the new resource. Nothing of an engine.
+	own, complete := lastAttempt(after)
+	if len(ofActions(own)) != 0 || len(own) != 3 || own[0].Type != eventApprovalChecked || own[0].Address != "" || complete ||
+		!reflect.DeepEqual(after[len(events)], begunAt(after[len(events)], "2")) {
 		t.Fatalf("the journal after the retry: %+v", after[len(events):])
+	}
+	if plan := planOfLast(after); !plan.listed || !reflect.DeepEqual(plan.before, map[string]string{"terraform_data.bad": f.digest("bad"), "terraform_data.late": ""}) || f.digest("bad") == "" {
+		t.Fatalf("what the retry said that it was about to write: %+v", plan)
 	}
 	planned := f.recorded(id)
 	if planned["bad"].Action != "replace" || planned["bad"].Outcome != "" || planned["late"].Action != "create" || planned["late"].Outcome != "" || planned["ok"].Outcome != "applied" {
@@ -851,33 +1194,61 @@ func TestRecoverDoesNotTakeTheMarkOfAnEarlierAttempt(t *testing.T) {
 		t.Errorf("state: %s, ok has ID %q, was %q", got, f.attribute("ok", "id"), created)
 	}
 	// The report says what the state has at the address of the replacement,
-	// and does not promise that another object there would settle it.
+	// and how another object there settles it: the journal of the retry has
+	// the digest of what the state had when the retry began.
 	bad, _ := doubtAbout(rep, "terraform_data.bad")
 	late, _ := doubtAbout(rep, "terraform_data.late")
 	if message := rep.Findings[0].Message; bad != unseenUnknown+stillEarlier || late != unseenUnknown ||
-		!strings.Contains(message, "(2) "+unseenUnknown+". Look for them") || strings.Contains(message, settleAdvice) {
+		!strings.Contains(message, "(2) "+unseenUnknown+". Look for them") || !strings.Contains(message, settleAdvice) {
 		t.Errorf("the report: %s", message)
 	}
+	// Nothing was written, so a second run finds what the first found.
+	if again, _ := f.recoverLogged(id); len(again.Findings) != 1 || !reflect.DeepEqual(again.Findings[0].Addresses, rep.Findings[0].Addresses) {
+		t.Fatalf("a second recover, nothing done: %+v", again.Findings)
+	}
 
-	// A person puts an object into the state at both addresses. Where the
-	// state had nothing when the retry planned, that settles the creation.
-	// The replacement stays in doubt: the digest in its record is from before
-	// the first attempt, which the state differed from before the retry did
-	// anything, so another content says nothing about the retry (DESIGN.md
-	// 13.7, "The state decides first"). The release is the way on.
+	// A person puts an object into the state at the address of the new
+	// resource. Where the state had nothing when the retry planned, that
+	// settles the creation. The replacement is still in doubt: the state has
+	// what it had when the retry began.
 	f.byHand("bad", "terraform_data.late", "late-by-hand")
-	f.byHand("bad", "terraform_data.bad", "bad-by-hand")
 	rep, log = f.recoverLogged(id)
 	if len(rep.Findings) != 1 || rep.Findings[0].Code != "IN_DOUBT" || f.status(id) != registry.Quarantined ||
 		!reflect.DeepEqual(rep.Findings[0].Addresses, []string{"terraform_data.bad"}) {
-		t.Fatalf("after a person put objects there: %+v %+v\n%s", rep, rep.Findings, log)
+		t.Fatalf("after a person put an object at one address: %+v %+v\n%s", rep, rep.Findings, log)
 	}
 	recorded = f.recorded(id)
-	if recorded["bad"].Outcome != "in_doubt" || recorded["late"].Outcome != "applied" || f.attribute("bad", "id") != "bad-by-hand" || f.attribute("late", "id") != "late-by-hand" {
-		t.Errorf("recorded %+v; the state has %q and %q", recorded, f.attribute("bad", "id"), f.attribute("late", "id"))
+	if recorded["bad"].Outcome != "in_doubt" || recorded["late"].Outcome != "applied" || !strings.Contains(f.state(), "bad=ok1tainted") || f.attribute("late", "id") != "late-by-hand" {
+		t.Errorf("recorded %+v; the state has %s and %q", recorded, f.state(), f.attribute("late", "id"))
 	}
-	if released, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id, Release: true}); err != nil || released.Transaction.Status != "LANDED" {
-		t.Errorf("the release: %+v, %v", released, err)
+
+	// The person puts the new object into the state in the place of the
+	// marked one. The digest in the record is from before the first attempt,
+	// when the state had nothing there, and says nothing about the retry; the
+	// one in the journal of the retry does: the state has another object than
+	// when the retry began, and that settles the replacement (DESIGN.md 13.7,
+	// "The state decides first").
+	f.byHand("bad", "terraform_data.bad", "bad-by-hand")
+	rep, log = f.recoverLogged(id)
+	recorded = f.recorded(id)
+	if _, doubt := doubtAbout(rep, "terraform_data.bad"); doubt || f.status(id) != registry.Partial || len(rep.Findings) != 1 || rep.Findings[0].Code != "PARTIAL_APPLY" ||
+		recorded["bad"].Outcome == "in_doubt" || recorded["bad"].AfterDigest != f.digest("bad") || recorded["bad"].BeforeDigest != "" ||
+		f.attribute("bad", "id") != "bad-by-hand" || f.attribute("late", "id") != "late-by-hand" {
+		t.Fatalf("after a person put the new object in the place of the marked one: transaction %s, recorded %+v, %+v\n%s", f.status(id), recorded, rep.Findings, log)
+	}
+	// The retry finishes the transaction with those objects, and creates
+	// nothing.
+	again := f.apply(f.options("bad"))
+	if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+		t.Fatalf("the retry: %+v %+v", again, again.Findings)
+	}
+	for _, w := range again.Writes {
+		if w.Action == "create" || w.Action == "replace" {
+			t.Errorf("the retry: %s %s", w.Address, w.Action)
+		}
+	}
+	if f.attribute("bad", "id") != "bad-by-hand" || f.attribute("late", "id") != "late-by-hand" || f.attribute("ok", "id") != created {
+		t.Errorf("the objects are not the ones that were there: %q, %q, %q", f.attribute("bad", "id"), f.attribute("late", "id"), f.attribute("ok", "id"))
 	}
 }
 
@@ -1434,9 +1805,11 @@ func TestRecoverLooksForWhatWasBeingCreated(t *testing.T) {
 			t.Errorf("%s: recorded %+v, the state has %q", name, w, f.digest(name))
 		}
 	}
-	// The journal keeps what it has, and an import ID is in no log, report,
-	// or message.
-	if after, err := f.c.Events(ctx, id); err != nil || !reflect.DeepEqual(after, events) {
+	// The journal keeps what it has, and says after it that recover has
+	// settled those events. An import ID is in no log, report, or message.
+	after, err := f.c.Events(ctx, id)
+	if n := len(events); err != nil || len(after) != n+1 || !reflect.DeepEqual(after[:n], events) || settledEvents(after) != n ||
+		after[n].Type != "journal_settled" || after[n].IDKey != "events" || after[n].IDValue != strconv.Itoa(n) || after[n].Address != "" {
 		t.Errorf("the journal changed: %+v, %v", after, err)
 	}
 	registered, history := f.logged(id)

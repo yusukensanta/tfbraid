@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
@@ -300,14 +301,15 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 
 	// What will be written goes to the log first, with digests of what is
 	// there now: after a crash nothing else has them.
-	records, private, err := opt.recordPlanned(ctx, key, tx.ID, held.epoch, p)
+	records, private, before, err := opt.recordPlanned(ctx, key, tx.ID, held.epoch, p)
 	if err != nil {
 		held.giveUp()
 		status()
 		return rep, false, fmt.Errorf("record what the transaction writes: %w", err)
 	}
-	// The journal of this attempt begins here, and nothing is applied if it
-	// cannot: recover tells the attempts apart by this event.
+	// The journal of this attempt begins here, with what the attempt is about
+	// to write, and nothing is applied if it cannot: recover tells the
+	// attempts apart by these events.
 	log := opt.journal(tx.ID, held.epoch)
 	if err := log.begin(ctx); err != nil {
 		held.giveUp()
@@ -322,6 +324,11 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		held.giveUp()
 		status()
 		return rep, false, fmt.Errorf("record what the transaction was approved for: %w", err)
+	}
+	if err := log.planned(ctx, p.found.Writes, before); err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("say in the journal what the transaction is about to write: %w", err)
 	}
 	crash("apply:reserved")
 	// From here on, cloud APIs are called. Whatever happens, the log and the
@@ -483,6 +490,32 @@ const (
 	epochKey             = "epoch"
 )
 
+// journal_settled is what recover says about the journal when it ends with
+// nothing in doubt: it has gone through the events that the journal had when
+// it began, and no creation among them is open any more (DESIGN.md 13.7, "The
+// last attempt"). The event has no address, `events` in the column of the ID
+// key, and the number of those events in the column of the ID: the mark says
+// nothing about an event that was appended after recover read the journal,
+// wherever the mark itself comes to stand.
+const (
+	eventJournalSettled = "journal_settled"
+	eventsKey           = "events"
+)
+
+// write_planned is what the journal of an attempt says about its plan
+// (DESIGN.md 13.3, 13.7): one event for each address that the attempt is about
+// to write, after journal_begun and before the engine is started, with the
+// planned action and, under `before` in the column of the ID key, the keyed
+// digest of what the snapshot of the attempt has at the address. No digest
+// says that the snapshot has no object there. The record of the writes
+// (tx_writes) keeps the digest from before the first attempt and the outcome
+// of whoever wrote it last; these events say what the state had when this
+// attempt began, and which addresses this attempt planned at all.
+const (
+	eventWritePlanned = "write_planned"
+	beforeKey         = "before"
+)
+
 // attemptJournal writes the journal of one attempt.
 type attemptJournal struct {
 	c     coord.Coordinator
@@ -508,6 +541,30 @@ func (j *attemptJournal) mark(typ string) coord.Event {
 // one, and recover would take what this one created for not begun.
 func (j *attemptJournal) begin(ctx context.Context) error {
 	return j.c.AppendEvent(ctx, j.id, j.mark(eventJournalBegun))
+}
+
+// planned says in the journal what the attempt is about to write: writes are
+// those of its plan, and before has the digests of its snapshot. It follows
+// begin and the record of the approval (approved), and all of it has to be
+// stored before the engine is started.
+//
+// Recover concludes from the list that the attempt did nothing at an address
+// that is not on it (unjournalled): a list that lacked an address of a
+// running engine would be worse than none. A list that ends early is of an
+// attempt that applied nothing.
+func (j *attemptJournal) planned(ctx context.Context, writes []discover.Write, before map[string]string) error {
+	listed := map[string]bool{}
+	for _, w := range writes {
+		if listed[w.Address] {
+			continue // one event for an address, with the action of its row (planned)
+		}
+		listed[w.Address] = true
+		event := coord.Event{At: j.now(), Type: eventWritePlanned, Address: w.Address, Action: w.Action, IDKey: beforeKey, IDValue: before[w.Address]}
+		if err := j.c.AppendEvent(ctx, j.id, event); err != nil {
+			return fmt.Errorf("%s: %w", w.Address, err)
+		}
+	}
+	return nil
 }
 
 // record stores an event that the engine reported. The action is under way

@@ -552,15 +552,22 @@ func TestApplyPartialAndRetry(t *testing.T) {
 	}
 	// The journal has what the engine reported, between the two events that
 	// say where the journal of this attempt begins and that it is complete.
-	// What the attempt was approved for follows the first of them.
+	// What the attempt was approved for follows the first of them, and then,
+	// before the engine started, what the attempt was about to write, and
+	// that the state had nothing there.
 	events, err := f.c.Events(ctx, rep.Transaction.ID)
-	if err != nil || len(events) != 7 || events[1].Type != "approval_checked" || events[1].Address != "" ||
-		events[3].Type != "apply_complete" || events[3].IDKey != "id" || events[5].Type != "apply_errored" {
+	if err != nil || len(events) != 9 || events[1].Type != "approval_checked" || events[1].Address != "" ||
+		events[5].Type != "apply_complete" || events[5].IDKey != "id" || events[7].Type != "apply_errored" {
 		t.Fatalf("journal: %+v, %v", events, err)
 	}
-	if b, e := events[0], events[6]; b.Type != "journal_begun" || e.Type != "journal_complete" || b.Address != "" || e.Address != "" ||
+	if b, e := events[0], events[8]; b.Type != "journal_begun" || e.Type != "journal_complete" || b.Address != "" || e.Address != "" ||
 		b.IDKey != "epoch" || b.IDValue != "1" || e.IDKey != "epoch" || e.IDValue != "1" {
 		t.Errorf("journal: %+v", events)
+	}
+	for i, address := range []string{"terraform_data.bad", "terraform_data.ok"} {
+		if e := events[2+i]; e.Type != "write_planned" || e.Address != address || e.Action != "create" || e.IDKey != "before" || e.IDValue != "" {
+			t.Errorf("journal: event %d is %+v", 2+i, e)
+		}
 	}
 	// The log says which write went how. Neither resource was there before.
 	first := f.recorded(rep.Transaction.ID)
@@ -667,6 +674,19 @@ func TestApplyBeginsItsJournalFirst(t *testing.T) {
 	}
 	if got := f.state(); got != before {
 		t.Errorf("an apply without a journal changed the state: %s", got)
+	}
+	if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+		t.Errorf("something is still held: %+v, %v", st.Transactions, err)
+	}
+	// Nor is anything applied if the journal does not take what the attempt is
+	// about to write: recover concludes from that list that an attempt did
+	// nothing at an address that is not on it.
+	unlisted := f.options("d")
+	unlisted.Coordinator = &dropping{Coordinator: f.c, typ: "write_planned", address: "terraform_data.d"}
+	rep, err = Apply(ctx, unlisted)
+	if err == nil || !strings.Contains(err.Error(), "say in the journal what the transaction is about to write: terraform_data.d: ") ||
+		rep.Transaction.Status != "ABORTED" || f.state() != before {
+		t.Fatalf("an apply whose journal does not take its plan: %+v, %v; state %s", rep, err, f.state())
 	}
 	if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
 		t.Errorf("something is still held: %+v, %v", st.Transactions, err)

@@ -972,8 +972,8 @@ a PARTIAL one is finished by applying the pull request again. Rules with
 the looking: recover then does it.
 
 A resource that was to be replaced had an object in the state before the
-transaction as well, so an object there says nothing by itself. Recover
-compares what the state has with what it had before the transaction: the log
+apply as well, so an object there says nothing by itself. Recover compares
+what the state has with what it had when the apply that died began: the log
 keeps a digest of that. As long as the state has the old object, the resource
 is listed, and the report says so; recover writes nothing at its address
 meanwhile. Look in the cloud for the old object and for a new one:
@@ -991,8 +991,9 @@ meanwhile. Look in the cloud for the old object and for a new one:
   rm <address>`.
 
 Then run `tfbraid recover <tx>` again. A replacement is no longer listed once
-the state has another object at its address than before the transaction, and
-the transaction goes on as above. Where the state still has the old object,
+the state has another object at its address than when the apply that died
+began, and the transaction goes on as above. Where the state still has the
+old object,
 or none, the resource stays listed however often recover runs: tfbraid cannot
 know that no new object exists, unless the rule of the type lets it look.
 `tfbraid recover -release <tx>` and a new apply are the way on then. Three
@@ -1001,28 +1002,63 @@ things to know:
 - Do not refresh or apply around tfbraid while a transaction is QUARANTINED,
   and write the state at such an address in no other way than these. Recover
   takes a change of the state there for your word about what is real: any
-  other content than before the transaction is the new object to it, and it
+  other content than when the apply began is the new object to it, and it
   cannot tell a new object from the old one written again. `terraform
   refresh` and `terraform apply -refresh-only` write the old object again,
   with what they read and in the form of the configuration that is checked
   out. Recover would take it for the new one, and applying the pull request
   again would then create one more.
 - If the transaction had been applied before, as a retry of a PARTIAL one
-  has, the state settles no replacement: the log does not say what the state
-  had when the last apply began. The resource stays listed, and the release
-  is the way on.
+  has, the old object is the one that the state had when that retry began,
+  which can be what an earlier apply left there, such as an object whose
+  creation failed. The retry writes a digest of it into the log before it
+  starts, and recover compares with that. A retry by tfbraid v0.2.3 or
+  older wrote none: the state then settles no replacement, the resource
+  stays listed, and the release is the way on.
 - Where the log has the ID of the new object, the report names it, and the
   replacement is settled when the state has the object with that ID.
+
+A transaction that was applied more than once, because an apply failed part
+way or a job died and was recovered, has the events of every apply in its
+log. Only the last apply is the one that died, and recover reads the log
+accordingly:
+
+- What is listed as `IN_DOUBT` is what the last apply left open. What an
+  earlier run of recover settled, by finding the object, by learning that
+  there is none, or by your import, is not listed again when the retry dies
+  as well: only what the retry itself began, or may have begun, counts.
+- An object that an earlier apply created, that was in the state, and that
+  is gone now was deleted outside tfbraid since. If the last apply did not
+  plan anything at its address, or planned to create it again and provably
+  had not begun, the resource is not listed: recover says that the object
+  exists no more, takes it out of the state, and reports it among what is
+  left of the change, and applying the pull request again creates it. If the
+  last apply had planned the creation and may have begun it, the resource is
+  `IN_DOUBT` as any creation that may have begun: look for it.
+- One thing stays listed although the last apply did not touch it: a
+  creation that an earlier apply began and that nobody has looked for since.
+  That is left by an apply whose engine was killed while tfbraid itself
+  lived: it ends PARTIAL, like any apply that failed part way, and no recover
+  runs. Applying again after such an apply creates the resource anew without
+  looking. So when an apply ends PARTIAL because its engine was killed,
+  `tfbraid recover -show <tx>` tells whether a creation was under way: look
+  for that object, and import or delete it, before you apply again.
 
 `tfbraid recover -show <tx>` reads the log and changes nothing. It says how
 many resources have a start in the log, whether the log is known to be
 complete, and which creations may have left an object.
 
-The mark that a log is complete is written by the apply. Upgrade all jobs
-that share a coordinator together: an apply by a tfbraid from before the
-mark writes none, and recover then takes its log for not complete. A retry
-by such an older tfbraid, after an attempt by a newer one, is recovered as
-before the mark existed.
+The mark that a log is complete is written by the apply, and so is the list
+of what an apply is about to write, with the digests that a retry is
+compared with. Recover marks the log when it ends with nothing in doubt.
+Upgrade all jobs that share a coordinator together: an apply by a tfbraid
+from before the mark writes none, and recover then takes its log for not
+complete. A retry by such an older tfbraid, after an attempt by a newer one,
+is recovered as before the mark existed. A transaction that tfbraid v0.2.3
+or older applied or recovered, and that a newer one goes on with, is read as
+before for the part that the older one wrote: a resource that the older
+recover settled can be listed again after a retry that died, and the release
+is the way on.
 
 Recover also writes into the log how each write of the transaction went. If
 the coordinator cannot store that, recover ends with an error that says so.
@@ -1474,8 +1510,10 @@ deletes it:
   (`applied`, `failed`, `not_started`, `in_doubt`);
 - its journal, one event after the other: `journal_begun` and
   `journal_complete` around each attempt, `apply_start`, `apply_complete`,
-  and `apply_errored` for each resource, with the ID of a created object, and
-  `approval_checked`;
+  and `apply_errored` for each resource, with the ID of a created object,
+  `approval_checked`, `write_planned` for each address that an attempt was
+  about to write, with a keyed digest of what the state had there, and
+  `journal_settled` where a run of recover ended with nothing in doubt;
 - each run of an apply and how it ended (`attempts`), and each run of
   reconcile (`verifications`).
 
