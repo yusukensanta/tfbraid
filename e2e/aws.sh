@@ -6,6 +6,9 @@
 #   AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
 #   E2E_REAL_AWS=<account ID> e2e/aws.sh
 #
+# With E2E_FULL=1 it goes on with what v0.2.1 to v0.2.3 fixed, which adds
+# about two thirds to the time of a run.
+#
 # Needs bash, git, jq, go, the AWS CLI, and terraform or tofu ($TFBRAID_ENGINE).
 #
 # With AWS_ENDPOINT_URL it needs an AWS emulator such as moto there, started
@@ -47,6 +50,10 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 finish() {
   code=$?
+  # An apply that was started to be killed, and one that waits for the test to
+  # let it fail, must not outlive a run that failed before it got there.
+  [ -z "${victim:-}" ] || kill -KILL -- "-$victim" 2>/dev/null || true
+  [ ! -d "${TWICE:-}" ] || touch "$TWICE/fail"
   # On real AWS, what the run made is removed whatever happened: it costs money.
   if [ -n "${E2E_REAL_AWS:-}" ]; then
     "$repo/e2e/aws-clean.sh" "$names" || code=1
@@ -77,10 +84,44 @@ expect() {
     fail "exit code $code, want $want: $*"
   fi
 }
+# observed <what>: tfbraid did something with the real provider that it should
+# not, which is known and has no fix yet. The run says so and goes on;
+# E2E_STRICT=1 makes it a failure.
+observed() {
+  echo "OBSERVED: $1"
+  [ -z "${E2E_STRICT:-}" ] || fail "$1"
+}
 # attribute <address> <name>: from the shared state.
 attribute() {
   "$engine" state pull | jq -r --arg a "$1" --arg n "$2" \
     '.resources[] | select(.type + "." + .name == $a) | .instances[0].attributes[$n]'
+}
+
+# cloud <service> <arguments...>: the AWS CLI, to see and to change what is
+# really there. With an emulator the endpoint is an option here, too: not every
+# AWS CLI reads the variable, and without it the call would go to real AWS.
+cloud() {
+  if [ -n "${AWS_ENDPOINT_URL:-}" ]; then
+    aws --endpoint-url "$AWS_ENDPOINT_URL" "$@"
+  else
+    aws "$@"
+  fi
+}
+# How many objects have a name. With nothing to list, the AWS CLI prints the
+# word None for a text output.
+topics_named() { cloud sns list-topics --query 'Topics[].TopicArn' --output text | tr '\t' '\n' | grep -c ":$1\$" || true; }
+buckets_named() { cloud s3api list-buckets --query 'Buckets[].Name' --output text | tr '\t' '\n' | grep -cx "$1" || true; }
+queues_named() { cloud sqs list-queues --queue-name-prefix "$1" --query 'QueueUrls[]' --output text | tr '\t' '\n' | grep -c "/$1\$" || true; }
+# await <seconds> <what> <command...>: waits until the command succeeds. It
+# asks again every second; it does not guess how long something takes.
+await() {
+  local limit=$1 what=$2
+  shift 2
+  for _ in $(seq "$limit"); do
+    if "$@"; then return; fi
+    sleep 1
+  done
+  fail "waited $limit seconds in vain for $what"
 }
 
 # A fixed version: a new one must not change what this test shows.
@@ -214,6 +255,7 @@ done
 [ -e "$GATE" ] || fail "the apply never reached the slow step"
 kill -KILL -- "-$victim"
 wait "$victim" 2>/dev/null || true
+victim=
 expect 0 "$tfbraid" status -json
 tx=$(jq -r '.transactions[0].id' "$work/out")
 [ "$(jq -r '.transactions[0].status' "$work/out")" = APPLYING ] || fail "status: $(cat "$work/out")"
@@ -251,17 +293,17 @@ step "reconcile finds state, configuration, and resources in agreement"
 expect 0 "$tfbraid" reconcile -json
 [ "$(jq -r '.reconciliation | "\(.config_differences) \(.skipped) \(.recorded)"' "$work/out")" = "0 0 true" ] ||
   fail "reconcile: $(cat "$work/out")"
+# Nobody changed a resource outside tfbraid so far, so the state should be
+# found as the resources are. With the emulator it is not: a queue or a topic
+# reads back with tags = {} where its creation left null in the state, the
+# engine calls that a change, and reconcile reports it as one that came from
+# outside. This run has brought the state up to date; the checks below start
+# from there.
+drifted=$(jq -r '[.findings[] | select(.code == "STATE_DRIFT") | .addresses[]] | join(" ")' "$work/out")
+[ -z "$drifted" ] || observed "reconcile reports STATE_DRIFT for resources that nobody changed outside tfbraid: $drifted"
 
 step "a queue that an output reads is changed outside tfbraid; a dry run of reconcile finds it and writes nothing"
-# With an emulator the endpoint is an option here, too: not every AWS CLI reads
-# the variable, and without it the call would go to real AWS.
-sqs() {
-  if [ -n "${AWS_ENDPOINT_URL:-}" ]; then
-    aws --endpoint-url "$AWS_ENDPOINT_URL" sqs "$@"
-  else
-    aws sqs "$@"
-  fi
-}
+sqs() { cloud sqs "$@"; }
 timeout_of() { sqs get-queue-attributes --queue-url "$1" --attribute-names VisibilityTimeout --query Attributes.VisibilityTimeout --output text; }
 # outside <queue> <seconds>: someone changes the queue without tfbraid.
 outside() {
@@ -389,5 +431,290 @@ if [ -z "${E2E_REAL_AWS:-}" ]; then
   expect 0 "$tfbraid" land -pr e2e/infra#7
   expect 0 "$engine" plan -detailed-exitcode
 fi
+
+# The rest adds about two thirds to the time of a run, so it runs only when
+# E2E_FULL is set, as the job e2e of verify.yml and the trial on real AWS set
+# it. It is what v0.2.1 to v0.2.3 fixed, with a real provider: instance keys
+# that need escaping, two applies of one pull request, a crash in the middle
+# of creations, a pull request that was merged before it was applied, and a
+# clone that was not fetched.
+if [ -z "${E2E_FULL:-}" ]; then
+  printf '\nAll end-to-end checks passed, without those that E2E_FULL=1 adds.\n'
+  exit 0
+fi
+
+step "instance keys with \${ and %{ in them: every instance is created and is in the state"
+# The keys come from a file, so the configuration needs no escaping, and the
+# engine gets them as they are.
+keys() {
+  cat <<'E'
+{"plain": "key-plain", "dollar${brace}": "key-dollar", "percent%{brace}": "key-percent"}
+E
+}
+keyed() { printf 'resource "aws_sns_topic" "keyed" {\n  for_each = jsondecode(file("${path.module}/keys.json"))\n  name     = "%s${each.value}"\n}\n' "$names"; }
+branch pr-keys eval 'keys >keys.json; keyed >keyed.tf'
+expect 0 "$tfbraid" apply -base main -head pr-keys -pr e2e/infra#8 -auto-approve -json
+[ "$(jq -r '[.writes[] | .action] | join(" ")' "$work/out")" = "create create create" ] || fail "writes: $(cat "$work/out")"
+# The state has an instance for every key of the file, under that key, and
+# tfbraid names each as the engine does.
+keys_in_state() { "$engine" state pull | jq -c '[.resources[] | select(.type == "aws_sns_topic" and .name == "keyed") | .instances[].index_key] | sort'; }
+[ "$(keys_in_state)" = "$(keys | jq -c keys)" ] || fail "the state has not every instance: $(keys_in_state)"
+[ "$(jq -c '[.writes[].address] | sort' "$work/out")" = "$("$engine" show -json | jq -c '[.values.root_module.resources[] | select(.type == "aws_sns_topic" and .name == "keyed") | .address] | sort')" ] ||
+  fail "the report names the instances in another way than the engine: $(cat "$work/out")"
+for name in key-plain key-dollar key-percent; do
+  [ "$(topics_named "$names$name")" = 1 ] || fail "topic $name: there are $(topics_named "$names$name")"
+done
+git merge -q --no-edit pr-keys
+expect 0 "$tfbraid" land -pr e2e/infra#8
+expect 0 "$engine" plan -detailed-exitcode
+
+step "two applies of one pull request at once: the second waits, plans again, and creates nothing a second time"
+# The first apply creates the topic and then fails, at a moment that the test
+# chooses: its provisioner waits for a file. The second apply plans while the
+# first is applying, so its plan creates the topic, too. It waits, and goes on
+# under the transaction of the first when that has failed.
+export TWICE=$work/twice
+mkdir "$TWICE"
+twice() {
+  topic once
+  cat <<'E'
+resource "terraform_data" "fails" {
+  depends_on = [aws_sns_topic.once]
+  provisioner "local-exec" {
+    command = "test -e \"$TWICE/pass\" && exit 0; touch \"$TWICE/reached\"; while [ -d \"$TWICE\" ] && [ ! -e \"$TWICE/fail\" ]; do sleep 1; done; exit 3"
+  }
+}
+E
+}
+branch pr-twice eval 'twice >twice.tf'
+"$tfbraid" apply -base main -head pr-twice -pr e2e/infra#9 -auto-approve -json >"$work/a1" 2>"$work/a1.err" &
+first=$!
+await 300 "the first apply to create the topic and reach the step that fails" test -e "$TWICE/reached"
+[ -z "$(attribute aws_sns_topic.once arn)" ] || fail "the first apply wrote the state before it ended"
+"$tfbraid" apply -base main -head pr-twice -pr e2e/infra#9 -auto-approve -wait 10m -json >"$work/a2" 2>"$work/a2.err" &
+second=$!
+waiting() { "$tfbraid" status -json 2>/dev/null | jq -e '[.transactions[] | select(.status == "WAITING")] | length == 1' >/dev/null; }
+await 300 "the second apply to wait for the first" waiting
+touch "$TWICE/fail"
+code=0
+wait "$first" || code=$?
+[ "$code" = 4 ] || { cat "$work/a1" "$work/a1.err"; fail "the first apply ended with $code, want 4"; }
+[ "$(jq -r '.transaction.status + " " + .findings[0].code' "$work/a1")" = "PARTIAL PARTIAL_APPLY" ] || fail "the first apply: $(cat "$work/a1")"
+tx=$(jq -r .transaction.id "$work/a1")
+once=$(attribute aws_sns_topic.once arn)
+[ -n "$once" ] || fail "what the first apply created is not in the state"
+code=0
+wait "$second" || code=$?
+[ "$code" = 4 ] || { cat "$work/a2" "$work/a2.err"; fail "the second apply ended with $code, want 4"; }
+[ "$(jq -r '.transaction.id + " " + .transaction.status' "$work/a2")" = "$tx PARTIAL" ] || fail "the second apply did not go on with the transaction of the first: $(cat "$work/a2")"
+# Its plan from before would have created the topic again. What failed is
+# marked in the state, and is replaced.
+[ "$(jq -r '[.writes[] | .address + " " + .action] | join(", ")' "$work/a2")" = "terraform_data.fails replace" ] ||
+  fail "writes of the second apply: $(cat "$work/a2")"
+# The same as after the first reconcile: the topic reads back with other tags
+# than its creation left in the state.
+drifted=$(jq -r '[.findings[] | select(.code == "DRIFT_IN_RANGE") | .addresses[]] | join(" ")' "$work/a2")
+[ -z "$drifted" ] || observed "the second apply reports DRIFT_IN_RANGE, changed outside tfbraid, for what the first apply created: $drifted"
+touch "$TWICE/pass"
+expect 0 "$tfbraid" apply -base main -head pr-twice -pr e2e/infra#9 -auto-approve -json
+[ "$(jq -r '.transaction.id + " " + ([.writes[] | .address + " " + .action] | join(", "))' "$work/out")" = "$tx terraform_data.fails replace" ] ||
+  fail "the retry: $(cat "$work/out")"
+[ "$(attribute aws_sns_topic.once arn)" = "$once" ] || fail "once was created again"
+[ "$(topics_named "${names}once")" = 1 ] || fail "there are $(topics_named "${names}once") topics named once"
+git merge -q --no-edit pr-twice
+expect 0 "$tfbraid" land -pr e2e/infra#9
+expect 0 "$engine" plan -detailed-exitcode
+
+step "the process is killed while it creates: objects exist of which no record has the end"
+# held <name>: a provisioner for a resource. It runs when the provider has
+# created the object and before the engine reports the end of the creation. A
+# process that is killed there leaves what a job leaves that dies between the
+# answer of AWS and its record: an object that exists, and a creation that has
+# begun and has no end. The second time it lets the creation pass.
+export HOLD=$work/hold
+mkdir "$HOLD"
+held() { printf '  provisioner "local-exec" {\n    command = "test -e \\"$HOLD/%s\\" && exit 0; touch \\"$HOLD/%s\\"; sleep 600"\n  }\n' "$1" "$1"; }
+# The rule of a bucket has a natural key and an import ID, so recover can look
+# for it. The rule of a topic has no import ID, and a VPC has no name that AWS
+# keeps unique: a second create makes a second one. Those two are left to a
+# person. The bucket "later" comes after the topic and is never begun. The VPC
+# is for the emulator only: the roles of the trial on real AWS cannot make one.
+bucket_names=${names:-tfbraid-e2e-}
+holds="found unsure" in_doubt="aws_sns_topic.unsure" creations="aws_s3_bucket.found aws_s3_bucket.later aws_sns_topic.unsure"
+if [ -z "${E2E_REAL_AWS:-}" ]; then
+  holds="$holds lost" in_doubt="$in_doubt aws_vpc.lost" creations="$creations aws_vpc.lost"
+fi
+doubt() {
+  printf 'resource "aws_s3_bucket" "found" {\n  bucket = "%sfound"\n%s\n}\n' "$bucket_names" "$(held found)"
+  printf 'resource "aws_sns_topic" "unsure" {\n  name = "%sunsure"\n%s\n}\n' "$names" "$(held unsure)"
+  printf 'resource "aws_s3_bucket" "later" {\n  bucket     = "%slater"\n  depends_on = [aws_sns_topic.unsure]\n}\n' "$bucket_names"
+  [ -n "${E2E_REAL_AWS:-}" ] || printf 'resource "aws_vpc" "lost" {\n  cidr_block = "10.99.0.0/16"\n  tags       = { Name = "%slost" }\n%s\n}\n' "$names" "$(held lost)"
+}
+vpcs_named() { cloud ec2 describe-vpcs --filters "Name=tag:Name,Values=$1" --query 'length(Vpcs)' --output text; }
+branch pr-doubt eval 'doubt >doubt.tf'
+setsid "$tfbraid" apply -base main -head pr-doubt -pr e2e/infra#10 -auto-approve -lease 5s >"$work/crash" 2>&1 &
+victim=$!
+all_held() {
+  kill -0 "$victim" 2>/dev/null || { cat "$work/crash"; fail "the apply ended before it could be killed"; }
+  for name in $holds; do [ -e "$HOLD/$name" ] || return 1; done
+}
+await 300 "the apply to create its objects" all_held
+kill -KILL -- "-$victim"
+wait "$victim" 2>/dev/null || true
+victim=
+expect 0 "$tfbraid" status -json
+tx=$(jq -r '.transactions[0].id' "$work/out")
+[ "$(jq -r '.transactions[0].status' "$work/out")" = APPLYING ] || fail "status: $(cat "$work/out")"
+# What is really there, and what the state knows of it.
+[ "$(buckets_named "${bucket_names}found") $(buckets_named "${bucket_names}later") $(topics_named "${names}unsure")" = "1 0 1" ] ||
+  fail "after the kill there are $(buckets_named "${bucket_names}found") buckets found, $(buckets_named "${bucket_names}later") later, $(topics_named "${names}unsure") topics unsure"
+[ -n "${E2E_REAL_AWS:-}" ] || [ "$(vpcs_named "${names}lost")" = 1 ] || fail "after the kill there are $(vpcs_named "${names}lost") VPCs"
+[ -z "$(attribute aws_s3_bucket.found id)$(attribute aws_sns_topic.unsure arn)$(attribute aws_vpc.lost id)" ] || fail "the dead apply reached the state"
+
+step "recover -show lists, from the log alone, every creation that may have left an object"
+quarantined() { "$tfbraid" status -json 2>/dev/null | jq -e '.transactions[0].status == "QUARANTINED"' >/dev/null; }
+await 60 "the lease of the dead apply to run out" quarantined
+expect 4 "$tfbraid" recover -show "$tx" -json
+[ "$(jq -r '.findings[0].code + " " + (.findings[0].addresses | sort | join(" "))' "$work/out")" = "IN_DOUBT $creations" ] || fail "recover -show: $(cat "$work/out")"
+[ "$(jq -r '.findings[0].next_actions | map(.action + ":" + (.command | join(" "))) | join(", ")' "$work/out")" = "recover:tfbraid recover $tx" ] ||
+  fail "next action: $(cat "$work/out")"
+[ -z "$(attribute aws_s3_bucket.found id)" ] || fail "recover -show wrote the state"
+
+step "recover finds the bucket by its name and that the other was never made; what has no such rule is left to a person"
+expect 4 "$tfbraid" recover "$tx" -json
+[ "$(jq -r '.transaction.status + " " + ([.findings[] | .code] | join(" ")) + " " + (.findings[0].addresses | sort | join(" "))' "$work/out")" = "QUARANTINED IN_DOUBT $in_doubt" ] ||
+  fail "recover: $(cat "$work/out")"
+[ "$(jq -r '.findings[0].next_actions | map(.action + ":" + (.command | join(" "))) | join(", ")' "$work/out")" = "ask_human:tfbraid recover -release $tx" ] ||
+  fail "next action: $(cat "$work/out")"
+[ "$(attribute aws_s3_bucket.found id)" = "${bucket_names}found" ] || fail "the bucket that exists was not imported: $(cat "$work/out")"
+[ -z "$(attribute aws_s3_bucket.later id)$(attribute aws_sns_topic.unsure arn)$(attribute aws_vpc.lost id)" ] || fail "recover put into the state what it did not find: $(cat "$work/out")"
+# Recover changed no resource, and while the transaction is in doubt nobody
+# creates anything of it: an apply is refused.
+expect 3 "$tfbraid" apply -base main -head pr-doubt -pr e2e/infra#10 -auto-approve
+[ "$(buckets_named "${bucket_names}found") $(buckets_named "${bucket_names}later") $(topics_named "${names}unsure")" = "1 0 1" ] || fail "something was created or deleted meanwhile"
+
+step "a person imports the topic; recover takes it off the list"
+arn=$(cloud sns list-topics --query 'Topics[].TopicArn' --output text | tr '\t' '\n' | grep ":${names}unsure\$")
+git checkout -q pr-doubt # an import needs the configuration of the change
+expect 0 "$engine" import aws_sns_topic.unsure "$arn"
+git checkout -q main
+if [ -n "${E2E_REAL_AWS:-}" ]; then
+  # Nothing is in doubt any more, and the bucket that was never begun is left.
+  expect 4 "$tfbraid" recover "$tx" -json
+  [ "$(jq -r '.transaction.status + " " + ([.findings[] | .code + " " + (.addresses | join(" "))] | join(", "))' "$work/out")" = "PARTIAL PARTIAL_APPLY aws_s3_bucket.later" ] ||
+    fail "recover after the import: $(cat "$work/out")"
+  [ "$(jq -r '.findings[0].next_actions | map(.action + ":" + (.command | join(" "))) | join(", ")' "$work/out")" = "retry:tfbraid apply -tx $tx" ] ||
+    fail "next action: $(cat "$work/out")"
+  left="aws_s3_bucket.later create"
+else
+  expect 4 "$tfbraid" recover "$tx" -json
+  [ "$(jq -r '.transaction.status + " " + ([.findings[] | .code + " " + (.addresses | join(" "))] | join(", "))' "$work/out")" = "QUARANTINED IN_DOUBT aws_vpc.lost" ] ||
+    fail "recover after the import: $(cat "$work/out")"
+  step "the person finds the VPC, deletes it, and releases the transaction"
+  vpc=$(cloud ec2 describe-vpcs --filters "Name=tag:Name,Values=${names}lost" --query 'Vpcs[].VpcId' --output text)
+  cloud ec2 delete-vpc --vpc-id "$vpc"
+  expect 0 "$tfbraid" recover -release "$tx"
+  left="aws_s3_bucket.later create, aws_vpc.lost create"
+fi
+
+step "the change is applied again: it creates what is missing and nothing a second time"
+expect 0 "$tfbraid" apply -base main -head pr-doubt -pr e2e/infra#10 -auto-approve -json
+[ "$(jq -r '[.writes[] | .address + " " + .action] | sort | join(", ")' "$work/out")" = "$left" ] || fail "writes of the second apply: $(cat "$work/out")"
+[ "$(buckets_named "${bucket_names}found") $(buckets_named "${bucket_names}later") $(topics_named "${names}unsure")" = "1 1 1" ] ||
+  fail "at the end there are $(buckets_named "${bucket_names}found") buckets found, $(buckets_named "${bucket_names}later") later, $(topics_named "${names}unsure") topics unsure"
+[ "$(attribute aws_sns_topic.unsure arn)" = "$arn" ] || fail "the topic in the state is not the one that was imported"
+[ -n "${E2E_REAL_AWS:-}" ] || [ "$(vpcs_named "${names}lost")" = 1 ] || fail "at the end there are $(vpcs_named "${names}lost") VPCs"
+git merge -q --no-edit pr-doubt
+expect 0 "$tfbraid" land -pr e2e/infra#10
+expect 0 "$engine" plan -detailed-exitcode
+expect 0 "$tfbraid" status -json
+[ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "transactions are left: $(cat "$work/out")"
+
+step "a pull request is merged before it was applied: apply says so and names the resource"
+slow=$(attribute aws_sqs_queue.slow url)
+before=$(timeout_of "$slow")
+branch pr-unapplied eval 'queue slow 80 >slow.tf'
+git merge -q --no-edit pr-unapplied
+expect 3 "$tfbraid" apply -base main -head pr-unapplied -pr e2e/infra#11 -auto-approve -json
+[ "$(jq -r '.result + " " + ([.findings[] | .code + " " + (.addresses | join(" "))] | join(", "))' "$work/out")" = "blocked MERGED_NOT_APPLIED aws_sqs_queue.slow" ] ||
+  fail "apply of what is merged: $(cat "$work/out")"
+[ "$(jq -r '.findings[0].next_actions | map(.action + ":" + (.command | join(" "))) | join(", ")' "$work/out")" = "apply_base:tfbraid reconcile -apply" ] ||
+  fail "next action: $(cat "$work/out")"
+[ "$(attribute aws_sqs_queue.slow visibility_timeout_seconds) $(timeout_of "$slow")" = "$before $before" ] || fail "the refused apply changed something"
+expect 0 "$tfbraid" status -json
+[ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "the refused apply reserved: $(cat "$work/out")"
+# A plan says the same as a note, and is not blocked.
+expect 0 "$tfbraid" plan -base main -head pr-unapplied -pr e2e/infra#11 -json
+[ "$(jq -r '.result + " " + ([.findings[] | .code + " \(.blocking) " + (.addresses | join(" "))] | join(", "))' "$work/out")" = "ok MERGED_NOT_APPLIED false aws_sqs_queue.slow" ] ||
+  fail "plan of what is merged: $(cat "$work/out")"
+
+step "reconcile -apply applies the base branch; the same apply then has nothing left to do"
+expect 0 "$tfbraid" reconcile -apply -auto-approve -actor agent:e2e -json
+[ "$(jq -r '.transaction.status + " " + (.writes | map(.address + " " + .action) | join(", "))' "$work/out")" = "LANDED aws_sqs_queue.slow update" ] ||
+  fail "reconcile -apply: $(cat "$work/out")"
+[ "$(attribute aws_sqs_queue.slow visibility_timeout_seconds) $(timeout_of "$slow")" = "80 80" ] || fail "the base branch was not applied"
+expect 0 "$tfbraid" apply -base main -head pr-unapplied -pr e2e/infra#11 -auto-approve -json
+[ "$(jq -r '.result + " \(.findings | length) \(.writes | length)"' "$work/out")" = "ok 0 0" ] || fail "the same apply afterwards: $(cat "$work/out")"
+expect 0 "$engine" plan -detailed-exitcode
+expect 0 "$tfbraid" status -json
+[ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "transactions are left: $(cat "$work/out")"
+
+step "a second clone that was not fetched since another change landed: its plan and its apply are refused"
+git init -q --bare -b main "$work/origin.git"
+git remote add origin "$work/origin.git"
+git push -q origin main
+git clone -q "$work/origin.git" "$work/other"
+(cd "$work/other" && "$engine" init >/dev/null)
+# One pull request changes the queue jobs in the first clone: applied, merged,
+# pushed, landed.
+jobs=$(attribute aws_sqs_queue.jobs url)
+branch pr-ahead eval 'queue jobs 62 >jobs.tf'
+expect 0 "$tfbraid" apply -base main -head pr-ahead -pr e2e/infra#12 -auto-approve
+git merge -q --no-edit pr-ahead
+git push -q origin main
+expect 0 "$tfbraid" land -pr e2e/infra#12
+# Another one, in the other clone, reads what the first changed: a queue with
+# the timeout of jobs. On its base, jobs still has the old timeout, and a plan
+# from there would put it back.
+cd "$work/other"
+git checkout -q -b pr-behind origin/main
+printf 'resource "aws_sqs_queue" "echo" {\n  name                       = "%secho"\n  visibility_timeout_seconds = aws_sqs_queue.jobs.visibility_timeout_seconds\n}\n' "$names" >echo.tf
+git add -A && git commit -q -m change
+refused() { # <command>: how a plan and an apply on such a base end
+  [ "$(jq -r '.result + " " + ([.findings[] | .code + " " + (.conflicts_with | map(.pr_ref) | join(" "))] | join(", "))' "$work/out")" = "blocked STALE_BASE e2e/infra#12" ] ||
+    fail "$1 on a base that is behind: $(cat "$work/out")"
+  [ "$(jq -r '.findings[0].next_actions | map(.action + ":" + (.command | join(" "))) | join(", ")' "$work/out")" = "fetch:git fetch origin +refs/heads/main:refs/remotes/origin/main" ] ||
+    fail "next action of $1: $(cat "$work/out")"
+}
+expect 3 "$tfbraid" plan -base origin/main -head pr-behind -pr e2e/infra#13 -json
+refused plan
+expect 3 "$tfbraid" apply -base origin/main -head pr-behind -pr e2e/infra#13 -auto-approve -json
+refused apply
+[ "$(attribute aws_sqs_queue.jobs visibility_timeout_seconds) $(timeout_of "$jobs")" = "62 62" ] || fail "the change that had landed was undone"
+[ -z "$(attribute aws_sqs_queue.echo url)" ] || fail "the refused apply reached the state"
+[ "$(queues_named "${names}echo")" = 0 ] || fail "the refused apply created the queue"
+expect 0 "$tfbraid" status -json
+[ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "the refused apply reserved: $(cat "$work/out")"
+
+step "after the fetch that the report names, the apply goes through, and the state has both changes"
+git fetch -q origin +refs/heads/main:refs/remotes/origin/main
+expect 0 "$tfbraid" apply -base origin/main -head pr-behind -pr e2e/infra#13 -auto-approve -json
+[ "$(jq -r '[.writes[] | .address + " " + .action] | join(", ")' "$work/out")" = "aws_sqs_queue.echo create" ] || fail "writes: $(cat "$work/out")"
+echoed=$(attribute aws_sqs_queue.echo url)
+[ "$(attribute aws_sqs_queue.jobs visibility_timeout_seconds) $(attribute aws_sqs_queue.echo visibility_timeout_seconds)" = "62 62" ] ||
+  fail "the state has not both changes"
+[ "$(timeout_of "$jobs") $(timeout_of "$echoed")" = "62 62" ] || fail "the queues are not as both changes want them"
+git checkout -q main
+git merge -q --ff-only origin/main
+git merge -q --no-edit pr-behind
+git push -q origin main
+expect 0 "$tfbraid" land -pr e2e/infra#13
+expect 0 "$engine" plan -detailed-exitcode
+# The first clone follows, and finds nothing to do.
+cd "$work/infra"
+git pull -q --ff-only origin main
+expect 0 "$engine" plan -detailed-exitcode
+expect 0 "$tfbraid" status -json
+[ "$(jq -r '.transactions | length' "$work/out")" = 0 ] || fail "transactions are left: $(cat "$work/out")"
 
 printf '\nAll end-to-end checks passed.\n'
