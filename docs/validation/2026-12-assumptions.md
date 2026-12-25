@@ -490,6 +490,56 @@ fetch of the base branch, which is new in this release, did not run in it.
 Not checked: what the lines above leave out, as for v0.2.1; and the list under
 "The checks before v0.2.2".
 
+## The checks before v0.2.3
+
+25 December 2026. Again each thing was shown with an engine before it was
+changed, with OpenTofu 1.13.11 and Terraform 1.6.6 alike.
+
+**An apply of a pull request that is merged already** (issue 97). Twelve
+cases: merged with a merge commit, fast-forwarded, squashed, and rebased, each
+never applied, applied and not landed, and applied and landed.
+
+- Before: plan and apply with `-auto-approve` ended `ok` with no finding in
+  all twelve, whatever had been applied; with a digest approved before the
+  merge, PLAN_CHANGED in all twelve.
+- After: `ok` where a transaction of the pull request applied the head; for a
+  pull request that was never applied, MERGED_NOT_APPLIED naming the resource,
+  the apply blocked and the plan `ok` with a note, with and without a digest;
+  `reconcile` then reports the difference and `reconcile -apply` applies it,
+  after which the same apply ends `ok`. A pull request that changes nothing of
+  the root module, never applied, is `ok` after its merge as before it. Beside
+  a transaction of the same pull request that is RESERVED, APPLYING or APPLIED
+  the finding says to wait, beside a QUARANTINED one to recover. Beside
+  another pull request that is applied and not merged, only the own resource is
+  named.
+- The first rule tried, "no transaction of the pull request means not
+  applied", gave false alarms for a pull request without a resource of the
+  root module. The second, "the plan of the base is empty exactly if nothing
+  is unapplied", is false while another pull request is applied and not
+  merged. What is built sorts what the plan of the base changes by who holds
+  it.
+
+**A replacement that stays in doubt** (issue 98). Ten cases: the replacement in
+both orders, the process killed before the engine touched the address, after
+the old object was destroyed, while the new one was being created, and after
+it existed, with and without the events of the address in the journal.
+
+- Before: after `state rm` and `import` of the new object, recover still
+  reported IN_DOUBT in six of the ten, and only a release got on.
+- After: not in doubt in all ten after the import, and the retry ends
+  COMMITTED; without the import, IN_DOUBT as before, with what to look for.
+- The rule first proposed, "another digest than before the transaction means
+  the new object", was not sound: under `create_before_destroy` the first
+  recover itself changed the digest of the old object, by reading it again.
+  Recover now writes nothing at an address that it leaves in doubt, and the
+  rule holds for a first attempt only.
+- A creation with a start and no end is settled by an import in the same way.
+  If the retry after that dies too, the address is in doubt again (issue 100).
+
+Not checked: either with a real provider; a refresh of the state from outside
+tfbraid while a transaction is QUARANTINED, which recover takes for the word
+of a person; engines other than the two above for these cases.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
