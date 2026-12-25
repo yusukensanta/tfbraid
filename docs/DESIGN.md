@@ -24,7 +24,9 @@ What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
 far as footprints are complete. Two changes to one real object under different
 addresses are found where the policy names the relation, as it does for two
 rules of one security group; what the policy does not name, and the limits of
-13.5, remain. G4 holds through the journal. G5 holds for the state against
+13.5, remain. G4 holds through the list of what a transaction writes, which
+is stored before its apply begins; the journal adds how far each write got, as
+far as its events were stored (13.3, and the limits in 13.7). G5 holds for the state against
 reality once `reconcile` has run; differences of the configuration are
 reported, and repaired by `reconcile -apply` with an approval.
 

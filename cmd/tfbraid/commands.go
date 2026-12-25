@@ -262,8 +262,10 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 	return rep.ExitCode()
 }
 
-// coordinator opens the coordinator. A command that only reads asks for no
-// right to write (DESIGN.md 13.10).
+// coordinator opens the coordinator. In object storage a command that only
+// reads asks for no right to write (DESIGN.md 13.10). A SQLite log is opened
+// for writing by every command, which creates it and brings it to the newest
+// schema (13.6, "Commands that only read").
 func (c *command) coordinator(ctx context.Context, readOnly, required bool) (coord.Coordinator, error) {
 	where := *c.where
 	scheme, rest, _ := strings.Cut(where, ":")
