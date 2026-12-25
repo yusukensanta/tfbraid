@@ -415,16 +415,28 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, nil
 	}
 
-	// 6. Is the change done?
+	// 6. Is the change done? A transaction that ends PARTIAL needs attention,
+	// whether the plan says what is left or could not be made (13.11).
 	final := registry.Partial
-	if planErr == nil && len(pending) == 0 {
-		final = registry.Committed
-	} else if planErr == nil {
+	retry := []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", tx.ID}}}
+	switch {
+	case planErr != nil:
+		// Nothing says what is left, so the finding names no address: the
+		// retry plans the change again and finds out.
 		rep.Result = report.NeedsAttention
 		rep.Findings = []report.Finding{{
-			Code: "PARTIAL_APPLY", Blocking: true, Addresses: pending,
-			Message:     "The state follows the real resources again. The change was not applied completely: these are left.",
-			NextActions: []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", tx.ID}}},
+			Code: "PARTIAL_APPLY", Blocking: true, NextActions: retry,
+			Message: "The state follows the real resources again. Whether the change was applied completely is not known, " +
+				"because it could not be planned again: " + firstLine(planErr) + ". " +
+				"The transaction keeps its footprint until it is retried or landed; a retry finds out what is left.",
+		}}
+	case len(pending) == 0:
+		final = registry.Committed
+	default:
+		rep.Result = report.NeedsAttention
+		rep.Findings = []report.Finding{{
+			Code: "PARTIAL_APPLY", Blocking: true, Addresses: pending, NextActions: retry,
+			Message: "The state follows the real resources again. The change was not applied completely: these are left.",
 		}}
 	}
 	if err := opt.finish(ctx, &rep, tx, final); err != nil {

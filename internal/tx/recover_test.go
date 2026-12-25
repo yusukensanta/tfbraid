@@ -1138,3 +1138,75 @@ func TestRecoverAfterARefusedPushLeavesAReplacementInDoubt(t *testing.T) {
 		t.Errorf("recorded %+v", w)
 	}
 }
+
+// unplannable returns the engine of the fixture, except that it cannot make
+// the plan by which recover asks what is left of a change.
+func (f *applyFixture) unplannable() string {
+	f.t.Helper()
+	if runtime.GOOS == "windows" {
+		f.t.Skip("the engine that fails a plan is a shell script")
+	}
+	wrapper := filepath.Join(f.t.TempDir(), "engine")
+	script := "#!/bin/sh\nif [ \"$1\" = plan ]; then for a in \"$@\"; do case \"$a\" in -out=*/check.plan)\n" +
+		"  echo 'Error: the provider does not answer' >&2\n  exit 1;;\nesac; done; fi\nexec '" + f.bin + "' \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	return wrapper
+}
+
+// Recover cannot plan the change again, so nothing says what is left of it.
+// The transaction becomes PARTIAL, and the report says that it needs
+// attention, with what to do: exit code 4 (DESIGN.md 13.7, 13.11).
+func TestRecoverNeedsAttentionWhenItCannotPlan(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": `resource "terraform_data" "d" { input = "d1" }`})
+	id := f.dies(f.options("pr"))
+	created := createdID(t, f.c, id, "terraform_data.ok")
+
+	working := f.bin
+	f.bin = f.unplannable()
+	rep, log := f.recoverLogged(id)
+	f.bin = working
+	if !strings.Contains(log, "could not plan the change again") {
+		t.Fatalf("the plan of what is left was made:\n%s", log)
+	}
+	if rep.Transaction.Status != "PARTIAL" || f.status(id) != registry.Partial {
+		t.Fatalf("the report says %s, the registry %s", rep.Transaction.Status, f.status(id))
+	}
+	if rep.Result != report.NeedsAttention || rep.ExitCode() != 4 || len(rep.Findings) != 1 {
+		t.Fatalf("a PARTIAL transaction with result %s, exit code %d: %+v", rep.Result, rep.ExitCode(), rep.Findings)
+	}
+	finding := rep.Findings[0]
+	want := report.Finding{
+		Code: "PARTIAL_APPLY", Blocking: true, Message: finding.Message,
+		NextActions: []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", id}}},
+	}
+	if got := must(json.Marshal(finding)); string(got) != string(must(json.Marshal(want))) {
+		t.Errorf("finding = %s\n     want %s", got, must(json.Marshal(want)))
+	}
+	for _, part := range []string{"could not be planned again", "the provider does not answer", "retry"} {
+		if !strings.Contains(finding.Message, part) {
+			t.Errorf("the message does not say %q: %s", part, finding.Message)
+		}
+	}
+	// The state was made safe all the same, and the log says how the writes
+	// went as far as the journal tells.
+	if got := f.attribute("ok", "id"); got != created {
+		t.Errorf("ok has ID %q, the created object has %q", got, created)
+	}
+	for name, w := range f.recorded(id) {
+		if w.Outcome == "" || w.AfterDigest != f.digest(name) {
+			t.Errorf("%s after recover: recorded %+v, the state has %q", name, w, f.digest(name))
+		}
+	}
+
+	// The retry, which the finding names, finds out what is left and does it.
+	again := f.apply(f.options("pr"))
+	if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+		t.Fatalf("%+v %+v", again, again.Findings)
+	}
+	if got := f.attribute("ok", "id"); got != created {
+		t.Errorf("ok was created again: ID %q, was %q", got, created)
+	}
+}

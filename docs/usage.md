@@ -512,7 +512,9 @@ reads the resources of the transaction again, which covers updates and deletes,
 and imports what was created: by the ID that the apply recorded, or by the
 `import_id` of the rule for its type, if there is one. Then the transaction is
 COMMITTED, or PARTIAL if the change was not applied completely; applying the
-pull request again finishes it without creating anything twice.
+pull request again finishes it without creating anything twice. A recover
+that ends PARTIAL has exit code 4 and `PARTIAL_APPLY`, also when it could not
+plan the change again to see what is left.
 
 One case is special: a resource whose creation began and has no recorded end.
 It may exist, and nothing knows its ID. If the rule for its type has both a

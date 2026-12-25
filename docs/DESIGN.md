@@ -1792,8 +1792,12 @@ the result like an apply. A creation without a recorded end that recover
 cannot settle, or an import that the provider refuses, is IN_DOUBT: the
 transaction stays QUARANTINED and a person decides. Otherwise it becomes
 COMMITTED if a plan of its writes has nothing left to do, and PARTIAL if a
-retry has to finish it. Recover takes the transaction over first, so that the
-lost process, should it only be slow, cannot record an end later.
+retry has to finish it. It is PARTIAL as well if that plan cannot be made:
+nothing then says what is left, and the retry finds out. A recover that ends
+PARTIAL needs attention (13.11), whichever it is: its report has
+PARTIAL_APPLY with the retry as the next action, and with the addresses that
+are left if the plan told them. Recover takes the transaction over first, so
+that the lost process, should it only be slow, cannot record an end later.
 
 An object whose creation ended is imported by the ID in the journal, or, if
 the rule of its type has an `import_id` (13.4), by that template. The policy
