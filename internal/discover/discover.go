@@ -76,8 +76,35 @@ type Move struct{ From, To string }
 // new address and create another under the old one.
 func (m Move) Implied() bool { return m.To == m.From+"[0]" || m.From == m.To+"[0]" }
 
-// moving says in the words of a footprint that a plan moves an object.
-func moving(from, to string) string { return fmt.Sprintf("%s moves to %s", from, to) }
+// moving says in the words of a footprint that a plan moves objects: the
+// first of them, and how many more there are. moves are sorted.
+func moving(moves []Move) string {
+	switch more := len(moves) - 1; {
+	case more < 0:
+		return ""
+	case more == 0:
+		return fmt.Sprintf("%s moves to %s", moves[0].From, moves[0].To)
+	case more == 1:
+		return fmt.Sprintf("%s moves to %s, and 1 more object moves", moves[0].From, moves[0].To)
+	default:
+		return fmt.Sprintf("%s moves to %s, and %d more objects move", moves[0].From, moves[0].To, more)
+	}
+}
+
+// movesOf returns the objects that a plan moves, sorted by the new address.
+// A move is one of the address, whatever is planned for the object: also when
+// nothing is, and once for an address that has a deposed object beside the
+// current one.
+func movesOf(plan *tfjson.Plan) []Move {
+	var out []Move
+	for _, rc := range managed(plan) {
+		if move := (Move{rc.PreviousAddress, rc.Address}); move.From != "" && move.From != move.To && !slices.Contains(out, move) {
+			out = append(out, move)
+		}
+	}
+	slices.SortFunc(out, func(a, b Move) int { return cmp.Or(cmp.Compare(a.To, b.To), cmp.Compare(a.From, b.From)) })
+	return out
+}
 
 // Result is the footprint of a change.
 type Result struct {
@@ -319,11 +346,9 @@ func hasUnknown(v any) bool {
 // exclusive says why a change cannot run beside any other, or returns "". These
 // are the changes whose effect on other resources is not analysed.
 func exclusive(in Input) string {
-	for _, rc := range managed(in.Head) {
-		if rc.PreviousAddress != "" && rc.PreviousAddress != rc.Address {
-			// While a move is pending, plans limited by -target fail.
-			return moving(rc.PreviousAddress, rc.Address)
-		}
+	if why := moving(movesOf(in.Head)); why != "" {
+		// While a move is pending, plans limited by -target fail.
+		return why
 	}
 	for _, mod := range slices.Sorted(maps.Keys(union(in.BaseConfig, in.HeadConfig))) {
 		base, head := cmp.Or(in.BaseConfig[mod], &Module{}), cmp.Or(in.HeadConfig[mod], &Module{})
@@ -418,12 +443,6 @@ func Footprint(in Input) (Result, error) {
 			if rc.PreviousAddress != rc.Address {
 				previous = rc.PreviousAddress
 			}
-			// A move is one of the address, whatever is planned for the
-			// object: also when nothing is, and once for an address that has
-			// a deposed object beside the current one.
-			if move := (Move{previous, rc.Address}); previous != "" && !slices.Contains(res.Moves, move) {
-				res.Moves = append(res.Moves, move)
-			}
 			a, err := action(rc)
 			if err != nil {
 				return res, err
@@ -471,7 +490,7 @@ func Footprint(in Input) (Result, error) {
 	})
 	slices.Sort(res.Opaque)
 	res.Opaque = slices.Compact(res.Opaque)
-	slices.SortFunc(res.Moves, func(a, b Move) int { return cmp.Or(cmp.Compare(a.To, b.To), cmp.Compare(a.From, b.From)) })
+	res.Moves = movesOf(in.Final)
 
 	w, instances, err := headWalker(in)
 	if err != nil {
@@ -493,7 +512,7 @@ func Footprint(in Input) (Result, error) {
 		// The plans without refresh show every move, so Diff has said so
 		// already. Should a plan that is applied move what they did not, it
 		// is no less a change of the whole state.
-		whole = moving(res.Moves[0].From, res.Moves[0].To)
+		whole = moving(res.Moves)
 	}
 	if whole == "" {
 		whole, res.Unfit = realKeys(in, &w, res.Writes, claims)

@@ -671,7 +671,7 @@ resource "t" "u" { input = "x" }`)
 	)
 	in := Input{Base: plan(noop("t.u")), Head: final, Final: final, BaseConfig: cfg, HeadConfig: cfg}
 	var err error
-	if in.Delta, err = Diff(in); err != nil || in.Delta.Exclusive != "t.old moves to t.new" {
+	if in.Delta, err = Diff(in); err != nil || in.Delta.Exclusive != "t.gone moves to t.gone[0], and 2 more objects move" {
 		t.Fatalf("%+v, %v", in.Delta, err)
 	}
 	res, err := Footprint(in)
@@ -702,8 +702,14 @@ resource "t" "u" { input = "x" }`)
 	// The plans without refresh show every move. Should the plan that is
 	// applied move what they did not, the change still holds everything.
 	in.Head, in.Delta.Exclusive = plan(noop("t.u")), ""
-	if res, err = Footprint(in); err != nil || len(res.Claims) == 0 || res.Claims[0].Key != footprint.All || res.Claims[0].Reason != "t.gone moves to t.gone[0]" {
+	if res, err = Footprint(in); err != nil || len(res.Claims) == 0 || res.Claims[0].Key != footprint.All || res.Claims[0].Reason != "t.gone moves to t.gone[0], and 2 more objects move" {
 		t.Errorf("a move that only the applied plan has: %+v, %v", res.Claims, err)
+	}
+	// The reason names the first move and counts the others.
+	for n, want := range map[int]string{0: "", 1: "t.a moves to t.b", 2: "t.a moves to t.b, and 1 more object moves", 3: "t.a moves to t.b, and 2 more objects move"} {
+		if got := moving([]Move{{"t.a", "t.b"}, {"t.c", "t.d"}, {"t.e", "t.f"}}[:n]); got != want {
+			t.Errorf("%d moves: %q, want %q", n, got, want)
+		}
 	}
 	if res, err := Footprint(Input{Base: in.Base, Head: in.Base, BaseConfig: cfg, HeadConfig: cfg}); err != nil || len(res.Moves) != 0 || len(res.Touched()) != 0 {
 		t.Errorf("no plan to apply: %+v, %v", res, err)

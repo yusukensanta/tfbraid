@@ -1073,6 +1073,14 @@ other, unless a `moved` block says which becomes which.
   moved object that is changed is written under its new address. Recover
   does not learn the moves from the footprint: it plans the change again
   (13.7, "Moves").
+- The reason on `*` names the first move, by its new address, and says how
+  many more objects move. A plan that only moves has no writes, and its
+  comment says so in place of "No changes to apply": no resource is changed,
+  and the change is one of the whole state, with that reason, which is
+  applied and landed like any other. That is the text for every change of
+  the whole state without a write. The report itself lists no moves: that
+  needs a field of its own in the schema of the report (13.11), which is not
+  built.
 - The moves are part of what an approval covers (13.2), and of what a commit
   takes from the state of the engine (13.7, "Moves").
 
@@ -2717,7 +2725,16 @@ What `land` does with the transaction that it is given:
   they are, as if another transaction were in flight; where it would not,
   they are written from that configuration.
 - **A failure to settle** is an error, and the transaction is not released.
-  `land` is run again, or with `-skip-outputs`.
+  `land` is run again, or with `-skip-outputs`. One failure is of the state
+  and does not pass by itself: the base branch moves an object that the
+  state still has under its old address (13.1), as after an apply by tfbraid
+  up to v0.2.4, and an output reads that object. The plan of the outputs is
+  limited by `-target`, and the engine makes none while a move is left out.
+  The error names `-skip-outputs`; the engine's words ("Moved resource
+  instances excluded by targeting") are in the log of the run, and in no
+  report (13.10). The next apply
+  of any change moves the object; the output is settled by the landing of a
+  transaction that wrote what it reads, or by reconciliation.
 - **`-skip-outputs`**, `skip-outputs` of the action, releases without
   settling. Nothing is planned or applied, and the engine is not run. The
   outputs that depend on what the transaction wrote stay as they are until

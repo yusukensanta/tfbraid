@@ -653,3 +653,58 @@ func TestRecoverOfAMovedInstance(t *testing.T) {
 		}
 	}
 }
+
+// A landing finds the state without a move that the base branch has: an apply
+// by tfbraid up to v0.2.4 left it so, or the state was written by hand. The
+// outputs that read the moved object cannot be settled then, because the
+// engine plans nothing with -target while a move is left out. The landing
+// stops with the engine's words and its own way on, -skip-outputs; the next
+// apply moves the object, and reconciliation settles the outputs.
+func TestLandWithAPendingMove(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("change", map[string]string{
+		"d.tf":   "resource \"terraform_data\" \"dd\" { input = \"d1\" }\nmoved {\n  from = terraform_data.d\n  to   = terraform_data.dd\n}\n",
+		"out.tf": `output "both" { value = "${terraform_data.dd.output}+${terraform_data.e.output}" }`,
+	})
+	rep := f.apply(f.options("change"))
+	if rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || f.attribute("dd", "id") == "" || f.attribute("d", "id") != "" {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	id := rep.Transaction.ID
+	f.run(f.root, f.bin, "state", "mv", "terraform_data.dd", "terraform_data.d")
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "change")
+	_, err := Land(ctx, LandOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, PRRef: "o/r#change"})
+	if err == nil || !strings.Contains(err.Error(), "-skip-outputs lands without") || !strings.Contains(err.Error(), "Moved resource instances excluded by targeting") ||
+		f.status(id) != registry.Committed {
+		t.Fatalf("the landing: %v; transaction %s", err, f.status(id))
+	}
+	// What the engine said is for the log; a report has the way on.
+	if public := engine.Public(err); !strings.Contains(public, "-skip-outputs lands without") || strings.Contains(public, "Moved resource instances") {
+		t.Errorf("the error of a report: %s", public)
+	}
+	if landed := f.land(LandOptions{PRRef: "o/r#change", SkipOutputs: true}); landed.Transaction.Status != "LANDED" {
+		t.Fatalf("the landing without outputs: %+v", landed)
+	}
+	if got := f.state(); !strings.HasSuffix(got, "both=d0+e0") {
+		t.Errorf("state: %s", got)
+	}
+	// Any change is one of the whole state until the move is in the state,
+	// and its apply puts it there.
+	next := f.apply(f.options("a"))
+	if next.Result != report.OK || next.Transaction.Status != "COMMITTED" || !has(next, "w", "*") {
+		t.Fatalf("the next apply: %+v %+v", next, next.Findings)
+	}
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "a")
+	f.land(LandOptions{TxID: next.Transaction.ID})
+	if got := instancesOf(t, f.sharedState()); !strings.Contains(got, "terraform_data.dd=d1") || strings.Contains(got, "terraform_data.d=") {
+		t.Errorf("after the next apply the state has %s", got)
+	}
+	// That change wrote nothing that the output reads, so its landing leaves
+	// the output: reconciliation settles what a landing skipped.
+	if rep := f.reconcile(ReconcileOptions{Engine: f.bin}); rep.Result != report.OK {
+		t.Errorf("reconcile: %+v %+v", rep, rep.Findings)
+	}
+	if got := f.state(); !strings.HasSuffix(got, "both=d1+e0") {
+		t.Errorf("after reconcile: %s", got)
+	}
+}

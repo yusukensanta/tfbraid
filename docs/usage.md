@@ -903,10 +903,12 @@ delete there.
   "Unresolved resource instance address changes". Do not apply that plan: for
   a resource that was changed, both entries are the one real object. Take the
   entry of the old address out of the state (`terraform state rm`).
-- A change that only moves has no writes, and its plan says "No changes to
-  apply". Apply and land it all the same: the apply writes the move to the
-  state, and until then every other change takes the whole state, too. The
-  digest that you approve covers the moves.
+- A change that only moves has no writes. Its plan says that no resource is
+  created, changed, or destroyed, and that the change is one of the whole
+  state, with the first move and how many more there are. Apply and land it
+  like any other: the apply writes the moves to the state, and until then
+  every other change takes the whole state, too. The digest that you approve
+  covers the moves.
 - A `for_each` in place of a `count` is no move. The engine destroys the
   instances of the one and creates those of the other, and the plan lists
   both, unless `moved` blocks say which becomes which.
@@ -925,6 +927,13 @@ delete there.
   (`terraform state rm`) before you import a new object under the new
   address. A `terraform state mv` of the old object settles nothing, and
   recover lists the resource again.
+- `tfbraid land` cannot settle an output that reads a moved resource while
+  the state still has that resource under its old address, as after an apply
+  by tfbraid v0.2.4 or older: it stops with an error of the engine's plan,
+  and the log of the run has the engine's words for it, "Moved resource
+  instances excluded by targeting". Land with `-skip-outputs` then. The next
+  apply of any change moves the resource, and `tfbraid reconcile` settles the
+  output.
 
 ### A job that died
 
