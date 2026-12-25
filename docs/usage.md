@@ -895,7 +895,7 @@ delete there.
   move as the reason, and other applies are blocked with `EXCLUSIVE_CHANGE`
   until it has landed. Land it soon.
 - After the apply the state has the object under the new address only. An
-  apply by tfbraid v0.2.4 or older left the old address as it was: a resource
+  apply by tfbraid v0.2.5 or older left the old address as it was: a resource
   that was destroyed stayed in the state, and one that was changed or only
   moved was there twice or still under the old address. A state with a
   resource twice shows in a plan of the base branch as a resource to destroy,
@@ -929,7 +929,7 @@ delete there.
   recover lists the resource again.
 - `tfbraid land` cannot settle an output that reads a moved resource while
   the state still has that resource under its old address, as after an apply
-  by tfbraid v0.2.4 or older: it stops with an error of the engine's plan,
+  by tfbraid v0.2.5 or older: it stops with an error of the engine's plan,
   and the log of the run has the engine's words for it, "Moved resource
   instances excluded by targeting". Land with `-skip-outputs` then. The next
   apply of any change moves the resource, and `tfbraid reconcile` settles the
@@ -1088,7 +1088,7 @@ things to know:
   has, the old object is the one that the state had when that retry began,
   which can be what an earlier apply left there, such as an object whose
   creation failed. The retry writes a digest of it into the log before it
-  starts, and recover compares with that. A retry by tfbraid v0.2.4 or
+  starts, and recover compares with that. A retry by tfbraid v0.2.5 or
   older wrote none: the state then settles neither a replacement nor a
   creation of that retry, the resource stays listed, and the release is the
   way on.
@@ -1134,7 +1134,7 @@ accordingly:
     begins a new transaction on the state as it is.
 - One thing stays listed although the last apply did not touch it: a
   creation that an earlier apply began and that nobody has looked for since.
-  An apply by tfbraid v0.2.4 or older left that when its engine was killed
+  An apply by tfbraid v0.2.5 or older left that when its engine was killed
   while tfbraid itself lived: it ended PARTIAL, like any apply that failed
   part way, and no recover ran. If you have such a PARTIAL transaction,
   `tfbraid recover -show <tx>` lists the creation: look for that object, and
@@ -1150,7 +1150,7 @@ compared with. Recover marks the log when it ends with nothing in doubt.
 Upgrade all jobs that share a coordinator together: an apply by a tfbraid
 from before the mark writes none, and recover then takes its log for not
 complete. A retry by such an older tfbraid, after an attempt by a newer one,
-is recovered as before the mark existed. A transaction that tfbraid v0.2.4
+is recovered as before the mark existed. A transaction that tfbraid v0.2.5
 or older applied or recovered, and that a newer one goes on with, is read as
 before for the part that the older one wrote: a resource that the older
 recover settled can be listed again after a retry that died, and the release

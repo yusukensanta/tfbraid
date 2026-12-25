@@ -85,7 +85,7 @@ CREATE TABLE tx_writes (
 -- engine has ended and that every event which it reported is stored: both
 -- have no address, id_key 'epoch', and the epoch of the attempt in id_value.
 -- Recover goes by them when a creation has no event (DESIGN.md 13.7).
--- write_planned follows journal_begun, one for each address that the attempt
+-- write_planned follows approval_checked, one for each address that the attempt
 -- is about to write: the planned action, id_key 'before@' and the epoch of
 -- the attempt, and in id_value the keyed digest of what the state has there,
 -- NULL for no object.

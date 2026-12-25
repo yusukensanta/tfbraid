@@ -126,7 +126,7 @@ var movingChanges = []struct {
 // After the apply of a change that moves an object, the shared state has what
 // the engine leaves when it applies the same configuration to the same state
 // by itself: nothing under the old address, and the object, changed or not,
-// under the new one. Up to v0.2.4 the old address kept its entry, and a move
+// under the new one. Up to v0.2.5 the old address kept its entry, and a move
 // that changed nothing else was not in the shared state at all.
 func TestApplyOfAMovedInstance(t *testing.T) {
 	for _, tc := range movingChanges {
@@ -541,7 +541,7 @@ func (f *applyFixture) movedOnly(head string) []byte {
 // An apply that moved an object dies when its engine has ended, before it
 // commits. Recover reads the object again under both of its addresses and
 // commits both: the state has it under the new address, as reading again
-// found it, and the plan says what is left. Up to v0.2.4, and until recover
+// found it, and the plan says what is left. Up to v0.2.5, and until recover
 // knew moves, it ended with the engine's "Moved resource instances excluded
 // by targeting" where the transaction had anything else to read, and
 // committed no move otherwise.
@@ -655,7 +655,7 @@ func TestRecoverOfAMovedInstance(t *testing.T) {
 }
 
 // A landing finds the state without a move that the base branch has: an apply
-// by tfbraid up to v0.2.4 left it so, or the state was written by hand. The
+// by tfbraid up to v0.2.5 left it so, or the state was written by hand. The
 // outputs that read the moved object cannot be settled then, because the
 // engine plans nothing with -target while a move is left out. The landing
 // stops with the engine's words and its own way on, -skip-outputs; the next

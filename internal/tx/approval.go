@@ -51,7 +51,7 @@ type bound struct {
 // published digest (DESIGN.md 13.2, 13.10).
 //
 // A plan that binds nothing more has the digest of its writes alone, as every
-// plan had up to v0.2.4, and a plan that moves nothing has the digest that it
+// plan had up to v0.2.5, and a plan that moves nothing has the digest that it
 // had before moves were bound.
 func planDigest(key []byte, writes []discover.Write, more bound) string {
 	sum := sha256.New()

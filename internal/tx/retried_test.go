@@ -189,7 +189,7 @@ func (f *applyFixture) killingTheEngineWhoseStateLacks(armed, begun, address str
 // What no run of recover has settled is not forgotten. The engine of a first
 // attempt is killed while it creates, and the process that runs it lives: it
 // commits what its engine left, records the creation as in doubt, and, in a
-// tfbraid up to v0.2.4, the transaction is PARTIAL without any recover. The
+// tfbraid up to v0.2.5, the transaction is PARTIAL without any recover. The
 // retry plans the creation
 // again and does not get to it: something that it depends on fails. The retry
 // is killed when its engine has ended, so its journal is complete and has no
@@ -222,7 +222,7 @@ func TestRecoverKeepsOpenWhatNoRecoverSettled(t *testing.T) {
 	}
 	os.Remove(armed)
 	// An apply now leaves such a transaction to recover (issue 106). One by
-	// tfbraid up to v0.2.4 called it PARTIAL, and logs of that kind exist.
+	// tfbraid up to v0.2.5 called it PARTIAL, and logs of that kind exist.
 	f.leftToRecoverBy(first, address)
 	id := first.Transaction.ID
 	f.asAnOlderApplyLeftIt(id)
@@ -322,7 +322,7 @@ func (f *applyFixture) deletedOutside(address string) (delete func() (gone strin
 // e gets count = 0, so the engine moves it to e[0] and destroys it there. The
 // commit of the first attempt takes both addresses (DESIGN.md 13.7, "Moves"):
 // the state has the object under e[0] and no more under e, and the retry
-// plans one destroy, of e[0]. Up to v0.2.4 the state kept it under both, and
+// plans one destroy, of e[0]. Up to v0.2.5 the state kept it under both, and
 // the retry planned to destroy the one object twice.
 func (f *applyFixture) partlyApplied(ready string) (id, created string) {
 	f.t.Helper()

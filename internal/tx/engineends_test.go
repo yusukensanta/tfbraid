@@ -556,7 +556,7 @@ func TestApplyWhoseEngineWasKilledInAReplacementCommitsNothingThere(t *testing.T
 }
 
 // asAnOlderApplyLeftIt makes a transaction PARTIAL that an apply left to
-// recover because its engine had not ended a creation: tfbraid up to v0.2.4
+// recover because its engine had not ended a creation: tfbraid up to v0.2.5
 // ended such an apply PARTIAL itself, with the same journal and the same
 // record.
 func (f *applyFixture) asAnOlderApplyLeftIt(id string) {

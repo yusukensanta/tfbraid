@@ -2463,7 +2463,7 @@ log COMMITTED
     One that was changed, replaced, or only moved would be there twice, and
     the next plan cannot move what is in its own way: it plans to destroy the
     object under one of the two addresses, which for an object that was
-    changed or only moved is the one real object. Up to v0.2.4 a commit took
+    changed or only moved is the one real object. Up to v0.2.5 a commit took
     the new address alone, and took nothing for a move that changed nothing
     else.
   - A move that changes nothing else is committed like any other. It is the
@@ -2522,7 +2522,7 @@ log COMMITTED
       `recover -release` as the way on. What the engine printed for the plan
       and for the reading is in the log of the run, as for every error of an
       engine (13.10).
-    - Up to v0.2.4, and in this version until recover knew moves, a recover
+    - Up to v0.2.5, and in this version until recover knew moves, a recover
       of a transaction that had moved an object ended with the error of the
       engine ("Moved resource instances excluded by targeting") where the
       state had anything else that it wrote, and the transaction stayed
@@ -2548,7 +2548,7 @@ while the process of the apply lives: the kernel kills it for its memory, a
 person does, or something that it started holds its output so that the output
 is not read to its end. The process could commit what the state of the engine
 has and call the transaction PARTIAL, as after an error of a provider, and up
-to v0.2.4 it did. But an error of a provider is an end, and the state of the
+to v0.2.5 it did. But an error of a provider is an end, and the state of the
 engine has what it left. Here a retry would plan again what nobody knows the
 end of, and create a second object where a first exists. So such an apply
 ends like a crash, and recover does the looking.
@@ -2629,7 +2629,7 @@ ends like a crash, and recover does the looking.
   event, are recorded as `in_doubt` like every write of which nothing was
   read, and are not in the state: recover looks for each by its natural
   key, and without one leaves it to a person, who finds nothing and
-  releases. Up to v0.2.4 that case was PARTIAL with a retry. It is the safe
+  releases. Up to v0.2.5 that case was PARTIAL with a retry. It is the safe
   side: after a cut, nothing tells a creation that never began from one whose
   events were not read.
 - *With a push that is refused as well* the transaction stays as after any
@@ -2639,7 +2639,7 @@ ends like a crash, and recover does the looking.
   file works from the journal and reality.
 - *A rollback* ends the same way, and so does the apply of reconcile, which
   is an apply.
-- *What is left.* A file that a tfbraid up to v0.2.4 kept after its engine
+- *What is left.* A file that a tfbraid up to v0.2.5 kept after its engine
   was killed, taken by `recover -state`, is still committed as it is, with
   nothing looked for. The row of the creation then stays `in_doubt` (13.3),
   and nothing else says so. And an engine that is killed after it reported
@@ -2728,7 +2728,7 @@ What `land` does with the transaction that it is given:
   `land` is run again, or with `-skip-outputs`. One failure is of the state
   and does not pass by itself: the base branch moves an object that the
   state still has under its old address (13.1), as after an apply by tfbraid
-  up to v0.2.4, and an output reads that object. The plan of the outputs is
+  up to v0.2.5, and an output reads that object. The plan of the outputs is
   limited by `-target`, and the engine makes none while a move is left out.
   The error names `-skip-outputs`; the engine's words ("Moved resource
   instances excluded by targeting") are in the log of the run, and in no
@@ -3013,7 +3013,7 @@ These stay IN_DOUBT:
   itself gets `in_doubt` there. So a row `failed` with the after-digest that
   the state has says that the state has what the creation left, also where
   that is the object that the attempt found: the creation failed and made
-  nothing. Up to v0.2.4 recover took any marked object for
+  nothing. Up to v0.2.5 recover took any marked object for
   what the failed creation left, and reported nothing in doubt there, while
   the same death beside an object without a mark, or with no event stored,
   was IN_DOUBT. A transaction without rows in `tx_writes` has no digest to
@@ -3094,10 +3094,10 @@ recover does not take it for "not begun".
   found nothing is settled by any object. One at an address that the retry
   did not plan is settled by any object as well: the doubt is older than
   the retry, which did nothing there. And where the journal of the retry
-  does not say what the retry found, because a tfbraid up to v0.2.4 made
+  does not say what the retry found, because a tfbraid up to v0.2.5 made
   the retry or its list does not count, the state settles no creation of
   the retried transaction: it stays IN_DOUBT, and the release is the way
-  on, as the report says for every creation in doubt. Up to v0.2.4 any
+  on, as the report says for every creation in doubt. Up to v0.2.5 any
   object that still existed settled it.
 
   What this cannot do, here and for a creation that failed beside a marked
@@ -3127,7 +3127,7 @@ recover does not take it for "not begun".
   person with `terraform state mv`; and only another object is "another
   content". While the state has the object under the old address there is
   nothing to compare: the new address is empty. Where the journal has no
-  such digest, because a tfbraid up to v0.2.4 wrote it, the state settles no
+  such digest, because a tfbraid up to v0.2.5 wrote it, the state settles no
   replacement at such an address, as for a retry without a digest. This
   holds for every replacement whose creation the journal leaves
   open: without an event in a journal that is not known to be complete, with
@@ -3317,12 +3317,12 @@ What this relies on, and where it ends:
   that only the retry planned as one that the last attempt did not plan.
   Nothing refuses such a process: the events need no new schema version. So
   the jobs of a scope are upgraded together. A tfbraid that writes
-  `journal_begun` and no `write_planned`, which is v0.2.2 to v0.2.4, does
+  `journal_begun` and no `write_planned`, which is v0.2.2 to v0.2.5, does
   no such harm: its attempt has no list, and nothing is concluded from one.
 - A transaction is PARTIAL only after its engine ended and its state was
   committed, or after recover left nothing in doubt ("The last attempt").
   That is believed of every tfbraid that wrote the journal, and it was not
-  true of one up to v0.2.4 whose engine was killed while its own process
+  true of one up to v0.2.5 whose engine was killed while its own process
   lived: that apply committed the state that the engine left, recorded a
   creation that had begun as `in_doubt` (13.3), and called the transaction
   PARTIAL. No run of recover looked for the object, and the retry planned
@@ -3741,7 +3741,7 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
      `NOT_SETTLED`, and the rest is repaired.
    - The base branch can move an object that the state still has under its
      old address (13.1): its change was merged and not applied, or an apply
-     by tfbraid up to v0.2.4 left it so. The plan names such an object by
+     by tfbraid up to v0.2.5 left it so. The plan names such an object by
      its new address. The repair then reserves, reads, and commits both
      addresses: the engine reads a moved object only if it is told both, and
      writes it under the new one. Committed there alone, the object would be
