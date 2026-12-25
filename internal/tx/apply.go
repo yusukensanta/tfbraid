@@ -679,8 +679,10 @@ func commit(ctx context.Context, shared *engine.Dir, tmp string, snapshot, ours 
 		if err != nil {
 			return err
 		}
+		// As a new file each time: engines have run beside this directory by
+		// now, and whatever is under the name is replaced, not written through.
 		file := filepath.Join(tmp, "merged.tfstate")
-		if err := os.WriteFile(file, merged, 0o600); err != nil {
+		if err := writeOwnerOnly(file, merged); err != nil {
 			return err
 		}
 		pushErr := shared.StatePush(ctx, file)

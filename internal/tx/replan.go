@@ -211,7 +211,7 @@ func (pl planner) refresh(ctx context.Context, targets, form []string) (changed 
 	if pl.base == nil {
 		return changed, nil
 	}
-	return changed, os.WriteFile(statePath(pl.base.Path, pl.workspace), after, 0o600)
+	return changed, replaceState(pl.base.Path, pl.workspace, after)
 }
 
 // withoutRefresh makes the plans of base and head again, from the private

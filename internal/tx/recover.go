@@ -493,12 +493,24 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 		rebuild = nil
 	}
-	if err := extract(ctx, repo, tree, filepath.Join(tmp, "head")); err != nil {
+	checkout := filepath.Join(tmp, "head")
+	if err := extract(ctx, repo, tree, checkout); err != nil {
 		return rep, err
 	}
-	root := filepath.Join(tmp, "head", filepath.Clean(rootDir))
+	rootDir = filepath.Clean(rootDir)
+	root := filepath.Join(checkout, rootDir)
+	// As for a plan: nothing is written into a checkout, and no engine runs
+	// there, that could put the state of the private workspace elsewhere.
+	// The transaction then stays as it is, for a person.
+	const refused = "the configuration that transaction %s applied cannot be made a private workspace, so nothing was read or written: %w"
+	if err := stagedRoot(checkout, rootDir); err != nil {
+		return rep, fmt.Errorf(refused, tx.ID, err)
+	}
 	if err := copyInputs(opt.Dir, root, inputs); err != nil {
 		return rep, err
+	}
+	if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
+		return rep, fmt.Errorf(refused, tx.ID, err)
 	}
 	head, err := private(ctx, opt.Engine, root, workspace, snapshot)
 	if err != nil {

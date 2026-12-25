@@ -205,17 +205,23 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	root := filepath.Join(checkout, rootDir)
-	if _, err := os.Stat(root); err != nil {
+	var feature unsupported
+	// Before anything but the commit is written there.
+	if err := stagedRoot(checkout, rootDir); errors.As(err, &feature) {
+		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
+		return rep, nil
+	} else if err != nil {
 		return rep, fmt.Errorf("the commit %s has no root module %s: %w", opt.Base, rootDir, err)
 	}
 	if err := copyInputs(opt.Dir, root, inputs); err != nil {
 		return rep, err
 	}
 	tofu := shared.Kind == engine.OpenTofu
-	if why, err := discover.Unsupported(checkout, rootDir, tofu); err != nil {
+	if err := supported(checkout, rootDir, tofu); errors.As(err, &feature) {
+		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
+		return rep, nil
+	} else if err != nil {
 		return rep, err
-	} else if why != "" {
-		return notSupported(rep, "The configuration uses "+why+", which tfbraid does not support."), nil
 	}
 	priv, err := private(ctx, opt.Engine, root, workspace, snapshot)
 	if err != nil {
@@ -226,7 +232,9 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	if file := lfsPointerRead(checkout, cfg); file != "" {
-		return notSupported(rep, "The configuration uses the file "+file+", which Git LFS keeps: a plan would read its pointer in place of its content."), nil
+		feature = unsupported{file: file, what: "a file that Git LFS keeps: a plan would read its pointer in place of its content"}
+		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
+		return rep, nil
 	}
 	logf("planning the base branch with refresh")
 	full, err := planAndShow(ctx, priv, filepath.Join(tmp, "full.plan"), engine.PlanOptions{Refresh: true})

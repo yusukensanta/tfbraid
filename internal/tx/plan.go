@@ -12,8 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/big"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -390,16 +392,17 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 				return err
 			}
 			root := filepath.Join(checkout, rootDir)
-			if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) && side.name == "base" {
+			// Before anything but the commit is written there.
+			if err := stagedRoot(checkout, rootDir); errors.Is(err, fs.ErrNotExist) && side.name == "base" {
 				return nil // the change adds this root module
+			} else if err != nil {
+				return fmt.Errorf("%s: %w", side.name, err)
 			}
 			if err := copyInputs(staged, root, inputs); err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
 			}
-			if why, err := discover.Unsupported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
+			if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
-			} else if why != "" {
-				return unsupported(why)
 			}
 			dir, err := private(gctx, opt.Engine, root, workspace, state)
 			if err != nil {
@@ -414,7 +417,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 				return fmt.Errorf("%s: %w", side.name, err)
 			}
 			if file := lfsPointerRead(checkout, *side.config); file != "" {
-				return unsupported("the file " + file + ", which Git LFS keeps: a plan would read its pointer in place of its content")
+				return unsupported{file: file, what: "a file that Git LFS keeps: a plan would read its pointer in place of its content"}
 			}
 			logf("planning %s", side.name)
 			*side.plan, err = planAndShow(gctx, dir, filepath.Join(tmp, side.name+".plan"), engine.PlanOptions{})
@@ -426,10 +429,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	var feature unsupported
 	if err := g.Wait(); errors.As(err, &feature) {
-		rep.Result = report.Unsupported
-		rep.Findings = []report.Finding{{
-			Code: "UNSUPPORTED", Blocking: true, Message: "The configuration uses " + string(feature) + ", which tfbraid does not support.",
-		}}
+		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 		return p, nil
 	} else if err != nil {
 		return p, err
@@ -638,27 +638,28 @@ func pullState(ctx context.Context, shared *engine.Dir) ([]byte, error) {
 	return data, err
 }
 
-// unsupported is the error of a configuration that tfbraid cannot work with.
-type unsupported string
-
-func (u unsupported) Error() string { return "not supported: " + string(u) }
-
 // statePath returns where the local backend of a private workspace keeps the
 // state.
 func statePath(root, workspace string) string {
-	if workspace != "default" {
-		return filepath.Join(root, "terraform.tfstate.d", workspace, "terraform.tfstate")
-	}
-	return filepath.Join(root, "terraform.tfstate")
+	return filepath.Join(root, filepath.FromSlash(stateName(workspace)))
 }
 
 // private makes root a private workspace: the configuration as it is, but with
 // a local backend that starts from the given state (DESIGN.md 13.7). Inputs
 // outside git must be in root already: init and the plans read them.
+//
+// root is the root module of a checkout that stagedRoot and supported have
+// passed. What is written here is written as new files below root, never
+// through a link and never over something that is there; and no engine runs
+// anything but init before the backend is known to be the one written here.
 func private(ctx context.Context, binary, root, workspace string, state []byte) (*engine.Dir, error) {
-	override := "terraform {\n  backend \"local\" {}\n}\n"
-	if err := os.WriteFile(filepath.Join(root, "tfbraid_override.tf"), []byte(override), 0o600); err != nil {
+	files, err := os.OpenRoot(root)
+	if err != nil {
 		return nil, err
+	}
+	defer files.Close()
+	if err := writeNew(files, overrideFile, []byte(override)); err != nil {
+		return nil, fmt.Errorf("give the private workspace its backend: %w", err)
 	}
 	// Init first, and without the workspace: it would try to migrate a state
 	// that is already there.
@@ -669,16 +670,20 @@ func private(ctx context.Context, binary, root, workspace string, state []byte) 
 	if err := dir.Init(ctx); err != nil {
 		return nil, err
 	}
-	stateDir := root
+	if err := ownBackend(files); err != nil {
+		return nil, err
+	}
 	if workspace != "default" {
-		stateDir = filepath.Join(root, "terraform.tfstate.d", workspace)
-		if err := os.MkdirAll(stateDir, 0o700); err != nil {
-			return nil, err
+		// New, like the state: init makes neither directory.
+		for _, name := range []string{stateDir, path.Dir(stateName(workspace))} {
+			if err := files.Mkdir(name, 0o700); err != nil {
+				return nil, fmt.Errorf("give the private workspace its state: %w", err)
+			}
 		}
 	}
 	if len(state) > 0 {
-		if err := os.WriteFile(filepath.Join(stateDir, "terraform.tfstate"), state, 0o600); err != nil {
-			return nil, err
+		if err := writeNew(files, stateName(workspace), state); err != nil {
+			return nil, fmt.Errorf("give the private workspace its state: %w", err)
 		}
 	}
 	return dir.With("TF_WORKSPACE=" + workspace), nil

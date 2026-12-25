@@ -16,6 +16,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	hcljson "github.com/hashicorp/hcl/v2/json"
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -140,17 +141,17 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 			}
 		}
 	}) {
-		base, isJSON := strings.CutSuffix(name, ".json")
-		stem, isTF := strings.CutSuffix(base, ".tf")
-		_, isTofu := strings.CutSuffix(base, ".tofu")
+		stem, ext := configFile(name)
+		rest, isTF := strings.CutPrefix(ext, ".tf") // "" or ".json"
+		isTF = isTF && !strings.HasPrefix(rest, "o")
 		switch {
-		case strings.HasPrefix(name, "."), strings.HasPrefix(name, "#"), strings.HasSuffix(name, "~"):
-			continue // the engines skip editor files
-		case isTofu && !tofu, !isTF && !isTofu:
+		case ext == "", !isTF && !tofu:
 			continue
-		case isTF && tofu && (names[stem+".tofu"] || names[stem+".tofu.json"]):
-			continue // OpenTofu prefers the .tofu file of the same name
-		case isJSON:
+		case isTF && tofu && names[stem+".tofu"+rest]:
+			// OpenTofu prefers the .tofu file of the same name and syntax:
+			// a.tofu over a.tf, and a.tofu.json over a.tf.json.
+			continue
+		case strings.HasSuffix(ext, ".json"):
 			m.JSON = true
 			continue
 		}
@@ -168,6 +169,78 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 		}
 	}
 	return m, nil
+}
+
+// configFile splits the name of a file in a module directory as the engines
+// do: into what stands before the extension, and the extension, which is .tf,
+// .tf.json, .tofu, or .tofu.json. The extension is empty for a file that no
+// engine reads as configuration, and for one that they skip as the file of an
+// editor: a name that starts with a dot, ends with a tilde, or starts and ends
+// with a number sign.
+func configFile(name string) (stem, ext string) {
+	if strings.HasPrefix(name, ".") || strings.HasSuffix(name, "~") || strings.HasPrefix(name, "#") && strings.HasSuffix(name, "#") {
+		return name, ""
+	}
+	for _, ext := range []string{".tf", ".tf.json", ".tofu", ".tofu.json"} {
+		if stem, ok := strings.CutSuffix(name, ext); ok {
+			return stem, ext
+		}
+	}
+	return name, ""
+}
+
+// StateOverride returns the name of an override file in the module directory
+// dir that says where the state is kept, or "". The engines read override.tf
+// and every file whose name ends in _override.tf after the other files, and
+// the .tf.json, .tofu, and .tofu.json forms of both, and a backend, cloud, or
+// state_store block in one of them replaces the backend of the module. tfbraid
+// gives a private workspace its backend by such a file (DESIGN.md 13.7), and
+// a second one could take it away again: an override file that the engines
+// read later wins, and under OpenTofu a .tofu file hides the .tf file of the
+// same name.
+//
+// Every file with such a name counts, whichever engine runs and whether
+// another file hides it: a doubtful case is refused. So does a terraform
+// block whose content cannot be told.
+func StateOverride(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	state := &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
+		{Type: "backend", LabelNames: []string{"type"}}, {Type: "cloud"}, {Type: "state_store", LabelNames: []string{"type"}},
+	}}
+	for _, e := range entries {
+		stem, ext := configFile(e.Name())
+		if e.IsDir() || ext == "" || stem != "override" && !strings.HasSuffix(stem, "_override") {
+			continue
+		}
+		// Through a link, as the engines read it.
+		src, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return "", err
+		}
+		var file *hcl.File
+		var diags hcl.Diagnostics
+		if strings.HasSuffix(ext, ".json") {
+			file, diags = hcljson.Parse(src, e.Name())
+		} else {
+			file, diags = hclsyntax.ParseConfig(src, e.Name(), hcl.InitialPos)
+		}
+		if diags.HasErrors() {
+			return "", diags
+		}
+		outer, _, diags := file.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "terraform"}}})
+		if diags.HasErrors() {
+			return e.Name(), nil
+		}
+		for _, b := range outer.Blocks {
+			if inner, _, diags := b.Body.PartialContent(state); diags.HasErrors() || len(inner.Blocks) > 0 {
+				return e.Name(), nil
+			}
+		}
+	}
+	return "", nil
 }
 
 type loader struct {
