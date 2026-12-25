@@ -565,7 +565,7 @@ func TestApplyPartialAndRetry(t *testing.T) {
 		t.Errorf("journal: %+v", events)
 	}
 	for i, address := range []string{"terraform_data.bad", "terraform_data.ok"} {
-		if e := events[2+i]; e.Type != "write_planned" || e.Address != address || e.Action != "create" || e.IDKey != "before" || e.IDValue != "" {
+		if e := events[2+i]; e.Type != "write_planned" || e.Address != address || e.Action != "create" || e.IDKey != "before@1" || e.IDValue != "" {
 			t.Errorf("journal: event %d is %+v", 2+i, e)
 		}
 	}

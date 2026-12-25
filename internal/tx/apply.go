@@ -505,15 +505,18 @@ const (
 // write_planned is what the journal of an attempt says about its plan
 // (DESIGN.md 13.3, 13.7): one event for each address that the attempt is about
 // to write, after journal_begun and before the engine is started, with the
-// planned action and, under `before` in the column of the ID key, the keyed
-// digest of what the snapshot of the attempt has at the address. No digest
-// says that the snapshot has no object there. The record of the writes
-// (tx_writes) keeps the digest from before the first attempt and the outcome
-// of whoever wrote it last; these events say what the state had when this
-// attempt began, and which addresses this attempt planned at all.
+// planned action and the keyed digest of what the snapshot of the attempt has
+// at the address. No digest says that the snapshot has no object there. The
+// column of the ID key has `before@` and the epoch of the attempt, as
+// journal_begun has it: an event that a process which had lost the
+// transaction appends late, into the journal of a later attempt, is then not
+// taken for one of that attempt. The record of the writes (tx_writes) keeps
+// the digest from before the first attempt and the outcome of whoever wrote
+// it last; these events say what the state had when this attempt began, and
+// which addresses this attempt planned at all.
 const (
 	eventWritePlanned = "write_planned"
-	beforeKey         = "before"
+	beforeKey         = "before@"
 )
 
 // attemptJournal writes the journal of one attempt.
@@ -553,13 +556,13 @@ func (j *attemptJournal) begin(ctx context.Context) error {
 // running engine would be worse than none. A list that ends early is of an
 // attempt that applied nothing.
 func (j *attemptJournal) planned(ctx context.Context, writes []discover.Write, before map[string]string) error {
-	listed := map[string]bool{}
+	listed, epoch := map[string]bool{}, strconv.FormatInt(j.epoch, 10)
 	for _, w := range writes {
 		if listed[w.Address] {
 			continue // one event for an address, with the action of its row (planned)
 		}
 		listed[w.Address] = true
-		event := coord.Event{At: j.now(), Type: eventWritePlanned, Address: w.Address, Action: w.Action, IDKey: beforeKey, IDValue: before[w.Address]}
+		event := coord.Event{At: j.now(), Type: eventWritePlanned, Address: w.Address, Action: w.Action, IDKey: beforeKey + epoch, IDValue: before[w.Address]}
 		if err := j.c.AppendEvent(ctx, j.id, event); err != nil {
 			return fmt.Errorf("%s: %w", w.Address, err)
 		}

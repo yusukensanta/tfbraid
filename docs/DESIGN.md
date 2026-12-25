@@ -1362,10 +1362,14 @@ normative schema. Its principles:
   - `write_planned` is what an attempt says that it is about to write. After
     `journal_begun` and `approval_checked` and before APPLYING, the apply
     appends one for each
-    address of its plan: the address, the planned action, `before` in the
-    column of the ID key, and in the column of the ID the keyed digest of
-    what the snapshot of the attempt has at the address, or nothing where the
-    snapshot has no object. If the log does not take one of them, nothing is
+    address of its plan: the address, the planned action, in the column of
+    the ID key `before@` and the epoch of the attempt, as `journal_begun` has
+    it, and in the column of the ID the keyed digest of what the snapshot of
+    the attempt has at the address, or nothing where the snapshot has no
+    object. The snapshot is the shared state as the attempt found it, not the
+    state of its own in which it read objects again. The epoch is there so
+    that an event which a process that had lost the transaction appends late
+    is not taken for one of a later attempt. If the log does not take one of them, nothing is
     applied and the reservation is given up, as for `journal_begun`. For a
     first attempt the digest is the before-digest of the row in `tx_writes`,
     below; for a retry it is not, and only the journal has it. Recover reads
@@ -1375,8 +1379,9 @@ normative schema. Its principles:
     ends with nothing in doubt, and has stored how each write went, it
     appends the event: no address, `events` in the column of the ID key, and
     in the column of the ID the number of events that the journal had when
-    the run read it. A later run reads nothing of those events for what is
-    open (13.7). If the log does not take the event, that is a warning.
+    the run read it, which is the journal as it was when the run began. A
+    later run reads nothing of those events for what is open (13.7). If the
+    log does not take the event, that is a warning.
   - `state_base` and `state_kept` tie a state that was kept after a refused
     push to its transaction (13.7). They are written after the file, and
     their value is a keyed digest, in the column of the ID.
@@ -1478,7 +1483,12 @@ outcomes, as it does when the backend refuses the push. So an outcome that is
 on record as `applied`, `failed`, or `in_doubt` is not replaced by
 `not_started` because the journal has no event. Only where recover looked for
 the object and the provider said that there is none does `not_started` stand,
-whatever was recorded. A row has an outcome when recover reads it only if the
+whatever was recorded. Nor is a creation that is on record as `in_doubt`
+replaced by `failed`, which says that the state has what happened, unless
+recover looked or the journal has the end of the creation with its ID. That
+matters with the state that the apply kept (`recover -state`, 13.7): the file
+has what the engine knew, and of a creation that the engine never ended it
+knows nothing. A row has an outcome when recover reads it only if the
 last attempt recorded it, an earlier run of recover did, or no attempt planned
 the address again since: an apply clears the outcome of every address that it
 plans (above).
@@ -2611,20 +2621,31 @@ not end, and of the attempts before it only what nobody has settled.
   than every `journal_begun` before that one. If it does not, a process that
   had lost the transaction opened its journal late, the list that follows is
   its own, and the attempt that applied last may have planned more: nothing
-  is concluded then. Where the journal has two different digests for one
-  address, as it can if such a process writes its list late, neither is
-  taken. An attempt of a tfbraid from before `write_planned` has no list,
+  is concluded then. Each event of the list names the epoch of its attempt,
+  and only those of the last attempt are read: what such a process writes
+  late, into the journal of the retry, puts no address on the list of the
+  retry and gives it no digest. So an address that the last attempt did not
+  plan has no digest, whatever else the journal has. An attempt of a tfbraid
+  from before `write_planned` has no list,
   and recover goes on as it did before the event: every row counts as one
   that the last attempt may have planned, and no retry has a digest of its
   own.
 - *The attempts before it.* An attempt begins only on a transaction that is
-  PARTIAL (13.2), and a transaction becomes PARTIAL in two ways.
+  PARTIAL (13.2), and a transaction becomes PARTIAL in these ways.
   - The process of an attempt ends it by itself, after its engine has ended
     and the state of that engine is committed (above, "Commit"). What the
     engine created, or failed to create, is in the state as the engine left
-    it.
+    it. A process whose lease ran out, and that nobody took over, does the
+    same: the lease that runs out makes the transaction QUARANTINED and
+    leaves its epoch, so the process still holds it, and it moves it to
+    PARTIAL only after its commit.
   - Recover ends it, and only with nothing in doubt: every object whose
     creation ended is in the state by then, imported where that was needed.
+  - No engine ran. A retry that gave up its reservation, or whose lease ran
+    out before it began, goes back to PARTIAL with nothing applied. And the
+    repair of the state by reconcile (13.9), which reads again and applies
+    nothing, goes from APPLYING to PARTIAL and on to LANDED when its commit
+    fails.
 
   So two attempts never die one after the other without a run of recover in
   between that left nothing in doubt: a transaction whose attempt died is
@@ -2637,17 +2658,34 @@ not end, and of the attempts before it only what nobody has settled.
   it is to be created. That is drift, and no doubt about the apply that
   died.
 
-  Neither way settles a creation that an earlier attempt *began and never
-  ended*. That is what an attempt leaves whose engine is killed while its own
-  process lives: the process commits what the engine left, records the write
-  as `in_doubt`, and the transaction is PARTIAL with no run of recover.
-  Nobody has looked for that object. So of the attempts before the last one,
-  recover reads exactly this: the start of a creation that no end follows in
-  the journal of those attempts. Such a creation is open like one of the last
-  attempt until a run of recover settles it, whatever the last attempt
-  planned at the address. Only a creation of the last attempt there that
-  ended, with its ID in the journal, stands in its place, as it always did:
-  that ID then says which object is the new one.
+  None of these ways settles a creation that an earlier attempt *began and
+  never ended*. That is what an attempt left, before an apply ended like a
+  crash in that case ("What this relies on", below), whose engine was killed
+  while its own process lived: the process committed what the engine left,
+  recorded the write as `in_doubt`, and the transaction was PARTIAL with no
+  run of recover. Nobody has looked for that object. So of the attempts
+  before the last one, recover reads this: the start of a creation that no
+  end follows in the journal of its own attempt. Such a creation is open
+  like one of the last attempt, whatever the last attempt planned at the
+  address, until one of two things ends it.
+  - A run of recover settles it ("What recover settled", below).
+  - A later attempt creates at the address and the journal has the end of
+    that creation with its ID. That ID says which object is the new one, as
+    it always did.
+
+  A later creation that failed, or that ended without an ID, ends its own
+  start and no earlier one: an attempt that failed its creation after an
+  earlier attempt had left one open has said nothing about what the earlier
+  one left. An update or a delete of a later attempt says nothing about a
+  creation either.
+
+  One more thing is read of these attempts: the end of a creation that has
+  no start in the journal of the attempt in which it stands. Nothing says
+  that this attempt made it. Events name no epoch, and a process that had
+  lost the transaction can append the end of what it began at any time. Such
+  an end is read as that of a process which never committed its state: with
+  its ID the object is imported if the state does not have it, and an error
+  is a creation that failed.
 - *What recover settled.* When a run of recover ends with nothing in doubt,
   it appends `journal_settled` with the number of events that the journal had
   when the run read it (13.3). The run went through those events, looked for
@@ -2661,8 +2699,17 @@ not end, and of the attempts before it only what nobody has settled.
   which plans the address as an update, dies in turn.
   - The number says what is settled, not the place of the mark. An event
     that a process which had lost the transaction appended while recover
-    worked is not among the events that recover read, and is read by the
-    next run.
+    worked, or after it, is not among the events that recover read. What
+    stands between the settled events and the next `journal_begun` is such
+    events and nothing else, because every attempt begins with
+    `journal_begun`, and the next run reads all of it: a start, an end with
+    its ID, an error. Where the end of a creation comes in after recover had
+    settled its start, the start is read with it, so that an ID is taken
+    for a creation that ended and an error for one that failed. Once a later
+    attempt has begun, an event that such a process still appends stands in
+    the journal of that attempt and is read as one of it; if that attempt is
+    not the last, it is read as described above for the attempts before the
+    last one.
   - There is no mark from a run that leaves something in doubt, from
     `recover -state`, which looks at no event, or from `recover -release`.
   - A mark that the log does not take is a warning. A later run then reads
@@ -2709,7 +2756,17 @@ These stay IN_DOUBT:
 - A creation that was reported as failed, unless the state has its object:
   marked, as the apply pushed it, or put there since. Such an object can be
   incomplete. The engine marks it for replacement in its own state, and an
-  import by recover would bring it back without the mark.
+  import by recover would bring it back without the mark. The marked object
+  counts only if it is another one than the attempt found at the address
+  ("The digest of the attempt", below). A retry that replaces the marked
+  object of an earlier attempt, fails its own creation, and dies before it
+  pushes leaves the state with the object that it found. Its mark is of the
+  earlier creation; what the creation of the retry left was in the state of
+  the process that died. Up to v0.2.4 recover took any marked object for
+  what the failed creation left, and reported nothing in doubt there, while
+  the same death beside an object without a mark, or with no event stored,
+  was IN_DOUBT. A transaction without rows in `tx_writes` has no digest to
+  compare with, and the mark decides alone, as it did.
 - An end in the journal that tells no ID, for an object that is then not
   found. The journal says that it exists, so recover is looking in the wrong
   place, such as another account or region.
@@ -2772,6 +2829,26 @@ recover does not take it for "not begun".
   the journal is not read again: recover has settled it ("The last
   attempt"), and an update is read again like any other.
 
+  A second condition for a retry: the object must not be the entry that the
+  retry itself found. A retry plans a creation where its own reading finds
+  no object. If the state had an entry there, the retry had read that object
+  and was told that there is none, and its journal says both: the digest of
+  the entry, and that a creation was planned (`write_planned`). If recover
+  then reads the object after all, because the cloud answered late, the
+  error was passing, or the credentials differ, the state has an object
+  where it had none before the transaction, and that object exists. But it
+  is the one from before the retry, and says nothing about the creation that
+  the retry began. So a creation of a retry that found an entry is settled
+  only by another object than that entry, as a replacement is. One that
+  found nothing is settled by any object. One at an address that the retry
+  did not plan is settled by any object as well: the doubt is older than
+  the retry, which did nothing there. And where the journal of the retry
+  does not say what the retry found, because a tfbraid up to v0.2.4 made
+  the retry or its list does not count, the state settles no creation of
+  the retried transaction: it stays IN_DOUBT, and the release is the way
+  on, as the report says for every creation in doubt. Up to v0.2.4 any
+  object that still existed settled it.
+
   At an address at which the state had an object before, an object in the
   state says nothing by itself. For a replacement, recover compares what the
   state has with the digest of what it had when the attempt that died began.
@@ -2832,8 +2909,11 @@ recover does not take it for "not begun".
     IN_DOUBT whatever the state has, and `recover -release` is the way on.
     That is the case for a retry by a tfbraid from before the event, for an
     address that the last attempt did not plan, and where the list of the
-    last attempt does not count. Whether an attempt continued an earlier one
-    is in the registry (13.2).
+    last attempt does not count. The same digest says of a creation that
+    failed whether a marked object in the state is its own ("A creation
+    without a recorded end", above), and of a creation of a retry whether an
+    object in the state is the entry that the retry found (above). Whether
+    an attempt continued an earlier one is in the registry (13.2).
 
   A journal that is known to be complete and has no event of a replacement
   says that it was not begun, whatever the state has. And where the journal
@@ -2957,7 +3037,7 @@ What this relies on, and where it ends:
   that only the retry planned as one that the last attempt did not plan.
   Nothing refuses such a process: the events need no new schema version. So
   the jobs of a scope are upgraded together. A tfbraid that writes
-  `journal_begun` and no `write_planned`, which is v0.2.2 and v0.2.3, does
+  `journal_begun` and no `write_planned`, which is v0.2.2 to v0.2.4, does
   no such harm: its attempt has no list, and nothing is concluded from one.
 - A transaction is PARTIAL only after its engine ended and its state was
   committed, or after recover left nothing in doubt ("The last attempt").
@@ -3095,7 +3175,8 @@ doubt, and then releases; `recover -show` only reads.
 | Create started, no result journalled | `recover` | Settled if the state has an object where it had none before the transaction. Otherwise looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
 | Create planned, no event journalled | `recover` | Not begun if the journal of the attempt has `journal_complete`. Otherwise, as after a kill while the engine ran or an event that the log refused: handled like a create that started, so looked for or IN_DOUBT. A create that the apply itself recorded as `applied` and that the state lacks: the same |
 | Replacement, no end of its creation journalled | `recover` | IN_DOUBT while the state has the object that the attempt found when it began, or none and no natural key to look by; recover writes nothing at the address meanwhile. Settled when the state has another object there than then: for a first attempt than before the transaction, for a retry than the digest in its journal says. A retry whose journal has no such digest: IN_DOUBT until it is released |
-| A retry dies, and an earlier attempt left a creation open | `recover` | Not in doubt again if a run of recover settled it since (`journal_settled`). Open still if no run did, as after an engine that was killed while its process lived |
+| A retry dies, and an earlier attempt left a creation open | `recover` | Not in doubt again if a run of recover settled it since (`journal_settled`), or a later attempt created there and recorded the ID. Open still otherwise, as after an engine that was killed while its process lived |
+| A retry dies in a creation, and the state has what the retry found there | `recover` | IN_DOUBT: the entry of an object that the retry had read as gone, or the marked object of an earlier attempt beside a creation of the retry that failed, says nothing about what the retry made. Settled by another object than that |
 | A retry dies, and an object of an earlier attempt is gone | `recover` | Not in doubt if the retry did not plan the address, which its journal says, or planned the creation anew and its complete journal has no event of it: the entry goes out of the state, and the plan says what is left. IN_DOUBT if the retry planned the creation and may have begun it, and if its journal does not say what it planned |
 | `journal_begun` not stored | the apply | nothing is applied; the reservation is given up |
 | `approval_checked` not stored | the apply | nothing is applied; the reservation is given up |

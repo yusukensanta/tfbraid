@@ -1012,9 +1012,10 @@ things to know:
   has, the old object is the one that the state had when that retry began,
   which can be what an earlier apply left there, such as an object whose
   creation failed. The retry writes a digest of it into the log before it
-  starts, and recover compares with that. A retry by tfbraid v0.2.3 or
-  older wrote none: the state then settles no replacement, the resource
-  stays listed, and the release is the way on.
+  starts, and recover compares with that. A retry by tfbraid v0.2.4 or
+  older wrote none: the state then settles neither a replacement nor a
+  creation of that retry, the resource stays listed, and the release is the
+  way on.
 - Where the log has the ID of the new object, the report names it, and the
   replacement is settled when the state has the object with that ID.
 
@@ -1030,11 +1031,22 @@ accordingly:
 - An object that an earlier apply created, that was in the state, and that
   is gone now was deleted outside tfbraid since. If the last apply did not
   plan anything at its address, or planned to create it again and provably
-  had not begun, the resource is not listed: recover says that the object
-  exists no more, takes it out of the state, and reports it among what is
-  left of the change, and applying the pull request again creates it. If the
-  last apply had planned the creation and may have begun it, the resource is
-  `IN_DOUBT` as any creation that may have begun: look for it.
+  had not begun, the resource is not listed: the log of recover says that
+  reading again found no object, its entry goes out of the state, the report
+  has the resource among what is left of the change, and applying the pull
+  request again creates it. If the last apply had planned the creation and
+  may have begun it, the resource is `IN_DOUBT` as any creation that may
+  have begun: look for it.
+- An object in the state settles a creation of the last apply only if it is
+  not the one that this apply found there. Two cases, and the report names
+  each: the last apply read an object of the state, was told that there is
+  none, and began to create it, and recover then reads it after all; and the
+  last apply failed to create the replacement of an object that an earlier
+  apply had left marked, and died before it wrote the state. In both the
+  state has what it had when the last apply began, which says nothing about
+  what that apply made. Look whether a second object exists; if one does,
+  delete it, or put it into the state in the place of the first and delete
+  the first, and run recover again.
 - One thing stays listed although the last apply did not touch it: a
   creation that an earlier apply began and that nobody has looked for since.
   That is left by an apply whose engine was killed while tfbraid itself
@@ -1054,7 +1066,7 @@ compared with. Recover marks the log when it ends with nothing in doubt.
 Upgrade all jobs that share a coordinator together: an apply by a tfbraid
 from before the mark writes none, and recover then takes its log for not
 complete. A retry by such an older tfbraid, after an attempt by a newer one,
-is recovered as before the mark existed. A transaction that tfbraid v0.2.3
+is recovered as before the mark existed. A transaction that tfbraid v0.2.4
 or older applied or recovered, and that a newer one goes on with, is read as
 before for the part that the older one wrote: a resource that the older
 recover settled can be listed again after a retry that died, and the release

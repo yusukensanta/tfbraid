@@ -86,8 +86,9 @@ CREATE TABLE tx_writes (
 -- have no address, id_key 'epoch', and the epoch of the attempt in id_value.
 -- Recover goes by them when a creation has no event (DESIGN.md 13.7).
 -- write_planned follows journal_begun, one for each address that the attempt
--- is about to write: the planned action, id_key 'before', and in id_value the
--- keyed digest of what the state has there, NULL for no object.
+-- is about to write: the planned action, id_key 'before@' and the epoch of
+-- the attempt, and in id_value the keyed digest of what the state has there,
+-- NULL for no object.
 -- journal_settled is written by recover when it ends with nothing in doubt:
 -- no address, id_key 'events', and in id_value the number of events that it
 -- had read (DESIGN.md 13.7, "The last attempt").

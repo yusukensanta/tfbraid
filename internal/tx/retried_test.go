@@ -7,12 +7,16 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
 // The tests in this file are about issue 100: a transaction that was retried,
@@ -345,6 +349,12 @@ func TestRecoverDoesNotImportAgainWhatAnEarlierAttemptCreated(t *testing.T) {
 		f.recorded(id)["ok"].Action != "create" || f.recorded(id)["ok"].Outcome != "" || f.attribute("ok", "id") != first {
 		t.Fatalf("the journal of the retry, complete %t: %s; recorded %+v; the state has ID %q", complete, eventsOf(own, ""), f.recorded(id)["ok"], f.attribute("ok", "id"))
 	}
+	// The digest that the retry kept is of the state as it found it, which
+	// still has the entry: not of its own reading, in which the object is
+	// gone.
+	if before, planned := planOfLast(events).before["terraform_data.ok"]; !planned || before == "" || before != f.digest("ok") {
+		t.Fatalf("the retry says that the state had %q at the address, and the state has %q", before, f.digest("ok"))
+	}
 	t.Logf("the journal: %s", eventsOf(events, ""))
 
 	commands := f.answering(nil)
@@ -360,7 +370,7 @@ func TestRecoverDoesNotImportAgainWhatAnEarlierAttemptCreated(t *testing.T) {
 		t.Fatalf("recover: in doubt: %t (%s), imports %v, the state has ID %q, transaction %s, recorded %+v, %+v\n%s",
 			doubt, why, imports, f.attribute("ok", "id"), f.status(id), w, rep.Findings, log)
 	}
-	if !strings.Contains(log, "terraform_data.ok exists no more: it goes out of the state") {
+	if !strings.Contains(log, "terraform_data.ok: reading again found no object, and its entry goes out of the state") {
 		t.Errorf("recover does not say that the object is gone:\n%s", log)
 	}
 
@@ -498,5 +508,241 @@ func TestRecoverDoesNotDoubtWhatTheLastAttemptDidNotPlan(t *testing.T) {
 					eventsOf(after[len(before):], "terraform_data.ok"), first, got)
 			}
 		})
+	}
+}
+
+// marked reports whether the shared state has a marked object at the address
+// of a root resource: one whose creation failed.
+func (f *applyFixture) marked(name string) bool {
+	f.t.Helper()
+	tainted, err := state.Tainted(f.sharedState(), "terraform_data."+name)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return tainted
+}
+
+// A retry replaces, create before destroy, the marked object that a creation
+// of the first attempt left when it failed. The creation of the retry fails
+// as well.
+//
+// If the retry dies before it pushes, the state still has the marked object
+// of the first attempt: the one that the retry found, as its journal says.
+// What the creation of the retry left is in no state. The mark is of another
+// creation and settles nothing: the address is in doubt, as it is after the
+// same death beside an object without a mark, and as it is when the journal
+// has no event of the retry at all.
+//
+// If the retry dies after its push, the state has what its engine left, which
+// is another object than it found: that settles it.
+func TestRecoverDoesNotTakeTheMarkedObjectThatARetryFound(t *testing.T) {
+	engineBinary(t)
+	const address = "terraform_data.t"
+	for _, pushed := range []bool{false, true} {
+		name := "the retry dies before it pushes"
+		if pushed {
+			name = "the retry dies after its push"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newApplyFixture(t)
+			ready := filepath.Join(t.TempDir(), "ready")
+			f.branch("pr", map[string]string{"t.tf": "resource \"terraform_data\" \"t\" {\n  input = \"t1\"\n  lifecycle {\n    create_before_destroy = true\n  }\n" +
+				"  provisioner \"local-exec\" {\n    command = \"test -e '" + ready + "'\"\n  }\n}\n"})
+			first := f.apply(f.options("pr"))
+			if first.Transaction == nil || first.Transaction.Status != "PARTIAL" || !f.marked("t") {
+				t.Fatalf("the first attempt: %+v %+v, marked %t", first, first.Findings, f.marked("t"))
+			}
+			id, old, found := first.Transaction.ID, f.attribute("t", "id"), f.digest("t")
+
+			point := "apply:apply_errored:create"
+			if pushed {
+				point = "apply:pushed"
+			}
+			f.killedAt(crashRun{Op: "apply", Point: point, Head: "pr", PR: "o/r#pr"})
+			events, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			own, _ := lastAttempt(events)
+			errored := slices.ContainsFunc(own, func(e coord.Event) bool {
+				return e.Type == "apply_errored" && e.Address == address && e.Action == "create"
+			})
+			if w := f.recorded(id)["t"]; !errored || w.Action != "replace" || w.Outcome != "" || planOfLast(events).before[address] != found || found == "" {
+				t.Fatalf("after the death of the retry: its journal has %s; recorded %+v; the state had %q", eventsOf(own, ""), w, found)
+			}
+			t.Logf("the journal of the retry: %s", eventsOf(own, ""))
+
+			rep, log := f.recoverLogged(id)
+			why, doubt := doubtAbout(rep, address)
+			w := f.recorded(id)["t"]
+			t.Logf("recover: in doubt: %t (%s); transaction %s; recorded as %s; the state has ID %q, was %q", doubt, why, f.status(id), w.Outcome, f.attribute("t", "id"), old)
+			if pushed {
+				// The state has what the engine of the retry left: its marked
+				// object, and not the one that the retry found.
+				if doubt || f.status(id) != registry.Partial || w.Outcome != "failed" || !f.marked("t") || f.attribute("t", "id") == old || f.digest("t") == found {
+					t.Fatalf("recover: in doubt: %t (%s), transaction %s, recorded %+v, the state has ID %q, was %q\n%s", doubt, why, f.status(id), w, f.attribute("t", "id"), old, log)
+				}
+				return
+			}
+			if !doubt || !strings.HasPrefix(why, "its creation began and no end is recorded"+stillEarlier) || !strings.Contains(rep.Findings[0].Message, settleAdvice) ||
+				f.status(id) != registry.Quarantined || w.Outcome != "in_doubt" || w.AfterDigest != found || settledMarks(t, f.c, id) != 0 {
+				t.Fatalf("recover took the marked object of the first attempt for what the creation of the retry left: in doubt: %t (%s), transaction %s, recorded %+v\n%s",
+					doubt, why, f.status(id), w, log)
+			}
+			// It wrote nothing there, and a second run finds the same.
+			if f.attribute("t", "id") != old || f.digest("t") != found {
+				t.Errorf("recover changed what the state has at the address: ID %q, was %q", f.attribute("t", "id"), old)
+			}
+			if again, _ := f.recoverLogged(id); f.status(id) != registry.Quarantined || len(again.Findings) != 1 || !slices.Contains(again.Findings[0].Addresses, address) {
+				t.Fatalf("a second recover, nothing done: %+v", again.Findings)
+			}
+			if blocked, err := Apply(ctx, f.options("pr")); err != nil || blocked.Result != report.Blocked {
+				t.Errorf("an apply beside the transaction in doubt: %+v, %v", blocked, err)
+			}
+			// A person finds the object that the retry made and puts it in
+			// the place of the marked one: another object than the retry
+			// found, and that settles it.
+			f.byHand("pr", address, "t-by-hand")
+			rep, log = f.recoverLogged(id)
+			if _, doubt := doubtAbout(rep, address); doubt || f.status(id) != registry.Partial {
+				t.Fatalf("recover after the import: transaction %s, %+v\n%s", f.status(id), rep.Findings, log)
+			}
+			again := f.apply(f.options("pr"))
+			if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" || f.attribute("t", "id") != "t-by-hand" {
+				t.Fatalf("the retry: %+v %+v; the state has ID %q", again, again.Findings, f.attribute("t", "id"))
+			}
+		})
+	}
+}
+
+// A retry reads an object that an earlier attempt created, is told that there
+// is none, and plans its creation anew: the journal of the retry says that
+// the state had an entry at the address, and that the retry planned a
+// creation there all the same. The retry dies with the creation under way, or
+// before any event of it is stored. Then recover reads the object, and it is
+// there: the cloud answered late, the error was passing, or recover has other
+// credentials.
+//
+// The state has an object where it had none before the transaction, and that
+// object exists. But it is the entry that the retry found, and not what the
+// creation of the retry left: it settles nothing. Only another object does.
+func TestRecoverDoesNotSettleACreationByTheEntryThatTheRetryFound(t *testing.T) {
+	engineBinary(t)
+	const address = "terraform_data.ok"
+	for _, point := range []string{"apply:apply_start:create", "apply:applying"} {
+		t.Run("the retry dies at "+point, func(t *testing.T) {
+			t.Parallel()
+			f := newApplyFixture(t)
+			ready := filepath.Join(t.TempDir(), "ready")
+			id, first := f.partlyApplied(ready)
+			found := f.digest("ok")
+			gone := f.deletedOutside(address)()
+			if err := os.WriteFile(ready, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.killedAt(crashRun{Op: "apply", Point: point, Head: "pr", PR: "o/r#pr"})
+			events, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			own, _ := lastAttempt(events)
+			// The digest in the journal of the retry is of the state as the
+			// retry found it, with the entry, and not of its own reading.
+			if w := f.recorded(id)["ok"]; w.Action != "create" || w.BeforeDigest != "" || w.Outcome != "" || found == "" || planOfLast(events).before[address] != found || f.digest("ok") != found {
+				t.Fatalf("after the death of the retry: its journal has %s; recorded %+v; the state has %q, had %q", eventsOf(own, ""), w, f.digest("ok"), found)
+			}
+			t.Logf("the journal of the retry: %s", eventsOf(own, ""))
+
+			// The object is there after all.
+			os.Remove(gone)
+			rep, log := f.recoverLogged(id)
+			why, doubt := doubtAbout(rep, address)
+			w := f.recorded(id)["ok"]
+			t.Logf("recover: in doubt: %t (%s); transaction %s; recorded as %s; the state has ID %q, the first object was %q", doubt, why, f.status(id), w.Outcome, f.attribute("ok", "id"), first)
+			if !doubt || !strings.HasSuffix(why, stillFound[2:]) || !strings.Contains(rep.Findings[0].Message, settleAdvice) || f.status(id) != registry.Quarantined ||
+				w.Outcome != "in_doubt" || w.AfterDigest != found || f.attribute("ok", "id") != first {
+				t.Fatalf("recover took the entry that the retry found for what its creation left: in doubt: %t (%s), transaction %s, recorded %+v\n%s",
+					doubt, why, f.status(id), w, log)
+			}
+			if again, _ := f.recoverLogged(id); f.status(id) != registry.Quarantined || len(again.Findings) != 1 || !slices.Contains(again.Findings[0].Addresses, address) {
+				t.Fatalf("a second recover, nothing done: %+v", again.Findings)
+			}
+			// A person finds a second object, deletes the first, and puts the
+			// second in its place: another object than the retry found.
+			f.byHand("pr", address, "ok-second")
+			rep, log = f.recoverLogged(id)
+			if _, doubt := doubtAbout(rep, address); doubt || f.status(id) != registry.Partial || f.recorded(id)["ok"].Outcome != "applied" {
+				t.Fatalf("recover after the import: transaction %s, recorded %+v, %+v\n%s", f.status(id), f.recorded(id)["ok"], rep.Findings, log)
+			}
+			again := f.apply(f.options("pr"))
+			if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" || f.attribute("ok", "id") != "ok-second" {
+				t.Fatalf("the retry: %+v %+v; the state has ID %q", again, again.Findings, f.attribute("ok", "id"))
+			}
+		})
+	}
+}
+
+// arriving is a coordinator in which events come in while recover works, when
+// it records how the writes went: a process that had lost the transaction is
+// still there, and its events reach the log late.
+type arriving struct {
+	coord.Coordinator
+	late func() []coord.Event
+	once sync.Once
+}
+
+func (a *arriving) RecordWrites(ctx context.Context, id string, epoch int64, writes []coord.Write) error {
+	a.once.Do(func() {
+		for _, e := range a.late() {
+			if err := a.Coordinator.AppendEvent(ctx, id, e); err != nil {
+				panic(err)
+			}
+		}
+	})
+	return a.Coordinator.RecordWrites(ctx, id, epoch, writes)
+}
+
+// journal_settled says how many events recover had read, and no more. An
+// apply dies, and the log has no event of one creation that its engine
+// carried out: the events are still on their way. Recover looks for the
+// object by its natural key and settles the creation. While it works, the two
+// events come in. They stand before the mark, and recover has not read them:
+// the next run does.
+func TestRecoverSettlesWhatItHasReadAndNoMore(t *testing.T) {
+	f := newApplyFixture(t)
+	const address = "terraform_data.bad"
+	f.commit(map[string]string{policyFile: lookupPolicy("{input}")})
+	f.branch("pr", map[string]string{"new.tf": twoNew})
+	slow := &gapped{Coordinator: f.c, address: address}
+	opt := f.options("pr")
+	opt.Coordinator = slow
+	id := f.dies(opt)
+	before, err := f.c.Events(ctx, id)
+	created, started := createdIn(slow.lost, address)
+	if err != nil || !started || created == "" || len(slow.lost) != 2 {
+		t.Fatalf("the engine did not report a finished creation of %s: %+v, %v", address, slow.lost, err)
+	}
+
+	var log strings.Builder
+	rep, err := Recover(ctx, RecoverOptions{
+		Dir: f.root, Engine: f.bin, Coordinator: &arriving{Coordinator: f.c, late: func() []coord.Event { return slow.lost }}, TxID: id, Log: &log,
+		Now: func() time.Time { return time.Now().Add(later) },
+	})
+	if _, doubt := doubtAbout(rep, address); err != nil || doubt || f.status(id) != registry.Partial {
+		t.Fatalf("recover: %+v %+v, %v; transaction %s\n%s", rep, rep.Findings, err, f.status(id), log.String())
+	}
+	after, err := f.c.Events(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := len(before)
+	if len(after) != n+3 || after[n+2].Type != "journal_settled" || after[n+2].IDValue != strconv.Itoa(n) || settledEvents(after) != n {
+		t.Fatalf("recover had read %d events, and the journal says that %d are settled: %s", n, settledEvents(after), eventsOf(after[n:], ""))
+	}
+	// The creation that came in is read with its ID, as a fact that no run
+	// has looked at.
+	if j := journal(unsettled(after))[address]; !j.created || j.id != created || j.doubt {
+		t.Errorf("of what came in while recover worked, the next run reads %+v; the engine had created %q", j, created)
 	}
 }

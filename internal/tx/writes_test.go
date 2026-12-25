@@ -279,6 +279,21 @@ func TestRecoveredWritesWithoutEvents(t *testing.T) {
 		// is certain, whatever was recorded.
 		{"recorded as in doubt, and not found", record("create", "", "in_doubt"), nil, "", some, nil, absent, "not_started"},
 		{"recorded as applied, and found", record("create", "", "applied"), nil, "x1", some, nil, found, "applied"},
+		// A creation that the apply recorded as in doubt, and nothing has
+		// looked: recover took the state that the apply kept, which has what
+		// the engine knew. "failed" would say that the state has what
+		// happened, and the object may exist without it.
+		{"a creation in doubt with a start and no end, and nothing looked", record("create", "", "in_doubt"), half[:1], "", some, nil, nil, "in_doubt"},
+		{"the creation of a replacement in doubt after its delete, and nothing looked", record("replace", "x0", "in_doubt"), append(slices.Clone(half), e("apply_start", "t.x")), "", some, nil, nil, "in_doubt"},
+		{"a creation in doubt, and the plan has nothing left to do there", record("create", "", "in_doubt"), half[:1], "x1", none, nil, nil, "applied"},
+		// The journal has the end of the creation with the ID of the object,
+		// and the object is in the state under it: one half of a replacement.
+		{
+			"a replacement in doubt whose creation ended with an ID", record("replace", "x0", "in_doubt"),
+			[]coord.Event{e("apply_start", "t.x"), {Type: "apply_complete", Address: "t.x", Action: "create", IDKey: "id", IDValue: "i-1"}}, "x1", some, nil, nil, "failed",
+		},
+		// An update in doubt was read again, or is by the next plan.
+		{"an update in doubt with a start and no end", record("update", "x0", "in_doubt"), half[:1], "x0", some, nil, nil, "failed"},
 	}
 	for _, tt := range tests {
 		got := recovered(tt.records, tt.events, map[string]string{"t.x": tt.after}, tt.left, tt.doubt, tt.found)

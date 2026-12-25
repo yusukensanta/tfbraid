@@ -144,7 +144,11 @@ func outcome(action string, p progress, left rest, changed bool) string {
 // The journal can lack events, and what an earlier record says of an address
 // is then more than the journal knows. So an outcome that is on record as
 // "applied", "failed", or "in_doubt" is never replaced by "not_started",
-// except where recover looked and found that there is no object. The state
+// except where recover looked and found that there is no object. Nor is a
+// creation that is on record as "in_doubt" replaced by "failed" where nothing
+// looked and the journal does not have the end of the creation with its ID:
+// only the object ends that doubt, found or named. An update or a delete in
+// doubt is read again, and "failed" is then what was read. The state
 // can know more than the journal, too: an object at an address where there
 // was none before the transaction is a create that ended, whether the
 // journal has its end or not.
@@ -164,6 +168,7 @@ func recovered(records []coord.Write, events []coord.Event, after map[string]str
 		}
 		seen[address] = p
 	}
+	said := journal(events)
 	out := slices.Clone(records)
 	for i, r := range out {
 		p := seen[r.Address]
@@ -172,9 +177,18 @@ func recovered(records []coord.Write, events []coord.Event, after map[string]str
 		}
 		out[i].AfterDigest = after[r.Address]
 		out[i].Outcome = outcome(r.Action, p, left[r.Address], after[r.Address] != r.BeforeDigest)
-		if _, looked := found[r.Address]; out[i].Outcome == "not_started" && !looked &&
-			slices.Contains([]string{"applied", "failed", "in_doubt"}, r.Outcome) {
+		_, looked := found[r.Address]
+		if out[i].Outcome == "not_started" && !looked && slices.Contains([]string{"applied", "failed", "in_doubt"}, r.Outcome) {
 			out[i].Outcome = r.Outcome
+		}
+		creates, ended := r.Action == "create" || r.Action == "replace", said[r.Address].created && !said[r.Address].doubt
+		if out[i].Outcome == "failed" && r.Outcome == "in_doubt" && creates && !looked && !ended {
+			// "failed" says that the state has what happened. For a creation
+			// that is on record as in doubt it has not, unless the journal
+			// has its end with the ID of the object: the object may exist,
+			// and nothing has looked. That is the case with the state that
+			// the apply kept, which has what the engine knew and no more.
+			out[i].Outcome = "in_doubt"
 		}
 		if slices.Contains(doubt, r.Address) {
 			// The real object may exist without the state knowing it.
