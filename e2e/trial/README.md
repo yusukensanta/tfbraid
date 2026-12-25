@@ -147,10 +147,11 @@ gh workflow run trial-aws -R yusukensanta/tfbraid -f do=run -f engine=tofu
 The job waits for your approval and writes its steps to the summary of the
 run. It ran for about ten minutes before `E2E_FULL` added its steps; against
 the emulator those add about two thirds to the time of a run. It removes what
-it made, also when it fails. A line of the summary that begins with `OBSERVED:` is something
-that tfbraid is known to do with the provider and should not
-([CONTRIBUTING.md](../../CONTRIBUTING.md), "Tests"); whether real AWS shows it
-as the emulator does is what such a line tells.
+it made, also when it fails. A line of the summary that begins with `NOTE:` says how many
+resources read back in another form than their creation left in the state, such
+as `tags = {}` for null, which tfbraid does not take for drift
+([CONTRIBUTING.md](../../CONTRIBUTING.md), "Tests"); whether real AWS reads them
+back as the emulator does is what such a line tells.
 `do: sweep` removes whatever any earlier run left behind.
 
 ## Take it down
