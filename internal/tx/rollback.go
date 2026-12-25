@@ -463,7 +463,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 	commitErr := readErr
 	if commitErr == nil {
-		open, commitErr = created.unknownTo(ours, applyErr)
+		open, commitErr = created.unknownTo(ours, private, applyErr)
 	}
 	if written = without(written, open); commitErr == nil && len(written) > 0 {
 		commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)

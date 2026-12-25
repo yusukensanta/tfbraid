@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -161,11 +162,24 @@ func TestRecoverDoesNotDoubtAgainAReplacementThatItSettled(t *testing.T) {
 // the engine for its memory.
 func (f *applyFixture) killingTheEngine(armed, begun string) {
 	f.t.Helper()
-	real := f.bin
+	f.killingTheEngineWhoseStateLacks(armed, begun, "")
+}
+
+// killingTheEngineWhoseStateLacks does the same, and leaves the state of the
+// killed engine without the object at an address: the file as the engine
+// wrote it when it had destroyed the object that it was replacing. Engines
+// differ in when they write their state, and with this the file is the same
+// for all of them.
+func (f *applyFixture) killingTheEngineWhoseStateLacks(armed, begun, address string) {
+	f.t.Helper()
+	real, forget := f.bin, ""
+	if address != "" {
+		forget = "    '" + real + "' state rm '" + address + "' >/dev/null 2>&1\n"
+	}
 	script := "#!/bin/sh\nif [ -e '" + armed + "' ] && [ \"$1\" = apply ]; then\n  case \" $* \" in\n  *' -refresh-only '*) ;;\n  *)\n" +
 		"    '" + real + "' \"$@\" &\n    pid=$!\n" +
 		"    while [ ! -e '" + begun + "' ] && kill -0 $pid 2>/dev/null; do sleep 0.05; done\n" +
-		"    kill -9 $pid 2>/dev/null\n    wait $pid 2>/dev/null\n    exit 1 ;;\n  esac\nfi\nexec '" + real + "' \"$@\"\n"
+		"    kill -9 $pid 2>/dev/null\n    wait $pid 2>/dev/null\n" + forget + "    exit 1 ;;\n  esac\nfi\nexec '" + real + "' \"$@\"\n"
 	f.bin = filepath.Join(f.t.TempDir(), "engine")
 	if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
 		f.t.Fatal(err)
@@ -587,7 +601,7 @@ func TestRecoverDoesNotTakeTheMarkedObjectThatARetryFound(t *testing.T) {
 				}
 				return
 			}
-			if !doubt || !strings.HasPrefix(why, "its creation began and no end is recorded"+stillEarlier) || !strings.Contains(rep.Findings[0].Message, settleAdvice) ||
+			if !doubt || !strings.HasPrefix(why, "its creation was reported as failed, and the state does not have what it left"+stillEarlier) || !strings.Contains(rep.Findings[0].Message, settleAdvice) ||
 				f.status(id) != registry.Quarantined || w.Outcome != "in_doubt" || w.AfterDigest != found || settledMarks(t, f.c, id) != 0 {
 				t.Fatalf("recover took the marked object of the first attempt for what the creation of the retry left: in doubt: %t (%s), transaction %s, recorded %+v\n%s",
 					doubt, why, f.status(id), w, log)
@@ -746,5 +760,87 @@ func TestRecoverSettlesWhatItHasReadAndNoMore(t *testing.T) {
 	// has looked at.
 	if j := journal(unsettled(after))[address]; !j.created || j.id != created || j.doubt {
 		t.Errorf("of what came in while recover worked, the next run reads %+v; the engine had created %q", j, created)
+	}
+}
+
+// A first attempt goes by its record. The state has a marked object from
+// before the transaction, which a creation that failed in an earlier
+// transaction left there. A new transaction replaces it, create before
+// destroy; its creation fails as well, and it dies before it pushes. The mark
+// in the state is from before this transaction, as the digest in its record
+// says, and says nothing about what its creation left.
+func TestRecoverDoesNotTakeAMarkedObjectFromBeforeTheTransaction(t *testing.T) {
+	f := newApplyFixture(t)
+	const address = "terraform_data.t"
+	ready := filepath.Join(t.TempDir(), "ready")
+	config := func(input string) map[string]string {
+		return map[string]string{"t.tf": "resource \"terraform_data\" \"t\" {\n  input = \"" + input + "\"\n  lifecycle {\n    create_before_destroy = true\n  }\n" +
+			"  provisioner \"local-exec\" {\n    command = \"test -e '" + ready + "'\"\n  }\n}\n"}
+	}
+	// The earlier transaction, which is landed as it is.
+	f.branch("first", config("t1"))
+	first := f.apply(f.options("first"))
+	if first.Transaction == nil || first.Transaction.Status != "PARTIAL" || !f.marked("t") {
+		t.Fatalf("the earlier transaction: %+v %+v, marked %t", first, first.Findings, f.marked("t"))
+	}
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "first")
+	f.land(LandOptions{TxID: first.Transaction.ID})
+	old, before := f.attribute("t", "id"), f.digest("t")
+
+	f.branch("pr", config("t2"))
+	f.killedAt(crashRun{Op: "apply", Point: "apply:apply_errored:create", Head: "pr", PR: "o/r#pr"})
+	var tx registry.Tx
+	for _, candidate := range f.txs() {
+		if candidate.Status.Holds() {
+			tx = candidate
+		}
+	}
+	id := tx.ID
+	if w := f.recorded(id)["t"]; tx.Dirty || w.Action != "replace" || w.BeforeDigest != before || before == "" || w.Outcome != "" {
+		t.Fatalf("after the death: transaction %+v, recorded %+v, the state had %q", tx, w, before)
+	}
+	rep, log := f.recoverLogged(id)
+	why, doubt := doubtAbout(rep, address)
+	w := f.recorded(id)["t"]
+	t.Logf("recover: in doubt: %t (%s); transaction %s; recorded as %s", doubt, why, f.status(id), w.Outcome)
+	if !doubt || !strings.HasPrefix(why, "its creation was reported as failed, and the state does not have what it left"+stillOld) || f.status(id) != registry.Quarantined ||
+		w.Outcome != "in_doubt" || f.attribute("t", "id") != old || f.digest("t") != before {
+		t.Fatalf("recover took the object that was marked before the transaction for what its creation left: in doubt: %t (%s), transaction %s, recorded %+v\n%s",
+			doubt, why, f.status(id), w, log)
+	}
+}
+
+// A transaction without a record of its writes, as a tfbraid from before that
+// record left it, has no digest to compare a marked object with. The mark
+// decides alone, as it always did: a creation that failed, whose marked
+// object the apply pushed before it died, is not in doubt.
+func TestRecoverTakesTheMarkOfATransactionWithoutRecords(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("bad", map[string]string{"bad.tf": strings.Replace(failing, "%d", "3", 1)})
+	opt := f.options("bad")
+	opt.Coordinator = silent{f.c}
+	// The apply dies when it has pushed, before its last status.
+	crashPoint = func(point string) {
+		if point == "apply:pushed" {
+			runtime.Goexit()
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Apply(ctx, opt)
+	}()
+	<-done
+	crashPoint = nil
+	id := f.onlyTx().ID
+	if records, err := (silent{f.c}).Writes(ctx, id); err != nil || len(records) != 0 || f.status(id) != registry.Applying || !f.marked("bad") {
+		t.Fatalf("after the death: transaction %s, records %+v, %v, marked %t", f.status(id), records, err, f.marked("bad"))
+	}
+	var log strings.Builder
+	rep, err := Recover(ctx, RecoverOptions{
+		Dir: f.root, Engine: f.bin, Coordinator: silent{f.c}, TxID: id, Log: &log, Now: func() time.Time { return time.Now().Add(later) },
+	})
+	if _, doubt := doubtAbout(rep, "terraform_data.bad"); err != nil || doubt || f.status(id) != registry.Partial || !f.marked("bad") {
+		t.Fatalf("recover: %+v %+v, %v; transaction %s\n%s", rep, rep.Findings, err, f.status(id), log.String())
 	}
 }

@@ -365,10 +365,14 @@ func TestCreationsUnknownToTheState(t *testing.T) {
 		}
 		return event
 	}
+	named := func(address, key, value string) engine.ApplyEvent {
+		return engine.ApplyEvent{Type: "apply_complete", Address: address, Action: "create", IDKey: key, IDValue: value}
+	}
 	killed := errors.New("signal: killed")
 	// The state of the engine has t.a, t.b, and t.old, each under the ID
-	// "id-" and its name.
+	// "id-" and its name. Before the apply it had t.b and t.old.
 	ours := tfstate(3, "a=a1", "b=b1", "old=o1")
+	before := map[string]string{"t.b": "b0", "t.old": "o0"}
 	tests := []struct {
 		name   string
 		events []engine.ApplyEvent
@@ -382,12 +386,32 @@ func TestCreationsUnknownToTheState(t *testing.T) {
 		// The engine was killed before it wrote its state again.
 		{"a creation that ended, and the state has no object there", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_complete", "t.new", "create", "id-new")}, killed, []string{"t.new"}},
 		{"a replacement that ended, and the state has the old object", []engine.ApplyEvent{e("apply_start", "t.old", "create", ""), e("apply_complete", "t.old", "create", "id-new")}, killed, []string{"t.old"}},
-		// A type whose objects have nothing that the engine takes for an ID:
-		// an object at the address is all that can be asked for.
+		{"a replacement that ended, and the state has the new object", []engine.ApplyEvent{e("apply_start", "t.old", "create", ""), e("apply_complete", "t.old", "create", "id-old")}, killed, nil},
+		// A type whose objects have nothing that the engine takes for an ID,
+		// or one that the engine names by something that the state does not
+		// have as a string of its own. An object at an address that had none
+		// is the new one. At an address that had an object, one object says
+		// nothing: the old one, set aside or not, looks the same.
 		{"a creation that ended without an ID, and the state has an object", []engine.ApplyEvent{e("apply_start", "t.a", "create", ""), e("apply_complete", "t.a", "create", "")}, killed, nil},
 		{"a creation that ended without an ID, and the state has none", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_complete", "t.new", "create", "")}, killed, []string{"t.new"}},
-		// An error is an end, and the state of the engine has what it left.
+		{"a replacement that ended without an ID", []engine.ApplyEvent{e("apply_start", "t.old", "create", ""), e("apply_complete", "t.old", "create", "")}, killed, []string{"t.old"}},
+		{"a creation named by what the state has no string for, and the state has an object", []engine.ApplyEvent{named("t.a", "tags.Name", "a")}, killed, nil},
+		{"a creation named by what the state has no string for, and the state has none", []engine.ApplyEvent{named("t.new", "tags.Name", "new")}, killed, []string{"t.new"}},
+		{"a replacement named by what the state has no string for", []engine.ApplyEvent{named("t.b", "tags.Name", "b")}, killed, []string{"t.b"}},
+		{"a creation named by another attribute that the state has", []engine.ApplyEvent{named("t.a", "secret", "a1"), named("t.b", "secret", "other")}, killed, []string{"t.b"}},
+		// An error is an end, and the state of an engine that ended by itself
+		// has what it left.
 		{"a creation that failed", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_errored", "t.new", "create", "")}, errors.New("exit status 1"), nil},
+		// Of an engine that did not end by itself, the state can be from
+		// before what a creation that failed left.
+		{
+			"a creation that failed, in an engine that left another without an end",
+			[]engine.ApplyEvent{e("apply_start", "t.bad", "create", ""), e("apply_errored", "t.bad", "create", ""), e("apply_start", "t.new", "create", "")}, killed, []string{"t.bad", "t.new"},
+		},
+		{
+			"a creation that failed and began again and ended",
+			[]engine.ApplyEvent{e("apply_errored", "t.a", "create", ""), e("apply_start", "t.a", "create", ""), e("apply_complete", "t.a", "create", "id-a"), e("apply_start", "t.new", "create", "")}, killed, []string{"t.new"},
+		},
 		{"a creation that began again after it had ended", []engine.ApplyEvent{e("apply_complete", "t.a", "create", "id-a"), e("apply_start", "t.a", "create", "")}, killed, []string{"t.a"}},
 		{"several, in order", []engine.ApplyEvent{e("apply_start", "t.z", "create", ""), e("apply_complete", "t.new", "create", "id-new"), e("apply_start", "t.m", "create", "")}, killed, []string{"t.m", "t.new", "t.z"}},
 		// An engine that ended without an error has written everything,
@@ -399,11 +423,11 @@ func TestCreationsUnknownToTheState(t *testing.T) {
 		for _, event := range tt.events {
 			c.note(event)
 		}
-		if got, err := c.unknownTo(ours, tt.err); err != nil || !slices.Equal(got, tt.want) {
+		if got, err := c.unknownTo(ours, before, tt.err); err != nil || !slices.Equal(got, tt.want) {
 			t.Errorf("%s: %v, %v; want %v", tt.name, got, err, tt.want)
 		}
 	}
-	if _, err := (creations{}).unknownTo([]byte("no state"), killed); err == nil {
+	if _, err := (creations{}).unknownTo([]byte("no state"), nil, killed); err == nil {
 		t.Error("a state that cannot be read says nothing, and that is an error")
 	}
 }

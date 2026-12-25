@@ -854,6 +854,57 @@ func TestJournalAndState(t *testing.T) {
 	}
 }
 
+// When a marked object in the state is what a creation that failed left
+// there, so that nothing of that creation is in doubt: DESIGN.md 13.7, "A
+// creation without a recorded end".
+func TestOwnMark(t *testing.T) {
+	w := func(before, after, outcome string) coord.Write {
+		return coord.Write{Address: "t.x", Action: "replace", BeforeDigest: before, AfterDigest: after, Outcome: outcome, RollbackClass: "lossy"}
+	}
+	retry := func(before string) lastPlan { return lastPlan{listed: true, before: map[string]string{"t.x": before}} }
+	elsewhere, silent := lastPlan{listed: true, before: map[string]string{"t.other": "o1"}}, lastPlan{}
+	tests := []struct {
+		name     string
+		record   coord.Write
+		recorded bool
+		retried  bool
+		plan     lastPlan
+		now      string
+		want     bool
+	}{
+		// A first attempt goes by the digest of its record.
+		{"a first attempt, and the state has another object than before the transaction", w("x0", "", ""), true, false, silent, "x1", true},
+		{"a first attempt where nothing was before", w("", "", ""), true, false, silent, "x1", true},
+		// The object was marked before the transaction, which was to replace
+		// it: that mark is not of this creation.
+		{"a first attempt, and the state has the marked object from before the transaction", w("x0", "", ""), true, false, silent, "x0", false},
+		// A retry goes by the digest in its journal.
+		{"a retry, and the state has the marked object that the retry found", w("", "", ""), true, true, retry("x1"), "x1", false},
+		{"a retry, and the state has another marked object than the retry found", w("", "", ""), true, true, retry("x1"), "x2", true},
+		{"a retry that does not say what it found", w("", "", ""), true, true, silent, "x2", false},
+		{"a retry that did not plan the address", w("", "", ""), true, true, elsewhere, "x2", false},
+		// The attempt lived to record, after its engine had ended and its
+		// state was pushed: the creation failed and left what the state has,
+		// which can be what the attempt found.
+		{"a retry that recorded the creation as failed, with what the state has", w("", "x1", "failed"), true, true, retry("x1"), "x1", true},
+		{"a first attempt that recorded the creation as failed, with what the state has", w("x0", "x0", "failed"), true, false, silent, "x0", true},
+		{"a retry that recorded the creation as failed, and the state has not what it recorded", w("", "private", "failed"), true, true, retry("x1"), "x1", false},
+		// What an engine that did not end by itself left is recorded as in
+		// doubt, and a run of recover that left it in doubt recorded the same.
+		{"recorded as in doubt, with what the state has", w("", "x1", "in_doubt"), true, true, retry("x1"), "x1", false},
+		{"recorded as applied, with what the state has", w("", "x1", "applied"), true, true, retry("x1"), "x1", false},
+		// A transaction without rows, of a tfbraid from before them: nothing
+		// says what was there, and the mark decides alone, as it always did.
+		{"a transaction without a record", coord.Write{}, false, false, silent, "x1", true},
+		{"a retried transaction without a record", coord.Write{}, false, true, silent, "x1", true},
+	}
+	for _, tt := range tests {
+		if got := ownMark(tt.record, tt.recorded, originOf(tt.record, tt.plan, tt.retried), tt.now); got != tt.want {
+			t.Errorf("%s: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+}
+
 // Where recover leaves an address in doubt and the state has an object that
 // still exists, it writes nothing (DESIGN.md 13.7).
 func TestHeldBack(t *testing.T) {

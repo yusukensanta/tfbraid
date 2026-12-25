@@ -258,31 +258,35 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 // replacements, by the events that its apply saw.
 type creations struct {
 	// open began and have no end; ended have an end without an error, which
-	// tells the ID of the object if the engine knows one.
-	open  map[string]bool
-	ended map[string]engine.ApplyEvent
+	// tells the ID of the object if the engine knows one; failed have an
+	// error.
+	open, failed map[string]bool
+	ended        map[string]engine.ApplyEvent
 }
 
 func (c *creations) note(e engine.ApplyEvent) {
 	if c.open == nil {
-		c.open, c.ended = map[string]bool{}, map[string]engine.ApplyEvent{}
+		c.open, c.failed, c.ended = map[string]bool{}, map[string]bool{}, map[string]engine.ApplyEvent{}
 	}
 	switch {
 	case e.Action != "create":
 	case e.Type == "apply_start":
 		c.open[e.Address] = true
 		delete(c.ended, e.Address)
+		delete(c.failed, e.Address)
 	case e.Type == "apply_complete":
 		delete(c.open, e.Address)
 		c.ended[e.Address] = e
 	case e.Type == "apply_errored":
 		delete(c.open, e.Address)
+		c.failed[e.Address] = true
 	}
 }
 
 // unknownTo returns the addresses at which the state of an engine that ended
 // with applyErr does not say what its creations left (DESIGN.md 13.7, "An
-// engine that ends without an end"). ours is that state.
+// engine that ends without an end"). ours is that state, and before has the
+// digests of what it had at each address before the apply.
 //
 //   - A creation that began and has no end. The engine was killed in it, and
 //     its state has nothing there, or the object that was to be replaced, set
@@ -290,20 +294,31 @@ func (c *creations) note(e engine.ApplyEvent) {
 //   - A creation that ended, and whose object the state does not have. An
 //     engine writes its state to disk now and then and when it ends; one that
 //     is killed leaves the file as it last wrote it, which can be from before
-//     an object that it had reported as created.
+//     an object that it had reported as created. The state has the object if
+//     the attribute that the engine named it by has the value that the engine
+//     told. Where the engine told none, or the state does not have that
+//     attribute as a string of its own, as for a name in the tags, an object
+//     at an address that had none before is the new one, and one at an
+//     address that had an object before says nothing: that counts as not
+//     having it, which is the safe side and leaves the apply to recover.
+//   - If there is one of either kind, a creation that failed as well. An
+//     error is an end, and the state of an engine that ended by itself has
+//     what the creation left. But this engine did not end by itself, and its
+//     file can be from before that.
 //
 // An engine that ended without an error has written everything. One that
-// ended with an error by itself has, too: both lists are empty then, and that
-// is how the two are told apart from an engine that was killed, on every
-// system.
+// ended with an error by itself has, too: the first two lists are empty then,
+// and that is how the two are told apart from an engine that was killed, on
+// every system.
 //
-// At these addresses the apply commits nothing. What the file has there is
-// not what is real, and for a replacement it can be another content than
-// before the attempt with no new object in it, which recover would take for
-// the new object (settledByState). The state keeps what it had, as after a
-// process that died, and recover finds each creation as it finds one of such
-// a process: by the ID in the journal, by its natural key, or not at all.
-func (c creations) unknownTo(ours []byte, applyErr error) ([]string, error) {
+// At these addresses the apply commits nothing, and records the write as in
+// doubt, whatever events it saw. What the file has there is not what is real,
+// and for a replacement it can be another content than before the attempt
+// with no new object in it, which recover would take for the new object
+// (settledByState). The state keeps what it had, as after a process that
+// died, and recover finds each creation as it finds one of such a process: by
+// the ID in the journal, by its natural key, or not at all.
+func (c creations) unknownTo(ours []byte, before map[string]string, applyErr error) ([]string, error) {
 	if applyErr == nil {
 		return nil, nil
 	}
@@ -313,20 +328,23 @@ func (c creations) unknownTo(ours []byte, applyErr error) ([]string, error) {
 		return nil, err
 	}
 	for address, e := range c.ended {
-		has := slices.Contains(in, address)
-		if e.IDValue != "" {
-			var id string
-			if id, has, err = state.Attribute(ours, address, e.IDKey); err != nil {
-				return nil, err
-			}
-			has = has && id == e.IDValue
+		id, named, err := state.Attribute(ours, address, e.IDKey)
+		if err != nil {
+			return nil, err
+		}
+		has := slices.Contains(in, address) && before[address] == ""
+		if e.IDValue != "" && named {
+			has = id == e.IDValue
 		}
 		if !has {
 			out = append(out, address)
 		}
 	}
+	if len(out) > 0 {
+		out = slices.AppendSeq(out, maps.Keys(c.failed))
+	}
 	slices.Sort(out)
-	return out, nil
+	return slices.Compact(out), nil
 }
 
 // without returns the addresses that are not among those to leave out.
@@ -346,8 +364,13 @@ func without(addresses, out []string) []string {
 // it may have begun, and recover keeps what is recorded here.
 //
 // open are the addresses at which the apply committed nothing
-// (creations.unknownTo), and before has the digests of its snapshot: there
-// the state has what it had, and the record says so.
+// (creations.unknownTo), and before has the digests of its snapshot. There
+// the state has what it had, and the record says that and no more: the write
+// is in doubt, whatever events were seen. An end that the apply saw is no
+// reason to call it applied. The state does not have the object, the journal
+// can lack the events, and recover reads "applied, and the state has what
+// the record says was left" as settled (unjournalled): the record would take
+// away a doubt that the death of the same process leaves.
 func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, epoch int64, p *prepared, records []coord.Write, private map[string]string, seen map[string]progress, succeeded, cut bool, open []string, before map[string]string) (doubt []string) {
 	written := addresses(p.found.Writes)
 	left := restUnknown
@@ -369,7 +392,7 @@ func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id strin
 			}
 			records[i].Outcome = seenOutcome(r.Action, seen[r.Address], left, after[r.Address] != private[r.Address], cut)
 			if records[i].AfterDigest = after[r.Address]; slices.Contains(open, r.Address) {
-				records[i].AfterDigest = before[r.Address]
+				records[i].Outcome, records[i].AfterDigest = "in_doubt", before[r.Address]
 			}
 			if records[i].Outcome == "in_doubt" {
 				doubt = append(doubt, r.Address)

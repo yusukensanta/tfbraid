@@ -605,7 +605,7 @@ provider.
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
 | 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the IDs of the objects that it knows, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
-| 4, `IN_DOUBT` from apply or rollback, next action `recover` | the engine was killed, or its output was not read to its end, while tfbraid itself lived: a change has no known end, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
+| 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine was killed, or its output was not read to its end, while tfbraid itself lived: a change has no known end, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
@@ -928,6 +928,16 @@ recover; there is no lease to wait for. An apply that fails because a
 provider reports an error is another matter: every change has an end then,
 the transaction is PARTIAL, and applying again goes on.
 
+Two things to know about such an apply. The resources that its report lists
+are recorded as in doubt, whatever the engine had said about them: where the
+log has the ID of an object, recover imports it, and where the log lacks the
+events as well, recover lists the resource and you look. And after an output
+that was cut, a creation of which nothing was read counts as one that may
+have begun, also when the engine had in fact failed before it got there:
+recover looks for it by its natural key, and without one lists it. If you
+find nothing, `tfbraid recover -release <tx>` ends the transaction, and
+applying again creates the resource.
+
 One case is special: a resource that the transaction was to create, and of
 which the log does not say that it exists or that it does not. The finding
 `IN_DOUBT` lists such resources and gives its reasons by number, in the order
@@ -1057,9 +1067,18 @@ accordingly:
   last apply failed to create the replacement of an object that an earlier
   apply had left marked, and died before it wrote the state. In both the
   state has what it had when the last apply began, which says nothing about
-  what that apply made. Look whether a second object exists; if one does,
-  delete it, or put it into the state in the place of the first and delete
-  the first, and run recover again.
+  what that apply made. Look whether a second object exists.
+  - If you keep the second: put it into the state in the place of the first
+    (`terraform state rm`, then `terraform import`), delete the first, and
+    run recover again. The state then has another object than the last apply
+    found, and the resource is off the list.
+  - If there is none, or you deleted it: leave the state as it is, and end
+    the transaction with `tfbraid recover -release <tx>`. Recover goes on
+    listing the resource however often it runs, because an unchanged state
+    cannot show that nothing else was made. The release is your word for
+    that: it frees what the transaction holds, records that the write stays
+    in doubt, and looks at nothing. Applying the pull request again then
+    begins a new transaction on the state as it is.
 - One thing stays listed although the last apply did not touch it: a
   creation that an earlier apply began and that nobody has looked for since.
   An apply by tfbraid v0.2.4 or older left that when its engine was killed
@@ -1403,8 +1422,10 @@ When it does not go through:
 - The apply fails part way (`PARTIAL_APPLY`): what was changed is in the
   state, and the transaction has ended. The next run reports what still
   differs, and `-apply` starts a new repair for it.
-- The state could not be written, or the process was killed: `tfbraid recover
-  <tx>` as for any apply, and then `tfbraid land <tx>` to end the transaction.
+- The state could not be written, the process was killed, or its engine was
+  killed or its output cut (`IN_DOUBT` with the next action `recover`):
+  `tfbraid recover <tx>` as for any apply, and then `tfbraid land <tx>` to
+  end the transaction.
 
 A repair cannot be rolled back with `tfbraid rollback`: what it applied is the
 base branch. To undo it, change the configuration.

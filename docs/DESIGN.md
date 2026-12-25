@@ -281,6 +281,16 @@ stateDiagram-v2
 A reservation is held in RESERVED, APPLYING, APPLIED, COMMITTED, PARTIAL, and
 QUARANTINED. It is released only by LANDED or ABORTED.
 
+The diagram draws one arrow from APPLYING to QUARANTINED. Where the lease
+runs out, that is one step. Where the process of the apply itself gives the
+transaction up, because its engine ended with a change open (13.7), it is
+two swaps of the registry, APPLYING to APPLIED and APPLIED to QUARANTINED, as
+after a foreign write: whoever reads the registry between them sees APPLIED
+for a moment, although the apply did not succeed. If the second swap fails,
+or the process dies between the two, the transaction stands APPLIED with a
+lease and becomes QUARANTINED when the lease runs out; the apply then ends
+with an error that says that the log could not be updated.
+
 A transaction that is PLANNED or WAITING has reserved nothing. The registry has
 at most a ticket of it in the queue, and when its wait time is over or it is
 interrupted while it waits, the ticket goes and nothing is left of it: its report says
@@ -1410,7 +1420,9 @@ holder stores the whole list twice, and each time replaces what is there:
   An apply that records `in_doubt` does not end PARTIAL: its engine ended
   without an end, and the transaction is left to recover (13.7, "An engine
   that ends without an end"). Where such an apply commits nothing at an
-  address, the after-digest is that of what the state had.
+  address, the outcome is `in_doubt` whatever was seen, and the after-digest
+  is that of what the state had: `applied` with that digest would read as
+  settled.
 
 A digest is `hmac-sha256:` and the hex HMAC-SHA-256, with the digest key of the
 coordinator (13.10), over the objects that the state has at the address: each
@@ -2449,15 +2461,40 @@ ends like a crash, and recover does the looking.
   retry as the next action, as before.
 - *What is committed.* The state of the engine, as after any apply, except at
   the addresses of two kinds of creation: one that began and has no end, and
-  one that ended and whose object the state of the engine does not have. At
-  those the shared state keeps what it had. What the file has there is not
-  what is real, and for a replacement it can be the old object set aside for
-  a new one that the file does not have: another content than before the
-  attempt with no new object in it, which recover would take for the new
-  object ("The state decides first"). So recover finds the address as it
-  finds it after the death of a process: with what the state had when the
-  attempt began. The after-digest of such a row is that of what the state
-  had.
+  one that ended and whose object the state of the engine does not have. If
+  there is one of either kind, the engine did not end by itself, and a
+  creation that failed is left out as well: the file can be from before what
+  it left. At those addresses the shared state keeps what it had. What the
+  file has there is not what is real, and for a replacement it can be the old
+  object set aside for a new one that the file does not have: another
+  content than before the attempt with no new object in it, which recover
+  would take for the new object ("The state decides first"). So recover
+  finds the address as it finds it after the death of a process: with what
+  the state had when the attempt began.
+- *What is recorded.* The write at such an address is recorded as `in_doubt`,
+  with the after-digest of what the state had, whatever events the apply
+  saw of it. An end that the apply saw is no reason for `applied`: the state
+  does not have the object, and the journal can lack the events of that very
+  creation. A row `applied` whose after-digest the state has is settled for
+  recover ("What the apply recorded stands in for the events"), so `applied`
+  there, with the digest of a state that has nothing, would take away a
+  doubt that the death of the same process leaves, and the retry would
+  create the object again. Recorded as `in_doubt`, the creation is imported
+  by the ID in the journal where the journal has its end, and is in doubt
+  where it has not. Every address that the report of the apply names is
+  recorded so.
+- *Whether the state has the object* of a creation that ended is asked by the
+  attribute that the engine named it by, with the value that the engine
+  told. Two kinds of type have no such answer: one whose objects have nothing
+  that the engine takes for an ID, and one that the engine names by
+  something that the state does not have as a string of its own, such as a
+  name in its tags. For those, an object at an address that had none before
+  the apply is the new one. At an address that had an object before, as for
+  a replacement, one object says nothing, the old one set aside or not, and
+  the state counts as not having the new one. That is the safe side, and it
+  has a price: after any failure of an engine that replaced such a resource,
+  the apply is left to recover, although the engine may have ended by
+  itself.
 - *How it ends.* The transaction becomes QUARANTINED at once, by way of
   APPLIED as after a foreign write, with no lease left to run out. The report
   is `needs_attention`, exit code 4, with IN_DOUBT for the addresses whose
@@ -2468,9 +2505,16 @@ ends like a crash, and recover does the looking.
   process that held the transaction gone by itself. It imports a creation
   that ended by the ID in the journal, looks for one without an end by its
   natural key, and leaves it to a person otherwise. An update or a delete
-  that has no end is read again. After a cut output where every change that
-  was read has an end, it finds everything in the state and ends the
-  transaction.
+  that has no end is read again. After a cut output, the state has what the
+  engine did, since the engine ended by itself. If the engine applied
+  everything, recover finds it there and ends the transaction. If the engine
+  had also failed part way, the creations that it never got to have no
+  event, are recorded as `in_doubt` like every write of which nothing was
+  read, and are not in the state: recover looks for each by its natural
+  key, and without one leaves it to a person, who finds nothing and
+  releases. Up to v0.2.4 that case was PARTIAL with a retry. It is the safe
+  side: after a cut, nothing tells a creation that never began from one whose
+  events were not read.
 - *With a push that is refused as well* the transaction stays as after any
   refused push, and no state is kept on disk where the state of the engine
   does not say what a creation left, whatever place the user named: recover
@@ -2834,7 +2878,14 @@ These stay IN_DOUBT:
   object of an earlier attempt, fails its own creation, and dies before it
   pushes leaves the state with the object that it found. Its mark is of the
   earlier creation; what the creation of the retry left was in the state of
-  the process that died. Up to v0.2.4 recover took any marked object for
+  the process that died. One thing stands in for another object: the record
+  of the attempt itself. An attempt records how its writes went when its
+  engine has ended and its state is pushed, from the state of the engine;
+  what it planned had no outcome before, and an engine that did not end by
+  itself gets `in_doubt` there. So a row `failed` with the after-digest that
+  the state has says that the state has what the creation left, also where
+  that is the object that the attempt found: the creation failed and made
+  nothing. Up to v0.2.4 recover took any marked object for
   what the failed creation left, and reported nothing in doubt there, while
   the same death beside an object without a mark, or with no event stored,
   was IN_DOUBT. A transaction without rows in `tx_writes` has no digest to
@@ -2921,6 +2972,15 @@ recover does not take it for "not begun".
   on, as the report says for every creation in doubt. Up to v0.2.4 any
   object that still existed settled it.
 
+  What this cannot do, here and for a creation that failed beside a marked
+  object ("A creation without a recorded end"): learn that no second object
+  exists. A person who looks and finds none, or deletes the one that is
+  there, leaves the state as it is, and a state that is as it was shows
+  nothing. Recover lists the address again on every run, and
+  `recover -release` is the way to say "I looked": the report says so. Not
+  built: a way to tell recover that for one address, short of releasing the
+  transaction.
+
   At an address at which the state had an object before, an object in the
   state says nothing by itself. For a replacement, recover compares what the
   state has with the digest of what it had when the attempt that died began.
@@ -2998,7 +3058,10 @@ recover does not take it for "not begun".
   records an address without a start as `in_doubt`. A row that it recorded as
   `not_started` was not begun.
   A row recorded as `applied` or `failed` is settled if the state has at the
-  address what the row says was left there (the after-digest). If it has not,
+  address what the row says was left there (the after-digest). An apply
+  records neither for an address at which it committed nothing because its
+  engine did not say what was left there; that write is `in_doubt` ("An
+  engine that ends without an end"). If it has not,
   as after a push that the backend refused, the object exists, or may exist,
   without the state knowing it: `applied` counts as an end of the create that
   tells no ID, and `failed` as a create that failed, each handled as below.

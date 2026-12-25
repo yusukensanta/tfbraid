@@ -378,7 +378,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		var readErr error
 		if ours, readErr = os.ReadFile(p.headState); readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			commitErr = readErr
-		} else if open, commitErr = created.unknownTo(ours, applyErr); commitErr == nil {
+		} else if open, commitErr = created.unknownTo(ours, private, applyErr); commitErr == nil {
 			if written = without(written, open); len(written) > 0 {
 				commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 			}
@@ -386,6 +386,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	}
 	crash("apply:pushed")
 	doubt := opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, private, seen, applyErr == nil, cut, open, before)
+	crash("apply:recorded")
 
 	var foreign *state.ForeignWriteError
 	switch {

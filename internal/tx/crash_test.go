@@ -251,6 +251,8 @@ func TestCrashDuringApply(t *testing.T) {
 		{"apply:applied", registry.Applying, false, "PARTIAL", true, all("applied"), ""},
 		// The state has everything; only the log is behind.
 		{"apply:pushed", registry.Applying, true, "COMMITTED", true, all("applied"), ""},
+		// And the record of how the writes went, which recover goes on from.
+		{"apply:recorded", registry.Applying, true, "COMMITTED", true, all("applied"), ""},
 		{"advance:APPLIED", registry.Applied, true, "COMMITTED", true, all("applied"), ""},
 		// The log has everything. The footprint stays until the landing.
 		{"advance:COMMITTED", registry.Committed, true, "", true, nil, ""},
@@ -281,7 +283,7 @@ func TestCrashDuringApply(t *testing.T) {
 			// else knows it. How it went is only there if the apply got that
 			// far.
 			recorded, wantOutcome := f.recorded(tx.ID), ""
-			if strings.HasPrefix(tt.point, "advance:") {
+			if strings.HasPrefix(tt.point, "advance:") || tt.point == "apply:recorded" {
 				wantOutcome = "applied"
 			}
 			for name, action := range map[string]string{"d": "update", "ok": "create", "f": "delete"} {

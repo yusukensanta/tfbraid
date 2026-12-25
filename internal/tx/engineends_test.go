@@ -112,14 +112,16 @@ func TestApplyWhoseEngineWasKilledIsLeftToRecover(t *testing.T) {
 			// which can be from before ok. If the state does not have ok, the
 			// report names it as well, and nothing was written there: the log
 			// has its ID, and recover imports it.
-			want := []string{address}
+			want, recorded := []string{address}, "applied"
 			if f.attribute("ok", "id") != first {
-				want = []string{"terraform_data.ok", address}
+				// What the report names is recorded as in doubt, not as
+				// applied: the state does not have it.
+				want, recorded = []string{"terraform_data.ok", address}, "in_doubt"
 			}
 			f.leftToRecoverBy(rep, want...)
 			w := f.recorded(id)
 			if f.attribute("slow", "id") != "" || f.attribute("ok", "id") != "" && f.attribute("ok", "id") != first ||
-				w["ok"].Outcome != "applied" || w["ok"].AfterDigest != f.digest("ok") || w["slow"].Outcome != "in_doubt" || w["slow"].AfterDigest != "" {
+				w["ok"].Outcome != recorded || w["ok"].AfterDigest != f.digest("ok") || w["slow"].Outcome != "in_doubt" || w["slow"].AfterDigest != "" {
 				t.Fatalf("after the apply: ok has ID %q, was created as %q, slow has ID %q, recorded %+v", f.attribute("ok", "id"), first, f.attribute("slow", "id"), w)
 			}
 			t.Logf("the apply: %s %v; the journal: %s; the state has ID %q for ok", rep.Findings[0].Message, rep.Findings[0].Addresses, eventsOf(events, ""), f.attribute("ok", "id"))
@@ -360,6 +362,196 @@ func TestRollbackWhoseOutputWasCutIsLeftToRecover(t *testing.T) {
 	recovered, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Log: &log})
 	if err != nil || recovered.Result != report.OK || recovered.Transaction.Status != "COMMITTED" || !strings.Contains(f.state(), "d=d0") {
 		t.Fatalf("recover: %+v %+v, %v; state %s\n%s", recovered, recovered.Findings, err, f.state(), log.String())
+	}
+}
+
+// losingFromItsState puts a program in front of the engine of f. While the
+// file armed exists, an apply runs to its end, and then the state that it
+// leaves has no object at the address: the file of an engine that wrote its
+// state before it created that object, and not after. A killed engine leaves
+// such a file, with some engines; this makes one with all of them, and with
+// nothing else that an engine which is killed leaves.
+func (f *applyFixture) losingFromItsState(armed, address string) {
+	f.t.Helper()
+	real := f.bin
+	script := "#!/bin/sh\nif [ -e '" + armed + "' ] && [ \"$1\" = apply ]; then\n  case \" $* \" in\n  *' -refresh-only '*) ;;\n  *)\n" +
+		"    '" + real + "' \"$@\"\n    status=$?\n    '" + real + "' state rm '" + address + "' >/dev/null 2>&1\n    exit $status ;;\n  esac\nfi\nexec '" + real + "' \"$@\"\n"
+	f.bin = filepath.Join(f.t.TempDir(), "engine")
+	if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// The engine reported a creation as ended, failed at something else, and the
+// state that it left does not have the object: it was killed before it wrote
+// its state again. Nothing began that has no end, so this alone leaves the
+// apply to recover. The apply names the resource as in doubt, commits nothing
+// there, and records it so: "applied" would be read as settled where the
+// journal lacks the events, and the retry would create the object again.
+//
+// With the events in the journal, recover imports the object by its ID. If
+// the coordinator took none of them, recover has nothing to import by and
+// leaves it to a person, as after the death of the process in the same place.
+func TestApplyLeavesToRecoverWhatTheStateOfItsEngineLacks(t *testing.T) {
+	engineBinary(t)
+	const address = "terraform_data.ok"
+	for _, lost := range []bool{false, true} {
+		name := "the journal has the events of the creation"
+		if lost {
+			name = "the coordinator took no event of the creation"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newApplyFixture(t)
+			dir := t.TempDir()
+			ready, armed := filepath.Join(dir, "ready"), filepath.Join(dir, "armed")
+			// The engine creates ok, and fails to destroy e.
+			f.branch("pr", map[string]string{
+				"new.tf": `resource "terraform_data" "ok" { input = "ok1" }` + "\n",
+				"e.tf":   "resource \"terraform_data\" \"e\" {\n  count      = 0\n  input      = \"e0\"\n  depends_on = [terraform_data.ok]\n" + failingDestroy(ready) + "}\n",
+				"out.tf": `output "both" { value = terraform_data.d.output }` + "\n",
+			})
+			f.losingFromItsState(armed, address)
+			if err := os.WriteFile(armed, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			opt := f.options("pr")
+			slow := &gapped{Coordinator: f.c, address: address}
+			if lost {
+				opt.Coordinator = slow
+			}
+			rep := f.apply(opt)
+			os.Remove(armed)
+			f.leftToRecoverBy(rep, address)
+			id := rep.Transaction.ID
+			events, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, _ := createdIn(events, address)
+			if lost {
+				first, _ = createdIn(slow.lost, address)
+			}
+			// What the report names as in doubt is recorded as in doubt, and
+			// the state has nothing there, which is what it had.
+			w := f.recorded(id)["ok"]
+			if _, complete := lastAttempt(events); first == "" || complete == lost || w.Outcome != "in_doubt" || w.AfterDigest != "" || f.attribute("ok", "id") != "" {
+				t.Fatalf("after the apply: the journal, complete %t: %s; recorded %+v; the state has ID %q", complete, eventsOf(events, ""), w, f.attribute("ok", "id"))
+			}
+			t.Logf("the apply: %v; the journal: %s; recorded %+v", rep.Findings[0].Addresses, eventsOf(events, address), w)
+
+			commands := f.answering(nil)
+			var log strings.Builder
+			recovered, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Log: &log})
+			if err != nil {
+				t.Fatalf("recover: %v\n%s", err, log.String())
+			}
+			imports, _ := readsOnly(t, commands())
+			why, doubt := doubtAbout(recovered, address)
+			t.Logf("recover: in doubt: %t (%s); transaction %s; recorded as %s; imports %v", doubt, why, f.status(id), f.recorded(id)["ok"].Outcome, imports)
+			if lost {
+				if !doubt || why != unseenUnknown || f.status(id) != registry.Quarantined || f.recorded(id)["ok"].Outcome != "in_doubt" || len(imports) != 0 {
+					t.Fatalf("recover does not doubt what the apply reported as in doubt: %+v %+v\n%s", recovered, recovered.Findings, log.String())
+				}
+				// A person finds the object and imports it.
+				f.byHand("pr", address, first)
+				if again, log := f.recoverLogged(id); f.status(id) != registry.Partial {
+					t.Fatalf("recover after the import: %+v\n%s", again.Findings, log)
+				}
+			} else if doubt || f.status(id) != registry.Partial || imports[address] != first || f.recorded(id)["ok"].Outcome != "applied" {
+				t.Fatalf("recover: %+v %+v\n%s", recovered, recovered.Findings, log.String())
+			}
+			if f.attribute("ok", "id") != first {
+				t.Fatalf("the state has ID %q for the object that was created as %q", f.attribute("ok", "id"), first)
+			}
+
+			// The retry does not create it a second time.
+			if err := os.WriteFile(ready, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again := f.apply(f.options("pr"))
+			if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+				t.Fatalf("the retry: %+v %+v", again, again.Findings)
+			}
+			after, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, started := createdIn(after[len(before):], address); started || f.attribute("ok", "id") != first {
+				t.Errorf("the retry created the object again: its journal has %s, the state has ID %q, the first was %q",
+					eventsOf(after[len(before):], address), f.attribute("ok", "id"), first)
+			}
+		})
+	}
+}
+
+// The engine is killed in the creation of a replacement, in both orders. Its
+// state does not say what that creation left, and what it has at the address
+// is not written to the shared state: with the old object destroyed first,
+// the file has nothing there, and with the new one created first it can have
+// the old object set aside. Either is another content than before with no new
+// object in it, which recover would take for the new object. The state keeps
+// the object from before, the record says that it does, and recover finds the
+// replacement as after the death of a process: in doubt until another object
+// is in the state.
+func TestApplyWhoseEngineWasKilledInAReplacementCommitsNothingThere(t *testing.T) {
+	engineBinary(t)
+	for _, order := range []string{destroyFirst, createFirst} {
+		t.Run(order, func(t *testing.T) {
+			f := newApplyFixture(t)
+			dir := t.TempDir()
+			gate, begun, armed := filepath.Join(dir, "gate"), filepath.Join(dir, "begun"), filepath.Join(dir, "armed")
+			lifecycle := ""
+			if order == createFirst {
+				lifecycle = "  lifecycle {\n    create_before_destroy = true\n  }\n"
+			}
+			f.branch("pr", map[string]string{"l.tf": "locals { l = \"v0\" }\nresource \"terraform_data\" \"g\" {\n  input            = local.l\n  triggers_replace = \"again\"\n" + lifecycle +
+				"  provisioner \"local-exec\" {\n    command = \"touch '" + begun + "'; while [ ! -e '" + gate + "' ]; do sleep 0.1; done\"\n  }\n}\n"})
+			old, before := f.attribute(replacedName, "id"), f.digest(replacedName)
+			// With the destroy first, the engine had destroyed the object and
+			// its file says so, whichever engine it is.
+			forget := ""
+			if order == destroyFirst {
+				forget = replacedAddress
+			}
+			f.killingTheEngineWhoseStateLacks(armed, begun, forget)
+			if err := os.WriteFile(armed, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rep := f.apply(f.options("pr"))
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			os.Remove(armed)
+			f.leftToRecoverBy(rep, replacedAddress)
+			id := rep.Transaction.ID
+			w := f.recorded(id)[replacedName]
+			if f.attribute(replacedName, "id") != old || f.digest(replacedName) != before || before == "" ||
+				w.Action != "replace" || w.Outcome != "in_doubt" || w.BeforeDigest != before || w.AfterDigest != before {
+				t.Fatalf("after the apply: the state has ID %q and digest %q, had %q and %q; recorded %+v", f.attribute(replacedName, "id"), f.digest(replacedName), old, before, w)
+			}
+
+			recovered, log := f.recoverLogged(id)
+			why, doubt := doubtAbout(recovered, replacedAddress)
+			t.Logf("recover: in doubt: %t (%s); transaction %s", doubt, why, f.status(id))
+			if !doubt || why != "its creation began and no end is recorded"+stillOld || !strings.Contains(recovered.Findings[0].Message, settleAdvice) ||
+				f.status(id) != registry.Quarantined || f.attribute(replacedName, "id") != old || f.digest(replacedName) != before {
+				t.Fatalf("recover: %+v %+v; the state has ID %q, had %q\n%s", recovered, recovered.Findings, f.attribute(replacedName, "id"), old, log)
+			}
+			// A person finds the new object and puts it in the place of the
+			// old one.
+			f.byHand("pr", replacedAddress, "g-by-hand")
+			if again, log := f.recoverLogged(id); f.status(id) != registry.Partial {
+				t.Fatalf("recover after the import: %+v\n%s", again.Findings, log)
+			}
+			again := f.apply(f.options("pr"))
+			if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+				t.Fatalf("the retry: %+v %+v", again, again.Findings)
+			}
+		})
 	}
 }
 

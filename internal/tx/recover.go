@@ -345,7 +345,9 @@ const (
 	settleAdvice = " Where a new object has taken the place of the one in the state, you can instead put it into the state in that place " +
 		"(terraform state rm, then terraform import, with the configuration of the change) and run recover again: " +
 		"it takes a resource off this list when the state has another object there than it had when the apply that died began. " +
-		"Write the state at such an address in no other way, and delete an old object that is left over yourself."
+		"Write the state at such an address in no other way, and delete an old object that is left over yourself. " +
+		"Where there is no other object, or you deleted it, leave the state as it is and release the transaction: " +
+		"the state cannot show that nothing else was made, so recover goes on listing the resource, and only the release ends that."
 )
 
 // unjournalled finds the creations that the transaction planned and of which
@@ -551,6 +553,31 @@ func journalAndState(records []coord.Write, events []coord.Event, digests map[st
 		}
 	}
 	return known
+}
+
+// ownMark reports whether a marked object in the state is what a creation
+// that failed left there, so that nothing of that creation is in doubt. r is
+// the record of the address, if recorded says that there is one, from is what
+// the attempt found in the state there, and now is the digest of what the
+// state has.
+//
+//   - It is another object than the attempt found. A retry that replaces the
+//     marked object of an earlier attempt, fails its creation, and dies
+//     before it pushes leaves the state with the object that it found: what
+//     its own creation left is in no state. For a first attempt, what it
+//     found is in the record: an object that was marked before the
+//     transaction is not what the transaction left.
+//   - Or the attempt itself recorded the creation as failed, with the digest
+//     of what the state has. An apply records when its engine has ended and
+//     its state is pushed, from the state of the engine, and what it planned
+//     had no outcome before; an engine that did not end by itself gets
+//     "in_doubt" there (creations.unknownTo). So the state has what the
+//     engine left, also where that is what the attempt found: the creation
+//     failed and left nothing new.
+//   - Without a record nothing says what was there, and the mark decides
+//     alone, as it always did.
+func ownMark(r coord.Write, recorded bool, from origin, now string) bool {
+	return !recorded || from.another(now) || r.Outcome == "failed" && r.AfterDigest == now
 }
 
 // heldBack returns the addresses among those left in doubt at which recover
@@ -859,9 +886,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	}
 	// What the last attempt found in the state at each address, as far as the
 	// log says.
-	actions, origins, last := map[string]string{}, map[string]origin{}, planOfLast(events)
+	actions, origins, rows, last := map[string]string{}, map[string]origin{}, map[string]coord.Write{}, planOfLast(events)
 	for _, r := range records {
-		actions[r.Address], origins[r.Address] = r.Action, originOf(r, last, tx.Dirty)
+		actions[r.Address], origins[r.Address], rows[r.Address] = r.Action, originOf(r, last, tx.Dirty), r
 	}
 	look := &lookup{ctx: ctx, logf: logf, head: head, policy: policy, ours: ours, before: inState}
 	look.plan = sync.OnceValues(func() (*tfjson.Plan, error) {
@@ -889,14 +916,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		if err != nil {
 			return rep, err
 		}
-		// The marked object is what the creation that failed left only if it
-		// is another one than the attempt found there. A retry that replaces
-		// the marked object of an earlier attempt, fails its creation, and
-		// dies before it pushes leaves the state with the object that it
-		// found: what its own creation left is in no state. Without a record
-		// nothing says what was there, and the mark decides as it always did.
 		from, recorded := origins[a]
-		marked := j.errored && tainted && (!recorded || from.another(digests[a]))
+		marked := j.errored && tainted && ownMark(rows[a], recorded, from, digests[a])
 		switch {
 		case j.settled:
 			// The state has the new object. It counts as a create that began
@@ -924,7 +945,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 					why, advice = stillFound, true
 				}
 				doubt = append(doubt, a)
-				notes = append(notes, cmpOr(j.unseen, "its creation began and no end is recorded")+why)
+				said := "its creation began and no end is recorded"
+				if j.errored {
+					said = "its creation was reported as failed, and the state does not have what it left"
+				}
+				notes = append(notes, cmpOr(j.unseen, said)+why)
 			}
 		case j.id == "" || exists && current == j.id:
 			// Nothing was created, or the state has it.
