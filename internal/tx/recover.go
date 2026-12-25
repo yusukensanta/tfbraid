@@ -469,6 +469,10 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	}
 	root := filepath.Join(checkout, rootDir)
 	refuse := func(why error) error {
+		var feature unsupported
+		if errors.As(why, &feature) && feature.detail != "" {
+			logf("%s", feature.logLine())
+		}
 		return fmt.Errorf("the configuration that transaction %s applied cannot be made a private workspace: %w. "+
 			"Recover has done nothing: the transaction stays %s, nobody took it over, no resource was read, and no state was written, "+
 			"a kept state included. An engine cannot recover it. Compare the real resources of the transaction with the state yourself "+

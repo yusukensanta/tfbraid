@@ -214,6 +214,11 @@ type prepared struct {
 	appliedDigest string
 	// bound is what the digest of the plan covers beside its writes.
 	bound bound
+	// headTree is the tree of the commit that is planned as the head, and
+	// fetchedBy what init fetched for its workspace, by name: for the record
+	// of what an apply ran with (approval), whatever the digest covers.
+	headTree  string
+	fetchedBy fetchedSet
 }
 
 // attemptOf names one attempt of a transaction: the epoch grows with each.
@@ -297,16 +302,18 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		// that has to give the approved ID: a tag of the name of an ID can
 		// have appeared since the apply was let in. Nothing of the commit
 		// was read yet, and the report does not name it.
+		logf("the head of an apply with -digest has to be the ID of a commit, and git resolves %s to another object, the commit %s", opt.Head, rep.HeadSHA)
 		rep.Result, rep.BaseSHA, rep.HeadSHA, rep.Findings = report.Blocked, "", "", []report.Finding{unnamedCommit()}
 		return p, nil
 	}
 	// The content that an approval of this plan is an approval of (13.2).
 	// Where the head is the base branch itself, or a commit that tfbraid made
 	// from it, the base branch is what is trusted, and nothing is bound.
+	if p.headTree, err = git(ctx, repo, "rev-parse", "--verify", rep.HeadSHA+"^{tree}"); err != nil {
+		return p, err
+	}
 	if opt.comparesAChange(command) {
-		if p.bound.tree, err = git(ctx, repo, "rev-parse", "--verify", rep.HeadSHA+"^{tree}"); err != nil {
-			return p, err
-		}
+		p.bound.tree = p.headTree
 	}
 	// Before anything is made of the base commit: on one from before a
 	// landing, the merge, the footprint, and the plan are all of a
@@ -433,9 +440,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 				head = dir
 				// What init has just fetched is what the plans and the apply
 				// run with: nothing is fetched again in this workspace.
-				if p.bound.fetched, err = fetched(root); err != nil {
+				if p.fetchedBy, err = fetchedBy(root); err != nil {
 					return fmt.Errorf("%s: %w", side.name, err)
 				}
+				p.bound.fetched = p.fetchedBy.digest
 			} else {
 				base = dir
 			}
@@ -455,6 +463,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	var feature unsupported
 	if err := g.Wait(); errors.As(err, &feature) {
+		// The report has the rule and the file; the log has the rest.
+		logf("%s", feature.logLine())
 		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 		return p, nil
 	} else if err != nil {

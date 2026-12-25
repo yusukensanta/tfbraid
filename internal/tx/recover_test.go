@@ -818,8 +818,10 @@ func TestRecoverDoesNotTakeTheMarkOfAnEarlierAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// All that the journal has of the retry is that it began.
-	if own, complete := lastAttempt(after); len(after) != len(events)+1 || len(own) != 0 || complete || !reflect.DeepEqual(after[len(events)], begunAt(after[len(events)], "2")) {
+	// All that the journal has of the retry is that it began, and what it
+	// was approved for: nothing of an engine.
+	if own, complete := lastAttempt(after); len(after) != len(events)+2 || len(own) != 1 || own[0].Type != eventApprovalChecked || own[0].Address != "" ||
+		complete || !reflect.DeepEqual(after[len(events)], begunAt(after[len(events)], "2")) {
 		t.Fatalf("the journal after the retry: %+v", after[len(events):])
 	}
 	planned := f.recorded(id)

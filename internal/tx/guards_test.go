@@ -53,7 +53,14 @@ func TestOverrideFileOfTheBaseIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		rep, err := Plan(ctx, PlanOptions{Dir: f.root, Base: f.sha(branch), Head: f.sha("without-" + branch), Engine: f.bin, Coordinator: f.c})
+		var log strings.Builder
+		rep, err := Plan(ctx, PlanOptions{Dir: f.root, Base: f.sha(branch), Head: f.sha("without-" + branch), Engine: f.bin, Coordinator: f.c, Log: &log})
+		// The log has what the report leaves out: which block, or where the
+		// link points.
+		if detail := map[string]string{"with-override": "(a backend block)", "with-link": "(a symbolic link to "}[branch]; !strings.Contains(log.String(), "not supported: ") ||
+			!strings.Contains(log.String(), detail) {
+			t.Errorf("a base with %s: the log does not say %q:\n%s", file, detail, log.String())
+		}
 		if err != nil || rep.Result != report.Unsupported || len(rep.Findings) != 1 || rep.Findings[0].Code != "UNSUPPORTED" ||
 			len(rep.Findings[0].Keys) != 1 || rep.Findings[0].Keys[0].Key != "cfg:file:"+file {
 			t.Errorf("a base with %s: %+v, %v", file, rep, err)

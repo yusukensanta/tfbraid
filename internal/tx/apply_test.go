@@ -552,11 +552,13 @@ func TestApplyPartialAndRetry(t *testing.T) {
 	}
 	// The journal has what the engine reported, between the two events that
 	// say where the journal of this attempt begins and that it is complete.
+	// What the attempt was approved for follows the first of them.
 	events, err := f.c.Events(ctx, rep.Transaction.ID)
-	if err != nil || len(events) != 6 || events[2].Type != "apply_complete" || events[2].IDKey != "id" || events[4].Type != "apply_errored" {
+	if err != nil || len(events) != 7 || events[1].Type != "approval_checked" || events[1].Address != "" ||
+		events[3].Type != "apply_complete" || events[3].IDKey != "id" || events[5].Type != "apply_errored" {
 		t.Fatalf("journal: %+v, %v", events, err)
 	}
-	if b, e := events[0], events[5]; b.Type != "journal_begun" || e.Type != "journal_complete" || b.Address != "" || e.Address != "" ||
+	if b, e := events[0], events[6]; b.Type != "journal_begun" || e.Type != "journal_complete" || b.Address != "" || e.Address != "" ||
 		b.IDKey != "epoch" || b.IDValue != "1" || e.IDKey != "epoch" || e.IDValue != "1" {
 		t.Errorf("journal: %+v", events)
 	}

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -78,9 +79,20 @@ func TestStagedRoot(t *testing.T) {
 	refused(t, stage(t, map[string]string{"main.tf": ""}, map[string]string{".Terraform.Lock.HCL": outside}), ".", ".Terraform.Lock.HCL")
 	refused(t, stage(t, map[string]string{"main.tf": "", ".TERRAFORM.LOCK.HCL/x": ""}, nil), ".", ".TERRAFORM.LOCK.HCL")
 	// The root module, or a directory above it, is a link.
-	refused(t, stage(t, map[string]string{"env/real/main.tf": ""}, map[string]string{"env/prod": "real"}), "env/prod", "")
-	refused(t, stage(t, map[string]string{"real/prod/main.tf": ""}, map[string]string{"env": "real"}), "env/prod", "")
-	refused(t, stage(t, nil, map[string]string{"env/prod": outside}), "env/prod", "")
+	// The link is the file of the finding, and the log says where it points.
+	refused(t, stage(t, map[string]string{"env/real/main.tf": ""}, map[string]string{"env/prod": "real"}), "env/prod", "env/prod")
+	refused(t, stage(t, map[string]string{"real/prod/main.tf": ""}, map[string]string{"env": "real"}), "env/prod", "env")
+	refused(t, stage(t, nil, map[string]string{"env/prod": outside}), "env/prod", "env/prod")
+	var behind unsupported
+	if err := stagedRoot(stage(t, nil, map[string]string{"env/prod": outside}), "env/prod"); !errors.As(err, &behind) ||
+		!strings.Contains(behind.logLine(), "the link points to "+strconv.Quote(outside)) || strings.Contains(behind.finding().Message, outside) {
+		t.Errorf("the log line %q, the finding %+v", behind.logLine(), behind.finding())
+	}
+	var taken unsupported
+	if err := stagedRoot(stage(t, map[string]string{"main.tf": ""}, map[string]string{"terraform.tfstate": outside}), "."); !errors.As(err, &taken) ||
+		!strings.Contains(taken.logLine(), "a symbolic link to "+strconv.Quote(outside)) || strings.Contains(taken.finding().Message, outside) {
+		t.Errorf("the log line %q, the finding %+v", taken.logLine(), taken.finding())
+	}
 }
 
 // What tfbraid writes into a private workspace is written as a new file below

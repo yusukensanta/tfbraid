@@ -481,9 +481,11 @@ func TestTheEngineDoesNotWaitForTheJournal(t *testing.T) {
 		t.Fatalf("%+v %+v", rep, rep.Findings)
 	}
 	// The engine had every object in its state while the record of its first
-	// report was still under way: the journal had nothing of the engine, and
-	// did not say that it was complete.
-	if _, complete := lastAttempt(stored); !done || readErr != nil || len(stored) != 1 || stored[0].Type != eventJournalBegun || complete {
+	// report was still under way: the journal had nothing of the engine, only
+	// that the attempt began and what it was approved for, and did not say
+	// that it was complete.
+	if _, complete := lastAttempt(stored); !done || readErr != nil || len(stored) != 2 || stored[0].Type != eventJournalBegun ||
+		stored[1].Type != eventApprovalChecked || len(ofActions(stored)) != 0 || complete {
 		t.Fatalf("the engine created all %d objects while its first event was held back: %t; the journal then had %+v, %v", n, done, stored, readErr)
 	}
 	if first := ofActions(store.asked)[0]; first.Type != "apply_start" || first.Action != "create" {
@@ -499,7 +501,9 @@ func TestTheEngineDoesNotWaitForTheJournal(t *testing.T) {
 	if store.most != 1 || len(ofActions(events)) != 2*n || eventsOf(events, "") != eventsOf(store.asked, "") {
 		t.Errorf("%d events were on their way at a time; asked for: %s; stored: %s", store.most, eventsOf(store.asked, ""), eventsOf(events, ""))
 	}
-	if own, complete := lastAttempt(events); !complete || len(events) != 2*n+2 || len(own) != 2*n+1 || events[len(events)-1].Type != eventJournalComplete {
+	// Beside the two events of each object: that the journal began, what the
+	// attempt was approved for, and that the journal is complete.
+	if own, complete := lastAttempt(events); !complete || len(events) != 2*n+3 || len(own) != 2*n+2 || events[len(events)-1].Type != eventJournalComplete {
 		t.Errorf("the journal of an apply that ended is not complete (%t): %s", complete, eventsOf(events, ""))
 	}
 	for _, a := range addresses {
@@ -542,8 +546,8 @@ func TestJournalGapVictim(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &stalling{Coordinator: c, before: func(_ string, e coord.Event) {
-		if e.Type == eventJournalBegun {
-			return // the journal is opened before the engine starts
+		if e.Type == eventJournalBegun || e.Type == eventApprovalChecked {
+			return // the journal is opened, and the approval recorded, before the engine starts
 		}
 		var ids []string
 		if e.Type == "apply_start" && e.Address == run.Point {
@@ -599,8 +603,10 @@ func TestKilledBeforeTheStartIsStored(t *testing.T) {
 	}
 	tx := f.onlyTx()
 	events, err := f.c.Events(ctx, tx.ID)
-	// The journal was opened, and has no event of the engine.
-	if tx.Status != registry.Applying || err != nil || len(events) != 1 || events[0].Type != eventJournalBegun || f.state() != before {
+	// The journal was opened and says what the attempt was approved for, and
+	// it has no event of the engine.
+	if tx.Status != registry.Applying || err != nil || len(events) != 2 || events[0].Type != eventJournalBegun || events[1].Type != eventApprovalChecked ||
+		len(ofActions(events)) != 0 || f.state() != before {
 		t.Fatalf("after the kill: status %s, journal %+v, %v, state %s", tx.Status, events, err, f.state())
 	}
 	// The log knows what the transaction was to create, and no more.

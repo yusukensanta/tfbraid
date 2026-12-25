@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/yusukensanta/tfbraid/internal/config"
@@ -35,7 +36,20 @@ const (
 // what it uses, in tfbraid's own words, and the file of the repository that
 // has it, if one file does. The file is a name from the change. A report
 // gives it as a key and never in a message (DESIGN.md 13.10).
-type unsupported struct{ what, file string }
+//
+// detail is for the log of the run, where a person looks who wants to check
+// the refusal against the commit: which block, where a link points. It can
+// hold text of the change, and is in no report.
+type unsupported struct{ what, file, detail string }
+
+// logLine is what the log of the run says of the refusal.
+func (u unsupported) logLine() string {
+	line := u.Error()
+	if u.detail != "" {
+		line += " (" + u.detail + ")"
+	}
+	return line
+}
 
 func (u unsupported) Error() string {
 	if u.file != "" {
@@ -79,7 +93,12 @@ func stagedRoot(checkout, rootDir string) error {
 		case err != nil:
 			return err
 		case info.Mode()&fs.ModeSymlink != 0:
-			return unsupported{what: "a root module whose directory, or a directory above it, is a symbolic link in the commit"}
+			link, _ := filepath.Rel(checkout, dir)
+			target, _ := os.Readlink(dir)
+			return unsupported{
+				file: filepath.ToSlash(link), detail: "the link points to " + strconv.Quote(target),
+				what: "a root module whose directory, or a directory above it, is a symbolic link in the commit",
+			}
 		case !info.IsDir():
 			return fmt.Errorf("%s is not a directory in the commit", rootDir)
 		}
@@ -92,14 +111,27 @@ func stagedRoot(checkout, rootDir string) error {
 		file := path.Join(filepath.ToSlash(rootDir), e.Name())
 		switch {
 		case config.ReservedName(e.Name()):
-			return unsupported{file: file, what: "a name in the root module that a private workspace needs for itself " +
+			return unsupported{file: file, detail: entryKind(dir, e), what: "a name in the root module that a private workspace needs for itself " +
 				"(the state with its backup, lock, and directory of workspaces, .terraform, and the override file of tfbraid): " +
 				"a commit must not have a file, a directory, or a link there"}
 		case strings.EqualFold(e.Name(), lockFile) && !e.Type().IsRegular():
-			return unsupported{file: file, what: "a lock file of the providers that is not a regular file: init writes to it"}
+			return unsupported{file: file, detail: entryKind(dir, e), what: "a lock file of the providers that is not a regular file: init writes to it"}
 		}
 	}
 	return nil
+}
+
+// entryKind says what an entry of a directory is, for the log: a file, a
+// directory, or a link and where it points.
+func entryKind(dir string, e fs.DirEntry) string {
+	switch {
+	case e.Type()&fs.ModeSymlink != 0:
+		target, _ := os.Readlink(filepath.Join(dir, e.Name()))
+		return "a symbolic link to " + strconv.Quote(target)
+	case e.IsDir():
+		return "a directory"
+	}
+	return "a file"
 }
 
 // supported checks the configuration of a staged root module, with its inputs
@@ -114,12 +146,12 @@ func supported(checkout, rootDir string, tofu bool) error {
 	if why != "" {
 		return unsupported{what: why}
 	}
-	file, err := discover.StateOverride(filepath.Join(checkout, rootDir))
+	file, block, err := discover.StateOverride(filepath.Join(checkout, rootDir))
 	if err != nil {
 		return err
 	}
 	if file != "" {
-		return unsupported{file: path.Join(filepath.ToSlash(rootDir), file), what: "an override file that says where the state is kept " +
+		return unsupported{file: path.Join(filepath.ToSlash(rootDir), file), detail: block, what: "an override file that says where the state is kept " +
 			"(a backend, cloud, or state_store block): tfbraid gives a private workspace its backend by an override file of its own, " +
 			"and this one would take it away again"}
 	}

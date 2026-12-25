@@ -232,6 +232,8 @@ func TestRootModuleBehindALinkIsRefused(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outside, "main.tf"), []byte(changeOfD), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The finding names the link, as the commit has it.
+	links := map[string]string{"out": "env/prod", "in": "env/prod", "above": "env"}
 	for branch, target := range map[string]string{"out": outside, "in": "elsewhere", "above": "../environments"} {
 		f.onBranch(branch, func(dir string) {
 			link, moved := "env/prod", "env/elsewhere"
@@ -243,7 +245,7 @@ func TestRootModuleBehindALinkIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		f.refused(branch, "")
+		f.refused(branch, links[branch])
 		if left, _ := os.ReadDir(outside); len(left) != 1 {
 			t.Errorf("something was written where the link points: %v", left)
 		}

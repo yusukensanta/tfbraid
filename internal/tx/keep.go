@@ -4,10 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -76,9 +76,16 @@ func keepStatePlace(ctx context.Context, workDir, keep string) (keepPlace, error
 		}
 		if info.Mode()&fs.ModeSymlink != 0 {
 			if within(real) {
-				return place, fmt.Errorf("the state cannot be kept in %s: %s is a symbolic link in the work tree, "+
-					"and a state would be written to where a file of the repository points. "+
-					"Name a directory outside of the checkout, by its whole path, or one in it that no link leads to", keep, at)
+				// The link is a file of the checkout: the report names it as
+				// the commit has it, and the log says where it points.
+				link, _ := filepath.Rel(tree, at)
+				target, _ := os.Readlink(at)
+				return place, unsupported{
+					file: filepath.ToSlash(link), detail: "the directory for a kept state is " + strconv.Quote(dir) + ", and the link points to " + strconv.Quote(target),
+					what: "a symbolic link in the work tree on the way to the directory that a state is kept in (-keep-state, or keep_state of the file): " +
+						"the state would be written to where a file of the repository points. " +
+						"Name a directory outside of the checkout, by its whole path, or one in it that no link leads to",
+				}
 			}
 			if at, err = filepath.EvalSymlinks(at); err != nil {
 				return place, err

@@ -96,10 +96,9 @@ func Rollback(ctx context.Context, opt RollbackOptions) (report.Report, error) {
 		opt.Poll = 5 * time.Second
 	}
 	// As for an apply: before anything is planned.
-	if opt.KeepState != "" {
-		if _, err := keepStatePlace(ctx, opt.Dir, opt.KeepState); err != nil {
-			return report.Report{}, err
-		}
+	keep := opt.apply()
+	if rep, refused, err := keep.refuseKeepState(ctx, "rollback"); refused || err != nil {
+		return rep, err
 	}
 	m := opt.apply().measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
@@ -406,6 +405,15 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		held.giveUp()
 		status()
 		return rep, false, fmt.Errorf("begin the journal of the rollback: %w", err)
+	}
+	// As for any apply: what it was approved for, in the log and the journal.
+	apply.AutoApprove = opt.AutoApprove
+	record := apply.approvalOf(key, held.epoch, rep.BaseSHA, rep.HeadSHA, tx.PlanDigest, p)
+	apply.logApproval(tx.ID, "rolling back "+x.ID, record, opt.Digest, p)
+	if err := log.approved(ctx, record); err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("record what the rollback was approved for: %w", err)
 	}
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.

@@ -564,7 +564,9 @@ func TestRollbackOfALandedTransaction(t *testing.T) {
 	// Its journal says that it is complete, as the journal of an apply does:
 	// after a crash, recover goes by that (DESIGN.md 13.7).
 	events, err := f.c.Events(ctx, tx.ID)
-	if own, complete := lastAttempt(events); err != nil || !complete || len(events) != len(own)+1 || len(own) != 5 {
+	// (What it was approved for, two events for each of the two objects,
+	// and the mark at the end.)
+	if own, complete := lastAttempt(events); err != nil || !complete || len(events) != len(own)+1 || len(own) != 6 || own[0].Type != eventApprovalChecked {
 		t.Errorf("the journal of the rollback, complete %t: %+v, %v", complete, events, err)
 	}
 	// tfbraid wrote no branch. The report names the commit that the base

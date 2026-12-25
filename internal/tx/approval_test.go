@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -206,10 +207,24 @@ echo two > a; git commit -q -a -m two
 		// Without either nothing is applied: the plan is shown for approval.
 		{"a name, without an approval", ApplyOptions{PlanOptions: PlanOptions{Head: "main"}}, false},
 	} {
-		c.opt.Dir = repo
+		var log strings.Builder
+		c.opt.Dir, c.opt.Log = repo, &log
 		rep, refused := c.opt.RefuseHead(ctx)
 		if refused != c.want {
 			t.Errorf("%s: refused %t, want %t", c.name, refused, c.want)
+		}
+		// What was given is in the log of the run, quoted where it is no ID,
+		// and with the commit that git made of it where it is one; the
+		// report says the rule and repeats nothing of it.
+		given := strconv.Quote(c.opt.Head)
+		if commitID.MatchString(c.opt.Head) {
+			given = "git resolves " + c.opt.Head + " to another object, the commit " + one
+		}
+		if said := strings.Contains(log.String(), "the head of an apply with -digest has to be") && strings.Contains(log.String(), given); said != refused {
+			t.Errorf("%s: the log says %q", c.name, log.String())
+		}
+		if refused && c.opt.Head != "" && strings.Contains(rep.Findings[0].Message, c.opt.Head) {
+			t.Errorf("%s: the finding repeats what was given: %s", c.name, rep.Findings[0].Message)
 		}
 		if refused && (rep.Result != report.Blocked || rep.Command != "apply" || rep.HeadSHA != "" || rep.Transaction != nil ||
 			len(rep.Findings) != 1 || rep.Findings[0].Code != "PLAN_CHANGED" || len(rep.Findings[0].NextActions[0].Command) != 0 ||

@@ -274,8 +274,8 @@ func TestStateOverride(t *testing.T) {
 		"unreadable_override.tf":      "terraform {\n  backend {}\n}\n",
 		"unreadable_override.tf.json": `{"terraform": "backend"}`,
 	} {
-		if got, err := StateOverride(tree(t, "main.tf", backend, name, src)); err != nil || got != name {
-			t.Errorf("%s: found %q, %v", name, got, err)
+		if got, block, err := StateOverride(tree(t, "main.tf", backend, name, src)); err != nil || got != name || block == "" {
+			t.Errorf("%s: found %q (%s), %v", name, got, block, err)
 		}
 	}
 	// A link is read as the engines read it.
@@ -283,8 +283,18 @@ func TestStateOverride(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "elsewhere", "backend"), filepath.Join(dir, "x_override.tf")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := StateOverride(dir); err != nil || got != "x_override.tf" {
-		t.Errorf("a link: found %q, %v", got, err)
+	if got, block, err := StateOverride(dir); err != nil || got != "x_override.tf" || block != "a backend block" {
+		t.Errorf("a link: found %q (%s), %v", got, block, err)
+	}
+	// Which block it was is said, for the log of the run.
+	for src, want := range map[string]string{
+		"terraform {\n  cloud {}\n}\n":                   "a cloud block",
+		"terraform {\n  state_store \"x_store\" {}\n}\n": "a state_store block",
+		"terraform {\n  backend {}\n}\n":                 "a terraform block whose content cannot be read",
+	} {
+		if _, block, err := StateOverride(tree(t, "x_override.tf", src)); err != nil || block != want {
+			t.Errorf("%q: %q, %v, want %q", src, block, err, want)
+		}
 	}
 
 	for name, src := range map[string]string{
@@ -300,11 +310,11 @@ func TestStateOverride(t *testing.T) {
 		"other_override.tf.json": `{"terraform": {"required_version": ">= 1.6"}, "locals": {"backend": {"local": {}}}}`,
 		"override/main.tf":       backend, // a directory
 	} {
-		if got, err := StateOverride(tree(t, "a.tf", "", name, src)); err != nil || got != "" {
+		if got, _, err := StateOverride(tree(t, "a.tf", "", name, src)); err != nil || got != "" {
 			t.Errorf("%s: found %q, %v", name, got, err)
 		}
 	}
-	if _, err := StateOverride(tree(t, "x_override.tf", "terraform {")); err == nil {
+	if _, _, err := StateOverride(tree(t, "x_override.tf", "terraform {")); err == nil {
 		t.Error("an override file that does not parse was accepted")
 	}
 	// A file that cannot be read is not passed over: the engine may be able
@@ -314,7 +324,7 @@ func TestStateOverride(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(dir, "x_override.tf")); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := StateOverride(dir); err == nil {
+		if got, _, err := StateOverride(dir); err == nil {
 			t.Errorf("%s as an override file was passed over: %q", name, got)
 		}
 	}

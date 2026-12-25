@@ -202,10 +202,10 @@ func configFile(name string) (stem, ext string) {
 // Every file with such a name counts, whichever engine runs and whether
 // another file hides it: a doubtful case is refused. So does a terraform
 // block whose content cannot be told.
-func StateOverride(dir string) (string, error) {
+func StateOverride(dir string) (file, block string, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	state := &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 		{Type: "backend", LabelNames: []string{"type"}}, {Type: "cloud"}, {Type: "state_store", LabelNames: []string{"type"}},
@@ -218,29 +218,34 @@ func StateOverride(dir string) (string, error) {
 		// Through a link, as the engines read it.
 		src, err := os.ReadFile(filepath.Join(dir, e.Name()))
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		var file *hcl.File
+		var parsed *hcl.File
 		var diags hcl.Diagnostics
 		if strings.HasSuffix(ext, ".json") {
-			file, diags = hcljson.Parse(src, e.Name())
+			parsed, diags = hcljson.Parse(src, e.Name())
 		} else {
-			file, diags = hclsyntax.ParseConfig(src, e.Name(), hcl.InitialPos)
+			parsed, diags = hclsyntax.ParseConfig(src, e.Name(), hcl.InitialPos)
 		}
 		if diags.HasErrors() {
-			return "", diags
+			return "", "", diags
 		}
-		outer, _, diags := file.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "terraform"}}})
+		outer, _, diags := parsed.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "terraform"}}})
 		if diags.HasErrors() {
-			return e.Name(), nil
+			return e.Name(), "a terraform block that cannot be read", nil
 		}
 		for _, b := range outer.Blocks {
-			if inner, _, diags := b.Body.PartialContent(state); diags.HasErrors() || len(inner.Blocks) > 0 {
-				return e.Name(), nil
+			inner, _, diags := b.Body.PartialContent(state)
+			switch {
+			case diags.HasErrors():
+				return e.Name(), "a terraform block whose content cannot be read", nil
+			case len(inner.Blocks) > 0:
+				// The type of the block is one of the three of the schema.
+				return e.Name(), "a " + inner.Blocks[0].Type + " block", nil
 			}
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 type loader struct {

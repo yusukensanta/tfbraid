@@ -83,10 +83,8 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	opt.exactHead = opt.approvesACommit()
 	// A place for the state that cannot be used is said now, and not when
 	// the changes are made and the state has nowhere to go.
-	if opt.KeepState != "" {
-		if _, err := keepStatePlace(ctx, opt.Dir, opt.KeepState); err != nil {
-			return report.Report{}, err
-		}
+	if rep, refused, err := opt.refuseKeepState(ctx, "apply"); refused || err != nil {
+		return rep, err
 	}
 	m := opt.measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
@@ -316,6 +314,15 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		status()
 		return rep, false, fmt.Errorf("begin the journal of the transaction: %w", err)
 	}
+	// What this attempt was approved for and runs with: in the log of the
+	// run, and in the journal, where it has to be before anything is applied.
+	record := opt.approvalOf(key, held.epoch, rep.BaseSHA, rep.HeadSHA, tx.PlanDigest, p)
+	opt.logApproval(tx.ID, "applying", record, opt.Digest, p)
+	if err := log.approved(ctx, record); err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("record what the transaction was approved for: %w", err)
+	}
 	crash("apply:reserved")
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.
@@ -408,6 +415,25 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		return rep, false, fmt.Errorf("the transaction log could not be updated: %w", err)
 	}
 	return rep, false, nil
+}
+
+// refuseKeepState checks the directory that was named for a kept state
+// (keepStatePlace) before anything is planned. A link of the work tree on
+// the way is reported like any content of a commit that tfbraid refuses: as
+// unsupported, with the link as the file of the finding.
+func (opt ApplyOptions) refuseKeepState(ctx context.Context, command string) (report.Report, bool, error) {
+	if opt.KeepState == "" {
+		return report.Report{}, false, nil
+	}
+	_, err := keepStatePlace(ctx, opt.Dir, opt.KeepState)
+	var feature unsupported
+	if !errors.As(err, &feature) {
+		return report.Report{}, false, err
+	}
+	opt.logf("%s", feature.logLine())
+	rep := report.New(command, opt.now())
+	rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
+	return rep, true, nil
 }
 
 // failedApply is how a finding begins that says that the engine failed while

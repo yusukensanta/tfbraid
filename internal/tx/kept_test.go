@@ -3,12 +3,14 @@ package tx
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -789,8 +791,14 @@ func TestKeepStatePlace(t *testing.T) {
 		filepath.Join(root, "out"), filepath.Join(root, "out", "kept"), filepath.Join(root, "in"), filepath.Join(root, "in", "deeper", "kept"),
 		filepath.Join(root, "nowhere"), filepath.Join(repo, "envs", "prod", "kept"), filepath.Join(outside, "to-tree", "out", "kept"),
 	} {
-		if _, err := keepStatePlace(ctx, root, keep); err == nil || !strings.Contains(err.Error(), "is a symbolic link in the work tree") {
-			t.Errorf("%s: %v", keep, err)
+		// The link is the file of the refusal, as the repository has it, and
+		// where it points is for the log.
+		var feature unsupported
+		_, err := keepStatePlace(ctx, root, keep)
+		if !errors.As(err, &feature) || !strings.Contains(feature.what, "a symbolic link in the work tree") ||
+			!slices.Contains([]string{"env/prod/out", "env/prod/in", "env/prod/nowhere", "envs"}, feature.file) ||
+			!strings.Contains(feature.detail, "the link points to ") || strings.Contains(feature.finding().Message, outside) {
+			t.Errorf("%s: %+v, %v", keep, feature, err)
 		}
 	}
 	for keep, want := range map[string]keepPlace{
@@ -893,12 +901,20 @@ func TestApplyRefusesToKeepStateBehindALinkOfTheChange(t *testing.T) {
 	opt, _ := f.keeping(f.sha("leak"), filepath.Join(f.root, "kept"))
 	var log strings.Builder
 	opt.Log = &log
-	rep, err := Apply(ctx, opt)
-	if err == nil || !strings.Contains(err.Error(), "is a symbolic link in the work tree") {
-		t.Errorf("apply: %+v, %v", rep, err)
+	// It is refused like any content of a commit that tfbraid cannot work
+	// with: the finding has the link as a key, and the log says where the
+	// link points.
+	refusedForTheLink := func(command string, rep report.Report, err error) {
+		t.Helper()
+		if err != nil || rep.Result != report.Unsupported || rep.Command != command || len(rep.Findings) != 1 || rep.Findings[0].Code != "UNSUPPORTED" ||
+			len(rep.Findings[0].Keys) != 1 || rep.Findings[0].Keys[0].Key != "cfg:file:kept" || strings.Contains(rep.Findings[0].Message, outside) {
+			t.Errorf("%s: %+v, %v", command, rep, err)
+		}
 	}
-	if strings.Contains(log.String(), "planning") {
-		t.Errorf("the change was planned:\n%s", log.String())
+	rep, err := Apply(ctx, opt)
+	refusedForTheLink("apply", rep, err)
+	if strings.Contains(log.String(), "planning") || !strings.Contains(log.String(), "the link points to "+strconv.Quote(outside)) {
+		t.Errorf("the log of an apply that must not plan, and says where the link points:\n%s", log.String())
 	}
 	if left, _ := os.ReadDir(outside); len(left) != 0 {
 		t.Errorf("written where the link of the commit points: %v", left)
@@ -915,9 +931,8 @@ func TestApplyRefusesToKeepStateBehindALinkOfTheChange(t *testing.T) {
 	f.run(f.repo, "git", "checkout", "-q", "--detach", "leak")
 	undo := f.rollbackOptions(id)
 	undo.KeepState = filepath.Join(f.root, "kept")
-	if rep, err := Rollback(ctx, undo); err == nil || !strings.Contains(err.Error(), "is a symbolic link in the work tree") {
-		t.Errorf("rollback: %+v, %v", rep, err)
-	}
+	rep, err = Rollback(ctx, undo)
+	refusedForTheLink("rollback", rep, err)
 	if left, _ := os.ReadDir(outside); len(left) != 0 {
 		t.Errorf("written where the link of the commit points: %v", left)
 	}

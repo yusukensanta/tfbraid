@@ -59,10 +59,7 @@ func planDigest(key []byte, writes []discover.Write, more bound) string {
 		json.NewEncoder(sum).Encode([]string{"tree", more.tree})
 	}
 	if more.fetched != "" {
-		// Keyed like the values: the source of a module can hold a token.
-		keyed := hmac.New(sha256.New, key)
-		keyed.Write([]byte(more.fetched))
-		json.NewEncoder(sum).Encode([]string{"fetched", hex.EncodeToString(keyed.Sum(nil))})
+		json.NewEncoder(sum).Encode([]string{"fetched", fetchedDigest(key, more.fetched)})
 	}
 	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
 }
@@ -98,9 +95,13 @@ func (opt ApplyOptions) RefuseHead(ctx context.Context) (report.Report, bool) {
 		return report.Report{}, false
 	}
 	refused := !commitID.MatchString(opt.Head)
-	if !refused {
-		resolved, err := git(ctx, opt.Dir, "rev-parse", "--verify", opt.Head+"^{commit}")
-		refused = err == nil && resolved != opt.Head
+	if refused {
+		// What was given, for whoever looks into it: in the log, as text.
+		opt.logf("the head of an apply with -digest has to be the whole ID of a commit, and %q is none", opt.Head)
+	} else if resolved, err := git(ctx, opt.Dir, "rev-parse", "--verify", opt.Head+"^{commit}"); err == nil && resolved != opt.Head {
+		refused = true
+		opt.logf("the head of an apply with -digest has to be the ID of a commit, and git resolves %s to another object, the commit %s: "+
+			"it is the name of a tag or a branch, or the ID of an annotated tag", opt.Head, resolved)
 	}
 	if !refused {
 		return report.Report{}, false
@@ -154,9 +155,27 @@ func opaqueNote(addresses []string) report.Finding {
 // So a provider that is released, or a branch or tag of a module that moves,
 // between an approval and its apply makes the plan another one.
 func fetched(root string) (string, error) {
+	set, err := fetchedBy(root)
+	return set.digest, err
+}
+
+// fetchedSet is what init fetched: the digest of all of it (fetched), and
+// what was selected, by name, for the log of an apply.
+type fetchedSet struct {
+	digest    string
+	providers [][2]string // address and version
+	modules   []fetchedModule
+}
+
+// fetchedModule is a module that init downloaded, as the manifest of the
+// engine has it. The source can hold a credential.
+type fetchedModule struct{ Key, Source, Version, Dir string }
+
+// fetchedBy is fetched with the names of what was fetched.
+func fetchedBy(root string) (set fetchedSet, err error) {
 	dir, err := os.OpenRoot(root)
 	if err != nil {
-		return "", err
+		return set, err
 	}
 	defer dir.Close()
 	sum, items := sha256.New(), 0
@@ -165,28 +184,25 @@ func fetched(root string) (string, error) {
 		items++
 	}
 
-	providers, err := lockedProviders(dir)
-	if err != nil {
-		return "", err
+	if set.providers, err = lockedProviders(dir); err != nil {
+		return set, err
 	}
-	for _, p := range providers {
+	for _, p := range set.providers {
 		add("provider", p[0], p[1])
 	}
 
 	const modules = dataDir + "/modules"
-	var manifest struct {
-		Modules []struct{ Key, Source, Version, Dir string }
-	}
+	var manifest struct{ Modules []fetchedModule }
 	switch data, err := readIn(dir, modules+"/modules.json"); {
 	case errors.Is(err, fs.ErrNotExist): // no module calls
 	case err != nil:
-		return "", err
+		return set, err
 	default:
 		if err := json.Unmarshal(data, &manifest); err != nil {
-			return "", fmt.Errorf("decode modules.json: %w", err)
+			return set, fmt.Errorf("decode modules.json: %w", err)
 		}
 	}
-	slices.SortFunc(manifest.Modules, func(a, b struct{ Key, Source, Version, Dir string }) int { return strings.Compare(a.Key, b.Key) })
+	slices.SortFunc(manifest.Modules, func(a, b fetchedModule) int { return strings.Compare(a.Key, b.Key) })
 	var packages []string
 	for _, m := range manifest.Modules {
 		at := path.Clean(filepath.ToSlash(m.Dir))
@@ -195,6 +211,7 @@ func fetched(root string) (string, error) {
 			continue
 		}
 		add("module", m.Key, m.Source, m.Version, at)
+		set.modules = append(set.modules, m)
 		// A call can name a directory of a package; the package is one
 		// download, and its other directories are within reach.
 		name, _, _ := strings.Cut(rest, "/")
@@ -231,13 +248,13 @@ func fetched(root string) (string, error) {
 			return nil
 		})
 		if err != nil {
-			return "", fmt.Errorf("read the module that init downloaded to %s: %w", pkg, err)
+			return set, fmt.Errorf("read the module that init downloaded to %s: %w", pkg, err)
 		}
 	}
-	if items == 0 {
-		return "", nil
+	if items > 0 {
+		set.digest = hex.EncodeToString(sum.Sum(nil))
 	}
-	return hex.EncodeToString(sum.Sum(nil)), nil
+	return set, nil
 }
 
 // lockedProviders returns the address and the version of each provider in
