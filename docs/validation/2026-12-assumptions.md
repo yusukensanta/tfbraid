@@ -822,6 +822,28 @@ Not checked:
   2.41; macOS and Windows at run time.
 - Anything of this on a real cloud account.
 
+## The release v0.2.5
+
+25 December 2026 (22:48 UTC), the tag `v0.2.5` on commit 067a81a, made by the
+workflow `tag`. Before it: `verify.yml` passed in every job on the branch (run
+51852571960) and on that commit (run 51854691983), and the workflow without
+`publish` changed nothing (run 51857122748). With `publish` it made the tag
+and started one release run, which passed (runs 51857182194 and 51857208838).
+
+The change was public for about an hour before the release: from the push of
+the branch (21:45 UTC), through `verify.yml` on the branch and on the commit,
+to the end of the release run.
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.2.5` print `tfbraid v0.2.5`; the image tags `0.2.5`, `0.2`,
+and `latest` name one image for linux/amd64 and linux/arm64, and `0.2.4` still
+names the image of v0.2.4; GitHub has an attestation for the archive for Linux
+on amd64 and for the image; the notes are `docs/releases/v0.2.5.md`.
+
+Not checked: what the lines above leave out, as for the releases before; and
+the list under "The checks before v0.2.5".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
