@@ -1,0 +1,41 @@
+name: tag
+
+# Makes the tag of a release on main and starts the release workflow at it, for
+# those who cannot push a tag or would rather not do it by hand. The release
+# workflow is the same either way: it tests the commit and publishes only if
+# that passes. What this checks first is in release/tag.sh.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to release, as vX.Y.Z. Its notes are docs/releases/vX.Y.Z.md"
+        required: true
+        type: string
+      publish:
+        description: "Make the tag and start the release. Without it, only the checks run"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # make the tag
+      actions: write # ask whether verify.yml passed, and start release.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check, and with "publish" make the tag and start the release
+        env:
+          VERSION: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+        run: release/tag.sh

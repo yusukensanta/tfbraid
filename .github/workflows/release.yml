@@ -3,6 +3,10 @@ name: release
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  # For the workflow "tag", which makes the tag and then starts this one at it:
+  # a tag that a workflow makes starts nothing by itself. Started at a branch,
+  # this builds everything and publishes nothing, as for a pull request.
+  workflow_dispatch:
   # Builds everything and publishes nothing, so that a change to the release is
   # tested before a tag needs it.
   pull_request:
@@ -22,15 +26,37 @@ env:
   VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
 
 jobs:
+  # A tag is released once. Without this, a second run at the tag of an older
+  # release would build its image again and move "latest" back to it.
+  fresh:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: There is no release of this tag yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$VERSION is not a version"; exit 1; }
+          status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$VERSION")
+          # Only "there is none" lets the release go on, not an answer that failed.
+          if [ "$status" != 404 ]; then
+            echo "::error::looking for a release of $VERSION gave HTTP $status, not 404: it is released already, or could not be asked"
+            exit 1
+          fi
+
   # A release is published only from a commit that passes every test.
   verify:
+    needs: fresh
     if: github.ref_type == 'tag'
     uses: ./.github/workflows/verify.yml
 
   binaries:
-    needs: verify
-    # Without a tag nothing is published, and verify is skipped.
-    if: always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    needs: [fresh, verify]
+    # Without a tag nothing is published, and the two jobs before are skipped.
+    # With one, both must have passed: skipped is not enough then.
+    if: always() && (github.ref_type != 'tag' || (needs.fresh.result == 'success' && needs.verify.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -82,8 +108,8 @@ jobs:
           fi
 
   image:
-    needs: verify
-    if: always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    needs: [fresh, verify]
+    if: always() && (github.ref_type != 'tag' || (needs.fresh.result == 'success' && needs.verify.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
