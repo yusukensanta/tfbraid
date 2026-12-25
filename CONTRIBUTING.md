@@ -61,6 +61,7 @@ is merged. The workflows are kept small so that merging stays fast:
 | `s3` | the S3 coordinator against RustFS |
 | `e2e` | `e2e/aws.sh` against moto |
 | `action` | the GitHub Action, called the way a user calls it, and its download of a release |
+| `action-release` | the GitHub Action pinned to the latest release, on Linux and macOS; change the commit after a release |
 | `docker` | the image builds and starts |
 
 Start it by hand, on the branch of a change that touches what it covers, from
