@@ -27,7 +27,7 @@ case "$*" in
   *"-X POST"*"/actions/workflows/release.yml/dispatches"*) [ ! -e "$FAKE/start-fails" ] ;;
   *"-X "*) echo "unexpected call" >&2; exit 1 ;;
   *"/git/matching-refs/tags/v"*) [ ! -e "$FAKE/tags-fail" ] && cat "$FAKE/tags" ;;
-  *"/actions/workflows/verify.yml/runs?head_sha=` + commit + `&status=success"*) cat "$FAKE/passed" ;;
+  *"/actions/workflows/verify.yml/runs?head_sha=` + commit + `&status=success"*) [ ! -e "$FAKE/passed-fails" ] && cat "$FAKE/passed" ;;
   *) echo "unexpected call" >&2; exit 1 ;;
 esac
 `
@@ -36,7 +36,7 @@ esac
 type run struct {
 	version, ref, sha string
 	publish           string
-	notes             string // the content of the notes; "-" for no file
+	notes             string // "-" for no file, "empty" for an empty one
 	notesOf           string // the version that has notes, if not the one asked for
 	passed            string // runs of verify.yml that passed on the commit
 	failing           string // a file that makes the stand-in fail
@@ -68,9 +68,13 @@ func start(t *testing.T, r run) (out string, ok bool, changes []string) {
 		write(filepath.Join(fake, r.failing), "", 0o644)
 	}
 	if r.notes != "-" {
-		of := cmpOr(r.notesOf, cmpOr(r.version, "v0.2.1"))
+		of := cmpOr(r.notesOf, r.asked())
 		if !strings.ContainsAny(of, " \n/") { // a version that can be a file name
-			write(filepath.Join(work, "docs/releases", of+".md"), cmpOr(r.notes, "Fixes.\n"), 0o644)
+			content := "Fixes.\n"
+			if r.notes == "empty" {
+				content = ""
+			}
+			write(filepath.Join(work, "docs/releases", of+".md"), content, 0o644)
 		}
 	}
 	summary := filepath.Join(fake, "summary")
@@ -79,7 +83,7 @@ func start(t *testing.T, r run) (out string, ok bool, changes []string) {
 	cmd.Env = []string{
 		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"FAKE=" + fake,
-		"VERSION=" + cmpOr(r.version, "v0.2.1"),
+		"VERSION=" + r.asked(),
 		"PUBLISH=" + r.publish,
 		"GITHUB_REPOSITORY=" + repository,
 		"GITHUB_REF=" + cmpOr(r.ref, "refs/heads/main"),
@@ -88,6 +92,9 @@ func start(t *testing.T, r run) (out string, ok bool, changes []string) {
 		"GH_TOKEN=secret",
 	}
 	printed, err := cmd.CombinedOutput()
+	if written, err := os.ReadFile(summary); err == nil {
+		printed = append(printed, "summary: "+strings.ReplaceAll(string(written), "\n", "\nsummary: ")...)
+	}
 	calls, readErr := os.ReadFile(filepath.Join(fake, "calls"))
 	if readErr != nil {
 		t.Fatal(readErr)
@@ -98,6 +105,15 @@ func start(t *testing.T, r run) (out string, ok bool, changes []string) {
 		}
 	}
 	return string(printed), err == nil, changes
+}
+
+// asked returns the version that the run asks for: v0.2.1, unless it names
+// another, or none with "-".
+func (r run) asked() string {
+	if r.version == "-" {
+		return ""
+	}
+	return cmpOr(r.version, "v0.2.1")
 }
 
 func cmpOr(value, otherwise string) string {
@@ -119,8 +135,8 @@ func TestOnlyChecks(t *testing.T) {
 		if !ok || len(changes) != 0 {
 			t.Errorf("publish=%q: ok=%v, changes %q\n%s", publish, ok, changes, out)
 		}
-		if !strings.Contains(out, "Nothing was changed") {
-			t.Errorf("publish=%q: it does not say that nothing was changed:\n%s", publish, out)
+		if !strings.Contains(out, "summary: Everything is ready for v0.2.1 on "+commit+". Nothing was changed") {
+			t.Errorf("publish=%q: the summary does not say that nothing was changed:\n%s", publish, out)
 		}
 	}
 }
@@ -135,6 +151,11 @@ func TestMakesTheTagAndStartsTheRelease(t *testing.T) {
 	if len(changes) != 2 || changes[0] != makesTheTag || changes[1] != startsIt {
 		t.Fatalf("changes:\n%s", strings.Join(changes, "\n"))
 	}
+	for _, line := range []string{"summary: Made the tag v0.2.1 on " + commit, "summary: Started the release workflow at v0.2.1"} {
+		if !strings.Contains(out, line) {
+			t.Errorf("the summary lacks %q:\n%s", line, out)
+		}
+	}
 }
 
 // Whatever is not in order is refused before anything is changed.
@@ -143,7 +164,8 @@ func TestRefusesBeforeItChangesAnything(t *testing.T) {
 		run  run
 		says string
 	}{
-		"no version":                {run{version: " "}, "must look like v1.2.3"},
+		"no version":                {run{version: "-"}, "must look like v1.2.3"},
+		"a space":                   {run{version: " "}, "must look like v1.2.3"},
 		"without the v":             {run{version: "0.2.1"}, "must look like v1.2.3"},
 		"two numbers":               {run{version: "v0.2"}, "must look like v1.2.3"},
 		"a suffix":                  {run{version: "v0.2.1-rc1"}, "must look like v1.2.3"},
@@ -154,6 +176,7 @@ func TestRefusesBeforeItChangesAnything(t *testing.T) {
 		"at a tag":                  {run{ref: "refs/tags/v0.2.0"}, "from main"},
 		"no commit":                 {run{sha: "main"}, "is not a commit"},
 		"no notes":                  {run{notes: "-"}, "docs/releases/v0.2.1.md is missing or empty"},
+		"empty notes":               {run{notes: "empty"}, "docs/releases/v0.2.1.md is missing or empty"},
 		"notes of another version":  {run{notesOf: "v0.2.0"}, "docs/releases/v0.2.1.md is missing or empty"},
 		"the tag exists":            {run{version: "v0.2.0"}, "the tag v0.2.0 exists already"},
 		"the first release again":   {run{version: "v0.1.0"}, "the tag v0.1.0 exists already"},
@@ -162,14 +185,19 @@ func TestRefusesBeforeItChangesAnything(t *testing.T) {
 		"the tags cannot be listed": {run{failing: "tags-fail"}, "could not list the tags"},
 		"verify.yml has not passed": {run{passed: "0"}, "verify.yml has not passed on " + commit},
 		"no answer about verify":    {run{passed: "null"}, "verify.yml has not passed on " + commit},
+		"verify cannot be asked":    {run{failing: "passed-fails"}, "could not ask whether verify.yml has passed"},
 	} {
-		c.run.publish = "true"
-		out, ok, changes := start(t, c.run)
-		if ok || len(changes) != 0 {
-			t.Errorf("%s: ok=%v, changes %q\n%s", name, ok, changes, out)
-		}
-		if !strings.Contains(out, "::error title=tag::") || !strings.Contains(out, c.says) {
-			t.Errorf("%s: it does not say %q:\n%s", name, c.says, out)
+		// Also without "publish": a run that only checks must not say that
+		// everything is ready when it is not.
+		for _, publish := range []string{"true", ""} {
+			c.run.publish = publish
+			out, ok, changes := start(t, c.run)
+			if ok || len(changes) != 0 {
+				t.Errorf("%s, publish=%q: ok=%v, changes %q\n%s", name, publish, ok, changes, out)
+			}
+			if !strings.Contains(out, "::error title=tag::") || !strings.Contains(out, c.says) {
+				t.Errorf("%s, publish=%q: it does not say %q:\n%s", name, publish, c.says, out)
+			}
 		}
 	}
 }

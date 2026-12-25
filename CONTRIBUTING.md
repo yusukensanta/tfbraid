@@ -97,8 +97,9 @@ commit. Without `publish` it checks and changes nothing.
 
 The release workflow creates a GitHub release with binaries for Linux, macOS, and Windows on amd64
 and arm64, their checksums, and notes, and pushes the image
-`ghcr.io/yusukensanta/tfbraid` for amd64 and arm64 with the tags `X.Y.Z`, `X.Y`,
-and `latest`. Binaries and image carry a signed record of where they were built,
+`ghcr.io/yusukensanta/tfbraid` for amd64 and arm64 with the tag `X.Y.Z`, and
+with `X.Y` and `latest` if no newer version is released
+([release/image-tags.sh](release/image-tags.sh)). Binaries and image carry a signed record of where they were built,
 which `gh attestation verify` checks.
 
 On a pull request that changes the release workflow or the Dockerfile, the same

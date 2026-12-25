@@ -26,8 +26,10 @@ env:
   VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
 
 jobs:
-  # A tag is released once. Without this, a second run at the tag of an older
-  # release would build its image again and move "latest" back to it.
+  # A tag that has a release is not released again when this is started at it
+  # once more. This does not see everything: jobs of an earlier run that failed
+  # can be run again without it. So the image job moves "latest" and "X.Y" only
+  # for the newest version, whatever run it is in (release/image-tags.sh).
   fresh:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
@@ -37,7 +39,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$VERSION is not a version"; exit 1; }
+          # As release/tag.sh has it: no leading zeros.
+          number='(0|[1-9][0-9]*)'
+          [[ $VERSION =~ ^v$number\.$number\.$number$ ]] || { echo "::error::$VERSION is not a version"; exit 1; }
           status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$VERSION")
           # Only "there is none" lets the release go on, not an answer that failed.
@@ -133,13 +137,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      # Without a tag the list of tags is not asked for below. This asks for
+      # it all the same, so that a change to it is tried before a release.
+      - name: The newest release there is would get the tag "latest"
+        run: |
+          refs=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
+          newest=$(sed -n 's#.*refs/tags/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p' <<<"$refs" | sort -V | tail -n 1)
+          release/image-tags.sh "$newest" <<<"$refs" | tee "$RUNNER_TEMP/tags"
+          test "$(tail -n 1 "$RUNNER_TEMP/tags")" = latest
       - id: build
         name: Build, and push for a tag
         run: |
           args=(--platform linux/amd64,linux/arm64 --build-arg "VERSION=$VERSION" --metadata-file "$RUNNER_TEMP/image.json")
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            number=${VERSION#v}
-            args+=(--push --tag "$IMAGE:$number" --tag "$IMAGE:${number%.*}" --tag "$IMAGE:latest")
+            # X.Y.Z always; X.Y and "latest" only if nothing newer is released.
+            tags=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" | release/image-tags.sh "$VERSION")
+            echo "tags of the image:" $tags
+            args+=(--push)
+            for tag in $tags; do args+=(--tag "$IMAGE:$tag"); done
           fi
           docker buildx build "${args[@]}" .
           echo "digest=$(jq -r '."containerimage.digest" // ""' "$RUNNER_TEMP/image.json")" >> "$GITHUB_OUTPUT"
