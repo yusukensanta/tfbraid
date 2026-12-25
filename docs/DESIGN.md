@@ -1577,11 +1577,54 @@ version warns on `plan` and is refused on `apply` unless
 tfbraid runs. A configuration with a `cloud` block is refused as unsupported, and
 so is one with an OpenTofu `encryption` block (7).
 
-**Running the engine.** `TF_CLI_ARGS` and `TF_CLI_ARGS_plan` may only hold options
-that do not change what a plan covers, such as `-var-file`; anything else,
-`-target` above all, is refused. `TF_DATA_DIR` is ignored, because workspaces run
-in parallel. Engines write plan files with mode 0644, so tfbraid creates the file
+**Running the engine.** `TF_DATA_DIR` is ignored, because workspaces run in
+parallel. Engines write plan files with mode 0644, so tfbraid creates the file
 first, with 0600.
+
+**Options from the environment.** The engines add the content of `TF_CLI_ARGS`
+to every command, and that of `TF_CLI_ARGS_<command>` to that command, in front
+of the options that tfbraid gives. A command of two words has them joined:
+`state push` reads `TF_CLI_ARGS_state_push`. tfbraid runs `version`,
+`workspace show`, `init`, `plan`, `show`, `apply` (of a saved plan, and with
+`-refresh-only`), `import`, `state pull`, and `state push`. Before each of
+them it checks `TF_CLI_ARGS` and every variable whose name starts with
+`TF_CLI_ARGS_`, whatever command that one names. They may only hold options
+that change neither what a plan covers, nor what an apply changes, nor which
+state a command reads and writes, for any of these commands:
+
+`-compact-warnings`, `-input`, `-lock-timeout`, `-no-color`, `-parallelism`,
+`-var`, `-var-file`
+
+Any other option, and any that tfbraid does not know, stops the command before
+the engine runs, with an error that names the variable and the option.
+- The variables are not taken out of the environment instead. Whoever set one
+  expects it to count, and must be told that it does not.
+- `-target`, `-replace`, `-destroy`, and `-refresh` change what a plan covers,
+  without tfbraid knowing.
+- `-force` for a `state push` switches off the comparison of serial and
+  lineage, which is the compare-and-swap of the commit (13.7).
+- `-lock=false` reaches every command that has the option, `state push` and
+  the `apply` of a saved plan among them. tfbraid runs both on the shared
+  state, for the commit and for the outputs that `land` settles, and they
+  would write it while another process holds its lock. So `-lock` is refused
+  in every variable. `-lock-timeout` is allowed: where the wait matters,
+  tfbraid gives its own after it, and of two the engines take the later.
+- `-backend-config` for an `init` and `-state` for an `import` make the engine
+  keep the state of a private workspace in another file than the one that
+  tfbraid filled with the snapshot and reads afterwards (13.7).
+- The value is split at white space. Quotes and a backslash in front of an
+  option do not hide it: the engines split the value as a shell does and
+  remove them. A word that is not an option is not checked. It is the value of
+  the option before it; if it is not, the engine refuses it, or ignores it for
+  a command that only reads.
+- On Windows the name of a variable is found in any case, so the names are
+  compared without regard to case everywhere.
+- The engines take an option only for the commands that have it. `version`,
+  which is the first command of every run, has none of the allowed ones but
+  `-no-color` and, from Terraform 1.17 and OpenTofu 1.12, `-compact-warnings`.
+  So `-var-file` in `TF_CLI_ARGS` fails there, with the message of the engine;
+  it belongs in `TF_CLI_ARGS_plan` and the like. tfbraid does not look at which
+  command has which option: that differs between versions.
 
 ### 13.7 Workspace, commit, and landing
 

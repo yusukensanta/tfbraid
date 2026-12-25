@@ -402,6 +402,28 @@ provider.
   the digest of that plan changes with it. A path that leaves the root module,
   goes through a symbolic link, does not exist, or is tracked by git is refused.
   Single values can also come through the environment (`TF_VAR_...`).
+- **Give the engine only these options through the environment:** `-var`,
+  `-var-file`, `-parallelism`, `-lock-timeout`, `-input`, `-no-color`, and
+  `-compact-warnings`. Terraform and OpenTofu add what `TF_CLI_ARGS` holds to
+  every command, and what `TF_CLI_ARGS_plan`, `TF_CLI_ARGS_apply`,
+  `TF_CLI_ARGS_state_push`, and the like hold to that command. tfbraid looks at
+  all of these variables, also at one for a command that it does not run. If
+  one holds another option, tfbraid stops before it runs the engine and names
+  the variable and the option: take the option out, or unset the variable for
+  the steps that run tfbraid.
+
+  The other options would change what is planned and applied, or switch off a
+  check of the shared state: `-target`, `-replace`, `-destroy`, `-refresh`,
+  `-state`, and `-backend-config`, `-force` for a `state push`, and `-lock`,
+  with which a push or an apply would write the shared state while someone
+  else holds its lock.
+
+  An engine takes an option only for the commands that have it, and stops with
+  an error of its own at any other. `TF_CLI_ARGS` goes to every command, and
+  the first one that tfbraid runs is `version`: of the options above, it has
+  `-no-color` in every supported version and no other. So an option such as
+  `-var-file` belongs in the variable of each command that it is for, such as
+  `TF_CLI_ARGS_plan`, and not in `TF_CLI_ARGS`.
 - **Check out submodules, with their history.** A module in a submodule is
   planned at the commits that the base branch and the pull request record.
   tfbraid reads both from the checkout of the submodule, so run

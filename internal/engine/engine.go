@@ -67,11 +67,10 @@ type Dir struct {
 
 // Open finds out what binary is. It asks in the directory itself, because
 // version managers choose the version by directory. Variables in env, written
-// as NAME=value, are added to the environment of every command.
+// as NAME=value, are added to the environment of every command. Open fails, as
+// every command after it would, if the environment gives the engine options
+// that tfbraid does not allow: see checkArgs.
 func Open(ctx context.Context, binary, path string, env ...string) (*Dir, error) {
-	if err := checkArgs(append(os.Environ(), env...)); err != nil {
-		return nil, err
-	}
 	found, err := Find(binary)
 	if err != nil {
 		return nil, err
@@ -353,6 +352,11 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		return strings.HasPrefix(v, "TF_DATA_DIR=")
 	})
 	cmd.Env = append(cmd.Env, "TF_IN_AUTOMATION=1", "TF_INPUT=0", "CHECKPOINT_DISABLE=1")
+	// Here, and not once in Open: no command may run with options that nobody
+	// looked at, whatever was added to the environment since.
+	if err := checkArgs(cmd.Env); err != nil {
+		return nil, err
+	}
 	// Killing the engine would leave its providers running.
 	cmd.Cancel = func() error {
 		if err := cmd.Process.Signal(os.Interrupt); err != nil {
@@ -375,26 +379,57 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 	return stdout.Bytes(), nil
 }
 
-// allowedArgs are the options that users may add to a plan with TF_CLI_ARGS or
-// TF_CLI_ARGS_plan. Others, such as -target, could change which resources a
-// plan covers without tfbraid knowing. New options are refused until checked.
+// allowedArgs are the options that the environment may add to the commands of
+// the engine (DESIGN.md 13.6). None of them changes what a plan covers, what
+// an apply changes, or which state a command reads and writes, for any
+// command that this package runs. New options are refused until checked.
+//
+// -lock is not among them. The engines pass -lock=false on to "state push"
+// and to the apply of a saved plan, which tfbraid runs on the shared state,
+// and both then write it while someone else holds its lock. -lock-timeout is
+// harmless: where it matters, tfbraid gives its own, later, and the later one
+// counts.
 var allowedArgs = []string{
-	"compact-warnings", "input", "lock", "lock-timeout", "no-color", "parallelism", "var", "var-file",
+	"compact-warnings", "input", "lock-timeout", "no-color", "parallelism", "var", "var-file",
 }
 
+// checkArgs refuses an environment in which TF_CLI_ARGS, or a variable whose
+// name starts with TF_CLI_ARGS_, holds an option that is not in allowedArgs.
+// The engines add the first to every command and TF_CLI_ARGS_<command> to
+// that command, in front of the options that tfbraid gives; the command
+// "state push" reads TF_CLI_ARGS_state_push. All of them are checked, whatever
+// command they name: -force for a state push switches off the check of serial
+// and lineage that a commit relies on, -backend-config for an init moves the
+// state of a private workspace away from its snapshot, and so on.
+//
+// The variables are not taken out of the environment instead. Someone who set
+// one expects it to count, and must be told that it does not.
 func checkArgs(env []string) error {
 	for _, v := range env {
 		name, value, _ := strings.Cut(v, "=")
-		if name != "TF_CLI_ARGS" && name != "TF_CLI_ARGS_plan" {
+		// Windows finds a variable whatever the case of its name.
+		if upper := strings.ToUpper(name); upper != "TF_CLI_ARGS" && !strings.HasPrefix(upper, "TF_CLI_ARGS_") {
 			continue
 		}
-		for _, arg := range strings.Fields(value) {
-			option, isOption := strings.CutPrefix(strings.Trim(arg, `"'`), "-")
-			option, _, _ = strings.Cut(strings.TrimPrefix(option, "-"), "=")
-			if isOption && !slices.Contains(allowedArgs, option) {
-				return fmt.Errorf("%s contains -%s, which tfbraid does not allow", name, option)
+		for _, word := range strings.Fields(value) {
+			if option, isOption := optionOf(word); isOption && !slices.Contains(allowedArgs, option) {
+				return fmt.Errorf("%s contains -%s, which tfbraid does not allow: the environment may only add -%s to the commands of the engine",
+					name, option, strings.Join(allowedArgs, ", -"))
 			}
 		}
 	}
 	return nil
+}
+
+// optionOf returns the name of the option that a word of TF_CLI_ARGS gives,
+// if the engine can take the word for an option. The engines split the value
+// as a shell does: quotes and backslashes in front of the dash vanish, so
+// they do not hide an option here either, and a name with one of them in it
+// is none of allowedArgs. A word that is no option is the value of the option
+// before it; if it is not, the engine refuses it, or ignores it for a command
+// that only reads.
+func optionOf(word string) (name string, isOption bool) {
+	word, isOption = strings.CutPrefix(strings.TrimLeft(word, `"'\`), "-")
+	name, _, _ = strings.Cut(strings.TrimPrefix(word, "-"), "=")
+	return strings.TrimRight(name, `"'`), isOption
 }

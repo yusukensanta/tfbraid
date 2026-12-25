@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,7 +94,12 @@ func TestParseVersion(t *testing.T) {
 
 func TestCheckArgs(t *testing.T) {
 	for _, ok := range []string{
-		"TF_CLI_ARGS_plan=-var-file=prod.tfvars -var 'a=b' --parallelism=5", "TF_CLI_ARGS=", "TF_CLI_ARGS_apply=-target=a",
+		"TF_CLI_ARGS_plan=-var-file=prod.tfvars -var 'a=b' --parallelism=5", "TF_CLI_ARGS=",
+		"TF_CLI_ARGS=-var-file=x", "TF_CLI_ARGS_plan=-parallelism=5", "TF_CLI_ARGS=-no-color",
+		`TF_CLI_ARGS_apply='-no-color' "-compact-warnings" -input=false -lock-timeout=10s`,
+		"TF_CLI_ARGS_import=-var n=1 -var-file x.tfvars",
+		// Not variables that an engine reads.
+		"TF_CLI_ARGSX=-target=a", "TF_VAR_x=-target=a", "MY_TF_CLI_ARGS=-force",
 	} {
 		if err := checkArgs([]string{ok}); err != nil {
 			t.Errorf("%s: %v", ok, err)
@@ -102,9 +108,97 @@ func TestCheckArgs(t *testing.T) {
 	for _, bad := range []string{
 		"TF_CLI_ARGS_plan=-target=a.b", "TF_CLI_ARGS=--target a.b", `TF_CLI_ARGS_plan="-refresh=false"`,
 		"TF_CLI_ARGS_plan=-var a=b -destroy", "TF_CLI_ARGS_plan=-some-future-option",
+		// The commands that write, and the one that sets up a private workspace.
+		"TF_CLI_ARGS_state_push=-force", "TF_CLI_ARGS_apply=-target=x", "TF_CLI_ARGS_apply=-no-color -replace=a.b",
+		"TF_CLI_ARGS_import=-state=other.tfstate", "TF_CLI_ARGS_init=-backend-config=path=x",
+		// A command that tfbraid does not run today.
+		"TF_CLI_ARGS_destroy=-auto-approve",
+		// The state lock, for every command or for one.
+		"TF_CLI_ARGS=-lock=false", "TF_CLI_ARGS_state_push=-lock=false", "TF_CLI_ARGS_apply=-lock=false",
+		// What the engines take for an option after they have split the value.
+		`TF_CLI_ARGS_plan=\-target=a`, `TF_CLI_ARGS_plan="\-target=a"`, `TF_CLI_ARGS_plan=''-target=a`,
+		`TF_CLI_ARGS_plan=-tar\get=a`, `TF_CLI_ARGS_plan=-"target"=a`, `TF_CLI_ARGS_plan=-lock'=false'`,
+		"TF_CLI_ARGS_plan=--", "TF_CLI_ARGS_plan=-var a=b -",
+		// Windows finds this one.
+		"tf_cli_args_Plan=-target=a",
 	} {
 		if err := checkArgs([]string{bad}); err == nil {
 			t.Errorf("%s was accepted", bad)
+		}
+	}
+}
+
+// The error must say which variable to change, and what in it.
+func TestOptionsOfTheEnvironmentAreRefused(t *testing.T) {
+	ctx := context.Background()
+	refused := func(t *testing.T, err error, variable, option string) {
+		t.Helper()
+		var ran *Error
+		if err == nil || errors.As(err, &ran) {
+			// Not the error: the fake engine prints its whole environment.
+			t.Fatal("the engine ran")
+		}
+		if !strings.Contains(err.Error(), variable+" contains "+option+",") {
+			t.Errorf("err = %v, want it to name %s and %s", err, variable, option)
+		}
+	}
+	t.Run("of the process", func(t *testing.T) {
+		t.Setenv(fakeEnv, "args")
+		t.Setenv("TF_CLI_ARGS_state_push", "-lock-timeout=1s -force")
+		_, err := Open(ctx, os.Args[0], t.TempDir())
+		refused(t, err, "TF_CLI_ARGS_state_push", "-force")
+	})
+	t.Run("given to Open", func(t *testing.T) {
+		t.Setenv(fakeEnv, "args")
+		_, err := Open(ctx, os.Args[0], t.TempDir(), "TF_CLI_ARGS_apply=-target=x")
+		refused(t, err, "TF_CLI_ARGS_apply", "-target")
+	})
+	// No command runs with a variable that came after Open, either.
+	d := openFake(t, "args")
+	file := filepath.Join(t.TempDir(), "file")
+	t.Run("state push", func(t *testing.T) {
+		err := d.With("TF_CLI_ARGS_state_push=-force").StatePush(ctx, file)
+		refused(t, err, "TF_CLI_ARGS_state_push", "-force")
+	})
+	t.Run("apply", func(t *testing.T) {
+		err := d.With("TF_CLI_ARGS_apply=-target=x").Apply(ctx, file, nil)
+		refused(t, err, "TF_CLI_ARGS_apply", "-target")
+	})
+	t.Run("lock", func(t *testing.T) {
+		err := d.With("TF_CLI_ARGS=-lock=false").StatePush(ctx, file)
+		refused(t, err, "TF_CLI_ARGS", "-lock")
+	})
+	t.Run("import", func(t *testing.T) {
+		err := d.With("TF_CLI_ARGS_import=-state=elsewhere").Import(ctx, "a.b", "id")
+		refused(t, err, "TF_CLI_ARGS_import", "-state")
+	})
+}
+
+// What is allowed reaches the engine as it was set: tfbraid does not edit the
+// variables.
+func TestOptionsOfTheEnvironmentArePassedOn(t *testing.T) {
+	set := map[string]string{
+		"TF_CLI_ARGS":            "-no-color",
+		"TF_CLI_ARGS_plan":       "-var-file=x -parallelism=5 -no-color",
+		"TF_CLI_ARGS_state_push": "-lock-timeout=10s",
+	}
+	for name, value := range set {
+		t.Setenv(name, value)
+	}
+	d := openFake(t, "args", "TF_CLI_ARGS_import=-var-file=x")
+	err := d.Plan(context.Background(), filepath.Join(t.TempDir(), "plan"), PlanOptions{})
+	var failed *Error
+	if !errors.As(err, &failed) {
+		t.Fatal(err)
+	}
+	var got struct{ Env []string }
+	if err := json.Unmarshal([]byte(failed.Output), &got); err != nil {
+		t.Fatal(err)
+	}
+	set["TF_CLI_ARGS_import"] = "-var-file=x"
+	for name, value := range set {
+		if !slices.Contains(got.Env, name+"="+value) {
+			t.Errorf("the engine did not get %s=%s", name, value)
 		}
 	}
 }
