@@ -79,7 +79,9 @@ inputs:
       Defaults to "false" for plan, where it is a forecast, and "true" otherwise.
     default: ""
   github-token:
-    description: Token for the comment, and to read the attestation of a release of tfbraid.
+    description: >-
+      Token for the comment, and to read the attestation of a release of tfbraid. tfbraid and
+      the engine do not get it.
     default: ${{ github.token }}
 
 outputs:
@@ -164,7 +166,9 @@ runs:
         INPUT_INPUTS: ${{ inputs.inputs }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_FAIL_ON_BLOCKED: ${{ inputs.fail-on-blocked }}
-        GH_TOKEN: ${{ inputs.github-token }}
+        # Not as GH_TOKEN: the script gives it to gh alone, and not to tfbraid,
+        # whose environment the engine and the code of a pull request inherit.
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: '"$GITHUB_ACTION_PATH/action/run.sh"'

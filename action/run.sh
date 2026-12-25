@@ -8,6 +8,15 @@ fail() {
   exit 1
 }
 
+# The token of the action is for the comment, and only the calls of gh below
+# get it. tfbraid passes its environment on to the engine, and so to the
+# providers, the provisioners, and the external programs of a pull request:
+# none of them needs a token of the workflow, so tfbraid is started without.
+# A variable that the job itself sets, such as GITHUB_TOKEN for a provider,
+# is the job's own and stays.
+comment_token=${INPUT_GITHUB_TOKEN:-}
+unset INPUT_GITHUB_TOKEN
+
 cmd=$INPUT_COMMAND
 case $cmd in
   plan | apply | land | status | reconcile | export) ;;
@@ -227,12 +236,12 @@ if [ -s "$markdown" ]; then
       cat "$markdown"
     } >"$body"
     comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
-    id=$(gh api "$comments?per_page=100" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | tail -n 1) || id=""
+    id=$(GH_TOKEN=$comment_token gh api "$comments?per_page=100" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | tail -n 1) || id=""
     if [ -n "$id" ]; then
-      gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body" --silent ||
+      GH_TOKEN=$comment_token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body" --silent ||
         echo "tfbraid: warning: could not update the comment (permission pull-requests: write?)"
     else
-      gh api -X POST "$comments" -F "body=@$body" --silent ||
+      GH_TOKEN=$comment_token gh api -X POST "$comments" -F "body=@$body" --silent ||
         echo "tfbraid: warning: could not write the comment (permission pull-requests: write?)"
     fi
   fi
