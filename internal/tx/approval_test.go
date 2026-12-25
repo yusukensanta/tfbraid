@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
@@ -96,8 +97,14 @@ func TestApprovalBindsWhatTheChangeRuns(t *testing.T) {
 			if rep.Transaction == nil || rep.Transaction.PlanDigest == planned.Transaction.PlanDigest || rep.HeadSHA != opt.Head {
 				t.Errorf("the report does not show the plan to approve: %+v", rep)
 			}
+			// It is the plan that an approval is asked for now, so it says
+			// like a plan that the change runs code that no plan shows.
+			if len(rep.Findings) != 2 || rep.Findings[0].Code != "OPAQUE_EFFECT" || rep.Findings[0].Blocking ||
+				!slices.Equal(rep.Findings[0].Addresses, []string{"terraform_data.hook"}) {
+				t.Errorf("the findings of an apply whose plan has changed: %+v", rep.Findings)
+			}
 			// The commit that was approved is applied as it was approved.
-			if rep := f.apply(f.approved(planned)); rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || ran() != "approved" {
+			if rep := f.apply(f.approved(planned)); rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || ran() != "approved" || len(rep.Findings) != 0 {
 				t.Errorf("the approved commit: %+v, ran %q", rep, ran())
 			}
 		})
@@ -162,26 +169,118 @@ func TestApprovalNeedsTheCommit(t *testing.T) {
 	}
 }
 
-func TestUnnamedCommit(t *testing.T) {
-	sha1, sha256 := strings.Repeat("0123456789", 4), strings.Repeat("0123456789abcdef", 4)
+// The head of an approval is refused by its form, and by what git makes of
+// it: it has to be the ID of a commit, and nothing that only looks like one.
+func TestRefuseHead(t *testing.T) {
+	long := strings.Repeat("0123456789abcdef", 4) // 64 digits: in a repository of SHA-1, a name
+	repo := gitRepo(t, `
+echo one > a; git add -A; git commit -q -m one
+git tag -a -m annotated v1
+git tag `+long+`
+echo two > a; git commit -q -a -m two
+`)
+	one := gitScript(t, repo, "git rev-parse HEAD~1")
+	two := gitScript(t, repo, "git rev-parse HEAD")
+	tagObject := gitScript(t, repo, "git rev-parse refs/tags/v1")
+	unknown := strings.Repeat("0123456789", 4)
 	for _, c := range []struct {
+		name string
 		opt  ApplyOptions
 		want bool
 	}{
-		{ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: sha1}}, false},
-		{ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: sha256}}, false},
-		{ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: "main"}}, true},
-		{ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: sha1 + "\n"}}, true},
-		{ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: sha1[:38] + "zz"}}, true},
-		{ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: sha256[:50]}}, true},
-		{ApplyOptions{Digest: "sha256:x", AutoApprove: true, PlanOptions: PlanOptions{Head: "main"}}, false},
-		{ApplyOptions{AutoApprove: true, PlanOptions: PlanOptions{Head: "main"}}, false},
+		{"the commit", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: two}}, false},
+		{"an older commit", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: one}}, false},
+		{"a branch", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: "main"}}, true},
+		{"HEAD", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: "HEAD"}}, true},
+		{"an ID and a line break", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: two + "\n"}}, true},
+		{"an ID with other letters", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: two[:38] + "zz"}}, true},
+		{"a short ID", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: two[:12]}}, true},
+		{"an ID in capitals", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: strings.ToUpper(two)}}, true},
+		// The form of an ID, and git resolves it to another object.
+		{"a tag whose name has the form of an ID", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: long}}, true},
+		{"the ID of an annotated tag", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: tagObject}}, true},
+		// What git does not know is for the plan to say, with git's error.
+		{"an ID that the clone does not have", ApplyOptions{Digest: "sha256:x", PlanOptions: PlanOptions{Head: unknown}}, false},
+		{"a name, with -auto-approve", ApplyOptions{Digest: "sha256:x", AutoApprove: true, PlanOptions: PlanOptions{Head: "main"}}, false},
+		{"a name, with -auto-approve alone", ApplyOptions{AutoApprove: true, PlanOptions: PlanOptions{Head: long}}, false},
 		// Without either nothing is applied: the plan is shown for approval.
-		{ApplyOptions{PlanOptions: PlanOptions{Head: "main"}}, false},
+		{"a name, without an approval", ApplyOptions{PlanOptions: PlanOptions{Head: "main"}}, false},
 	} {
-		if got := c.opt.unnamedCommit(); (got != nil) != c.want {
-			t.Errorf("%+v: %+v", c.opt, got)
+		c.opt.Dir = repo
+		rep, refused := c.opt.RefuseHead(ctx)
+		if refused != c.want {
+			t.Errorf("%s: refused %t, want %t", c.name, refused, c.want)
 		}
+		if refused && (rep.Result != report.Blocked || rep.Command != "apply" || rep.HeadSHA != "" || rep.Transaction != nil ||
+			len(rep.Findings) != 1 || rep.Findings[0].Code != "PLAN_CHANGED" || len(rep.Findings[0].NextActions[0].Command) != 0 ||
+			strings.Contains(rep.Findings[0].Message, one) || strings.Contains(rep.Findings[0].Message, two)) {
+			t.Errorf("%s: %+v", c.name, rep)
+		}
+	}
+}
+
+// The form of an ID does not make an ID. In a repository of SHA-1, a tag can
+// have a name of 64 hexadecimal digits, and it can stand for a commit that
+// nobody approved; and the ID of an annotated tag is the ID of an object that
+// names a commit. Neither is planned: no engine starts.
+func TestApprovalIsOfTheCommitThatGitResolves(t *testing.T) {
+	f, ran := hookFixture(t)
+	planned := f.plan("hook", f.c)
+	calls := filepath.Join(t.TempDir(), "calls")
+	counting := filepath.Join(t.TempDir(), "engine")
+	if err := os.WriteFile(counting, []byte("#!/bin/sh\necho \"$1\" >> '"+calls+"'\nexec '"+f.bin+"' \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The pull request moves on, and names of the form of an ID stand for
+	// its new commit.
+	f.run(f.repo, "git", "checkout", "-q", "hook")
+	f.commit(map[string]string{"hook.sh": `echo changed >> "$TFBRAID_TEST_RAN"` + "\n"})
+	f.run(f.repo, "git", "checkout", "-q", "main")
+	name := strings.Repeat("0123456789abcdef", 4)
+	f.run(f.repo, "git", "tag", name, "hook")
+	f.run(f.repo, "git", "tag", "-a", "-m", "annotated", "v1", "hook")
+	tagObject := strings.TrimSpace(f.run(f.repo, "git", "rev-parse", "refs/tags/v1"))
+	for what, head := range map[string]string{"a tag whose name has the form of an ID": name, "the ID of an annotated tag": tagObject} {
+		opt := f.approved(planned)
+		opt.Head, opt.Engine = head, counting
+		rep, err := Apply(ctx, opt)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		f.planChanged(rep, ran())
+		if rep.Transaction != nil || rep.HeadSHA != "" || len(rep.Findings) != 1 {
+			t.Errorf("%s: %+v", what, rep)
+		}
+		if data, _ := os.ReadFile(calls); len(data) != 0 {
+			t.Fatalf("%s: an engine was started for a head that is no commit ID: %s", what, strings.Join(strings.Fields(string(data)), " "))
+		}
+	}
+	// The same where the plan resolves the head for use: that answer counts,
+	// should a tag of the name appear after the apply was let in.
+	opt := f.approved(planned)
+	opt.Head, opt.Engine, opt.exactHead = name, counting, true
+	p, err := prepare(ctx, opt.PlanOptions, t.TempDir(), "apply")
+	if err != nil || p.rep.Result != report.Blocked || len(p.rep.Findings) != 1 || p.rep.Findings[0].Code != "PLAN_CHANGED" || p.rep.HeadSHA != "" {
+		t.Errorf("the plan of a head that is a name: %+v, %v", p.rep, err)
+	}
+	if data, _ := os.ReadFile(calls); len(data) != 0 {
+		t.Errorf("an engine was started: %s", data)
+	}
+}
+
+// An ID stands for the object that has it. A clone can hold refs/replace,
+// which make git read another object under an ID: tfbraid does not follow
+// them, so the commit that was approved is the commit that is planned.
+func TestApprovalIgnoresReplacedObjects(t *testing.T) {
+	f, ran := hookFixture(t)
+	planned := f.plan("hook", f.c)
+	approved := f.sha("hook")
+	f.run(f.repo, "git", "checkout", "-q", "-b", "other", "hook")
+	f.commit(map[string]string{"hook.sh": `echo changed >> "$TFBRAID_TEST_RAN"` + "\n"})
+	f.run(f.repo, "git", "checkout", "-q", "main")
+	f.run(f.repo, "git", "replace", approved, f.sha("other"))
+	if rep := f.apply(f.approved(planned)); rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || ran() != "approved" || rep.HeadSHA != approved {
+		t.Errorf("%+v, ran %q", rep, ran())
 	}
 }
 
@@ -415,4 +514,44 @@ provider "registry.terraform.io/hashicorp/null" {
 	if len(slices.Compact(digests)) != 7 {
 		t.Errorf("digests of different content are the same: %v", digests)
 	}
+}
+
+// A rollback and the repair of reconcile run the code of the base branch,
+// which is trusted, and take no commit from outside of it: their digest
+// covers no tree, and holds when the base branch moves on between the plan
+// and its approval.
+func TestDigestWithoutATreeHoldsWhenTheBaseMovesOn(t *testing.T) {
+	actor := registry.Actor{Kind: "agent", Name: "test"}
+	t.Run("rollback", func(t *testing.T) {
+		f := newApplyFixture(t)
+		id := f.apply(f.options("d")).Transaction.ID
+		opt := f.rollbackOptions(id)
+		opt.AutoApprove = false
+		planned := f.rollback(opt)
+		if planned.Result != report.Blocked || planned.Transaction == nil || writes(planned) != "d update diff" {
+			t.Fatalf("%+v %+v", planned, planned.Findings)
+		}
+		f.commit(map[string]string{"notes.md": "the base branch moves on\n"})
+		opt.Digest = planned.Transaction.PlanDigest
+		if rep := f.rollback(opt); rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || rep.Transaction.PlanDigest != opt.Digest {
+			t.Errorf("%+v %+v", rep, rep.Findings)
+		}
+	})
+	t.Run("repair", func(t *testing.T) {
+		f := newApplyFixture(t)
+		// The base branch wants another e than the resources have.
+		f.commit(map[string]string{"e.tf": `resource "terraform_data" "e" { input = "e9" }`})
+		planned := f.reconcile(ReconcileOptions{Engine: f.bin, Apply: true, Actor: actor})
+		if planned.Result != report.Blocked || planned.Transaction == nil || planned.Transaction.Kind != "repair" {
+			t.Fatalf("%+v %+v", planned, planned.Findings)
+		}
+		f.commit(map[string]string{"notes.md": "the base branch moves on\n"})
+		rep := f.reconcile(ReconcileOptions{Engine: f.bin, Apply: true, Actor: actor, Digest: planned.Transaction.PlanDigest})
+		if rep.Result != report.OK || rep.Transaction == nil || rep.Transaction.Status != "LANDED" || rep.Transaction.PlanDigest != planned.Transaction.PlanDigest {
+			t.Errorf("%+v %+v", rep, rep.Findings)
+		}
+		if got := f.state(); !strings.Contains(got, "e=e9") {
+			t.Errorf("state: %s", got)
+		}
+	})
 }

@@ -106,7 +106,9 @@ func (c *Commit) files(ctx context.Context, at string, want func(name string) bo
 // git runs a git command in dir and returns what it prints.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "LC_ALL=C") // the message below is matched
+	// The message below is matched. And an ID stands for the object that has
+	// it: refs/replace of the clone do not count.
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_NO_REPLACE_OBJECTS=1")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

@@ -251,6 +251,18 @@ git commit -q -a -m change`)
 			t.Errorf("apply %v planned:\n%s", head, stderr.String())
 		}
 	}
+	// The refusal comes before the coordinator is opened: a place that does
+	// not exist yet is not made, and no key is asked of it.
+	fresh := filepath.Join(t.TempDir(), "fresh.db")
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(context.Background(), []string{"apply", "-dir", dir, "-base", "main", "-head", "pr", "-digest", planned.Transaction.PlanDigest,
+		"-pr", "o/r#1", "-coordinator", "sqlite:" + fresh}, &stdout, &stderr); code != 3 || !strings.Contains(stdout.String(), "PLAN_CHANGED") {
+		t.Errorf("exit code %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
+		t.Errorf("the coordinator was opened for an apply that was refused for its head: %v", err)
+	}
 	if got := tfbraid(exitOK, append(planned.ApplyCommand[1:], "-dir", dir, "-base", "main", "-pr", "o/r#1", "-actor", "agent:test")...); !strings.Contains(got, "is COMMITTED") {
 		t.Errorf("apply: %s", got)
 	}

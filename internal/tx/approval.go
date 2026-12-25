@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -69,28 +70,56 @@ func planDigest(key []byte, writes []discover.Write, more bound) string {
 // commitID is the full ID of a commit, as git prints it: SHA-1 or SHA-256.
 var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
-// unnamedCommit refuses an apply on the approval of a digest whose head is
-// not given as the full ID of a commit. A digest is the approval of one
-// commit: under a name that can move, such as a branch, HEAD, or the ref of a
-// pull request, another commit can stand by now, and its providers and
+// approvesACommit reports whether the apply is on the approval of a digest,
+// which is the approval of one commit. With AutoApprove nobody approved a
+// commit, and whatever the head stands for is applied.
+func (opt ApplyOptions) approvesACommit() bool { return opt.Digest != "" && !opt.AutoApprove }
+
+// RefuseHead answers an apply on the approval of a digest whose head is not
+// the commit itself, and reports whether it did. A digest is the approval of
+// one commit: under a name that can move, such as a branch, HEAD, or the ref
+// of a pull request, another commit can stand by now, and its providers and
 // external programs would run for the plan, with the credentials of an apply,
-// before the digest could say that the plan is another one. So this is asked
-// before anything is staged and before any engine starts. With AutoApprove
-// nobody approved a commit, and whatever the name stands for is applied.
+// before the digest could say that the plan is another one.
 //
-// The finding does not repeat what was given, and names no commit: the one
-// that the name stands for now is exactly what must not be taken for the
-// approved one.
-func (opt ApplyOptions) unnamedCommit() *report.Finding {
-	if opt.AutoApprove || opt.Digest == "" || commitID.MatchString(opt.Head) {
-		return nil
+// The head has to have the form of a full ID, and git has to resolve it to
+// that very ID. The form alone is not enough: in a repository of SHA-1, 64
+// hexadecimal digits are a name that a tag or a branch can have, and the ID
+// of an annotated tag stands for the commit that the tag points to.
+//
+// It reads nothing but the repository, and changes nothing. A command asks
+// it before it reads the configuration of the base commit and before it
+// opens the coordinator; Apply asks it first of all; and the plan asks once
+// more where it resolves the head for use (exactHead), which is the answer
+// that counts. A head that git cannot resolve is left to the plan, which
+// ends with the error of git.
+func (opt ApplyOptions) RefuseHead(ctx context.Context) (report.Report, bool) {
+	if !opt.approvesACommit() {
+		return report.Report{}, false
 	}
-	return &report.Finding{
+	refused := !commitID.MatchString(opt.Head)
+	if !refused {
+		resolved, err := git(ctx, opt.Dir, "rev-parse", "--verify", opt.Head+"^{commit}")
+		refused = err == nil && resolved != opt.Head
+	}
+	if !refused {
+		return report.Report{}, false
+	}
+	rep := report.New("apply", opt.now())
+	rep.Result, rep.Findings = report.Blocked, []report.Finding{unnamedCommit()}
+	return rep, true
+}
+
+// unnamedCommit is the finding of an apply that RefuseHead answers. It does
+// not repeat what was given, and names no commit: the one that the name
+// stands for now is exactly what must not be taken for the approved one.
+func unnamedCommit() report.Finding {
+	return report.Finding{
 		Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}},
-		Message: "An approval is of a plan and of the commit that it was made of, and the head of this apply is not given as a commit: " +
-			"it is a branch or another name, which can stand for another commit by now, or an ID that is not written out. " +
-			"Nothing was planned, and nothing of the change ran. " +
-			"Give -head the commit of the approved plan with all 40 or 64 digits of its ID: the report of the plan has it as head_sha, " +
+		Message: "An approval is of a plan and of the commit that it was made of, and the head of this apply is not given as that commit: " +
+			"it is a branch, a tag, or another name, which can stand for another commit by now, or an ID that is not written out, " +
+			"or the ID of something that is no commit. Nothing was planned, and nothing of the change ran. " +
+			"Give -head the ID of the commit of the approved plan, whole: the report of the plan has it as head_sha, " +
 			"and the comment of the plan shows it beside the digest. -auto-approve, which approves no plan, takes any name.",
 	}
 }

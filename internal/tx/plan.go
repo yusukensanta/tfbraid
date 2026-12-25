@@ -72,6 +72,9 @@ type PlanOptions struct {
 	// configuration with the change (DESIGN.md 13.8). The check that the base
 	// branch is as new as the log goes by this commit (13.1).
 	branch baseBranch
+	// exactHead says that Head is the approval of one commit, and has to be
+	// the ID that git resolves it to (ApplyOptions.RefuseHead).
+	exactHead bool
 	// repair are the addresses that reconcile applies the base branch to
 	// (DESIGN.md 13.9, step 4). Base and Head are then the same commit, and
 	// the plans of both change these addresses alike: they belong to the
@@ -288,6 +291,14 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	if rep.HeadSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Head+"^{commit}"); err != nil {
 		return p, err
+	}
+	if opt.exactHead && rep.HeadSHA != opt.Head {
+		// This is the resolution that the plan is made of, so it is the one
+		// that has to give the approved ID: a tag of the name of an ID can
+		// have appeared since the apply was let in. Nothing of the commit
+		// was read yet, and the report does not name it.
+		rep.Result, rep.BaseSHA, rep.HeadSHA, rep.Findings = report.Blocked, "", "", []report.Finding{unnamedCommit()}
+		return p, nil
 	}
 	// The content that an approval of this plan is an approval of (13.2).
 	// Where the head is the base branch itself, or a commit that tfbraid made

@@ -75,12 +75,12 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	if opt.Poll == 0 {
 		opt.Poll = 5 * time.Second
 	}
-	// Before anything is read, staged, or run.
-	if f := opt.unnamedCommit(); f != nil {
-		rep := report.New("apply", opt.now())
-		rep.Result, rep.Findings = report.Blocked, []report.Finding{*f}
+	// Before anything but the repository is read, and before anything is
+	// staged or run.
+	if rep, refused := opt.RefuseHead(ctx); refused {
 		return rep, nil
 	}
+	opt.exactHead = opt.approvesACommit()
 	m := opt.measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
 	if err != nil {

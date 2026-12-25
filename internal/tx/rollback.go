@@ -916,7 +916,8 @@ func revertTarget(ctx context.Context, repo, base string, x registry.Tx, asIs bo
 // change and base disagree. Which commit follows which in the history does
 // not count: the change is what differs between the two.
 func mergeOnto(ctx context.Context, repo, base, from, to string) (tree string, conflicts []string, err error) {
-	out, err := git(ctx, repo, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base="+from, base, to)
+	// The attributes of the merge are those of the base, as in mergedTree.
+	out, err := gitWith(ctx, repo, attributesOf(base), "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base="+from, base, to)
 	// The tree comes first, then the files with conflicts, each ended by NUL.
 	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
 	// Status 1 is a conflict only if git still printed a tree: see mergedTree.
@@ -941,7 +942,7 @@ type objects struct {
 
 func (o objects) run(ctx context.Context, input string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", o.repo}, args...)...)
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(slices.Concat(os.Environ(), gitEnv),
 		"GIT_AUTHOR_NAME=tfbraid", "GIT_AUTHOR_EMAIL=noreply@tfbraid.invalid", "GIT_AUTHOR_DATE="+o.date,
 		"GIT_COMMITTER_NAME=tfbraid", "GIT_COMMITTER_EMAIL=noreply@tfbraid.invalid", "GIT_COMMITTER_DATE="+o.date)
 	cmd.Stdin = strings.NewReader(input)

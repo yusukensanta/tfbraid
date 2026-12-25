@@ -379,6 +379,11 @@ is refused, because it can stand for another commit by now.`, stdout, stderr)
 		if opt.Digest == "" && !opt.AutoApprove {
 			return report.Report{}, errors.New("give the approved plan with -digest, or -auto-approve")
 		}
+		// Before the configuration of the base commit is read and before
+		// the coordinator is opened, which can create a file or a key.
+		if rep, refused := opt.RefuseHead(ctx); refused {
+			return rep, nil
+		}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return report.Report{}, err
 		}
