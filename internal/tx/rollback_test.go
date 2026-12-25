@@ -408,8 +408,8 @@ func TestReserveOverAndStart(t *testing.T) {
 	}
 	opt := RollbackOptions{Coordinator: c, Registry: limits, Now: func() time.Time { return now }}
 	store(next)
-	held := &holder{opt: opt.apply(), id: "RB"}
-	if err := held.load(ctx); err != nil {
+	held, err := holderOf(opt.apply(), next, "RB")
+	if err != nil {
 		t.Fatal(err)
 	}
 	took, err := opt.start(held, "X")
@@ -429,8 +429,7 @@ func TestReserveOverAndStart(t *testing.T) {
 	late := func() time.Time { return now.Add(limits.Lease + time.Minute) }
 	store(next)
 	opt.Now = late
-	held = &holder{opt: opt.apply(), id: "RB"}
-	if err := held.load(ctx); err != nil {
+	if held, err = holderOf(opt.apply(), next, "RB"); err != nil {
 		t.Fatal(err)
 	}
 	store(registry.Expire(next, late()))

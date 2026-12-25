@@ -31,36 +31,50 @@ func TestLateRetryIsRefused(t *testing.T) {
 		ID: newID(now), Kind: "change", Actor: registry.Actor{Kind: "human", Name: "x"},
 		Claims: []footprint.Claim{{Key: footprint.Addr("terraform_data.a"), Mode: footprint.Write}},
 	}
-	// reserve returns the process that holds the transaction from then on.
-	reserve := func() *holder {
+	// reserve retries the transaction and returns the registry that the
+	// reservation stored, which is all that a process knows of it.
+	reserve := func() registry.Registry {
 		t.Helper()
 		var d registry.Decision
-		_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
-			next, dec, err := registry.Reserve(reg, tx, false, now, ropt)
+		reserved, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+			// A retry, planned after the attempt that the registry shows.
+			again := tx
+			if old, ok := reg.Find(tx.ID); ok {
+				again.Continues = old.Epoch
+			}
+			next, dec, err := registry.Reserve(reg, again, false, now, ropt)
 			d = dec
 			return next, err
 		})
 		if err != nil || d.Outcome != registry.Granted {
 			t.Fatalf("reserve: %v %v", d, err)
 		}
-		h := &holder{id: tx.ID, opt: ApplyOptions{
+		return reserved
+	}
+	hold := func(reserved registry.Registry) *holder {
+		t.Helper()
+		h, err := holderOf(ApplyOptions{
 			PlanOptions: PlanOptions{Coordinator: c, Now: func() time.Time { return now }},
 			Registry:    ropt,
-		}}
-		if err := h.load(ctx); err != nil {
+		}, reserved, tx.ID)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return h
 	}
 
 	// The first try fails part way.
-	if err := reserve().advance(registry.Applying, registry.Partial); err != nil {
+	if err := hold(reserve()).advance(registry.Applying, registry.Partial); err != nil {
 		t.Fatal(err)
 	}
-	// A retries and pauses for longer than its lease. B retries and starts.
-	a := reserve()
+	// A retries and pauses for longer than its lease, right after its
+	// reservation. B retries and starts. Only then does A go on: what it holds
+	// is the epoch of its own reservation, not the one that the registry has
+	// by now, which is B's.
+	mine := reserve()
 	now = now.Add(ropt.Lease + time.Minute)
-	b := reserve()
+	b := hold(reserve())
+	a := hold(mine)
 	if a.epoch == b.epoch {
 		t.Fatalf("both retries have epoch %d", a.epoch)
 	}

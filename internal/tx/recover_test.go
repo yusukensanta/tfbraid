@@ -1272,7 +1272,9 @@ func TestFinishIsBoundToTheEpoch(t *testing.T) {
 		seen := now("F")
 		// A retry reserves it again, at a new epoch, and commits.
 		retried := update("F", func(reg registry.Registry) (registry.Registry, error) {
-			reg, d, err := registry.Reserve(reg, seen, false, late, ropt)
+			again := seen
+			again.Continues = seen.Epoch // planned after the attempt that recover ended
+			reg, d, err := registry.Reserve(reg, again, false, late, ropt)
 			if err != nil || d.Outcome != registry.Granted {
 				t.Fatalf("reserve again: %+v, %v", d, err)
 			}

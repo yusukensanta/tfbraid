@@ -96,6 +96,13 @@ type Tx struct {
 	ReleasedSeq  int64     `json:"released_seq,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
+
+	// Continues is said to Reserve and never stored. A reservation under the
+	// ID of a PARTIAL transaction is a retry, and its plan must have been made
+	// after the attempt that left the transaction PARTIAL ended: Continues is
+	// the epoch of that attempt, as the planner saw it before it read the
+	// state. Zero says that the plan is no retry of any attempt.
+	Continues int64 `json:"-"`
 }
 
 // Ticket is a waiting transaction's place in the queue.
@@ -203,12 +210,20 @@ func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Regis
 	reg = Expire(reg, now)
 
 	prev := reg.index(tx.ID)
+	// outdated: the plan was made before the attempt that it would continue
+	// had ended, or after another one. That attempt changed the state since,
+	// and nothing else makes the plan stale, because a transaction is never
+	// in its own way.
+	outdated := false
+	continues := tx.Continues
+	tx.Continues = 0
 	tx.Epoch, tx.CreatedAt, tx.Dirty = 1, now, false
 	if prev >= 0 {
 		old := reg.Txs[prev]
 		if old.Status != Partial {
 			return reg, Decision{}, fmt.Errorf("reserve %s in %s: %w", tx.ID, old.Status, ErrTransition)
 		}
+		outdated = continues != old.Epoch
 		tx.Epoch, tx.CreatedAt, tx.Dirty = old.Epoch+1, old.CreatedAt, true
 		tx.Claims = slices.Concat(tx.Claims, old.Claims)
 	}
@@ -249,7 +264,7 @@ func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Regis
 			reg = reg.withTicket(tx, now, opt)
 		}
 		return reg, Decision{Outcome: Blocked, Blockers: blockers}, nil
-	case len(landed) > 0 || tx.SnapshotSeq < reg.Floor:
+	case len(landed) > 0 || tx.SnapshotSeq < reg.Floor || outdated:
 		if queue {
 			reg = reg.withTicket(tx, now, opt) // keep the place while planning again
 		}

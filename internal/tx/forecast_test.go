@@ -307,7 +307,12 @@ func TestForecastOfARetry(t *testing.T) {
 	asked := func(at time.Time, pr string, addresses ...string) (registry.Outcome, []string) {
 		t.Helper()
 		before := must(json.Marshal(reg))
-		d, err := PlanOptions{PRRef: pr, Now: func() time.Time { return at }}.wouldReserve(reg, change("NEW", pr, addresses...))
+		// The plan was made after the attempt that the registry shows.
+		var after attemptOf
+		if old, ok := reg.Find(partialOf(reg, pr)); ok {
+			after = attemptOf{id: old.ID, epoch: old.Epoch}
+		}
+		d, err := PlanOptions{PRRef: pr, Now: func() time.Time { return at }}.wouldReserve(reg, change("NEW", pr, addresses...), after)
 		if err != nil {
 			t.Fatalf("%s %v: %v", pr, addresses, err)
 		}

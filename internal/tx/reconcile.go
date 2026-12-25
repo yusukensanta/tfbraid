@@ -900,13 +900,14 @@ func refreshDigest(addresses []string) string {
 func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *reconcileWorkspace, addresses []string) (refused map[string][]report.TxRef, err error) {
 	c, logf := opt.Coordinator, plan.logf
 	refused = map[string][]report.TxRef{}
+	var reserved registry.Registry
 	for {
 		w.tx.Claims, w.tx.PlanDigest = nil, refreshDigest(addresses)
 		for _, a := range addresses {
 			w.tx.Claims = append(w.tx.Claims, footprint.Claim{Key: footprint.Addr(a), Mode: footprint.Write, Reason: "reconcile: the state differs from the real object"})
 		}
 		var decision registry.Decision
-		_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		reserved, err = coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
 			now := plan.now() // one reading of the clock for both, as in apply
 			next, d, err := registry.Reserve(reg, w.tx, false, now, opt.Registry)
 			decision = d
@@ -942,8 +943,8 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 	}
 	w.reserved = true
 
-	held := &holder{opt: ApplyOptions{PlanOptions: plan, Registry: opt.Registry}, id: w.tx.ID}
-	if err := held.load(ctx); err != nil {
+	held, err := holderOf(ApplyOptions{PlanOptions: plan, Registry: opt.Registry}, reserved, w.tx.ID)
+	if err != nil {
 		return refused, err
 	}
 	stop := held.keepAlive()

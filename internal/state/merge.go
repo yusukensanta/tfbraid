@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 )
 
 // ForeignWriteError means that instances which a transaction wrote were also
@@ -96,7 +98,7 @@ func parse(data []byte) (*file, error) {
 			if k := bytes.TrimSpace(key.IndexKey); len(k) > 0 && string(k) != "null" {
 				var s string
 				if json.Unmarshal(k, &s) == nil {
-					address += fmt.Sprintf("[%q]", s) // as the engines write it
+					address += "[" + footprint.InstanceKey(s) + "]"
 				} else {
 					address += "[" + string(k) + "]"
 				}
