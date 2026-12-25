@@ -155,7 +155,7 @@ func TestReportsFollowTheSchema(t *testing.T) {
 	for name, r := range map[string]Report{
 		"empty": New("plan", now), "blocked": blocked(), "failed": Failed("plan", now, errors.New("boom")), "note": note,
 		"reconciled": reconciled(), "dry run that found nothing": dry, "repair planned": repaired(),
-		"rolled back": rolledBack(), "rollback refused": refusedRollback(),
+		"rolled back": rolledBack(), "rollback refused": refusedRollback(), "stale base": staleBase(),
 	} {
 		if docs[name], err = json.Marshal(r); err != nil {
 			t.Fatal(err)
@@ -169,6 +169,20 @@ func TestReportsFollowTheSchema(t *testing.T) {
 	if !strings.Contains(string(docs["note"]), `"next_actions":[]`) {
 		t.Errorf("a finding without next actions: %s", docs["note"])
 	}
+}
+
+// staleBase is the report of an apply whose base commit is older than two
+// transactions that have landed: nothing was planned.
+func staleBase() Report {
+	r := New("apply", now)
+	r.Result = Blocked
+	r.BaseSHA, r.HeadSHA = "5a1c3e7f9b2d4f6081a3c5e7f9b1d3f507294b6d", "c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70"
+	r.Findings = []Finding{{
+		Code: "STALE_BASE", Blocking: true, Message: "The base commit is older.",
+		ConflictsWith: []TxRef{{Tx: "01KD4M2Y1F5G8H0J3K6M9P2R4S", Status: "LANDED", PRRef: "o/r#41"}, {Tx: "01KD4M5Z8Q0V6T3N2B7C9XHJRW", Status: "LANDED"}},
+		NextActions:   []Action{{Action: "fetch", Command: []string{"git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"}}},
+	}}
+	return r
 }
 
 // refusedRollback is the report of a rollback that nothing was done for.
@@ -360,6 +374,16 @@ func TestMarkdown(t *testing.T) {
 	}
 	if strings.Contains(refused, "Of the 0 resources") || strings.Contains(refused, "No changes to apply") {
 		t.Error(refused)
+	}
+	// The transactions that a base commit lacks have landed: nobody holds
+	// anything, and nothing was planned.
+	stale := staleBase().Markdown()
+	if want := "### tfbraid apply: blocked\n\n\n**Blocked: STALE_BASE.** The base commit is older.\n" +
+		"- transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (LANDED) of `o/r#41`\n- transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (LANDED)\n\nWhat can be done: fetch.\n"; !strings.HasSuffix(stale, want) {
+		t.Errorf("missing %q in:\n%s", want, stale)
+	}
+	if strings.Contains(stale, "held by") || strings.Contains(stale, "No changes to apply") {
+		t.Error(stale)
 	}
 	took := New("rollback", now)
 	took.Rollback = &Rollback{Reverts: "T1", TookOver: true, Compared: true, Restored: 1}

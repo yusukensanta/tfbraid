@@ -228,6 +228,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 	defer removeWorkspace(tmp, logf)
 	apply.Base, apply.Head = target.base, target.head
+	// The commits of the plan can be made for it. Whether the base branch is
+	// as new as the log is asked of the commit that they were made from.
+	apply.branch = baseBranch{name: opt.Base, sha: target.recordedBase}
 	made := m.during(&m.a.Planning)
 	p, err := prepare(ctx, apply.PlanOptions, tmp, "rollback")
 	made()

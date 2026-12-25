@@ -308,8 +308,11 @@ func (r Report) Markdown() string {
 		}
 		for _, c := range f.ConflictsWith {
 			held := "held by "
-			if f.Code == "DEPENDENT_TX" {
+			switch f.Code {
+			case "DEPENDENT_TX":
 				held = "" // it built on what was written, and may have ended
+			case "STALE_BASE":
+				held = "" // it has landed, and the base commit is from before
 			}
 			fmt.Fprintf(&b, "- %stransaction %s (%s)", held, code(c.Tx), c.Status)
 			if c.PRRef != "" {

@@ -24,7 +24,9 @@ import (
 // LandOptions says which transaction to land.
 type LandOptions struct {
 	// Dir is the initialized root module, checked out at the base branch after
-	// the change was merged. Outputs are settled with its configuration.
+	// the change was merged. Outputs are settled with its configuration, and
+	// the commit that is checked out is recorded as the one that has the
+	// change.
 	Dir         string
 	Engine      string
 	Coordinator coord.Coordinator
@@ -91,6 +93,9 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	default:
 		return rep, fmt.Errorf("transaction %s is %s: only a committed or partial transaction can land", tx.ID, tx.Status)
 	}
+	// Read before the outputs are settled: the commit whose configuration
+	// they are settled with.
+	commit := opt.landedCommit(ctx, tx)
 	if !opt.SkipOutputs {
 		if err := opt.settle(ctx, tx); err != nil {
 			return rep, fmt.Errorf("settle outputs (-skip-outputs lands without): %w", err)
@@ -102,13 +107,41 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		if now, ok := reg.Find(tx.ID); !ok || now.Status == registry.Landed {
 			return reg, nil
 		}
-		return registry.Advance(reg, tx.ID, tx.Epoch, registry.Landed, opt.plan().now(), registry.DefaultOptions())
+		return registry.Land(reg, tx.ID, tx.Epoch, commit, opt.plan().now(), registry.DefaultOptions())
 	})
 	if err != nil {
 		return rep, err
 	}
 	rep.Transaction.Status = string(registry.Landed)
 	return rep, nil
+}
+
+// landedCommit returns the commit of the base branch that has the change of
+// tx, for the registry to record: from then on a plan is refused on a base
+// commit that does not contain it (DESIGN.md 13.1, "Snapshot order").
+//
+// A landing runs in a checkout of the base branch after the merge, so the
+// commit is the one that is checked out. That it has the change is not
+// checked (13.7, "Landing"). A repair applied a commit of the base branch,
+// and that is the one, wherever its landing runs.
+//
+// Without a checkout to ask, the landing records none, with a warning: it
+// releases what the transaction holds all the same, and no plan can be
+// checked against it.
+func (opt LandOptions) landedCommit(ctx context.Context, tx registry.Tx) string {
+	if tx.Kind == "repair" && fullSHA(tx.BaseSHA) {
+		return tx.BaseSHA
+	}
+	commit := ""
+	if opt.Dir != "" {
+		commit, _ = git(ctx, opt.Dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	}
+	if !fullSHA(commit) {
+		opt.plan().logf("warning: %s is no checkout of a git repository, so the landing records no commit of the base branch: "+
+			"a plan on a base commit from before this landing cannot be refused for it", cmpOr(opt.Dir, "the directory"))
+		return ""
+	}
+	return commit
 }
 
 // landedWindow is how far back a landing by pull request looks in the history.

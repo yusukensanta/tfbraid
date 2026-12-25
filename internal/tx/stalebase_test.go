@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,43 +22,28 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
-// The tests of this file ask whether the problem of issue 85 is real: a plan
-// reads the log position, then the base commit, then the state (DESIGN.md
-// 13.1, "Snapshot order"), and the base commit is whatever the name given as
-// -base stands for in the local clone. Nothing fetches. In CI that name is
-// origin/main, which is as old as the checkout of the job. So a transaction A
-// can have landed, with its change merged on the remote, while an apply of a
-// pull request B still plans on the base branch from before the merge. The log
-// position is new and A is not concurrent any more, the state has what A
-// wrote, and both the base and the head of B's plan lack it.
+// The tests of this file are about a base commit that is older than a landing
+// (issue 85): a plan reads the log position, then the base commit, then the
+// state (DESIGN.md 13.1, "Snapshot order"), and the base commit is whatever
+// the name given as -base stands for in the local clone. tfbraid does not
+// fetch. In CI that name is origin/main, which is as old as the checkout of
+// the job. So a transaction A can have landed, with its change merged on the
+// remote, while an apply of a pull request B still plans on the base branch
+// from before the merge. The log position is new and A is not concurrent any
+// more, the state has what A wrote, and both the base and the head of B's
+// plan lack it: planned like that, B would undo the change of A, with the
+// result ok and no finding.
 //
 // The other tests of this package use the local branch main as the base,
 // which the merge moves, so they show the good case only
 // (TestApplyWaitsAndPlansAgain). Here the base is origin/main in a clone that
 // is not fetched after the merge.
 //
-// Each case asserts what the design asks for: the landed change of A is in
-// the state after the apply of B, with the change of B on top of it, or the
-// apply is refused and tells the user to rebase or to fetch. Where the code
-// does not do that, the test is skipped with what it observed, so that the
-// suite stays green while the issue is open. Set TFBRAID_SHOW_ISSUE_85 to make
-// these cases fail. Every case also runs with a clone that was fetched: that
-// one must pass, and shows that the scene and the expectation are right.
-
-// showIssue85 is the environment variable that turns the cases in which the
-// code does not hold what the design asks for from skipped into failed.
-const showIssue85 = "TFBRAID_SHOW_ISSUE_85"
-
-// issue85 ends a test in which the stale base did harm: skipped while the
-// issue is open, failed if the variable asks for it.
-func issue85(t *testing.T, seen string, wrong []string) {
-	t.Helper()
-	text := "issue 85: " + strings.Join(wrong, "; ") + ".\nObserved: " + seen
-	if os.Getenv(showIssue85) == "" {
-		t.Skipf("%s\n(set %s=1 to make this a failure)", text, showIssue85)
-	}
-	t.Fatal(text)
-}
+// Each case runs twice. In a clone that was not fetched, the plan and the
+// apply of B are refused with STALE_BASE, which names A and the fetch that
+// helps, and the state keeps what A landed. In a clone that was fetched, the
+// change of B is applied on top of that of A, or refused because it does not
+// merge. landed_test.go has the check without an engine.
 
 // staleCase is two pull requests on one base branch. A is applied, merged, and
 // landed first; B is applied after it.
@@ -146,7 +132,8 @@ func staleCases() []staleCase {
 // which pull requests are written and merged, and the checkout of a job, in
 // which applies run with -base origin/main. All clones use one state.
 type staleFixture struct {
-	t *testing.T
+	t  *testing.T
+	sc staleCase
 	// dev is where branches are made, merged, and pushed, and where a
 	// transaction lands: it is at the base branch after the merge. ci is the
 	// checkout that applies run in. It is not fetched unless a test does it.
@@ -160,7 +147,7 @@ type staleFixture struct {
 
 func newStaleFixture(t *testing.T, sc staleCase) *staleFixture {
 	t.Helper()
-	f := &staleFixture{t: t, stateFile: filepath.Join(t.TempDir(), "shared.tfstate"), remote: filepath.Join(t.TempDir(), "remote.git")}
+	f := &staleFixture{t: t, sc: sc, stateFile: filepath.Join(t.TempDir(), "shared.tfstate"), remote: filepath.Join(t.TempDir(), "remote.git")}
 	files := map[string]string{
 		"backend.tf": "terraform {\n  backend \"local\" {\n    path = " + strconv.Quote(filepath.ToSlash(f.stateFile)) + "\n  }\n}\n",
 	}
@@ -308,64 +295,79 @@ func observed(rep report.Report, state string) string {
 }
 
 // judge compares what the apply of B did with what the design asks for when A
-// has landed. With a base that was fetched, a difference is a failure of the
-// test; with a stale base it is issue 85.
-func (f *staleFixture) judge(sc staleCase, rep report.Report, fetched, digest bool) {
+// has landed: first is the report of the apply of A.
+//
+// On a base that was fetched, the change of B is applied on top of that of A,
+// or refused with MERGE_CONFLICT where it does not merge into the base branch
+// that has A. On a base that was not, nothing is planned: the apply is
+// refused with STALE_BASE, and so is a plan in the same checkout.
+func (f *staleFixture) judge(sc staleCase, rep, first report.Report, fetched bool) {
 	f.t.Helper()
 	got := f.state()
-	base := "the remote has"
-	if rep.BaseSHA != f.remoteMain() {
-		base = "the remote has A merged, in"
-	}
-	seen := fmt.Sprintf("%s; planned on base %.7s, %s %.7s", observed(rep, got), rep.BaseSHA, base, f.remoteMain())
+	seen := fmt.Sprintf("%s; planned on base %.7s, the remote is at %.7s", observed(rep, got), rep.BaseSHA, f.remoteMain())
 	f.t.Log(seen)
-
-	var wrong []string
-	switch rep.Result {
-	case report.OK:
-		switch {
-		case !strings.Contains(got, sc.kept):
-			// Whether the report has the undoing as a write, and under which
-			// origin, is in what was observed.
-			wrong = append(wrong, "the landed change of A is undone in the shared state, and the result is ok with no finding that says so")
-		case sc.merged == "":
-			wrong = append(wrong, "the change was applied, although it does not merge into the base branch that has A: "+
-				"the design asks for MERGE_CONFLICT with rebase as the next action")
+	if !fetched {
+		f.refusedAsStale("apply", rep, first)
+		planned, err := Plan(ctx, f.options("pr-b").PlanOptions)
+		if err != nil {
+			f.t.Fatalf("plan of B: %v", err)
 		}
-		if sc.merged != "" && got != sc.merged {
-			wrong = append(wrong, fmt.Sprintf("the state is not what the change gives on the base branch that has A, which is [%s]", sc.merged))
-		}
-	case report.Blocked:
-		if got != sc.landed {
-			wrong = append(wrong, fmt.Sprintf("the apply was refused, but the state changed from [%s]", sc.landed))
-		}
-		if !saysWhatToDo(rep, digest) {
-			wrong = append(wrong, "the apply was refused without telling the user to rebase or to fetch")
-		}
-	default:
-		wrong = append(wrong, "the result is neither ok nor blocked")
+		f.refusedAsStale("plan", planned, first)
+		return
 	}
-	switch {
-	case len(wrong) == 0:
-	case fetched:
-		f.t.Fatalf("with a base branch that is up to date: %s.\nObserved: %s", strings.Join(wrong, "; "), seen)
-	default:
-		issue85(f.t, seen, wrong)
+	if rep.BaseSHA != f.remoteMain() {
+		f.t.Errorf("planned on base %s, and the clone was fetched: the remote is at %s", rep.BaseSHA, f.remoteMain())
+	}
+	if sc.merged == "" {
+		// The change does not merge into the base branch that has A.
+		if rep.Result != report.Blocked || len(rep.Findings) != 1 || rep.Findings[0].Code != "MERGE_CONFLICT" ||
+			rep.Findings[0].NextActions[0].Action != "rebase" || got != sc.landed {
+			f.t.Errorf("with a base branch that is up to date, want MERGE_CONFLICT with rebase and the state [%s]: %s", sc.landed, seen)
+		}
+		return
+	}
+	if rep.Result != report.OK || !strings.Contains(got, sc.kept) || got != sc.merged {
+		f.t.Errorf("with a base branch that is up to date, want the result ok and the state [%s]: %s", sc.merged, seen)
 	}
 }
 
-// saysWhatToDo reports whether a refused apply names a way out of a stale
-// base: rebase, or an action that fetches. PLAN_CHANGED with reapprove counts
-// when a digest was approved: the plan is shown again and nothing was done.
-func saysWhatToDo(rep report.Report, digest bool) bool {
-	for _, fd := range rep.Findings {
-		for _, a := range fd.NextActions {
-			if a.Action == "rebase" || strings.Contains(a.Action, "fetch") || digest && fd.Code == "PLAN_CHANGED" && a.Action == "reapprove" {
-				return true
-			}
+// refusedAsStale checks the report of a plan or an apply of B in a checkout
+// that was not fetched since A landed: blocked with STALE_BASE alone, which
+// names the transaction of A and the fetch of the base branch, with nothing
+// planned and the state as A left it.
+func (f *staleFixture) refusedAsStale(command string, rep, first report.Report) {
+	f.t.Helper()
+	sc, got := f.sc, f.state()
+	seen := observed(rep, got)
+	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 || rep.Findings[0].Code != "STALE_BASE" || !rep.Findings[0].Blocking {
+		f.t.Fatalf("%s on a base from before the landing of A, want blocked with STALE_BASE: %s", command, seen)
+	}
+	f.t.Logf("%s: %s", command, seen)
+	if got != sc.landed {
+		f.t.Errorf("%s was refused, but the state changed from [%s]: %s", command, sc.landed, seen)
+	}
+	if rep.Transaction != nil || len(rep.Writes) != 0 || len(rep.Footprint) != 0 {
+		f.t.Errorf("%s was refused, and something was planned on the stale base: %+v", command, rep)
+	}
+	if rep.BaseSHA != f.jobBase() || rep.BaseSHA == f.remoteMain() {
+		f.t.Errorf("%s: base %s, the checkout has %s and the remote %s", command, rep.BaseSHA, f.jobBase(), f.remoteMain())
+	}
+	fd := rep.Findings[0]
+	a := []report.TxRef{{Tx: first.Transaction.ID, Status: "LANDED", PRRef: "o/r#pr-a"}}
+	fetch := []report.Action{{Action: "fetch", Command: []string{"git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"}}}
+	if !reflect.DeepEqual(fd.ConflictsWith, a) || !reflect.DeepEqual(fd.NextActions, fetch) {
+		f.t.Errorf("%s: the finding names %+v and %+v, want %+v and %+v", command, fd.ConflictsWith, fd.NextActions, a, fetch)
+	}
+	// The registry holds nothing of B.
+	reg, _, err := f.c.Load(ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, tx := range reg.Txs {
+		if tx.PRRef == "o/r#pr-b" && tx.Status.Holds() {
+			f.t.Errorf("%s was refused, and %s holds as %s", command, tx.ID, tx.Status)
 		}
 	}
-	return false
 }
 
 func subtestName(parts ...string) string { return strings.Join(parts, ", ") }
@@ -386,7 +388,7 @@ func TestStaleBaseAfterLanding(t *testing.T) {
 				first := f.applyA(sc)
 				f.land(first, fetch)
 				rep := f.apply(f.options("pr-b"))
-				f.judge(sc, rep, fetch, false)
+				f.judge(sc, rep, first, fetch)
 			})
 		}
 	}
@@ -418,11 +420,11 @@ func (b *lockedBuffer) String() string {
 //
 // With digest, the plan of B is made first, as a reviewer sees it while A
 // holds its footprint, and the apply is approved by the digest of that plan
-// and not with AutoApprove.
-func (f *staleFixture) applyWaiting(sc staleCase, fetch, digest bool) report.Report {
+// and not with AutoApprove. It returns the reports of the applies of A and B.
+func (f *staleFixture) applyWaiting(sc staleCase, fetch, digest bool) (first, rep report.Report) {
 	t := f.t
 	t.Helper()
-	first := f.applyA(sc)
+	first = f.applyA(sc)
 	log := &lockedBuffer{}
 	opt := f.options("pr-b")
 	opt.Wait, opt.Log = 5*time.Minute, log
@@ -473,23 +475,24 @@ func (f *staleFixture) applyWaiting(sc staleCase, fetch, digest bool) report.Rep
 		}
 	}
 	f.land(first, fetch)
-	rep := result(<-done)
+	rep = result(<-done)
 	if rep.Transaction != nil && rep.Transaction.Status == "WAITING" {
 		t.Fatalf("the apply of B gave up waiting: %s\n%s", observed(rep, f.state()), log)
 	}
 	if !strings.Contains(log.String(), "landed meanwhile: planning again") {
 		t.Fatalf("the apply of B did not plan again after A landed: %s\n%s", observed(rep, f.state()), log)
 	}
-	if digest && rep.Transaction != nil {
-		// Whether PLAN_CHANGED can protect: only a plan with another digest is
-		// shown for approval again.
-		t.Logf("the plan that was made again after the wait has the approved digest: %t", rep.Transaction.PlanDigest == opt.Digest)
-	}
-	return rep
+	return first, rep
 }
 
 // The case of issue 85: an apply of B waits for A, A is merged on the remote
 // and lands, and B plans again in a checkout whose origin/main did not move.
+// tfbraid does not fetch while it waits, so the apply ends with STALE_BASE and
+// has to be run again in a checkout that is up to date.
+//
+// A digest that was approved while A was applied and not merged is the digest
+// of the plan on the stale base. It would be found again after the wait, so
+// it is no protection; the apply is refused before that plan is made.
 func TestStaleBaseAfterWaiting(t *testing.T) {
 	engineBinary(t)
 	variants := []struct {
@@ -508,8 +511,8 @@ func TestStaleBaseAfterWaiting(t *testing.T) {
 			t.Run(subtestName(sc.name, v.name), func(t *testing.T) {
 				t.Parallel()
 				f := newStaleFixture(t, sc)
-				rep := f.applyWaiting(sc, v.fetch, v.digest)
-				f.judge(sc, rep, v.fetch, v.digest)
+				first, rep := f.applyWaiting(sc, v.fetch, v.digest)
+				f.judge(sc, rep, first, v.fetch)
 			})
 		}
 	}
@@ -517,12 +520,13 @@ func TestStaleBaseAfterWaiting(t *testing.T) {
 
 // A digest that was approved before A was applied does not get as far as the
 // wait: the state has changed, so the plan has, and the apply answers
-// PLAN_CHANGED at once. The same holds for that digest after A has landed, in
-// a checkout that was not fetched. Nothing is applied either time.
+// PLAN_CHANGED at once. After A has landed, in a checkout that was not
+// fetched, the apply is refused for its base commit before any plan is made.
+// And with a fetch the plan is that of B on top of A, which nobody approved:
+// PLAN_CHANGED again. Nothing is applied any of the three times.
 //
-// This is the safe half of what issue 85 says about -digest. The other half
-// is in TestStaleBaseAfterWaiting: a digest that was approved while A was
-// applied and not merged is the digest of the plan on the stale base, too.
+// The other case of -digest is in TestStaleBaseAfterWaiting: a digest that
+// was approved while A was applied and not merged.
 func TestStaleBaseDigestFromBeforeTheOtherApply(t *testing.T) {
 	engineBinary(t)
 	var sc staleCase
@@ -540,19 +544,77 @@ func TestStaleBaseDigestFromBeforeTheOtherApply(t *testing.T) {
 	opt.AutoApprove, opt.Digest, opt.Wait = false, planned.Transaction.PlanDigest, 10*time.Second
 	first := f.applyA(sc)
 
-	refused := func(when string) {
+	changed := func(when string) {
 		t.Helper()
 		rep := f.apply(opt)
 		t.Logf("%s: %s", when, observed(rep, f.state()))
 		changed := slices.ContainsFunc(rep.Findings, func(fd report.Finding) bool { return fd.Code == "PLAN_CHANGED" })
-		if rep.Result != report.Blocked || !changed || rep.Transaction.Status != "PLANNED" {
+		if rep.Result != report.Blocked || !changed || rep.Transaction.Status != "PLANNED" || rep.Transaction.PlanDigest == opt.Digest {
 			t.Errorf("%s: %s", when, observed(rep, f.state()))
 		}
 		if got := f.state(); got != sc.landed {
 			t.Errorf("%s, an apply that was refused changed the state from [%s] to [%s]", when, sc.landed, got)
 		}
 	}
-	refused("while A is applied and not merged")
+	changed("while A is applied and not merged")
 	f.land(first, false)
-	refused("after A landed, without a fetch")
+	f.refusedAsStale("apply after A landed, without a fetch,", f.apply(opt), first)
+	f.ci.run(f.ci.repo, "git", "fetch", "-q", "origin")
+	changed("after A landed, with a fetch")
+}
+
+// A rollback plans from the base branch, too. On a base commit from before
+// the landing of A, the base branch looks as if it never had the change of A:
+// the rollback would apply that commit as it is and name no commit that the
+// base branch needs, while the base branch has the change. So it is refused
+// like a plan. With a fetch it takes the change out of the base branch that
+// has it.
+//
+// The commits that a rollback plans can be made for the plan, and contain
+// nothing that landed: the check is of the commit of the base branch that
+// they were made from.
+func TestStaleBaseRollback(t *testing.T) {
+	engineBinary(t)
+	sc := staleCases()[0]
+	f := newStaleFixture(t, sc)
+	first := f.applyA(sc)
+	f.land(first, false)
+	opt := RollbackOptions{
+		Dir: f.ci.root, Base: "origin/main", Engine: f.ci.bin, Coordinator: f.c, TxID: first.Transaction.ID,
+		Actor: registry.Actor{Kind: "agent", Name: "test"}, AutoApprove: true, Poll: 50 * time.Millisecond,
+	}
+	rep, err := Rollback(ctx, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.refusedAsStale("rollback", rep, first)
+
+	f.ci.run(f.ci.repo, "git", "fetch", "-q", "origin")
+	rep, err = Rollback(ctx, opt)
+	t.Logf("rollback after a fetch: %s", observed(rep, f.state()))
+	if err != nil || rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || rep.BaseSHA != f.remoteMain() ||
+		rep.Rollback.RevertCommit == "" || rep.Rollback.TookOver || writes(rep) != "a update diff" {
+		t.Fatalf("%+v %+v, %v", rep, rep.Findings, err)
+	}
+	if got := f.state(); got != "a=a0 u=u0" {
+		t.Errorf("after the rollback the state has [%s]", got)
+	}
+
+	// The transaction of B is applied and never merged. Its rollback applies
+	// the base branch as it is, and the commit that plays the base in that
+	// plan was made for it: no landing is in its history, and it is no stale
+	// base.
+	second := f.apply(f.options("pr-b"))
+	if second.Result != report.OK || second.Transaction.Status != "COMMITTED" {
+		t.Fatalf("apply of B: %s", observed(second, f.state()))
+	}
+	opt.TxID = second.Transaction.ID
+	rep, err = Rollback(ctx, opt)
+	t.Logf("rollback of B, which is not merged: %s", observed(rep, f.state()))
+	if err != nil || rep.Result != report.OK || !rep.Rollback.TookOver || rep.Rollback.RevertCommit != "" || writes(rep) != "u update diff" {
+		t.Fatalf("%+v %+v, %v", rep, rep.Findings, err)
+	}
+	if got := f.state(); got != "a=a0 u=u0" {
+		t.Errorf("after the rollback of B the state has [%s]", got)
+	}
 }

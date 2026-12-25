@@ -72,7 +72,7 @@ func (c *command) change(opt *tx.PlanOptions) {
 		base = "origin/" + ref
 	}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
-	c.flags.StringVar(&opt.Base, "base", base, "`commit` of the base branch (default in GitHub Actions: the base of the pull request)")
+	c.flags.StringVar(&opt.Base, "base", base, "`commit` of the base branch, as this clone has it: fetch first (default in GitHub Actions: the base of the pull request)")
 	c.flags.StringVar(&opt.Head, "head", "HEAD", "`commit` of the change")
 	c.engine(&opt.Engine)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "pull request of the change, such as owner/repo#12")
@@ -386,7 +386,8 @@ func land(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 Ends a transaction after its pull request is merged: brings the outputs that
 depend on its changes up to date, and releases its reservation. Run it in the
-root module, checked out at the base branch with the merge.`, stdout, stderr)
+root module, checked out at the base branch with the merge: the commit that is
+checked out is recorded, and a later plan needs a base commit that contains it.`, stdout, stderr)
 	opt := tx.LandOptions{Log: stderr}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.engine(&opt.Engine)

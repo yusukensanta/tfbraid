@@ -266,8 +266,11 @@ git commit -q -a -m change`)
 	if got := tfbraid(exitOK, "status"); !strings.Contains(got, "No transaction holds") {
 		t.Errorf("status: %s", got)
 	}
-	// And back, with whatever the plan is.
-	sh("git reset -q --hard HEAD~1")
+	// And back, with whatever the plan is. The base branch goes back by a
+	// commit on top, and not by a reset: the repair has landed, and a base
+	// commit that does not contain the one that it applied is refused as
+	// older than that landing (STALE_BASE).
+	sh("git revert --no-edit HEAD >/dev/null")
 	if err := json.Unmarshal([]byte(tfbraid(exitOK, "reconcile", "-dir", dir, "-apply", "-auto-approve", "-json")), &repair); err != nil ||
 		repair.Result != "ok" || repair.Transaction.Status != "LANDED" || repair.Reconciliation.Applied != 1 {
 		t.Errorf("reconcile -apply -auto-approve: %v\n%s", err, stdout.String())
