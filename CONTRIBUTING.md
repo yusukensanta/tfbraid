@@ -34,11 +34,35 @@ TFBRAID_S3_TEST_BUCKET=bucket AWS_ENDPOINT_URL=http://127.0.0.1:9000 go test -ru
 AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
 ```
 
-The end-to-end test also needs the AWS CLI.
+The end-to-end test also needs the AWS CLI. As it is, it covers two pull
+requests at once, a change that is blocked, landing, a job that is killed and
+recovered, reconcile, and, against an emulator, two changes to one security
+group. With `E2E_FULL=1` it goes on with what v0.2.1 to v0.2.3 fixed, which the
+other tests show with `terraform_data` only. That adds about two thirds to the
+time of a run:
+
+```bash
+E2E_FULL=1 AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
+```
+
+- instance keys with `${` and `%{` in them;
+- two applies of one pull request at once;
+- a job that is killed while it creates: recover finds a bucket by its name,
+  learns that another was never made, and leaves a topic and a VPC to a
+  person, who imports the one and deletes the other;
+- a pull request that was merged before it was applied, and `reconcile -apply`;
+- a second clone that was not fetched: `STALE_BASE`, and the apply after the
+  fetch.
+
+A line of the run that begins with `OBSERVED:` says that tfbraid did something
+with the provider that it should not, which is known and not fixed yet; the
+script has the details where it prints the line. `E2E_STRICT=1` makes each of
+them a failure.
 
 The same flow runs on a real AWS account from the workflow `trial-aws`, which
 only a person starts and approves; [e2e/trial/](e2e/trial/README.md) says how
-the account is set up.
+the account is set up. It sets `E2E_FULL`, as the job `e2e` of `verify.yml`
+does.
 
 [docs/validation/](docs/validation/) records what was checked and what was not.
 
@@ -59,7 +83,7 @@ is merged. The workflows are kept small so that merging stays fast:
 |---|---|
 | `contract` | the engine behaviours the design relies on (`spikes/assumptions/check.sh`) and every test that runs an engine, on Terraform 1.6 and its three newest minors and the same for OpenTofu |
 | `s3` | the S3 coordinator against RustFS |
-| `e2e` | `e2e/aws.sh` against moto |
+| `e2e` | `e2e/aws.sh` against moto, with `E2E_FULL=1` |
 | `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS |
 | `action-release` | the GitHub Action pinned to the latest release, on Linux and macOS; change the commit after a release |
 | `docker` | the image builds and starts |

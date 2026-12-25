@@ -583,6 +583,51 @@ macOS runner.
 Not checked: what the lines above leave out, as for the releases before; and
 the list under "The checks before v0.2.3".
 
+## The fixes of v0.2.1 to v0.2.3 with the AWS provider
+
+25 December 2026, after v0.2.3. Those fixes had been tested with the built-in
+`terraform_data` resource only. `e2e/aws.sh` with `E2E_FULL=1` now runs them
+with the AWS provider 6.75.0 against moto, and passed with OpenTofu 1.13.11 and
+Terraform 1.17.3, on tfbraid at commit c353b97 (v0.2.3 and a change to tests
+and documents):
+
+- **Instance keys with `${` and `%{`.** Three topics from `for_each`: every
+  instance is in the state, and the report names each as the engine does. With
+  v0.2.0 the state has only the plain key.
+- **Two applies of one pull request at once.** The second waits, goes on under
+  the transaction of the first, plans again, and creates nothing a second
+  time. With v0.2.0 it ran its old plan; SNS did not refuse the second create.
+- **A job killed while the provider creates.** A provisioner holds the apply
+  between the answer of the provider and the record of the engine. Recover
+  finds a bucket by its name and imports it, learns that a bucket that was
+  never begun does not exist, and leaves a topic (no import ID) and a VPC (no
+  natural key) `IN_DOUBT`. After a person has imported the topic, recover takes
+  it off the list; with v0.2.2 it stays. After the VPC is deleted and the
+  transaction released, a new apply creates what is missing and nothing twice.
+- **A pull request merged before it was applied.** `MERGED_NOT_APPLIED` for
+  the queue, `reconcile -apply`, and then the same apply has nothing to do.
+  With v0.2.2 the first apply ends with 0.
+- **A clone that was not fetched.** `STALE_BASE` for plan and apply, nothing
+  written or reserved, and the apply after the fetch that the report names.
+  With v0.2.1 the plan from the old base would undo the change that had landed.
+
+Each comparison with an older release was run once by hand, with the binaries
+of those releases.
+
+Found by these runs, and not fixed: tfbraid reports drift that nobody caused.
+A queue or a topic reads back with `tags = {}` where its creation left `null`
+in the state; the engine lists that as drift, reconcile reports `STATE_DRIFT`
+from outside, and an apply that reads such a resource reports
+`DRIFT_IN_RANGE` and plans a second time
+([#103](https://github.com/yusukensanta/tfbraid/issues/103)). The script
+prints a line `OBSERVED:` there and goes on; `E2E_STRICT=1` makes it a failure.
+
+Not checked: any of this on a real AWS account, so also not whether real AWS
+reads the tags back as moto does, the lookup of a bucket with the roles of the
+trial, and how long a run takes there; a reference to an instance with an
+unusual key from another change; a creation that began and whose start is not
+in the journal, which a shell script cannot force.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform

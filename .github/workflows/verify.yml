@@ -45,11 +45,13 @@ jobs:
 
   # The whole flow with a real provider, the AWS provider against an emulator:
   # applies at the same time, a process killed during an apply, recover, retry,
-  # and land. The state and the coordinator are in S3, as in real use.
+  # land, and reconcile, and then what v0.2.1 to v0.2.3 fixed. The state and
+  # the coordinator are in S3, as in real use.
   e2e:
     runs-on: ubuntu-latest
-    # The run takes about 13 minutes.
-    timeout-minutes: 25
+    # The run took about 13 minutes before E2E_FULL added its steps; against
+    # moto on another machine those added about two thirds.
+    timeout-minutes: 45
     services:
       moto:
         image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
@@ -69,6 +71,8 @@ jobs:
       - run: e2e/aws.sh
         env:
           AWS_ENDPOINT_URL: http://127.0.0.1:5000
+          # Also what v0.2.1 to v0.2.3 fixed, with the real provider.
+          E2E_FULL: "1"
 
   # The action, called the way a user calls it, on a small repository of its
   # own: plan, apply what was planned, merge, land, reconcile. The engine is

@@ -21,10 +21,35 @@ depend on a policy being right.
 | GitHub environment | `aws-trial` |
 | Secret of the environment | `TFBRAID_TRIAL_AWS_ACCOUNT_ID` |
 | Workflow | `trial-aws` (`.github/workflows/trial-aws.yml`) |
-| Made by a run, removed at its end | buckets `tfbraid-trial-<run>-state` and `-log`; queues `tfbraid-trial-<run>-jobs`, `-mail`, `-dead`, `-slow`; topic `tfbraid-trial-<run>-fresh` |
+| Made by a run, removed at its end | buckets `tfbraid-trial-<run>-state`, `-log`, `-found`, `-later`; queues `tfbraid-trial-<run>-jobs`, `-mail`, `-dead`, `-slow`, `-echo`; topics `tfbraid-trial-<run>-fresh`, `-key-plain`, `-key-dollar`, `-key-percent`, `-once`, `-unsure` |
 
 `<run>` is the ID of the workflow run and its attempt, so two runs never share
 a name.
+
+## What a run covers
+
+The workflow sets `E2E_FULL`, so the script runs all of its steps:
+
+- two pull requests that apply at the same time, a change that is blocked
+  until they have landed, and a plan with the read-only role;
+- a job that is killed during an apply, `recover`, the release by a person,
+  and the retry;
+- `reconcile`, with queues that were changed outside tfbraid: as a dry run,
+  with the state brought up to date, and with `-apply`, approved and not;
+- instance keys with `${` and `%{` in them;
+- two applies of one pull request at once: the second waits and plans again;
+- a job that is killed while the provider creates. Recover finds a bucket by
+  its name and imports it, and learns that another bucket was never made. A
+  topic, whose rule has no import ID, is `IN_DOUBT` until a person imports it;
+- a pull request that was merged before it was applied
+  (`MERGED_NOT_APPLIED`), and `reconcile -apply`;
+- a second clone that was not fetched since another change landed
+  (`STALE_BASE`), and the apply after the fetch.
+
+Two things run against the emulator only, because the roles here can touch
+nothing but buckets, queues, and topics: two changes to one security group,
+and, in the step with the killed job, a VPC, of which a second create would
+make a second one.
 
 ## Set up, once
 
@@ -119,8 +144,13 @@ trust; `do: subject` prints it.
 gh workflow run trial-aws -R yusukensanta/tfbraid -f do=run -f engine=tofu
 ```
 
-The job waits for your approval, runs for about ten minutes, and writes its
-steps to the summary of the run. It removes what it made, also when it fails.
+The job waits for your approval and writes its steps to the summary of the
+run. It ran for about ten minutes before `E2E_FULL` added its steps; against
+the emulator those add about two thirds to the time of a run. It removes what
+it made, also when it fails. A line of the summary that begins with `OBSERVED:` is something
+that tfbraid is known to do with the provider and should not
+([CONTRIBUTING.md](../../CONTRIBUTING.md), "Tests"); whether real AWS shows it
+as the emulator does is what such a line tells.
 `do: sweep` removes whatever any earlier run left behind.
 
 ## Take it down
@@ -142,7 +172,7 @@ aws iam delete-open-id-connect-provider --open-id-connect-provider-arn \
 With credentials of the account in the environment, and the AWS CLI:
 
 ```bash
-E2E_REAL_AWS=<account ID> e2e/aws.sh
+E2E_FULL=1 E2E_REAL_AWS=<account ID> e2e/aws.sh
 ```
 
 The script refuses to run if the credentials belong to another account.
