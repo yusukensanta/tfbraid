@@ -119,7 +119,7 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       ([#100](https://github.com/yusukensanta/tfbraid/issues/100))
 - [ ] A null collection that reads back empty is not drift from outside
       ([#103](https://github.com/yusukensanta/tfbraid/issues/103))
-- [ ] The report of an apply that gave up waiting names the status of the
+- [x] The report of an apply that gave up waiting names the status of the
       design ([#104](https://github.com/yusukensanta/tfbraid/issues/104))
 - [ ] Strict mode when the drift repair rate passes the threshold
       ([#23](https://github.com/yusukensanta/tfbraid/issues/23))
