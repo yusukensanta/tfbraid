@@ -156,7 +156,7 @@ func TestReportsFollowTheSchema(t *testing.T) {
 		"empty": New("plan", now), "blocked": blocked(), "failed": Failed("plan", now, errors.New("boom")), "note": note,
 		"reconciled": reconciled(), "dry run that found nothing": dry, "repair planned": repaired(),
 		"rolled back": rolledBack(), "rollback refused": refusedRollback(), "stale base": staleBase(), "base forgotten": forgotBase(),
-		"merged, apply": mergedNotApplied("apply"), "merged, plan": mergedNotApplied("plan"),
+		"merged, apply": mergedNotApplied("apply"), "merged, plan": mergedNotApplied("plan"), "merged, in flight": mergedInFlight(),
 	} {
 		if docs[name], err = json.Marshal(r); err != nil {
 			t.Fatal(err)
@@ -202,8 +202,26 @@ func mergedNotApplied(command string) Report {
 		r.Result = Blocked
 	}
 	r.Findings = []Finding{{
-		Code: "MERGED_NOT_APPLIED", Blocking: blocking, Message: "The change is in the base branch already.",
+		Code: "MERGED_NOT_APPLIED", Blocking: blocking, Message: "The change is in the base branch already.", Addresses: []string{"aws_sqs_queue.jobs"},
 		NextActions: []Action{{Action: "apply_base", Command: []string{"tfbraid", "reconcile", "-apply"}}},
+	}}
+	return r
+}
+
+// mergedInFlight is the report of an apply of a pull request that is in its
+// base branch already, while a transaction of the pull request has not ended
+// and holds what the state lacks: one that is applying, and one that is
+// quarantined.
+func mergedInFlight() Report {
+	r := mergedNotApplied("apply")
+	r.Findings = []Finding{{
+		Code: "MERGED_NOT_APPLIED", Blocking: true, Message: "Its transaction has not committed.", Addresses: []string{"aws_sqs_queue.jobs"},
+		ConflictsWith: []TxRef{{Tx: "01KD4M2Y1F5G8H0J3K6M9P2R4S", Status: "APPLYING", PRRef: "o/r#41"}},
+		NextActions:   []Action{{Action: "wait", AfterTx: []string{"01KD4M2Y1F5G8H0J3K6M9P2R4S"}}},
+	}, {
+		Code: "MERGED_NOT_APPLIED", Blocking: true, Message: "Its transaction was cut off.", Addresses: []string{"aws_x.y"},
+		ConflictsWith: []TxRef{{Tx: "01KD4M5Z8Q0V6T3N2B7C9XHJRW", Status: "QUARANTINED", PRRef: "o/r#41"}},
+		NextActions:   []Action{{Action: "recover", Command: []string{"tfbraid", "recover", "01KD4M5Z8Q0V6T3N2B7C9XHJRW"}}},
 	}}
 	return r
 }
@@ -431,10 +449,16 @@ func TestMarkdown(t *testing.T) {
 	// A pull request that is merged and not known to be applied: the apply
 	// is blocked, and the plan, which is ok, does not say that there are no
 	// changes to apply.
-	if got, want := mergedNotApplied("apply").Markdown(), "### tfbraid apply: blocked\n\n\n**Blocked: MERGED_NOT_APPLIED.** The change is in the base branch already.\n\nWhat can be done: apply base.\n"; !strings.HasSuffix(got, want) {
+	if got, want := mergedNotApplied("apply").Markdown(), "### tfbraid apply: blocked\n\n\n**Blocked: MERGED_NOT_APPLIED.** The change is in the base branch already.\n- `aws_sqs_queue.jobs`\n\nWhat can be done: apply base.\n"; !strings.HasSuffix(got, want) {
 		t.Errorf("missing %q in:\n%s", want, got)
 	}
-	if got, want := mergedNotApplied("plan").Markdown(), "### tfbraid plan: ok\n\n\n**Note: MERGED_NOT_APPLIED.** The change is in the base branch already.\n\nWhat can be done: apply base.\n"; !strings.HasSuffix(got, want) || strings.Contains(got, "No changes to apply") {
+	if got, want := mergedNotApplied("plan").Markdown(), "### tfbraid plan: ok\n\n\n**Note: MERGED_NOT_APPLIED.** The change is in the base branch already.\n- `aws_sqs_queue.jobs`\n\nWhat can be done: apply base.\n"; !strings.HasSuffix(got, want) || strings.Contains(got, "No changes to apply") {
+		t.Errorf("missing %q in:\n%s", want, got)
+	}
+	// And while a transaction of the pull request holds what is missing.
+	if got, want := mergedInFlight().Markdown(), "**Blocked: MERGED_NOT_APPLIED.** Its transaction has not committed.\n- `aws_sqs_queue.jobs`\n"+
+		"- held by transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (APPLYING) of `o/r#41`\n\nWhat can be done: wait.\n"; !strings.Contains(got, want) ||
+		!strings.HasSuffix(got, "- held by transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (QUARANTINED) of `o/r#41`\n\nWhat can be done: recover.\n") {
 		t.Errorf("missing %q in:\n%s", want, got)
 	}
 	took := New("rollback", now)

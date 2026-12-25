@@ -253,6 +253,17 @@ git commit -q -a -m change`)
 		!strings.Contains(got, "- `terraform_data.a`") || !strings.Contains(got, "repair config, or apply base") {
 		t.Errorf("reconcile: %s", got)
 	}
+	// An apply of a head that this base branch has already, as of a pull
+	// request that was merged without being applied, has nothing to compare,
+	// and the state lacks what the base branch says: it is refused and names
+	// the resource, and a plan says the same in a note.
+	if got := tfbraid(3, "apply", "-dir", dir, "-base", "main", "-auto-approve"); !strings.Contains(got, "**Blocked: MERGED_NOT_APPLIED.**") ||
+		!strings.Contains(got, "No pull request was named (-pr)") || !strings.Contains(got, "- `terraform_data.a`\n\nWhat can be done: apply base.") {
+		t.Errorf("apply of a merged head: %s", got)
+	}
+	if got := tfbraid(exitOK, "plan", "-dir", dir, "-base", "main"); !strings.Contains(got, "**Note: MERGED_NOT_APPLIED.**") || strings.Contains(got, "No changes to apply.") {
+		t.Errorf("plan of a merged head: %s", got)
+	}
 	// The base branch is applied with an approval, as any change is. Without
 	// one, the repair is planned and its digest shown.
 	var repair struct {
@@ -299,20 +310,17 @@ git commit -q -a -m change`)
 	if got := tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-pr", "o/r#1", "-digest", planned.Transaction.PlanDigest); !strings.Contains(got, "No changes to apply.") {
 		t.Errorf("apply of what is applied and merged: %s", got)
 	}
-	// Without the pull request, or without a coordinator, tfbraid cannot
-	// know that: the head is in its base, and nothing says that it was
-	// applied. A plan says so in a note, and an apply is refused.
+	// Without the pull request and without a coordinator, tfbraid knows of no
+	// transaction: the state has what the base branch says, and that is the
+	// answer.
 	stdout.Reset()
+	stderr.Reset()
 	if code := run(context.Background(), []string{"plan", "-dir", dir, "-base", "main"}, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit code %d\n%s", code, stderr.String())
 	}
-	if got := stdout.String(); !strings.HasPrefix(got, "### tfbraid plan: ok") || !strings.Contains(got, "**Note: MERGED_NOT_APPLIED.**") ||
-		!strings.Contains(got, "What can be done: apply base.") || strings.Contains(got, "No changes to apply.") {
-		t.Errorf("stdout = %s", got)
-	}
-	if got := tfbraid(3, "apply", "-dir", dir, "-base", "main", "-auto-approve"); !strings.Contains(got, "**Blocked: MERGED_NOT_APPLIED.**") ||
-		!strings.Contains(got, "No pull request was named (-pr)") {
-		t.Errorf("apply without -pr: %s", got)
+	if got := stdout.String(); !strings.HasPrefix(got, "### tfbraid plan: ok") || !strings.Contains(got, "No changes to apply.") || strings.Contains(got, "MERGED_NOT_APPLIED") ||
+		!strings.Contains(stderr.String(), "the state has what the base branch says: nothing is left to apply") {
+		t.Errorf("stdout = %s\nstderr = %s", got, stderr.String())
 	}
 
 	// What git ignores is named, each path with its own -input.

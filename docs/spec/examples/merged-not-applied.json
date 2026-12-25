@@ -3,13 +3,27 @@
   "command": "apply",
   "result": "blocked",
   "generated_at": "2026-12-25T03:00:00Z",
+  "engine": "opentofu 1.13.11",
   "base_sha": "5a1c3e7f9b2d4f6081a3c5e7f9b1d3f507294b6d",
   "head_sha": "c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70",
   "findings": [
     {
       "code": "MERGED_NOT_APPLIED",
       "blocking": true,
-      "message": "The change of the head commit c4e6a8b0d2f4 is in the base branch already: merged into the base commit 5a1c3e7f9b2d it changes no file, as after a pull request was squashed or rebased into the base branch. So there is nothing left to compare it with, and a plan of it shows no change whether the change was applied or not. tfbraid has no record that the change was applied: no transaction of the pull request that applied this commit is committed or has landed. If it was applied by other means, nothing is to be done. Otherwise it is in no resource: \"tfbraid reconcile\", in a checkout of the base branch, shows what differs, and \"tfbraid reconcile -apply\" applies the base branch there.",
+      "message": "The change of the head commit c4e6a8b0d2f4 is in the base branch already: merged into the base commit 5a1c3e7f9b2d it changes no file, as after a pull request was squashed or rebased into the base branch. So there is nothing left to compare it with. The state does not have these resources as the base branch says, and transaction 01KD4M2Y1F5G8H0J3K6M9P2R4S of the pull request, which holds them, is APPLYING: another apply of the pull request has it and has not committed. Wait for it, then run this command again: it says whether that transaction applied the change. Applying the base branch before that would meet its reservation.",
+      "addresses": ["aws_sqs_queue.jobs"],
+      "conflicts_with": [
+        { "tx": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "status": "APPLYING", "pr_ref": "example/infra#41" }
+      ],
+      "next_actions": [
+        { "action": "wait", "after_tx": ["01KD4M2Y1F5G8H0J3K6M9P2R4S"] }
+      ]
+    },
+    {
+      "code": "MERGED_NOT_APPLIED",
+      "blocking": true,
+      "message": "The change of the head commit c4e6a8b0d2f4 is in the base branch already: merged into the base commit 5a1c3e7f9b2d it changes no file, as after a pull request was squashed or rebased into the base branch. So there is nothing left to compare it with. tfbraid has no record that the change was applied: no transaction of the pull request that applied this commit is committed or has landed. And the state does not have these resources as the base branch says: the base branch would change them. They may be of this pull request, or of another one that was merged without being applied: nothing tells them apart. \"tfbraid reconcile\", in a checkout of the base branch, compares them with the real resources, and \"tfbraid reconcile -apply\" applies the base branch there. A transaction of the pull request that still holds one of them has to land first.",
+      "addresses": ["aws_sns_topic.alerts"],
       "next_actions": [
         { "action": "apply_base", "command": ["tfbraid", "reconcile", "-apply"] }
       ]

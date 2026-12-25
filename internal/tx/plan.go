@@ -40,8 +40,9 @@ type PlanOptions struct {
 	// with Base. Both are resolved in the clone, which nothing fetches: a Base
 	// that is older than a transaction that has landed is refused (STALE_BASE).
 	// A Head that Base has already, as after the merge of the pull request,
-	// leaves nothing to compare: unless a transaction of PRRef applied it,
-	// an apply is refused and a plan has a note (MERGED_NOT_APPLIED).
+	// leaves nothing to compare. Unless a transaction of PRRef applied it,
+	// the plan of Base on the state decides: if that changes something, an
+	// apply is refused and a plan has a note (MERGED_NOT_APPLIED).
 	Base, Head string
 	// Engine is the terraform or tofu binary.
 	Engine string
@@ -323,23 +324,20 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	// A merge that changes no file: the base branch has the head already, as
 	// when the pull request is merged. The two plans below are then one and
-	// the same and say nothing about whether the change was applied, so the
-	// log is asked (13.1, "A head that the base has already").
+	// the same, and their difference says nothing about whether the change
+	// was applied. The log is asked, and where it leaves that open, the plan
+	// of the base on the state (13.1, "A head that the base has already").
+	var inBase *mergedRecord
 	if len(files) == 0 && opt.comparesAChange(command) {
-		applied, missing, err := opt.merged(ctx, repo, reg, rep.BaseSHA, rep.HeadSHA)
-		switch {
-		case err != nil:
+		rec, err := opt.merged(ctx, reg, rep.HeadSHA)
+		if err != nil {
 			return p, err
-		case missing != nil && command == "apply":
-			missing.Blocking = true
-			rep.Result, rep.Findings = report.Blocked, []report.Finding{*missing}
-			return p, nil
-		case missing != nil:
-			// A plan changes nothing, and a job that plans after the merge
-			// must not begin to fail: a note.
-			rep.Findings = append(rep.Findings, *missing)
-		case applied != nil:
-			p.appliedDigest = applied.PlanDigest
+		}
+		if rec.applied != nil {
+			p.appliedDigest = rec.applied.PlanDigest
+		}
+		if rec.open() {
+			inBase = &rec
 		}
 	}
 
@@ -435,6 +433,26 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, nil
 	} else if err != nil {
 		return p, err
+	}
+
+	if inBase != nil {
+		// The plan of the base is that of the head, too: what it changes is
+		// in the base branch and not in the state.
+		missing, err := opt.unapplied(ctx, repo, reg, p.seq, *inBase, in.Base, rep.BaseSHA, rep.HeadSHA)
+		switch {
+		case err != nil:
+			return p, err
+		case len(missing) > 0 && command == "apply":
+			for i := range missing {
+				missing[i].Blocking = true
+			}
+			rep.Result, rep.Findings = report.Blocked, missing
+			return p, nil
+		default:
+			// A plan changes nothing, and a job that plans after the merge
+			// must not begin to fail: notes.
+			rep.Findings = append(rep.Findings, missing...)
+		}
 	}
 
 	// Steps 2 to 5 of 13.1, again if the real objects are not what the plans
