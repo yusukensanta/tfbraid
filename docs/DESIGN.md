@@ -329,7 +329,9 @@ sequenceDiagram
         B->>L: queue ticket, poll
         Note over L: tx A lands and releases
         B->>B: re-merge base, re-plan
-        alt same plan digest as approved
+        alt base commit from before A landed
+            B-->>AI: STALE_BASE, fetch (13.1)
+        else same plan digest as approved
             B->>L: reserve (ok), apply
         else plan changed
             B-->>AI: PLAN_CHANGED, reapprove
@@ -562,8 +564,78 @@ then the state. Any transaction released after that position is treated as
 concurrent. Reading in the other order could miss a transaction that landed
 between the reads and then revert it.
 
+The order alone is not enough. A transaction that released before the position
+is taken for part of the base branch, and that holds only if the base commit is
+as new as the position. tfbraid takes the commit from the local clone, as what
+`-base` stands for there, and does not fetch: in CI the clone is as old as the
+checkout of the job. On a base commit from before a landing, the state has what
+that transaction wrote and the configuration of base and head alike lacks it.
+Both plans would undo it, so it would be a `pending` write (step 4 below) and
+be applied where the change depends on it, with the result `ok`. For two
+changes to one resource the old base also hides that they do not merge. So:
+- **A landing records a commit.** `land` stores the commit of the base branch
+  that has the change with the transaction in the registry (13.7, "Landing").
+- **A plan checks its base commit** right after it has resolved it, and before
+  anything is made of it: the base commit must contain the recorded commit of
+  every LANDED transaction that released at or before the log position that
+  was read. "Contains" is `git merge-base --is-ancestor <recorded> <base>`. A
+  commit that the clone does not have at all is not contained. This holds for
+  every such transaction and not only for those whose footprint meets that of
+  the change: the footprint itself is computed from the base commit, and an
+  old base hides merge conflicts with changes that the footprint does not
+  name.
+- **A base that fails is refused**: the result is `blocked` (exit code 3) with
+  the one finding `STALE_BASE`, which lists the transactions whose commits the
+  base lacks, with their pull requests. Nothing is planned, so the report has
+  no writes, no footprint, and no transaction. The next action is `fetch`,
+  with the `git fetch` that brings the branch up to date if `-base` named a
+  remote-tracking branch such as `origin/main`. It is an action of its own:
+  `rebase` asks for a change of the pull request, which is not needed here,
+  and `retry` without the fetch gets the same answer again.
+- This is every plan: `plan`, `apply` with each plan that it makes again,
+  `rollback`, and the repair of `reconcile -apply`. A transaction that lands
+  after the position was read is not checked by that plan. It is concurrent,
+  and the reservation refuses the plan as stale if the footprints meet (13.2).
+- A rollback is checked by the commit of the base branch that it was given
+  (`-base`), which is not always the base of its plan: where the base branch
+  does not have the change, the plan compares two commits that were made for
+  it, and neither has a history (13.8). On a base branch from before the
+  landing of the transaction that it rolls back, a rollback would take the
+  change for one that was never merged.
+- **tfbraid does not fetch**, and it does not fetch before it plans again
+  after a wait. An apply that waited for a transaction whose pull request then
+  merged plans again on the base commit of its clone, which is from before the
+  merge, and ends with `STALE_BASE`. It is run again in a clone that is up to
+  date. The action fetches the base branch before `plan` and `apply`, which
+  covers what landed before the job began; a fetch that fails is a warning,
+  because the check is what protects.
+
+Limits:
+- A landing without a recorded commit cannot be checked and is passed over:
+  one that an older tfbraid made, one outside a git checkout, and the releases
+  that are no landing of a change (13.7, "Landing"). A base from before such a
+  landing is planned on as it was before this check existed.
+- The commit is the one that was checked out where `land` ran. `land` does not
+  check that it has the change (13.7). Landed in a checkout from before the
+  merge, a transaction records a commit that is too old, and a base without
+  the change passes. Landed in a checkout of something that the base branch
+  never gets, such as the branch of a pull request that is then squashed, it
+  records a commit that no base commit will contain, and every plan is refused
+  until the base branch has that commit.
+- What the registry has forgotten is checked by one commit (13.2,
+  "Forgetting").
+- A base branch must not lose a commit that a landing recorded. If it is set
+  back behind one, or its history is written anew so that the commit has
+  another ID, every plan is refused until the base branch contains the
+  recorded commit again, as with a landing in the wrong checkout. To go back,
+  the base branch gets a commit on top that reverts.
+- In a shallow clone git cannot tell what a commit contains and answers no:
+  the plan is refused.
+
 **Head configuration** is always the PR merged into the current base branch. A
-text merge conflict is reported with `rebase` as the next action.
+text merge conflict is reported with `rebase` as the next action. "Current" is
+the base commit that passed the check above: on an older one, the merge would
+be with a base branch that other changes have left behind.
 
 **Writes.**
 1. In a private workspace, plan base and head with `-refresh=false`. The base
@@ -806,7 +878,22 @@ holds is never taken out.
   ABORTED transaction raises `floor` as well. It would not have to, but this
   way `floor` also says what is missing: every transaction that released after
   it is in the registry.
-- **The history** (13.6) keeps what the registry forgets. A command whose
+- **The base commit.** The commit that a landing recorded (13.1, "Snapshot
+  order") would go with the transaction, and a clone that was last fetched
+  before that landing would pass for a fresh one. So when a LANDED transaction
+  with a recorded commit is taken out, the registry keeps that commit, the ID,
+  and the pull request in a field of its own, `forgotten_base`: those of the
+  landing that released last among all that were ever taken out. The check of
+  a base commit includes it. It is one commit and not all of them. It stands
+  for the others where the commit of a later landing contains those of the
+  landings before it, which holds for a base branch with a linear history
+  whose landings run in checkouts that are up to date. Where it does not, as
+  with two landings whose checkouts were made in the other order, or with a
+  commit that was recorded from a side branch, a base commit can lack the
+  commit of a forgotten landing and pass. That is a clone that was not fetched
+  for more than a day.
+- **The history** (13.6) keeps what the registry forgets. It does not have
+  the commit of a landing: the check reads the registry alone. A command whose
   answer depends on what has ended goes there when `floor` says that the
   registry is not enough: rollback for the dependents (13.8), reconcile for the
   causes (13.9), and every command that is given a transaction, for that one.
@@ -825,6 +912,19 @@ holds is never taken out.
   to 2, and v0.1.0 refuses to work with that registry from then on. Until then
   both versions can share a scope in S3. A SQLite log is refused by v0.1.0 as
   soon as a newer version has opened it (13.3).
+- **Version 3.** The commit of a landing (`landed_sha` of a transaction) and
+  `forgotten_base` are fields of the registry value that tfbraid up to v0.2.1
+  does not know. Such a version reads a registry without them and writes it
+  back whole, so it would drop them, and the check of 13.1 with them, with
+  every reservation and landing of its own. So the swap that first records a
+  commit raises the version of the format to 3, and v0.2.0 and v0.2.1 refuse
+  that registry from then on, in every command ("registry format 3 is not
+  supported"). A registry in which no landing has recorded a commit stays at
+  version 1 or 2, and older versions go on with it: a landing by an older
+  version records nothing, and nothing is lost by it. Version 3 says nothing
+  about forgetting; `floor` does. This version reads 1, 2, and 3. The fields
+  are in the registry value only: no table of the SQLite log has them, and its
+  schema version is not changed by them.
 
 **Approval.** Approval binds to the plan digest: a SHA-256 over sorted
 addresses, actions, changed paths, and keyed digests of planned values. Apply
@@ -836,9 +936,12 @@ jobs.
 apply is fixed in the PR and never reaches the base branch. The reservation is
 held until `land` releases it, and `land` is to run when the PR has merged;
 otherwise another PR, whose configuration does not have the change yet, could
-plan to undo it. `land` itself looks neither at the base branch nor at the
-pull request: it trusts its caller that the change is merged, and releases the
-reservation either way (13.7, "Landing"). tfbraid merges the PR right after
+plan to undo it. After the release, what keeps such a plan out is the commit
+that the landing recorded: a base commit without it is refused (13.1,
+"Snapshot order"). `land` itself does not look for the change in the base
+branch or at the pull request: it trusts its caller that the change is merged
+and that the checkout has it, records the commit that is checked out, and
+releases the reservation either way (13.7, "Landing"). tfbraid merges the PR right after
 commit if permitted. `apply_on: merge` applies from the base branch instead, and
 landing directly follows commit.
 
@@ -1839,11 +1942,31 @@ What `land` does with the transaction that it is given:
 - **PARTIAL.** `land` asks no more of a PARTIAL transaction than of a
   COMMITTED one. What its apply did not finish stays as it is, and a later
   apply of the pull request begins a new transaction.
-- **The merge is not checked.** `land` reads neither the base branch nor the
-  pull request. The plan that settles the outputs is of the configuration
+- **The commit.** `land` runs in a checkout of the base branch after the
+  merge, and records the commit that is checked out there (`HEAD`) with the
+  transaction, as the commit of the base branch that has the change. From
+  then on a plan is refused on a base commit that does not contain it (13.1,
+  "Snapshot order"). The commit is read before the outputs are settled, and it
+  is the one whose configuration they are settled with. A second run for a
+  transaction that is LANDED changes nothing, the commit included.
+  - Where `-dir` is no checkout of a git repository, the landing records no
+    commit, with a warning, and releases all the same.
+  - A repair of reconcile (13.9) records the base commit that it applied,
+    which its transaction has, wherever its landing runs: that commit is what
+    the resources follow now.
+  - A transaction that is released without a landing of its change records
+    none: by `recover -release`, by a rollback that takes over the
+    reservation of the transaction that it undoes, and the repair of the
+    state by reconcile, which applies no configuration. The rollback itself
+    lands like a change, in a checkout of the base branch.
+- **The merge is not checked.** `land` does not look whether the commit that
+  it records has the change, and it does not read the pull request. The plan
+  that settles the outputs is of the configuration
   that is checked out in `-dir`, whatever commit that is. That the change is
   merged, and that the checkout has it, is for the caller to make sure. For a
-  change that is not merged the reservation is released all the same. The
+  change that is not merged the reservation is released all the same, and the
+  commit that is recorded is one without the change: a plan on it is not
+  refused. The
   plan of the outputs is then of a configuration without the change. Where it
   would change a resource, as it does when an output reads a resource that
   the change wrote and the base branch has otherwise, the outputs are left as
@@ -2308,6 +2431,9 @@ workspace, record of its writes, commit. It is approved like an apply, by the
 digest of its plan or with `-auto-approve`; without either it is planned and
 reported, with the digest, and nothing is reserved. Its `reverts` names X.
 Because it records its writes, it can be rolled back like any transaction.
+The base branch that it was given must be as new as the log, like the base of
+any plan (13.1, "Snapshot order"): the commit that is checked is that one,
+whichever commits the plan compares.
 
 **Taking over.** If X is COMMITTED or PARTIAL, it still holds its reservation.
 The rollback then reserves its own footprint together with all claims of X, in
@@ -2448,7 +2574,9 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
      has a change of its own which a transaction holds, the reservation is
      refused, and the repair is blocked like any apply. It does not wait.
    - What it applied is the base branch, so there is no merge to wait for: the
-     transaction ends LANDED at once. That holds after a partial failure, too:
+     transaction ends LANDED at once, and its landing records the commit that
+     was applied (13.7, "Landing"). A later plan on a base commit without it
+     is refused (13.1). That holds after a partial failure, too:
      what was changed is committed, the transaction lands, the run reports
      `PARTIAL_APPLY`, and the next run finds what still differs. A repair that
      could not write the state, or was killed, is recovered like any apply
@@ -2666,7 +2794,8 @@ PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
 continued. `-keep-state directory` names where the state of the transaction is
 kept if the backend refuses it (13.7); without it and without `keep_state` in
 the file, nothing is kept. `tfbraid land` takes a transaction or `-pr`, and runs in the root
-module at the base branch after the merge. It does not check that the change
+module at the base branch after the merge. It records the commit that is
+checked out as the one that has the change, does not check that the change
 is merged, and `-skip-outputs` makes it release without settling the outputs
 (13.7, "Landing"). `tfbraid recover <tx>` brings the
 state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
@@ -2730,6 +2859,14 @@ A rollback that is refused is blocked where something can be done first
 is not approved), and unsupported where nothing can (an irreversible write, a
 transaction without a record of its writes).
 
+`STALE_BASE` is the answer of every command that plans (`plan`, `apply`,
+`rollback`, `reconcile -apply`) to a base commit that is older than a
+transaction that has landed (13.1, "Snapshot order"). It is `blocked`, exit
+code 3, and safe to retry after its next action, `fetch`: bring the base
+branch of the clone up to date, with the command that the action carries if
+`-base` named a remote-tracking branch, and run the same command again. The
+finding lists the landed transactions that the base lacks in `conflicts_with`.
+
 A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
 changed and the plan was made from what they are; and the reason of a `blocked`
@@ -2747,6 +2884,7 @@ applied while the base branch still has the change (13.8).
 Every command but `export` takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
 (examples: [blocked](spec/examples/blocked.json),
+[a stale base](spec/examples/stale-base.json),
 [reconcile](spec/examples/reconcile.json),
 [reconcile -apply](spec/examples/reconcile-apply.json),
 [rollback](spec/examples/rollback.json)). A blocked report names the

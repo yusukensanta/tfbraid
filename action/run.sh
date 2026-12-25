@@ -87,6 +87,24 @@ case $cmd in
     if [ "$(git -C "$dir" rev-parse --is-shallow-repository)" = true ]; then
       fail "the checkout is shallow, so the base branch is missing: set fetch-depth: 0 on actions/checkout"
     fi
+    # tfbraid takes the base commit from this clone and does not fetch, and the
+    # clone is as old as the checkout of the job. On a base commit from before
+    # a transaction landed, tfbraid plans nothing (STALE_BASE). So a base that
+    # is a branch of origin is fetched first. With the refspec written out,
+    # origin/<branch> moves whatever the clone is set up to fetch, and no
+    # name of a branch is taken for an option. If the fetch fails, as without
+    # the credentials of the checkout, the job goes on: the check of tfbraid is
+    # what protects, and the fetch only saves a run that would be refused.
+    case $base in
+      origin/?*)
+        branch=${base#origin/}
+        if git check-ref-format "refs/heads/$branch" &&
+          ! fetched=$(git -C "$dir" fetch --quiet --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
+          echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
+          printf '%s\n' "$fetched" | sed 's/^/  git: /'
+        fi
+        ;;
+    esac
     head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
     args+=(-dir "$dir" -base "$base" -head "$head")
     [ -z "$engine" ] || args+=(-engine "$engine")
@@ -209,7 +227,7 @@ if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi
 if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
-  echo "tfbraid: another transaction is in the way; see the report"
+  echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"
   exit 0
 fi
 exit "$code"
