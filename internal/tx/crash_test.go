@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"reflect"
@@ -90,6 +91,28 @@ func (f *applyFixture) killedAt(run crashRun) {
 
 const later = 10 * time.Minute // more than a lease
 
+// byTheJournal stands for what recover must make of a crash at a point where
+// the creation of another resource can have got anywhere: PARTIAL if the
+// journal has its end, and IN_DOUBT otherwise.
+const byTheJournal = "PARTIAL or IN_DOUBT"
+
+// createdIn returns the ID that the end of a creation at address tells, among
+// events, and whether its start is among them.
+func createdIn(events []coord.Event, address string) (id string, started bool) {
+	for _, e := range events {
+		if e.Address != address || e.Action != "create" {
+			continue
+		}
+		switch e.Type {
+		case "apply_start":
+			started = true
+		case "apply_complete":
+			id = e.IDValue
+		}
+	}
+	return id, started
+}
+
 // finish brings a transaction that died to its end, the way a person would
 // who follows the reports: recover, then what the report says. It returns what
 // the log says about the writes when recover has ended, if it did anything.
@@ -107,9 +130,7 @@ func (f *applyFixture) finish(id, head string, wantRecover string) map[string]co
 	default:
 		got = rep.Transaction.Status
 	}
-	// The engine works on several resources at once. If the creation of
-	// another resource had begun when the process died, that one is in doubt.
-	if got != wantRecover && !(wantRecover == "PARTIAL or IN_DOUBT" && (got == "PARTIAL" || got == "IN_DOUBT")) {
+	if got != wantRecover {
 		f.t.Fatalf("after recover: %s, want %s\n%+v %+v", got, wantRecover, rep, rep.Findings)
 	}
 	var recorded map[string]coord.Write
@@ -207,10 +228,18 @@ func TestCrashDuringApply(t *testing.T) {
 	}{
 		// Nothing was done, so the lease frees the footprint by itself.
 		{"apply:reserved", registry.Reserved, false, "RELEASED", false, nil, ""},
-		{"apply:applying", registry.Applying, false, "PARTIAL", false, all("not_started"), ""},
+		// The engine was not started yet, and nothing in the log says so: a
+		// process that dies while the engine runs can leave the same journal,
+		// because the engine does not wait for it (DESIGN.md 13.7). So the
+		// creation may have begun. An update and a delete are read again.
+		{"apply:applying", registry.Applying, false, "IN_DOUBT", false, map[string]string{"d": "not_started", "ok": "in_doubt", "f": "not_started"}, ""},
 		// They began, and reading them again shows that they did not get there.
-		{"apply:apply_start:update", registry.Applying, false, "PARTIAL or IN_DOUBT", false, map[string]string{"d": "failed"}, ""},
-		{"apply:apply_start:delete", registry.Applying, false, "PARTIAL or IN_DOUBT", false, map[string]string{"f": "failed"}, ""},
+		// The engine works on several resources at once, so the creation of ok
+		// is at any point by then. With its end in the journal, the object is
+		// imported. Otherwise it is in doubt, whether its start is in the
+		// journal or not: the journal does not say that it is complete.
+		{"apply:apply_start:update", registry.Applying, false, byTheJournal, false, map[string]string{"d": "failed"}, ""},
+		{"apply:apply_start:delete", registry.Applying, false, byTheJournal, false, map[string]string{"f": "failed"}, ""},
 		// Nobody can tell whether the object exists.
 		{"apply:apply_start:create", registry.Applying, false, "IN_DOUBT", false, map[string]string{"ok": "in_doubt"}, ""},
 		// Unless the policy tells how to look: the type has a natural key and
@@ -267,6 +296,21 @@ func TestCrashDuringApply(t *testing.T) {
 			created := tt.found
 			if tt.sameObject {
 				created = createdID(t, f.c, tx.ID, "terraform_data.ok")
+			}
+			if tt.wantRecover == byTheJournal {
+				events, err := f.c.Events(ctx, tx.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, complete := lastAttempt(events); complete {
+					t.Fatalf("the journal of a process that died during the apply says that it is complete: %+v", events)
+				}
+				tt.outcomes = maps.Clone(tt.outcomes)
+				if id, _ := createdIn(events, "terraform_data.ok"); id != "" {
+					tt.wantRecover, tt.outcomes["ok"], created = "PARTIAL", "applied", id
+				} else {
+					tt.wantRecover, tt.outcomes["ok"] = "IN_DOUBT", "in_doubt"
+				}
 			}
 			// While it is not recovered, the footprint is held, unless nothing
 			// had been done.

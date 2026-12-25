@@ -538,13 +538,26 @@ pull request again finishes it without creating anything twice. A recover
 that ends PARTIAL has exit code 4 and `PARTIAL_APPLY`, also when it could not
 plan the change again to see what is left.
 
-One case is special: a resource whose creation began and has no recorded end.
-It may exist, and nothing knows its ID. If the rule for its type has both a
-`natural_key` and an `import_id`, recover looks for the object by the planned
-values. One that exists is imported. If the engine says that there is no such
-object, the creation did not happen, and applying the pull request again
-creates it. Run recover with the credentials and the region of the apply: it
-believes what the provider tells it.
+One case is special: a resource that the transaction was to create, and of
+which the log does not say that it exists or that it does not. There are two
+kinds:
+
+- Its creation began and has no recorded end.
+- The log has no event of it at all, and does not say that it is complete.
+  The apply writes its log while the engine works, and the engine does not
+  wait for it. A job that is killed in the middle of an apply can have
+  created an object whose start it had not written down yet. So after such
+  a death, every creation of the change that has no event counts as one
+  that may have begun. Only an apply whose engine came to its end, with
+  every event stored, marks its log as complete; then a creation without an
+  event was not begun, and applying the pull request again creates it.
+
+Such an object may exist, and nothing knows its ID. If the rule for its type
+has both a `natural_key` and an `import_id`, recover looks for the object by
+the planned values. One that exists is imported. If the engine says that there
+is no such object, the creation did not happen, and applying the pull request
+again creates it. Run recover with the credentials and the region of the
+apply: it believes what the provider tells it.
 
 Everything else is left to a person: a type without such a rule, a value of
 the import ID that the plan does not know or marks sensitive, an import that
@@ -553,6 +566,38 @@ reports the resource as `IN_DOUBT`, says what stood in the way, and keeps the
 reservation, so that nobody creates the object a second time. Look for it,
 import or delete what you find, and release the transaction with
 `tfbraid recover -release <tx>`.
+
+What that means after an ordinary crash in the middle of an apply with many
+creations: recover recovers what it can, and then lists as `IN_DOUBT` every
+resource that was to be created, has no event in the log, and is of a type
+without `natural_key` and `import_id`. Most of them were probably not begun,
+but tfbraid cannot know which. For each one, look in the cloud whether the
+object is there, by its name or its tags:
+
+- It is not there: nothing to do.
+- It is there: import it into the state (`terraform import` in the root
+  module, with the configuration of the pull request checked out; the
+  transaction still holds the address, so nobody else writes it), or delete
+  it.
+
+Then `tfbraid recover -release <tx>`, and apply the pull request again: it
+creates what is missing, as a new transaction. Instead of the release you can
+run `tfbraid recover <tx>` again after an import: a resource that had no
+event in the log, and that the state now has, is no longer listed. When none
+is left, the transaction ends as after any recover, COMMITTED or PARTIAL, and
+a PARTIAL one is finished by applying the pull request again. Rules with
+`natural_key` and `import_id` for the types that you create often spare you
+the looking: recover then does it.
+
+`tfbraid recover -show <tx>` reads the log and changes nothing. It says how
+many resources have a start in the log, whether the log is known to be
+complete, and which creations may have left an object.
+
+The mark that a log is complete is written by the apply. Upgrade all jobs
+that share a coordinator together: an apply by a tfbraid from before the
+mark writes none, and recover then takes its log for not complete. A retry
+by such an older tfbraid, after an attempt by a newer one, is recovered as
+before the mark existed.
 
 Recover also writes into the log how each write of the transaction went. If
 the coordinator cannot store that, recover ends with an error that says so.
@@ -577,6 +622,12 @@ transaction is recovered like [a job that died](#a-job-that-died):
 ```bash
 tfbraid recover <tx>
 ```
+
+The log of such an apply is complete, unless the coordinator refused an event
+while the engine ran; the apply warns when it did. A resource that the apply
+recorded as created, and that neither the events of the log nor the state
+have, is then looked for by its `natural_key`, or is `IN_DOUBT`: recover does
+not leave it to be created again.
 
 What cannot be read from the real resources is then not in the state:
 

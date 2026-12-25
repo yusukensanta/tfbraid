@@ -561,6 +561,12 @@ func TestRollbackOfALandedTransaction(t *testing.T) {
 		w["n"].RollbackClass != "lossy" || w["n"].AfterDigest != "" || w["n"].BeforeDigest != f.recorded(x)["n"].AfterDigest {
 		t.Errorf("recorded %+v", w)
 	}
+	// Its journal says that it is complete, as the journal of an apply does:
+	// after a crash, recover goes by that (DESIGN.md 13.7).
+	events, err := f.c.Events(ctx, tx.ID)
+	if own, complete := lastAttempt(events); err != nil || !complete || len(events) != len(own)+1 || len(own) != 5 {
+		t.Errorf("the journal of the rollback, complete %t: %+v, %v", complete, events, err)
+	}
 	// tfbraid wrote no branch. The report names the commit that the base
 	// branch needs, and how to get it there.
 	if now := f.run(f.repo, "git", "rev-parse", "main"); now != main || f.run(f.repo, "git", "status", "--porcelain") != "" {

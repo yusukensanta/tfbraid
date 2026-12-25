@@ -67,6 +67,10 @@ type journalled struct {
 	// errored: the create was reported as failed. The engine then keeps the
 	// object, if there is one, in its state and marks it.
 	errored bool
+	// unseen: the journal has no event of the create, and the rest stands in
+	// for what it lacks (unjournalled). It says, for a report, why the object
+	// may exist all the same.
+	unseen string
 }
 
 // journal reads the events of an apply. A replacement shows as a delete and a
@@ -93,6 +97,111 @@ func journal(events []coord.Event) map[string]journalled {
 	return out
 }
 
+// lastAttempt returns the events of the last attempt of a transaction, and
+// whether its journal is known to be complete (DESIGN.md 13.7).
+//
+// An attempt opens its journal with journal_begun before its engine starts,
+// and nothing is applied if that event is not stored. So the last such event
+// is of the last attempt that can have changed anything, and what follows it
+// is the journal of that attempt. It is complete if a journal_complete of the
+// same epoch follows: the engine of that attempt has ended, and every event
+// that it reported was stored. The mark of an earlier attempt comes before
+// the event and does not count; a process that lost the transaction and still
+// writes its own mark afterwards names another epoch, and does not count
+// either. A journal without the first event is from before there was one:
+// all of it is taken, and nothing says that it is complete.
+func lastAttempt(events []coord.Event) (own []coord.Event, complete bool) {
+	begun := -1
+	for i, e := range events {
+		if e.Type == eventJournalBegun {
+			begun = i
+		}
+	}
+	if begun < 0 {
+		return events, false
+	}
+	epoch := events[begun]
+	own = events[begun+1:]
+	for _, e := range own {
+		if e.Type == eventJournalComplete && e.IDKey == epochKey && epoch.IDKey == epochKey && e.IDValue != "" && e.IDValue == epoch.IDValue {
+			complete = true
+		}
+	}
+	return own, complete
+}
+
+// Why the object of a creation may exist of which the journal has no event.
+const (
+	unseenUnknown = "its creation has no recorded start, and the journal of the apply is not known to be complete, so it may have begun all the same"
+	unseenApplied = "the apply recorded that it was created, and neither the journal nor the state has its object"
+	unseenFailed  = "the apply recorded that its creation failed, the journal has no event of it, and the state has not what the apply left"
+	unseenDoubt   = "its creation is recorded as in doubt, and the journal has no event of it"
+)
+
+// unjournalled finds the creations that the transaction planned and of which
+// the journal of its last attempt has neither a start nor an end, and returns
+// for each that may have happened all the same what stands in for the events
+// that the journal lacks (DESIGN.md 13.7). The journal is written beside the
+// engine, which does not wait for it, so a missing start alone does not say
+// that nothing began.
+//
+// records are the writes of the transaction as the log has them. digests has,
+// for every written address, the digest of what the state that recover works
+// with has there; nil says that the state was not looked at, and then nothing
+// counts as being in it.
+//
+// A creation is planned where a record says create or replace. Of those
+// without an event:
+//
+//   - A create at an address where the state had nothing before, and has an
+//     object now, is done: that object is the one that was created, pushed by
+//     the apply or imported by an earlier run of recover.
+//   - What a record says of its own stands. An outcome is there only if the
+//     last attempt lived to record it, or if no attempt planned the address
+//     again since. "not_started" is not begun. "applied" and "failed" are
+//     settled if the state has what the record says was left there; otherwise
+//     the object exists, or may exist, without the state knowing it.
+//     "in_doubt" stays in doubt.
+//   - Without an outcome, the creation was not begun if the journal of the
+//     attempt is known to be complete (lastAttempt), and may have begun
+//     otherwise.
+//
+// Recover treats the result like a create that the journal has a start and no
+// end of: it looks for the object if the policy says how, and else leaves it
+// to a person.
+func unjournalled(records []coord.Write, events []coord.Event, digests map[string]string) map[string]journalled {
+	own, complete := lastAttempt(events)
+	seen := map[string]bool{}
+	for _, e := range own {
+		if e.Action == "create" && (e.Type == "apply_start" || e.Type == "apply_complete") {
+			seen[e.Address] = true
+		}
+	}
+	out := map[string]journalled{}
+	for _, r := range records {
+		if r.Action != "create" && r.Action != "replace" || seen[r.Address] {
+			continue
+		}
+		looked, now := digests != nil, digests[r.Address]
+		if looked && r.Action == "create" && r.BeforeDigest == "" && now != "" {
+			continue
+		}
+		left := looked && r.AfterDigest == now
+		switch {
+		case r.Outcome == "applied" && !left:
+			// As an end that tells no ID.
+			out[r.Address] = journalled{started: true, created: true, doubt: true, unseen: unseenApplied}
+		case r.Outcome == "failed" && !left:
+			out[r.Address] = journalled{started: true, doubt: true, errored: true, unseen: unseenFailed}
+		case (r.Outcome == "" || r.Outcome == "in_doubt") && !complete:
+			out[r.Address] = journalled{doubt: true, unseen: unseenUnknown}
+		case r.Outcome == "in_doubt":
+			out[r.Address] = journalled{started: true, doubt: true, unseen: unseenDoubt}
+		}
+	}
+	return out
+}
+
 // Recover deals with a transaction whose process stopped during the apply: its
 // state is lost, and the shared state does not have what it changed. Recover
 // changes no real resource. It makes the shared state follow reality as far
@@ -106,6 +215,10 @@ func journal(events []coord.Event) map[string]journalled {
 //     by the name that the configuration gives the object. Otherwise, and
 //     whenever that gives no certain answer, it is left to a person: the
 //     object may exist, and creating it again blindly could make a second one.
+//   - So is a planned create that the journal has no event of, unless the
+//     journal is known to be complete: the engine does not wait for the
+//     journal, and may have begun what the journal does not have
+//     (unjournalled).
 //
 // Then it says in the log how each write went (DESIGN.md 13.3), and the
 // transaction becomes COMMITTED if the plan of its change has nothing left to
@@ -156,26 +269,17 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, err
 	}
 	known := journal(events)
-	written := writtenAddresses(tx)
+	// A retried transaction holds the claims of every attempt, so an address
+	// that two attempts wrote is there twice.
+	written := slices.Compact(writtenAddresses(tx))
 
 	if opt.Show {
-		var doubt []string
-		started := 0
-		for _, a := range written {
-			if known[a].started {
-				started++
-			}
-			if known[a].doubt {
-				doubt = append(doubt, a)
-			}
+		records, err := c.Writes(ctx, tx.ID)
+		if err != nil {
+			return rep, err
 		}
 		rep.Result = report.NeedsAttention
-		rep.Findings = []report.Finding{{
-			Code: "IN_DOUBT", Blocking: true, Addresses: doubt,
-			Message: fmt.Sprintf("The transaction is %s. Of %d resources it was to change, %d were started. "+
-				"The listed ones were being created when the record ends: their real objects may or may not exist.", tx.Status, len(written), started),
-			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
-		}}
+		rep.Findings = []report.Finding{shown(tx, written, records, events)}
 		return rep, nil
 	}
 	if opt.Release {
@@ -251,11 +355,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// The private workspace then starts from a state that has it, and there
 	// is nothing to read again or to import.
 	rebuild := written
+	records, err := c.Writes(ctx, tx.ID)
+	if err != nil {
+		return rep, err
+	}
 	if kept != nil {
-		records, err := c.Writes(ctx, tx.ID)
-		if err != nil {
-			return rep, err
-		}
 		logf("taking %d resources from the state that was kept in %s", len(kept.written), kept.file)
 		if err := kept.commit(ctx, shared, tmp, snapshot, key, records); err != nil {
 			return rep, fmt.Errorf("commit the state that was kept in %s, which stays: %w", kept.file, err)
@@ -303,6 +407,18 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 
 	// 2. What was created: import it, by the recorded ID or by the one that
 	// the policy gives for the type. What may have been created: look for it.
+	// That includes a creation of which the journal has no event and may lack
+	// one. With the state that the apply kept there is none: the file has what
+	// the apply wrote.
+	if kept == nil {
+		digests, err := state.Digests(snapshot, key, written)
+		if err != nil {
+			return rep, err
+		}
+		for a, j := range unjournalled(records, events, digests) {
+			known[a] = j
+		}
+	}
 	look := &lookup{ctx: ctx, logf: logf, head: head, policy: policy, ours: ours, before: inState}
 	look.plan = sync.OnceValues(func() (*tfjson.Plan, error) {
 		plan, err := planAndShow(ctx, head, filepath.Join(tmp, "lookup.plan"), engine.PlanOptions{Targets: look.templated(written)})
@@ -338,7 +454,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 				found[a] = false
 			default:
 				doubt = append(doubt, a)
-				notes = append(notes, a+": its creation began and no end is recorded"+why)
+				notes = append(notes, a+": "+cmpOr(j.unseen, "its creation began and no end is recorded")+why)
 			}
 		case j.id == "" || exists && current == j.id:
 			// Nothing was created, or the state has it.
@@ -451,6 +567,68 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// shown is the finding of recover -show: what the log says about a
+// transaction, and what it does not say. Nothing but the log is read, so a
+// creation is listed whenever its object may exist without the state knowing
+// it; recover itself looks at the state and at the real resources.
+//
+// A transaction that is PARTIAL has ended its attempt, by itself or through
+// recover, and what it did is in the state. For any other, a creation without
+// a start in the journal is listed as well, unless the journal is known to be
+// complete (unjournalled).
+func shown(tx registry.Tx, written []string, records []coord.Write, events []coord.Event) report.Finding {
+	known := journal(events)
+	_, complete := lastAttempt(events)
+	unseen := map[string]journalled{}
+	if tx.Status != registry.Partial {
+		for a, j := range unjournalled(records, events, nil) {
+			// What an earlier attempt created, and recorded, has its end in
+			// the journal of that attempt. Its object is in the state, which
+			// is not read here.
+			if j.unseen != unseenApplied || !known[a].created {
+				unseen[a] = j
+			}
+		}
+	}
+	var doubt []string
+	started, open, silent := 0, 0, 0
+	for _, a := range written {
+		if known[a].started {
+			started++
+		}
+		_, gap := unseen[a]
+		switch {
+		case gap:
+			silent++
+		case known[a].doubt:
+			open++
+		default:
+			continue
+		}
+		doubt = append(doubt, a)
+	}
+	message := fmt.Sprintf("The transaction is %s. Of the %d resources that it was to change, the journal has a start for %d. ", tx.Status, len(written), started)
+	switch {
+	case tx.Status == registry.Partial:
+		message += "What it did is in the state. "
+	case complete:
+		message += "The apply recorded that its journal is complete: what has no start in it was not begun. "
+	default:
+		message += "The journal is not known to be complete: the apply did not record that every event of its engine was stored. " +
+			"So a resource without a start may have been changed all the same. "
+	}
+	message += fmt.Sprintf("The listed ones are creations whose real objects may or may not exist: for %d the journal has a start and no end", open)
+	if silent > 0 {
+		message += fmt.Sprintf(", and for %d it has no event that says whether the creation began", silent)
+	}
+	message += ". This reads the log only. Recover looks at the state and at the real resources, " +
+		"and for the object of such a creation if the rule of its type has a natural key and an import ID."
+	return report.Finding{
+		Code: "IN_DOUBT", Blocking: true, Addresses: doubt, Message: message,
+		NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
+	}
 }
 
 // keptState is the private state that an apply kept when the backend refused
@@ -699,6 +877,8 @@ func (l *lookup) forDoubt(address string, j journalled, exists bool) (seen sight
 	}
 	l.logf("looking for %s, whose creation has no recorded end", address)
 	switch err := l.head.Import(l.ctx, address, id); {
+	case errors.Is(err, engine.ErrNoObject) && j.created && j.unseen != "":
+		return doubtful("no object was found. Does recover run with the account and region of the apply?")
 	case errors.Is(err, engine.ErrNoObject) && j.created:
 		return doubtful("the journal has the end of its creation, and no object was found. Does recover run with the account and region of the apply?")
 	case errors.Is(err, engine.ErrNoObject):

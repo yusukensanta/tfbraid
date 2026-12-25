@@ -268,13 +268,23 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		a, b := open(), open()
 		reserve(t, a, Tx("A", "t.a"))
 		reserve(t, a, Tx("B", "t.b"))
+		// The events of an action of the engine, between the two that the
+		// journal has about itself: they have no address and no action, and
+		// name the attempt in the columns of the ID (DESIGN.md 13.3). Recover
+		// goes by their order.
 		want := []coord.Event{
+			{At: t0, Type: "journal_begun", IDKey: "epoch", IDValue: "1"},
 			{At: t0, Type: "apply_start", Address: "t.a", Action: "create"},
 			{At: t0.Add(time.Second), Type: "apply_complete", Address: "t.a", Action: "create", IDKey: "id", IDValue: "i-1"},
+			{At: t0.Add(time.Second), Type: "journal_complete", IDKey: "epoch", IDValue: "1"},
+			{At: t0.Add(time.Minute), Type: "journal_begun", IDKey: "epoch", IDValue: "2"},
 		}
 		check(t, a.AppendEvent(ctx, "A", want[0]))
-		check(t, a.AppendEvent(ctx, "B", coord.Event{At: t0, Type: "apply_start", Address: "t.b"}))
 		check(t, a.AppendEvent(ctx, "A", want[1]))
+		check(t, a.AppendEvent(ctx, "B", coord.Event{At: t0, Type: "apply_start", Address: "t.b"}))
+		for _, e := range want[2:] {
+			check(t, a.AppendEvent(ctx, "A", e))
+		}
 		got, err := b.Events(ctx, "A")
 		check(t, err)
 		if !reflect.DeepEqual(got, want) {

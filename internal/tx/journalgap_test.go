@@ -28,45 +28,12 @@ import (
 // The tests in this file are about issue 89. The journal is written when the
 // engine reports an event, the engine does not wait for it, and an event that
 // the coordinator does not take is only a warning (DESIGN.md 13.3). So the
-// journal can lack the start of a creation that the provider carried out, and
-// recover goes by the journal (13.7, "What this relies on, and where it
-// ends").
+// journal can lack the start of a creation that the provider carried out.
 //
-// They run a real engine, show what happens today, and assert what guarantee
-// G4 (DESIGN.md 3.8) says as a user reads it: after a crash, recover does not
-// take a creation for not begun that the engine had started, and a retry does
-// not create blindly.
-//
-// What does not hold today is not asserted directly, so that the suite stays
-// green while the issue is open. It goes through issue89, which skips the
-// test with what was observed. With TFBRAID_SHOW_ISSUE_89 set, each
-// observation is a failure. Everything else in these tests holds today and is
-// asserted as usual.
-const showIssue89 = "TFBRAID_SHOW_ISSUE_89"
-
-// issue89 collects what a test sees that G4 does not allow.
-type issue89 struct {
-	t        *testing.T
-	observed []string
-}
-
-func (i *issue89) observe(format string, args ...any) {
-	i.t.Helper()
-	text := fmt.Sprintf(format, args...)
-	i.observed = append(i.observed, text)
-	if os.Getenv(showIssue89) != "" {
-		i.t.Errorf("issue 89: %s", text)
-	}
-}
-
-// end skips the test if anything was observed and the observations are not
-// failures. It is the last call of a test.
-func (i *issue89) end() {
-	i.t.Helper()
-	if len(i.observed) > 0 && os.Getenv(showIssue89) == "" {
-		i.t.Skipf("issue 89 is open. This was observed, and is a failure with %s=1:\n- %s", showIssue89, strings.Join(i.observed, "\n- "))
-	}
-}
+// They run a real engine and assert what guarantee G4 (DESIGN.md 3.8) says as
+// a user reads it: after a crash, recover does not take a creation for not
+// begun that the engine may have started, and a retry does not create blindly
+// (13.7, "A creation without an event").
 
 // gapped is a coordinator that takes no event of one address, as when it
 // cannot be reached whenever the engine reports one, and keeps what the apply
@@ -88,23 +55,6 @@ func (g *gapped) AppendEvent(ctx context.Context, id string, e coord.Event) erro
 	return errors.New("not reachable")
 }
 
-// created returns the ID that the end of a creation at address tells, among
-// events, and whether its start is among them.
-func created(events []coord.Event, address string) (id string, started bool) {
-	for _, e := range events {
-		if e.Address != address || e.Action != "create" {
-			continue
-		}
-		switch e.Type {
-		case "apply_start":
-			started = true
-		case "apply_complete":
-			id = e.IDValue
-		}
-	}
-	return id, started
-}
-
 // eventsOf returns the events of one address in a line, or those of every
 // address if address is "".
 func eventsOf(events []coord.Event, address string) string {
@@ -123,46 +73,73 @@ func eventsOf(events []coord.Event, address string) string {
 	return strings.Join(out, ", ")
 }
 
+// ofActions returns the events that describe an action of the engine, without
+// those that the journal has about itself.
+func ofActions(events []coord.Event) (out []coord.Event) {
+	for _, e := range events {
+		if e.Address != "" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// What recover makes of a creation that the journal has no event of.
+const (
+	// A person decides: the type has no natural key, or looking gave no
+	// certain answer.
+	leftInDoubt = "IN_DOUBT"
+	// Recover looked for the object by the natural key of its type, and
+	// imported it.
+	foundByImport = "found"
+	// Recover looked, and the provider said that there is no such object.
+	notBegun = "not begun"
+)
+
 // lostCreation is a creation that the engine of an apply carried out, in a
 // transaction whose state was never committed and whose journal has no event
 // of it.
 type lostCreation struct {
 	f       *applyFixture
-	issue   *issue89
 	tx      string
 	address string
 	// first is the ID of the object, as the engine of the apply had it: in the
 	// end of the creation that it reported, or in its own state.
 	first string
 	// policed: the policy gives the type a natural key and an import ID, so
-	// recover has a way to look for the object.
+	// recover has a way to look for the object. answers are what the provider
+	// then says to an import at an address, in place of the engine
+	// (applyFixture.answering): terraform_data itself finds whatever is asked.
 	policed bool
-	// said is what the apply itself recorded about the write before it ended,
-	// if it lived to do so.
-	said coord.Write
+	answers map[string]string
+	// want is what recover must make of it, and why is a part of what its
+	// report must say about the address if it leaves it in doubt.
+	want, why string
 }
 
 // recoverAndRetry does what a person does who follows the reports: recover
-// the transaction once its lease has run out, and then what recover says.
-// It requires what is right today, and tells the issue what is not.
+// the transaction once its lease has run out, and then what recover says. It
+// requires that the creation is never taken for not begun on the word of the
+// journal alone, and that nothing is created blindly afterwards.
 func (l lostCreation) recoverAndRetry() {
 	f, t := l.f, l.f.t
 	t.Helper()
 	name := strings.TrimPrefix(l.address, "terraform_data.")
 	afterTheLease := func() time.Time { return time.Now().Add(later) }
 
-	// What recover tells without doing anything.
+	// What recover tells without doing anything: the journal has no event of
+	// the creation, and that does not say that it was not begun.
 	shown, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: l.tx, Show: true, Now: afterTheLease})
 	if err != nil || len(shown.Findings) != 1 || shown.Transaction.Status != "QUARANTINED" {
 		t.Fatalf("recover -show: %+v %+v, %v", shown, shown.Findings, err)
 	}
 	t.Logf("recover -show: %s In doubt: %v", shown.Findings[0].Message, shown.Findings[0].Addresses)
-	if !slices.Contains(shown.Findings[0].Addresses, l.address) {
-		l.issue.observe("recover -show does not list %s among the creations whose object may exist, and says: %q",
-			l.address, shown.Findings[0].Message)
+	if !slices.Contains(shown.Findings[0].Addresses, l.address) || !strings.Contains(shown.Findings[0].Message, "The journal is not known to be complete") ||
+		strings.Contains(shown.Findings[0].Message, "were started") {
+		t.Errorf("recover -show does not say that %s may exist: %q, %v", l.address, shown.Findings[0].Message, shown.Findings[0].Addresses)
 	}
 
-	commands := f.answering(nil)
+	commands := f.answering(l.answers)
 	rep, log := f.recoverLogged(l.tx)
 	imports, _ := readsOnly(t, commands()) // recover changes no real resource
 	var doubt, left bool
@@ -173,47 +150,84 @@ func (l lostCreation) recoverAndRetry() {
 	recorded, inState, status := f.recorded(l.tx)[name], f.attribute(name, "id"), f.status(l.tx)
 	t.Logf("recover: transaction %s; %s is in doubt: %t, left to a retry: %t, in the state with ID %q; recorded %+v; imports tried: %v",
 		status, l.address, doubt, left, inState, recorded, imports)
+	for _, fd := range rep.Findings {
+		t.Logf("recover: %s %v: %s", fd.Code, fd.Addresses, fd.Message)
+	}
 	// The log says how the write went, whatever recover made of it.
 	if recorded.Action != "create" || recorded.BeforeDigest != "" || recorded.Outcome == "" || recorded.AfterDigest != f.digest(name) {
 		t.Errorf("%s after recover: recorded %+v, the state has %q", name, recorded, f.digest(name))
 	}
-	switch {
-	case doubt:
-		// A person decides, and nobody creates anything meanwhile.
-		if status != registry.Quarantined || recorded.Outcome != "in_doubt" {
-			t.Errorf("%s is in doubt, the transaction is %s, and its write is recorded as %q", l.address, status, recorded.Outcome)
-		}
-		if again := f.apply(f.options("pr")); again.Result != report.Blocked {
-			t.Errorf("an apply beside a creation in doubt was not blocked: %+v", again)
-		}
-		return
-	case inState != "":
-		// Recover found the object.
-		if recorded.Outcome != "applied" {
-			t.Errorf("%s is in the state, and its write is recorded as %q", l.address, recorded.Outcome)
-		}
-	default:
-		was := "had no outcome yet"
-		if l.said.Outcome != "" {
-			was = "the apply itself had recorded as " + l.said.Outcome
-		}
-		l.issue.observe("recover takes the creation of %s for not begun: the transaction becomes %s, the report leaves the address to a retry (%t), "+
-			"and its write, which %s, is recorded as %q. The engine of the apply had created the object %s",
-			l.address, status, left, was, recorded.Outcome, l.first)
-	}
-	if l.policed && imports[l.address] == "" {
-		l.issue.observe("recover did not look for %s, though its type has a natural key and an import ID: no import was tried (%v). "+
-			"Its output: %s", l.address, imports, strings.Join(strings.Fields(log), " "))
-	}
-	if status != registry.Partial {
-		return // nothing is left to do, so nothing is created
-	}
-
-	// The retry that the report of recover names.
 	before, err := f.c.Events(ctx, l.tx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// applies returns the applies of a saved plan that the engine ran since
+	// the last call: the only command of a retry that creates anything.
+	applies := func() (out []string) {
+		for _, line := range commands() {
+			if strings.HasPrefix(line, "apply ") && !strings.Contains(line, "-refresh-only") {
+				out = append(out, line)
+			}
+		}
+		return out
+	}
+
+	switch l.want {
+	case leftInDoubt:
+		// A person decides, and nobody creates anything meanwhile. The report
+		// is the one of every creation in doubt.
+		if !doubt || left || status != registry.Quarantined || recorded.Outcome != "in_doubt" || inState != "" {
+			t.Fatalf("%s is not left to a person: in doubt %t, left to a retry %t, transaction %s, recorded as %q, in the state as %q\n%s",
+				l.address, doubt, left, status, recorded.Outcome, inState, log)
+		}
+		fd := rep.Findings[0]
+		if rep.Result != report.NeedsAttention || len(rep.Findings) != 1 || !fd.Blocking ||
+			!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-release", l.tx}}}) ||
+			!strings.Contains(fd.Message, l.address+": "+l.why) || !strings.Contains(fd.Message, "then release the transaction") {
+			t.Errorf("the report: %+v %+v", rep, fd)
+		}
+		if l.policed != (imports[l.address] != "") {
+			t.Errorf("imports tried: %v, with a natural key and an import ID: %t", imports, l.policed)
+		}
+		// There is no retry. An apply of the pull request is blocked by the
+		// transaction, the transaction itself cannot be applied again, and
+		// neither runs the engine on a plan.
+		if again := f.apply(f.options("pr")); again.Result != report.Blocked {
+			t.Errorf("an apply beside a creation in doubt was not blocked: %+v", again)
+		}
+		retry := f.options("pr")
+		retry.TxID = l.tx
+		if again, err := Apply(ctx, retry); err == nil || !errors.Is(err, registry.ErrTransition) {
+			t.Errorf("a retry of a transaction with a creation in doubt: %+v, %v", again, err)
+		}
+		after, err := f.c.Events(ctx, l.tx)
+		if ran := applies(); err != nil || len(ran) != 0 || !reflect.DeepEqual(after, before) || f.attribute(name, "id") != "" {
+			t.Errorf("something was applied beside a creation in doubt: %v, journal %s, %v", ran, eventsOf(after[len(before):], ""), err)
+		}
+		t.Logf("the retry: there is none. An apply of the pull request is blocked, apply -tx is refused, and the engine applied nothing")
+		// The way on is the word of a person, as for every creation in doubt.
+		released, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: l.tx, Release: true})
+		if err != nil || released.Transaction.Status != "LANDED" || f.recorded(l.tx)[name].Outcome != "in_doubt" {
+			t.Errorf("the release: %+v, %v; recorded %+v", released, err, f.recorded(l.tx)[name])
+		}
+		return
+	case foundByImport:
+		// The object is in the state under the ID that it was looked for by,
+		// and its write is recorded as done.
+		if doubt || recorded.Outcome != "applied" || imports[l.address] == "" || inState != imports[l.address] || status != registry.Partial {
+			t.Fatalf("%s was not found: in doubt %t, recorded as %q, imports %v, in the state as %q, transaction %s\n%s",
+				l.address, doubt, recorded.Outcome, imports, inState, status, log)
+		}
+	case notBegun:
+		// The provider said that there is no such object, which is a certain
+		// answer: the creation is left to the retry.
+		if doubt || !left || recorded.Outcome != "not_started" || imports[l.address] == "" || inState != "" || status != registry.Partial {
+			t.Fatalf("%s is not left to the retry: in doubt %t, left %t, recorded as %q, imports %v, in the state as %q, transaction %s\n%s",
+				l.address, doubt, left, recorded.Outcome, imports, inState, status, log)
+		}
+	}
+
+	// The retry that the report of recover names.
 	again := f.apply(f.options("pr"))
 	if again.Result != report.OK || again.Transaction.ID != l.tx || again.Transaction.Status != "COMMITTED" {
 		t.Fatalf("the retry: %+v %+v", again, again.Findings)
@@ -222,26 +236,25 @@ func (l lostCreation) recoverAndRetry() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var planned, applies []string
+	var planned []string
 	for _, w := range again.Writes {
 		planned = append(planned, w.Address+" "+w.Action)
 	}
-	for _, line := range commands() {
-		if strings.HasPrefix(line, "apply ") && !strings.Contains(line, "-refresh-only") {
-			applies = append(applies, line)
-		}
-	}
-	second, started := created(after[len(before):], l.address)
+	ran := applies()
+	second, started := createdIn(after[len(before):], l.address)
 	t.Logf("the retry: plan %v; the engine ran %d apply of a saved plan; its journal for %s: %s; the state has ID %q",
-		planned, len(applies), l.address, eventsOf(after[len(before):], l.address), f.attribute(name, "id"))
-	if started || second != "" || slices.Contains(planned, l.address+" create") {
-		if len(applies) != 1 || second == "" || second == l.first || f.attribute(name, "id") != second {
-			t.Errorf("the retry created %s, and the record of it does not fit: %d applies, journal %s, first object %q, state %q",
-				l.address, len(applies), eventsOf(after[len(before):], l.address), l.first, f.attribute(name, "id"))
-		}
-		l.issue.observe("the retry created %s a second time: its plan has %v, and the engine reported the new object %s. "+
-			"The object %s of the first attempt is in no state and in no log, and nothing looked for it",
-			l.address, planned, second, l.first)
+		planned, len(ran), l.address, eventsOf(after[len(before):], l.address), f.attribute(name, "id"))
+	creates := started || second != "" || slices.Contains(planned, l.address+" create")
+	switch {
+	case l.want == foundByImport && (creates || f.attribute(name, "id") != inState):
+		t.Errorf("the retry created %s, which recover had found: plan %v, journal %s, state %q, found as %q",
+			l.address, planned, eventsOf(after[len(before):], l.address), f.attribute(name, "id"), inState)
+	case l.want == notBegun && (!creates || len(ran) != 1 || second == "" || second == l.first || f.attribute(name, "id") != second):
+		// Once, and on the word of the provider that no object has the name.
+		// terraform_data has no provider that could refuse a second object;
+		// with a real one, the natural key is what makes the answer certain.
+		t.Errorf("the retry did not create %s once: %d applies, plan %v, journal %s, first object %q, state %q",
+			l.address, len(ran), planned, eventsOf(after[len(before):], l.address), l.first, f.attribute(name, "id"))
 	}
 }
 
@@ -253,20 +266,31 @@ func TestRecoverAfterTheJournalLostACreation(t *testing.T) {
 	engineBinary(t)
 	const address = "terraform_data.bad"
 	for _, tt := range []struct {
-		name, policy string
-		refused      bool
+		name          string
+		refused       bool
+		policed, gone bool
+		want, why     string
 	}{
-		{name: "the process dies, a type without a natural key"},
+		{name: "the process dies, a type without a natural key", want: leftInDoubt, why: unseenUnknown},
 		// DESIGN.md 13.7 says that the natural key stops a second object:
 		// the cloud refuses the create of the retry. terraform_data has no
-		// cloud, so this only shows whether recover looks.
-		{name: "the process dies, a type with a natural key and an import ID", policy: lookupPolicy("{input}")},
-		{name: "the backend refuses the state, no process dies", refused: true},
+		// cloud, so these show that recover looks, and what it makes of the
+		// two certain answers.
+		{name: "the process dies, a type with a natural key and an import ID", policed: true, want: foundByImport},
+		{name: "the process dies, a type with a natural key, and the provider finds no object", policed: true, gone: true, want: notBegun},
+		// The apply lived to record that the creation was done, and recover
+		// does not say less than that.
+		{name: "the backend refuses the state, no process dies", refused: true, want: leftInDoubt, why: unseenApplied},
+		{name: "the backend refuses the state, a type with a natural key and an import ID", refused: true, policed: true, want: foundByImport},
+		{
+			name: "the backend refuses the state, a type with a natural key, and the provider finds no object", refused: true, policed: true, gone: true,
+			want: leftInDoubt, why: unseenApplied + ", and looking for the object gave no certain answer: no object was found.",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newApplyFixture(t)
-			if tt.policy != "" {
-				f.commit(map[string]string{policyFile: tt.policy})
+			if tt.policed {
+				f.commit(map[string]string{policyFile: lookupPolicy("{input}")})
 			}
 			f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": `resource "terraform_data" "d" { input = "d1" }`})
 			before := f.state()
@@ -298,16 +322,20 @@ func TestRecoverAfterTheJournalLostACreation(t *testing.T) {
 			}
 			// The engine carried the creation out to its end: it told the
 			// apply the ID of the new object.
-			first, started := created(store.lost, address)
+			first, started := createdIn(store.lost, address)
 			if !started || first == "" || len(store.lost) != 2 {
 				t.Fatalf("the engine did not report a finished creation of %s: %+v", address, store.lost)
 			}
-			// The apply said so and went on, as 13.3 has it.
+			// The apply said so and went on, as 13.3 has it, and it did not
+			// call its journal complete.
 			warned := out.take()
 			for _, typ := range []string{"apply_start", "apply_complete"} {
 				if !strings.Contains(warned, "warning: could not record "+typ+" of "+address) {
 					t.Errorf("no warning about the lost %s: %s", typ, warned)
 				}
+			}
+			if !strings.Contains(warned, "lacks an event, so it is not marked as complete") {
+				t.Errorf("no warning about a journal that is not complete: %s", warned)
 			}
 			events, err := f.c.Events(ctx, id)
 			if err != nil {
@@ -316,6 +344,9 @@ func TestRecoverAfterTheJournalLostACreation(t *testing.T) {
 			known := journal(events)
 			if !reflect.DeepEqual(known[address], journalled{}) || !known["terraform_data.ok"].created || !known["terraform_data.d"].started {
 				t.Fatalf("the journal: %+v", known)
+			}
+			if _, complete := lastAttempt(events); complete || events[0].Type != eventJournalBegun {
+				t.Fatalf("the journal lacks events and counts as complete (%t): %s", complete, eventsOf(events, ""))
 			}
 			// What G4 says literally does hold: the log knows that the
 			// transaction was to create the resource.
@@ -330,10 +361,12 @@ func TestRecoverAfterTheJournalLostACreation(t *testing.T) {
 				t.Errorf("the apply recorded %+v for a creation that it saw the end of", said)
 			}
 
-			// 2. and 3. Recover, and the retry that it tells to run.
-			issue := &issue89{t: t}
-			lostCreation{f: f, issue: issue, tx: id, address: address, first: first, policed: tt.policy != "", said: said}.recoverAndRetry()
-			issue.end()
+			// 2. and 3. Recover, and what it tells to do.
+			l := lostCreation{f: f, tx: id, address: address, first: first, policed: tt.policed, want: tt.want, why: tt.why}
+			if tt.gone {
+				l.answers = map[string]string{address: f.noObject(address)}
+			}
+			l.recoverAndRetry()
 		})
 	}
 }
@@ -428,6 +461,9 @@ func TestTheEngineDoesNotWaitForTheJournal(t *testing.T) {
 	var readErr error
 	store := &stalling{Coordinator: f.c}
 	store.before = func(id string, e coord.Event) {
+		if e.Address == "" {
+			return // what the journal says about itself: the engine does not run yet, or no more
+		}
 		once.Do(func() {
 			// The first report of the engine is here, and not stored yet.
 			done = awaitCreated(tmp, addresses...) != nil
@@ -441,24 +477,29 @@ func TestTheEngineDoesNotWaitForTheJournal(t *testing.T) {
 		t.Fatalf("%+v %+v", rep, rep.Findings)
 	}
 	// The engine had every object in its state while the record of its first
-	// report was still under way: the journal had nothing.
-	if !done || readErr != nil || len(stored) != 0 {
+	// report was still under way: the journal had nothing of the engine, and
+	// did not say that it was complete.
+	if _, complete := lastAttempt(stored); !done || readErr != nil || len(stored) != 1 || stored[0].Type != eventJournalBegun || complete {
 		t.Fatalf("the engine created all %d objects while its first event was held back: %t; the journal then had %+v, %v", n, done, stored, readErr)
 	}
-	if first := store.asked[0]; first.Type != "apply_start" || first.Action != "create" {
+	if first := ofActions(store.asked)[0]; first.Type != "apply_start" || first.Action != "create" {
 		t.Errorf("the first event: %+v", first)
 	}
 	// The events are stored one at a time, in the order of the engine, and
-	// all of them once the apply has ended.
+	// all of them once the apply has ended. Only then does the journal say
+	// that it is complete.
 	events, err := f.c.Events(ctx, rep.Transaction.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if store.most != 1 || len(events) != 2*n || eventsOf(events, "") != eventsOf(store.asked, "") {
+	if store.most != 1 || len(ofActions(events)) != 2*n || eventsOf(events, "") != eventsOf(store.asked, "") {
 		t.Errorf("%d events were on their way at a time; asked for: %s; stored: %s", store.most, eventsOf(store.asked, ""), eventsOf(events, ""))
 	}
+	if own, complete := lastAttempt(events); !complete || len(events) != 2*n+2 || len(own) != 2*n+1 || events[len(events)-1].Type != eventJournalComplete {
+		t.Errorf("the journal of an apply that ended is not complete (%t): %s", complete, eventsOf(events, ""))
+	}
 	for _, a := range addresses {
-		if id, started := created(events, a); id == "" || !started {
+		if id, started := createdIn(events, a); id == "" || !started {
 			t.Errorf("the journal of %s: %s", a, eventsOf(events, a))
 		}
 	}
@@ -497,6 +538,9 @@ func TestJournalGapVictim(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &stalling{Coordinator: c, before: func(_ string, e coord.Event) {
+		if e.Type == eventJournalBegun {
+			return // the journal is opened before the engine starts
+		}
 		var ids []string
 		if e.Type == "apply_start" && e.Address == run.Point {
 			ids = awaitCreated(os.TempDir(), run.Point)
@@ -551,7 +595,8 @@ func TestKilledBeforeTheStartIsStored(t *testing.T) {
 	}
 	tx := f.onlyTx()
 	events, err := f.c.Events(ctx, tx.ID)
-	if tx.Status != registry.Applying || err != nil || len(events) != 0 || f.state() != before {
+	// The journal was opened, and has no event of the engine.
+	if tx.Status != registry.Applying || err != nil || len(events) != 1 || events[0].Type != eventJournalBegun || f.state() != before {
 		t.Fatalf("after the kill: status %s, journal %+v, %v, state %s", tx.Status, events, err, f.state())
 	}
 	// The log knows what the transaction was to create, and no more.
@@ -562,8 +607,6 @@ func TestKilledBeforeTheStartIsStored(t *testing.T) {
 	t.Logf("after the kill: the engine had created %s as %s; the journal has %s for it; its write is recorded as %+v",
 		address, string(first), eventsOf(events, address), said)
 
-	// 2. and 3. Recover, and the retry that it tells to run.
-	issue := &issue89{t: t}
-	lostCreation{f: f, issue: issue, tx: tx.ID, address: address, first: string(first), said: said}.recoverAndRetry()
-	issue.end()
+	// 2. and 3. Recover, and what it tells to do.
+	lostCreation{f: f, tx: tx.ID, address: address, first: string(first), want: leftInDoubt, why: unseenUnknown}.recoverAndRetry()
 }

@@ -122,8 +122,17 @@ func outcome(action string, p progress, left rest, changed bool) string {
 //
 // found has the creates without a recorded end that recover looked for, and
 // whether their object exists. That stands in for what the journal lacks: an
-// object that exists is an end of the create, and one that does not means
-// that the create never began.
+// object that exists is a create that began and ended, and one that does not
+// means that the create never began. The journal may lack the start as well
+// (unjournalled), so the counts are only moved as far as they go.
+//
+// The journal can lack events, and what an earlier record says of an address
+// is then more than the journal knows. So an outcome that is on record as
+// "applied", "failed", or "in_doubt" is never replaced by "not_started",
+// except where recover looked and found that there is no object. The state
+// can know more than the journal, too: an object at an address where there
+// was none before the transaction is a create that ended, whether the
+// journal has its end or not.
 func recovered(records []coord.Write, events []coord.Event, after map[string]string, left map[string]rest, doubt []string, found map[string]bool) []coord.Write {
 	seen := map[string]progress{}
 	for _, e := range events {
@@ -131,17 +140,27 @@ func recovered(records []coord.Write, events []coord.Event, after map[string]str
 	}
 	for address, exists := range found {
 		p := seen[address]
-		if exists {
+		switch {
+		case exists:
 			p.ended++
-		} else {
+			p.started = max(p.started, p.ended)
+		case p.started > p.ended:
 			p.started--
 		}
 		seen[address] = p
 	}
 	out := slices.Clone(records)
 	for i, r := range out {
+		p := seen[r.Address]
+		if r.Action == "create" && r.BeforeDigest == "" && after[r.Address] != "" && p.ended == 0 {
+			p.started, p.ended = max(p.started, 1), 1
+		}
 		out[i].AfterDigest = after[r.Address]
-		out[i].Outcome = outcome(r.Action, seen[r.Address], left[r.Address], after[r.Address] != r.BeforeDigest)
+		out[i].Outcome = outcome(r.Action, p, left[r.Address], after[r.Address] != r.BeforeDigest)
+		if _, looked := found[r.Address]; out[i].Outcome == "not_started" && !looked &&
+			slices.Contains([]string{"applied", "failed", "in_doubt"}, r.Outcome) {
+			out[i].Outcome = r.Outcome
+		}
 		if slices.Contains(doubt, r.Address) {
 			// The real object may exist without the state knowing it.
 			out[i].Outcome = "in_doubt"

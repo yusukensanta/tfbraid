@@ -154,7 +154,13 @@ Within one coordination scope (one state):
   running them one by one in reservation order, as far as footprints are
   complete. Model-checked in `spikes/footprint-model`.
 - **G4 Traceable.** Intent is durable before the first API call, so every
-  resource a transaction may have changed can be found after a crash.
+  resource a transaction may have changed can be found after a crash. How far
+  each write got is in the journal, which is written beside the engine and
+  can lag behind it or lack an event. So where the journal has no event of a
+  planned creation, recover takes the creation for not begun only if the
+  journal says of itself that it is complete; otherwise it looks for the
+  object or leaves it to a person, and never to a retry that would create it
+  a second time (13.7).
 - **G5 Eventual consistency.** If reconciliation keeps running and outside
   writers stop, configuration, state, and reality converge or the difference is
   reported.
@@ -855,11 +861,28 @@ normative schema. Its principles:
   list cannot be stored, nothing is applied. So after a crash every address
   that the transaction may have changed is known, and the journal says of each
   how far it got, as far as its events were stored. `recover` goes by what the
-  journal has: a create whose start is not in it counts as not begun (13.7).
-  Two kinds of event describe no action: `state_base` and `state_kept` tie a
-  state that was kept after a refused push to its transaction (13.7). They are
-  written after the file, and their value is a keyed digest, in the column of
-  the ID.
+  journal has, and does not read its silence as "not begun": a create that
+  has no event in it counts as not begun only if the journal is known to be
+  complete (13.7).
+  Four kinds of event describe no action.
+  - `journal_begun` and `journal_complete` are what the journal says about
+    itself. An attempt is one run of the engine under one reservation, and it
+    is named by the epoch at which it holds the transaction (13.2). Before
+    APPLYING, the apply appends `journal_begun`; if the log does not take it,
+    nothing is applied and the reservation is given up, as for the list of
+    writes. When the engine has ended, however it ended, and every event that
+    it reported was stored, the apply appends `journal_complete`. If an event
+    was refused, it does not, and warns; if the mark itself is refused, that
+    is a warning, too. Both events have no address, `epoch` in the column of
+    the ID key, and the epoch in the column of the ID. Neither makes the
+    engine wait: one is written before it starts and one after it ended.
+  - `state_base` and `state_kept` tie a state that was kept after a refused
+    push to its transaction (13.7). They are written after the file, and
+    their value is a keyed digest, in the column of the ID.
+
+  The type of an event is free text in both coordinators, so these kinds
+  needed no new schema version. A journal that an older tfbraid wrote has
+  neither of the first two, and is never known to be complete.
 - `released_seq` orders transactions; state serials do not. A push can advance
   the serial by more than one, and outside writers advance it too.
 
@@ -924,13 +947,30 @@ makes once it has read the real objects again:
 - `not_started` if the plan still changes the address and the journal has no
   event for it;
 - `in_doubt` for what recover reports as IN_DOUBT, whatever the plan says.
+  That includes a planned creation that has no event in a journal which is
+  not known to be complete (13.7, "A creation without an event").
 
-Where recover looked for the object of a create without a recorded end and
-got a certain answer (13.7), that answer stands in for what the journal
-lacks. An object that exists counts as the end of the create, so the outcome
-is `applied`. One that does not exist counts as a create that never began: the
-outcome is `not_started`, or `failed` for a replacement whose delete ran,
-which is one half of a replacement. The journal itself keeps what it has.
+Where recover looked for the object of a create without a recorded end, or
+without any event, and got a certain answer (13.7), that answer stands in for
+what the journal lacks. An object that exists counts as a create that began
+and ended, so the outcome is `applied`. One that does not exist counts as a
+create that never began: the outcome is `not_started`, or `failed` for a
+replacement whose delete ran, which is one half of a replacement. The journal
+itself keeps what it has. The state stands in for the journal in the same
+way: an object at the address of a create where the state had nothing before
+the transaction counts as a create that began and ended, whether the journal
+has its events or not.
+
+Recover never says less than the record already does. The journal can lack
+events that the apply itself saw, and the apply may have lived to store its
+outcomes, as it does when the backend refuses the push. So an outcome that is
+on record as `applied`, `failed`, or `in_doubt` is not replaced by
+`not_started` because the journal has no event. Only where recover looked for
+the object and the provider said that there is none does `not_started` stand,
+whatever was recorded. A row has an outcome when recover reads it only if the
+last attempt recorded it, an earlier run of recover did, or no attempt planned
+the address again since: an apply clears the outcome of every address that it
+plans (above).
 
 If the plan cannot be made, the journal decides alone, as it does for an apply:
 a start without an end is then `in_doubt`. The journal of a retried transaction
@@ -1721,7 +1761,11 @@ to that list (13.11).
 - `land` runs in the work tree, where the files are, and needs no option.
 
 **Journal.** `apply -json` reports the start and end of each resource, including
-its new ID. Both are appended to the log as they happen.
+its new ID. Both are appended to the log as they happen: one after the other,
+in the order of the engine, while the engine goes on. The journal of an
+attempt begins with `journal_begun`, written before the engine starts, and
+ends with `journal_complete` if the engine has ended and every event was
+stored (13.3).
 
 **Commit.**
 ```
@@ -1874,7 +1918,8 @@ workspace with the configuration that was applied, it reads the written
 instances that the state knows again, which covers updates and deletes whether
 they finished or not; imports each object whose creation ended; and commits
 the result like an apply. A creation without a recorded end that recover
-cannot settle, or an import that the provider refuses, is IN_DOUBT: the
+cannot settle, a planned creation without any event in a journal that is not
+known to be complete, or an import that the provider refuses, is IN_DOUBT: the
 transaction stays QUARANTINED and a person decides. Otherwise it becomes
 COMMITTED if a plan of its writes has nothing left to do, and PARTIAL if a
 retry has to finish it. It is PARTIAL as well if that plan cannot be made:
@@ -1943,6 +1988,84 @@ These stay IN_DOUBT:
   whose ID is its name. An old object that waits for its replacement has
   another name and stays in doubt.
 
+**A creation without an event.** The journal is written beside the engine,
+which does not wait for it, and an event that the log refuses is only a
+warning (13.3). So a creation can have happened without its start in the
+journal: the process was killed between the engine's report and the write of
+the event, with a coordinator that works, or the coordinator took no event
+while the engine ran. With a slow coordinator the engine has been seen to
+create every object of a plan before the first event was stored. A journal
+without an event of a planned creation therefore says nothing by itself, and
+recover does not take it for "not begun".
+
+- *Which creations.* A creation is planned where a row of `tx_writes` (13.3)
+  says `create` or `replace`. It is without an event if the journal of the
+  last attempt has neither a start nor an end of a create at the address. The
+  error of a create without its start does not count as one: it can leave an
+  object, as any create that failed.
+- *The last attempt.* The journal of a retried transaction has the events of
+  every attempt. The last `journal_begun` in it is of the last attempt that
+  can have changed anything, because no attempt starts its engine without
+  that event, and what follows it is the journal of that attempt. That
+  journal is known to be complete if a `journal_complete` with the same epoch
+  follows. The mark of an earlier attempt comes before the event and does not
+  count for the retry, whatever the retry got into the journal, nothing
+  included. A process that lost the transaction and still writes its mark
+  later names its own epoch, which is not the one of the last attempt. If
+  such a process opens its journal late, after the retry did, the last
+  `journal_begun` names an attempt that applied nothing and has no mark: the
+  journal then counts as not complete, which is the safe side.
+- *Known to be complete:* a creation without an event was not begun. It is
+  left to the retry, as before, and recover does not look for it.
+- *Not known to be complete:* the creation may have begun. Recover treats it
+  as it treats a creation with a start and no end, below: it looks for the
+  object if the rule of the type has a `natural_key` and an `import_id`,
+  imports it if it exists, and takes the creation for not begun if the
+  provider says that there is no such object. Without such a rule, and
+  without a certain answer, it is IN_DOUBT, with the same finding, the same
+  next action, and the same way out as every IN_DOUBT: a person looks,
+  imports or deletes, and releases with `recover -release`.
+- *The state decides first.* If the state had nothing at the address before
+  the transaction and has an object there now, that object is the one that
+  was created: the apply pushed it before it died, an earlier run of recover
+  imported it, or a person did. Nothing is in doubt then. For a replacement,
+  and for an address at which the state had an object before, an object in
+  the state says nothing, and the rules above hold whatever the state has.
+- *What the apply recorded stands in for the events.* An apply that lived to
+  store its outcomes knew more than a journal that lacks events: it saw every
+  event of its engine. A row that it recorded as `not_started` was not begun.
+  A row recorded as `applied` or `failed` is settled if the state has at the
+  address what the row says was left there (the after-digest). If it has not,
+  as after a push that the backend refused, the object exists, or may exist,
+  without the state knowing it: `applied` counts as an end of the create that
+  tells no ID, and `failed` as a create that failed, each handled as below.
+  So a creation that is on record as `applied` is looked for by its natural
+  key, and is IN_DOUBT if it has none or is not found; it is never left to
+  the retry. A row recorded as `in_doubt` stays in doubt until its object is
+  found or is in the state. What an earlier run of recover recorded is read
+  in the same way: it was recorded by these rules.
+- *The price.* A process that is killed while its engine runs leaves a
+  journal without the mark. Every creation that it planned and that has no
+  event by then is looked for, or, for a type without a natural key and an
+  import ID, left to a person, although most of them had not begun. That
+  holds as well for a process that dies between APPLYING and the start of
+  the engine: nothing in the log tells the two apart. A transaction that
+  never reached APPLYING is not recovered at all; its lease releases it
+  (13.2). Not chosen, for now: making the engine wait for the log, stopping
+  the engine when an event is refused, and writing the events without
+  waiting for each other.
+- `recover -show` reads the log only. It lists the creations with a start and
+  no end and, unless the journal is known to be complete or the transaction
+  is PARTIAL, the planned creations without an event, and says which of the
+  two the journal is. It does not say that what has no start was not begun
+  unless the journal says so. It does not read the state, so it can list a
+  creation that recover then finds there.
+- A transaction without rows in `tx_writes` has no planned creation that
+  could be named. It is recovered from the journal alone, as before.
+- With the state that the apply kept (`recover -state`, below) none of this
+  applies: the file has what the apply wrote.
+- A rollback writes its journal like an apply, with both events.
+
 What this relies on, and where it ends:
 - The engine and the provider are believed. If recover runs with other
   credentials or another region than the apply, or reads so soon after the
@@ -1961,13 +2084,23 @@ What this relies on, and where it ends:
   so the report has only the command and its status.
 - The answer is not written to the journal. A later run of recover asks
   again.
-- The journal is believed as well, and it can lack an event: the engine does
-  not wait for the log, and an event that the log does not take is only a
-  warning of the apply (13.3). A creation whose start is missing is not
-  looked for. Recover takes it as not begun and leaves it to the retry, as it
-  does for every address without an event. If the object was created all the
-  same, the natural key of its type is again what stops a second one, and a
-  type without one has nothing that does.
+- The journal is believed for what it has, and for what it lacks only when
+  it says that it is complete ("A creation without an event", above). That
+  mark is believed: it is written when the engine has ended, and an engine
+  reports the start of an action before it calls the provider. An update or a
+  delete without an event is not in doubt in any case: the object is in the
+  state and is read again.
+- `journal_begun` is one more write that must succeed before an apply
+  starts. A coordinator that takes the reservation and the list of writes
+  and then not this event stops the apply, with nothing done.
+- Every process that applies in a scope must write these events. A tfbraid
+  from before them opens no journal for its attempt. If it retries a
+  transaction whose earlier attempt, by a newer tfbraid, left a complete
+  journal, and dies while its engine runs, the journal still reads as
+  complete, and what the retry created without an event is taken for not
+  begun, as it was before the events existed. Nothing refuses such a
+  process: the events need no new schema version. So the jobs of a scope
+  are upgraded together.
 - The template is believed, too. For an object whose creation ended, recover
   does not compare what the template finds with the ID in the journal: a
   wrong template that finds another object puts that one into the state.
@@ -1982,10 +2115,15 @@ a place by default would be right outside CI, where the disk is the user's
 own, is not decided.
 
 *Without a place*, the apply ends like a crash, on purpose. The journal was
-written to the end, so a creation lacks its recorded end only where the
-coordinator did not take the event. What recover cannot read from reality is
-lost with the private state, as after a crash. These are the two limits of
-recovering from the journal and from reality:
+written to the end, and says that it is complete unless the coordinator did
+not take an event. Where it did not, a creation lacks its recorded end, or
+every event; the apply has recorded how each write went by then (13.3), and
+recover does not say less: a creation that is on record as `applied` and is
+in neither the journal nor the state is looked for by its natural key or is
+IN_DOUBT, and is not left to the retry ("A creation without an event"). What
+recover cannot read from reality is lost with the private state, as after a
+crash. These are the two limits of recovering from the journal and from
+reality:
 - A resource that has no object outside the state, such as `terraform_data`,
   reads again as the state has it. Its update or delete is left to the retry
   (PARTIAL). Its replacement is IN_DOUBT: the state has the object that is gone,
@@ -2057,6 +2195,8 @@ doubt, and then releases; `recover -show` only reads.
 | Crash before APPLYING | lease expiry | released automatically |
 | Crash during apply | lease expiry | QUARANTINED; `recover` reads the written instances again, imports what was created, commits, then records how each write went |
 | Create started, no result journalled | `recover` | Looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
+| Create planned, no event journalled | `recover` | Not begun if the journal of the attempt has `journal_complete`. Otherwise, as after a kill while the engine ran or an event that the log refused: handled like a create that started, so looked for or IN_DOUBT. A create that the apply itself recorded as `applied` and that the state lacks: the same |
+| `journal_begun` not stored | the apply | nothing is applied; the reservation is given up |
 | Provider error | exit status | PARTIAL; retry, which keeps what the first attempt wrote, or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
