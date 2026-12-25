@@ -60,8 +60,8 @@ is merged. The workflows are kept small so that merging stays fast:
 | `contract` | the engine behaviours the design relies on (`spikes/assumptions/check.sh`) and every test that runs an engine, on Terraform 1.6 and its three newest minors and the same for OpenTofu |
 | `s3` | the S3 coordinator against RustFS |
 | `e2e` | `e2e/aws.sh` against moto |
-| `action` | the GitHub Action, called the way a user calls it, and its download of a release |
-| `action-release` | the GitHub Action pinned to the latest release, on Linux and macOS; change the commit after a release |
+| `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS |
+| `action-release` | the GitHub Action pinned to the latest release; change the commit after a release |
 | `docker` | the image builds and starts |
 
 Start it by hand, on the branch of a change that touches what it covers, from

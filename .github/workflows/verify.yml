@@ -75,9 +75,15 @@ jobs:
   # named by .tfbraid/config.yaml of the base branch; one call names it by the
   # input. A local action has no commit, so these calls build from source; the
   # download of a release is tested by its script, with a release that exists.
+  # On macOS too: its bash is 3.2 and its tools are not GNU's, and the scripts
+  # of the action run there.
   action:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -243,14 +249,18 @@ jobs:
           cd "$RUNNER_TEMP/demo" && terraform plan -detailed-exitcode -input=false
 
   # The action pinned to the commit of a release, as docs/usage.md tells users to
-  # do it: it installs the binary of the release, also on macOS, and leaves the
-  # Go version of the job alone. This is the action of that release and not of
-  # the commit under test, so change the commit after a release.
+  # do it: it installs the binary of the release and leaves the Go version of
+  # the job alone. This is the action of that release and not of the commit
+  # under test, so change the commit after a release.
+  #
+  # Not on macOS yet: the action of v0.2.0 installs the binary there and then
+  # stops, because its script needs a newer bash than macOS has. Add
+  # macos-latest when the commit is of a release with that fixed.
   action-release:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
