@@ -86,7 +86,9 @@ var reconcileActor = registry.Actor{Kind: "system", Name: "tfbraid reconcile"}
 //     read into the shared state. No resource is changed. Where the two differ
 //     in representation only, a null value against an empty collection, it
 //     does the same and counts it apart: nobody changed anything there, so it
-//     is no drift and has no cause.
+//     is no drift and has no cause. What decides that is what the repair read
+//     and wrote, not what the plan saw before it: an object that was changed
+//     in between is drift like any other.
 //   - Where the configuration differs from reality, it only reports: that
 //     would change a resource, which is for a person or an agent to decide.
 //     With Apply, and the approval of an apply, it applies the base branch
@@ -232,9 +234,10 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	found := planDifferences(full)
-	// Of what the engine lists as drift, the addresses that nobody changed:
-	// the state has them in another form than the provider reads them.
-	form := representationOnly(full)
+	// Of what the engine lists as drift, the addresses that nobody changed
+	// when the plan read them: the state has them in another form than the
+	// provider reads them.
+	form := discover.RepresentationOnlyAddresses(full.ResourceDrift)
 	if opt.fake != nil {
 		for _, a := range opt.fake.drifted {
 			found.add(a, true, false)
@@ -263,7 +266,9 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	skipped := map[string][]report.TxRef{}
 	// same are the addresses that the state has in another form than the
 	// provider reads them, and that nobody changed. The state is brought up to
-	// date there like at the drifted ones, and that is all they share.
+	// date there like at the drifted ones, and that is all they share. The
+	// plan says which they are for a dry run; for a run that reads the objects
+	// again, what it reads does (below).
 	var compared, drifted, same, differing []string
 	for _, a := range found.addresses() {
 		d := found[a]
@@ -290,7 +295,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	summary.Drifted = len(drifted)
 	// What the state had where something differs, for the cause: afterwards
 	// the state has what was read.
-	before, err := digestsBefore(ctx, c, snapshot, union(drifted, differing))
+	before, err := digestsBefore(ctx, c, snapshot, slices.Concat(drifted, same, differing))
 	if err != nil {
 		return rep, err
 	}
@@ -320,6 +325,21 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			skipped[a] = refs
 		}
 		settled := func(a string) bool { return refused[a] == nil }
+		// The plan read the objects, and the repair has read them a second
+		// time and written what it read. An object that was changed or deleted
+		// in between is in the state as it is now: that is drift, whatever the
+		// plan called it. So what was read is compared with what the state
+		// had, by the rule that the plan's entries were told apart with.
+		changed, err := state.Changed(snapshot, w.refreshed, filter(same, settled), discover.SameButEmpty)
+		if err != nil {
+			return rep, fmt.Errorf("the state is up to date, but what was read could not be compared with what it had: %w", err)
+		}
+		if len(changed) > 0 {
+			logf("%d resources that the plan found in another form only are not what the state had when they were read again: they are drift", len(changed))
+			drifted = union(drifted, changed)
+			same = filter(same, func(a string) bool { return !slices.Contains(changed, a) })
+			summary.Drifted += len(changed)
+		}
 		repaired = filter(drifted, settled)
 		compared, drifted, differing = filter(compared, settled), repaired, filter(differing, settled)
 		same = filter(same, settled)
@@ -384,7 +404,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		}
 		// At an address of representation only the real object was as the
 		// state had it.
-		return &stateAt{digest: before[a], drift: found[a].drift && !slices.Contains(form, a)}
+		return &stateAt{digest: before[a], drift: found[a].drift && !slices.Contains(same, a)}
 	})
 	stateDrift := report.Finding{
 		Code:    "STATE_DRIFT",
@@ -625,26 +645,6 @@ func planDifferences(plan *tfjson.Plan) differences {
 		d.add(rc.Address, !rc.Change.Actions.NoOp(), false)
 	}
 	return d
-}
-
-// representationOnly returns the addresses that a plan made with refresh lists
-// as drift although nobody changed the object: at every entry of the address,
-// the state has a null value where the provider reads an empty collection, or
-// the other way round (discover.RepresentationOnly). The state is behind there
-// all the same, so they are among the differences that planDifferences
-// returns as drift.
-func representationOnly(plan *tfjson.Plan) []string {
-	var same, changed []string
-	for _, rc := range plan.ResourceDrift {
-		switch {
-		case rc.Mode != tfjson.ManagedResourceMode || rc.Change == nil:
-		case discover.RepresentationOnly(rc):
-			same = append(same, rc.Address)
-		case !rc.Change.Actions.NoOp():
-			changed = append(changed, rc.Address)
-		}
-	}
-	return filter(union(same, nil), func(a string) bool { return !slices.Contains(changed, a) })
 }
 
 // flight are the transactions whose footprints are not settled.
@@ -927,6 +927,9 @@ type reconcileWorkspace struct {
 	snapshot        []byte
 	tx              registry.Tx
 	reserved        bool
+	// refreshed is the private state as the repair read it after the engine
+	// had read the real objects again: what was committed.
+	refreshed []byte
 }
 
 // registered returns the transaction of the repair as the log has it now.
@@ -1034,6 +1037,7 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 		return refused, fmt.Errorf("the reservation was lost before the state was written: %w", err)
 	}
 	after := context.WithoutCancel(ctx)
+	w.refreshed = ours
 	if err := commit(after, w.shared, w.tmp, w.snapshot, ours, addresses); err != nil {
 		// No resource was changed, so there is nothing to recover: release.
 		// The next run compares again whatever the state has by then.

@@ -920,7 +920,10 @@ side lacks. A deletion, a move, an import, a deposed object, an entry with a
 value that is not known, and an entry without both objects are differences as
 before. The marks of what is sensitive are not compared: the values are in the
 plan in full. An address with several entries is one of representation only if
-every entry is.
+every entry is; an entry beside it that says nothing about the object, such as
+a move, makes the address a difference, too. The rule reads the JSON of the
+plan and no schema, so it holds for every provider and not only for those that
+cannot tell the two apart (the limits are below, and in 13.9).
 - The repeat is the same. The two values are different values, and a
   configuration can tell them apart, with `== null` or `length`: what reads such
   an object can change with what was read. So such a difference at an address
@@ -931,9 +934,21 @@ every entry is.
   difference in range is of this kind, there is no such finding. No message says
   that it was changed outside tfbraid, and it is not among the objects that the
   log counts as changed outside. A line of the log says how many were read
-  again, and how many of them the plan depends on.
+  again and are as they were.
+- What decides is what the refresh of the repeat reads, not only what the plan
+  read before it. The refresh reads the objects a second time, and one that
+  was changed or deleted between the two reads would go unseen: the next round
+  finds the private state in line with it and lists nothing. So the private
+  state before and after the refresh is compared at these addresses, by the
+  same rule (13.9, step 3, says how a state is compared). An address that
+  differs otherwise was changed outside: it is in `DRIFT_IN_RANGE` if the
+  footprint of that round named it, and counts as changed.
 - An address that one round found changed and another found in another form
   only counts as changed.
+- A round whose plan with refresh has a write that the plans of step 1 lack
+  says so in the log without calling it changed outside: such a write can
+  follow from an object that was changed, from one in another form, or from a
+  data source.
 - A write at such an address is labelled as step 4 says. One that the base plan
   of step 1 had is `pending`, after a repeat as well: nothing about the object
   brought it. One that appeared with the refresh, as with a provider that plans
@@ -943,7 +958,16 @@ every entry is.
   back once the private state has what was read, so it does not get that far by
   itself.
 - The shared state keeps its form until reconciliation writes what was read
-  (13.9). Until then every plan that reads the object repeats once.
+  (13.9), or a transaction writes the object. Until then every plan that reads
+  the object repeats once.
+- Limits. An object that was changed outside between null and an empty
+  collection, with a provider that does tell the two apart, is taken for one
+  that nobody changed: the plan is made from what was read all the same, and
+  nothing says that it was changed. And an object that was changed outside is
+  in the note `DRIFT_IN_RANGE` only if the footprint of the round that found it
+  named it. One that a later round names, because the plans changed with what
+  was read, is not in the note, and the log counts it among those that nothing
+  in the plan depends on.
 
 For a repeat, a refresh-only apply with the targets of step 3 writes what the
 real objects are to the private state of the head workspace, and the base
@@ -2907,7 +2931,8 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    reality. An entry of `resource_drift` that is a difference of representation
    only (13.1, "The repeat of step 5": a null value against an empty
    collection) is told apart here: the state is behind at its address as at any
-   other, and nobody changed the object.
+   other, and nobody had changed the object when the plan read it. Step 3 reads
+   it again, and what it reads then decides.
 2. **Mask.** Read the registry again, and leave out every address that a
    transaction holds, or released after S. "Holds" is every claim that would
    refuse a reservation of the address: a write, a read, a module or block that
@@ -2930,7 +2955,35 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    the next plan finds nothing to read again. They are not reported as
    `STATE_DRIFT`, and not counted as drifted or repaired: the report has their
    number apart (`representation_only`), and a line of the log says it. If a
-   transaction holds such an address, it is `NOT_SETTLED` like any other.
+   transaction holds such an address, it is `NOT_SETTLED` like any other, and
+   it is in no number but that of what was skipped.
+
+   The engine has then read these objects twice, for the plan of step 1 and
+   for this transaction, and what is written to the state is the second
+   reading. An object that was changed or deleted in between must not pass for
+   one that nobody changed. So for each such address the instance that the
+   state had is compared with the instance that was read and written, and what
+   that comparison says is what the run reports:
+   - The address is still one of representation only if both states have an
+     object there, the same number of objects under the same deposed keys, and
+     each is the same in both: its attributes are equal by the rule of 13.1,
+     and every other field of the instance is equal. Three fields are left
+     out, because the configuration decides them and a refresh can write them
+     anew: `dependencies`, `sensitive_attributes`, and `create_before_destroy`.
+     The values of sensitive attributes are in the state in full and are
+     compared like the others.
+   - Anything else is drift, and is reported, attributed, and counted exactly
+     as drift that the plan found: `STATE_DRIFT` with its cause (step 6), among
+     the drifted and repaired, and in the record of step 7. That includes an
+     object that is gone after the second reading, which leaves the state like
+     any object that a refresh no longer finds, one more or one less deposed
+     object, and another `private`, `identity`, `status`, or schema version.
+   - A state writes a value of a fixed type as a plan does, so the rule of
+     13.1 is used on it as it is. A value without a fixed type, such as the
+     `input` of `terraform_data`, has two shapes there: plain null when it is
+     null without a type, and an object of value and type otherwise. Nothing
+     is done about that. Null against an empty collection in such an attribute
+     is drift for this comparison, although the plan lists it like the others.
    - If the reservation is refused for some addresses, because a transaction
      came in between or a waiting one may not be overtaken (13.2), those are
      `NOT_SETTLED`, and the rest is repaired.
@@ -3007,7 +3060,9 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    representation only has no cause and is given none: nobody made it, neither
    a transaction nor anyone outside. Where the configuration differs at such an
    address as well, that difference has a cause, and for it the real object
-   counts as what the state had.
+   counts as what the state had: by digest that names the transaction whose
+   record the state still has, and by position whatever the position says,
+   which is `outside` when no candidate touched the address.
    - **By digest**, where a candidate recorded what it left at the address
      (`tx_writes` with an outcome other than `not_started`, 13.3). The digest
      that the latest such candidate recorded is compared with the digest of
@@ -3052,7 +3107,9 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
 state and the outputs as they are, and records nothing; a difference of either
 kind gives exit code 4. A difference of representation only is neither: the
 report has how many a run would bring up to date, and the exit code is 0 if
-that is all. It excludes `-apply`.
+that is all. A dry run reads the objects once, so it goes by what the plan
+lists; the run that brings the state up to date reads them again and can find
+one of them changed (step 3). It excludes `-apply`.
 
 Limits of what is built:
 - **The cause is the likely one, not a proof.** A digest tells an outside
@@ -3073,10 +3130,30 @@ Limits of what is built:
 - **Only null against an empty collection is a difference of representation.**
   A provider that reads back anything else in another form than it wrote, such
   as `""` for null, is reported as drift, as before. That was not seen with the
-  AWS provider against an emulator, where the rule was tried; nothing was tried
-  against a real cloud. A provider that plans a change for such a difference
-  makes it a difference of the configuration as well, which is reported
-  (`CONFIG_DRIFT`) and put down to the transaction that left the object.
+  AWS provider against an emulator, where the rule was tried. A provider that
+  plans a change for such a difference makes it a difference of the
+  configuration as well, which is reported (`CONFIG_DRIFT`) with the cause that
+  step 6 gives it: the transaction that left the object where its record tells,
+  and what the position says otherwise, `outside` when no candidate touched
+  the address.
+- **The rule knows no schema.** It is used on the JSON of a plan and of a
+  state, for every provider. With a provider that does tell null from an empty
+  collection, someone can change an object outside from the one to the other:
+  that is taken for a difference that nobody made. The state is brought up to
+  date with it, nothing reports it, and if the configuration then differs
+  there, the cause of that difference is computed as if the object was as the
+  state had it. A provider on the plugin SDK v2, which the rule is for, cannot
+  express that change.
+- **A value without a fixed type.** Null against an empty collection in an
+  attribute of no fixed type is counted as a difference of representation by a
+  dry run, which goes by the plan, and reported as `STATE_DRIFT` with the
+  cause `outside` by the run that reads it again (step 3): a doubtful case
+  counts as a change. A plan that repeats for such an address names it in
+  `DRIFT_IN_RANGE` for the same reason (13.1). Providers on the plugin SDK v2
+  have no such attributes.
+- **The two readings of step 3 are compared, not more.** An object that is
+  changed outside after the second reading is in the state as it was read, and
+  the next run finds the change, as for any object.
 - **A position has one verification.** A second run at the same position, when
   no transaction has ended in between, is not recorded again, and the report
   says so (`recorded: false`). What such a run repairs changed after the

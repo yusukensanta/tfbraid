@@ -86,8 +86,11 @@ type Reconciliation struct {
 	// RepresentationOnly of the checked ones were in the state in another
 	// form than the provider reads them: a null value where the other has an
 	// empty collection. Nobody changed them, so they are not among Drifted or
-	// Repaired, and no finding names them. A run that is no dry run has
-	// brought the state up to date there as well.
+	// Repaired, and no STATE_DRIFT names them. One that is not as the
+	// configuration wants it either is among ConfigDifferences and in a
+	// CONFIG_DRIFT finding. A run that is no dry run has brought the state up
+	// to date there as well, and counts what it read then; a dry run counts
+	// what the plan lists.
 	RepresentationOnly int `json:"representation_only"`
 	// Applied are the ConfigDifferences that the run repaired by applying the
 	// base branch (reconcile -apply).

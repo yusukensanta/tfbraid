@@ -736,11 +736,15 @@ state changes when a transaction is applied.
   state has it: with many providers, tags that were never set are null in the
   state after the creation and an empty map when they are read. tfbraid plans
   again from what it read, because a configuration can tell the two apart, and
-  does not report it: such a resource is not in `DRIFT_IN_RANGE`, and a line of
-  the log says how many were read again. The shared state keeps its form until
-  `tfbraid reconcile` has run, and until then each plan that depends on the
-  resource is made twice. Only null against an empty list or map counts as
-  this.
+  does not report it: such a resource is not in the note `DRIFT_IN_RANGE` of a
+  plan that is `ok`, and a line of the log says how many were read again. If
+  someone does change it while tfbraid plans, between the two times that it is
+  read, the note names it. The refusal after three rounds names every resource
+  that was still out of date, of either kind. The shared state keeps its form
+  until a run of `tfbraid reconcile` without `-dry-run` has brought the
+  resource up to date, which it does not do while a transaction holds it, or
+  until a change writes the resource; until then each plan that depends on it
+  is made twice. Only null against an empty list or map counts as this.
 
 ### Provisioners and external programs
 
@@ -1089,7 +1093,13 @@ compares three things:
   does not call it drift: no `STATE_DRIFT`, no cause, and nothing in the counts
   of what drifted. The report has how many there were
   (`reconciliation.representation_only`), and a line of the log says it. A run
-  that finds nothing else ends `ok`.
+  that finds nothing else ends `ok`. Such a resource can be in `CONFIG_DRIFT`
+  as well, with a cause, if the configuration wants it otherwise.
+
+  Reconcile reads a resource twice, once to compare and once to write the
+  state, and it goes by what it wrote: a resource that someone changed or
+  deleted between the two is `STATE_DRIFT` like any other. A dry run reads
+  once and goes by that.
 - **A resource is not as the configuration wants it** (`CONFIG_DRIFT`).
   Repairing that changes infrastructure, so reconcile reports it, and the exit
   code is 4. There are two ways out, and the report names both as next

@@ -11,6 +11,7 @@ import (
 	tfjson "github.com/hashicorp/terraform-json"
 
 	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
 // entry reads an entry of resource_drift as the engine prints it, with
@@ -213,5 +214,80 @@ func TestFootprintTellsRepresentationFromChange(t *testing.T) {
 	stale, err := Stale(res)
 	if err != nil || !slices.Equal(stale, []string{"t.g", "t.u"}) {
 		t.Errorf("stale = %q, %v", stale, err)
+	}
+}
+
+// One rule for an address, for a plan and for reconcile: every entry of the
+// address must be one of representation only. An entry beside it that says
+// nothing about the object, such as a move, makes the address a difference:
+// that is the stricter reading, and no engine was seen to list such a pair.
+func TestRepresentationOnlyAddresses(t *testing.T) {
+	at := func(address string, rc *tfjson.ResourceChange) *tfjson.ResourceChange {
+		rc.Address = address
+		return rc
+	}
+	form := func(address string) *tfjson.ResourceChange {
+		return at(address, drifted(t, `{"tags": null}`, `{"tags": {}}`))
+	}
+	moved := form("t.form_moved")
+	moved.Change.Actions, moved.Change.After = tfjson.Actions{tfjson.ActionNoop}, moved.Change.Before
+	data := form("data.t.read")
+	data.Mode = tfjson.DataResourceMode
+	got := RepresentationOnlyAddresses([]*tfjson.ResourceChange{
+		form("t.z"), form("t.a"), form("t.a"),
+		at("t.back", drifted(t, `{"tags": {}}`, `{"tags": null}`)),
+		at("t.changed", drifted(t, `{"tags": null}`, `{"tags": {"k": "v"}}`)),
+		form("t.both"), at("t.both", drifted(t, `{"tags": {}}`, `{"tags": {"k": "v"}}`)),
+		form("t.form_moved"), moved,
+		form("t.bare"), {Address: "t.bare"},
+		data, nil,
+	})
+	if want := []string{"t.a", "t.back", "t.z"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := RepresentationOnlyAddresses(nil); got != nil {
+		t.Errorf("of no entries: %q", got)
+	}
+}
+
+// The same rule on a state, where a run compares what it had with what it
+// read again (state.Changed). The two states are of the AWS provider 6.75.0
+// against the emulator moto: a queue and a topic as their creation left them,
+// and after the queue was read again. A state writes the tags, which have a
+// fixed type, as a plan does, so one rule serves both; and nothing else of the
+// instance differs after the refresh.
+func TestSameButEmptyOnAState(t *testing.T) {
+	before, err := os.ReadFile("testdata/state-aws-before.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile("testdata/state-aws-after.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(before, []byte(`"tags": null`)) || !bytes.Contains(after, []byte(`"tags": {}`)) {
+		t.Fatal("the states are not what the test takes them for")
+	}
+	addresses := []string{"aws_sqs_queue.q", "aws_sns_topic.t"}
+	if got, err := state.Changed(before, after, addresses, SameButEmpty); err != nil || len(got) != 0 {
+		t.Errorf("tags null and {}: changed %q, %v", got, err)
+	}
+	// The queue with its timeout changed outside before it was read again,
+	// and the topic deleted.
+	outside := bytes.Replace(after, []byte(`"visibility_timeout_seconds": 30`), []byte(`"visibility_timeout_seconds": 31`), 1)
+	if got, err := state.Changed(before, outside, addresses, SameButEmpty); err != nil || !slices.Equal(got, []string{"aws_sqs_queue.q"}) {
+		t.Errorf("a changed timeout: changed %q, %v", got, err)
+	}
+	var st map[string]any
+	if err := json.Unmarshal(after, &st); err != nil {
+		t.Fatal(err)
+	}
+	st["resources"] = slices.DeleteFunc(st["resources"].([]any), func(r any) bool { return r.(map[string]any)["type"] == "aws_sns_topic" })
+	deleted, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := state.Changed(before, deleted, addresses, SameButEmpty); err != nil || !slices.Equal(got, []string{"aws_sns_topic.t"}) {
+		t.Errorf("a deleted topic: changed %q, %v", got, err)
 	}
 }

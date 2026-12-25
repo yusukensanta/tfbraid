@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/metrics"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -30,6 +32,13 @@ import (
 // replan_test.go makes the difference: the state has a null output, and reading
 // gives {}. The engine is the real one, and a configuration can tell the two
 // apart, as it can with a real provider.
+//
+// The tags of a real provider have a fixed type, and a state writes their null
+// and their empty map as a plan does. The output of the built-in resource has
+// none: the engine writes its null without a type, and any other value as an
+// object of value and type. So the tests first write the null with a type
+// (typedNull), which the engine reads and keeps, and which then differs from an
+// empty collection as the null of a fixed type does.
 
 // nullable is a configuration in which t and r read whether the output of q is
 // null, and t reads the output of a as well. As long as q is what the state
@@ -42,6 +51,48 @@ func nullable() map[string]string {
 		"t.tf": `resource "terraform_data" "t" { input = "${terraform_data.q.output == null ? "null" : "empty"}-${terraform_data.a.output}-${local.l}" }`,
 		"r.tf": `resource "terraform_data" "r" { input = terraform_data.q.output == null ? "same" : local.l }`,
 	}
+}
+
+// typedNull writes the output of root resources into the shared state as the
+// null of a map of strings: what a provider leaves of an attribute of that
+// type that was never set.
+func (f *fixture) typedNull(names ...string) {
+	f.t.Helper()
+	file := statePath(f.root, cmpOr(f.workspace, "default"))
+	data, err := os.ReadFile(file)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var st map[string]any
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&st); err != nil {
+		f.t.Fatal(err)
+	}
+	done := 0
+	for _, res := range st["resources"].([]any) {
+		res := res.(map[string]any)
+		if res["mode"] == "managed" && res["module"] == nil && slices.Contains(names, res["name"].(string)) {
+			attributes := res["instances"].([]any)[0].(map[string]any)["attributes"].(map[string]any)
+			if attributes["output"] != nil {
+				f.t.Fatalf("the output of %s is not null", res["name"])
+			}
+			attributes["output"] = map[string]any{"value": nil, "type": []any{"map", "string"}}
+			done++
+		}
+	}
+	if done != len(names) {
+		f.t.Fatalf("the state has %d of %q", done, names)
+	}
+	serial, err := st["serial"].(json.Number).Int64()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	st["serial"] = serial + 1
+	if err := os.WriteFile(file, must(json.MarshalIndent(st, "", "  ")), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	f.run(f.root, engineBinary(f.t), "plan", "-detailed-exitcode") // the engine takes it, and nothing differs
 }
 
 // attributeJSON returns the value of an attribute of a root resource in a
@@ -84,6 +135,7 @@ func attributeJSON(t *testing.T, data []byte, name, attribute string) string {
 // says nowhere that q was changed outside.
 func TestPlanAgainForADifferenceOfRepresentationOnly(t *testing.T) {
 	f := newFixture(t, ".", "", nullable())
+	f.typedNull("q")
 	f.branch("change", map[string]string{"l.tf": `locals { l = "v1" }`})
 	before := f.sharedState()
 	if got := attributeJSON(t, before, "q", "output"); got != "null" {
@@ -113,9 +165,8 @@ func TestPlanAgainForADifferenceOfRepresentationOnly(t *testing.T) {
 	}
 	for _, want := range []string{
 		"1 resources that the plan depends on read back in another form than the state has them",
-		"planning again from what was read (round 2 of 3)",
+		"planning again from what is read now (round 2 of 3)",
 		"1 resources were read again and are as they were",
-		"The plan depends on 1 of them",
 	} {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("the log lacks %q:\n%s", want, log.String())
@@ -157,6 +208,7 @@ func TestPlanAgainForADifferenceOfRepresentationOnly(t *testing.T) {
 // Only a is reported as changed outside, and the plan is made from both.
 func TestPlanReportsOnlyWhatWasReallyChangedOutside(t *testing.T) {
 	f := newFixture(t, ".", "", nullable())
+	f.typedNull("q")
 	f.branch("change", map[string]string{"l.tf": `locals { l = "v1" }`})
 	before := f.sharedState()
 	commands := f.provider(reality{
@@ -233,6 +285,7 @@ func TestPlanLeavesARepresentationThatNothingReads(t *testing.T) {
 		"b.tf": `resource "terraform_data" "b" { input = "${terraform_data.p.id}-${terraform_data.a.id}" }`,
 		"t.tf": `resource "terraform_data" "t" { input = "${terraform_data.b.output}-t0" }`,
 	})
+	f.typedNull("p")
 	f.branch("change", map[string]string{"t.tf": `resource "terraform_data" "t" { input = "${terraform_data.b.output}-t1" }`})
 	before := f.sharedState()
 	commands := f.provider(reality{
@@ -257,7 +310,6 @@ func TestPlanLeavesARepresentationThatNothingReads(t *testing.T) {
 	for _, want := range []string{
 		"1 resources were changed outside tfbraid, and nothing in this plan depends on them",
 		"1 resources were read again and are as they were",
-		"The plan depends on 0 of them",
 	} {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("the log lacks %q:\n%s", want, log.String())
@@ -286,35 +338,23 @@ func TestBroughtBack(t *testing.T) {
 	}
 }
 
-func TestRepresentationOnlyOfAPlan(t *testing.T) {
-	entry := func(address string, before, after map[string]any, actions ...tfjson.Action) *tfjson.ResourceChange {
-		return &tfjson.ResourceChange{Mode: tfjson.ManagedResourceMode, Address: address, Change: &tfjson.Change{Actions: actions, Before: before, After: after}}
+// An address of representation only is among the differences of a plan all the
+// same: the state is behind there.
+func TestRepresentationIsAmongTheDifferences(t *testing.T) {
+	entry := func(address string, before, after map[string]any) *tfjson.ResourceChange {
+		return &tfjson.ResourceChange{
+			Mode: tfjson.ManagedResourceMode, Address: address,
+			Change: &tfjson.Change{Actions: tfjson.Actions{tfjson.ActionUpdate}, Before: before, After: after},
+		}
 	}
 	null, empty, set := map[string]any{"tags": nil}, map[string]any{"tags": map[string]any{}}, map[string]any{"tags": map[string]any{"k": "v"}}
-	moved := entry("t.moved", null, null, tfjson.ActionNoop)
-	moved.PreviousAddress = "t.old"
-	data := entry("data.t.read", null, empty, tfjson.ActionUpdate)
-	data.Mode = tfjson.DataResourceMode
-	plan := &tfjson.Plan{ResourceDrift: []*tfjson.ResourceChange{
-		entry("t.form", null, empty, tfjson.ActionUpdate),
-		entry("t.back", empty, null, tfjson.ActionUpdate),
-		entry("t.changed", null, set, tfjson.ActionUpdate),
-		entry("t.gone", empty, nil, tfjson.ActionDelete),
-		// Two objects of one address, and one of them was changed.
-		entry("t.both", null, empty, tfjson.ActionUpdate), entry("t.both", empty, set, tfjson.ActionUpdate),
-		// A move beside it says nothing about the object.
-		entry("t.form_moved", null, empty, tfjson.ActionUpdate), entry("t.form_moved", null, null, tfjson.ActionNoop),
-		moved, data, entry("t.bare", nil, nil, tfjson.ActionUpdate), {Mode: tfjson.ManagedResourceMode, Address: "t.empty"},
-	}}
-	if got, want := representationOnly(plan), []string{"t.back", "t.form", "t.form_moved"}; !slices.Equal(got, want) {
-		t.Errorf("got %q, want %q", got, want)
+	plan := &tfjson.Plan{ResourceDrift: []*tfjson.ResourceChange{entry("t.form", null, empty), entry("t.changed", null, set)}}
+	if got := discover.RepresentationOnlyAddresses(plan.ResourceDrift); !slices.Equal(got, []string{"t.form"}) {
+		t.Errorf("of representation only: %q", got)
 	}
-	// They are among the differences all the same: the state is behind there.
 	found := planDifferences(plan)
-	for _, a := range []string{"t.back", "t.form", "t.form_moved", "t.changed", "t.gone", "t.both", "t.bare"} {
-		if !found[a].drift {
-			t.Errorf("%s is not among what differs", a)
-		}
+	if !found["t.form"].drift || !found["t.changed"].drift {
+		t.Errorf("%+v", found)
 	}
 }
 
@@ -342,6 +382,7 @@ func TestReconcileTellsRepresentationFromDrift(t *testing.T) {
 		"b.tf":   `resource "terraform_data" "b" { input = "b0" }`,
 		"out.tf": `output "q_unset" { value = terraform_data.q.output == null }`,
 	})
+	f.typedNull("q", "s")
 	before := f.raw()
 	var header struct{ Serial int64 }
 	if err := json.Unmarshal([]byte(before), &header); err != nil {
@@ -442,6 +483,7 @@ func TestReconcileOfRepresentationAloneFindsNoDrift(t *testing.T) {
 		"q.tf": `resource "terraform_data" "q" {}`,
 		"b.tf": `resource "terraform_data" "b" { input = "b0" }`,
 	})
+	f.typedNull("q")
 	before := f.raw()
 	f.provider(reality{Empty: map[string][]string{"terraform_data.q": {"output"}}})
 	dry := f.reconcile(ReconcileOptions{Engine: f.bin, DryRun: true})
@@ -473,43 +515,52 @@ type noRecords struct{ coord.Coordinator }
 
 func (noRecords) Writes(context.Context, string) ([]coord.Write, error) { return nil, nil }
 
+// causes returns the findings of a report with their causes.
+func causes(rep report.Report) string {
+	var out []string
+	for _, fd := range rep.Findings {
+		cause := "-"
+		if fd.Cause != nil {
+			cause = strings.TrimSpace(fd.Cause.Kind + " " + fd.Cause.Tx + " " + fd.Cause.By)
+		}
+		out = append(out, fd.Code+" "+strings.ReplaceAll(strings.Join(fd.Addresses, ","), "terraform_data.", "")+" "+cause)
+	}
+	return strings.Join(out, "; ")
+}
+
 // The drift repair rate is made from the transactions that a run names as the
-// cause of a difference. Two changes have landed. What the one wrote reads
-// back in another form, and what the other wrote was really not as the state
-// had it. By position, each would be put down to its transaction: only the
-// real one is, and only it enters the rate.
+// cause of a difference. Two changes have landed: one created q, and one
+// changed e. q reads back in another form than its creation left in the state,
+// and e was really not as the state had it. By position, each would be put
+// down to its transaction: only the real one is, and only it enters the rate.
 func TestRepresentationIsNoCauseForTheDriftRepairRate(t *testing.T) {
 	f := newApplyFixture(t)
+	f.branch("q", map[string]string{"q.tf": `resource "terraform_data" "q" {}`})
 	ids := map[string]string{}
-	for _, name := range []string{"d", "e"} {
+	for _, name := range []string{"q", "e"} {
 		ids[name] = f.apply(f.options(name)).Transaction.ID
 		f.landed(ids[name], name, name)
 	}
-	idD := f.attribute("d", "id")
+	f.typedNull("q")
+	f.provider(reality{
+		Empty:   map[string][]string{"terraform_data.q": {"output"}},
+		Objects: map[string]map[string]string{"terraform_data.e": {"output": "moved"}},
+	})
 	c := noRecords{f.c}
-	reality := &fakeReality{form: []string{"terraform_data.d"}, drifted: []string{"terraform_data.e"}}
 	run := func(opt ReconcileOptions) report.Report {
 		t.Helper()
-		opt.Dir, opt.Base, opt.Engine, opt.Coordinator, opt.fake = f.root, "main", f.bin, c, reality
+		opt.Dir, opt.Base, opt.Engine, opt.Coordinator = f.root, "main", f.bin, c
 		rep, err := Reconcile(ctx, opt)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return rep
 	}
-	causes := func(rep report.Report) string {
-		var out []string
-		for _, fd := range rep.Findings {
-			out = append(out, fd.Code+" "+strings.Join(fd.Addresses, ",")+" "+fd.Cause.Kind+" "+fd.Cause.Tx+" "+fd.Cause.By)
-		}
-		return strings.Join(out, "; ")
-	}
-	want := "STATE_DRIFT terraform_data.e transaction " + ids["e"] + " footprint"
+	want := "STATE_DRIFT e transaction " + ids["e"] + " footprint"
 	dry := run(ReconcileOptions{DryRun: true})
 	if got := causes(dry); got != want || dry.Reconciliation.RepresentationOnly != 1 || dry.Reconciliation.Drifted != 1 {
 		t.Fatalf("dry run: %s, want %s; %+v", got, want, dry.Reconciliation)
 	}
-	reality.refreshed = seen("seen-again", "d", "e")
 	rep := run(ReconcileOptions{})
 	if got := causes(rep); got != want || rep.Result != report.OK {
 		t.Fatalf("%s, want %s; %+v", got, want, rep)
@@ -518,8 +569,9 @@ func TestRepresentationIsNoCauseForTheDriftRepairRate(t *testing.T) {
 		t.Errorf("%+v", rc)
 	}
 	// Both were read again and are in the state as they were read.
-	if f.attribute("d", "id") != "seen-again" || f.attribute("e", "id") != "seen-again" || idD == "seen-again" {
-		t.Errorf("IDs: d %q, e %q", f.attribute("d", "id"), f.attribute("e", "id"))
+	now := []byte(f.raw())
+	if q, e := attributeJSON(t, now, "q", "output"), attributeJSON(t, now, "e", "output"); q != "{}" || e != `"moved"` {
+		t.Errorf("the outputs in the state are q %s, e %s", q, e)
 	}
 	all := f.verifications()
 	if len(all) != 1 || all[0].Drifted != 1 || all[0].Repaired != 1 || all[0].ByTransaction != 1 || all[0].ByOutside != 0 || all[0].ByUnknown != 0 ||
@@ -534,5 +586,315 @@ func TestRepresentationIsNoCauseForTheDriftRepairRate(t *testing.T) {
 	export := metrics.Compute(time.Now().Add(-time.Hour), time.Now().Add(time.Hour), nil, txs, all)
 	if got := export.Rates.DriftRepair; got.Numerator != 1 || got.Denominator != 2 {
 		t.Errorf("drift repair rate: %d of %d, want 1 of 2", got.Numerator, got.Denominator)
+	}
+}
+
+// The plan of reconcile reads the objects, and the repair reads them a second
+// time and writes what it reads. q is null in the state and an empty
+// collection when the plan reads it: a difference of representation. Before
+// the repair reads it again, someone sets a tag on it outside. What is written
+// to the state is that change, so it is drift, with a cause and in every
+// count, whatever the plan called it.
+func TestReconcileReportsWhatWasChangedBeforeItWasReadAgain(t *testing.T) {
+	f := reconciling(t, map[string]string{
+		"q.tf": `resource "terraform_data" "q" {}`,
+		"s.tf": `resource "terraform_data" "s" {}`,
+		"b.tf": `resource "terraform_data" "b" { input = "b0" }`,
+	})
+	f.typedNull("q", "s")
+	before := f.raw()
+	var header struct{ Serial int64 }
+	if err := json.Unmarshal([]byte(before), &header); err != nil {
+		t.Fatal(err)
+	}
+	// The first read is that of the plan, and the second that of the repair.
+	commands := f.provider(reality{
+		Empty: map[string][]string{"terraform_data.q": {"output"}, "terraform_data.s": {"output"}},
+		Later: map[string]map[string]any{"terraform_data.q": {"output": map[string]any{"owner": "someone"}}}, From: 2,
+	})
+	var log bytes.Buffer
+	rep := f.reconcile(ReconcileOptions{Engine: f.bin, Log: &log})
+	if got, want := causes(rep), "STATE_DRIFT q outside"; got != want || rep.Result != report.OK || rep.Findings[0].Blocking {
+		t.Fatalf("%s, want %s; %+v", got, want, rep)
+	}
+	if rc := *rep.Reconciliation; rc != (report.Reconciliation{
+		Serial: header.Serial, Checked: 3, Drifted: 1, Repaired: 1, RepresentationOnly: 1, Recorded: true, StateRepairTx: rep.Transaction.ID,
+	}) {
+		t.Errorf("%+v", rc)
+	}
+	// The plan had listed both as null against empty, and nothing else.
+	if got := commands(); !strings.Contains(got, "1 with refresh, 1 refreshes; changed: q s") {
+		t.Errorf("%s", got)
+	}
+	if !strings.Contains(log.String(), "1 resources that the plan found in another form only are not what the state had when they were read again: they are drift") ||
+		!strings.Contains(log.String(), "the state had 1 resources in another form than the provider reads them") {
+		t.Errorf("the log:\n%s", log.String())
+	}
+	now := []byte(f.raw())
+	if q, s := attributeJSON(t, now, "q", "output"), attributeJSON(t, now, "s", "output"); q != `{"owner":"someone"}` || s != "{}" {
+		t.Errorf("the outputs in the state are q %s, s %s", q, s)
+	}
+	want := coord.Verification{Seq: 0, Serial: header.Serial, CommitSHA: rep.BaseSHA, Checked: 3, Drifted: 1, Repaired: 1, ByOutside: 1, At: rep.GeneratedAt}
+	if all := f.verifications(); len(all) != 1 || !all[0].Same(want) {
+		t.Errorf("verifications: %+v, want %+v", all, want)
+	}
+	// Nothing is left for the next run to find.
+	again := f.reconcile(ReconcileOptions{Engine: f.bin})
+	if len(again.Findings) != 0 || again.Reconciliation.RepresentationOnly != 0 || again.Reconciliation.Drifted != 0 {
+		t.Errorf("%+v %+v", again.Findings, again.Reconciliation)
+	}
+}
+
+// gone takes a root resource out of a private state: what reading the real
+// objects again leaves of one that was deleted outside.
+func gone(name string) func(string) error {
+	return func(file string) error {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		var st map[string]json.RawMessage
+		var resources []map[string]json.RawMessage
+		if err := json.Unmarshal(data, &st); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(st["resources"], &resources); err != nil {
+			return err
+		}
+		resources = slices.DeleteFunc(resources, func(r map[string]json.RawMessage) bool { return string(r["name"]) == `"`+name+`"` })
+		st["resources"], _ = json.Marshal(resources)
+		return os.WriteFile(file, must(json.Marshal(st)), 0o600)
+	}
+}
+
+// The same when the object is gone at the second read: the state loses it,
+// and that is reported as drift. The transaction that wrote d recorded what it
+// left, the state still had that, and the object is no longer as that: a change
+// from outside, told by the digest of the log as for any drift.
+func TestReconcileReportsWhatWasDeletedBeforeItWasReadAgain(t *testing.T) {
+	f := newApplyFixture(t)
+	id := f.apply(f.options("d")).Transaction.ID
+	f.landed(id, "d", "d")
+	rep := f.reconcile(ReconcileOptions{Engine: f.bin, fake: &fakeReality{form: []string{"terraform_data.d"}, refreshed: gone("d")}})
+	if got, want := causes(rep), "STATE_DRIFT d outside"; got != want {
+		t.Fatalf("%s, want %s; %+v", got, want, rep)
+	}
+	if rc := rep.Reconciliation; rc.Drifted != 1 || rc.Repaired != 1 || rc.RepresentationOnly != 0 {
+		t.Errorf("%+v", rc)
+	}
+	if got := f.state(); strings.Contains(got, "d=") {
+		t.Errorf("the state still has d: %s", got)
+	}
+	if all := f.verifications(); len(all) != 1 || all[0].Drifted != 1 || all[0].Repaired != 1 || all[0].ByOutside != 1 || all[0].ByTransaction != 0 {
+		t.Errorf("verifications: %+v", all)
+	}
+	// A dry run reads once: it goes by what the plan says.
+	g := newApplyFixture(t)
+	dry := g.reconcile(ReconcileOptions{Engine: g.bin, DryRun: true, fake: &fakeReality{
+		form: []string{"terraform_data.d"}, refreshed: func(string) error { t.Error("a dry run read the resources again"); return nil },
+	}})
+	if dry.Result != report.OK || len(dry.Findings) != 0 || dry.Reconciliation.RepresentationOnly != 1 {
+		t.Errorf("dry run: %+v %+v", dry.Findings, dry.Reconciliation)
+	}
+}
+
+// The null of an attribute without a fixed type has another shape in a state
+// than its empty collection: plain null against an object of value and type.
+// The plan lists it as null against empty, so a dry run counts it as a
+// difference of representation. The run that reads it again compares what the
+// state has and reports it as drift, as before the two were told apart: a
+// doubtful case counts as a change (DESIGN.md 13.9, limits).
+func TestANullWithoutATypeIsReportedAsDrift(t *testing.T) {
+	f := reconciling(t, map[string]string{"q.tf": `resource "terraform_data" "q" {}`})
+	f.provider(reality{Empty: map[string][]string{"terraform_data.q": {"output"}}})
+	dry := f.reconcile(ReconcileOptions{Engine: f.bin, DryRun: true})
+	if len(dry.Findings) != 0 || dry.Reconciliation.RepresentationOnly != 1 {
+		t.Errorf("dry run: %+v %+v", dry.Findings, dry.Reconciliation)
+	}
+	rep := f.reconcile(ReconcileOptions{Engine: f.bin})
+	if got, want := causes(rep), "STATE_DRIFT q outside"; got != want || rep.Reconciliation.RepresentationOnly != 0 || rep.Reconciliation.Repaired != 1 {
+		t.Errorf("%s, want %s; %+v", got, want, rep.Reconciliation)
+	}
+}
+
+// Where the configuration differs as well at an address of representation
+// only, that difference has a cause, and for it the real object counts as what
+// the state had. The change of d was applied and never merged: the state has
+// what its transaction left, so the transaction is the cause. Were the object
+// taken for changed, the same records would say that it was changed outside.
+func TestConfigDifferenceWhereOnlyTheRepresentationDiffers(t *testing.T) {
+	f := newApplyFixture(t)
+	x := f.apply(f.options("d")).Transaction.ID
+	f.land(LandOptions{TxID: x, SkipOutputs: true}) // landed, and never merged
+	reality := &fakeReality{form: []string{"terraform_data.d"}}
+	want := "CONFIG_DRIFT d transaction " + x + " writes"
+	dry := f.reconcile(ReconcileOptions{Engine: f.bin, DryRun: true, fake: reality})
+	if got := causes(dry); got != want || dry.Reconciliation.RepresentationOnly != 1 || dry.Reconciliation.Drifted != 0 {
+		t.Fatalf("dry run: %s, want %s; %+v", got, want, dry.Reconciliation)
+	}
+	// The run reads d again and finds it as the state has it.
+	rep := f.reconcile(ReconcileOptions{Engine: f.bin, fake: reality})
+	if got := causes(rep); got != want || rep.Reconciliation.RepresentationOnly != 1 || rep.Reconciliation.Drifted != 0 {
+		t.Fatalf("%s, want %s; %+v", got, want, rep.Reconciliation)
+	}
+	if all := f.verifications(); len(all) != 1 || all[0].ByTransaction != 1 || all[0].ByOutside != 0 || !slices.Equal(all[0].Transactions, []string{x}) {
+		t.Errorf("verifications: %+v", all)
+	}
+}
+
+// A difference of representation at an address that a transaction holds, or
+// that cannot be reserved, is left alone like any other and is in no count
+// but that of what was skipped.
+func TestRepresentationWhereATransactionIsInTheWay(t *testing.T) {
+	f := newApplyFixture(t)
+	// The change of a is applied and not landed. Its plan read b, so its
+	// transaction holds b as well, where nothing differs but the form.
+	held := f.apply(f.options("a")).Transaction.ID
+	if tx := f.tx(held); !slices.ContainsFunc(tx.Claims, func(c footprint.Claim) bool {
+		return c.Key == "addr:terraform_data.b#output" && c.Mode == footprint.Read
+	}) {
+		t.Fatalf("the test assumes that the transaction reads b: %+v", tx.Claims)
+	}
+	// Another change has waited for e so long that nothing may overtake it:
+	// the reservation of the repair is refused there.
+	now := time.Now()
+	if _, err := coord.Update(ctx, f.c, func(reg registry.Registry) (registry.Registry, error) {
+		reg.Tickets = append(reg.Tickets, registry.Ticket{
+			TxID: "QUEUED", PRRef: "o/r#e", Claims: []footprint.Claim{claim("w", "addr:terraform_data.e")},
+			Since: now.Add(-time.Hour), Until: now.Add(time.Hour),
+		})
+		return reg, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	form := []string{"terraform_data.b", "terraform_data.d", "terraform_data.e"}
+	dry := f.reconcile(ReconcileOptions{Engine: f.bin, DryRun: true, fake: &fakeReality{form: form}})
+	if got := codes(dry); got != "NOT_SETTLED a,b" || dry.Reconciliation.RepresentationOnly != 2 {
+		t.Errorf("dry run: %s; %+v", got, dry.Reconciliation)
+	}
+	rep := f.reconcile(ReconcileOptions{Engine: f.bin, fake: &fakeReality{form: form}})
+	if got := codes(rep); got != "NOT_SETTLED a,b,e" || rep.Result != report.OK {
+		t.Fatalf("%s; %+v", got, rep)
+	}
+	// Only d was read again and written.
+	if rc := rep.Reconciliation; rc.RepresentationOnly != 1 || rc.Drifted != 0 || rc.Repaired != 0 || rc.Skipped != 3 {
+		t.Errorf("%+v", rc)
+	}
+	reg, _, _ := f.c.Load(ctx)
+	if tx, ok := reg.Find(rep.Transaction.ID); !ok || !reflect.DeepEqual(writtenAddresses(tx), []string{"terraform_data.d"}) {
+		t.Errorf("the repair: %+v", tx)
+	}
+}
+
+// The plan reads q as null against empty and plans again. Before the refresh
+// of the repeat reads q a second time, someone sets a tag on it outside. The
+// next round finds the private state in line with the object and lists
+// nothing, so the refresh is where the change is seen: q is named as changed
+// outside, and the plan is made from what it is.
+func TestPlanNamesWhatWasChangedBeforeItWasReadAgain(t *testing.T) {
+	f := newFixture(t, ".", "", nullable())
+	f.typedNull("q")
+	f.branch("change", map[string]string{"l.tf": `locals { l = "v1" }`})
+	before := f.sharedState()
+	// The first read is the plan with refresh, the second the refresh.
+	commands := f.provider(reality{
+		Empty: map[string][]string{"terraform_data.q": {"output"}},
+		Later: map[string]map[string]any{"terraform_data.q": {"output": map[string]any{"owner": "someone"}}}, From: 2,
+	})
+	var log bytes.Buffer
+	rep, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, PRRef: "o/r#change", Log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := writes(rep); got != "r update diff, t update diff" || rep.Result != report.OK {
+		t.Errorf("writes %q, %+v", got, rep)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Code != "DRIFT_IN_RANGE" || rep.Findings[0].Blocking ||
+		!slices.Equal(rep.Findings[0].Addresses, []string{"terraform_data.q"}) {
+		t.Errorf("findings: %+v", rep.Findings)
+	}
+	// The engine listed q once, as null against empty; the second round found
+	// nothing.
+	if got, want := commands(), "4 plans, 2 with refresh, 1 refreshes; changed: q"; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+	if !strings.Contains(log.String(), "1 resources that read back in another form only were changed outside tfbraid before they were read again") ||
+		strings.Contains(log.String(), "are as they were") {
+		t.Errorf("the log:\n%s", log.String())
+	}
+	if !bytes.Equal(f.sharedState(), before) {
+		t.Error("the plan changed the shared state")
+	}
+}
+
+// One round finds q in another form only, and the next finds it changed:
+// someone set a tag on it after the refresh. An address that any round found
+// changed counts as changed: it is named, and it is not among what was read
+// again and is as it was.
+func TestAnAddressThatALaterRoundFindsChangedCountsAsChanged(t *testing.T) {
+	f := newFixture(t, ".", "", nullable())
+	f.typedNull("q")
+	f.branch("change", map[string]string{"l.tf": `locals { l = "v1" }`})
+	// The reads: plan, refresh, plan, refresh, plan.
+	commands := f.provider(reality{
+		Empty: map[string][]string{"terraform_data.q": {"output"}},
+		Later: map[string]map[string]any{"terraform_data.q": {"output": map[string]any{"owner": "someone"}}}, From: 3,
+	})
+	var log bytes.Buffer
+	rep, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, PRRef: "o/r#change", Log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := writes(rep); got != "r update diff, t update diff" || rep.Result != report.OK {
+		t.Errorf("writes %q, %+v", got, rep)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Code != "DRIFT_IN_RANGE" || rep.Findings[0].Blocking ||
+		!slices.Equal(rep.Findings[0].Addresses, []string{"terraform_data.q"}) {
+		t.Errorf("findings: %+v", rep.Findings)
+	}
+	if got, want := commands(), "6 plans, 3 with refresh, 2 refreshes; changed: q, q"; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+	for _, want := range []string{
+		"1 resources that the plan depends on read back in another form than the state has them",
+		"1 resources that the plan depends on were changed outside tfbraid: planning again from what they are now (round 3 of 3)",
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log lacks %q:\n%s", want, log.String())
+		}
+	}
+	if strings.Contains(log.String(), "are as they were") {
+		t.Errorf("the log counts q among what nobody changed:\n%s", log.String())
+	}
+}
+
+// The base branch has a change of q that is not applied yet, and q reads back
+// in another form. The plan repeats, and the base plan of the second round has
+// the write of q as the first had it: it waits on the base branch, and no
+// reading of the object brought it. It stays pending.
+func TestAPendingWriteStaysPendingAfterARepeatForARepresentation(t *testing.T) {
+	f := newFixture(t, ".", "", map[string]string{
+		"q.tf": `resource "terraform_data" "q" {}`,
+		"l.tf": `locals { l = "v0" }`,
+		"t.tf": `resource "terraform_data" "t" { input = "${terraform_data.q.output == null ? "null" : "set"}-${local.l}" }`,
+	})
+	f.typedNull("q")
+	f.commit(map[string]string{"q.tf": `resource "terraform_data" "q" { input = "x" }`}) // merged, and not applied
+	f.branch("change", map[string]string{"l.tf": `locals { l = "v1" }`})
+	commands := f.provider(reality{Empty: map[string][]string{"terraform_data.q": {"output"}}})
+	var log bytes.Buffer
+	rep, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, PRRef: "o/r#change", Log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := writes(rep); got != "q update pending, t update diff" || rep.Result != report.OK || len(rep.Findings) != 0 {
+		t.Errorf("writes %q, %+v %+v", got, rep, rep.Findings)
+	}
+	// It did repeat, for q, which the footprint names as a write.
+	if got, want := commands(), "4 plans, 2 with refresh, 1 refreshes; changed: q"; got != want {
+		t.Errorf("%s, want %s", got, want)
+	}
+	if !strings.Contains(log.String(), "1 resources that the plan depends on read back in another form than the state has them") {
+		t.Errorf("the log:\n%s", log.String())
 	}
 }

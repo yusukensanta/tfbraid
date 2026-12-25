@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -258,6 +259,115 @@ func Same(a, b []byte, addresses []string) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// configured are the fields of an object in a state that say what the
+// configuration is and not what the real object is: a refresh can write them
+// anew although nothing about the object changed.
+var configured = []string{"dependencies", "sensitive_attributes", "create_before_destroy"}
+
+// Changed returns those of the addresses at which after does not have the
+// objects that before has, in the order given. It is for a state that was
+// refreshed: what it returns is what the refresh found changed.
+//
+// An address has the same objects if both states have an object there, as many
+// in the one as in the other, the current one and each deposed one under its
+// key, and each is the same in both. Two objects are the same if alike holds
+// for their attributes and every other field of the two is equal, but for
+// those that the configuration decides (configured). So an object that is
+// gone, one more or one less, another ID of a deposed object, and an address
+// that neither state has all count as changed.
+//
+// alike compares the attributes as JSON decodes them, with numbers as they are
+// written. A state writes a value of a fixed type as a plan does: null, lists,
+// and objects as they are. It writes a value of no fixed type, such as the
+// input of terraform_data, as an object of value and type, and a null of no
+// type at all as plain null. Nothing is done about that here: alike gets what
+// the state has. The values of sensitive attributes are in the state in full
+// and are compared like the others; which paths are sensitive is not.
+func Changed(before, after []byte, addresses []string, alike func(a, b any) bool) ([]string, error) {
+	x, err := parse(before)
+	if err != nil {
+		return nil, err
+	}
+	y, err := parse(after)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, address := range addresses {
+		was, err := objects(x.at(address))
+		if err != nil {
+			return nil, fmt.Errorf("decode state: instance of %s: %w", address, err)
+		}
+		is, err := objects(y.at(address))
+		if err != nil {
+			return nil, fmt.Errorf("decode state: instance of %s: %w", address, err)
+		}
+		if was == nil || is == nil || len(was) != len(is) {
+			out = append(out, address)
+			continue
+		}
+		for key, a := range was {
+			if b, ok := is[key]; !ok || !sameObject(a, b, alike) {
+				out = append(out, address)
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// objects returns the objects of an address by their deposed key, which is
+// empty for the current one. The result is nil if there is none, or if two
+// have one key: then nothing can be compared.
+func objects(raws []json.RawMessage) (map[string]map[string]any, error) {
+	out := map[string]map[string]any{}
+	for _, raw := range raws {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		var object map[string]any
+		if err := dec.Decode(&object); err != nil {
+			return nil, err
+		}
+		key, _ := object["deposed"].(string)
+		if _, twice := out[key]; twice || object == nil {
+			return nil, nil
+		}
+		out[key] = object
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func sameObject(a, b map[string]any, alike func(a, b any) bool) bool {
+	// Without attributes on both sides there is nothing that alike could call
+	// the same, as for an object from before the state had them in this form.
+	x, _ := a["attributes"].(map[string]any)
+	y, _ := b["attributes"].(map[string]any)
+	if x == nil || y == nil || !alike(x, y) {
+		return false
+	}
+	for name := range union(a, b) {
+		if name != "attributes" && !slices.Contains(configured, name) && !reflect.DeepEqual(a[name], b[name]) {
+			return false
+		}
+	}
+	return true
+}
+
+// union returns the keys of both maps.
+func union(a, b map[string]any) map[string]bool {
+	out := map[string]bool{}
+	for k := range a {
+		out[k] = true
+	}
+	for k := range b {
+		out[k] = true
+	}
+	return out
 }
 
 // readAgain returns the addresses of the data source instances that a

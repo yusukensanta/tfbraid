@@ -2,6 +2,7 @@ package discover
 
 import (
 	"reflect"
+	"slices"
 
 	tfjson "github.com/hashicorp/terraform-json"
 )
@@ -43,7 +44,27 @@ func RepresentationOnly(rc *tfjson.ResourceChange) bool {
 		return false
 	}
 	after, ok := c.After.(map[string]any)
-	return ok && after != nil && sameButEmpty(before, after)
+	return ok && after != nil && SameButEmpty(before, after)
+}
+
+// RepresentationOnlyAddresses returns the addresses in the resource_drift of a
+// plan at which nobody changed the object: every entry of the address is one
+// of representation only. Any other entry of the address makes it a
+// difference, also one that says nothing about the object, such as a move.
+// The result is sorted.
+func RepresentationOnlyAddresses(drift []*tfjson.ResourceChange) []string {
+	var same, changed []string
+	for _, rc := range drift {
+		switch {
+		case rc == nil:
+		case RepresentationOnly(rc):
+			same = append(same, rc.Address)
+		default:
+			changed = append(changed, rc.Address)
+		}
+	}
+	slices.Sort(same)
+	return slices.DeleteFunc(slices.Compact(same), func(a string) bool { return slices.Contains(changed, a) })
 }
 
 // unknown reports whether the marks of a change say that a value is not known.
@@ -67,9 +88,12 @@ func unknown(marks any) bool {
 	return false
 }
 
-// sameButEmpty reports whether two values of a plan are equal once null and an
-// empty collection count as the same.
-func sameButEmpty(a, b any) bool {
+// SameButEmpty reports whether two values of a plan are equal once null and an
+// empty collection count as the same. The values are JSON as encoding/json
+// decodes it. The attributes of an object in a state file are compared with it
+// as well (state.Changed): a state writes a value of a fixed type as a plan
+// does.
+func SameButEmpty(a, b any) bool {
 	switch {
 	case a == nil:
 		return b == nil || empty(b)
@@ -84,7 +108,7 @@ func sameButEmpty(a, b any) bool {
 		}
 		for k, v := range a {
 			// A key that one side lacks is no null: the plan writes those.
-			if w, ok := b[k]; !ok || !sameButEmpty(v, w) {
+			if w, ok := b[k]; !ok || !SameButEmpty(v, w) {
 				return false
 			}
 		}
@@ -95,7 +119,7 @@ func sameButEmpty(a, b any) bool {
 			return false
 		}
 		for i := range a {
-			if !sameButEmpty(a[i], b[i]) {
+			if !SameButEmpty(a[i], b[i]) {
 				return false
 			}
 		}

@@ -495,11 +495,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		logf("%d resources were changed outside tfbraid, and nothing in this plan depends on them: they are left to reconciliation", len(rest))
 	}
 	// Not a finding, and no change from outside: the state writes these
-	// objects in another way than the provider reads them.
+	// objects in another way than the provider reads them. One that a round
+	// found changed as well was changed.
 	if form := filter(learned.form, func(a string) bool { return !slices.Contains(learned.changed, a) }); len(form) > 0 {
 		logf("%d resources were read again and are as they were: the state has a null value where the provider reads an empty collection, "+
-			"or the other way round. The plan depends on %d of them and is made from what was read; reconciliation brings the state up to date",
-			len(form), len(learned.same))
+			"or the other way round. Where the plan depends on them, it is made from what was read; reconciliation brings the state up to date",
+			len(form))
 	}
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
 	if in.Final != nil {

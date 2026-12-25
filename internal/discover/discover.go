@@ -390,20 +390,12 @@ func Footprint(in Input) (Result, error) {
 			res.Writes = append(res.Writes, w)
 			claims.write(footprint.Addr(rc.Address), w.Changed, w.Origin+": "+a)
 		}
-		var changed []string // really: one entry of an address is enough
 		for _, rc := range in.Final.ResourceDrift {
 			res.Drift = append(res.Drift, rc.Address)
-			if !RepresentationOnly(rc) {
-				changed = append(changed, rc.Address)
-			}
 		}
 		slices.Sort(res.Drift)
 		res.Drift = slices.Compact(res.Drift)
-		for _, address := range res.Drift {
-			if !slices.Contains(changed, address) {
-				res.RepresentationOnly = append(res.RepresentationOnly, address)
-			}
-		}
+		res.RepresentationOnly = RepresentationOnlyAddresses(in.Final.ResourceDrift)
 		slices.Sort(res.Unforeseen)
 		res.Unforeseen = slices.Compact(res.Unforeseen)
 	}

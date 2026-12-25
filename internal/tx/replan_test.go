@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -49,7 +50,17 @@ type reality struct {
 	// Empty are attributes that the provider reads as an empty collection
 	// where the state has null, by address: what a provider on the plugin SDK
 	// v2 does with tags that were never set. Nobody changed such an object.
+	// A null that the state has with a type, as typedNull writes it, is read
+	// as an empty collection of that type, which is what such a provider
+	// does. A null without a type, as the engine writes it for the built-in
+	// resource, is read as an empty object: the state then has another shape
+	// there, value and type where it had plain null.
 	Empty map[string][]string `json:"empty"`
+	// Later are the values that attributes have from the read numbered From
+	// on, by address: someone changes the objects outside between two reads.
+	// A read is a command that reads the real objects, counted from 1.
+	Later map[string]map[string]any `json:"later"`
+	From  int                       `json:"from"`
 	// Log gets a line for each command, "directory<TAB>arguments", and one
 	// for each plan that reports objects as changed, "drift<TAB>addresses".
 	Log string `json:"log"`
@@ -196,10 +207,24 @@ func (r reality) read(file, stateFile string, output []byte) (before, real []byt
 		}
 		return out
 	}
+	// Count the reads in a file: every command is a new process.
+	var reads int
+	if r.Later != nil {
+		data, _ := os.ReadFile(file + ".reads")
+		fmt.Sscan(string(data), &reads)
+		reads++
+		if err := os.WriteFile(file+".reads", []byte(fmt.Sprint(reads)), 0o600); err != nil {
+			return nil, nil, nil, nil, err
+		}
+	}
 	resources, _ := state["resources"].([]any)
 	for _, address := range slices.Sorted(slices.Values(scope)) {
 		object, empty := r.Objects[address], r.Empty[address]
-		if object == nil && empty == nil {
+		var later map[string]any
+		if reads >= r.From {
+			later = r.Later[address]
+		}
+		if object == nil && empty == nil && later == nil {
 			continue
 		}
 		suffix := ""
@@ -231,8 +256,20 @@ func (r reality) read(file, stateFile string, output []byte) (before, real []byt
 				}
 			}
 			for _, name := range empty {
-				if attributes[name] == nil {
+				if _, changed := later[name]; changed {
+					continue // it is what someone made of it
+				}
+				if typed, ok := attributes[name].(map[string]any); ok && typed["value"] == nil {
+					typed["value"] = map[string]any{}
+					differs = true
+				} else if attributes[name] == nil {
 					attributes[name] = map[string]any{"value": map[string]any{}, "type": []any{"object", map[string]any{}}}
+					differs = true
+				}
+			}
+			for name, value := range later {
+				if typed := attributes[name].(map[string]any); !reflect.DeepEqual(typed["value"], value) {
+					typed["value"] = value
 					differs = true
 				}
 			}
