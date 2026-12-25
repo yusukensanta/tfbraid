@@ -746,8 +746,11 @@ object is there, by its name or its tags:
 
 Then `tfbraid recover -release <tx>`, and apply the pull request again: it
 creates what is missing, as a new transaction. Instead of the release you can
-run `tfbraid recover <tx>` again after an import: a resource that had no
-event in the log, and that the state now has, is no longer listed. When none
+run `tfbraid recover <tx>` again after an import: a resource that was to be
+created where the state had nothing, that had no event in the log, and that
+the state now has, is no longer listed. A resource that was to be replaced
+stays listed whatever the state has, because the state had an object there
+before as well: for those the release is the way. When none
 is left, the transaction ends as after any recover, COMMITTED or PARTIAL, and
 a PARTIAL one is finished by applying the pull request again. Rules with
 `natural_key` and `import_id` for the types that you create often spare you
@@ -1267,6 +1270,15 @@ jobs:
 
 Do not put all applies into one `concurrency` group: that would run them one
 after the other again, which is what tfbraid is there to avoid.
+
+Apply before the merge, and do not merge while the apply of the pull request
+runs or waits. tfbraid compares the pull request with the base branch, and the
+action fetches that branch first. A pull request that is merged already is in
+its base: with `auto-approve` the apply then finds nothing to apply and ends
+with success, and the change is in no resource. With a `digest` it is refused
+as changed. If a change was merged before it was applied, `reconcile` reports
+it as a difference of the configuration, and `reconcile` with `apply-base`
+applies it.
 
 Land when a pull request is merged:
 
