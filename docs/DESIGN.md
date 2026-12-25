@@ -898,7 +898,10 @@ an instance with a string key that means the quoting of HCL, not that of JSON
 or Go: a dollar or percent sign before an opening brace, which would begin a
 template, is doubled, and a character that cannot be printed is written as
 `\uXXXX`. With any other spelling the instance of the plan is not found in the
-state that the apply left, and would be missing from what is committed.
+state that the apply left, and would be missing from what is committed. A
+reference in the configuration to one instance, by a constant key, is written
+in the same way: it reads the address that a plan gives the write of that
+instance, and with another spelling the read would meet no write.
 
 An address has one row, with the action of the current object if a deposed one
 is written beside it. A retry of a PARTIAL transaction continues the list: an

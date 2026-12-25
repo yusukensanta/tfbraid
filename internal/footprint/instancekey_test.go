@@ -1,4 +1,4 @@
-package state
+package footprint
 
 import "testing"
 
@@ -6,7 +6,7 @@ import "testing"
 // address of an instance: the two characters that begin a template doubled at
 // their first, and what cannot be printed as \uXXXX. That the engines do
 // write them so is shown with an engine, in internal/tx.
-func TestQuoteKey(t *testing.T) {
+func TestInstanceKey(t *testing.T) {
 	for key, want := range map[string]string{
 		"":            `""`,
 		"plain":       `"plain"`,
@@ -30,8 +30,8 @@ func TestQuoteKey(t *testing.T) {
 		"\U000e0001":  `"\U000e0001"`,
 		"dot.and[b]":  `"dot.and[b]"`,
 	} {
-		if got := quoteKey(key); got != want {
-			t.Errorf("quoteKey(%q) = %s, want %s", key, got, want)
+		if got := InstanceKey(key); got != want {
+			t.Errorf("InstanceKey(%q) = %s, want %s", key, got, want)
 		}
 	}
 }

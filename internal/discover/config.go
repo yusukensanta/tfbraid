@@ -12,12 +12,13 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 )
 
 // Ref is a reference in an expression, such as local.tags or aws_vpc.main.id.
@@ -338,7 +339,8 @@ func toRef(t hcl.Traversal) Ref {
 		case hcl.TraverseIndex:
 			switch step.Key.Type() {
 			case cty.String:
-				ref.Path = append(ref.Path, "["+strconv.Quote(step.Key.AsString())+"]")
+				// As the engines write the key in an address: see InstanceKey.
+				ref.Path = append(ref.Path, "["+footprint.InstanceKey(step.Key.AsString())+"]")
 			case cty.Number:
 				ref.Path = append(ref.Path, "["+step.Key.AsBigFloat().Text('f', -1)+"]")
 			default:

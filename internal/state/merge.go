@@ -12,7 +12,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode"
+
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 )
 
 // ForeignWriteError means that instances which a transaction wrote were also
@@ -97,7 +98,7 @@ func parse(data []byte) (*file, error) {
 			if k := bytes.TrimSpace(key.IndexKey); len(k) > 0 && string(k) != "null" {
 				var s string
 				if json.Unmarshal(k, &s) == nil {
-					address += "[" + quoteKey(s) + "]"
+					address += "[" + footprint.InstanceKey(s) + "]"
 				} else {
 					address += "[" + string(k) + "]"
 				}
@@ -413,47 +414,4 @@ func maps(m map[string]json.RawMessage) map[string]json.RawMessage {
 		out[k] = v
 	}
 	return out
-}
-
-// quoteKey writes the string key of an instance as the engines write it in
-// an address, which is the quoting of HCL and not that of Go: the two
-// characters that begin a template, "${" and "%{", are escaped by doubling
-// the first, and a character that cannot be printed is written as \uXXXX or
-// \UXXXXXXXX. Addresses from a state are compared with addresses from a plan,
-// which the engine wrote, so a key that is written in any other way would be
-// an instance that the plan does not know: its write would not be found in
-// the state and would be left out of what is committed.
-func quoteKey(key string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for i, r := range key {
-		switch r {
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '$', '%':
-			b.WriteRune(r)
-			if strings.HasPrefix(key[i+1:], "{") {
-				b.WriteRune(r)
-			}
-		default:
-			switch {
-			case unicode.IsPrint(r):
-				b.WriteRune(r)
-			case r < 0x10000:
-				fmt.Fprintf(&b, `\u%04x`, r)
-			default:
-				fmt.Fprintf(&b, `\U%08x`, r)
-			}
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
 }
