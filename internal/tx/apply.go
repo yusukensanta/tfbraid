@@ -371,15 +371,15 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	// What the engine did is committed, except where its state does not say
 	// what a creation left: the engine was killed.
 	var open []string
-	written, cut := addresses(p.found.Writes), errors.Is(applyErr, engine.ErrOutputCut)
+	written, cut := p.found.Touched(), errors.Is(applyErr, engine.ErrOutputCut)
 	var ours []byte
 	commitErr := error(nil)
 	if len(written) > 0 {
 		var readErr error
 		if ours, readErr = os.ReadFile(p.headState); readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			commitErr = readErr
-		} else if open, commitErr = created.unknownTo(ours, private, applyErr); commitErr == nil {
-			if written = without(written, open); len(written) > 0 {
+		} else if open, commitErr = created.unknownTo(ours, movedBefore(private, p.found.Moves), applyErr); commitErr == nil {
+			if written = without(written, withOrigins(open, p.found.Moves)); len(written) > 0 {
 				commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 			}
 		}

@@ -56,11 +56,30 @@ type Write struct {
 	// because the resource has a provisioner or triggers an action. Such a
 	// write cannot be undone (DESIGN.md 13.4, 13.8).
 	Opaque bool
+	// Previous is the address under which the state has the object, if the
+	// plan moves it to Address before it changes it (Result.Moves).
+	Previous string
 }
+
+// Move is an object that a plan has under another address than the state has
+// it. The engine writes it to the state under the new address when the plan
+// is applied, and under the old one the state then has nothing. It does so
+// for a moved block, and by itself between a resource without count and the
+// first instance of the same resource with count.
+type Move struct{ From, To string }
+
+// moving says in the words of a footprint that a plan moves an object.
+func moving(from, to string) string { return fmt.Sprintf("%s moves to %s", from, to) }
 
 // Result is the footprint of a change.
 type Result struct {
 	Writes []Write
+	// Moves are the objects that the plan moves to another address, sorted by
+	// the new address. A move changes no real object and is no write. An
+	// object that is moved and changed is among Writes as well, under its new
+	// address. The state changes at both addresses, so a commit takes both
+	// (Touched, DESIGN.md 13.7).
+	Moves  []Move
 	Claims []footprint.Claim
 	// Drift are the addresses in range whose real object differs from the
 	// state.
@@ -295,7 +314,7 @@ func exclusive(in Input) string {
 	for _, rc := range managed(in.Head) {
 		if rc.PreviousAddress != "" && rc.PreviousAddress != rc.Address {
 			// While a move is pending, plans limited by -target fail.
-			return fmt.Sprintf("%s moves to %s", rc.PreviousAddress, rc.Address)
+			return moving(rc.PreviousAddress, rc.Address)
 		}
 	}
 	for _, mod := range slices.Sorted(maps.Keys(union(in.BaseConfig, in.HeadConfig))) {
@@ -349,6 +368,29 @@ func changedAttributes(c *tfjson.Change) []string {
 	return slices.Compact(out)
 }
 
+// Touched returns the addresses at which the apply of the plan changes the
+// state: those of its writes, and for every move the address that the object
+// leaves and the one that it comes to. That is what a commit takes from the
+// state of the engine (DESIGN.md 13.7): with the new address alone, the shared
+// state would keep the object under the old one as well. Each address is
+// there once, the writes first.
+func (r Result) Touched() []string {
+	var out []string
+	add := func(address string) {
+		if !slices.Contains(out, address) {
+			out = append(out, address)
+		}
+	}
+	for _, w := range r.Writes {
+		add(w.Address)
+	}
+	for _, m := range r.Moves {
+		add(m.From)
+		add(m.To)
+	}
+	return out
+}
+
 // Footprint computes what a change writes and reads.
 func Footprint(in Input) (Result, error) {
 	var res Result
@@ -364,6 +406,16 @@ func Footprint(in Input) (Result, error) {
 	var opaque []string // why the change has effects that no plan shows
 	if in.Final != nil {
 		for _, rc := range managed(in.Final) {
+			previous := ""
+			if rc.PreviousAddress != rc.Address {
+				previous = rc.PreviousAddress
+			}
+			// A move is one of the address, whatever is planned for the
+			// object: also when nothing is, and once for an address that has
+			// a deposed object beside the current one.
+			if move := (Move{previous, rc.Address}); previous != "" && !slices.Contains(res.Moves, move) {
+				res.Moves = append(res.Moves, move)
+			}
 			a, err := action(rc)
 			if err != nil {
 				return res, err
@@ -373,7 +425,7 @@ func Footprint(in Input) (Result, error) {
 			}
 			w := Write{
 				Address: rc.Address, Deposed: rc.DeposedKey, Type: rc.Type, Provider: rc.ProviderName,
-				Action: a, Origin: "drift", Change: rc.Change,
+				Action: a, Origin: "drift", Change: rc.Change, Previous: previous,
 			}
 			if slices.Contains(in.Delta.Targets, rc.Address) && !slices.Contains(in.Delta.Kept, rc.Address) {
 				w.Origin = "diff"
@@ -411,6 +463,7 @@ func Footprint(in Input) (Result, error) {
 	})
 	slices.Sort(res.Opaque)
 	res.Opaque = slices.Compact(res.Opaque)
+	slices.SortFunc(res.Moves, func(a, b Move) int { return cmp.Or(cmp.Compare(a.To, b.To), cmp.Compare(a.From, b.From)) })
 
 	w, instances, err := headWalker(in)
 	if err != nil {
@@ -428,6 +481,12 @@ func Footprint(in Input) (Result, error) {
 	// The real objects that the writes touch (13.5, layer 1). A change that
 	// holds the whole state needs no such claims.
 	whole := in.Delta.Exclusive
+	if whole == "" && len(res.Moves) > 0 {
+		// The plans without refresh show every move, so Diff has said so
+		// already. Should a plan that is applied move what they did not, it
+		// is no less a change of the whole state.
+		whole = moving(res.Moves[0].From, res.Moves[0].To)
+	}
 	if whole == "" {
 		whole, res.Unfit = realKeys(in, &w, res.Writes, claims)
 	}

@@ -548,6 +548,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			len(form))
 	}
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
+	// An approval is of the moves of the plan as well (bound).
+	p.bound.moves = found.Moves
 	if in.Final != nil {
 		p.planFile = filepath.Join(tmp, "final.plan")
 	}

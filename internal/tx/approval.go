@@ -38,6 +38,11 @@ type bound struct {
 	// fetched stands for what init brought into the private workspace of the
 	// head and no commit pins (fetched). Empty if there is nothing.
 	fetched string
+	// moves are the objects that the plan moves to another address
+	// (discover.Result.Moves). A move changes the state, and one that changes
+	// nothing else is among no writes: without them, the approval of a plan
+	// that only moves would stand for any other move.
+	moves []discover.Move
 }
 
 // planDigest identifies what a plan would do, and what it would do it with,
@@ -46,7 +51,8 @@ type bound struct {
 // published digest (DESIGN.md 13.2, 13.10).
 //
 // A plan that binds nothing more has the digest of its writes alone, as every
-// plan had up to v0.2.4.
+// plan had up to v0.2.4, and a plan that moves nothing has the digest that it
+// had before moves were bound.
 func planDigest(key []byte, writes []discover.Write, more bound) string {
 	sum := sha256.New()
 	for _, w := range writes {
@@ -54,7 +60,11 @@ func planDigest(key []byte, writes []discover.Write, more bound) string {
 		json.NewEncoder(values).Encode([]any{w.Change.After, w.Change.AfterUnknown})
 		json.NewEncoder(sum).Encode([]any{w.Address, w.Deposed, w.Action, w.Changed, hex.EncodeToString(values.Sum(nil))})
 	}
-	// A write is a list of five, so these are no writes.
+	// A write is a list of five, so these are no writes: a move is a list of
+	// three, and the others are lists of two.
+	for _, m := range more.moves {
+		json.NewEncoder(sum).Encode([]string{"move", m.From, m.To})
+	}
 	if more.tree != "" {
 		json.NewEncoder(sum).Encode([]string{"tree", more.tree})
 	}

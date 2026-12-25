@@ -239,7 +239,9 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	written := addresses(p.found.Writes)
+	// With the addresses that a move leaves: what the state had there tells
+	// what a moved object was (movedBefore). They get no record.
+	written := p.found.Touched()
 	if before, err = state.Digests(p.snapshot, key, written); err != nil {
 		return nil, nil, nil, err
 	}

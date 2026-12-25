@@ -130,6 +130,18 @@ func TestMerge(t *testing.T) {
 		{"nothing written", snapshot, st(6, "t.a=a1"), "",
 			`module.m["x"].t.r=r0 t.a=a0 t.b=b0 t.c["k"]=c0 t.c[0]=c0 t.gone=g0`},
 		{"an earlier push got through", st(6, "t.a=a1", "t.b=b0"), st(6, "t.a=a1", "t.b=b0"), "t.a", "t.a=a1 t.b=b0"},
+		// An object that the engine moved is taken from both of its addresses
+		// (DESIGN.md 13.7, "Moves"): with the new one alone it would stay under
+		// the old one as well.
+		{"moved to an instance of the same resource", snapshot, st(6, "t.a[0]=a0", "t.b=b0"), "t.a t.a[0]",
+			`module.m["x"].t.r=r0 t.a[0]=a0 t.b=b0 t.c["k"]=c0 t.c[0]=c0 t.gone=g0`},
+		{"moved and changed", snapshot, st(6, "t.a=a0", "t.b=b0", "t.c=c1", `t.c["k"]=c0`), "t.c t.c[0]",
+			`module.m["x"].t.r=r0 t.a=a0 t.b=b0 t.c=c1 t.c["k"]=c0 t.gone=g0`},
+		{"moved to another resource, and deleted there", snapshot, st(6, "t.a=a0", "t.b=b0"), "t.gone t.renamed",
+			`module.m["x"].t.r=r0 t.a=a0 t.b=b0 t.c["k"]=c0 t.c[0]=c0`},
+		{"moved into a module", snapshot, st(6, "t.b=b0", "module.n.t.a=a1"), "t.a module.n.t.a",
+			`module.m["x"].t.r=r0 module.n.t.a=a1 t.b=b0 t.c["k"]=c0 t.c[0]=c0 t.gone=g0`},
+		{"a push of a move got through", st(6, "t.a[0]=a0", "t.b=b0"), st(6, "t.a[0]=a0", "t.b=b0"), "t.a t.a[0]", "t.a[0]=a0 t.b=b0"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,6 +182,35 @@ func TestMergeRefusesForeignWrites(t *testing.T) {
 	}
 	if _, err := Merge(snapshot, st(6, "t.a=a0", "t.b=bX"), ours, []string{"t.a"}); err != nil {
 		t.Errorf("a change outside the written addresses is not ours to judge: %v", err)
+	}
+}
+
+// The old address of a moved object is one that the transaction writes: what
+// someone else did there or at the new address since the snapshot is a
+// foreign write, and nothing is merged.
+func TestMergeRefusesForeignWritesWhereAnObjectMoved(t *testing.T) {
+	snapshot := st(5, "t.a=a0", "t.b=b0")
+	ours := st(6, "t.a[0]=a1", "t.b=b0")
+	for name, tt := range map[string]struct {
+		theirs []byte
+		want   string
+	}{
+		"the old address was changed":   {st(6, "t.a=aX", "t.b=b0"), "t.a"},
+		"the old address was emptied":   {st(6, "t.b=b0"), ""}, // as ours has it: nothing to refuse there
+		"the new address was taken":     {st(6, "t.a=a0", "t.a[0]=aX", "t.b=b0"), "t.a[0]"},
+		"both were written":             {st(6, "t.a=aX", "t.a[0]=aX", "t.b=b0"), "t.a t.a[0]"},
+		"moved by someone else as well": {st(6, "t.a[0]=a0", "t.b=b0"), "t.a[0]"},
+	} {
+		merged, err := Merge(snapshot, tt.theirs, ours, []string{"t.a", "t.a[0]"})
+		var foreign *ForeignWriteError
+		switch {
+		case tt.want == "" && err == nil:
+			if got := show(t, merged); got != "t.a[0]=a1 t.b=b0" {
+				t.Errorf("%s: merged %s", name, got)
+			}
+		case tt.want == "" || !errors.As(err, &foreign) || strings.Join(foreign.Addresses, " ") != tt.want:
+			t.Errorf("%s: err = %v, want a foreign write at %q", name, err, tt.want)
+		}
 	}
 }
 

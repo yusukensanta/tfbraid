@@ -647,6 +647,69 @@ func TestFootprintExclusive(t *testing.T) {
 	}
 }
 
+// A plan that moves objects says which, whatever else it does to them: the
+// state changes under the old address and under the new one (DESIGN.md 13.7).
+func TestFootprintMoves(t *testing.T) {
+	cfg := config(t, "main.tf", `resource "t" "new" { input = "x" }
+resource "t" "upd" { input = "1" }
+resource "t" "gone" {
+  count = 0
+  input = "x"
+}
+resource "t" "u" { input = "x" }`)
+	moved := func(rc *tfjson.ResourceChange, from string) *tfjson.ResourceChange {
+		rc.PreviousAddress = from
+		return rc
+	}
+	old, x := attrs{"input": "0"}, attrs{"input": "x"}
+	same := moved(noop("t.u")[0], "t.u") // an engine may name the address that the object keeps
+	deposed := moved(change("t.upd", old, nil), "t.was")
+	deposed.DeposedKey = "abc"
+	final := plan(
+		one(moved(change("t.new", x, x), "t.old")), one(moved(change("t.upd", old, attrs{"input": "1"}), "t.was")), one(deposed),
+		one(moved(change("t.gone[0]", x, nil), "t.gone")), one(same), one(change("t.plain", nil, x)),
+	)
+	in := Input{Base: plan(noop("t.u")), Head: final, Final: final, BaseConfig: cfg, HeadConfig: cfg}
+	var err error
+	if in.Delta, err = Diff(in); err != nil || in.Delta.Exclusive != "t.old moves to t.new" {
+		t.Fatalf("%+v, %v", in.Delta, err)
+	}
+	res, err := Footprint(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(res.Moves); got != "[{t.gone t.gone[0]} {t.old t.new} {t.was t.upd}]" {
+		t.Errorf("moves = %s", got)
+	}
+	var writes []string
+	for _, w := range res.Writes {
+		writes = append(writes, strings.TrimSpace(w.Address+" "+w.Action+" "+w.Deposed+" from "+w.Previous))
+	}
+	if got := strings.Join(writes, "; "); got != "t.gone[0] delete  from t.gone; t.plain create  from; t.upd update  from t.was; t.upd delete abc from t.was" {
+		t.Errorf("writes = %s", got)
+	}
+	// Both addresses of each move, once, and the address of every write.
+	if got := strings.Join(res.Touched(), " "); got != "t.gone[0] t.plain t.upd t.gone t.old t.new t.was" {
+		t.Errorf("touched = %s", got)
+	}
+	// The claims are as for any change of the whole state: it and the writes.
+	got := keys(res.Claims)
+	slices.Sort(got)
+	if want := []string{"w *", "w addr:t.gone[0]", "w addr:t.plain", "w addr:t.upd"}; !slices.Equal(got, want) {
+		t.Errorf("claims = %q, want %q", got, want)
+	}
+
+	// The plans without refresh show every move. Should the plan that is
+	// applied move what they did not, the change still holds everything.
+	in.Head, in.Delta.Exclusive = plan(noop("t.u")), ""
+	if res, err = Footprint(in); err != nil || len(res.Claims) == 0 || res.Claims[0].Key != footprint.All || res.Claims[0].Reason != "t.gone moves to t.gone[0]" {
+		t.Errorf("a move that only the applied plan has: %+v, %v", res.Claims, err)
+	}
+	if res, err := Footprint(Input{Base: in.Base, Head: in.Base, BaseConfig: cfg, HeadConfig: cfg}); err != nil || len(res.Moves) != 0 || len(res.Touched()) != 0 {
+		t.Errorf("no plan to apply: %+v, %v", res, err)
+	}
+}
+
 const effects = `
 locals { l = data.external.prog.result.v }
 data "external" "prog" { program = ["true"] }

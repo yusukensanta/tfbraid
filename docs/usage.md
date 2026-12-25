@@ -882,6 +882,42 @@ resources, and the result stays `ok`: the plan shows what the state will
 have, not what the program does. The digest covers the commit, with its
 scripts, so what was approved is what runs; whoever approves reads it.
 
+### Resources that move to another address
+
+A change moves a resource when the state has it under another address than
+the configuration: with a `moved` block, and also without one, when a resource
+without `count` gets `count`, or a resource with `count` loses it. The engine
+then takes the resource without a key and the instance `[0]` for the same
+object. So `count = 0` on a resource without count is a move to `[0]` and a
+delete there.
+
+- Such a change takes the whole state: its footprint has the key `*`, with the
+  move as the reason, and other applies are blocked with `EXCLUSIVE_CHANGE`
+  until it has landed. Land it soon.
+- After the apply the state has the object under the new address only. An
+  apply by tfbraid v0.2.4 or older left the old address as it was: a resource
+  that was destroyed stayed in the state, and one that was changed or only
+  moved was there twice or still under the old address. A state with a
+  resource twice shows in a plan of the base branch as a resource to destroy,
+  under the address that the configuration no longer has, with the warning
+  "Unresolved resource instance address changes". Do not apply that plan: for
+  a resource that was changed, both entries are the one real object. Take the
+  entry of the old address out of the state (`terraform state rm`).
+- A change that only moves has no writes, and its plan says "No changes to
+  apply". Apply and land it all the same: the apply writes the move to the
+  state, and until then every other change takes the whole state, too. The
+  digest that you approve covers the moves.
+- A `for_each` in place of a `count` is no move. The engine destroys the
+  instances of the one and creates those of the other, and the plan lists
+  both, unless `moved` blocks say which becomes which.
+- If the job of such an apply dies, `tfbraid recover` can end with the
+  engine's error "Moved resource instances excluded by targeting": it cannot
+  read one resource again while the move is not in the state. Nothing was
+  written. Look at `tfbraid recover -show <tx>`, import by hand what the job
+  created, release the transaction with `tfbraid recover -release <tx>`, and
+  apply the change again. Where recover does end, the move may still be
+  missing from the state: the next apply writes it.
+
 ### A job that died
 
 A job that is killed during an apply leaves its transaction reserved, and what

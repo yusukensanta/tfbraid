@@ -318,6 +318,12 @@ func (f *applyFixture) deletedOutside(address string) (delete func() (gone strin
 // destroy e, as long as the file ready does not exist. The transaction is
 // PARTIAL then. A retry plans the destroy of e again, and with it reads ok
 // again, which e depends on.
+//
+// e gets count = 0, so the engine moves it to e[0] and destroys it there. The
+// commit of the first attempt takes both addresses (DESIGN.md 13.7, "Moves"):
+// the state has the object under e[0] and no more under e, and the retry
+// plans one destroy, of e[0]. Up to v0.2.4 the state kept it under both, and
+// the retry planned to destroy the one object twice.
 func (f *applyFixture) partlyApplied(ready string) (id, created string) {
 	f.t.Helper()
 	f.branch("pr", map[string]string{
@@ -469,8 +475,9 @@ func TestRecoverDoesNotDoubtWhatTheLastAttemptDidNotPlan(t *testing.T) {
 			}
 			own, _ := lastAttempt(events)
 			plan := planOfLast(events)
-			if w := f.recorded(id); plan.listed != listed || plan.wrote("terraform_data.ok") || listed && !plan.wrote("terraform_data.e") ||
-				w["ok"].Action != "create" || w["ok"].Outcome != "applied" || w["ok"].AfterDigest != f.digest("ok") || w["e"].Outcome != "" {
+			if w := f.recorded(id); plan.listed != listed || plan.wrote("terraform_data.ok") || listed && !plan.wrote("terraform_data.e[0]") ||
+				plan.wrote("terraform_data.e") || f.digest("e") != "" || f.digest("e[0]") == "" ||
+				w["ok"].Action != "create" || w["ok"].Outcome != "applied" || w["ok"].AfterDigest != f.digest("ok") || w["e[0]"].Outcome != "" {
 				t.Fatalf("after the death of the retry: its journal has %s; recorded %+v", eventsOf(own, ""), w)
 			}
 			t.Logf("the journal of the retry: %s", eventsOf(own, ""))
@@ -497,7 +504,7 @@ func TestRecoverDoesNotDoubtWhatTheLastAttemptDidNotPlan(t *testing.T) {
 				return
 			}
 			if doubt || f.status(id) != registry.Partial || w.Outcome != "applied" || len(rep.Findings) != 1 || rep.Findings[0].Code != "PARTIAL_APPLY" ||
-				!slices.Contains(rep.Findings[0].Addresses, "terraform_data.e") || !slices.Contains(rep.Findings[0].Addresses, "terraform_data.ok") {
+				!slices.Contains(rep.Findings[0].Addresses, "terraform_data.e[0]") || !slices.Contains(rep.Findings[0].Addresses, "terraform_data.ok") {
 				t.Fatalf("recover: in doubt: %t (%s), transaction %s, recorded %+v, %+v\n%s", doubt, why, f.status(id), w, rep.Findings, log)
 			}
 

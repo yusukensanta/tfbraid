@@ -456,16 +456,16 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	// As for any apply: nothing is committed where the state of the engine
 	// does not say what a creation left.
 	var open []string
-	written, cut := addresses(p.found.Writes), errors.Is(applyErr, engine.ErrOutputCut)
+	written, cut := p.found.Touched(), errors.Is(applyErr, engine.ErrOutputCut)
 	ours, readErr := os.ReadFile(p.headState)
 	if errors.Is(readErr, os.ErrNotExist) {
 		readErr = nil
 	}
 	commitErr := readErr
 	if commitErr == nil {
-		open, commitErr = created.unknownTo(ours, private, applyErr)
+		open, commitErr = created.unknownTo(ours, movedBefore(private, p.found.Moves), applyErr)
 	}
-	if written = without(written, open); commitErr == nil && len(written) > 0 {
+	if written = without(written, withOrigins(open, p.found.Moves)); commitErr == nil && len(written) > 0 {
 		commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 	}
 	doubt := apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, private, seen, applyErr == nil, cut, open, before)

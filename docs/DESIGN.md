@@ -1051,6 +1051,32 @@ that tfbraid does not know, such as `action`, and configuration in JSON syntax.
 A change also gets `*` when the plan does not tell which real object one of its
 writes touches (13.5): a missing key would be a conflict that nobody finds.
 
+**Moves.** A plan moves an object when it has the object under another address
+than the state has it: `previous_address` of a resource change in the plan
+JSON. A `moved` block does that, and the engine does it by itself between a
+resource without `count` and the first instance of the same resource with
+`count`, in either direction: `count = 0` on a resource without count moves
+the object to `[0]` and deletes it there. Terraform 1.6.6 and 1.17.3 and
+OpenTofu 1.13.11 name the previous address for every action, and for a move
+that changes nothing else as well. A `for_each` in place of a `count` is no
+move: the engine destroys the instances of the one and creates those of the
+other, unless a `moved` block says which becomes which.
+- Every plan with a move holds the whole state, whatever made the move: the
+  head plan shows it, and plans limited by `-target` fail while it is pending
+  **[A9]**. Should the plan that is applied move an object that the head plan
+  did not show as moved, the change holds the whole state all the same.
+- So a transaction that reads or writes the old address of a moved object
+  conflicts with the one that moves it, as every transaction does. No key is
+  claimed for the old address beside `*`, and none for a move that changes
+  nothing else: `*` overlaps every key. The addresses that are kept beside
+  `*` are those of the writes, as for any change of the whole state, and a
+  moved object that is changed is written under its new address. An address
+  that a transaction holds for writing is one that recover reads again and
+  commits (13.7); it does that for one address at a time, and with the old
+  address of a move among them it would take the object out of the state.
+- The moves are part of what an approval covers (13.2), and of what a commit
+  takes from the state of the engine (13.7, "Moves").
+
 ### 13.2 Transaction model
 
 A footprint is a set of (key, mode) pairs:
@@ -1194,9 +1220,13 @@ holds is never taken out.
   schema version is not changed by them.
 
 **Approval.** An approval is of a plan and of the commit that the plan was
-made of. It binds to the plan digest, a SHA-256 over three things:
+made of. It binds to the plan digest, a SHA-256 over four things:
 - **The writes:** sorted addresses, actions, changed paths, and keyed digests
   of planned values.
+- **The moves:** the two addresses of every object that the plan moves
+  (13.1). A move changes the state, and one that changes nothing else is
+  among no writes. A plan without a move has the digest that it had before
+  moves were part of it.
 - **The content of the change:** the ID of the tree of the head commit. No
   plan shows what a provisioner, an `external` data source, or an action of a
   provider runs, nor the scripts and files that those read, so two commits can
@@ -1449,6 +1479,15 @@ state that the apply left, and would be missing from what is committed. A
 reference in the configuration to one instance, by a constant key, is written
 in the same way: it reads the address that a plan gives the write of that
 instance, and with another spelling the read would meet no write.
+
+A write to an object that the plan moves (13.1) has its row under the new
+address, where the engine reports it, and the digests are of that address:
+before the transaction the state had nothing there. The address that the
+object left has no row, and a move that changes nothing else has none at all.
+A row says what an engine did to an object, and the actions that it can name
+are part of the stored format; a move is none of them. So the log does not
+say what the state had under the old address, and a rollback does not compare
+it (13.8).
 
 An address has one row, with the action of the current object if a deposed one
 is written beside it. A retry of a PARTIAL transaction continues the list: an
@@ -2391,6 +2430,52 @@ log COMMITTED
 ```
 - Instances are keyed by module, mode, type, name, index key, and deposed key,
   and copied whole.
+- **Moves.** W is more than the addresses of the writes. For every object
+  that the plan moves (13.1) it has both addresses: the one that the object
+  leaves, where ours has nothing, and the one that it comes to. The rule: after
+  a commit the shared state has, at the old address and at the new address of
+  every object that the transaction wrote or moved, what the state of the
+  engine has there.
+  - With the new address alone, theirs would keep the object under the old
+    address as well. An object that was destroyed would still be in the state.
+    One that was changed, replaced, or only moved would be there twice, and
+    the next plan cannot move what is in its own way: it plans to destroy the
+    object under one of the two addresses, which for an object that was
+    changed or only moved is the one real object. Up to v0.2.4 a commit took
+    the new address alone, and took nothing for a move that changed nothing
+    else.
+  - A move that changes nothing else is committed like any other. It is the
+    one commit without a write: W is then the two addresses of each move.
+  - Both addresses go through the check for a foreign write. An old address
+    that someone else changed since the snapshot stops the commit like a
+    written one. That theirs has nothing there is no foreign write if ours has
+    nothing there either: it is what the commit is about to make of it, or a
+    push that got through before.
+  - Where the apply commits nothing at the new address, because the state of
+    its engine does not say what a creation left there ("An engine that ends
+    without an end", below), it commits nothing at the old address either.
+    The shared state then keeps the object where it had it. Taken out there
+    alone, the object would be under neither address, and recover would find
+    nothing that says there ever was one.
+  - A state that is kept after a refused push is tied to the same addresses,
+    so `recover -state` commits both from the file.
+  - A rollback commits in the same way, and so does the repair of the state by
+    reconcile (13.9).
+  - *What is left.* Recover without a kept state does not know moves. It
+    reads again the addresses that the transaction holds for writing, each
+    under the address that the state has, and the engine reads a moved object
+    only if it is told both of its addresses. So when a transaction that
+    moved an object died, and the state has anything else that it wrote,
+    recover ends with the error of the engine ("Moved resource instances
+    excluded by targeting"), nothing is written, and the transaction stays
+    QUARANTINED until a person releases it. Where there is nothing else to
+    read, recover goes on and commits no move: the state keeps the object
+    under the old address, with what it had, also when the journal says that
+    its update or its delete ended, and for a replacement the new object is
+    imported beside the entry of the old one. Nothing real is destroyed by
+    this. The next apply, which is of the whole state while the move is
+    pending, moves the object and commits both addresses, and a run of
+    reconcile that finds the object changed does the same.
 - Data source instances that this plan read again are copied whole, like
   written instances. They are the instances of mode `data` whose object in the
   private state after the apply differs from the one in the snapshot, or that
@@ -2470,7 +2555,9 @@ ends like a crash, and recover does the looking.
   content than before the attempt with no new object in it, which recover
   would take for the new object ("The state decides first"). So recover
   finds the address as it finds it after the death of a process: with what
-  the state had when the attempt began.
+  the state had when the attempt began. For an object that the plan moved to
+  such an address, that is the object under the address that it came from:
+  nothing is committed there either ("Moves", above).
 - *What is recorded.* The write at such an address is recorded as `in_doubt`,
   with the after-digest of what the state had, whatever events the apply
   saw of it. An end that the apply saw is no reason for `applied`: the state
@@ -2482,7 +2569,9 @@ ends like a crash, and recover does the looking.
   create the object again. Recorded as `in_doubt`, the creation is imported
   by the ID in the journal where the journal has its end, and is in doubt
   where it has not. Every address that the report of the apply names is
-  recorded so.
+  recorded so. For a moved object both are the new address, which has the
+  row (13.3), and the after-digest says that the state has nothing there;
+  the address that the object came from has no row and is not named.
 - *Whether the state has the object* of a creation that ended is asked by the
   attribute that the engine named it by, with the value that the engine
   told. Two kinds of type have no such answer: one whose objects have nothing
@@ -2491,7 +2580,10 @@ ends like a crash, and recover does the looking.
   name in its tags. For those, an object at an address that had none before
   the apply is the new one. At an address that had an object before, as for
   a replacement, one object says nothing, the old one set aside or not, and
-  the state counts as not having the new one. That is the safe side, and it
+  the state counts as not having the new one. An address to which the plan
+  moved an object had an object before in this sense, although the state had
+  it under another address: the engine has the old object under the new
+  address from the start of its apply. That is the safe side, and it
   has a price: after any failure of an engine that replaced such a resource,
   the apply is left to recover, although the engine may have ended by
   itself.
@@ -3483,6 +3575,15 @@ trigger, or a delete beside a `removed` block with a provisioner (13.4): what
 the program did is in no state, so the write is irreversible whatever the rule
 of its type says.
 
+The rollback of a change in which the engine moved an object by itself,
+between a resource without `count` and its first instance (13.1), is a change
+in which it moves the object back: it holds the whole state, as the change
+did, and commits both addresses (13.7). The comparison of step 5 is by
+address, and the old address has no row (13.3): for a write that was moved,
+it says that the new address is empty again and nothing about what came back
+under the old one. A move that changes nothing else has no row, and a
+transaction that only moved is refused for want of a record.
+
 The class is shown before the apply, when it can still change the decision: as
 `rollback_class` of each write in the report and in the column "Rollback" of
 the plan comment. The apply stores it in `tx_writes` (13.3). Like every rule,
@@ -3576,6 +3677,16 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    - If the reservation is refused for some addresses, because a transaction
      came in between or a waiting one may not be overtaken (13.2), those are
      `NOT_SETTLED`, and the rest is repaired.
+   - The base branch can move an object that the state still has under its
+     old address (13.1): its change was merged and not applied, or recover
+     left the move undone (13.7, "Moves"). The plan names such an object by
+     its new address. The repair then reserves, reads, and commits both
+     addresses: the engine reads a moved object only if it is told both, and
+     writes it under the new one. Committed there alone, the object would be
+     in the state twice. If one of the two addresses is refused, the object is
+     left alone. An object that is not moved cannot be read alone while a move
+     is pending, whatever its address: the engine refuses, and the run ends
+     with its error until an apply has moved the object.
    - If the push fails, the run ends with an error and its transaction is
      released by way of PARTIAL: nothing was changed. A run that is killed while
      it pushes leaves its transaction APPLYING and then QUARANTINED;
