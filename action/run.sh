@@ -26,7 +26,7 @@ comment_token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
 # The login that the token writes comments as: only its comments are replaced.
 comment_author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
-[[ $comment_author =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] ||
+[[ $comment_author =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]] ||
   fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
 
 cmd=$INPUT_COMMAND

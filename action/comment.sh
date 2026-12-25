@@ -50,7 +50,7 @@ number=${BASH_REMATCH[1]}
 # the paragraph of the workflow would stand in a comment that its author can
 # change afterwards.
 author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
-[[ $author =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] ||
+[[ $author =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]] ||
   fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
 
 # plain_file PATH: PATH is a file, and neither it nor a directory on the way
