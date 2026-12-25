@@ -260,6 +260,9 @@ func TestRecoveredWritesWithoutEvents(t *testing.T) {
 		{"in the state without an event", record("create", "", ""), nil, "x1", some, nil, nil, "applied"},
 		{"in the state after it was in doubt", record("create", "", "in_doubt"), nil, "x1", some, nil, nil, "applied"},
 		{"in the state with a start and no end, and left to a person", record("create", "", ""), half[:1], "x1", some, []string{"t.x"}, nil, "in_doubt"},
+		// The state settles a create with a start and no end as well.
+		{"in the state with a start and no end", record("create", "", ""), half[:1], "x1", some, nil, found, "applied"},
+		{"in the state with a start and no end, after it was in doubt", record("create", "", "in_doubt"), half[:1], "x1", some, nil, found, "applied"},
 		// That is no rule for an address that had an object before.
 		{"an update in the state without an event", record("update", "x0", ""), nil, "x1", some, nil, nil, "not_started"},
 		// What the apply itself recorded is not replaced by "not_started" on

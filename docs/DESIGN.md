@@ -2163,7 +2163,10 @@ cannot lead to another object of the type; for a type that is imported by
 something else the import fails, and the object is IN_DOUBT.
 
 **A creation without a recorded end** may have left an object, and nothing
-knows its ID. Recover looks for it if the rule of the type has both a
+knows its ID. The state decides first, as for a creation without an event
+(below): an object at an address where the state had none before the
+transaction is the one that was created, and nothing is looked for. Otherwise
+recover looks for it if the rule of the type has both a
 `natural_key` and an `import_id`: the first says that at most one object has
 these values, the second how to find it. It fills in the template from the
 planned values and tries the import in the private workspace.
@@ -2189,23 +2192,23 @@ These stay IN_DOUBT:
 - A template that cannot be filled in (13.4), a plan that cannot be made or
   that does not create the resource, and an import that fails for any other
   reason.
-- A creation that was reported as failed, unless the state has its object,
-  marked. Such an object can be incomplete. The engine marks it for
-  replacement in its own state, and an import would bring it back without the
-  mark.
+- A creation that was reported as failed, unless the state has its object:
+  marked, as the apply pushed it, or put there since. Such an object can be
+  incomplete. The engine marks it for replacement in its own state, and an
+  import by recover would bring it back without the mark.
 - An end in the journal that tells no ID, for an object that is then not
   found. The journal says that it exists, so recover is looking in the wrong
   place, such as another account or region.
 - An object that is found and whose `id` the state already has at another
   address of the same type. It existed before the create and belongs there.
   It was imported into the private state only, and is not committed.
-- An address at which the state has an object, unless every part of that
-  object's natural key has the planned value. Then it is the object of that
-  name, and nothing is in doubt: this is how a second run of recover finds
-  what the first one imported, and how a replacement is settled for a type
-  whose ID is its name. An old object that waits for its replacement has
-  another name and stays in doubt, until the state has another object in its
-  place ("The state decides first", below).
+- An address at which the state had an object before the transaction and
+  still has one, as that of a replacement, unless the state settles it ("The
+  state decides first", below) or every part of that object's natural key has
+  the planned value. Then it is the object of that name, and nothing is in
+  doubt: this is how a replacement is settled for a type whose ID is its
+  name. An old object that waits for its replacement has another name and
+  stays in doubt, until the state has another object in its place.
 
 **A creation without an event.** The journal is written beside the engine,
 which does not wait for it, and an event that the log refuses is only a
@@ -2247,9 +2250,25 @@ recover does not take it for "not begun".
 - *The state decides first.* If the state had nothing at the address before
   the transaction and has an object there now, that object is the one that
   was created: the apply pushed it before it died, an earlier run of recover
-  imported it, or a person did. Nothing is in doubt then. At an address at
-  which the state had an object before, an object in the state says nothing
-  by itself. For a replacement, recover compares what the state has with the
+  imported it, or a person did. Nothing is in doubt then. That holds for
+  every creation that the journal leaves open: without an event in a journal
+  that is not known to be complete, with a start and no end, and with an end
+  that tells no ID. It holds for a retried transaction as for a first
+  attempt. A row says `create` only if the last attempt that planned the
+  address planned a create, which a plan does only on a state that has no
+  object there; so an object that the state has now was put there after that
+  attempt began, by the attempt, by recover, or by a person. One case is left
+  out, on the safe side. A retry that finds the object in the state plans the
+  address as an update, and the row says so from then on. If that retry dies
+  as well, the start that the first attempt left in the journal still reads
+  as a creation without an end, the row is no creation any more, and the
+  address is IN_DOUBT again until the transaction is released. Not built:
+  taking the creations that are open from the journal of the last attempt
+  only.
+
+  At an address at which the state had an object before, an object in the
+  state says nothing by itself. For a replacement, recover compares what the
+  state has with the
   digest from before the transaction, which the row of `tx_writes` keeps
   (13.3). This holds for every replacement whose creation the journal leaves
   open: without an event in a journal that is not known to be complete, with
@@ -2359,9 +2378,13 @@ What this relies on, and where it ends:
 - The answer is not written to the journal. A later run of recover asks
   again.
 - Whoever writes the state at an address that a transaction holds in doubt
-  is believed to have put there what is real ("The state decides first").
+  is believed to have put there what is real ("The state decides first"): a
+  change of the state at such an address while its transaction is
+  QUARANTINED is taken for the word of a person. So nobody refreshes or
+  applies around tfbraid while a transaction is QUARANTINED.
   Recover does not check it, and cannot: without the state that the apply
-  kept, it has no snapshot to compare with, only the digest from before.
+  kept, it has no snapshot to compare with, only the digest from before, and
+  the import that a person is told to make is itself such a change.
   Someone who reads the old object of a replacement again outside tfbraid
   and writes the result, with `terraform apply -refresh-only` or `terraform
   refresh`, gives the address another content with the old object in it, by
@@ -2491,7 +2514,7 @@ doubt, and then releases; `recover -show` only reads.
 |---|---|---|
 | Crash before APPLYING | lease expiry | released automatically |
 | Crash during apply | lease expiry | QUARANTINED; `recover` reads the written instances again, imports what was created, commits, then records how each write went |
-| Create started, no result journalled | `recover` | Looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
+| Create started, no result journalled | `recover` | Settled if the state has an object where it had none before the transaction. Otherwise looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
 | Create planned, no event journalled | `recover` | Not begun if the journal of the attempt has `journal_complete`. Otherwise, as after a kill while the engine ran or an event that the log refused: handled like a create that started, so looked for or IN_DOUBT. A create that the apply itself recorded as `applied` and that the state lacks: the same |
 | Replacement, no end of its creation journalled | `recover` | IN_DOUBT while the state has the object from before the transaction, or none and no natural key to look by; recover writes nothing at the address meanwhile. Settled when the state has another object there than before, for a first attempt. A retried transaction: IN_DOUBT until it is released |
 | `journal_begun` not stored | the apply | nothing is applied; the reservation is given up |

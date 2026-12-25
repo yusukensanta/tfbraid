@@ -747,8 +747,9 @@ object is there, by its name or its tags:
 Then `tfbraid recover -release <tx>`, and apply the pull request again: it
 creates what is missing, as a new transaction. Instead of the release you can
 run `tfbraid recover <tx>` again after an import: a resource that was to be
-created where the state had nothing, that had no event in the log, and that
-the state now has, is no longer listed. When none
+created where the state had nothing, whose creation has no recorded end, and
+that the state now has, is no longer listed, whether the log has the start
+of its creation or no event of it. When none
 is left, the transaction ends as after any recover, COMMITTED or PARTIAL, and
 a PARTIAL one is finished by applying the pull request again. Rules with
 `natural_key` and `import_id` for the types that you create often spare you
@@ -781,9 +782,11 @@ know that no new object exists, unless the rule of the type lets it look.
 `tfbraid recover -release <tx>` and a new apply are the way on then. Three
 things to know:
 
-- Write the state at such an address in no other way than these. Recover
-  takes any other content than before the transaction for the new object, and
-  it cannot tell a new object from the old one written again. `terraform
+- Do not refresh or apply around tfbraid while a transaction is QUARANTINED,
+  and write the state at such an address in no other way than these. Recover
+  takes a change of the state there for your word about what is real: any
+  other content than before the transaction is the new object to it, and it
+  cannot tell a new object from the old one written again. `terraform
   refresh` and `terraform apply -refresh-only` write the old object again,
   with what they read and in the form of the configuration that is checked
   out. Recover would take it for the new one, and applying the pull request

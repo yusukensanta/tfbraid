@@ -4,6 +4,8 @@ package tx
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -244,6 +246,100 @@ func TestRecoverAReplacement(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A plain creation, at an address where the state had nothing, is killed while
+// it is under way: the journal has its start and no end. A person who finds
+// the object imports it, and the state then settles the creation as it
+// settles one that has no event at all (DESIGN.md 13.7, "The state decides
+// first"). Without the import nothing is known, and it stays in doubt.
+func TestRecoverACreationWithAStartAndNoEnd(t *testing.T) {
+	engineBinary(t)
+	const address, begun = "terraform_data.slow", "its creation began and no end is recorded"
+	for _, imports := range []bool{false, true} {
+		name := "the person finds nothing"
+		if imports {
+			name = "the person imports the object"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newApplyFixture(t)
+			// The creation takes its time: a provisioner waits for a file.
+			gate := filepath.Join(t.TempDir(), "go-on")
+			f.branch("pr", map[string]string{"slow.tf": `resource "terraform_data" "slow" {
+  input = "slow1"
+  provisioner "local-exec" {
+    command = "while [ ! -e '` + gate + `' ]; do sleep 0.1; done"
+  }
+}
+`})
+			f.killedAt(crashRun{Op: "apply", Point: "apply:apply_start:create", Head: "pr", PR: "o/r#pr"})
+			id := f.onlyTx().ID
+			events, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if created, started := createdIn(events, address); created != "" || !started {
+				t.Fatalf("the journal has %s for the address", eventsOf(events, address))
+			}
+			if w := f.recorded(id)["slow"]; w.Action != "create" || w.BeforeDigest != "" || w.Outcome != "" || f.attribute("slow", "id") != "" {
+				t.Fatalf("after the death: recorded %+v, the state has ID %q", w, f.attribute("slow", "id"))
+			}
+			// Recover, twice: nothing says whether the object exists.
+			for _, run := range []string{"recover", "recover again, nothing done"} {
+				rep, log := f.recoverLogged(id)
+				why, doubt := doubtAbout(rep, address)
+				w := f.recorded(id)["slow"]
+				t.Logf("%s: in doubt: %t (%s); transaction %s; recorded as %s; the state has ID %q", run, doubt, why, f.status(id), w.Outcome, f.attribute("slow", "id"))
+				if !doubt || why != begun || f.status(id) != registry.Quarantined || w.Outcome != "in_doubt" || w.AfterDigest != "" || f.attribute("slow", "id") != "" {
+					t.Fatalf("%s: in doubt: %t (%s), transaction %s, recorded %+v\n%s", run, doubt, why, f.status(id), w, log)
+				}
+			}
+			if !imports {
+				// The person finds no object. tfbraid cannot know that, so
+				// the release is the way on.
+				released, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id, Release: true})
+				if err != nil || released.Transaction.Status != "LANDED" || f.recorded(id)["slow"].Outcome != "in_doubt" {
+					t.Errorf("the release: %+v, %v; recorded %+v", released, err, f.recorded(id)["slow"])
+				}
+				return
+			}
+
+			// The person finds the object and imports it. The state has an
+			// object where it had none before the transaction.
+			f.byHand("pr", address, "slow-by-hand")
+			rep, log := f.recoverLogged(id)
+			why, doubt := doubtAbout(rep, address)
+			w := f.recorded(id)["slow"]
+			t.Logf("recover after the import: in doubt: %t (%s); transaction %s; recorded as %s; the state has ID %q", doubt, why, f.status(id), w.Outcome, f.attribute("slow", "id"))
+			if doubt || f.status(id) != registry.Partial || len(rep.Findings) != 1 || rep.Findings[0].Code != "PARTIAL_APPLY" ||
+				w.Outcome != "applied" || w.BeforeDigest != "" || w.AfterDigest == "" || w.AfterDigest != f.digest("slow") || f.attribute("slow", "id") != "slow-by-hand" {
+				t.Fatalf("recover after the import: in doubt: %t (%s), transaction %s, recorded %+v, %+v\n%s", doubt, why, f.status(id), w, rep.Findings, log)
+			}
+			// The retry gives the object its attributes, and creates nothing.
+			if err := os.WriteFile(gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			again := f.apply(f.options("pr"))
+			if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+				t.Fatalf("the retry: %+v %+v", again, again.Findings)
+			}
+			for _, w := range again.Writes {
+				if w.Action == "create" || w.Action == "replace" {
+					t.Errorf("the retry: %s %s", w.Address, w.Action)
+				}
+			}
+			if got := f.attribute("slow", "id"); got != "slow-by-hand" {
+				t.Errorf("the object is not the one that was imported: %q", got)
+			}
+			f.run(f.repo, "git", "merge", "-q", "--no-edit", "pr")
+			f.land(LandOptions{PRRef: "o/r#pr"})
+			f.run(f.root, f.bin, "plan", "-detailed-exitcode")
+			if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+				t.Errorf("something is still held: %+v, %v", st.Transactions, err)
+			}
+		})
 	}
 }
 

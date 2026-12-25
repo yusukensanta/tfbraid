@@ -277,9 +277,9 @@ func TestUnjournalled(t *testing.T) {
 	}
 }
 
-// What the state says about a replacement whose creation the journal leaves
-// open, given its record and the digest of what the state has at the address:
-// DESIGN.md 13.7, "The state decides first".
+// What the state says about a creation that the journal leaves open, given
+// its record and the digest of what the state has at the address: DESIGN.md
+// 13.7, "The state decides first".
 func TestSettledByState(t *testing.T) {
 	w := func(action, before, after, outcome string) coord.Write {
 		return coord.Write{Address: "t.x", Action: action, BeforeDigest: before, AfterDigest: after, Outcome: outcome, RollbackClass: "lossy"}
@@ -311,6 +311,14 @@ func TestSettledByState(t *testing.T) {
 		// person put the new object there.
 		{"recorded as applied, and the state has the object from before", w("replace", "x0", "private", "applied"), "x0", false, false},
 		{"recorded as applied, and the state has another object", w("replace", "x0", "private", "applied"), "x1", false, true},
+		// A create where the state had nothing before the transaction: any
+		// object was put there since, by an attempt, by recover, or by a
+		// person. A retry planned a create only on a state without one.
+		{"a create, and the state has an object", w("create", "", "", ""), "x1", false, true},
+		{"a create, and the state has nothing", w("create", "", "", ""), "", false, false},
+		{"a create of a retry, and the state has an object", w("create", "", "", ""), "x1", true, true},
+		{"a create that was left in doubt, and the state has an object", w("create", "", "", "in_doubt"), "x1", false, true},
+		{"a create that the apply recorded, and the state has an object", w("create", "", "private", "applied"), "x1", false, true},
 		// Only a replacement has an object before and another one after.
 		{"a create beside a deposed object", w("create", "x0", "", ""), "x1", false, false},
 		{"an update", w("update", "x0", "", ""), "x1", false, false},
@@ -334,22 +342,23 @@ func TestJournalAndState(t *testing.T) {
 		return coord.Write{Address: address, Action: action, BeforeDigest: before, AfterDigest: after, Outcome: outcome, RollbackClass: "lossy"}
 	}
 	unknown := journalled{doubt: true, unseen: unseenUnknown}
-	settled := journalled{replaced: true}
+	settled := journalled{settled: true}
 	ended := coord.Event{Type: "apply_complete", Address: "t.known", Action: "create", IDKey: "id", IDValue: "i-1"}
 	// The journal of an attempt that died: the destroy of t.half ended, the
 	// creation of t.open began, that of t.blank ended without telling an ID,
-	// and that of t.known ended with one.
+	// and that of t.known ended with one. t.begun is created where there was
+	// nothing, and its creation began.
 	died := []coord.Event{
 		begun("1"),
 		e("apply_start", "t.half", "delete"), e("apply_complete", "t.half", "delete"),
-		e("apply_start", "t.open", "create"),
+		e("apply_start", "t.open", "create"), e("apply_start", "t.begun", "create"),
 		e("apply_start", "t.blank", "create"), e("apply_complete", "t.blank", "create"),
 		e("apply_start", "t.known", "create"), ended,
 	}
 	records := []coord.Write{
 		w("t.none", "replace", "n0", "", ""), w("t.half", "replace", "h0", "", ""), w("t.open", "replace", "o0", "", ""),
 		w("t.blank", "replace", "b0", "", ""), w("t.known", "replace", "k0", "", ""),
-		w("t.new", "create", "", "", ""), w("t.deposed", "create", "x0", "", ""), w("t.upd", "update", "u0", "", ""),
+		w("t.new", "create", "", "", ""), w("t.begun", "create", "", "", ""), w("t.deposed", "create", "x0", "", ""), w("t.upd", "update", "u0", "", ""),
 	}
 	// What the journal alone says, whatever the state has.
 	half := journalled{started: true}
@@ -368,30 +377,49 @@ func TestJournalAndState(t *testing.T) {
 			"the state has what it had before the transaction: every creation that the journal leaves open stays open",
 			records, died,
 			map[string]string{"t.none": "n0", "t.half": "h0", "t.open": "o0", "t.blank": "b0", "t.known": "k0", "t.deposed": "x0", "t.upd": "u0"}, false,
-			map[string]journalled{"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known, "t.new": unknown, "t.deposed": unknown},
+			map[string]journalled{
+				"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known,
+				"t.new": unknown, "t.begun": open, "t.deposed": unknown,
+			},
 		},
 		{
-			"the state has other objects: the replacements are settled, whatever the journal has of them short of the ID",
+			"the state has other objects: the creations are settled, whatever the journal has of them short of the ID",
 			records, died,
-			map[string]string{"t.none": "n1", "t.half": "h1", "t.open": "o1", "t.blank": "b1", "t.known": "k1", "t.new": "c1", "t.deposed": "x1", "t.upd": "u1"}, false,
+			map[string]string{
+				"t.none": "n1", "t.half": "h1", "t.open": "o1", "t.blank": "b1", "t.known": "k1",
+				"t.new": "c1", "t.begun": "g1", "t.deposed": "x1", "t.upd": "u1",
+			}, false,
 			map[string]journalled{
-				"t.none": settled, "t.half": settled, "t.open": {started: true, replaced: true}, "t.blank": {started: true, replaced: true},
+				"t.none": settled, "t.half": settled, "t.open": {started: true, settled: true}, "t.blank": {started: true, settled: true},
 				// The journal names the new object, and the ID decides.
 				"t.known": known,
-				// Only a replacement is asked about in this way.
+				// A create where there was nothing, with a start and no end.
+				// The one without an event, t.new, is not listed at all.
+				"t.begun": {started: true, settled: true},
+				// An address that had an object before is asked about in this
+				// way only if it is replaced.
 				"t.deposed": unknown,
 			},
 		},
 		{
 			"the state has nothing where the old objects were: gone, and nothing is known of the new ones",
 			records, died, map[string]string{"t.upd": "u0"}, false,
-			map[string]journalled{"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known, "t.new": unknown, "t.deposed": unknown},
+			map[string]journalled{
+				"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known,
+				"t.new": unknown, "t.begun": open, "t.deposed": unknown,
+			},
 		},
 		{
+			// A create is settled all the same: a retry plans a create only
+			// where the state has no object, so one that it has now was put
+			// there since.
 			"a retry: the state has what the attempts before left, and settles no replacement",
 			records, died,
-			map[string]string{"t.none": "n1", "t.half": "h1", "t.open": "o1", "t.blank": "b1", "t.known": "k1", "t.new": "c1"}, true,
-			map[string]journalled{"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known, "t.deposed": unknown},
+			map[string]string{"t.none": "n1", "t.half": "h1", "t.open": "o1", "t.blank": "b1", "t.known": "k1", "t.new": "c1", "t.begun": "g1"}, true,
+			map[string]journalled{
+				"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known,
+				"t.begun": {started: true, settled: true}, "t.deposed": unknown,
+			},
 		},
 		{
 			// The engine ended, every event is there, and a replacement has
@@ -415,14 +443,14 @@ func TestJournalAndState(t *testing.T) {
 			died,
 			map[string]string{"t.none": "n0", "t.open": "o0-read", "t.half": "h1", "t.blank": "b1", "t.done": "d1"}, false,
 			map[string]journalled{
-				"t.none": unknown, "t.open": open, "t.half": settled, "t.blank": {started: true, replaced: true},
-				"t.known": known,
+				"t.none": unknown, "t.open": open, "t.half": settled, "t.blank": {started: true, settled: true},
+				"t.known": known, "t.begun": open,
 			},
 		},
 		{
 			"the state was not looked at",
 			records[:3], died, nil, false,
-			map[string]journalled{"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known},
+			map[string]journalled{"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known, "t.begun": open},
 		},
 	}
 	for _, tt := range tests {
