@@ -358,8 +358,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		}
 		if err != nil || !now().Before(deadline) {
 			m.unqueued()
-			apply.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
-			rep.Result, rep.Transaction.Status = report.Blocked, "WAITING"
+			rep.Result, rep.Transaction.Status = report.Blocked, apply.gaveUp(tx.ID)
 			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
 			return rep, false, err
 		}

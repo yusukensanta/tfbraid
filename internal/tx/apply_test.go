@@ -296,7 +296,8 @@ func TestApplyWaitsAndPlansAgain(t *testing.T) {
 		opt := f.options("b")
 		opt.Wait = 200 * time.Millisecond
 		rep := f.apply(opt)
-		if rep.Result != report.Blocked || rep.Transaction.Status != "WAITING" || rep.Findings[0].NextActions[0].Action != "wait" {
+		// It reserved nothing, and nothing waits any more (DESIGN.md 8.1).
+		if rep.Result != report.Blocked || rep.Transaction.Status != "ABORTED" || rep.Findings[0].NextActions[0].Action != "wait" {
 			t.Errorf("%+v", rep)
 		}
 		if reg, _, _ := f.c.Load(ctx); len(reg.Tickets) != 0 {
@@ -340,6 +341,37 @@ resource "terraform_data" "bad" {
   }
 }
 `
+
+// A retry that gives up waiting goes on being what it was: its transaction
+// holds what the first attempt wrote, so the report names that transaction and
+// says PARTIAL, not ABORTED as for an apply that never reserved.
+func TestRetryThatGivesUpWaitingStaysPartial(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("bad", map[string]string{"bad.tf": strings.Replace(failing, "%d", "3", 1)})
+	first := f.apply(f.options("bad"))
+	if first.Transaction == nil || first.Transaction.Status != "PARTIAL" {
+		t.Fatalf("%+v %+v", first, first.Findings)
+	}
+	id := first.Transaction.ID
+	// Somebody else holds d, and the pull request now changes d as well.
+	f.another("HOLDS")
+	f.run(f.repo, "git", "checkout", "-q", "bad")
+	f.commit(map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d1" }`})
+	f.run(f.repo, "git", "checkout", "-q", "main")
+	opt := f.options("bad")
+	opt.Wait = 200 * time.Millisecond
+	rep := f.apply(opt)
+	if rep.Result != report.Blocked || rep.ExitCode() != 3 || rep.Transaction.ID != id || rep.Transaction.Status != "PARTIAL" ||
+		finding(rep, "WRITE_WRITE").ConflictsWith[0].Tx != "HOLDS" {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	if reg, _, _ := f.c.Load(ctx); len(reg.Tickets) != 0 || f.status(id) != registry.Partial {
+		t.Errorf("after the wait: %+v", reg)
+	}
+	if all := f.attempts(); all[len(all)-1].Outcome != coord.AttemptBlocked {
+		t.Errorf("the attempt is recorded as %s, want blocked", all[len(all)-1].Outcome)
+	}
+}
 
 // Two applies of one pull request at the same time, as when a job is started
 // again while the first still runs. The second plans, finds the first in its

@@ -111,7 +111,11 @@ func attemptOutcome(rep report.Report, err error) string {
 		return coord.AttemptPlanChanged
 	case has("STALE_SNAPSHOT"):
 		return coord.AttemptStale
-	case has("DEPENDENT_TX") || status == "WAITING":
+	case has("DEPENDENT_TX"):
+		return coord.AttemptBlocked
+	case status == "WAITING" || status == registry.Aborted || status == registry.Partial:
+		// It left the queue without a reservation (gaveUp): a transaction was
+		// in its way to the end.
 		return coord.AttemptBlocked
 	}
 	// The plan was made again and could not go on, as when it does not merge

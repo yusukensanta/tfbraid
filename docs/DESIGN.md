@@ -281,6 +281,16 @@ stateDiagram-v2
 A reservation is held in RESERVED, APPLYING, APPLIED, COMMITTED, PARTIAL, and
 QUARANTINED. It is released only by LANDED or ABORTED.
 
+A transaction that is PLANNED or WAITING has reserved nothing. The registry has
+at most a ticket of it in the queue, and when its wait time is over or it is
+interrupted, the ticket goes and nothing is left of it: its report says
+`blocked` with the status ABORTED, and `tfbraid status` does not list it. A
+retry that gives up waiting is the exception. Its transaction holds what the
+earlier attempt wrote, so it stays PARTIAL, and the report names that
+transaction and says so. A report says WAITING only for a transaction whose
+ticket could not be taken out of the queue because the registry was not
+reachable.
+
 `recover -release` ends a QUARANTINED transaction by way of PARTIAL: it goes
 QUARANTINED, PARTIAL, LANDED in one write of the registry, so nothing sees it
 as PARTIAL, and a PARTIAL transaction goes to LANDED directly (13.7). `land`

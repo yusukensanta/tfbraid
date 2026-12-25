@@ -248,8 +248,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		}
 		if err != nil || !opt.now().Before(deadline) {
 			m.unqueued()
-			opt.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
-			rep.Result, rep.Transaction.Status = report.Blocked, "WAITING"
+			// A retry goes on under the ID of the transaction that it continues.
+			rep.Transaction.ID = tx.ID
+			rep.Result, rep.Transaction.Status = report.Blocked, opt.gaveUp(tx.ID)
 			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
 			return rep, false, err
 		}
@@ -628,6 +629,23 @@ func (opt ApplyOptions) update(id string, change func(registry.Registry) (regist
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	return coord.Update(ctx, opt.Coordinator, change)
+}
+
+// gaveUp takes a transaction out of the queue that has waited long enough or
+// was interrupted, and returns the status that it has from then on (DESIGN.md
+// 8.1): ABORTED, for it reserved nothing and the registry forgets it; or what
+// the registry keeps of it, as for a retry, which stays PARTIAL and holds what
+// its earlier attempt wrote. If the registry cannot be written, the ticket may
+// still be in the queue, and the status says so.
+func (opt ApplyOptions) gaveUp(id string) string {
+	left, err := opt.update(id, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, id), nil })
+	if err != nil {
+		return "WAITING"
+	}
+	if tx, ok := left.Find(id); ok {
+		return string(tx.Status)
+	}
+	return string(registry.Aborted)
 }
 
 // commit merges the written instances into the shared state and pushes it,
