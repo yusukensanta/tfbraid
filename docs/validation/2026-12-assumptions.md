@@ -557,8 +557,9 @@ the check of the state", which no test has with a base that is ahead.
 Not checked: either with a real provider; a refresh of the state from outside
 tfbraid while a transaction is QUARANTINED, which recover takes for the word
 of a person; engines other than the two above for these cases; the tests of
-`cmd/tfbraid` and `action/run.sh` by that reader; whether the history of the
-S3 coordinator keeps what the check of a merged head reads from it.
+`cmd/tfbraid` and `action/run.sh` by that reader. That the history keeps what
+the check of a merged head reads from it, the commit position and what a
+rollback reverts, was read in the code for both stores and not run on S3.
 
 ## One-off checks
 
