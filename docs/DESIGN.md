@@ -941,6 +941,18 @@ its second list is refused, it warns, and its final status is refused the same
 way. The journal is not bound to the epoch: an event that such a process still
 appends is accepted.
 
+The final status of recover is bound like the list. Recover sets it at the
+epoch that it took the transaction over with, never at the epoch that the
+registry has at that moment: if a second recover took the transaction over
+while the first worked, the first is refused as stale, changes nothing, and
+ends with an error that says so. What it committed to the state stays, and the
+second finds it there. `recover -release` of a PARTIAL transaction is
+bound to the epoch at which it found the transaction, so it does not end an
+attempt that began after the person looked. The release of a QUARANTINED
+transaction is not bound: it is the word of a person about whoever holds the
+transaction, and it takes the transaction over in the same compare-and-swap
+that ends it.
+
 `verifications` has one row for each log position that reconciliation has
 compared up to: the serial of the state and the commit that were compared, and
 what the run found, as counts of resource instances. Those are: how many were
@@ -1798,6 +1810,9 @@ PARTIAL needs attention (13.11), whichever it is: its report has
 PARTIAL_APPLY with the retry as the next action, and with the addresses that
 are left if the plan told them. Recover takes the transaction over first, so
 that the lost process, should it only be slow, cannot record an end later.
+Its own end is bound in the same way: it sets the final status at the epoch
+of its take-over, and if another run has taken the transaction over since,
+it stops with an error and leaves the status to that one (13.3).
 
 An object whose creation ended is imported by the ID in the journal, or, if
 the rule of its type has an `import_id` (13.4), by that template. The policy
