@@ -575,11 +575,16 @@ func (h *holder) keepAlive() (stop func()) {
 // out during the apply, others have quarantined it. As long as nobody took it
 // over, this process is still the one that knows what happened: it skips
 // APPLIED and goes on to the final status.
+//
+// A status that is already there counts as reached only at the epoch of this
+// process, which is the case when a step is repeated after a lost answer. At
+// another epoch it is the status of whoever took the transaction over or
+// retried it, and this process must stop: DESIGN.md 13.2, "Leases".
 func (h *holder) advance(path ...registry.Status) error {
 	for _, to := range path {
 		reg, err := h.opt.update(h.id, func(reg registry.Registry) (registry.Registry, error) {
 			tx, _ := reg.Find(h.id)
-			if tx.Status == to || tx.Status == registry.Quarantined && to == registry.Applied {
+			if tx.Epoch == h.epoch && (tx.Status == to || tx.Status == registry.Quarantined && to == registry.Applied) {
 				return reg, nil
 			}
 			return registry.Advance(reg, h.id, h.epoch, to, h.opt.now(), h.opt.Registry)
