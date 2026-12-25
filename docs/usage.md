@@ -455,7 +455,8 @@ request again, fixed if it has to be: the same transaction goes on, and it
 finishes what the first attempt began. That includes resources that the base
 branch would by now change in the same way, such as one whose creation failed
 and that every plan replaces, and what reads them. The digest of
-`tfbraid plan` with the same `-pr` is the digest of that retry.
+`tfbraid plan` with the same `-pr` is the digest of that retry, and that plan
+is not blocked by the transaction that it continues.
 
 ### Resources that were changed outside tfbraid
 

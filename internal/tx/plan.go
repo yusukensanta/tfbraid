@@ -102,8 +102,7 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	if err != nil {
 		return rep, fmt.Errorf("read the coordinator: %w", err)
 	}
-	// Reserve is a pure function: the result is never stored, so this only asks.
-	_, decision, err := registry.Reserve(reg, tx, false, opt.now(), registry.DefaultOptions())
+	decision, err := opt.wouldReserve(reg, tx)
 	if err != nil {
 		return rep, err
 	}
@@ -112,6 +111,38 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
 	}
 	return rep, nil
+}
+
+// wouldReserve asks what an apply of the change would be told when it
+// reserves tx. Reserve is a pure function, and the registry that it returns is
+// dropped: this only asks.
+//
+// An apply of a pull request that has a PARTIAL transaction goes on with that
+// one, under its ID, and so does the question (DESIGN.md 13.7, "Retry"). The
+// transaction is then the change's own and not in its way, and the footprint
+// that it kept from its earlier attempt is asked for with the new one, as the
+// retry will ask. Under an ID of its own, the plan of every retry would be
+// blocked by the transaction that the retry continues. Whatever else holds or
+// waits for something of either footprint is in the way as before.
+func (opt PlanOptions) wouldReserve(reg registry.Registry, tx registry.Tx) (registry.Decision, error) {
+	if id := partialOf(reg, tx.PRRef); id != "" {
+		tx.ID = id
+	}
+	_, decision, err := registry.Reserve(reg, tx, false, opt.now(), registry.DefaultOptions())
+	return decision, err
+}
+
+// partialOf returns the ID of the PARTIAL transaction of a pull request, or
+// "". It is the one that an apply of the pull request continues by itself
+// (ApplyOptions.attempt), which is the newest if there are several.
+func partialOf(reg registry.Registry, pr string) string {
+	id := ""
+	for _, old := range reg.Txs {
+		if pr != "" && old.PRRef == pr && old.Status == registry.Partial {
+			id = old.ID
+		}
+	}
+	return id
 }
 
 func (opt PlanOptions) now() time.Time {
@@ -384,14 +415,7 @@ func (opt PlanOptions) earlier(ctx context.Context, reg registry.Registry) ([]st
 		// A repair of the base branch: what is kept is what reconcile found.
 		return opt.repair, nil
 	}
-	id := opt.retry
-	if id == "" && opt.PRRef != "" {
-		for _, old := range reg.Txs {
-			if old.PRRef == opt.PRRef && old.Status == registry.Partial {
-				id = old.ID
-			}
-		}
-	}
+	id := cmpOr(opt.retry, partialOf(reg, opt.PRRef))
 	tx, ok := reg.Find(id)
 	if !ok || tx.Status != registry.Partial {
 		return nil, nil // nothing to continue; reserving says so if that is an error

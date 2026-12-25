@@ -216,6 +216,11 @@ func TestRetryKeepsWhatTheFirstAttemptWrote(t *testing.T) {
 		// A plan of the pull request shows what the retry will do, and has
 		// its digest.
 		planned := f.plan("pr", f.c)
+		// The transaction that the retry continues still holds its footprint,
+		// and is not in the way of its own plan.
+		if planned.Result != report.OK || planned.ExitCode() != 0 || len(planned.Findings) != 0 {
+			t.Errorf("the plan of the retry is %s: %+v", planned.Result, planned.Findings)
+		}
 		again := f.apply(f.options("pr"))
 		if planned.Transaction.PlanDigest != again.Transaction.PlanDigest || writes(planned) != writes(again) {
 			t.Errorf("the plan has %q and %s, the retry %q and %s", writes(planned), planned.Transaction.PlanDigest, writes(again), again.Transaction.PlanDigest)

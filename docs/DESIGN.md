@@ -1771,6 +1771,17 @@ that its digest is the digest of the retry. It cannot for a transaction that
 has no pull request and is named to `apply` by ID only: that apply then
 answers PLAN_CHANGED with the digest to approve.
 
+The forecast of that plan is the forecast of the retry as well. The PARTIAL
+transaction still holds its footprint, and the retry reserves under its ID
+(13.2): so the plan asks the registry under that ID, too. The transaction is
+then its own and not in its way, and the footprint that it kept is asked for
+together with the new one, so that a transaction which waits for a part of it
+and may no longer be overtaken blocks the plan as it will block the retry.
+Every other transaction is in the way as for any plan, the PARTIAL one of
+another pull request included. Only a PARTIAL transaction is continued: any
+other transaction of the pull request that still holds its footprint is in
+the way of the plan, as it is in the way of an apply.
+
 **Recover.** The private state of a lost process is gone, so `recover` works
 from the journal and from reality, and changes no real resource: it reads
 objects again and imports them, and an import only reads. In a private

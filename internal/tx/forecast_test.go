@@ -269,3 +269,93 @@ func TestUnfitRules(t *testing.T) {
 		t.Errorf("comment: %s", md)
 	}
 }
+
+// A plan of a pull request that has a PARTIAL transaction asks the registry
+// what the retry will ask: under the ID of that transaction, with the
+// footprint that it kept (DESIGN.md 13.7, "Retry"). Its own transaction is
+// not in its way, and everything else is.
+func TestForecastOfARetry(t *testing.T) {
+	t0 := time.Now()
+	ropt := registry.DefaultOptions()
+	reg := registry.New()
+	change := func(id, pr string, addresses ...string) registry.Tx {
+		tx := registry.Tx{ID: id, Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: pr}
+		for _, a := range addresses {
+			tx.Claims = append(tx.Claims, onAddress(a))
+		}
+		return tx
+	}
+	held := func(tx registry.Tx, statuses ...registry.Status) {
+		t.Helper()
+		next, d, err := registry.Reserve(reg, tx, false, t0, ropt)
+		if err != nil || d.Outcome != registry.Granted {
+			t.Fatalf("reserve %s: %+v, %v", tx.ID, d, err)
+		}
+		for _, to := range statuses {
+			if next, err = registry.Advance(next, tx.ID, 1, to, t0, ropt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reg = next
+	}
+	// The first apply of pull request 1 wrote a and failed. Pull request 3 is
+	// being applied and writes c; pull request 4 failed, too, and wrote y.
+	held(change("FIRST", "o/r#1", "t.a"), registry.Applying, registry.Partial)
+	held(change("OTHER", "o/r#3", "t.c"), registry.Applying)
+	held(change("THEIRS", "o/r#4", "t.y"), registry.Applying, registry.Partial)
+
+	asked := func(at time.Time, pr string, addresses ...string) (registry.Outcome, []string) {
+		t.Helper()
+		before := must(json.Marshal(reg))
+		d, err := PlanOptions{PRRef: pr, Now: func() time.Time { return at }}.wouldReserve(reg, change("NEW", pr, addresses...))
+		if err != nil {
+			t.Fatalf("%s %v: %v", pr, addresses, err)
+		}
+		if after := must(json.Marshal(reg)); string(after) != string(before) {
+			t.Fatalf("asking changed the registry:\n%s\n%s", before, after)
+		}
+		return d.Outcome, summary(forecast(d, writing(addresses...)))
+	}
+	for _, tt := range []struct {
+		name, pr  string
+		addresses []string
+		want      registry.Outcome
+		findings  string
+	}{
+		{"the retry, which writes what the first attempt wrote and more", "o/r#1", []string{"t.a", "t.b"}, registry.Granted, ""},
+		{"the retry, which no longer writes it", "o/r#1", []string{"t.b"}, registry.Granted, ""},
+		{"another pull request that writes the same", "o/r#2", []string{"t.a", "t.b"}, registry.Blocked,
+			"WRITE_WRITE w addr:t.a | t.a | FIRST | split t.a, wait"},
+		{"the same change without a pull request", "", []string{"t.a"}, registry.Blocked, "WRITE_WRITE w addr:t.a | t.a | FIRST | wait"},
+		// Its own transaction is not in the way. The one of someone else is.
+		{"the retry against a transaction that is being applied", "o/r#1", []string{"t.a", "t.c"}, registry.Blocked,
+			"WRITE_WRITE w addr:t.c | t.c | OTHER | split t.c, wait"},
+		{"the retry against the partial transaction of another pull request", "o/r#1", []string{"t.a", "t.y"}, registry.Blocked,
+			"WRITE_WRITE w addr:t.y | t.y | THEIRS | split t.y, wait"},
+		// A transaction that runs is not continued: an apply would wait for it.
+		{"a pull request whose transaction is being applied", "o/r#3", []string{"t.c"}, registry.Blocked, "WRITE_WRITE w addr:t.c | t.c | OTHER | wait"},
+	} {
+		got, findings := asked(t0, tt.pr, tt.addresses...)
+		if got != tt.want || strings.Join(findings, "; ") != tt.findings {
+			t.Errorf("%s: %s %q, want %s %q", tt.name, got, findings, tt.want, tt.findings)
+		}
+	}
+
+	// The retry asks for the footprint of the first attempt again, so what
+	// waits for a part of it, and may no longer be overtaken, is in its way
+	// although the new plan does not write there (13.2, "Fairness").
+	at := t0
+	for ; at.Sub(t0) <= ropt.OvertakeTime; at = at.Add(time.Minute) {
+		next, d, err := registry.Reserve(reg, change("WAITS", "o/r#5", "t.a"), true, at, ropt)
+		if err != nil || d.Outcome != registry.Blocked {
+			t.Fatalf("queue: %+v, %v", d, err)
+		}
+		reg = next
+	}
+	if got, findings := asked(at, "o/r#1", "t.b"); got != registry.Blocked || len(findings) != 1 || !strings.Contains(findings[0], "| WAITS |") {
+		t.Errorf("the retry overtakes who waits for what it holds: %s %q", got, findings)
+	}
+	if got, findings := asked(at, "o/r#2", "t.b"); got != registry.Granted {
+		t.Errorf("a change that holds nothing of it is blocked: %s %q", got, findings)
+	}
+}
