@@ -830,9 +830,9 @@ workflow `tag`. Before it: `verify.yml` passed in every job on the branch (run
 `publish` changed nothing (run 51857122748). With `publish` it made the tag
 and started one release run, which passed (runs 51857182194 and 51857208838).
 
-The change was public for about an hour and three quarters before the
-release: from the push of the branch, through `verify.yml` on the branch and
-on the commit, to the end of the release run.
+The change was public for about an hour before the release: from the push of
+the branch (21:45 UTC), through `verify.yml` on the branch and on the commit,
+to the end of the release run.
 
 Checked from outside, as for the releases before: the six archives pass
 `sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
