@@ -117,10 +117,12 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       by the state ([#98](https://github.com/yusukensanta/tfbraid/issues/98))
 - [ ] Recover after a retry that died, and replacements of a retry
       ([#100](https://github.com/yusukensanta/tfbraid/issues/100))
-- [ ] A null collection that reads back empty is not drift from outside
+- [x] A null collection that reads back empty is not drift from outside
       ([#103](https://github.com/yusukensanta/tfbraid/issues/103))
 - [x] The report of an apply that gave up waiting names the status of the
       design ([#104](https://github.com/yusukensanta/tfbraid/issues/104))
+- [ ] An apply whose engine died during a creation is left to recover
+      ([#106](https://github.com/yusukensanta/tfbraid/issues/106))
 - [ ] Strict mode when the drift repair rate passes the threshold
       ([#23](https://github.com/yusukensanta/tfbraid/issues/23))
 - [x] Copy refreshed data source instances at commit ([#24](https://github.com/yusukensanta/tfbraid/issues/24))
