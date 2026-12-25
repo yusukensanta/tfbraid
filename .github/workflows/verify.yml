@@ -249,18 +249,14 @@ jobs:
           cd "$RUNNER_TEMP/demo" && terraform plan -detailed-exitcode -input=false
 
   # The action pinned to the commit of a release, as docs/usage.md tells users to
-  # do it: it installs the binary of the release and leaves the Go version of
-  # the job alone. This is the action of that release and not of the commit
-  # under test, so change the commit after a release.
-  #
-  # Not on macOS yet: the action of v0.2.0 installs the binary there and then
-  # stops, because its script needs a newer bash than macOS has. Add
-  # macos-latest when the commit is of a release with that fixed.
+  # do it: it installs the binary of the release, also on macOS, and leaves the
+  # Go version of the job alone. This is the action of that release and not of
+  # the commit under test, so change the commit after a release.
   action-release:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -288,7 +284,7 @@ jobs:
           git commit -q -a -m change
           go version > "$RUNNER_TEMP/go-before"
       - id: plan
-        uses: yusukensanta/tfbraid@7643d46e9ec9ca5d72260d8d64989b9042a5f8b1 # v0.2.0
+        uses: yusukensanta/tfbraid@a454c181469ede894f35784f2f26df37b6fbe841 # v0.2.1
         with:
           command: plan
           working-directory: ${{ runner.temp }}/demo
@@ -301,7 +297,7 @@ jobs:
         run: |
           set -x
           test "$PLAN" = "ok 0"
-          test "$("$RUNNER_TEMP/tfbraid-bin/tfbraid" version)" = "tfbraid v0.2.0"
+          test "$("$RUNNER_TEMP/tfbraid-bin/tfbraid" version)" = "tfbraid v0.2.1"
           test "$(go version)" = "$(cat "$RUNNER_TEMP/go-before")"
 
   # The Terraform behaviours the design relies on: 1.6 and the three newest
