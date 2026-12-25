@@ -334,7 +334,7 @@ built-in policy, how the backend and the workspace are derived, the inputs and
 Git LFS, the output for Prometheus and the Markdown of reports, `e2e/`, and
 `spikes/`. One thing it suspected and nobody checked: instance keys are
 written with Go's `%q` when states are merged, which may differ from the
-engines for keys with `${` or `%{`.
+engines for keys with `${` or `%{` (issue 91).
 
 ## One-off checks
 
