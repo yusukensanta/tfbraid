@@ -332,9 +332,35 @@ Not looked at by this reader: `action/run.sh` and `action.yml` beyond a skim,
 docs/usage.md line by line, docs/policy-aws.md rule by rule against the
 built-in policy, how the backend and the workspace are derived, the inputs and
 Git LFS, the output for Prometheus and the Markdown of reports, `e2e/`, and
-`spikes/`. One thing it suspected and nobody checked: instance keys are
+`spikes/`. One thing it suspected and did not check: instance keys are
 written with Go's `%q` when states are merged, which may differ from the
-engines for keys with `${` or `%{` (issue 91).
+engines for keys with `${` or `%{` (issue 91). It does: see below.
+
+**A third reader, on `main` after those fixes and before the tag.** Another
+session reviewed the merged code and reported three things. Each was read
+again in the code here and shown with a test before it was changed:
+
+- Two applies of one pull request at once. The second plans while the first
+  applies, waits, and goes on under the transaction of the first when that
+  ends PARTIAL, with a plan from before what the first wrote. With OpenTofu
+  1.13.11 the second created the resource of the first again and was then
+  stopped at the commit with FOREIGN_WRITE, its resources made and not in the
+  state. A reservation under the ID of a PARTIAL transaction now names the
+  attempt that its plan was made after, and is stale otherwise. The same test
+  passes: the second plans again and leaves what the first created.
+- The epoch that a process held was read from the registry after its
+  reservation, not taken from it. A process that paused in between for longer
+  than its lease could take the epoch of a later retry for its own. It is
+  taken from the registry that the reservation stored. Shown without an
+  engine; the pause itself was not produced.
+- The suspicion above. With Terraform 1.6.6 and 1.17.3 and OpenTofu 1.13.11,
+  of twenty `for_each` keys, the seven with `${`, `%{`, or a character that
+  cannot be printed were created, reported as applied, and missing from the
+  shared state. The engines write such keys as HCL quotes them; tfbraid does
+  now, and all twenty are in the state.
+
+That reader's comparison with the design was still going on when v0.2.1 was
+made.
 
 ## One-off checks
 
