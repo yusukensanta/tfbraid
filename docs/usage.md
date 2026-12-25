@@ -179,8 +179,13 @@ With SQLite, all of this is in one file: keep it.
 Upgrading from v0.1.0, whose list kept everything: a long list gets shorter by
 up to 50 transactions with each apply. v0.1.0 cannot work with a list that is
 not complete: it stops with "registry format 2 is not supported" from the first
-apply that takes something out of it, which is a day after the first landing at
-the earliest. Upgrade every job that uses the same coordinator within that day.
+apply of a newer version that takes something out of it. A coordinator that
+has a transaction that ended more than a day ago, which is every coordinator
+that was in use for longer than that, is changed by the first such apply, at
+once. An apply of v0.1.0 that is running at that moment still changes its
+resources and the state, can no longer write to the list, and is left
+QUARANTINED for `recover`. So let the applies that are running finish, and
+then upgrade every job that uses the same coordinator at the same time.
 
 ## Settings in the repository
 

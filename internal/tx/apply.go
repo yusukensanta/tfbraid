@@ -155,9 +155,12 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 					}
 				}
 			}
-			next, d, err := registry.Reserve(reg, tx, opt.Wait > 0, opt.now(), opt.Registry)
+			// One reading of the clock for both: what expires in this step
+			// must not be old enough to be forgotten in it.
+			now := opt.now()
+			next, d, err := registry.Reserve(reg, tx, opt.Wait > 0, now, opt.Registry)
 			decision = d
-			return reserveAndForget(next, d, opt.now(), opt.Registry), err
+			return reserveAndForget(next, d, now, opt.Registry), err
 		})
 		if err != nil {
 			return rep, false, fmt.Errorf("reserve: %w", err)

@@ -303,12 +303,13 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		if late, err = dependents(view, current, probe, tx.ID); err != nil || len(late) > 0 {
 			return reg, err
 		}
-		next, d, err := reserveOver(reg, tx, current, opt.Wait > 0, now(), opt.Registry)
+		at := now() // one reading of the clock for both, as in apply
+		next, d, err := reserveOver(reg, tx, current, opt.Wait > 0, at, opt.Registry)
 		if err != nil {
 			return reg, err
 		}
 		decision = d
-		return reserveAndForget(next, d, now(), opt.Registry), nil
+		return reserveAndForget(next, d, at, opt.Registry), nil
 	}
 	deadline := now().Add(opt.Wait)
 	for {

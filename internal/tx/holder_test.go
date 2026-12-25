@@ -85,3 +85,42 @@ func TestLateRetryIsRefused(t *testing.T) {
 		t.Fatal("A believes that it committed")
 	}
 }
+
+// A reservation step expires leases and forgets old transactions in one swap.
+// What expires in the step ended now, whatever the time to keep is: with one
+// reading of the clock for both it is never forgotten in the same step, and
+// the stores can rely on a forgotten transaction having ended in an earlier
+// one.
+func TestWhatExpiresInAStepIsNotForgottenInIt(t *testing.T) {
+	ropt := registry.DefaultOptions()
+	ropt.Retention = 0
+	start := time.Now()
+	claim := func(address string) []footprint.Claim {
+		return []footprint.Claim{{Key: footprint.Addr(address), Mode: footprint.Write}}
+	}
+	actor := registry.Actor{Kind: "human", Name: "x"}
+	lost := registry.Tx{ID: newID(start), Kind: "change", Actor: actor, Claims: claim("terraform_data.a")}
+	reg, d, err := registry.Reserve(registry.Registry{}, lost, false, start, ropt)
+	if err != nil || d.Outcome != registry.Granted {
+		t.Fatalf("reserve: %v %v", d, err)
+	}
+
+	now := start.Add(ropt.Lease + time.Minute)
+	next := registry.Tx{ID: newID(now), Kind: "change", Actor: actor, Claims: claim("terraform_data.b")}
+	reg, d, err = registry.Reserve(reg, next, false, now, ropt)
+	if err != nil || d.Outcome != registry.Granted {
+		t.Fatalf("reserve: %v %v", d, err)
+	}
+	reg = reserveAndForget(reg, d, now, ropt)
+	tx, ok := reg.Find(lost.ID)
+	if !ok {
+		t.Fatal("the transaction whose lease ran out in this step was forgotten in it")
+	}
+	if tx.Status.Holds() {
+		t.Fatalf("the lease ran out, and the transaction is %s", tx.Status)
+	}
+	// In a later step it is old enough.
+	if reg = registry.Prune(reg, now.Add(time.Second), ropt); len(reg.Txs) != 1 {
+		t.Fatalf("after a later step the registry has %d transactions, not 1", len(reg.Txs))
+	}
+}
