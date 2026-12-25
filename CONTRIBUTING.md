@@ -74,7 +74,10 @@ proposes updates for Go modules, actions, and the Dockerfile.
 ## Releases
 
 A tag `vX.Y.Z` on `main` starts `.github/workflows/release.yml`. It first runs
-all of `verify.yml` on the tagged commit and publishes only if that passes:
+all of `verify.yml` on the tagged commit and publishes only if that passes. A
+tag that has a release is not released again.
+
+The tag is made in one of two ways. By hand:
 
 ```bash
 git tag v0.1.0
@@ -84,10 +87,19 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-It creates a GitHub release with binaries for Linux, macOS, and Windows on amd64
+Or by the workflow `tag`, started on `main` with the version, from the Actions
+page or with `gh workflow run tag.yml -f version=v0.1.0 -f publish=true`. It
+makes the tag on the commit it was started at and starts the release workflow
+there. Before that it checks what can be known in advance
+([release/tag.sh](release/tag.sh)): the version is newer than every release,
+its notes are in `docs/releases/`, and `verify.yml` has passed on that very
+commit. Without `publish` it checks and changes nothing.
+
+The release workflow creates a GitHub release with binaries for Linux, macOS, and Windows on amd64
 and arm64, their checksums, and notes, and pushes the image
-`ghcr.io/yusukensanta/tfbraid` for amd64 and arm64 with the tags `X.Y.Z`, `X.Y`,
-and `latest`. Binaries and image carry a signed record of where they were built,
+`ghcr.io/yusukensanta/tfbraid` for amd64 and arm64 with the tag `X.Y.Z`, and
+with `X.Y` and `latest` if no newer version is released
+([release/image-tags.sh](release/image-tags.sh)). Binaries and image carry a signed record of where they were built,
 which `gh attestation verify` checks.
 
 On a pull request that changes the release workflow or the Dockerfile, the same
@@ -120,7 +132,8 @@ What either check finds is fixed before the tag, or has an issue and a line
 under "does not do yet" in the notes. A finding that touches the order
 reserve, verify, apply, reconcile is always fixed first. Then:
 
-3. All of `verify.yml` passes on that commit.
+3. All of `verify.yml` passes on that commit: start it on `main` after the
+   last merge. The workflow `tag` refuses a commit without it.
 4. [docs/validation/](docs/validation/) says what the two checks covered, what
    they found, and what they did not look at.
 
