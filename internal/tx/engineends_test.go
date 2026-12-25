@@ -1,0 +1,378 @@
+//go:build unix
+
+package tx
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
+)
+
+// The tests in this file are about issue 106: an apply whose engine ended
+// without the end of something that it had begun, while the process of the
+// apply lived. Such an apply used to end PARTIAL, with the retry as the next
+// action, and the retry planned the creation again without anyone having
+// looked. It now ends like a crash, and recover looks (DESIGN.md 13.7, "An
+// engine that ends without an end").
+
+// slowAfter is a resource whose creation says that it began, by a file, and
+// then waits for another file. It depends on what the lines of more say.
+func slowAfter(begun, gate, more string) string {
+	return `resource "terraform_data" "slow" {
+  input = "slow1"
+` + more + `  provisioner "local-exec" {
+    command = "touch '` + begun + `'; while [ ! -e '` + gate + `' ]; do sleep 0.1; done"
+  }
+}
+`
+}
+
+// leftToRecoverBy requires the report of an apply or a rollback whose engine
+// ended without an end: the transaction is QUARANTINED, with IN_DOUBT for the
+// addresses and recover as the next action, and never PARTIAL with a retry.
+func (f *applyFixture) leftToRecoverBy(rep report.Report, addresses ...string) {
+	f.t.Helper()
+	if rep.Transaction == nil {
+		f.t.Fatalf("the report has no transaction: %+v %+v", rep, rep.Findings)
+	}
+	id := rep.Transaction.ID
+	fd := finding(rep, "IN_DOUBT")
+	if rep.Result != report.NeedsAttention || rep.ExitCode() != 4 || rep.Transaction.Status != "QUARANTINED" || f.status(id) != registry.Quarantined ||
+		len(rep.Findings) != 1 || !fd.Blocking || !slices.Equal(fd.Addresses, addresses) ||
+		!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", id}}}) ||
+		!strings.Contains(fd.Message, "tfbraid recover "+id) {
+		f.t.Fatalf("the transaction is %s; the report: %+v %+v", f.status(id), rep, rep.Findings)
+	}
+}
+
+// The engine is killed while it creates, and the process of the apply lives.
+// What the engine finished is in the state, the creation is recorded as in
+// doubt, and the transaction is left to recover at once: no lease has to run
+// out. Recover then does what it does after the death of a process, and the
+// retry after it creates nothing twice.
+func TestApplyWhoseEngineWasKilledIsLeftToRecover(t *testing.T) {
+	engineBinary(t)
+	const address = "terraform_data.slow"
+	for _, tt := range []struct {
+		name string
+		// policed: the type has a natural key and an import ID, so recover
+		// looks for the object; gone: the provider then says that there is
+		// none.
+		policed, gone bool
+	}{
+		{name: "a type without a natural key: a person looks"},
+		{name: "recover finds the object by its natural key", policed: true},
+		{name: "recover learns from the provider that there is no object", policed: true, gone: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newApplyFixture(t)
+			if tt.policed {
+				f.commit(map[string]string{policyFile: lookupPolicy("{input}")})
+			}
+			dir := t.TempDir()
+			gate, begun, armed := filepath.Join(dir, "gate"), filepath.Join(dir, "begun"), filepath.Join(dir, "armed")
+			// The engine updates d and creates ok, and then begins slow.
+			f.branch("pr", map[string]string{
+				"d.tf":    `resource "terraform_data" "d" { input = "d1" }`,
+				"new.tf":  "resource \"terraform_data\" \"ok\" {\n  input      = \"ok1\"\n  depends_on = [terraform_data.d]\n}\n",
+				"slow.tf": slowAfter(begun, gate, "  depends_on = [terraform_data.ok]\n"),
+			})
+			f.killingTheEngine(armed, begun)
+			if err := os.WriteFile(armed, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rep := f.apply(f.options("pr"))
+			if err := os.WriteFile(gate, nil, 0o600); err != nil { // what the engine had started ends
+				t.Fatal(err)
+			}
+			os.Remove(armed)
+			id := rep.Transaction.ID
+			events, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The engine has ended, and every event that it reported is in
+			// the journal: ok was created, and slow has a start and no end.
+			first, _ := createdIn(events, "terraform_data.ok")
+			created, started := createdIn(events, address)
+			if _, complete := lastAttempt(events); !complete || first == "" || !started || created != "" {
+				t.Fatalf("the journal, complete %t: %s", complete, eventsOf(events, ""))
+			}
+			// An engine that is killed leaves its state as it last wrote it,
+			// which can be from before ok. If the state does not have ok, the
+			// report names it as well, and nothing was written there: the log
+			// has its ID, and recover imports it.
+			want := []string{address}
+			if f.attribute("ok", "id") != first {
+				want = []string{"terraform_data.ok", address}
+			}
+			f.leftToRecoverBy(rep, want...)
+			w := f.recorded(id)
+			if f.attribute("slow", "id") != "" || f.attribute("ok", "id") != "" && f.attribute("ok", "id") != first ||
+				w["ok"].Outcome != "applied" || w["ok"].AfterDigest != f.digest("ok") || w["slow"].Outcome != "in_doubt" || w["slow"].AfterDigest != "" {
+				t.Fatalf("after the apply: ok has ID %q, was created as %q, slow has ID %q, recorded %+v", f.attribute("ok", "id"), first, f.attribute("slow", "id"), w)
+			}
+			t.Logf("the apply: %s %v; the journal: %s; the state has ID %q for ok", rep.Findings[0].Message, rep.Findings[0].Addresses, eventsOf(events, ""), f.attribute("ok", "id"))
+
+			// Nothing is applied meanwhile: not the pull request again, and
+			// not the transaction.
+			if again := f.apply(f.options("pr")); again.Result != report.Blocked {
+				t.Errorf("an apply beside the transaction: %+v", again)
+			}
+			retry := f.options("pr")
+			retry.TxID = id
+			if again, err := Apply(ctx, retry); err == nil || !errors.Is(err, registry.ErrTransition) {
+				t.Errorf("a retry of the transaction before recover: %+v, %v", again, err)
+			}
+
+			// Recover, now: the process that held the transaction has ended
+			// it, and no lease has to run out.
+			answers := map[string]string{}
+			if tt.gone {
+				answers[address] = f.noObject(address)
+			}
+			commands := f.answering(answers)
+			var log strings.Builder
+			recovered, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Log: &log})
+			if err != nil {
+				t.Fatalf("recover: %v\n%s", err, log.String())
+			}
+			imports, _ := readsOnly(t, commands())
+			why, doubt := doubtAbout(recovered, address)
+			w = f.recorded(id)
+			t.Logf("recover: in doubt: %t (%s); transaction %s; recorded as %s; imports %v", doubt, why, f.status(id), w["slow"].Outcome, imports)
+			switch {
+			case !tt.policed:
+				// As after the death of a process: what the log has the ID of
+				// is in the state, and a person looks for the rest.
+				if !doubt || why != "its creation began and no end is recorded" || f.status(id) != registry.Quarantined || w["slow"].Outcome != "in_doubt" ||
+					f.attribute("ok", "id") != first || imports[address] != "" ||
+					!reflect.DeepEqual(recovered.Findings[0].NextActions, []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-release", id}}}) {
+					t.Fatalf("recover: %+v %+v\n%s", recovered, recovered.Findings, log.String())
+				}
+				f.byHand("pr", address, "slow1")
+				if again, log := f.recoverLogged(id); f.status(id) != registry.Partial {
+					t.Fatalf("recover after the import: %+v\n%s", again.Findings, log)
+				}
+			case tt.gone:
+				if doubt || f.status(id) != registry.Partial || w["slow"].Outcome != "not_started" || imports[address] != "slow1" || f.attribute("slow", "id") != "" {
+					t.Fatalf("recover: %+v %+v\n%s", recovered, recovered.Findings, log.String())
+				}
+			default:
+				if doubt || f.status(id) != registry.Partial || w["slow"].Outcome != "applied" || imports[address] != "slow1" || f.attribute("slow", "id") != "slow1" {
+					t.Fatalf("recover: %+v %+v\n%s", recovered, recovered.Findings, log.String())
+				}
+			}
+
+			// The retry finishes the transaction. It creates the object only
+			// where the provider said that there is none, and then once.
+			before, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again := f.apply(f.options("pr"))
+			if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+				t.Fatalf("the retry: %+v %+v", again, again.Findings)
+			}
+			after, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, started := createdIn(after[len(before):], address)
+			if got := f.attribute("slow", "id"); tt.gone != started || tt.gone && (second == "" || got != second) || !tt.gone && got != "slow1" {
+				t.Errorf("the retry: its journal has %s for the address, and the state has ID %q", eventsOf(after[len(before):], address), got)
+			}
+			// What the engine had created before it was killed is not
+			// created again, and what it had updated is as the change says.
+			if _, again := createdIn(after[len(before):], "terraform_data.ok"); again || f.attribute("ok", "id") == "" || !strings.Contains(f.state(), "d=d1") {
+				t.Errorf("the retry: its journal has %s for ok, the state has ID %q for it, and %s", eventsOf(after[len(before):], "terraform_data.ok"), f.attribute("ok", "id"), f.state())
+			}
+			f.run(f.repo, "git", "merge", "-q", "--no-edit", "pr")
+			f.land(LandOptions{PRRef: "o/r#pr"})
+			f.run(f.root, f.bin, "plan", "-detailed-exitcode")
+			if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+				t.Errorf("something is still held: %+v, %v", st.Transactions, err)
+			}
+		})
+	}
+}
+
+// holdingTheOutput puts a program in front of the engine of f. While the file
+// armed exists, an apply starts something that outlives it and keeps its
+// output open, as a provider can.
+func (f *applyFixture) holdingTheOutput(armed string) {
+	f.t.Helper()
+	real := f.bin
+	script := "#!/bin/sh\nif [ -e '" + armed + "' ] && [ \"$1\" = apply ]; then\n  case \" $* \" in\n  *' -refresh-only '*) ;;\n  *) sleep 6 & ;;\n  esac\nfi\nexec '" + real + "' \"$@\"\n"
+	f.bin = filepath.Join(f.t.TempDir(), "engine")
+	if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// The output of the engine is not read to its end: something that the engine
+// had started holds it. Every change that was read has an end, and the state
+// of the engine is committed. But whether that was all is not known, so the
+// apply does not call the transaction done or PARTIAL: recover goes through
+// it, finds everything in the state, and ends it.
+func TestApplyWhoseOutputWasCutIsLeftToRecover(t *testing.T) {
+	f := newApplyFixture(t)
+	f.change()
+	wait := engine.ApplyStopTime
+	engine.ApplyStopTime = time.Second
+	t.Cleanup(func() { engine.ApplyStopTime = wait })
+	armed := filepath.Join(t.TempDir(), "armed")
+	f.holdingTheOutput(armed)
+	if err := os.WriteFile(armed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := f.apply(f.options("pr"))
+	os.Remove(armed)
+	f.leftToRecoverBy(rep)
+	id := rep.Transaction.ID
+	if !strings.Contains(rep.Findings[0].Message, "was not read to its end") {
+		t.Errorf("the report: %s", rep.Findings[0].Message)
+	}
+	events, err := f.c.Events(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The journal does not say that it is complete, and the log has what the
+	// apply saw.
+	created, _ := createdIn(events, "terraform_data.ok")
+	if _, complete := lastAttempt(events); complete || created == "" || f.attribute("ok", "id") != created {
+		t.Fatalf("the journal, complete %t: %s; the state has ID %q", complete, eventsOf(events, ""), f.attribute("ok", "id"))
+	}
+	for name, w := range f.recorded(id) {
+		if w.Outcome != "applied" || w.AfterDigest != f.digest(name) {
+			t.Errorf("%s: recorded %+v, the state has %q", name, w, f.digest(name))
+		}
+	}
+	if again := f.apply(f.options("pr")); again.Result != report.Blocked {
+		t.Errorf("an apply beside the transaction: %+v", again)
+	}
+	// Recover, at once: everything is in the state, and nothing is left.
+	commands := f.answering(nil)
+	var log strings.Builder
+	recovered, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Log: &log})
+	if imports, _ := readsOnly(t, commands()); err != nil || recovered.Result != report.OK || recovered.Transaction.Status != "COMMITTED" || len(imports) != 0 {
+		t.Fatalf("recover: %+v %+v, %v; imports %v\n%s", recovered, recovered.Findings, err, imports, log.String())
+	}
+	f.check("pr", created)
+}
+
+// An engine that ends with an error by itself has ended what it began: a
+// creation that the provider failed has an end, and so has a destroy that
+// failed. The state of the engine has what they left. That stays PARTIAL, with
+// the retry as the next action.
+func TestApplyWhoseProviderFailedStaysPartial(t *testing.T) {
+	engineBinary(t)
+	partial := func(t *testing.T, f *applyFixture, rep report.Report, failed string) {
+		t.Helper()
+		id := rep.Transaction.ID
+		fd := finding(rep, "PARTIAL_APPLY")
+		if rep.Result != report.NeedsAttention || rep.Transaction.Status != "PARTIAL" || f.status(id) != registry.Partial || len(rep.Findings) != 1 ||
+			!slices.Contains(fd.Addresses, failed) || !reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", id}}}) {
+			t.Fatalf("the transaction is %s; the report: %+v %+v", f.status(id), rep, rep.Findings)
+		}
+		for name, w := range f.recorded(id) {
+			if w.Outcome == "in_doubt" || w.Outcome == "" {
+				t.Errorf("%s: recorded %+v", name, w)
+			}
+		}
+		events, err := f.c.Events(ctx, id)
+		if _, complete := lastAttempt(events); err != nil || !complete || settledMarks(t, f.c, id) != 0 {
+			t.Errorf("the journal, complete %t: %s, %v", complete, eventsOf(events, ""), err)
+		}
+	}
+	t.Run("a creation that failed", func(t *testing.T) {
+		f := newApplyFixture(t)
+		f.branch("bad", map[string]string{"bad.tf": strings.Replace(failing, "%d", "3", 1)})
+		rep := f.apply(f.options("bad"))
+		partial(t, f, rep, "terraform_data.bad")
+		if w := f.recorded(rep.Transaction.ID)["bad"]; w.Outcome != "failed" || !f.marked("bad") {
+			t.Errorf("bad: recorded %+v, marked %t", w, f.marked("bad"))
+		}
+		// The retry is what the report says, and it goes on.
+		f.run(f.repo, "git", "checkout", "-q", "bad")
+		f.commit(map[string]string{"bad.tf": strings.Replace(failing, "%d", "0", 1)})
+		f.run(f.repo, "git", "checkout", "-q", "main")
+		if again := f.apply(f.options("bad")); again.Result != report.OK || again.Transaction.ID != rep.Transaction.ID || again.Transaction.Status != "COMMITTED" {
+			t.Fatalf("the retry: %+v %+v", again, again.Findings)
+		}
+	})
+	t.Run("a destroy that failed", func(t *testing.T) {
+		f := newApplyFixture(t)
+		ready := filepath.Join(t.TempDir(), "ready")
+		id, _ := f.partlyApplied(ready)
+		if w := f.recorded(id); w["ok"].Outcome != "applied" || f.status(id) != registry.Partial {
+			t.Errorf("recorded %+v, transaction %s", w, f.status(id))
+		}
+		if err := os.WriteFile(ready, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if again := f.apply(f.options("pr")); again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+			t.Fatalf("the retry: %+v %+v", again, again.Findings)
+		}
+	})
+	t.Run("the report of a failed creation", func(t *testing.T) {
+		f := newApplyFixture(t)
+		f.branch("bad", map[string]string{"bad.tf": strings.Replace(failing, "%d", "3", 1)})
+		partial(t, f, f.apply(f.options("bad")), "terraform_data.bad")
+	})
+}
+
+// The same for a rollback, shown with an output that is cut: the rollback is
+// left to recover, which finds everything in the state and ends it. A
+// rollback whose engine is killed in a creation takes the same way; no test
+// shows it, because a creation that waits needs a provisioner, and a write
+// with a provisioner is not rolled back.
+func TestRollbackWhoseOutputWasCutIsLeftToRecover(t *testing.T) {
+	f := newApplyFixture(t)
+	x := f.appliedAndLanded("d")
+	wait := engine.ApplyStopTime
+	engine.ApplyStopTime = time.Second
+	t.Cleanup(func() { engine.ApplyStopTime = wait })
+	armed := filepath.Join(t.TempDir(), "armed")
+	f.holdingTheOutput(armed)
+	if err := os.WriteFile(armed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := f.rollback(f.rollbackOptions(x))
+	os.Remove(armed)
+	f.leftToRecoverBy(rep)
+	id := rep.Transaction.ID
+	if !strings.Contains(rep.Findings[0].Message, "The output of the engine of the rollback was not read to its end") || rep.Rollback.Compared ||
+		!strings.Contains(f.state(), "d=d0") || f.recorded(id)["d"].Outcome != "applied" {
+		t.Fatalf("after the rollback: %+v %+v; state %s; recorded %+v", rep.Rollback, rep.Findings, f.state(), f.recorded(id))
+	}
+	var log strings.Builder
+	recovered, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Log: &log})
+	if err != nil || recovered.Result != report.OK || recovered.Transaction.Status != "COMMITTED" || !strings.Contains(f.state(), "d=d0") {
+		t.Fatalf("recover: %+v %+v, %v; state %s\n%s", recovered, recovered.Findings, err, f.state(), log.String())
+	}
+}
+
+// asAnOlderApplyLeftIt makes a transaction PARTIAL that an apply left to
+// recover because its engine had not ended a creation: tfbraid up to v0.2.4
+// ended such an apply PARTIAL itself, with the same journal and the same
+// record.
+func (f *applyFixture) asAnOlderApplyLeftIt(id string) {
+	f.t.Helper()
+	if _, err := coord.Update(ctx, f.c, func(reg registry.Registry) (registry.Registry, error) {
+		tx, _ := reg.Find(id)
+		return registry.Advance(reg, id, tx.Epoch, registry.Partial, time.Now(), registry.DefaultOptions())
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}

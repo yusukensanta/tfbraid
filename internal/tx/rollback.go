@@ -432,7 +432,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	summary.TookOver = took
 	status()
 	var failed []string
-	seen := map[string]progress{}
+	seen, created := map[string]progress{}, creations{}
 	var applyErr error
 	if p.planFile != "" {
 		logf("applying %d changes as transaction %s, the rollback of %s", len(p.found.Writes), tx.ID, x.ID)
@@ -442,6 +442,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 				failed = append(failed, e.Address)
 			}
 			seen[e.Address] = seen[e.Address].with(e.Type)
+			created.note(e)
 			log.record(context.WithoutCancel(ctx), e)
 		})
 		applied()
@@ -452,16 +453,22 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		logf("the apply of the rollback failed: %v", applyErr) // here, and in no report (failedApply)
 	}
 
-	written := addresses(p.found.Writes)
+	// As for any apply: nothing is committed where the state of the engine
+	// does not say what a creation left.
+	var open []string
+	written, cut := addresses(p.found.Writes), errors.Is(applyErr, engine.ErrOutputCut)
 	ours, readErr := os.ReadFile(p.headState)
 	if errors.Is(readErr, os.ErrNotExist) {
 		readErr = nil
 	}
 	commitErr := readErr
-	if commitErr == nil && len(written) > 0 {
+	if commitErr == nil {
+		open, commitErr = created.unknownTo(ours, applyErr)
+	}
+	if written = without(written, open); commitErr == nil && len(written) > 0 {
 		commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 	}
-	apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, private, seen, applyErr == nil, errors.Is(applyErr, engine.ErrOutputCut))
+	doubt := apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, private, seen, applyErr == nil, cut, open, before)
 
 	again := []string{"tfbraid", "rollback", x.ID}
 	var foreign *state.ForeignWriteError
@@ -483,7 +490,14 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			held.advance(registry.Applied)
 		}
 		rep.Result = report.NeedsAttention
-		rep.Findings = append(rep.Findings, apply.notCommitted(after, key, tx.ID, p.snapshot, ours, written, commitErr))
+		rep.Findings = append(rep.Findings, apply.notCommitted(after, key, tx.ID, p.snapshot, ours, written, open, commitErr))
+	case cut || len(doubt)+len(open) > 0:
+		// The engine did not say how something ended that it had begun, or
+		// its state does not have what it created: the rollback is left to
+		// recover, as an apply is.
+		err = held.advance(registry.Applied, registry.Quarantined)
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, leftToRecover("rollback", tx.ID, slices.Concat(doubt, open)))
 	case applyErr != nil:
 		// What did happen is committed. The rest needs another run.
 		err = held.advance(registry.Partial)

@@ -341,7 +341,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	status()
 	crash("apply:applying")
 	var failed []string
-	seen := map[string]progress{}
+	seen, created := map[string]progress{}, creations{}
 	var applyErr error
 	if p.planFile != "" {
 		opt.logf("applying %d changes as transaction %s", len(p.found.Writes), tx.ID)
@@ -351,6 +351,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 				failed = append(failed, e.Address)
 			}
 			seen[e.Address] = seen[e.Address].with(e.Type)
+			created.note(e)
 			log.record(context.WithoutCancel(ctx), e)
 			crash("apply:" + e.Type + ":" + e.Action)
 		})
@@ -367,22 +368,24 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	}
 	after := context.WithoutCancel(ctx)
 
-	var written []string
-	for _, w := range p.found.Writes {
-		written = append(written, w.Address)
-	}
+	// What the engine did is committed, except where its state does not say
+	// what a creation left: the engine was killed.
+	var open []string
+	written, cut := addresses(p.found.Writes), errors.Is(applyErr, engine.ErrOutputCut)
 	var ours []byte
 	commitErr := error(nil)
 	if len(written) > 0 {
 		var readErr error
 		if ours, readErr = os.ReadFile(p.headState); readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			commitErr = readErr
-		} else {
-			commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
+		} else if open, commitErr = created.unknownTo(ours, applyErr); commitErr == nil {
+			if written = without(written, open); len(written) > 0 {
+				commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
+			}
 		}
 	}
 	crash("apply:pushed")
-	opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, private, seen, applyErr == nil, errors.Is(applyErr, engine.ErrOutputCut))
+	doubt := opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, private, seen, applyErr == nil, cut, open, before)
 
 	var foreign *state.ForeignWriteError
 	switch {
@@ -403,7 +406,16 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			held.advance(registry.Applied)
 		}
 		rep.Result = report.NeedsAttention
-		rep.Findings = append(rep.Findings, opt.notCommitted(after, key, tx.ID, p.snapshot, ours, written, commitErr))
+		rep.Findings = append(rep.Findings, opt.notCommitted(after, key, tx.ID, p.snapshot, ours, written, open, commitErr))
+	case cut || len(doubt)+len(open) > 0:
+		// The engine ended and did not say how something ended that it had
+		// begun, or its state does not have what it said that it created. A
+		// retry would plan that again, and create a second object if the
+		// first exists: the transaction is left to recover, as after the
+		// death of this process.
+		err = held.advance(registry.Applied, registry.Quarantined)
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, leftToRecover("apply", tx.ID, slices.Concat(doubt, open)))
 	case applyErr != nil:
 		// What did happen is committed. The rest needs a retry.
 		err = held.advance(registry.Partial)
@@ -457,6 +469,41 @@ func failedApply(what string, failed []string) string {
 		where = "The engine reported the failure at the resources listed here."
 	}
 	return "The " + what + " failed part way. " + where + " Why it failed is not in this report: " + engine.InTheLog + "."
+}
+
+// leftToRecover is the finding of an apply or a rollback whose engine ended
+// without the end of something that it had begun, or whose output was not
+// read to its end (DESIGN.md 13.7, "An engine that ends without an end"). The
+// engine was killed while this process lived, or something that it had
+// started held its output. doubt are the addresses whose write is recorded as
+// in doubt, which is what began and has no end, and, after a cut output, what
+// has no event at all; and those of the creations whose object the state of
+// the engine does not have (creations.unknownTo).
+//
+// The process could go on and call the transaction PARTIAL, as after an error
+// of a provider. But an error of a provider is an end, and the state of the
+// engine has what it left. Here nothing says what a creation left, and a retry
+// plans it again without looking. So the transaction is QUARANTINED, and
+// recover does the looking, as it does after the death of the process.
+//
+// How the engine ended is what the engine or the system said of it, and is in
+// the log of the run alone, like every failure of an engine (failedApply).
+func leftToRecover(what, id string, doubt []string) report.Finding {
+	slices.Sort(doubt)
+	doubt = slices.Compact(doubt)
+	message := "The engine of the " + what + " ended before it had reported how the changes listed here ended, or before it had written to its state what it created. "
+	if len(doubt) == 0 {
+		message = "The output of the engine of the " + what + " was not read to its end. Every change that was read has an end, and whether that was all is not known. "
+	}
+	return report.Finding{
+		Code: "IN_DOUBT", Blocking: true, Addresses: doubt,
+		Message: message + "How the engine ended is not in this report: " + engine.InTheLog + ". " +
+			"What the state of the engine has is in the state. Where the engine was creating, the real object may exist without the state knowing it, " +
+			"and nothing was written to the state there. The transaction is QUARANTINED and keeps its footprint: tfbraid recover " + id +
+			" reads the resources again, imports what the log has the ID of, and looks for what was being created or leaves it to a person. " +
+			"Do not apply the change again before that.",
+		NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", id}}},
+	}
 }
 
 // removeWorkspace deletes a private workspace when the command ends. It holds
@@ -609,7 +656,13 @@ func (j *attemptJournal) complete(ctx context.Context, applyErr error) {
 // only if the user named a directory for it (DESIGN.md 13.7, 13.10). Without
 // one, and whenever keeping fails, the journal has the ID of every object that
 // was created, and recover rebuilds the rest from reality, as after a crash.
-func (opt ApplyOptions) notCommitted(ctx context.Context, key []byte, id string, snapshot, ours []byte, written []string, commitErr error) report.Finding {
+//
+// Nor is it kept where it does not say what a creation left (open,
+// creations.unknownTo): the engine was killed, and its state is not what the
+// apply wrote. Recover with such a file would commit it and look for nothing.
+// Without one it works from the log and the real resources, and finds those
+// creations as after the death of a process.
+func (opt ApplyOptions) notCommitted(ctx context.Context, key []byte, id string, snapshot, ours []byte, written, open []string, commitErr error) report.Finding {
 	command := []string{"tfbraid", "recover", id}
 	until := opt.now().Add(opt.Registry.Lease).UTC().Format(time.RFC3339)
 	// Why, in the log alone: it is what the engine printed, or an error of
@@ -620,7 +673,7 @@ func (opt ApplyOptions) notCommitted(ctx context.Context, key []byte, id string,
 	rebuild := fmt.Sprintf("When the backend takes a state again, tfbraid recover %s brings the shared state up to date from the log and the real resources. "+
 		"It can do so once the lease of the transaction has run out, at %s at the latest.", id, until)
 	file, err := "", error(nil)
-	if opt.KeepState != "" {
+	if opt.KeepState != "" && len(open) == 0 {
 		file, err = opt.keepState(ctx, key, id, snapshot, ours, written)
 	}
 	// The directory is a path that someone chose, and the errors are those
@@ -628,6 +681,12 @@ func (opt ApplyOptions) notCommitted(ctx context.Context, key []byte, id string,
 	// has the path where it is data, in the command.
 	const named = "the directory that was named for it (-keep-state, or keep_state of the file)"
 	switch {
+	case len(open) > 0:
+		// Which resources: in the log. An address is a name of the change.
+		opt.logf("the state of the engine does not say what it created at %s: nothing of it is kept on disk", strings.Join(open, ", "))
+		message += "The engine ended without its state saying what it had created at some of the resources listed here, " +
+			"so nothing of that state was kept on disk: recover looks for those objects, which a file could not tell it. " +
+			"The log of this run names them. " + rebuild
 	case opt.KeepState == "":
 		message += "Nothing of the state of this transaction was kept on disk. " + rebuild
 	case file == "":

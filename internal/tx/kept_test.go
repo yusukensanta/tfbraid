@@ -249,30 +249,41 @@ func TestStateNotCommittedFinding(t *testing.T) {
 		file    bool // the file is there afterwards
 		parts   []string
 		logged  []string
+		// open: the state of the engine does not say what a creation left at
+		// these addresses.
+		open []string
 	}{
 		{"no place was named", k.options(""), "TX1", ours, plain, false,
-			[]string{"Nothing of the state of this transaction was kept on disk", "from the log and the real resources"}, nil},
+			[]string{"Nothing of the state of this transaction was kept on disk", "from the log and the real resources"}, nil, nil},
 		{"kept", k.options(dir), "TX1", ours, append(slices.Clone(plain), "-state", file), true,
 			[]string{"The state of this transaction is in " + named + ", as the file tfbraid-TX1.tfstate", "not encrypted", "the command of the next action has its path",
 				"tfbraid recover TX1 with -state and that file", "removes the file", "Without -state"},
-			[]string{"the state of transaction TX1 is in " + file}},
+			[]string{"the state of transaction TX1 is in " + file}, nil},
 		{"the directory cannot be made", k.options(filepath.Join(inTheWay, "kept")), "TX1", ours, plain, false,
 			[]string{"could not be kept in " + named, "Nothing of it is on disk", "from the log and the real resources"},
-			[]string{"could not be kept in " + filepath.Join(inTheWay, "kept")}},
+			[]string{"could not be kept in " + filepath.Join(inTheWay, "kept")}, nil},
 		{"there is no state", k.options(dir), "TX1", nil, plain, false,
-			[]string{"could not be kept", "Nothing of it is on disk"}, []string{"the transaction has no state of its own"}},
+			[]string{"could not be kept", "Nothing of it is on disk"}, []string{"the transaction has no state of its own"}, nil},
 		{"an ID that is no file name", k.options(dir), "../TX1", ours, []string{"tfbraid", "recover", "../TX1"}, false,
-			[]string{"could not be kept", "Nothing of it is on disk"}, []string{"cannot be part of a file name"}},
+			[]string{"could not be kept", "Nothing of it is on disk"}, []string{"cannot be part of a file name"}, nil},
 		{"the log does not take the digest", deaf, "TX1", ours, plain, true,
 			[]string{"The state of this transaction is in " + named + ", as the file tfbraid-TX1.tfstate", "the log did not take its digest", "recover will not take the file", "to delete"},
-			[]string{"the state of transaction TX1 is in " + file + ", but the log did not take its digest: not reachable"}},
+			[]string{"the state of transaction TX1 is in " + file + ", but the log did not take its digest: not reachable"}, nil},
+		// The engine was killed. Its state is not what the apply wrote, and
+		// recover with a file looks for nothing: no file is kept, wherever
+		// the user said, and recover works from the log and reality. Which
+		// resources those are is in the log: an address is no part of a
+		// message.
+		{"the state of the engine does not say what a creation left", k.options(dir), "TX1", ours, plain, false,
+			[]string{"ended without its state saying what it had created at some of the resources listed here", "nothing of that state was kept on disk", "from the log and the real resources"},
+			[]string{"the state of the engine does not say what it created at t.b, t.c"}, []string{"t.b", "t.c"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			os.RemoveAll(dir)
 			var log strings.Builder
 			tt.opt.Log = &log
-			fd := tt.opt.notCommitted(ctx, k.key, tt.id, snapshot, tt.ours, written, refused)
+			fd := tt.opt.notCommitted(ctx, k.key, tt.id, snapshot, tt.ours, written, tt.open, refused)
 			if fd.Code != "STATE_NOT_COMMITTED" || !fd.Blocking || !slices.Equal(fd.Addresses, written) ||
 				!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: tt.command}}) {
 				t.Errorf("%+v", fd)
@@ -287,7 +298,7 @@ func TestStateNotCommittedFinding(t *testing.T) {
 					t.Errorf("the log lacks %q: %s", part, log.String())
 				}
 			}
-			for _, part := range []string{"the backend does not answer", filepath.Dir(dir), filepath.Dir(inTheWay), "not reachable"} {
+			for _, part := range []string{"the backend does not answer", filepath.Dir(dir), filepath.Dir(inTheWay), "not reachable", "t.b", "t.c"} {
 				if strings.Contains(fd.Message, part) {
 					t.Errorf("the message has %q, which is not tfbraid's to say: %s", part, fd.Message)
 				}

@@ -266,7 +266,7 @@ stateDiagram-v2
     RESERVED --> APPLYING: apply starts
     APPLYING --> APPLIED: all resources done
     APPLYING --> PARTIAL: some failed, state merged
-    APPLYING --> QUARANTINED: process lost
+    APPLYING --> QUARANTINED: process lost, or its engine ended with a change open
     APPLIED --> COMMITTED: state pushed
     APPLIED --> QUARANTINED: foreign write in range
     QUARANTINED --> COMMITTED: recover, all done
@@ -1407,6 +1407,10 @@ holder stores the whole list twice, and each time replaces what is there:
   engine reported an error for it, or ran only one half of a replacement;
   `not_started`; `in_doubt` if it began and no end was seen. If this cannot be
   stored, the apply is done all the same: it warns, and the outcome stays empty.
+  An apply that records `in_doubt` does not end PARTIAL: its engine ended
+  without an end, and the transaction is left to recover (13.7, "An engine
+  that ends without an end"). Where such an apply commits nothing at an
+  address, the after-digest is that of what the state had.
 
 A digest is `hmac-sha256:` and the hex HMAC-SHA-256, with the digest key of the
 coordinator (13.10), over the objects that the state has at the address: each
@@ -1567,7 +1571,8 @@ anything from it, and the registry does not know it.
   commit, or name (13.10). The coordinator refuses anything else in the fields
   that hold text.
 - **Outcomes:** `committed`; `partial`; `needs_attention`, applied but not
-  committed; `blocked`, another transaction was in the way; `plan_changed`, the
+  committed, or left to recover because the engine ended without an end
+  (13.7); `blocked`, another transaction was in the way; `plan_changed`, the
   digest was not the approved one; `stale`, the run gave up after three plans
   that were all out of date; `nothing_to_do`, the run planned again and what
   had landed left nothing to change; and `error`, the run ended in any other
@@ -2407,11 +2412,78 @@ log COMMITTED
   private workspace only: nothing writes them to the shared state yet (13.9).
 - Outputs are left as theirs.
 - A failed apply commits what did happen, tainted instances included, then
-  becomes PARTIAL. State must always follow reality.
+  becomes PARTIAL. State must always follow reality. That is so for an engine
+  that ended with an error by itself: every change that it began has an end,
+  and its state has what each left. An engine that ended otherwise leaves its
+  transaction to recover ("An engine that ends without an end", below).
 - A crash between push and log write is harmless: `recover` finds the instances
   already equal to ours and records COMMITTED.
 - A process that is quarantined because its lease ran out, but is alive and
   was not taken over, finishes: it commits and records COMMITTED or PARTIAL.
+
+**An engine that ends without an end.** The engine of an apply can end
+while the process of the apply lives: the kernel kills it for its memory, a
+person does, or something that it started holds its output so that the output
+is not read to its end. The process could commit what the state of the engine
+has and call the transaction PARTIAL, as after an error of a provider, and up
+to v0.2.4 it did. But an error of a provider is an end, and the state of the
+engine has what it left. Here a retry would plan again what nobody knows the
+end of, and create a second object where a first exists. So such an apply
+ends like a crash, and recover does the looking.
+- *When.* The engine ended with an error, and one of these holds.
+  - The write of a row would be recorded as `in_doubt` (13.3): a change began
+    and no end was seen.
+  - The state of the engine does not have the object of a creation that the
+    engine reported as ended. An engine writes its state to disk now and then
+    and when it ends, so one that is killed leaves the file as it last wrote
+    it, which can be from before an object that it created. A retry on that
+    state would create the object a second time; this was seen with OpenTofu
+    1.13.11, where the state of an engine that was killed in a later creation
+    lacked an object that it had reported as created a moment earlier.
+  - The output of the engine was not read to its end, whatever was read.
+
+  An engine that ended with an error by itself meets none of them: every
+  creation has an end, and the state has every object. That is how the two
+  are told apart, on every system, without asking how the engine died. A
+  creation that failed with an error of the provider is PARTIAL with the
+  retry as the next action, as before.
+- *What is committed.* The state of the engine, as after any apply, except at
+  the addresses of two kinds of creation: one that began and has no end, and
+  one that ended and whose object the state of the engine does not have. At
+  those the shared state keeps what it had. What the file has there is not
+  what is real, and for a replacement it can be the old object set aside for
+  a new one that the file does not have: another content than before the
+  attempt with no new object in it, which recover would take for the new
+  object ("The state decides first"). So recover finds the address as it
+  finds it after the death of a process: with what the state had when the
+  attempt began. The after-digest of such a row is that of what the state
+  had.
+- *How it ends.* The transaction becomes QUARANTINED at once, by way of
+  APPLIED as after a foreign write, with no lease left to run out. The report
+  is `needs_attention`, exit code 4, with IN_DOUBT for the addresses whose
+  write is in doubt and of the creations that the state lacks, and `recover`
+  as the next action. The journal is marked complete unless the output was
+  cut: the engine has ended, and what has no start in it was not begun.
+- *Recover* then does what it does after the death of a process, with the
+  process that held the transaction gone by itself. It imports a creation
+  that ended by the ID in the journal, looks for one without an end by its
+  natural key, and leaves it to a person otherwise. An update or a delete
+  that has no end is read again. After a cut output where every change that
+  was read has an end, it finds everything in the state and ends the
+  transaction.
+- *With a push that is refused as well* the transaction stays as after any
+  refused push, and no state is kept on disk where the state of the engine
+  does not say what a creation left, whatever place the user named: recover
+  with such a file would commit it and look for nothing. Recover without a
+  file works from the journal and reality.
+- *A rollback* ends the same way, and so does the apply of reconcile, which
+  is an apply.
+- *What is left.* A file that a tfbraid up to v0.2.4 kept after its engine
+  was killed, taken by `recover -state`, is still committed as it is, with
+  nothing looked for. The row of the creation then stays `in_doubt` (13.3),
+  and nothing else says so. And an engine that is killed after it reported
+  the end of an update or a delete, and before it wrote its state, leaves a
+  state that is behind; the next plan reads those objects again.
 
 **Landing.** After the PR merges, if any output's dependencies include an
 address in W, plan the base branch with `-refresh=false`, targeting that
@@ -2660,7 +2732,7 @@ not end, and of the attempts before it only what nobody has settled.
 
   None of these ways settles a creation that an earlier attempt *began and
   never ended*. That is what an attempt left, before an apply ended like a
-  crash in that case ("What this relies on", below), whose engine was killed
+  crash in that case ("An engine that ends without an end", above), whose engine was killed
   while its own process lived: the process committed what the engine left,
   recorded the write as `in_doubt`, and the transaction was PARTIAL with no
   run of recover. Nobody has looked for that object. So of the attempts
@@ -3041,17 +3113,15 @@ What this relies on, and where it ends:
   no such harm: its attempt has no list, and nothing is concluded from one.
 - A transaction is PARTIAL only after its engine ended and its state was
   committed, or after recover left nothing in doubt ("The last attempt").
-  That is believed of every tfbraid that wrote the journal. What it does not
-  cover is an engine that is killed while its own process lives, by the
-  kernel for its memory or by a person. The apply then ends as after any
-  failure of the engine: it commits the state that the engine left, records
-  a creation that had begun as `in_doubt` (13.3), and the transaction is
-  PARTIAL. No run of recover looks for the object, and the retry plans the
-  creation again: a second object, if the first exists. Recover keeps the
+  That is believed of every tfbraid that wrote the journal, and it was not
+  true of one up to v0.2.4 whose engine was killed while its own process
+  lived: that apply committed the state that the engine left, recorded a
+  creation that had begun as `in_doubt` (13.3), and called the transaction
+  PARTIAL. No run of recover looked for the object, and the retry planned
+  the creation again. An apply now ends like a crash there ("An engine that
+  ends without an end"). For a journal of the older kind, recover keeps the
   start of such a creation open if a later attempt dies, which is all that
-  it can do, because the retry does not ask it. Not built: an apply that
-  ends like a crash, and leaves the transaction to recover, when its engine
-  ended with a creation that has a start and no end.
+  it can do: the retry did not ask it.
 - An object of an earlier attempt that reading again does not find is taken
   for deleted, as every object is that the state has and the provider does
   not find. With other credentials or another region than the apply had,
@@ -3181,6 +3251,7 @@ doubt, and then releases; `recover -show` only reads.
 | `journal_begun` not stored | the apply | nothing is applied; the reservation is given up |
 | `approval_checked` not stored | the apply | nothing is applied; the reservation is given up |
 | Provider error | exit status | PARTIAL; retry, which keeps what the first attempt wrote, or roll back |
+| Engine killed, or its output cut, and the process of the apply lives | a change without an end, a creation that the state of the engine lacks, or the cut | QUARANTINED at once, IN_DOUBT with `recover` as the next action; nothing is committed where the state of the engine does not say what a creation left; `recover` as after a crash |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
 | State backend unreachable at commit | push error | STATE_NOT_COMMITTED: stays APPLIED and reserved, or APPLYING if the apply failed as well. Without a place for it, no copy of the private state is kept (13.10), and when the lease has run out, `recover` brings the state up to date as after a crash. With `-keep-state` or `keep_state`, the private state is kept there, and `recover -state` commits what the apply wrote from it |

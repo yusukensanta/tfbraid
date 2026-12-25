@@ -1,12 +1,14 @@
 package tx
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
@@ -348,5 +350,60 @@ func TestSeenOutcomeWhenTheOutputWasCut(t *testing.T) {
 		if got := seenOutcome("create", c.p, c.left, c.changed, c.cut); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+// At which addresses the state of an engine does not say what its creations
+// left, when the engine ended with an error: a creation without an end, and
+// one that ended and is not in the state (DESIGN.md 13.7, "An engine that
+// ends without an end"). An engine that ended by itself has neither.
+func TestCreationsUnknownToTheState(t *testing.T) {
+	e := func(typ, address, action, id string) engine.ApplyEvent {
+		event := engine.ApplyEvent{Type: typ, Address: address, Action: action, IDValue: id}
+		if id != "" {
+			event.IDKey = "id"
+		}
+		return event
+	}
+	killed := errors.New("signal: killed")
+	// The state of the engine has t.a, t.b, and t.old, each under the ID
+	// "id-" and its name.
+	ours := tfstate(3, "a=a1", "b=b1", "old=o1")
+	tests := []struct {
+		name   string
+		events []engine.ApplyEvent
+		err    error
+		want   []string
+	}{
+		{"nothing was created", []engine.ApplyEvent{e("apply_start", "t.a", "update", "id-a"), e("apply_complete", "t.a", "update", "id-a"), e("apply_start", "t.b", "delete", "id-b")}, killed, nil},
+		{"a creation without an end", []engine.ApplyEvent{e("apply_start", "t.new", "create", "")}, killed, []string{"t.new"}},
+		{"the creation of a replacement without an end", []engine.ApplyEvent{e("apply_start", "t.old", "delete", "id-old"), e("apply_complete", "t.old", "delete", ""), e("apply_start", "t.old", "create", "")}, killed, []string{"t.old"}},
+		{"a creation that ended, and the state has its object", []engine.ApplyEvent{e("apply_start", "t.a", "create", ""), e("apply_complete", "t.a", "create", "id-a")}, killed, nil},
+		// The engine was killed before it wrote its state again.
+		{"a creation that ended, and the state has no object there", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_complete", "t.new", "create", "id-new")}, killed, []string{"t.new"}},
+		{"a replacement that ended, and the state has the old object", []engine.ApplyEvent{e("apply_start", "t.old", "create", ""), e("apply_complete", "t.old", "create", "id-new")}, killed, []string{"t.old"}},
+		// A type whose objects have nothing that the engine takes for an ID:
+		// an object at the address is all that can be asked for.
+		{"a creation that ended without an ID, and the state has an object", []engine.ApplyEvent{e("apply_start", "t.a", "create", ""), e("apply_complete", "t.a", "create", "")}, killed, nil},
+		{"a creation that ended without an ID, and the state has none", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_complete", "t.new", "create", "")}, killed, []string{"t.new"}},
+		// An error is an end, and the state of the engine has what it left.
+		{"a creation that failed", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_errored", "t.new", "create", "")}, errors.New("exit status 1"), nil},
+		{"a creation that began again after it had ended", []engine.ApplyEvent{e("apply_complete", "t.a", "create", "id-a"), e("apply_start", "t.a", "create", "")}, killed, []string{"t.a"}},
+		{"several, in order", []engine.ApplyEvent{e("apply_start", "t.z", "create", ""), e("apply_complete", "t.new", "create", "id-new"), e("apply_start", "t.m", "create", "")}, killed, []string{"t.m", "t.new", "t.z"}},
+		// An engine that ended without an error has written everything,
+		// whatever was seen of it.
+		{"an engine that ended without an error", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_complete", "t.x", "create", "id-x")}, nil, nil},
+	}
+	for _, tt := range tests {
+		var c creations
+		for _, event := range tt.events {
+			c.note(event)
+		}
+		if got, err := c.unknownTo(ours, tt.err); err != nil || !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %v, %v; want %v", tt.name, got, err, tt.want)
+		}
+	}
+	if _, err := (creations{}).unknownTo([]byte("no state"), killed); err == nil {
+		t.Error("a state that cannot be read says nothing, and that is an error")
 	}
 }

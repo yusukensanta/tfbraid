@@ -174,8 +174,9 @@ func (f *applyFixture) killingTheEngine(armed, begun string) {
 
 // What no run of recover has settled is not forgotten. The engine of a first
 // attempt is killed while it creates, and the process that runs it lives: it
-// commits what its engine left, records the creation as in doubt, and the
-// transaction is PARTIAL without any recover. The retry plans the creation
+// commits what its engine left, records the creation as in doubt, and, in a
+// tfbraid up to v0.2.4, the transaction is PARTIAL without any recover. The
+// retry plans the creation
 // again and does not get to it: something that it depends on fails. The retry
 // is killed when its engine has ended, so its journal is complete and has no
 // event of the creation. Read alone, that journal says that nothing began. But
@@ -206,10 +207,11 @@ func TestRecoverKeepsOpenWhatNoRecoverSettled(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.Remove(armed)
-	if first.Transaction == nil || first.Transaction.Status != "PARTIAL" {
-		t.Fatalf("the first attempt: %+v %+v", first, first.Findings)
-	}
+	// An apply now leaves such a transaction to recover (issue 106). One by
+	// tfbraid up to v0.2.4 called it PARTIAL, and logs of that kind exist.
+	f.leftToRecoverBy(first, address)
 	id := first.Transaction.ID
+	f.asAnOlderApplyLeftIt(id)
 	events, err := f.c.Events(ctx, id)
 	if err != nil {
 		t.Fatal(err)
