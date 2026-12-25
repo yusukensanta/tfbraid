@@ -21,6 +21,7 @@
     "drifted": 2,
     "repaired": 2,
     "config_differences": 2,
+    "representation_only": 3,
     "applied": 0,
     "skipped": 1,
     "recorded": true,

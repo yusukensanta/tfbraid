@@ -83,6 +83,12 @@ type Reconciliation struct {
 	Drifted           int `json:"drifted"`
 	Repaired          int `json:"repaired"`
 	ConfigDifferences int `json:"config_differences"`
+	// RepresentationOnly of the checked ones were in the state in another
+	// form than the provider reads them: a null value where the other has an
+	// empty collection. Nobody changed them, so they are not among Drifted or
+	// Repaired, and no finding names them. A run that is no dry run has
+	// brought the state up to date there as well.
+	RepresentationOnly int `json:"representation_only"`
 	// Applied are the ConfigDifferences that the run repaired by applying the
 	// base branch (reconcile -apply).
 	Applied int `json:"applied"`
@@ -252,6 +258,16 @@ func (r Report) Markdown() string {
 			fmt.Fprintf(&b, " (%d repaired by applying the base branch)", rc.Applied)
 		}
 		fmt.Fprintf(&b, ", %d were left alone because a transaction is in flight.\n", rc.Skipped)
+		if rc.RepresentationOnly > 0 {
+			// Said apart: it is no difference that anyone made.
+			fmt.Fprintf(&b, "\n%d more were in the state in another form than the provider reads them, a null value against an empty collection. "+
+				"Nobody changed them", rc.RepresentationOnly)
+			if rc.DryRun {
+				b.WriteString(".\n")
+			} else {
+				b.WriteString("; the state is up to date there now.\n")
+			}
+		}
 		if rc.DryRun {
 			b.WriteString("\nDry run: nothing was changed or recorded.\n")
 		}

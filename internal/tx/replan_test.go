@@ -29,8 +29,9 @@ import (
 // reads real objects it does what a provider with such objects makes the
 // engine do:
 //   - plan -refresh=true: the plan is made from the real values and lists the
-//     objects that differ from the state as resource_drift. The state file is
-//     as before afterwards.
+//     objects that differ from the state as resource_drift, each with the
+//     object as the state had it and as it was read. The state file is as
+//     before afterwards.
 //   - apply -refresh-only: the real values are written to the state.
 //
 // Which objects a command reads is the engine's own answer: those that its
@@ -45,6 +46,10 @@ type reality struct {
 	// Moving are the objects that someone keeps changing: every read finds
 	// the value with another number after it.
 	Moving []string `json:"moving"`
+	// Empty are attributes that the provider reads as an empty collection
+	// where the state has null, by address: what a provider on the plugin SDK
+	// v2 does with tags that were never set. Nobody changed such an object.
+	Empty map[string][]string `json:"empty"`
 	// Log gets a line for each command, "directory<TAB>arguments", and one
 	// for each plan that reports objects as changed, "drift<TAB>addresses".
 	Log string `json:"log"`
@@ -110,7 +115,8 @@ func driftingEngine(file string, args []string) (int, error) {
 		os.Remove(planFile + ".drift")
 		var before, real []byte
 		var differ []string
-		if before, real, differ, err = r.read(file, stateFile, out); err != nil || len(differ) == 0 {
+		var drift []map[string]any
+		if before, real, differ, drift, err = r.read(file, stateFile, out); err != nil || len(differ) == 0 {
 			break
 		}
 		// Plan again, from what the objects are.
@@ -122,7 +128,7 @@ func driftingEngine(file string, args []string) (int, error) {
 			err = restoreErr
 		}
 		if err == nil {
-			err = os.WriteFile(planFile+".drift", []byte(strings.Join(differ, "\n")), 0o600)
+			err = os.WriteFile(planFile+".drift", must(json.Marshal(drift)), 0o600)
 		}
 		if err == nil {
 			err = note("drift", strings.Join(differ, " "))
@@ -130,11 +136,11 @@ func driftingEngine(file string, args []string) (int, error) {
 	case args[0] == "apply" && slices.Contains(args, "-refresh-only"):
 		var real []byte
 		var differ []string
-		if _, real, differ, err = r.read(file, stateFile, out); err == nil && len(differ) > 0 {
+		if _, real, differ, _, err = r.read(file, stateFile, out); err == nil && len(differ) > 0 {
 			err = os.WriteFile(stateFile, real, 0o600)
 		}
 	case args[0] == "show":
-		differ, readErr := os.ReadFile(args[len(args)-1] + ".drift")
+		drift, readErr := os.ReadFile(args[len(args)-1] + ".drift")
 		if readErr != nil {
 			break // a plan that found every object as the state has it
 		}
@@ -142,17 +148,8 @@ func driftingEngine(file string, args []string) (int, error) {
 		if err = json.Unmarshal(out, &plan); err != nil {
 			break
 		}
-		var drift []map[string]any
-		for _, address := range strings.Split(string(differ), "\n") {
-			typ, name, _ := strings.Cut(address, ".")
-			drift = append(drift, map[string]any{
-				"address": address, "mode": "managed", "type": typ, "name": name,
-				"change": map[string]any{"actions": []string{"update"}},
-			})
-		}
-		if plan["resource_drift"], err = json.Marshal(drift); err == nil {
-			out, err = json.Marshal(plan)
-		}
+		plan["resource_drift"] = drift
+		out, err = json.Marshal(plan)
 	}
 	if err != nil {
 		return 0, err
@@ -163,8 +160,9 @@ func driftingEngine(file string, args []string) (int, error) {
 
 // read reads the real objects that the engine has read, which its output
 // names. It returns the state as it is, the state with the values of the real
-// objects, and the addresses at which the two differ.
-func (r reality) read(file, stateFile string, output []byte) (before, real []byte, differ []string, err error) {
+// objects, the addresses at which the two differ, and for each of them the
+// entry that a plan has in resource_drift.
+func (r reality) read(file, stateFile string, output []byte) (before, real []byte, differ []string, drift []map[string]any, err error) {
 	var scope []string
 	for _, line := range bytes.Split(output, []byte("\n")) {
 		var m struct {
@@ -176,20 +174,32 @@ func (r reality) read(file, stateFile string, output []byte) (before, real []byt
 		}
 	}
 	if before, err = os.ReadFile(stateFile); errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil, nil // nothing was applied yet, so there is no object
+		return nil, nil, nil, nil, nil // nothing was applied yet, so there is no object
 	} else if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	var state map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(before))
 	decoder.UseNumber()
 	if err := decoder.Decode(&state); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
+	}
+	// plain returns the attributes of an object as a plan writes them. The
+	// state has those of any type as an object of value and type.
+	plain := func(attributes map[string]any) map[string]any {
+		out := map[string]any{}
+		for name, value := range attributes {
+			if typed, ok := value.(map[string]any); ok {
+				value = typed["value"]
+			}
+			out[name] = value
+		}
+		return out
 	}
 	resources, _ := state["resources"].([]any)
 	for _, address := range slices.Sorted(slices.Values(scope)) {
-		object, exists := r.Objects[address]
-		if !exists {
+		object, empty := r.Objects[address], r.Empty[address]
+		if object == nil && empty == nil {
 			continue
 		}
 		suffix := ""
@@ -201,7 +211,7 @@ func (r reality) read(file, stateFile string, output []byte) (before, real []byt
 			fmt.Sscan(string(data), &n)
 			n++
 			if err := os.WriteFile(counter, []byte(fmt.Sprint(n)), 0o600); err != nil {
-				return nil, nil, nil, err
+				return nil, nil, nil, nil, err
 			}
 			suffix = fmt.Sprintf("-%d", n)
 		}
@@ -211,19 +221,35 @@ func (r reality) read(file, stateFile string, output []byte) (before, real []byt
 				continue
 			}
 			attributes := res["instances"].([]any)[0].(map[string]any)["attributes"].(map[string]any)
+			was, differs := plain(attributes), false
 			for name, value := range object {
 				// input and output have any type, so the state has each as
 				// an object of value and type.
 				if typed := attributes[name].(map[string]any); typed["value"] != value+suffix {
 					typed["value"] = value + suffix
-					differ = append(differ, address)
+					differs = true
 				}
+			}
+			for _, name := range empty {
+				if attributes[name] == nil {
+					attributes[name] = map[string]any{"value": map[string]any{}, "type": []any{"object", map[string]any{}}}
+					differs = true
+				}
+			}
+			if differs {
+				differ = append(differ, address)
+				drift = append(drift, map[string]any{
+					"address": address, "mode": "managed", "type": res["type"], "name": res["name"],
+					"change": map[string]any{
+						"actions": []string{"update"}, "before": was, "after": plain(attributes),
+						"after_unknown": map[string]any{}, "before_sensitive": map[string]any{}, "after_sensitive": map[string]any{},
+					},
+				})
 			}
 		}
 	}
-	differ = slices.Compact(differ)
 	real, err = json.MarshalIndent(state, "", "  ")
-	return before, real, differ, err
+	return before, real, differ, drift, err
 }
 
 // outside makes the commands of f run against real objects that were changed
@@ -233,8 +259,15 @@ func (r reality) read(file, stateFile string, output []byte) (before, real []byt
 // private workspaces).
 func (f *fixture) outside(objects map[string]map[string]string, moving ...string) (commands func() string) {
 	f.t.Helper()
+	return f.provider(reality{Objects: objects, Moving: moving})
+}
+
+// provider makes the commands of f run against the real objects of r, with
+// the engine and the log of the fixture. It returns what outside returns.
+func (f *fixture) provider(r reality) (commands func() string) {
+	f.t.Helper()
 	dir := f.t.TempDir()
-	r := reality{Engine: engineBinary(f.t), Objects: objects, Moving: moving, Log: filepath.Join(dir, "log")}
+	r.Engine, r.Log = engineBinary(f.t), filepath.Join(dir, "log")
 	file := filepath.Join(dir, "reality.json")
 	if err := os.WriteFile(file, must(json.Marshal(r)), 0o600); err != nil {
 		f.t.Fatal(err)

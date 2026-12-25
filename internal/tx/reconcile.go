@@ -65,6 +65,9 @@ type ReconcileOptions struct {
 type fakeReality struct {
 	// drifted are addresses to treat as the resource_drift of the plan.
 	drifted []string
+	// form are addresses to treat as entries of resource_drift that differ in
+	// representation only (discover.RepresentationOnly).
+	form []string
 	// refreshed is called when the engine has read the real objects again,
 	// with the file of the private state, to put there what it would have
 	// found.
@@ -80,7 +83,10 @@ var reconcileActor = registry.Actor{Kind: "system", Name: "tfbraid reconcile"}
 //
 //   - Where the state differs from reality, it reserves the addresses, lets
 //     the engine read them again in a private workspace, and merges what was
-//     read into the shared state. No resource is changed.
+//     read into the shared state. No resource is changed. Where the two differ
+//     in representation only, a null value against an empty collection, it
+//     does the same and counts it apart: nobody changed anything there, so it
+//     is no drift and has no cause.
 //   - Where the configuration differs from reality, it only reports: that
 //     would change a resource, which is for a person or an agent to decide.
 //     With Apply, and the approval of an apply, it applies the base branch
@@ -226,10 +232,17 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	found := planDifferences(full)
+	// Of what the engine lists as drift, the addresses that nobody changed:
+	// the state has them in another form than the provider reads them.
+	form := representationOnly(full)
 	if opt.fake != nil {
 		for _, a := range opt.fake.drifted {
 			found.add(a, true, false)
 		}
+		for _, a := range opt.fake.form {
+			found.add(a, true, false)
+		}
+		form = union(form, opt.fake.form)
 	}
 
 	// Leave out what is in flight: a transaction that holds an address has
@@ -248,7 +261,10 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	skipped := map[string][]report.TxRef{}
-	var compared, drifted, differing []string
+	// same are the addresses that the state has in another form than the
+	// provider reads them, and that nobody changed. The state is brought up to
+	// date there like at the drifted ones, and that is all they share.
+	var compared, drifted, same, differing []string
 	for _, a := range found.addresses() {
 		d := found[a]
 		holders, err := flying.holders(a)
@@ -260,7 +276,10 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		case len(holders) > 0:
 		default:
 			compared = append(compared, a)
-			if d.drift {
+			switch {
+			case d.drift && slices.Contains(form, a):
+				same = append(same, a)
+			case d.drift:
 				drifted = append(drifted, a)
 			}
 			if d.change {
@@ -278,7 +297,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 
 	// State differs from reality: bring the state up to date.
 	var repaired []string
-	if len(drifted) > 0 && !opt.DryRun {
+	if len(drifted)+len(same) > 0 && !opt.DryRun {
 		w := &reconcileWorkspace{
 			shared: shared, private: priv, stateFile: statePath(root, workspace), tmp: tmp, snapshot: snapshot,
 			tx: registry.Tx{
@@ -286,7 +305,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 				Lineage: header.Lineage, BaseSerial: header.Serial, SnapshotSeq: seq, Engine: shared.String(),
 			},
 		}
-		refused, err := opt.repair(ctx, plan, w, drifted)
+		refused, err := opt.repair(ctx, plan, w, union(drifted, same))
 		// The transaction is shown even if it failed: the log has it.
 		if tx, ok := w.registered(ctx, c); ok {
 			rep.Transaction = &report.Transaction{
@@ -303,8 +322,17 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		settled := func(a string) bool { return refused[a] == nil }
 		repaired = filter(drifted, settled)
 		compared, drifted, differing = filter(compared, settled), repaired, filter(differing, settled)
+		same = filter(same, settled)
 	}
 	summary.Checked, summary.Repaired, summary.ConfigDifferences, summary.Skipped = len(compared), len(repaired), len(differing), len(skipped)
+	if summary.RepresentationOnly = len(same); len(same) > 0 {
+		how := "It is up to date now"
+		if opt.DryRun {
+			how = "A run without -dry-run brings it up to date"
+		}
+		logf("the state had %d resources in another form than the provider reads them, a null value against an empty collection. "+
+			"%s. Nobody changed them: they are no drift", len(same), how)
+	}
 
 	// Config differs from reality: apply the base branch, if that was asked
 	// for. The state has what is real at these addresses by now.
@@ -331,7 +359,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 
 	// Outputs follow, as at a landing: after a repair, and whenever the plan
 	// showed one that is not as the state has it.
-	if !opt.DryRun && (len(repaired) > 0 || ended(repair) || outputsDiffer(full)) {
+	if !opt.DryRun && (len(repaired)+len(same) > 0 || ended(repair) || outputsDiffer(full)) {
 		opt.settleOutputs(ctx, plan, rep.BaseSHA, compared)
 	}
 
@@ -354,7 +382,9 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		if before == nil {
 			return nil
 		}
-		return &stateAt{digest: before[a], drift: found[a].drift}
+		// At an address of representation only the real object was as the
+		// state had it.
+		return &stateAt{digest: before[a], drift: found[a].drift && !slices.Contains(form, a)}
 	})
 	stateDrift := report.Finding{
 		Code:    "STATE_DRIFT",
@@ -595,6 +625,26 @@ func planDifferences(plan *tfjson.Plan) differences {
 		d.add(rc.Address, !rc.Change.Actions.NoOp(), false)
 	}
 	return d
+}
+
+// representationOnly returns the addresses that a plan made with refresh lists
+// as drift although nobody changed the object: at every entry of the address,
+// the state has a null value where the provider reads an empty collection, or
+// the other way round (discover.RepresentationOnly). The state is behind there
+// all the same, so they are among the differences that planDifferences
+// returns as drift.
+func representationOnly(plan *tfjson.Plan) []string {
+	var same, changed []string
+	for _, rc := range plan.ResourceDrift {
+		switch {
+		case rc.Mode != tfjson.ManagedResourceMode || rc.Change == nil:
+		case discover.RepresentationOnly(rc):
+			same = append(same, rc.Address)
+		case !rc.Change.Actions.NoOp():
+			changed = append(changed, rc.Address)
+		}
+	}
+	return filter(union(same, nil), func(a string) bool { return !slices.Contains(changed, a) })
 }
 
 // flight are the transactions whose footprints are not settled.

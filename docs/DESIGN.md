@@ -902,6 +902,45 @@ refresh, because a target depends on it through other resources, but its values
 did not enter the plan. It causes no repeat and no finding; a line of the log
 counts such objects, and reconciliation deals with them (13.9).
 
+**A difference of representation only.** The engine also lists an object that
+nobody changed, when the state writes it in another way than the provider reads
+it. A provider on the plugin SDK v2 cannot tell a collection that is null from
+one that is empty: tags that were never set are null in the state that the
+creation leaves, and an empty map after the next read. The rule for it is
+narrow. An entry of `resource_drift` is one of representation only when it is a
+plain update of an object, with the object before and after, and the two are
+equal once a null value and an empty collection, `[]` or `{}` in the JSON of the
+plan, count as the same, at any depth. Nothing else counts as the same: not
+null and `""`, `0`, or `false`, not `[]` and `{}`, and not an attribute that one
+side lacks. A deletion, a move, an import, a deposed object, an entry with a
+value that is not known, and an entry without both objects are differences as
+before. The marks of what is sensitive are not compared: the values are in the
+plan in full. An address with several entries is one of representation only if
+every entry is.
+- The repeat is the same. The two values are different values, and a
+  configuration can tell them apart, with `== null` or `length`: what reads such
+  an object can change with what was read. So such a difference at an address
+  that the footprint names makes the plans of step 1 out of date like any other,
+  the private state is refreshed, and the plans are made again.
+- What it is called is not the same. Nobody changed the object, so its address
+  is not in the finding `DRIFT_IN_RANGE` of a plan that is in line, and if every
+  difference in range is of this kind, there is no such finding. No message says
+  that it was changed outside tfbraid, and it is not among the objects that the
+  log counts as changed outside. A line of the log says how many were read
+  again, and how many of them the plan depends on.
+- An address that one round found changed and another found in another form
+  only counts as changed.
+- A write at such an address is labelled as step 4 says. One that the base plan
+  of step 1 had is `pending`, after a repeat as well: nothing about the object
+  brought it. One that appeared with the refresh, as with a provider that plans
+  a change for such a difference, is `drift` and stays that after a repeat.
+- The refusal after the last round is as before, and names every address that
+  was still out of date, of either kind. A difference of this kind does not come
+  back once the private state has what was read, so it does not get that far by
+  itself.
+- The shared state keeps its form until reconciliation writes what was read
+  (13.9). Until then every plan that reads the object repeats once.
+
 For a repeat, a refresh-only apply with the targets of step 3 writes what the
 real objects are to the private state of the head workspace, and the base
 workspace gets a copy of that state. The objects are read once and not once for
@@ -2861,7 +2900,10 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    state, in the order of 13.1. Plan that commit with refresh in a private
    workspace (13.7). `resource_drift` of the plan is where the state differs
    from reality, and its changes are where the configuration differs from
-   reality.
+   reality. An entry of `resource_drift` that is a difference of representation
+   only (13.1, "The repeat of step 5": a null value against an empty
+   collection) is told apart here: the state is behind at its address as at any
+   other, and nobody changed the object.
 2. **Mask.** Read the registry again, and leave out every address that a
    transaction holds, or released after S. "Holds" is every claim that would
    refuse a reservation of the address: a write, a read, a module or block that
@@ -2879,7 +2921,12 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    commit of 13.7, its check for foreign writes included. Then the transaction
    lands. It is RESERVED while it reads and enters APPLYING before the push, so
    a process that lost its lease cannot write what another transaction holds by
-   then.
+   then. The addresses of representation only are among those of this
+   transaction: the state is brought up to date there in the same way, so that
+   the next plan finds nothing to read again. They are not reported as
+   `STATE_DRIFT`, and not counted as drifted or repaired: the report has their
+   number apart (`representation_only`), and a line of the log says it. If a
+   transaction holds such an address, it is `NOT_SETTLED` like any other.
    - If the reservation is refused for some addresses, because a transaction
      came in between or a waiting one may not be overtaken (13.2), those are
      `NOT_SETTLED`, and the rest is repaired.
@@ -2952,7 +2999,11 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    The candidates are the transactions that landed after the last verified
    position and up to S; those that the registry has forgotten (13.2) come from
    the history. Repairs of the state do not count: they change no
-   resource. A repair that applied the base branch counts.
+   resource. A repair that applied the base branch counts. A difference of
+   representation only has no cause and is given none: nobody made it, neither
+   a transaction nor anyone outside. Where the configuration differs at such an
+   address as well, that difference has a cause, and for it the real object
+   counts as what the state had.
    - **By digest**, where a candidate recorded what it left at the address
      (`tx_writes` with an outcome other than `not_started`, 13.3). The digest
      that the latest such candidate recorded is compared with the digest of
@@ -2990,11 +3041,14 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    skipped, the differences by cause, and the IDs of the transactions that
    differences were put down to. A run that found nothing records, too. The
    report has the counts, and how many configuration differences `-apply`
-   repaired.
+   repaired. Instances of representation only are among those compared and in
+   no other number of the record; the report has how many there were.
 
 `-dry-run` does steps 1, 2, and 6, and reports. It reserves nothing, leaves the
 state and the outputs as they are, and records nothing; a difference of either
-kind gives exit code 4. It excludes `-apply`.
+kind gives exit code 4. A difference of representation only is neither: the
+report has how many a run would bring up to date, and the exit code is 0 if
+that is all. It excludes `-apply`.
 
 Limits of what is built:
 - **The cause is the likely one, not a proof.** A digest tells an outside
@@ -3012,6 +3066,13 @@ Limits of what is built:
   that writes an untouched instance in another form than it found it makes the
   digests differ, and the cause is then `unknown` where it could have been
   told.
+- **Only null against an empty collection is a difference of representation.**
+  A provider that reads back anything else in another form than it wrote, such
+  as `""` for null, is reported as drift, as before. That was not seen with the
+  AWS provider against an emulator, where the rule was tried; nothing was tried
+  against a real cloud. A provider that plans a change for such a difference
+  makes it a difference of the configuration as well, which is reported
+  (`CONFIG_DRIFT`) and put down to the transaction that left the object.
 - **A position has one verification.** A second run at the same position, when
   no transaction has ended in between, is not recorded again, and the report
   says so (`recorded: false`). What such a run repairs changed after the
@@ -3068,7 +3129,10 @@ refused for its digest. Exactly:
   verification names as the cause of a difference / transactions that landed in
   the window. The verification may be of any time, and the transaction may have
   begun before the window. Every transaction that ended LANDED counts, also one
-  that ended after a partial apply or was taken over by a rollback.
+  that ended after a partial apply or was taken over by a rollback. A
+  difference of representation only has no cause (step 6), so no transaction is
+  named for it: a resource that reads back as an empty collection where its
+  creation left null does not count against the transaction that created it.
 
 The three are over transactions of kind `change`. The export has the same
 numbers for `rollback` and `repair` apart; the landed repairs include those that
@@ -3247,7 +3311,8 @@ request again does not help in any of them, so the code is not
 A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
 changed and the plan was made from what they are; and the reason of a `blocked`
-plan, when they kept changing while it was made (13.1 step 5).
+plan, when they kept changing while it was made (13.1 step 5). An object that
+only reads back in another form than the state has it is not in the note.
 `EXCLUSIVE_CHANGE` is both as well: the conflict with a transaction that
 holds the whole state, or of a change that holds it with any other; and a
 note on a plan whose change holds the whole state because a rule of the

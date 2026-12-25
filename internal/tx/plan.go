@@ -457,10 +457,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 
 	// Steps 2 to 5 of 13.1, again if the real objects are not what the plans
 	// without refresh took them for.
-	found, read, stale, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head}.rounds(ctx, &in)
+	found, learned, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head}.rounds(ctx, &in)
 	if err != nil {
 		return p, err
 	}
+	read, stale := learned.read, learned.stale
 	if len(stale) > 0 {
 		// Still out of date after the last round: what the plan lists may be
 		// incomplete, so nobody gets to see or apply it.
@@ -489,9 +490,16 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			Message: "These resources, which the plan depends on, were changed outside tfbraid. The plan is made from what they are now.",
 		})
 	}
-	rest := slices.DeleteFunc(union(in.Drifted, found.Drift), func(a string) bool { return slices.Contains(read, a) })
+	rest := filter(learned.changed, func(a string) bool { return !slices.Contains(read, a) })
 	if len(rest) > 0 {
 		logf("%d resources were changed outside tfbraid, and nothing in this plan depends on them: they are left to reconciliation", len(rest))
+	}
+	// Not a finding, and no change from outside: the state writes these
+	// objects in another way than the provider reads them.
+	if form := filter(learned.form, func(a string) bool { return !slices.Contains(learned.changed, a) }); len(form) > 0 {
+		logf("%d resources were read again and are as they were: the state has a null value where the provider reads an empty collection, "+
+			"or the other way round. The plan depends on %d of them and is made from what was read; reconciliation brings the state up to date",
+			len(form), len(learned.same))
 	}
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
 	if in.Final != nil {
