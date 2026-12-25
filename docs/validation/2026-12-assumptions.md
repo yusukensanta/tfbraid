@@ -362,6 +362,48 @@ again in the code here and shown with a test before it was changed:
 That reader's comparison with the design was still going on when v0.2.1 was
 made.
 
+## The release v0.2.1
+
+25 December 2026, the tag `v0.2.1` on commit a454c18. The first release whose
+tag was made by the workflow `tag` and not pushed by hand.
+
+Before the tag: `verify.yml` passed in every job on that commit (run
+51733469891), with eight engines, S3, the end-to-end test, the image, and the
+action on Linux and macOS.
+
+**The workflow `tag`.**
+
+- Started before `verify.yml` had run on the commit, it refused: "verify.yml
+  has not passed on a6c6ef8…" (run 51727474335, on the commit before).
+- Started without `publish` when it had passed, it said that everything was
+  ready and changed nothing: no tag was there afterwards (run 51734933663).
+- Started with `publish`, it made the tag on the commit and started
+  `release.yml` at the tag (run 51735013518). There was one release run, of
+  the event `workflow_dispatch` at `v0.2.1`: the tag that the workflow made
+  started none by itself. In that run the job `fresh` passed, all of
+  `verify.yml` ran again, and both publishing jobs ran (run 51735040024).
+
+**What was published**, checked from outside as for the releases before: the
+six archives pass `sha256sum -c checksums.txt`; the binary for Linux on amd64
+and the one from `go install …@v0.2.1` print `tfbraid v0.2.1`; the image tags
+`0.2.1`, `0.2`, and `latest` name one image for linux/amd64 and linux/arm64,
+and `0.2.0` still names the image of v0.2.0; GitHub has an attestation for the
+archive for Linux on amd64 and for the image; the notes are
+`docs/releases/v0.2.1.md`.
+
+**The action pinned to the release**, `yusukensanta/tfbraid@a454c18…` (job
+`action-release`, run 51737101317): on a Linux and on a macOS runner it
+installed the verified binary of v0.2.1 and made the plan. So an attestation of
+a release that was started by the workflow `tag` passes the checks of
+`action/install.sh`, which ask for `release.yml` as the signer, the commit,
+and `refs/tags/v0.2.1` as the source.
+
+Not checked: the signatures of the attestations other than through the action
+on those two runners; the image started from the registry; what
+`release/image-tags.sh` does for a release that is not the newest, outside its
+test; a second start of `release.yml` at a released tag, which the job `fresh`
+is there to refuse.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
