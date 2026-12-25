@@ -43,23 +43,45 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    `-coordinator` can be left out in every command when the repository names it
    or it follows from the backend: see [the coordinator](#the-coordinator).
 
-   It prints what the change would do and a plan digest. Exit code 3 means that
-   another transaction is in the way; the report says which and what can be
-   done. Nothing is reserved.
+   It prints what the change would do, a plan digest, and the commit that
+   was planned. Exit code 3 means that another transaction is in the way; the
+   report says which and what can be done. Nothing is reserved.
+
+   The digest is of that commit: it covers what the plan writes, the content
+   of the commit, and what `init` fetched for it (the versions of the
+   providers, and the modules that were downloaded). A plan cannot show what
+   a provisioner, an `external` data source, or an action of a provider runs,
+   so the content is what an approval is of. Where a change runs such code,
+   the plan says so in the note `OPAQUE_EFFECT`, with the resources: read
+   what they run before you approve.
 
    `-base` is a commit of your clone, and tfbraid does not fetch. Fetch the
    base branch right before every plan and apply (`git fetch origin main`): on
    a base from before another change landed, tfbraid plans nothing and answers
    `STALE_BASE`. See [a base branch that is behind](#a-base-branch-that-is-behind).
 
-2. **Apply** what was reviewed:
+2. **Apply** what was reviewed, with the commit and the digest of the plan.
+   The report of the plan has both, as `head_sha` and
+   `transaction.plan_digest`, and as `apply_command`; the comment shows them
+   in one line to copy:
 
    ```bash
    tfbraid apply -base origin/main -coordinator s3://my-bucket/tfbraid/v1/prod -pr owner/repo#12 \
-     -digest sha256:... -wait 15m -actor agent:my-bot
+     -head 4f0c...e91a -digest sha256:... -wait 15m -actor agent:my-bot
    ```
 
-   tfbraid plans again and applies only if the digest is the same. It reserves
+   With `-digest`, `-head` is that commit with all 40 digits of its ID (64 in
+   a SHA-256 repository). A branch, `HEAD`, `refs/pull/12/head`, or a short ID
+   is refused with `PLAN_CHANGED` before anything is planned: such a name can
+   stand for a newer commit than the one that was approved, and planning a
+   commit runs its providers and external programs with the credentials of
+   the apply. `-auto-approve`, which approves no plan, takes any name.
+
+   tfbraid plans again and applies only if the digest is the same. If the
+   pull request, a provider version, or a downloaded module changed since the
+   approval, it is not: the answer is `PLAN_CHANGED`, nothing is applied, and
+   the report shows the plan, the commit, and the digest to approve now. A
+   base branch that moved on does not change the digest. It reserves
    what the change writes and reads, applies in a private copy, and merges only
    what it wrote into the shared state, with what its plan read again of data
    sources. `-wait` queues instead of giving up. An apply that is still
@@ -482,6 +504,30 @@ provider.
   cannot see a file that only a provider reads, such as an archive named by
   path: keep those out of Git LFS, or pass them with `-input`.
 - Run plan with read-only cloud credentials: it runs code from the pull request.
+- **Pin what `init` fetches.** Commit `.terraform.lock.hcl`, and name modules
+  by a commit or by an exact version of a registry, not by a branch or a
+  range. The digest covers the versions of the providers and the modules that
+  were downloaded, so a newer one after the approval is found: the apply ends
+  with `PLAN_CHANGED`. But it is found after the plan of the apply, for which
+  the newer provider was started, and an `external` program of the newer
+  module ran, with the credentials of the apply. What the commit pins cannot
+  move. Of a provider the digest has the version and not the content; the
+  hashes of a committed lock file are what the engine checks.
+- **Keep the names of a private workspace out of the repository.** tfbraid
+  refuses a commit, with the result `unsupported`, whose root module has a
+  file, a directory, or a link named `.terraform`, `terraform.tfstate`,
+  `terraform.tfstate.backup`, `terraform.tfstate.d`,
+  `.terraform.tfstate.lock.info`, `errored.tfstate`, or a name that begins
+  with `tfbraid_override.`; a lock file `.terraform.lock.hcl` that is a link;
+  and a root module whose directory, or one above it, is a link. It writes
+  the state of its private workspace there, and a link would send that
+  elsewhere. Most repositories ignore these names already.
+- **No backend in an override file.** A commit whose root module has
+  `override.tf` or a file ending in `_override.tf` (or `.tofu`, `.tf.json`,
+  `.tofu.json`) with a `backend`, `cloud`, or `state_store` block is refused
+  as `unsupported`: tfbraid gives the private workspace its backend with an
+  override file of its own, and yours would take it away. A backend block in
+  an ordinary file is fine. The finding has the file as a key.
 - Set `TF_PLUGIN_CACHE_DIR`. tfbraid initializes two private copies for each
   plan, and without the cache each one downloads the providers.
 
@@ -497,10 +543,13 @@ provider.
 | 3, `MERGED_NOT_APPLIED`, next action `apply_base` | the pull request is in the base branch already, no transaction of it applied this commit, and the state lacks what the base branch says at the resources that the finding lists | `tfbraid reconcile` compares them with the real resources, and `tfbraid reconcile -apply` applies the base branch. See [below](#a-pull-request-that-was-merged-before-it-was-applied) |
 | 3, `MERGED_NOT_APPLIED`, next action `wait` or `recover` | the same, and a transaction of the pull request that has not ended holds those resources | wait until it has committed and run the command again; if it is QUARANTINED, `tfbraid recover <tx>` first |
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
-| 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
+| 3, `PLAN_CHANGED` | the plan is not the one that was approved: the pull request, a provider version, or a downloaded module changed since, or the digest is of tfbraid v0.2.4 or older. Nothing was applied | review the plan of the report and approve its commit and digest |
+| 3, `PLAN_CHANGED`, no transaction in the report | an apply with `-digest` whose `-head` is not the full ID of a commit. Nothing was planned | pass the commit of the approved plan as `-head`: `head_sha` of its report, in the comment beside the digest |
+| 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state. The finding lists the resources at which the engine reported the failure; why it failed is in the log of the run (standard error), never in the report or the comment | read the log, fix the pull request, and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
-| 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the finding names the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
-| 4, `IN_DOUBT` | a resource may exist that the state does not know, and recover could not find out | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
+| 4, `IN_DOUBT` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the IDs of the objects that it knows, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
@@ -705,13 +754,19 @@ plan lists both:
 
 ### After a failed apply
 
-`PARTIAL_APPLY` leaves the transaction with what it did. Apply the pull
+`PARTIAL_APPLY` leaves the transaction with what it did. The finding lists the
+resources at which the engine reported the failure, and says no more about
+it: what the engine printed is in the log of the run, on standard error, and
+in no report and no comment. An engine prints the output of a provisioner
+that failed, with whatever that was given, and a comment on a pull request is
+not masked as the log of a job is. Apply the pull
 request again, fixed if it has to be: the same transaction goes on, and it
 finishes what the first attempt began. That includes resources that the base
 branch would by now change in the same way, such as one whose creation failed
 and that every plan replaces, and what reads them. The digest of
 `tfbraid plan` with the same `-pr` is the digest of that retry, and that plan
-is not blocked by the transaction that it continues.
+is not blocked by the transaction that it continues. A fix is a new commit,
+with a plan and a digest of its own to approve.
 
 ### Resources that were changed outside tfbraid
 
@@ -765,6 +820,11 @@ The plan lists a resource with a provisioner or an action trigger with the
 rollback class `irreversible`: what the program did is in no state, and nothing
 can take it back.
 
+A plan of such a change has `OPAQUE_EFFECT` as a note as well, with the
+resources, and the result stays `ok`: the plan shows what the state will
+have, not what the program does. The digest covers the commit, with its
+scripts, so what was approved is what runs; whoever approves reads it.
+
 ### A job that died
 
 A job that is killed during an apply leaves its transaction reserved, and what
@@ -784,8 +844,14 @@ pull request again finishes it without creating anything twice. A recover
 that ends PARTIAL has exit code 4 and `PARTIAL_APPLY`, also when it could not
 plan the change again to see what is left.
 
+A recover that could not plan the change again, or whose import failed, says
+so without the words of the engine: those are in the log of the run.
+
 One case is special: a resource that the transaction was to create, and of
-which the log does not say that it exists or that it does not. There are two
+which the log does not say that it exists or that it does not. The finding
+`IN_DOUBT` lists such resources and gives its reasons by number, in the order
+of the list; the log of the run names each resource with its reason, and the
+ID of an object where one is known. There are two
 kinds:
 
 - Its creation began and has no recorded end.
@@ -937,8 +1003,9 @@ What cannot be read from the real resources is then not in the state:
 **With a kept state.** Name a directory, with `-keep-state <directory>` of
 `apply` and `rollback` or with `keep_state` in `.tfbraid/config.yaml` of the
 base branch. A refused state is then written to
-`<directory>/tfbraid-<tx>.tfstate`, and the finding names the file and the
-command:
+`<directory>/tfbraid-<tx>.tfstate`. The finding gives the name of the file,
+and its next action the command with the whole path, which the log of the
+run has as well:
 
 ```bash
 tfbraid recover <tx> -state <directory>/tfbraid-<tx>.tfstate
@@ -969,10 +1036,10 @@ and the file is removed.
   there is one. If it leaves something `IN_DOUBT`, you can still run recover
   with `-state` afterwards. Once the transaction has ended, the file is of no
   use to tfbraid: delete it.
-- If the file cannot be written, the finding says why, and the first way is
-  the one that is left. If the file is written and the log cannot take its
-  digest, the finding says so: recover will not take that file, and it is
-  yours to read and to delete.
+- If the file cannot be written, the finding says so and the log of the run
+  says why, and the first way is the one that is left. If the file is written
+  and the log cannot take its digest, the finding says so: recover will not
+  take that file, and it is yours to read and to delete.
 
 ## Rolling back
 
@@ -1319,19 +1386,27 @@ action builds from source at the pinned commit.
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
+| `head` | apply with `digest` | required: the commit that the approved plan was made of, with all 40 or 64 digits of its ID. No default, and no name: a branch, `HEAD`, and the head of the pull request can be another commit by now |
 | `base` | reconcile | the commit that is compared; default `HEAD` |
 | `base` | land | the commit to record as the one of the base branch that has the change (`-base`); default `HEAD`. Set it where the checkout of the job is not the base branch |
 | `apply-base` | reconcile | `true` applies the base branch where a resource is not as it wants it (`-apply`); without `digest` and `auto-approve` the repair is only planned |
 | `skip-outputs` | land | `true` releases without bringing outputs up to date (`-skip-outputs`) |
-| `digest` | apply, reconcile with `apply-base` | the plan digest that was approved |
+| `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head` |
 | `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is |
 | `wait` | apply | how long to queue, such as `15m` |
 | `actor` | apply, reconcile with `apply-base` | `kind:name`; default: who started the workflow |
 | `comment` | plan, apply, land | `false` writes no comment |
 | `fail-on-blocked` | all | default: `false` for plan, `true` otherwise |
 
-Outputs: `result`, `exit-code`, `digest`, `transaction`, `report` (path of the
-JSON), and `comment-file`.
+Outputs: `result`, `exit-code`, `digest`, `commit` (for plan and apply, the
+commit that was planned: with `digest`, what an approval names),
+`transaction`, `report` (path of the JSON), and `comment-file`.
+
+The token of the action (`github-token`) is used for the comment and to read
+the attestation of a release. tfbraid and the engine do not get it: an engine
+hands its environment to the providers, provisioners, and external programs
+of a pull request. A variable that your job sets itself, such as
+`GITHUB_TOKEN` for a provider, stays as you set it.
 
 `command: export` gives the numbers of [Measuring](#measuring) for the last 28
 days: the JSON as `report`, and the three rates as a table in the summary of the
@@ -1382,13 +1457,17 @@ jobs:
 ```
 
 Apply what a reviewer approved. Started by hand here, with the number of the
-pull request and the digest from the plan comment:
+pull request, and the commit and the digest from the plan comment. The job
+checks out that commit and no branch, and passes it on: an approval is of one
+commit, and the head of the pull request may be a newer one by the time the
+job runs.
 
 ```yaml
 on:
   workflow_dispatch:
     inputs:
       pr: { description: Number of the pull request, required: true }
+      commit: { description: "Commit that was planned and approved, all 40 digits", required: true }
       digest: { description: Plan digest that was approved, required: true }
 permissions: { contents: read, pull-requests: write, id-token: write }
 # Two applies of one pull request must not overlap. Different pull requests may.
@@ -1400,7 +1479,7 @@ jobs:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0, ref: "refs/pull/${{ inputs.pr }}/head" }
+        with: { fetch-depth: 0, ref: "${{ inputs.commit }}" }
       # ... credentials that may change resources, setup-terraform ...
       - run: terraform init
       - uses: yusukensanta/tfbraid@<full commit SHA>
@@ -1408,9 +1487,24 @@ jobs:
           command: apply
           base: origin/main
           pr: ${{ github.repository }}#${{ inputs.pr }}
+          head: ${{ inputs.commit }}
           digest: ${{ inputs.digest }}
           wait: 15m
 ```
+
+With `digest`, the action requires `head` as the full ID of a commit and fails
+before it starts tfbraid otherwise; tfbraid refuses the same by itself. A
+commit of a pull request from a fork is not in the repository under its ID
+alone: fetch `refs/pull/<number>/head` first, and still check out and pass
+the commit. A workflow that plans and applies in one run can pass the output
+`commit` of the plan step as `head`, with its `digest`.
+
+**Coming from v0.2.4 or older.** A digest that such a version printed no
+longer matches: it covered what the plan writes and not the commit. An apply
+with it ends with `PLAN_CHANGED`, applies nothing, and shows the digest of
+now. Plan again, and approve the commit and the digest of that plan. Workflows
+that apply with `digest` need the input `head`, as above; those with
+`auto-approve` need no change.
 
 Do not put all applies into one `concurrency` group: that would run them one
 after the other again, which is what tfbraid is there to avoid.
