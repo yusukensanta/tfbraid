@@ -315,7 +315,8 @@ func TestApplyNeedsTheApprovedPlan(t *testing.T) {
 	if rep.Result != report.Blocked || rep.Findings[0].Code != "PLAN_CHANGED" || rep.Transaction.PlanDigest != planned.Transaction.PlanDigest {
 		t.Fatalf("%+v", rep)
 	}
-	opt.Digest = "sha256:" + strings.Repeat("0", 64)
+	// An approval names the commit that was planned, with the digest.
+	opt.Head, opt.Digest = planned.HeadSHA, "sha256:"+strings.Repeat("0", 64)
 	if rep := f.apply(opt); rep.Result != report.Blocked {
 		t.Fatalf("%+v", rep)
 	}

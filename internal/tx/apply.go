@@ -75,6 +75,12 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	if opt.Poll == 0 {
 		opt.Poll = 5 * time.Second
 	}
+	// Before anything is read, staged, or run.
+	if f := opt.unnamedCommit(); f != nil {
+		rep := report.New("apply", opt.now())
+		rep.Result, rep.Findings = report.Blocked, []report.Finding{*f}
+		return rep, nil
+	}
 	m := opt.measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
 	if err != nil {
@@ -169,7 +175,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		return rep, false, nil
 	}
 	tx := p.tx(opt.PlanOptions, id)
-	tx.Actor, tx.PlanDigest = opt.Actor, planDigest(key, p.found.Writes)
+	tx.Actor, tx.PlanDigest = opt.Actor, planDigest(key, p.found.Writes, p.bound)
 	rep.Transaction = &report.Transaction{
 		ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", PRRef: tx.PRRef, BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
 	}
@@ -183,9 +189,15 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	m.planned(tx, len(p.found.Writes), opt.Digest, approved)
 	if !approved {
 		rep.Result = report.Blocked
+		if len(p.found.Opaque) > 0 {
+			// This report is the plan that an approval is asked for now.
+			rep.Findings = append(rep.Findings, opaqueNote(p.found.Opaque))
+		}
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}},
-			Message: "The plan is not the one that was approved. Review it and approve its digest.",
+			Message: "The plan is not the one that was approved: what it writes, the content of its commit, or what init fetched for it " +
+				"is not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +
+				"Nothing was reserved or applied. Review this plan, and approve its commit and its digest together.",
 		})
 		return rep, false, nil
 	}

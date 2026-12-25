@@ -257,7 +257,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		return rep, false, nil
 	}
 	tx := p.tx(apply.PlanOptions, id)
-	tx.Kind, tx.Reverts, tx.Actor, tx.PlanDigest = "rollback", x.ID, opt.Actor, planDigest(key, p.found.Writes)
+	tx.Kind, tx.Reverts, tx.Actor, tx.PlanDigest = "rollback", x.ID, opt.Actor, planDigest(key, p.found.Writes, p.bound)
 	if earlier != nil {
 		// The plan was made after that attempt of the rollback, which the
 		// registry showed before the state was read. If another run has

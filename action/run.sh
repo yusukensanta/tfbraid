@@ -123,7 +123,19 @@ case $cmd in
       fail "the checkout is shallow, so the base branch is missing: set fetch-depth: 0 on actions/checkout"
     fi
     fetch_base "$base"
-    head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
+    if [ "$cmd" = apply ] && [ -n "$INPUT_DIGEST" ] && [ "$INPUT_AUTO_APPROVE" != true ]; then
+      # A digest is the approval of one commit, and whoever approved says
+      # which: the plan shows it beside the digest. Nothing stands in for it
+      # here. What is checked out, and the head of the pull request as the
+      # event has it, are the commit of now, which can be another one than
+      # was approved, and tfbraid would plan it, with the credentials of this
+      # job, before the digest could tell.
+      [[ $INPUT_HEAD =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+        fail "with digest, set head to the commit that the approved plan was made of, with all 40 or 64 digits of its ID: the comment of the plan shows it beside the digest, and its report has it as head_sha. A branch, HEAD, or the head of the pull request can be another commit by now."
+      head=$INPUT_HEAD
+    else
+      head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
+    fi
     args+=(-dir "$dir" -base "$base" -head "$head")
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -z "$pr" ] || args+=(-pr "$pr")
@@ -210,14 +222,22 @@ else
 fi
 digest=$(jq -r '.transaction.plan_digest // ""' "$report" 2>/dev/null || true)
 transaction=$(jq -r '.transaction.id // ""' "$report" 2>/dev/null || true)
+# The commit that a plan or an apply was made of: with the digest, it is what
+# an approval names.
+commit=""
+if [ "$cmd" = plan ] || [ "$cmd" = apply ]; then
+  commit=$(jq -r '.head_sha // ""' "$report" 2>/dev/null || true)
+fi
 # Only values of the expected form become outputs.
 [[ $result =~ ^[a-z_]+$ ]] || result=error
 [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || digest=""
 [[ $transaction =~ ^[0-9A-Za-z]+$ ]] || transaction=""
+[[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || commit=""
 {
   echo "result=$result"
   echo "exit-code=$code"
   echo "digest=$digest"
+  echo "commit=$commit"
   echo "transaction=$transaction"
   echo "report=$report"
   echo "comment-file=$markdown"

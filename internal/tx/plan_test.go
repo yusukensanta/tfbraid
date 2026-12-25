@@ -450,10 +450,15 @@ func TestPlanOpaqueEffect(t *testing.T) {
 		t.Errorf("an ordinary change is blocked: %+v", rep.Findings)
 	}
 	rep := f.plan("p2", c)
-	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 1 {
+	if rep.Result != report.Blocked || rep.ExitCode() != 3 || len(rep.Findings) != 2 {
 		t.Fatalf("%+v", rep)
 	}
-	finding := rep.Findings[0]
+	// The note that the change runs a provisioner, for whoever approves the
+	// plan, and then the conflict.
+	if note := rep.Findings[0]; note.Code != "OPAQUE_EFFECT" || note.Blocking || len(note.Addresses) != 1 || len(note.NextActions) != 0 {
+		t.Errorf("the note: %+v", note)
+	}
+	finding := rep.Findings[1]
 	want := report.Finding{
 		Code: "OPAQUE_EFFECT", Blocking: true, Message: messages[footprint.OpaqueEffect],
 		Keys:          []report.Key{{Key: "real:opaque", Mode: "w"}},

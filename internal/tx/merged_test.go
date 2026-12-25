@@ -242,8 +242,9 @@ func TestMergedPullRequest(t *testing.T) {
 				if approved.Result != report.OK || approved.Transaction == nil || writes(approved) != want {
 					t.Fatalf("the plan of the open pull request: %s", observed(approved, f.state()))
 				}
+				// An approval is of the digest and of the commit of the plan.
 				withDigest := opt
-				withDigest.AutoApprove, withDigest.Digest = false, approved.Transaction.PlanDigest
+				withDigest.Head, withDigest.AutoApprove, withDigest.Digest = approved.HeadSHA, false, approved.Transaction.PlanDigest
 				id, state := "", notApplied
 				if strings.HasPrefix(was, "applied") {
 					first := f.apply(withDigest)
@@ -412,7 +413,8 @@ func TestMergedPullRequestWithATransactionInFlight(t *testing.T) {
 			planned, planLog := f.planLogged(opt.PlanOptions)
 			retried, retryLog := f.applyLogged(opt)
 			t.Logf("| %s | PARTIAL | %s, writes [%s] | %s, transaction %s |", kind.name, row(planned), writes(planned), row(retried), retried.Transaction.Status)
-			if planned.Result != report.OK || len(planned.Findings) != 0 || writes(planned) != "bad replace pending" {
+			// The resource has a provisioner, which the plan says in a note.
+			if planned.Result != report.OK || findingsOf(planned) != "OPAQUE_EFFECT blocking=false [] ()" || writes(planned) != "bad replace pending" {
 				t.Errorf("the plan, want what is left of the transaction: %s", observed(planned, f.state()))
 			}
 			if retried.Result != report.OK || len(retried.Findings) != 0 || retried.Transaction == nil || retried.Transaction.ID != id || retried.Transaction.Status != "COMMITTED" {
@@ -619,8 +621,11 @@ func TestMergedHeadIsFound(t *testing.T) {
 			before := loaded(t, c)
 			rep, err := Plan(ctx, plan)
 			wentOn(t, "the plan", rep, err)
+			// With a digest, the head is the commit, as an approval names it.
+			byCommit := plan
+			byCommit.Head = r.sha(r.clone, how.head)
 			for _, opt := range []ApplyOptions{
-				{PlanOptions: plan, Actor: actor, AutoApprove: true}, {PlanOptions: plan, Actor: actor, Digest: "sha256:approved"},
+				{PlanOptions: plan, Actor: actor, AutoApprove: true}, {PlanOptions: byCommit, Actor: actor, Digest: "sha256:approved"},
 				{PlanOptions: plan, Actor: actor, AutoApprove: true, Wait: time.Minute},
 			} {
 				rep, err := Apply(ctx, opt)

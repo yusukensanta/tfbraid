@@ -29,15 +29,20 @@ inputs:
       is not the base branch.
     default: ""
   head:
-    description: Commit of the change. Defaults to the head of the pull request, else HEAD.
+    description: >-
+      Commit of the change. Defaults to the head of the pull request, else HEAD. For apply with
+      digest it has no default: set it to the commit that the approved plan was made of, with all
+      40 or 64 digits of its ID. The comment of the plan shows it beside the digest, and plan
+      gives it as the output commit.
     default: ""
   pr:
     description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event.
     default: ""
   digest:
     description: >-
-      For apply, the plan digest that was approved, from the output of plan. For reconcile with
-      apply-base, the digest of the repair, from the output of an earlier run.
+      For apply, the plan digest that was approved, from the output of plan, together with head:
+      a digest is the approval of one commit. For reconcile with apply-base, the digest of the
+      repair, from the output of an earlier run.
     default: ""
   auto-approve:
     description: For apply, and for reconcile with apply-base, "true" applies whatever the plan is now.
@@ -94,6 +99,11 @@ outputs:
   digest:
     description: The plan digest, to be approved and passed to apply, or to reconcile with apply-base
     value: ${{ steps.run.outputs.digest }}
+  commit:
+    description: >-
+      For plan and apply, the commit of the change that was planned, by its full ID. An approval
+      of the digest is an approval of this commit: pass both to apply, as head and digest.
+    value: ${{ steps.run.outputs.commit }}
   transaction:
     description: ID of the transaction
     value: ${{ steps.run.outputs.transaction }}

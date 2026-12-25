@@ -29,9 +29,13 @@ type Report struct {
 	BaseSHA       string       `json:"base_sha,omitempty"`
 	HeadSHA       string       `json:"head_sha,omitempty"`
 	Transaction   *Transaction `json:"transaction,omitempty"`
-	Writes        []Write      `json:"writes,omitempty"`
-	Footprint     []Key        `json:"footprint,omitempty"`
-	Findings      []Finding    `json:"findings,omitempty"`
+	// ApplyCommand is, for a plan with a digest, the apply that an approval
+	// of the plan allows, as argv: with the commit that was planned and the
+	// digest. The options that say where and for whom are those of the plan.
+	ApplyCommand []string  `json:"apply_command,omitempty"`
+	Writes       []Write   `json:"writes,omitempty"`
+	Footprint    []Key     `json:"footprint,omitempty"`
+	Findings     []Finding `json:"findings,omitempty"`
 	// Transactions is the answer of the status command.
 	Transactions []TxInfo `json:"transactions,omitempty"`
 	// Reconciliation is the summary of the reconcile command.
@@ -237,6 +241,24 @@ func code(s string) string {
 	return "`" + s + "`"
 }
 
+// fenced renders text that is not tfbraid's own wording, with its lines, as
+// a code block. Only a line of at least as many backticks as the fence has
+// ends the block, so the fence is longer than every run of them in the text.
+func fenced(s string) string {
+	fence, run := 3, 0
+	for _, r := range s {
+		if r != '`' {
+			run = 0
+			continue
+		}
+		if run++; run >= fence {
+			fence = run + 1
+		}
+	}
+	marks := strings.Repeat("`", fence)
+	return marks + "\n" + strings.TrimRight(strings.ReplaceAll(s, "\r", ""), "\n") + "\n" + marks + "\n"
+}
+
 // Markdown renders the report as a comment for a pull request.
 func (r Report) Markdown() string {
 	var b strings.Builder
@@ -390,6 +412,14 @@ func (r Report) Markdown() string {
 	}
 	if t := r.Transaction; t != nil {
 		fmt.Fprintf(&b, "\nTransaction %s is %s. Plan digest: %s\n", code(t.ID), t.Status, code(t.PlanDigest))
+	}
+	if r.Transaction != nil && r.HeadSHA != "" && (r.Command == "plan" || r.Command == "apply") {
+		// The digest is of this commit: an approval names both.
+		fmt.Fprintf(&b, "\nCommit of the change: %s\n", code(r.HeadSHA))
+	}
+	if len(r.ApplyCommand) > 0 {
+		b.WriteString("\nAn approval is of this plan and this commit together. With the other options of the plan, such as `-base` and `-pr`, " +
+			"this applies them and nothing else:\n\n" + fenced(strings.Join(r.ApplyCommand, " ")))
 	}
 	return b.String()
 }

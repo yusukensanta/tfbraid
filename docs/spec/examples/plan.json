@@ -1,0 +1,61 @@
+{
+  "schema_version": "1",
+  "command": "plan",
+  "result": "ok",
+  "generated_at": "2026-12-23T03:00:00Z",
+  "engine": "opentofu 1.13.11",
+  "base_sha": "9f3a1c5e7b2d4f6081a3c5e7f9b1d3f5a7c9e1b3",
+  "head_sha": "c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70",
+  "transaction": {
+    "id": "01KD4M5Z8Q0V6T3N2B7C9XHJRW",
+    "kind": "change",
+    "status": "PLANNED",
+    "pr_ref": "example/infra#42",
+    "base_serial": 118,
+    "plan_digest": "sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea"
+  },
+  "apply_command": [
+    "tfbraid",
+    "apply",
+    "-head",
+    "c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70",
+    "-digest",
+    "sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea"
+  ],
+  "writes": [
+    {
+      "address": "terraform_data.migration",
+      "action": "create",
+      "origin": "diff",
+      "rollback_class": "irreversible"
+    }
+  ],
+  "footprint": [
+    {
+      "key": "addr:terraform_data.migration",
+      "mode": "w",
+      "reason": "diff: create"
+    },
+    {
+      "key": "cfg:file:envs/prod/migrate.sh",
+      "mode": "w",
+      "reason": "file changed"
+    },
+    {
+      "key": "real:opaque",
+      "mode": "w",
+      "reason": "terraform_data.migration has a provisioner"
+    }
+  ],
+  "findings": [
+    {
+      "code": "OPAQUE_EFFECT",
+      "blocking": false,
+      "message": "Applying this change runs code whose effect no plan shows: a provisioner, an external program, or an action of a provider, at these resources. The plan lists what the state will have there, and not what that code does. An approval of this plan is an approval of the commit that it was made of, as it is: read what it runs.",
+      "addresses": [
+        "terraform_data.migration"
+      ],
+      "next_actions": []
+    }
+  ]
+}

@@ -457,7 +457,7 @@ func TestPlanAgainWhenARefreshChangesWhatWasRead(t *testing.T) {
 	defer c.Close()
 	planned := f.plan("change", c)
 	applied, err := Apply(ctx, ApplyOptions{
-		PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, Coordinator: c, PRRef: "o/r#change"},
+		PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: planned.HeadSHA, Engine: f.bin, Coordinator: c, PRRef: "o/r#change"},
 		Actor:       registry.Actor{Kind: "agent", Name: "test"}, Digest: planned.Transaction.PlanDigest,
 	})
 	if err != nil {
@@ -593,7 +593,7 @@ func TestPlanAgainBringsBackWhatWasChangedOutside(t *testing.T) {
 		t.Error("the plan changed the shared state")
 	}
 	applied, err := Apply(ctx, ApplyOptions{
-		PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, Coordinator: c, PRRef: "o/r#change"},
+		PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: rep.HeadSHA, Engine: f.bin, Coordinator: c, PRRef: "o/r#change"},
 		Actor:       registry.Actor{Kind: "agent", Name: "test"}, Digest: rep.Transaction.PlanDigest,
 	})
 	if err != nil {

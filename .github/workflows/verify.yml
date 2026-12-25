@@ -164,7 +164,8 @@ jobs:
           command: apply
           working-directory: ${{ runner.temp }}/demo
           base: main
-          head: pr
+          # With a digest, the commit that was planned and nothing that can move.
+          head: ${{ steps.plan.outputs.commit }}
           pr: example/demo#1
           comment: "false"
           digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -176,7 +177,7 @@ jobs:
           command: apply
           working-directory: ${{ runner.temp }}/demo
           base: main
-          head: pr
+          head: ${{ steps.plan.outputs.commit }}
           pr: example/demo#1
           comment: "false"
           digest: ${{ steps.plan.outputs.digest }}

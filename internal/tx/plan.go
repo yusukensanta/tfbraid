@@ -4,10 +4,7 @@ package tx
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,10 +106,13 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	case err != nil:
 		return rep, fmt.Errorf("read the coordinator: %w", err)
 	default:
-		tx.PlanDigest = planDigest(key, p.found.Writes)
+		tx.PlanDigest = planDigest(key, p.found.Writes, p.bound)
 		rep.Transaction = &report.Transaction{
 			ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", PRRef: tx.PRRef, BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
 		}
+		// What an approval of this plan is passed on as: the digest, and the
+		// commit that it is the digest of.
+		rep.ApplyCommand = []string{"tfbraid", "apply", "-head", rep.HeadSHA, "-digest", tx.PlanDigest}
 	}
 	reg, _, err := opt.Coordinator.Load(ctx)
 	if err != nil {
@@ -209,6 +209,8 @@ type prepared struct {
 	// else empty. Nothing is left of that plan, and an apply that is given
 	// its digest is not told that the plan has changed.
 	appliedDigest string
+	// bound is what the digest of the plan covers beside its writes.
+	bound bound
 }
 
 // attemptOf names one attempt of a transaction: the epoch grows with each.
@@ -286,6 +288,14 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	if rep.HeadSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Head+"^{commit}"); err != nil {
 		return p, err
+	}
+	// The content that an approval of this plan is an approval of (13.2).
+	// Where the head is the base branch itself, or a commit that tfbraid made
+	// from it, the base branch is what is trusted, and nothing is bound.
+	if opt.comparesAChange(command) {
+		if p.bound.tree, err = git(ctx, repo, "rev-parse", "--verify", rep.HeadSHA+"^{tree}"); err != nil {
+			return p, err
+		}
 	}
 	// Before anything is made of the base commit: on one from before a
 	// landing, the merge, the footprint, and the plan are all of a
@@ -410,6 +420,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			}
 			if side.name == "head" {
 				head = dir
+				// What init has just fetched is what the plans and the apply
+				// run with: nothing is fetched again in this workspace.
+				if p.bound.fetched, err = fetched(root); err != nil {
+					return fmt.Errorf("%s: %w", side.name, err)
+				}
 			} else {
 				base = dir
 			}
@@ -483,6 +498,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		rep.Footprint = append(rep.Footprint, report.Key{Key: string(c.Key), Mode: string(c.Mode), Reason: c.Reason})
 	}
 	rep.Findings = append(rep.Findings, unfitRules(found.Unfit)...)
+	if command == "plan" && len(found.Opaque) > 0 {
+		// For whoever approves this plan. The report of an apply that was
+		// approved does not repeat it; one that is not approved does (Apply).
+		rep.Findings = append(rep.Findings, opaqueNote(found.Opaque))
+	}
 	if len(read) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
@@ -708,19 +728,6 @@ func rollbackClass(policy *verify.Policy, w discover.Write) string {
 	}
 	rule, _ := policy.Rule(w.Type)
 	return string(rule.RollbackClass(w.Action, w.Changed))
-}
-
-// planDigest identifies what a plan would do, so that an approval can be bound
-// to it. Values enter through a keyed digest: without the key, nobody can test
-// a guess of a secret against a published digest (DESIGN.md 13.2, 13.10).
-func planDigest(key []byte, writes []discover.Write) string {
-	sum := sha256.New()
-	for _, w := range writes {
-		values := hmac.New(sha256.New, key)
-		json.NewEncoder(values).Encode([]any{w.Change.After, w.Change.AfterUnknown})
-		json.NewEncoder(sum).Encode([]any{w.Address, w.Deposed, w.Action, w.Changed, hex.EncodeToString(values.Sum(nil))})
-	}
-	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
 }
 
 // newID returns a ULID: 48 bits of time and 80 random bits, so that IDs sort by

@@ -1,0 +1,266 @@
+package tx
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
+
+	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/report"
+)
+
+// bound is what an approval covers beside the writes of the plan (DESIGN.md
+// 13.2). No plan shows what a provisioner, an external program, or an action
+// runs, nor the scripts that they call, so a digest of the plan alone would
+// stand for any content that plans alike.
+type bound struct {
+	// tree is the tree of the head commit: the content of the change, whatever
+	// its history. It is empty where the base branch alone supplies what runs,
+	// as for the repair of reconcile and for a rollback: the base branch is
+	// trusted, and an apply is not stopped because it moved on.
+	tree string
+	// fetched stands for what init brought into the private workspace of the
+	// head and no commit pins (fetched). Empty if there is nothing.
+	fetched string
+}
+
+// planDigest identifies what a plan would do, and what it would do it with,
+// so that an approval can be bound to it. Values enter through a keyed
+// digest: without the key, nobody can test a guess of a secret against a
+// published digest (DESIGN.md 13.2, 13.10).
+//
+// A plan that binds nothing more has the digest of its writes alone, as every
+// plan had up to v0.2.4.
+func planDigest(key []byte, writes []discover.Write, more bound) string {
+	sum := sha256.New()
+	for _, w := range writes {
+		values := hmac.New(sha256.New, key)
+		json.NewEncoder(values).Encode([]any{w.Change.After, w.Change.AfterUnknown})
+		json.NewEncoder(sum).Encode([]any{w.Address, w.Deposed, w.Action, w.Changed, hex.EncodeToString(values.Sum(nil))})
+	}
+	// A write is a list of five, so these are no writes.
+	if more.tree != "" {
+		json.NewEncoder(sum).Encode([]string{"tree", more.tree})
+	}
+	if more.fetched != "" {
+		// Keyed like the values: the source of a module can hold a token.
+		keyed := hmac.New(sha256.New, key)
+		keyed.Write([]byte(more.fetched))
+		json.NewEncoder(sum).Encode([]string{"fetched", hex.EncodeToString(keyed.Sum(nil))})
+	}
+	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
+}
+
+// commitID is the full ID of a commit, as git prints it: SHA-1 or SHA-256.
+var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+// unnamedCommit refuses an apply on the approval of a digest whose head is
+// not given as the full ID of a commit. A digest is the approval of one
+// commit: under a name that can move, such as a branch, HEAD, or the ref of a
+// pull request, another commit can stand by now, and its providers and
+// external programs would run for the plan, with the credentials of an apply,
+// before the digest could say that the plan is another one. So this is asked
+// before anything is staged and before any engine starts. With AutoApprove
+// nobody approved a commit, and whatever the name stands for is applied.
+//
+// The finding does not repeat what was given, and names no commit: the one
+// that the name stands for now is exactly what must not be taken for the
+// approved one.
+func (opt ApplyOptions) unnamedCommit() *report.Finding {
+	if opt.AutoApprove || opt.Digest == "" || commitID.MatchString(opt.Head) {
+		return nil
+	}
+	return &report.Finding{
+		Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}},
+		Message: "An approval is of a plan and of the commit that it was made of, and the head of this apply is not given as a commit: " +
+			"it is a branch or another name, which can stand for another commit by now, or an ID that is not written out. " +
+			"Nothing was planned, and nothing of the change ran. " +
+			"Give -head the commit of the approved plan with all 40 or 64 digits of its ID: the report of the plan has it as head_sha, " +
+			"and the comment of the plan shows it beside the digest. -auto-approve, which approves no plan, takes any name.",
+	}
+}
+
+// opaqueNote is the note of a plan whose apply runs what the plan does not
+// show. It blocks nothing: it tells whoever approves the plan that the commit
+// has to be read, too.
+func opaqueNote(addresses []string) report.Finding {
+	return report.Finding{
+		Code: "OPAQUE_EFFECT", Addresses: addresses,
+		Message: "Applying this change runs code whose effect no plan shows: a provisioner, an external program, or an action of a provider, " +
+			"at these resources. The plan lists what the state will have there, and not what that code does. " +
+			"An approval of this plan is an approval of the commit that it was made of, as it is: read what it runs.",
+	}
+}
+
+// fetched returns a digest of what init brought into the private workspace
+// in root that the commits of the plan do not pin, or "" if there is nothing:
+//
+//   - the selection of providers: the address and the version of each, as
+//     the lock file has them after init. The hashes of the lock file are left
+//     out: which of them init records depends on the platform and on where
+//     the provider came from. Where a commit has the lock file, the engine
+//     checks them itself;
+//   - the modules that init downloaded: for each, what the manifest of the
+//     engine says of it (the call, the source, the version) and every file of
+//     the package that was downloaded, with its path, whether it can be run,
+//     and its content, and every link with its target. What git keeps for
+//     itself (.git) is left out: it differs from one download to the next. A
+//     module at a local path is in the commit, or on the runner.
+//
+// So a provider that is released, or a branch or tag of a module that moves,
+// between an approval and its apply makes the plan another one.
+func fetched(root string) (string, error) {
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	sum, items := sha256.New(), 0
+	add := func(item ...string) {
+		json.NewEncoder(sum).Encode(item)
+		items++
+	}
+
+	providers, err := lockedProviders(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, p := range providers {
+		add("provider", p[0], p[1])
+	}
+
+	const modules = dataDir + "/modules"
+	var manifest struct {
+		Modules []struct{ Key, Source, Version, Dir string }
+	}
+	switch data, err := readIn(dir, modules+"/modules.json"); {
+	case errors.Is(err, fs.ErrNotExist): // no module calls
+	case err != nil:
+		return "", err
+	default:
+		if err := json.Unmarshal(data, &manifest); err != nil {
+			return "", fmt.Errorf("decode modules.json: %w", err)
+		}
+	}
+	slices.SortFunc(manifest.Modules, func(a, b struct{ Key, Source, Version, Dir string }) int { return strings.Compare(a.Key, b.Key) })
+	var packages []string
+	for _, m := range manifest.Modules {
+		at := path.Clean(filepath.ToSlash(m.Dir))
+		rest, downloaded := strings.CutPrefix(at, modules+"/")
+		if !downloaded {
+			continue
+		}
+		add("module", m.Key, m.Source, m.Version, at)
+		// A call can name a directory of a package; the package is one
+		// download, and its other directories are within reach.
+		name, _, _ := strings.Cut(rest, "/")
+		packages = append(packages, modules+"/"+name)
+	}
+	slices.Sort(packages)
+	for _, pkg := range slices.Compact(packages) {
+		err := fs.WalkDir(dir.FS(), pkg, func(name string, d fs.DirEntry, err error) error {
+			switch {
+			case err != nil:
+				return err
+			case d.Name() == ".git" && d.IsDir():
+				return fs.SkipDir
+			case d.Name() == ".git" || d.IsDir():
+			case d.Type()&fs.ModeSymlink != 0:
+				target, err := dir.Readlink(name)
+				if err != nil {
+					return err
+				}
+				add("link", name, target)
+			case d.Type().IsRegular():
+				info, err := d.Info()
+				if err != nil {
+					return err
+				}
+				content, err := digestIn(dir, name)
+				if err != nil {
+					return err
+				}
+				add("file", name, fmt.Sprint(info.Mode()&0o100 != 0), content)
+			default:
+				add("other", name)
+			}
+			return nil
+		})
+		if err != nil {
+			return "", fmt.Errorf("read the module that init downloaded to %s: %w", pkg, err)
+		}
+	}
+	if items == 0 {
+		return "", nil
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+// lockedProviders returns the address and the version of each provider in
+// the lock file of the root module, sorted. Without a lock file there are
+// none: the built-in provider needs no lock.
+func lockedProviders(dir *os.Root) ([][2]string, error) {
+	src, err := readIn(dir, lockFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	file, diags := hclsyntax.ParseConfig(src, lockFile, hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil, fmt.Errorf("read the lock file of the providers: %w", diags)
+	}
+	var out [][2]string
+	for _, b := range file.Body.(*hclsyntax.Body).Blocks {
+		if b.Type != "provider" || len(b.Labels) != 1 {
+			continue
+		}
+		version := ""
+		if attr := b.Body.Attributes["version"]; attr != nil {
+			if v, diags := attr.Expr.Value(nil); !diags.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
+				version = v.AsString()
+			}
+		}
+		out = append(out, [2]string{b.Labels[0], version})
+	}
+	slices.SortFunc(out, func(a, b [2]string) int { return slices.Compare(a[:], b[:]) })
+	return out, nil
+}
+
+func readIn(dir *os.Root, name string) ([]byte, error) {
+	f, err := dir.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+func digestIn(dir *os.Root, name string) (string, error) {
+	f, err := dir.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err := io.Copy(sum, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}

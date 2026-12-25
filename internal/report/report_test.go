@@ -519,3 +519,50 @@ func TestRepresentationOnlyInTheReport(t *testing.T) {
 		t.Error("a negative number was accepted")
 	}
 }
+
+// toApprove is the report of a plan that waits for an approval: it names the
+// commit and the digest, and says that the change runs a provisioner.
+func toApprove() Report {
+	r := New("plan", now)
+	r.BaseSHA, r.HeadSHA = "5a1c3e7f9b2d4f6081a3c5e7f9b1d3f507294b6d", "c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70"
+	r.Transaction = &Transaction{
+		ID: "01KD4M5Z8Q0V6T3N2B7C9XHJRW", Kind: "change", Status: "PLANNED", BaseSerial: 3,
+		PlanDigest: "sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea",
+	}
+	r.ApplyCommand = []string{"tfbraid", "apply", "-head", r.HeadSHA, "-digest", r.Transaction.PlanDigest}
+	r.Writes = []Write{{Address: "terraform_data.x[\"k` @someone\"]", Action: "create", Origin: "diff", RollbackClass: "irreversible"}}
+	r.Findings = []Finding{{Code: "OPAQUE_EFFECT", Message: "Applying this change runs code.", Addresses: []string{"terraform_data.x[\"k` @someone\"]"}}}
+	return r
+}
+
+// The comment of a plan shows what an approval of it names: the commit, and
+// the apply with the commit and the digest. A report without a plan to
+// approve shows neither.
+func TestMarkdownOfAPlanToApprove(t *testing.T) {
+	r := toApprove()
+	doc, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(t, doc); err != nil {
+		t.Errorf("%v\n%s", err, doc)
+	}
+	md := r.Markdown()
+	want := "\nTransaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` is PLANNED. Plan digest: `" + r.Transaction.PlanDigest + "`\n" +
+		"\nCommit of the change: `c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70`\n" +
+		"\nAn approval is of this plan and this commit together. With the other options of the plan, such as `-base` and `-pr`, this applies them and nothing else:\n" +
+		"\n```\ntfbraid apply -head c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70 -digest " + r.Transaction.PlanDigest + "\n```\n"
+	if !strings.HasSuffix(md, want) || !strings.Contains(md, "\n**Note: OPAQUE_EFFECT.** Applying this change runs code.\n- `terraform_data.x[\"k' @someone\"]`\n") {
+		t.Errorf("missing %q in:\n%s", want, md)
+	}
+	// An apply that was approved has the commit, and no command to copy.
+	applied := toApprove()
+	applied.Command, applied.ApplyCommand, applied.Transaction.Status = "apply", nil, "COMMITTED"
+	if md := applied.Markdown(); !strings.HasSuffix(md, "Commit of the change: `c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70`\n") || strings.Contains(md, "An approval") {
+		t.Error(md)
+	}
+	// Nothing was planned: there is no commit to approve.
+	if md := staleBase().Markdown(); strings.Contains(md, "Commit of the change") {
+		t.Error(md)
+	}
+}

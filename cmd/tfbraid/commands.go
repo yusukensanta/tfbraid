@@ -73,7 +73,8 @@ func (c *command) change(opt *tx.PlanOptions) {
 	}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.flags.StringVar(&opt.Base, "base", base, "`commit` of the base branch, as this clone has it: fetch first (default in GitHub Actions: the base of the pull request)")
-	c.flags.StringVar(&opt.Head, "head", "HEAD", "`commit` of the change")
+	c.flags.StringVar(&opt.Head, "head", "HEAD", "`commit` of the change. For an apply with -digest: the commit that the approved plan was made of, "+
+		"with all 40 or 64 digits of its ID, as the report of the plan has it (head_sha)")
 	c.engine(&opt.Engine)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "pull request of the change, such as owner/repo#12")
 	c.inputs(&opt.Inputs, &opt.DefaultInputs)
@@ -339,11 +340,17 @@ private workspace, and merges the result into the shared state. Other changes
 that do not conflict can be applied at the same time.
 
 The reservation stays until "tfbraid land", which follows the merge of the pull
-request. Until then no other change can touch what this one wrote.`, stdout, stderr)
+request. Until then no other change can touch what this one wrote.
+
+An approval is of a plan and of the commit that it was made of. With -digest,
+give that commit with -head, by its full ID: the report of the plan has it as
+head_sha, and its comment shows it beside the digest. A branch or another name
+is refused, because it can stand for another commit by now.`, stdout, stderr)
 	var opt tx.ApplyOptions
 	c.change(&opt.PlanOptions)
-	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan has this `digest`, as printed by plan: the plan that was approved")
-	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan is now")
+	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan has this `digest`, as printed by plan: the plan that was approved. "+
+		"It is the digest of one commit, which -head has to name by its full ID")
+	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan is now, of whatever commit -head stands for")
 	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.flags.StringVar(&opt.TxID, "tx", "", "continue the partial transaction with this `id` (default: the partial one of -pr)")

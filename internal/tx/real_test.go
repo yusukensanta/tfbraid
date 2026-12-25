@@ -537,7 +537,7 @@ func TestPlanRollbackClassFromThePolicy(t *testing.T) {
 	// The digest does not cover the class: it is that of the plan above.
 	digest := f.plan("change", c).Transaction.PlanDigest
 	applied, err := Apply(ctx, ApplyOptions{
-		PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: "change", Engine: f.bin, Coordinator: c, PRRef: "o/r#change"},
+		PlanOptions: PlanOptions{Dir: f.root, Base: "main", Head: f.sha("change"), Engine: f.bin, Coordinator: c, PRRef: "o/r#change"},
 		Actor:       registry.Actor{Kind: "agent", Name: "test"}, Digest: digest, Poll: 50 * time.Millisecond,
 	})
 	if err != nil || applied.Result != report.OK || applied.Transaction == nil {
