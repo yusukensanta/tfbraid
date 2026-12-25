@@ -1,0 +1,81 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// A command that ends with an error prints the error on standard error as it
+// is, with what the engine printed. Its report, as JSON and as the comment of
+// a pull request, says which command of the engine failed and how it ended,
+// and no more: an engine prints text of the pull request, and can print the
+// value of a secret (DESIGN.md 13.10).
+func TestErrorOfAnEngineIsNotInTheReport(t *testing.T) {
+	bin := os.Getenv("TFBRAID_TEST_ENGINE")
+	if bin == "" {
+		t.Skip("TFBRAID_TEST_ENGINE is not set")
+	}
+	dir := t.TempDir()
+	// The plan of the change fails, and the engine says why with a name that
+	// the change chose.
+	const name = "s3cr3t-0f-the-test @someone ![image](http://example.invalid/i.png)"
+	script := `git init -q -b main
+printf '.terraform/\nterraform.tfstate*\n' > .gitignore
+echo 'resource "terraform_data" "a" { input = "0" }' > main.tf
+git add -A && git commit -q -m base
+"$TF" init >/dev/null && "$TF" apply -auto-approve >/dev/null
+git checkout -q -b pr
+cat > main.tf <<'E'
+resource "terraform_data" "a" {
+  input = file("` + name + `")
+}
+E
+git commit -q -a -m change`
+	cmd := exec.Command("sh", "-ec", script)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "TF="+bin, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	plainEnvironment(t)
+	t.Setenv("TFBRAID_ENGINE", bin)
+	comment := filepath.Join(t.TempDir(), "comment.md")
+	var stdout, stderr bytes.Buffer
+	args := []string{"plan", "-dir", dir, "-base", "main", "-json", "-markdown", comment, "-coordinator", "sqlite:" + filepath.Join(t.TempDir(), "log.db")}
+	if code := run(context.Background(), args, &stdout, &stderr); code != exitError {
+		t.Fatalf("exit code %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+	var rep struct{ Result, Error string }
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil || rep.Result != "error" {
+		t.Fatalf("%v\n%s", err, stdout.String())
+	}
+	md, err := os.ReadFile(comment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, text := range map[string]string{"the JSON": stdout.String(), "the comment": string(md)} {
+		for _, part := range []string{"s3cr3t", "@someone", "example.invalid", "Invalid function argument", "no file exists"} {
+			if strings.Contains(text, part) {
+				t.Errorf("%s has %q, which the engine printed:\n%s", what, part, text)
+			}
+		}
+	}
+	// What is left says what failed, and where the rest is.
+	engine := filepath.Base(bin)
+	if !strings.Contains(rep.Error, "head: "+engine+" plan: exit status 1 (what the engine printed is in the log of this run") {
+		t.Errorf("the error of the report: %s", rep.Error)
+	}
+	if !strings.Contains(string(md), "```\n"+rep.Error+"\n```\n") {
+		t.Errorf("the comment does not have the error as code:\n%s", md)
+	}
+	if !strings.Contains(stderr.String(), "s3cr3t-0f-the-test") {
+		t.Errorf("standard error does not have what the engine printed:\n%s", stderr.String())
+	}
+}

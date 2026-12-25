@@ -234,6 +234,10 @@ func TestStateNotCommittedFinding(t *testing.T) {
 	deaf := k.options(dir)
 	deaf.Coordinator = &dropping{Coordinator: k.c, typ: "state_kept"}
 
+	// The finding says what happened in words of tfbraid. Why, which is what
+	// an engine or a file system said, and the paths that someone chose are in
+	// the log of the run; the path of the file is data, in the command.
+	const named = "the directory that was named for it (-keep-state, or keep_state of the file)"
 	tests := []struct {
 		name    string
 		opt     ApplyOptions
@@ -242,31 +246,48 @@ func TestStateNotCommittedFinding(t *testing.T) {
 		command []string
 		file    bool // the file is there afterwards
 		parts   []string
+		logged  []string
 	}{
 		{"no place was named", k.options(""), "TX1", ours, plain, false,
-			[]string{"Nothing of the state of this transaction was kept on disk", "from the log and the real resources"}},
+			[]string{"Nothing of the state of this transaction was kept on disk", "from the log and the real resources"}, nil},
 		{"kept", k.options(dir), "TX1", ours, append(slices.Clone(plain), "-state", file), true,
-			[]string{"The state of this transaction is in " + file, "not encrypted", "tfbraid recover TX1 -state " + file, "removes the file", "Without -state"}},
+			[]string{"The state of this transaction is in " + named + ", as the file tfbraid-TX1.tfstate", "not encrypted", "the command of the next action has its path",
+				"tfbraid recover TX1 with -state and that file", "removes the file", "Without -state"},
+			[]string{"the state of transaction TX1 is in " + file}},
 		{"the directory cannot be made", k.options(filepath.Join(inTheWay, "kept")), "TX1", ours, plain, false,
-			[]string{"could not be kept in " + filepath.Join(inTheWay, "kept"), "Nothing of it is on disk", "from the log and the real resources"}},
+			[]string{"could not be kept in " + named, "Nothing of it is on disk", "from the log and the real resources"},
+			[]string{"could not be kept in " + filepath.Join(inTheWay, "kept")}},
 		{"there is no state", k.options(dir), "TX1", nil, plain, false,
-			[]string{"could not be kept", "the transaction has no state of its own", "Nothing of it is on disk"}},
+			[]string{"could not be kept", "Nothing of it is on disk"}, []string{"the transaction has no state of its own"}},
 		{"an ID that is no file name", k.options(dir), "../TX1", ours, []string{"tfbraid", "recover", "../TX1"}, false,
-			[]string{"could not be kept", "cannot be part of a file name", "Nothing of it is on disk"}},
+			[]string{"could not be kept", "Nothing of it is on disk"}, []string{"cannot be part of a file name"}},
 		{"the log does not take the digest", deaf, "TX1", ours, plain, true,
-			[]string{"The state of this transaction is in " + file, "the log did not take its digest: not reachable", "recover will not take the file", "to delete"}},
+			[]string{"The state of this transaction is in " + named + ", as the file tfbraid-TX1.tfstate", "the log did not take its digest", "recover will not take the file", "to delete"},
+			[]string{"the state of transaction TX1 is in " + file + ", but the log did not take its digest: not reachable"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			os.RemoveAll(dir)
+			var log strings.Builder
+			tt.opt.Log = &log
 			fd := tt.opt.notCommitted(ctx, k.key, tt.id, snapshot, tt.ours, written, refused)
 			if fd.Code != "STATE_NOT_COMMITTED" || !fd.Blocking || !slices.Equal(fd.Addresses, written) ||
 				!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: tt.command}}) {
 				t.Errorf("%+v", fd)
 			}
-			for _, part := range append([]string{"The changes are applied, but the shared state was not written: the backend does not answer.", "lease"}, tt.parts...) {
+			for _, part := range append([]string{"The changes are applied, but the shared state was not written", "in the log of this run", "lease"}, tt.parts...) {
 				if !strings.Contains(fd.Message, part) {
 					t.Errorf("the message lacks %q: %s", part, fd.Message)
+				}
+			}
+			for _, part := range append([]string{"the shared state was not written: the backend does not answer"}, tt.logged...) {
+				if !strings.Contains(log.String(), part) {
+					t.Errorf("the log lacks %q: %s", part, log.String())
+				}
+			}
+			for _, part := range []string{"the backend does not answer", filepath.Dir(dir), filepath.Dir(inTheWay), "not reachable"} {
+				if strings.Contains(fd.Message, part) {
+					t.Errorf("the message has %q, which is not tfbraid's to say: %s", part, fd.Message)
 				}
 			}
 			if _, err := os.Stat(file); (err == nil) != tt.file {
@@ -307,8 +328,8 @@ func keptFile(t *testing.T, rep report.Report, dir string) string {
 	id, fd := rep.Transaction.ID, rep.Findings[0]
 	file := filepath.Join(dir, "tfbraid-"+id+".tfstate")
 	if !reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", id, "-state", file}}}) ||
-		!strings.Contains(fd.Message, "The state of this transaction is in "+file) {
-		t.Fatalf("the finding does not name %s: %+v", file, fd)
+		!strings.Contains(fd.Message, "as the file "+filepath.Base(file)) || strings.Contains(fd.Message, dir) {
+		t.Fatalf("the finding does not name %s in its command, and only there: %+v", file, fd)
 	}
 	if _, err := os.Stat(file); err != nil {
 		t.Fatal(err)

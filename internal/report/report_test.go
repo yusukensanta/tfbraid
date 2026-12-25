@@ -467,8 +467,10 @@ func TestMarkdown(t *testing.T) {
 		!strings.Contains(got, "The rollback took over its reservation.") || strings.Contains(got, "commit") {
 		t.Error(got)
 	}
-	failed := Failed("plan", now, errors.New("bad ``` thing")).Markdown()
-	if strings.Count(failed, "```") != 2 {
+	// The text of an error is a code block that the text cannot end: the
+	// fence is longer than any run of backticks in it.
+	failed := Failed("plan", now, errors.New("bad ``` thing\n````\n@someone ![x](http://example.invalid/x.png)")).Markdown()
+	if !strings.HasSuffix(failed, "\n`````\nbad ``` thing\n````\n@someone ![x](http://example.invalid/x.png)\n`````\n") {
 		t.Error(failed)
 	}
 }
@@ -563,6 +565,63 @@ func TestMarkdownOfAPlanToApprove(t *testing.T) {
 	}
 	// Nothing was planned: there is no commit to approve.
 	if md := staleBase().Markdown(); strings.Contains(md, "Commit of the change") {
+		t.Error(md)
+	}
+}
+
+// What is not tfbraid's own wording is code in a comment, whatever is in it:
+// an address, a file, a pull request, an actor, and the text of an error.
+func TestMarkdownHasNoMarkupOfOthers(t *testing.T) {
+	const evil = "x` @someone ![i](http://example.invalid/i.png) <img src=x> [l](http://example.invalid/) ``` | **b**"
+	plain := func(md string) string {
+		// Without the fenced blocks and the code spans. No span of this
+		// package has a backtick inside, and its fences are found by their
+		// length.
+		var out strings.Builder
+		fence := 0
+		for line := range strings.Lines(md) {
+			marks := len(line) - len(strings.TrimLeft(line, "`"))
+			switch {
+			case fence == 0 && marks >= 3:
+				fence = marks
+			case fence > 0 && marks >= fence && strings.TrimSpace(strings.TrimLeft(line, "`")) == "":
+				fence = 0
+			case fence == 0:
+				parts := strings.Split(line, "`")
+				for i := 0; i < len(parts); i += 2 {
+					out.WriteString(parts[i])
+				}
+			}
+		}
+		return out.String()
+	}
+	r := blocked()
+	r.Writes = append(r.Writes, Write{Address: evil, Action: "update", Origin: "diff", ChangedPaths: []string{evil}, RollbackClass: "reversible"})
+	r.Transaction.PRRef = evil
+	r.Findings = append(r.Findings,
+		Finding{Code: "UNSUPPORTED", Blocking: true, Message: "The configuration uses something. The key names the file.", Keys: []Key{{Key: "cfg:file:" + evil, Mode: "r"}}},
+		Finding{Code: "MERGE_CONFLICT", Blocking: true, Message: "It does not merge.", Keys: []Key{{Key: "cfg:file:" + evil, Mode: "w"}}},
+		Finding{
+			Code: "STATE_DRIFT", Message: "It differs.", Addresses: []string{evil}, ConflictsWith: []TxRef{{Tx: evil, Status: "LANDED", PRRef: evil}},
+			Cause: &Cause{Kind: "transaction", Tx: evil, PRRef: evil},
+		})
+	r.Rollback = &Rollback{Reverts: evil, PRRef: evil, RevertCommit: evil}
+	r.Error = evil + "\n````\n" + evil
+	status := New("status", now)
+	status.Transactions = []TxInfo{{ID: evil, Status: "COMMITTED", PRRef: evil, Actor: "agent:" + evil, Since: now, Writes: []string{evil}}}
+	for name, md := range map[string]string{"a plan": r.Markdown(), "status": status.Markdown()} {
+		if !strings.Contains(md, "someone") {
+			t.Fatalf("%s: the comment does not show the names at all:\n%s", name, md)
+		}
+		text := plain(md)
+		for _, mark := range []string{"`", "@someone", "![", "](", "<img", "example.invalid", "**b**"} {
+			if strings.Contains(text, mark) {
+				t.Errorf("%s: %q is outside of code:\n%s", name, mark, md)
+			}
+		}
+	}
+	// The file that an UNSUPPORTED finding is about is shown, as code.
+	if md := r.Markdown(); !strings.Contains(md, "**Blocked: UNSUPPORTED.** The configuration uses something. The key names the file.\n- `x' @someone") {
 		t.Error(md)
 	}
 }

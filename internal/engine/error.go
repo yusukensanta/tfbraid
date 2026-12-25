@@ -59,3 +59,64 @@ func newError(command string, err error, stdout, stderr []byte) *Error {
 	e.Output = strings.TrimSpace(strings.Join(other, "") + string(stderr))
 	return e
 }
+
+// InTheLog is where a report sends its reader for what an engine printed.
+const InTheLog = "what the engine printed is in the log of this run, on standard error, and not in this report"
+
+// Public returns the text of err for a report: without what an engine
+// printed. What an engine prints can hold the value of a secret, such as the
+// output of a provisioner that failed, and text of the pull request, such as
+// the command of one; a report is published more widely than the log of a
+// job, and is not masked (DESIGN.md 13.10). Of an Error in err, the command
+// and how it ended are left. The whole text is for standard error.
+func Public(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	var failed []*Error
+	var walk func(error)
+	walk = func(err error) {
+		if e, ok := err.(*Error); ok {
+			failed = append(failed, e)
+			return
+		}
+		switch x := err.(type) {
+		case interface{ Unwrap() error }:
+			if inner := x.Unwrap(); inner != nil {
+				walk(inner)
+			}
+		case interface{ Unwrap() []error }:
+			for _, inner := range x.Unwrap() {
+				walk(inner)
+			}
+		}
+	}
+	walk(err)
+	if len(failed) == 0 {
+		return text
+	}
+	var briefs []string
+	whole := true
+	for _, e := range failed {
+		brief := e.brief()
+		briefs = append(briefs, brief)
+		if full := e.Error(); strings.Contains(text, full) {
+			text = strings.ReplaceAll(text, full, brief)
+		} else {
+			whole = false
+		}
+	}
+	if !whole {
+		// Something took the text of the engine apart, so what is left of
+		// it cannot be told from the words around it: those go as well.
+		return strings.Join(briefs, "; ")
+	}
+	return text
+}
+
+// brief says which command failed and how it ended, in words of tfbraid and
+// of the operating system only.
+func (e *Error) brief() string {
+	return fmt.Sprintf("%s: %s (%s)", e.Command, strings.Join(strings.Fields(fmt.Sprint(e.Err)), " "), InTheLog)
+}

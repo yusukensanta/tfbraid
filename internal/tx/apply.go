@@ -336,6 +336,10 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		applied()
 	}
 	log.complete(context.WithoutCancel(ctx), applyErr)
+	if applyErr != nil {
+		// Here, and in no report: see failedApply.
+		opt.logf("the apply failed: %v", applyErr)
+	}
 	crash("apply:applied")
 	if opt.died != nil {
 		opt.died()
@@ -385,7 +389,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		rep.Result = report.NeedsAttention
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PARTIAL_APPLY", Blocking: true, Addresses: failed,
-			Message:     "The apply failed part way: " + firstLine(applyErr) + ". What was changed is in the state. The transaction keeps its footprint until it is retried or landed.",
+			Message:     failedApply("apply", failed) + " What was changed is in the state. The transaction keeps its footprint until it is retried or landed.",
 			NextActions: []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", tx.ID}}},
 		})
 	default:
@@ -397,6 +401,22 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		return rep, false, fmt.Errorf("the transaction log could not be updated: %w", err)
 	}
 	return rep, false, nil
+}
+
+// failedApply is how a finding begins that says that the engine failed while
+// it applied. It says what tfbraid knows by itself: that it failed, and
+// whether the engine named resources at which it did, which are the
+// addresses of the finding. What the engine printed is not in it, and in no
+// other part of a report: an engine prints the output of a provisioner that
+// failed, and with it whatever secret the provisioner was given, and it
+// prints the command, which is text of the pull request. A report becomes a
+// comment that nobody masks (DESIGN.md 13.10). The log of the run has it.
+func failedApply(what string, failed []string) string {
+	where := "The engine named no resource at which it failed."
+	if len(failed) > 0 {
+		where = "The engine reported the failure at the resources listed here."
+	}
+	return "The " + what + " failed part way. " + where + " Why it failed is not in this report: " + engine.InTheLog + "."
 }
 
 // removeWorkspace deletes a private workspace when the command ends. It holds
@@ -499,27 +519,40 @@ func (j *attemptJournal) complete(ctx context.Context, applyErr error) {
 func (opt ApplyOptions) notCommitted(ctx context.Context, key []byte, id string, snapshot, ours []byte, written []string, commitErr error) report.Finding {
 	command := []string{"tfbraid", "recover", id}
 	until := opt.now().Add(opt.Registry.Lease).UTC().Format(time.RFC3339)
-	message := fmt.Sprintf("The changes are applied, but the shared state was not written: %v. ", commitErr)
+	// Why, in the log alone: it is what the engine printed, or an error of
+	// the file system with a path in it (failedApply).
+	opt.logf("the shared state was not written: %v", commitErr)
+	message := "The changes are applied, but the shared state was not written: the backend did not take it, or it could not be read. " +
+		"Why is not in this report: " + engine.InTheLog + ". "
 	rebuild := fmt.Sprintf("When the backend takes a state again, tfbraid recover %s brings the shared state up to date from the log and the real resources. "+
 		"It can do so once the lease of the transaction has run out, at %s at the latest.", id, until)
 	file, err := "", error(nil)
 	if opt.KeepState != "" {
 		file, err = opt.keepState(ctx, key, id, snapshot, ours, written)
 	}
+	// The directory is a path that someone chose, and the errors are those
+	// of a file system or a coordinator: the log has them, and the report
+	// has the path where it is data, in the command.
+	const named = "the directory that was named for it (-keep-state, or keep_state of the file)"
 	switch {
 	case opt.KeepState == "":
 		message += "Nothing of the state of this transaction was kept on disk. " + rebuild
 	case file == "":
-		message += fmt.Sprintf("The state of this transaction could not be kept in %s: %v. Nothing of it is on disk. ", opt.KeepState, err) + rebuild
+		opt.logf("the state of transaction %s could not be kept in %s: %v", id, opt.KeepState, err)
+		message += "The state of this transaction could not be kept in " + named + "; the log of this run says why. Nothing of it is on disk. " + rebuild
 	case err != nil:
-		message += fmt.Sprintf("The state of this transaction is in %s, readable by its owner only and not encrypted, but the log did not take its digest: %v. "+
-			"So recover will not take the file: it is for a person to read, and to delete. ", file, err) + rebuild
+		opt.logf("the state of transaction %s is in %s, but the log did not take its digest: %v", id, file, err)
+		message += fmt.Sprintf("The state of this transaction is in %s, as the file %s, readable by its owner only and not encrypted, "+
+			"but the log did not take its digest; the log of this run says why. "+
+			"So recover will not take the file: it is for a person to read, and to delete. ", named, filepath.Base(file)) + rebuild
 	default:
+		opt.logf("the state of transaction %s is in %s", id, file)
 		command = append(command, "-state", file)
-		message += fmt.Sprintf("The state of this transaction is in %s, readable by its owner only and not encrypted. "+
-			"When the backend takes a state again, tfbraid recover %s -state %s writes what the transaction changed from that file to the shared state, and removes the file. "+
+		message += fmt.Sprintf("The state of this transaction is in %s, as the file %s, readable by its owner only and not encrypted: "+
+			"the command of the next action has its path. "+
+			"When the backend takes a state again, tfbraid recover %s with -state and that file writes what the transaction changed from the file to the shared state, and removes the file. "+
 			"It can do so once the lease of the transaction has run out, at %s at the latest. "+
-			"Without -state, recover rebuilds the state from the log and the real resources, and the file is yours to delete.", file, id, file, until)
+			"Without -state, recover rebuilds the state from the log and the real resources, and the file is yours to delete.", named, filepath.Base(file), id, until)
 	}
 	return report.Finding{
 		Code: "STATE_NOT_COMMITTED", Blocking: true, Addresses: written, Message: message,

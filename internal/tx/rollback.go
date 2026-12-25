@@ -429,6 +429,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 	after := context.WithoutCancel(ctx)
 	log.complete(after, applyErr)
+	if applyErr != nil {
+		logf("the apply of the rollback failed: %v", applyErr) // here, and in no report (failedApply)
+	}
 
 	written := addresses(p.found.Writes)
 	ours, readErr := os.ReadFile(p.headState)
@@ -468,7 +471,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		rep.Result = report.NeedsAttention
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PARTIAL_APPLY", Blocking: true, Addresses: failed,
-			Message: "The rollback failed part way: " + firstLine(applyErr) + ". What was changed is in the state. " +
+			Message: failedApply("rollback", failed) + " What was changed is in the state. " +
 				"The rollback keeps its footprint until it is run again or landed.",
 			NextActions: []report.Action{{Action: "retry", Command: again}},
 		})

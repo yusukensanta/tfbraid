@@ -797,11 +797,15 @@ func TestApplyKeepsNoStateWhenThePushIsRefused(t *testing.T) {
 		!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", id}}}) {
 		t.Errorf("%+v", fd)
 	}
-	for _, part := range []string{"The changes are applied", "the shared state was not written", "the backend does not answer",
+	for _, part := range []string{"The changes are applied", "the shared state was not written", "in the log of this run",
 		"Nothing of the state of this transaction was kept on disk", "tfbraid recover " + id + " brings the shared state up to date", "lease"} {
 		if !strings.Contains(fd.Message, part) {
 			t.Errorf("the message lacks %q: %s", part, fd.Message)
 		}
+	}
+	// What the engine said is for the log of the run, and in no report.
+	if strings.Contains(fd.Message, "the backend does not answer") {
+		t.Errorf("the message has what the engine printed: %s", fd.Message)
 	}
 	if got := f.state(); got != before || f.status(id) != registry.Applied {
 		t.Errorf("status %s, state %s", f.status(id), got)

@@ -181,10 +181,14 @@ func (l lostCreation) recoverAndRetry() {
 				l.address, doubt, left, status, recorded.Outcome, inState, log)
 		}
 		fd := rep.Findings[0]
+		// The reason is in the report by the number of the address, and with
+		// the address in the log of the run.
+		why, _ := doubtAbout(rep, l.address)
 		if rep.Result != report.NeedsAttention || len(rep.Findings) != 1 || !fd.Blocking ||
 			!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-release", l.tx}}}) ||
-			!strings.Contains(fd.Message, l.address+": "+l.why) || !strings.Contains(fd.Message, "then release the transaction") {
-			t.Errorf("the report: %+v %+v", rep, fd)
+			!strings.HasPrefix(why, l.why) || strings.Contains(fd.Message, l.address) || !strings.Contains(fd.Message, "then release the transaction") ||
+			!strings.Contains(log, l.address+" is in doubt: "+l.why) {
+			t.Errorf("the report: %+v %+v\n%s", rep, fd, log)
 		}
 		if l.policed != (imports[l.address] != "") {
 			t.Errorf("imports tried: %v, with a natural key and an import ID: %t", imports, l.policed)

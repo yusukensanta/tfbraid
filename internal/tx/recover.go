@@ -579,7 +579,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	look.plan = sync.OnceValues(func() (*tfjson.Plan, error) {
 		plan, err := planAndShow(ctx, head, filepath.Join(tmp, "lookup.plan"), engine.PlanOptions{Targets: look.templated(written)})
 		if err != nil {
-			logf("warning: could not plan the change to learn the values that its objects are imported by: %s", firstLine(err))
+			logf("warning: could not plan the change to learn the values that its objects are imported by: %v", err)
 		}
 		return plan, err
 	})
@@ -623,7 +623,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 					}
 				}
 				doubt = append(doubt, a)
-				notes = append(notes, a+": "+cmpOr(j.unseen, "its creation began and no end is recorded")+why)
+				notes = append(notes, cmpOr(j.unseen, "its creation began and no end is recorded")+why)
 			}
 		case j.id == "" || exists && current == j.id:
 			// Nothing was created, or the state has it.
@@ -631,7 +631,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			// The replacement was created, and the object it replaces is still
 			// there. One address cannot hold both.
 			doubt = append(doubt, a)
-			notes = append(notes, fmt.Sprintf("%s: the new object %s exists beside the one in the state", a, j.id))
+			notes = append(notes, "a new object exists beside the one in the state, and the log of this run has its ID")
+			logf("%s: the new object %s exists beside the one in the state", a, j.id)
 		default:
 			id, err := look.importID(a, j)
 			if err != nil {
@@ -647,7 +648,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			logf("importing %s", a)
 			if err := head.Import(ctx, a, id); err != nil {
 				doubt = append(doubt, a)
-				notes = append(notes, fmt.Sprintf("%s: the object %s was created but could not be imported: %s", a, j.id, look.failure(a, err)))
+				notes = append(notes, "its object was created but could not be imported, and the log of this run has its ID and how the import failed")
+				logf("%s: the object %s was created but could not be imported: %s", a, j.id, look.failure(a, err))
 				continue
 			}
 			touched = append(touched, a)
@@ -677,7 +679,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	pending := pendingChanges(check)
 	left := map[string]rest{}
 	if planErr != nil {
-		logf("warning: could not plan the change again, so a retry has to find out what is left of it: %s", firstLine(planErr))
+		logf("warning: could not plan the change again, so a retry has to find out what is left of it: %v", planErr)
 	} else {
 		for _, a := range written {
 			left[a] = restNone
@@ -696,8 +698,17 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	}
 	crash("recover:recorded")
 	if len(doubt) > 0 {
-		message := "The rest is recovered and in the state. For these resources the real object may exist without the state knowing it: " +
-			strings.Join(notes, "; ") + ". Look for them, import or delete what you find, and then release the transaction."
+		// The reasons are numbered and name no resource: an address is a name
+		// from the change, and such a name is data, which the list has, and
+		// no part of a message (DESIGN.md 13.10). Nor is the ID of an object,
+		// or what an engine printed: the log of the run has those.
+		for i, why := range notes {
+			logf("%s is in doubt: %s", doubt[i], why)
+			notes[i] = fmt.Sprintf("(%d) %s", i+1, why)
+		}
+		message := "The rest is recovered and in the state. For these resources the real object may exist without the state knowing it. " +
+			"Why, in the order in which they are listed: " + strings.Join(notes, "; ") +
+			". Look for them, import or delete what you find, and then release the transaction."
 		if advice {
 			message += settleAdvice
 		}
@@ -717,12 +728,13 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	switch {
 	case planErr != nil:
 		// Nothing says what is left, so the finding names no address: the
-		// retry plans the change again and finds out.
+		// retry plans the change again and finds out. Why the plan failed is
+		// what the engine printed, which the log has and no report (failedApply).
 		rep.Result = report.NeedsAttention
 		rep.Findings = []report.Finding{{
 			Code: "PARTIAL_APPLY", Blocking: true, NextActions: retry,
 			Message: "The state follows the real resources again. Whether the change was applied completely is not known, " +
-				"because it could not be planned again: " + firstLine(planErr) + ". " +
+				"because it could not be planned again. Why is not in this report: " + engine.InTheLog + ". " +
 				"The transaction keeps its footprint until it is retried or landed; a retry finds out what is left.",
 		}}
 	case len(pending) == 0:
@@ -1004,9 +1016,10 @@ func (l *lookup) importID(address string, j journalled) (string, error) {
 	})
 }
 
-// failure says why an import failed, for a report. What the engine printed
-// names the ID that it was asked for, so for an ID that was made from planned
-// values only the command and how it ended are told.
+// failure says why an import failed, for the log of the run. What the engine
+// printed names the ID that it was asked for, so for an ID that was made from
+// planned values only the command and how it ended are told, in the log as
+// well. A report gets none of it.
 func (l *lookup) failure(address string, err error) string {
 	if rule, _ := l.policy.Rule(typeOf(address)); rule.ImportID == "" {
 		return firstLine(err)
@@ -1064,12 +1077,14 @@ func (l *lookup) forDoubt(address string, j journalled, exists bool) (seen sight
 		l.logf("%s does not exist: its creation did not happen", address)
 		return absent, ""
 	case err != nil:
-		return doubtful("%s", l.failure(address, err))
+		l.logf("looking for %s failed: %s", address, l.failure(address, err))
+		return doubtful("the import that looks for it failed, and the log of this run says how")
 	}
 	if other := l.twice(address); other != "" {
 		// The private state has it at both addresses now. Only what is
 		// committed counts, and this address is not.
-		return doubtful("the object that was found is in the state already, as %s", other)
+		l.logf("the object that was found for %s is in the state already, as %s", address, other)
+		return doubtful("the object that was found is in the state already, at another address, which the log of this run names")
 	}
 	l.logf("%s exists: it is imported", address)
 	return imported, ""

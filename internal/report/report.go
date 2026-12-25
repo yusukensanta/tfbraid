@@ -234,8 +234,11 @@ const Marker = "<!-- tfbraid -->"
 // maxRows limits the table of a comment. GitHub refuses very long comments.
 const maxRows = 100
 
-// code renders text from the pull request, such as an address, so that it
-// cannot act as Markdown or HTML.
+// code renders text that is not tfbraid's own wording, such as an address or
+// the name of a file, so that it cannot act as Markdown or HTML: as a code
+// span. A span ends at a backtick, so the text gets none; it has no line
+// break, which would end a paragraph or a row; and no bar, which would end a
+// cell of a table before the span is looked at.
 func code(s string) string {
 	s = strings.NewReplacer("`", "'", "|", "¦", "\n", " ", "\r", " ").Replace(s)
 	return "`" + s + "`"
@@ -264,7 +267,7 @@ func (r Report) Markdown() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n### tfbraid %s: %s\n\n", Marker, r.Command, strings.ReplaceAll(r.Result, "_", " "))
 	if r.Error != "" {
-		fmt.Fprintf(&b, "```\n%s\n```\n", strings.ReplaceAll(r.Error, "```", "'''"))
+		b.WriteString(fenced(r.Error))
 	}
 	count := map[string]int{}
 	for _, w := range r.Writes {

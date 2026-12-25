@@ -49,13 +49,19 @@ func replacing(order string) map[string]string {
 }
 
 // doubtAbout returns what a report of recover says about an address that it
-// leaves in doubt, and whether it does.
+// leaves in doubt, and whether it does. The reasons of a finding are numbered
+// in the order of its addresses, and name none: an address is data of a
+// report, and no part of a message (DESIGN.md 13.10).
 func doubtAbout(rep report.Report, address string) (why string, doubt bool) {
 	for _, fd := range rep.Findings {
-		if fd.Code != "IN_DOUBT" || !slices.Contains(fd.Addresses, address) {
+		at := slices.Index(fd.Addresses, address)
+		if fd.Code != "IN_DOUBT" || at < 0 {
 			continue
 		}
-		_, why, _ = strings.Cut(fd.Message, address+": ")
+		_, why, _ = strings.Cut(fd.Message, fmt.Sprintf("(%d) ", at+1))
+		if next := strings.Index(why, fmt.Sprintf("; (%d) ", at+2)); next >= 0 {
+			why = why[:next]
+		}
 		why, _, _ = strings.Cut(why, ". Look for them")
 		return why, true
 	}

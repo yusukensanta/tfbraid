@@ -238,13 +238,17 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 		rep, err = do(rest)
 	}
 	if err != nil {
+		// Standard error gets the error as it is, with what an engine
+		// printed. The report, which becomes a comment on a pull request and
+		// goes wherever its JSON is sent, gets it without (DESIGN.md 13.10).
 		fmt.Fprintf(c.stderr, "tfbraid %s: %v\n", c.name, err)
+		public := errors.New(engine.Public(err))
 		if rep.Result == "" || rep.Result == report.OK {
-			failed := report.Failed(c.name, time.Now(), err)
+			failed := report.Failed(c.name, time.Now(), public)
 			failed.Transaction, failed.Writes, failed.Findings = rep.Transaction, rep.Writes, rep.Findings
 			rep = failed
 		} else {
-			rep.Error = err.Error()
+			rep.Error = public.Error()
 		}
 	}
 	if *c.markdown != "" {

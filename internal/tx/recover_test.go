@@ -815,7 +815,7 @@ func TestRecoverDoesNotTakeTheMarkOfAnEarlierAttempt(t *testing.T) {
 		t.Fatalf("%+v %+v\n%s", rep, rep.Findings, log)
 	}
 	for _, address := range rep.Findings[0].Addresses {
-		if !strings.Contains(rep.Findings[0].Message, address+": "+unseenUnknown) {
+		if why, _ := doubtAbout(rep, address); !strings.HasPrefix(why, unseenUnknown) || !strings.Contains(log, address+" is in doubt: "+unseenUnknown) {
 			t.Errorf("the report does not say why %s is in doubt: %s", address, rep.Findings[0].Message)
 		}
 	}
@@ -830,8 +830,10 @@ func TestRecoverDoesNotTakeTheMarkOfAnEarlierAttempt(t *testing.T) {
 	}
 	// The report says what the state has at the address of the replacement,
 	// and does not promise that another object there would settle it.
-	if message := rep.Findings[0].Message; !strings.Contains(message, "terraform_data.bad: "+unseenUnknown+stillEarlier) ||
-		!strings.Contains(message, "terraform_data.late: "+unseenUnknown+". Look for them") || strings.Contains(message, settleAdvice) {
+	bad, _ := doubtAbout(rep, "terraform_data.bad")
+	late, _ := doubtAbout(rep, "terraform_data.late")
+	if message := rep.Findings[0].Message; bad != unseenUnknown+stillEarlier || late != unseenUnknown ||
+		!strings.Contains(message, "(2) "+unseenUnknown+". Look for them") || strings.Contains(message, settleAdvice) {
 		t.Errorf("the report: %s", message)
 	}
 
@@ -1556,19 +1558,37 @@ func TestRecoverDoesNotGuess(t *testing.T) {
 		!reflect.DeepEqual(rep.Findings[0].Addresses, doubtful) || rep.Findings[0].NextActions[0].Action != "ask_human" || f.status(id) != registry.Quarantined {
 		t.Fatalf("%+v %+v\n%s", rep, rep.Findings, log)
 	}
-	// The report says for each what stood in the way, without a value.
-	message := rep.Findings[0].Message
-	for _, want := range []string{
-		"terraform_data.late: its creation began and no end is recorded, and looking for the object gave no certain answer: the ID that its type is imported by could not be made: input is not known before the apply",
-		"terraform_data.secret: its creation began and no end is recorded, and looking for the object gave no certain answer: the ID that its type is imported by could not be made: input is sensitive",
-		"terraform_data.twin: its creation began and no end is recorded, and looking for the object gave no certain answer: the object that was found is in the state already, as terraform_data.e",
-		"terraform_data.broken: its creation began and no end is recorded, and looking for the object gave no certain answer: engine import: exit status 1;",
-		"terraform_data.both: its creation began and no end is recorded, and looking for the object gave no certain answer: engine import: exit status 1;",
-		"terraform_data.gone: its creation began and no end is recorded, and looking for the object gave no certain answer: the journal has the end of its creation, and no object was found.",
-		"terraform_data.d: its creation began and no end is recorded, and looking for the object gave no certain answer: the state has an object at the address, and its input is not the planned one;",
+	// The report says for each what stood in the way, without a value, a
+	// name of the change, or what the engine printed: the reasons are in the
+	// order of the addresses, and the log of the run has the rest.
+	const began = "its creation began and no end is recorded, and looking for the object gave no certain answer: "
+	for address, want := range map[string]string{
+		"terraform_data.late":   began + "the ID that its type is imported by could not be made: input is not known before the apply",
+		"terraform_data.secret": began + "the ID that its type is imported by could not be made: input is sensitive",
+		"terraform_data.twin":   began + "the object that was found is in the state already, at another address, which the log of this run names",
+		"terraform_data.broken": began + "the import that looks for it failed, and the log of this run says how",
+		"terraform_data.both":   began + "the import that looks for it failed, and the log of this run says how",
+		"terraform_data.gone":   began + "the journal has the end of its creation, and no object was found.",
+		"terraform_data.d":      began + "the state has an object at the address, and its input is not the planned one",
 	} {
-		if !strings.Contains(message, want) {
-			t.Errorf("the report does not say %q:\n%s", want, message)
+		if why, doubt := doubtAbout(rep, address); !doubt || !strings.HasPrefix(why, want) {
+			t.Errorf("the report says of %s: %q\n     want %q", address, why, want)
+		}
+	}
+	message := rep.Findings[0].Message
+	for _, name := range []string{"terraform_data", "AccessDenied", "is not yours", "state lock"} {
+		if strings.Contains(message, name) {
+			t.Errorf("the message has %q, which is not tfbraid's to say:\n%s", name, message)
+		}
+	}
+	for _, want := range []string{
+		"the object that was found for terraform_data.twin is in the state already, as terraform_data.e",
+		"looking for terraform_data.broken failed: engine import: exit status 1",
+		"looking for terraform_data.both failed: engine import: exit status 1",
+		"terraform_data.late is in doubt: " + began + "the ID that its type is imported by could not be made: input is not known before the apply",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("the log does not say %q:\n%s", want, log)
 		}
 	}
 	// What is known was recovered all the same, and nothing else is in the
@@ -1669,7 +1689,7 @@ func TestRecoverImportsByTheIDOfTheType(t *testing.T) {
 	if rep.Result != report.NeedsAttention || fd.Code != "IN_DOUBT" || strings.Join(fd.Addresses, " ") != "terraform_data.bad" || f.status(id) != registry.Quarantined {
 		t.Fatalf("%+v %+v\n%s", rep, rep.Findings, log)
 	}
-	if !strings.Contains(fd.Message, "terraform_data.bad: its creation began and no end is recorded.") || strings.Contains(fd.Message, "looking for") {
+	if !strings.Contains(fd.Message, "(1) its creation began and no end is recorded. Look for them") || strings.Contains(fd.Message, "looking for") {
 		t.Errorf("the report: %s", fd.Message)
 	}
 	if got := f.attribute("ok", "id"); got != "by-"+created || f.attribute("bad", "id") != "" {
@@ -1789,20 +1809,20 @@ func TestRecoverAfterARefusedPushLeavesAReplacementInDoubt(t *testing.T) {
 	if err := os.Remove(down); err != nil {
 		t.Fatal(err)
 	}
-	recovered, err := f.recover(id, 10*time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
+	recovered, log := f.recoverLogged(id)
 	fd := recovered.Findings[0]
 	if recovered.Result != report.NeedsAttention || fd.Code != "IN_DOUBT" || strings.Join(fd.Addresses, " ") != "terraform_data.d" ||
 		fd.NextActions[0].Action != "ask_human" || f.status(id) != registry.Quarantined {
 		t.Fatalf("%+v %+v", recovered, recovered.Findings)
 	}
 	// The state still has the object that is gone. The new one is known by
-	// its ID, which the finding names.
+	// its ID, which the log of the run names: an ID is what a provider or a
+	// user chose, and the finding says where it is.
 	created := createdID(t, f.c, id, "terraform_data.d")
-	if got := f.attribute("d", "id"); got != old || created == old || !strings.Contains(fd.Message, created) {
-		t.Errorf("d has ID %q, had %q, and the journal has %q: %s", got, old, created, fd.Message)
+	if got := f.attribute("d", "id"); got != old || created == old || strings.Contains(fd.Message, created) ||
+		!strings.Contains(fd.Message, "a new object exists beside the one in the state, and the log of this run has its ID") ||
+		!strings.Contains(log, "terraform_data.d: the new object "+created+" exists beside the one in the state") {
+		t.Errorf("d has ID %q, had %q, and the journal has %q: %s\n%s", got, old, created, fd.Message, log)
 	}
 	if w := f.recorded(id)["d"]; w.Outcome != "in_doubt" {
 		t.Errorf("recorded %+v", w)
@@ -2052,10 +2072,15 @@ func TestRecoverNeedsAttentionWhenItCannotPlan(t *testing.T) {
 	if got := must(json.Marshal(finding)); string(got) != string(must(json.Marshal(want))) {
 		t.Errorf("finding = %s\n     want %s", got, must(json.Marshal(want)))
 	}
-	for _, part := range []string{"could not be planned again", "the provider does not answer", "retry"} {
+	for _, part := range []string{"could not be planned again", "in the log of this run", "retry"} {
 		if !strings.Contains(finding.Message, part) {
 			t.Errorf("the message does not say %q: %s", part, finding.Message)
 		}
+	}
+	// Why the plan failed is what the engine printed: the log of the run has
+	// it, and the report does not.
+	if strings.Contains(finding.Message, "the provider does not answer") || !strings.Contains(log, "the provider does not answer") {
+		t.Errorf("what the engine printed: in the message %q, in the log:\n%s", finding.Message, log)
 	}
 	// The state was made safe all the same, and the log says how the writes
 	// went as far as the journal tells.
