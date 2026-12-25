@@ -3,12 +3,14 @@ package tx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
@@ -136,5 +138,59 @@ func TestWhatExpiresInAStepIsNotForgottenInIt(t *testing.T) {
 	// In a later step it is old enough.
 	if reg = registry.Prune(reg, now.Add(time.Second), ropt); len(reg.Txs) != 1 {
 		t.Fatalf("after a later step the registry has %d transactions, not 1", len(reg.Txs))
+	}
+}
+
+// The mark that a journal is complete says that every event of the engine is
+// in it. An engine that failed can still have a complete journal. One whose
+// output was not read to its end cannot: a start that it reported may be
+// missing, and recover must not take the silence for "not begun".
+func TestJournalIsNotCompleteWhenTheOutputWasCut(t *testing.T) {
+	ctx := context.Background()
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	now := time.Now()
+	tx := registry.Tx{
+		ID: newID(now), Kind: "change", Actor: registry.Actor{Kind: "human", Name: "x"},
+		Claims: []footprint.Claim{{Key: footprint.Addr("terraform_data.a"), Mode: footprint.Write}},
+	}
+	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		next, _, err := registry.Reserve(reg, tx, false, now, registry.DefaultOptions())
+		return next, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	opt := ApplyOptions{PlanOptions: PlanOptions{Coordinator: c, Now: func() time.Time { return now }}}
+	marks := func() (out []string) {
+		t.Helper()
+		events, err := c.Events(ctx, tx.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range events {
+			out = append(out, e.Type)
+		}
+		return out
+	}
+
+	cut := opt.journal(tx.ID, 1)
+	if err := cut.begin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cut.complete(ctx, fmt.Errorf("tofu apply: %w", errors.Join(errors.New("exit status 1"), engine.ErrOutputCut)))
+	if got := marks(); len(got) != 1 || got[0] != eventJournalBegun {
+		t.Fatalf("after an apply whose output was cut: %q", got)
+	}
+
+	failed := opt.journal(tx.ID, 1)
+	if err := failed.begin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	failed.complete(ctx, errors.New("tofu apply: exit status 1"))
+	if got := marks(); len(got) != 3 || got[2] != eventJournalComplete {
+		t.Fatalf("after an apply that failed and was read to its end: %q", got)
 	}
 }

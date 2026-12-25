@@ -261,7 +261,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		})
 		applied()
 	}
-	log.complete(context.WithoutCancel(ctx))
+	log.complete(context.WithoutCancel(ctx), applyErr)
 	crash("apply:applied")
 	if opt.died != nil {
 		opt.died()
@@ -398,7 +398,13 @@ func (j *attemptJournal) record(ctx context.Context, e engine.ApplyEvent) {
 // ended, however it ended: from then on it reports nothing and begins
 // nothing. Without the mark the journal is as good as before; recover then
 // counts a creation that has no start in it as one that may have begun.
-func (j *attemptJournal) complete(ctx context.Context) {
+//
+// Nor is there a mark if the engine's output was not read to its end
+// (engine.ErrOutputCut): a start that it reported may not have been seen.
+func (j *attemptJournal) complete(ctx context.Context, applyErr error) {
+	if errors.Is(applyErr, engine.ErrOutputCut) {
+		j.lost.Store(true)
+	}
 	if j.lost.Load() {
 		j.logf("warning: the journal of transaction %s lacks an event, so it is not marked as complete", j.id)
 		return

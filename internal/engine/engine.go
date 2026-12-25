@@ -367,17 +367,34 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 	cmd.WaitDelay = stop
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var reader *lines
 	if line != nil {
-		cmd.Stdout = io.MultiWriter(&stdout, &lines{f: line})
+		reader = &lines{f: line}
+		cmd.Stdout = io.MultiWriter(&stdout, reader)
 	}
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	// The engine has ended, but something that it started still held its
+	// output when the wait for it ran out: what it printed last may be missing.
+	cut := errors.Is(err, exec.ErrWaitDelay)
+	if reader != nil && !cut && len(bytes.TrimSpace(reader.rest)) > 0 {
+		line(reader.rest) // a last line without its line break
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
+		}
+		if cut {
+			err = errors.Join(err, ErrOutputCut)
 		}
 		return nil, newError(filepath.Base(d.binary)+" "+command, err, stdout.Bytes(), stderr.Bytes())
 	}
 	return stdout.Bytes(), nil
 }
+
+// ErrOutputCut is in the error of a command whose output was not read to its
+// end. Whoever follows the engine line by line, as an apply follows what was
+// started, then does not know that it saw everything.
+var ErrOutputCut = errors.New("the output of the engine was not read to its end")
 
 // allowedArgs are the options that the environment may add to the commands of
 // the engine (DESIGN.md 13.6). None of them changes what a plan covers, what

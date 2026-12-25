@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -42,6 +43,19 @@ func TestMain(m *testing.M) {
 		if os.Getenv(fakeEnv+"_STATUS") == "2" {
 			os.Exit(2)
 		}
+	case "noeol":
+		// Ends without a line break after its last line.
+		fmt.Print(`{"type":"apply_start","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+		os.Exit(0)
+	case "holds":
+		// Something that it started keeps its output open when it has ended.
+		child := exec.Command("sleep", "30")
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			panic(err)
+		}
+		fmt.Println(`{"type":"apply_start","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+		os.Exit(0)
 	case "slow":
 		interrupted := make(chan os.Signal, 1)
 		signal.Notify(interrupted, os.Interrupt)
@@ -462,4 +476,35 @@ func TestFind(t *testing.T) {
 			t.Errorf("Open by the path of the wrapper: %v, want the failure of the wrapper", err)
 		}
 	})
+}
+
+// A last line without a line break is a line all the same: the start of a
+// creation that is reported there must reach whoever follows the apply.
+func TestApplySeesALastLineWithoutALineBreak(t *testing.T) {
+	d := openFake(t, "noeol")
+	var seen []ApplyEvent
+	if err := d.Apply(context.Background(), "plan", func(e ApplyEvent) { seen = append(seen, e) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || seen[0].Type != "apply_start" || seen[0].Address != "x.a" {
+		t.Fatalf("events: %+v", seen)
+	}
+}
+
+// If the output of the engine is not read to its end, the error says so, for
+// those who must know whether they saw every line.
+func TestOutputThatWasCutIsSaid(t *testing.T) {
+	if _, err := exec.LookPath("sleep"); err != nil {
+		t.Skip("needs sleep")
+	}
+	d := openFake(t, "holds")
+	_, err := d.exec(context.Background(), 300*time.Millisecond, func([]byte) {}, "apply")
+	if !errors.Is(err, ErrOutputCut) {
+		t.Fatalf("the error does not say that the output was cut: %v", err)
+	}
+	// An engine that only fails is no such case.
+	d = openFake(t, "crash")
+	if _, err := d.exec(context.Background(), time.Second, func([]byte) {}, "apply"); err == nil || errors.Is(err, ErrOutputCut) {
+		t.Fatalf("a failing engine: %v", err)
+	}
 }

@@ -420,7 +420,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		applied()
 	}
 	after := context.WithoutCancel(ctx)
-	log.complete(after)
+	log.complete(after, applyErr)
 
 	written := addresses(p.found.Writes)
 	ours, readErr := os.ReadFile(p.headState)
