@@ -71,6 +71,11 @@ type journalled struct {
 	// for what it lacks (unjournalled). It says, for a report, why the object
 	// may exist all the same.
 	unseen string
+	// settled: the journal has no end of the create, and the state settles it
+	// (journalAndState): it has an object where it had none before the
+	// transaction, or another object than before at the address of a
+	// replacement. That object is the new one, and nothing is in doubt.
+	settled bool
 }
 
 // journal reads the events of an apply. A replacement shows as a delete and a
@@ -138,6 +143,18 @@ const (
 	unseenDoubt   = "its creation is recorded as in doubt, and the journal has no event of it"
 )
 
+// What a report says about a replacement in doubt at whose address the state
+// has an object, and how a person settles it.
+const (
+	stillOld     = ". The state still has the object that was to be replaced: look whether it still exists, and whether a new one exists beside it or in its place"
+	stillEarlier = ". The state has the object that an earlier attempt of the transaction left there: look whether it still exists, and whether a new one exists beside it or in its place"
+	// For a first attempt: the state settles the replacement (settledByState).
+	settleAdvice = " Where a new object has taken the place of the one in the state, you can instead put it into the state in that place " +
+		"(terraform state rm, then terraform import, with the configuration of the change) and run recover again: " +
+		"it takes a resource off this list when the state has another object there than before the transaction. " +
+		"Write the state at such an address in no other way, and delete an old object that is left over yourself."
+)
+
 // unjournalled finds the creations that the transaction planned and of which
 // the journal of its last attempt has neither a start nor an end, and returns
 // for each that may have happened all the same what stands in for the events
@@ -155,7 +172,10 @@ const (
 //
 //   - A create at an address where the state had nothing before, and has an
 //     object now, is done: that object is the one that was created, pushed by
-//     the apply or imported by an earlier run of recover.
+//     the apply or imported by an earlier run of recover. Where the state had
+//     an object before, as for a replacement, an object says nothing by
+//     itself, and the creation is listed here; journalAndState compares what
+//     the state has with what it had.
 //   - What a record says of its own stands. An outcome is there only if the
 //     last attempt lived to record it, or if no attempt planned the address
 //     again since. "not_started" is not begun. "applied" and "failed" are
@@ -202,6 +222,106 @@ func unjournalled(records []coord.Write, events []coord.Event, digests map[strin
 	return out
 }
 
+// settledByState reports whether the state settles a planned creation of
+// which the journal has no end: it has the new object at the address
+// (DESIGN.md 13.7, "The state decides first"). now is the digest of what the
+// state has there as recover finds it.
+//
+// Nobody writes an address that a transaction holds but the apply itself,
+// which pushes the state of its engine when the engine has ended, recover,
+// and a person who was told to look. So what the state has there and did not
+// have before is taken for the object that is real now.
+//
+// A create, at an address where the state had nothing before the transaction:
+// any object is one that was put there since. For a retry that needs one
+// more condition, which Recover sees to before it asks: the object must still
+// exist. A retry plans on its own state, in which it has read everything
+// again. An object that an earlier attempt created and that was deleted
+// outside since is gone from that state, and the retry plans its creation
+// anew, while the shared state keeps the old entry until something is
+// committed. So "now" is the digest of what the state has and what reading
+// again still found: an entry of an object that is gone settles nothing.
+//
+// A replacement had an object before, and the record has its digest (13.3).
+// A state that has that content still has the old object, and one that has
+// nothing says only that the old object is gone: neither says whether a new
+// one exists. Any other content is taken for the new object, except in two
+// cases, in which the replacement stays open:
+//
+//   - The transaction was retried. The digest in the record is from before
+//     the first attempt, and the state has what the attempts before the last
+//     one left, such as the marked object of a creation that failed. Nothing
+//     in the log says what the state had when the last attempt began.
+//   - A run that left the replacement in doubt recorded what the state had
+//     then, and the state still has it: nothing was written since. A digest is
+//     of the content of an object and not of its identity, so the old object,
+//     read again and written with what was read, would differ from before as
+//     a new one does. Recover therefore writes nothing at an address that it
+//     leaves in doubt (heldBack), and a record of a run that did, before that
+//     rule, is caught here.
+func settledByState(r coord.Write, now string, retried bool) bool {
+	switch {
+	case now == "":
+		return false
+	case r.Action == "create":
+		return r.BeforeDigest == ""
+	case r.Action != "replace" || retried || now == r.BeforeDigest:
+		return false
+	}
+	return !(r.Outcome == "in_doubt" && now == r.AfterDigest)
+}
+
+// journalAndState returns what is known about the written addresses of a
+// transaction whose process is gone: what its journal says (journal), with the
+// planned creations that the journal has no event of (unjournalled), and
+// without the creations that the state settles (settledByState). digests has
+// the digest of what the state has at every written address as recover finds
+// it, and retried says that the last attempt continued an earlier one.
+//
+// The state is asked only where the journal leaves a creation open: a start
+// without an end, an end that tells no ID, or no event in a journal that is
+// not known to be complete. Where the journal has the ID of the new object,
+// that ID says which object is the new one; and where the journal is complete
+// and has no event, nothing began, whatever the state has. A create without
+// any event that the state has is not listed at all (unjournalled).
+func journalAndState(records []coord.Write, events []coord.Event, digests map[string]string, retried bool) map[string]journalled {
+	known := journal(events)
+	for a, j := range unjournalled(records, events, digests) {
+		known[a] = j
+	}
+	for _, r := range records {
+		if j := known[r.Address]; j.doubt && settledByState(r, digests[r.Address], retried) {
+			known[r.Address] = journalled{started: j.started, settled: true}
+		}
+	}
+	return known
+}
+
+// heldBack returns the addresses among those left in doubt at which recover
+// writes nothing, with the digest of what the state has there: the state had
+// an object when recover began (before), and reading it again found that it
+// still exists (after).
+//
+// Recover reads such an object again like every other, and what it reads can
+// differ from the state: the object was changed outside, or the engine writes
+// it in another form under the configuration of the change, as it does for
+// create_before_destroy. Committed, that would give the address another
+// content than before the transaction with the old object still in it, and a
+// later run could not tell it from a new object that a person put there
+// (settledByState): a run that dies between its commit and its record leaves
+// no trace of having written. So the state keeps what it has until the doubt
+// is settled. An object that reading again found gone is taken out of the
+// state as before: a state without an object is told apart from both.
+func heldBack(doubt, before, after []string, digests map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, a := range doubt {
+		if slices.Contains(before, a) && slices.Contains(after, a) {
+			out[a] = digests[a]
+		}
+	}
+	return out
+}
+
 // Recover deals with a transaction whose process stopped during the apply: its
 // state is lost, and the shared state does not have what it changed. Recover
 // changes no real resource. It makes the shared state follow reality as far
@@ -219,6 +339,10 @@ func unjournalled(records []coord.Write, events []coord.Event, digests map[strin
 //     journal is known to be complete: the engine does not wait for the
 //     journal, and may have begun what the journal does not have
 //     (unjournalled).
+//   - A creation that the journal leaves open is settled when the state has
+//     its object: one where there was none before the transaction, or for a
+//     replacement another one than before (settledByState). Until then
+//     recover writes nothing at the address of a replacement (heldBack).
 //
 // Then it says in the log how each write went (DESIGN.md 13.3), and the
 // transaction becomes COMMITTED if the plan of its change has nothing left to
@@ -410,14 +534,34 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// That includes a creation of which the journal has no event and may lack
 	// one. With the state that the apply kept there is none: the file has what
 	// the apply wrote.
+	// And a creation that the journal leaves open is settled if the state has
+	// its object.
+	var digests map[string]string
 	if kept == nil {
-		digests, err := state.Digests(snapshot, key, written)
+		if digests, err = state.Digests(snapshot, key, written); err != nil {
+			return rep, err
+		}
+		// Only an object that is still there can settle anything. The state
+		// can have one that was deleted outside since an earlier attempt
+		// created it: the retry read it again in its own state, planned the
+		// creation anew, and died in it, and the shared state still has the
+		// old entry. Reading again has just found it gone. Taken for the
+		// object of the creation, it would end the doubt with nothing looked
+		// for, and the retry would create blindly.
+		stillThere, err := state.Addresses(ours())
 		if err != nil {
 			return rep, err
 		}
-		for a, j := range unjournalled(records, events, digests) {
-			known[a] = j
+		for a := range digests {
+			if !slices.Contains(stillThere, a) {
+				digests[a] = ""
+			}
 		}
+		known = journalAndState(records, events, digests, tx.Dirty)
+	}
+	actions := map[string]string{}
+	for _, r := range records {
+		actions[r.Address] = r.Action
 	}
 	look := &lookup{ctx: ctx, logf: logf, head: head, policy: policy, ours: ours, before: inState}
 	look.plan = sync.OnceValues(func() (*tfjson.Plan, error) {
@@ -428,6 +572,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return plan, err
 	})
 	var doubt, notes []string
+	// advice: the report says how a person settles a replacement.
+	advice := false
 	found := map[string]bool{}
 	for _, a := range rebuild {
 		j := known[a]
@@ -443,6 +589,10 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			return rep, err
 		}
 		switch {
+		case j.settled:
+			// The state has the new object. It counts as a create that began
+			// and ended.
+			found[a] = true
 		case j.doubt && !(j.errored && tainted):
 			switch seen, why := look.forDoubt(a, j, slices.Contains(after, a)); seen {
 			case imported:
@@ -453,6 +603,13 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			case absent:
 				found[a] = false
 			default:
+				if why == "" && actions[a] == "replace" && slices.Contains(after, a) {
+					// What to look for, and for a first attempt how the state
+					// settles it.
+					if why = stillEarlier; !tx.Dirty {
+						why, advice = stillOld, true
+					}
+				}
 				doubt = append(doubt, a)
 				notes = append(notes, a+": "+cmpOr(j.unseen, "its creation began and no end is recorded")+why)
 			}
@@ -487,7 +644,14 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 
 	crash("recover:imported")
 
-	// 3. Commit what is known now, as an apply does.
+	// 3. Commit what is known now, as an apply does. What is in doubt and has
+	// an object in the state stays as the state has it.
+	after, err := state.Addresses(ours())
+	if err != nil {
+		return rep, err
+	}
+	asFound := heldBack(doubt, inState, after, digests)
+	touched = slices.DeleteFunc(touched, func(a string) bool { _, held := asFound[a]; return held })
 	if len(touched) > 0 {
 		if err := commit(ctx, shared, tmp, snapshot, ours(), touched); err != nil {
 			return rep, fmt.Errorf("commit the recovered state: %w", err)
@@ -515,17 +679,20 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// The state is safe by now. Without this record the log would be silent
 	// about a transaction that looks finished, so a failure stops here, and
 	// recover is run again.
-	if err := opt.recordRecovered(ctx, key, tx, events, committed, left, doubt, found); err != nil {
+	if err := opt.recordRecovered(ctx, key, tx, events, committed, asFound, left, doubt, found); err != nil {
 		return rep, fmt.Errorf("the state is recovered, but how the writes of transaction %s went could not be recorded. Run recover again: %w", tx.ID, err)
 	}
 	crash("recover:recorded")
 	if len(doubt) > 0 {
+		message := "The rest is recovered and in the state. For these resources the real object may exist without the state knowing it: " +
+			strings.Join(notes, "; ") + ". Look for them, import or delete what you find, and then release the transaction."
+		if advice {
+			message += settleAdvice
+		}
 		rep.Result = report.NeedsAttention
 		rep.Transaction.Status = string(registry.Quarantined)
 		rep.Findings = []report.Finding{{
-			Code: "IN_DOUBT", Blocking: true, Addresses: doubt,
-			Message: "The rest is recovered and in the state. For these resources the real object may exist without the state knowing it: " +
-				strings.Join(notes, "; ") + ". Look for them, import or delete what you find, and then release the transaction.",
+			Code: "IN_DOUBT", Blocking: true, Addresses: doubt, Message: message,
 			NextActions: []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-release", tx.ID}}},
 		}}
 		return rep, nil
@@ -939,13 +1106,15 @@ func (l *lookup) twice(address string) string {
 
 // recordRecovered completes the records of what the transaction writes
 // (DESIGN.md 13.3) with what recover found: for each address a digest of what
-// the committed state has there, and how its write went. found says of the
-// creates without a recorded end that recover looked for whether their object
-// exists. It writes at the
+// the committed state has there, and how its write went. committed is the
+// state of recover, and asFound has the digests of the addresses at which
+// recover wrote nothing (heldBack): there the state has what it had. found
+// says of the creates without a recorded end that recover looked for, or that
+// the state settles, whether their object exists. It writes at the
 // epoch that recover took the transaction over with, so the process that lost
 // the transaction cannot replace it. A transaction without records gets none:
 // nothing knows what was there before it.
-func (opt RecoverOptions) recordRecovered(ctx context.Context, key []byte, tx registry.Tx, events []coord.Event, committed []byte, left map[string]rest, doubt []string, found map[string]bool) error {
+func (opt RecoverOptions) recordRecovered(ctx context.Context, key []byte, tx registry.Tx, events []coord.Event, committed []byte, asFound map[string]string, left map[string]rest, doubt []string, found map[string]bool) error {
 	earlier, err := opt.Coordinator.Writes(ctx, tx.ID)
 	if err != nil || len(earlier) == 0 {
 		return err
@@ -957,6 +1126,9 @@ func (opt RecoverOptions) recordRecovered(ctx context.Context, key []byte, tx re
 	after, err := state.Digests(committed, key, recorded)
 	if err != nil {
 		return err
+	}
+	for address, digest := range asFound {
+		after[address] = digest
 	}
 	return opt.Coordinator.RecordWrites(ctx, tx.ID, tx.Epoch, recovered(earlier, events, after, left, doubt, found))
 }

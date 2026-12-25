@@ -111,6 +111,12 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       records the commit ([#85](https://github.com/yusukensanta/tfbraid/issues/85))
 - [x] Recover does not take a creation for not begun on the silence of the
       journal ([#89](https://github.com/yusukensanta/tfbraid/issues/89))
+- [x] An apply of a pull request that is merged already says whether the state
+      has its change ([#97](https://github.com/yusukensanta/tfbraid/issues/97))
+- [x] Recover settles a replacement, and a creation with a start and no end,
+      by the state ([#98](https://github.com/yusukensanta/tfbraid/issues/98))
+- [ ] Recover after a retry that died, and replacements of a retry
+      ([#100](https://github.com/yusukensanta/tfbraid/issues/100))
 - [ ] Strict mode when the drift repair rate passes the threshold
       ([#23](https://github.com/yusukensanta/tfbraid/issues/23))
 - [x] Copy refreshed data source instances at commit ([#24](https://github.com/yusukensanta/tfbraid/issues/24))

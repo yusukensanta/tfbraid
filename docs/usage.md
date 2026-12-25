@@ -68,6 +68,10 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    base branch, so tfbraid keeps the reservation: any plan from the base branch
    would otherwise undo it.
 
+   Merge after the apply, not before. Once the pull request is merged, the
+   base branch has it and there is nothing left to compare it with: see
+   [a pull request that was merged before it was applied](#a-pull-request-that-was-merged-before-it-was-applied).
+
 4. **Land**, from the base branch after the merge:
 
    ```bash
@@ -407,6 +411,10 @@ provider.
 - **Land after every merge.** A transaction that is not landed blocks others.
   Land in a checkout of the base branch that has the merge, never in one of
   the pull request.
+- **Apply before the merge.** A pull request that is merged is in its base
+  branch, and nothing of it is left to apply: where the state then lacks
+  what the base branch says, an apply of it is refused with
+  `MERGED_NOT_APPLIED`.
 - **Fetch the base branch before every plan and apply.** tfbraid plans on the
   commit that `-base` stands for in your clone and does not fetch. The GitHub
   Action does it for a base such as `origin/main`.
@@ -482,6 +490,8 @@ provider.
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 3, `STALE_BASE`, next action `fetch` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
 | 3, `STALE_BASE`, next action `ask_human` | the base commit and the commit that a landing recorded have gone apart: a fetch does not help | find out which of the two is not the base branch; land the transaction again where it should have landed, or as the last way out `tfbraid recover -forget-base`. See [below](#a-base-branch-that-is-behind) |
+| 3, `MERGED_NOT_APPLIED`, next action `apply_base` | the pull request is in the base branch already, no transaction of it applied this commit, and the state lacks what the base branch says at the resources that the finding lists | `tfbraid reconcile` compares them with the real resources, and `tfbraid reconcile -apply` applies the base branch. See [below](#a-pull-request-that-was-merged-before-it-was-applied) |
+| 3, `MERGED_NOT_APPLIED`, next action `wait` or `recover` | the same, and a transaction of the pull request that has not ended holds those resources | wait until it has committed and run the command again; if it is QUARANTINED, `tfbraid recover <tx>` first |
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
@@ -620,6 +630,61 @@ finding says that the history is missing (`git fetch --unshallow`, or
 `fetch-depth: 0` for `actions/checkout`). That goes for `reconcile` and
 `rollback` as for `plan` and `apply`; `land` needs no history.
 
+### A pull request that was merged before it was applied
+
+tfbraid applies what a pull request adds to its base branch. A pull request
+that is merged adds nothing: the base branch has it. This is what an apply
+finds that runs after the merge, on a base branch that was fetched: the job
+started late, or was run again. tfbraid notices it, whether the merge was a
+merge commit, a fast-forward, a squash, or a rebase. It then goes by what it
+knows of the pull request (`-pr`), and where that says nothing, by the state:
+
+- **A transaction of the pull request applied this commit**, and is
+  COMMITTED or has landed. Nothing is left to do: the result is `ok`, and a
+  line of the log names the transaction. An apply with the digest that this
+  transaction applied ends `ok` as well.
+- **A transaction of the pull request is PARTIAL.** It is continued and
+  applies what is left, as [after a failed apply](#after-a-failed-apply).
+- **Otherwise tfbraid plans the base branch** on the state, as it does for
+  every change, and looks at what that plan would change.
+  - Nothing: the state has what the base branch says. The result is `ok`
+    with nothing to apply, and the log says so. This is the pull request
+    that changed no resource of this root module, and the one that was
+    applied by other means.
+  - Something: the change is merged and the state lacks it. `apply` ends
+    with exit code 3 and the finding `MERGED_NOT_APPLIED`
+    ([example](spec/examples/merged-not-applied.json)), with a digest or
+    without, and has reserved and applied nothing. `plan` has the same
+    finding as a note and ends with 0. The finding lists the resources.
+
+What to do about `MERGED_NOT_APPLIED` is its next action:
+
+- `apply_base`: the base branch is what has to be applied, in a checkout of
+  it:
+
+  ```bash
+  tfbraid reconcile                 # compares with the real resources; CONFIG_DRIFT
+  tfbraid reconcile -apply          # plans the repair; see "Applying the base branch"
+  ```
+
+  If the pull request has a transaction that applied an earlier commit of it
+  and is not landed, land it first: it holds what it wrote.
+- `wait`: another apply of the pull request has reserved these resources and
+  has not committed. The finding names its transaction. Run the command again
+  when it is done.
+- `recover`: that transaction is QUARANTINED, because its apply was cut off.
+  Run `tfbraid recover <tx>` as [after a job that died](#a-job-that-died),
+  then the command again.
+
+Approving another digest or applying the pull request again does not help:
+there is nothing of it left to plan.
+
+The resources that the finding lists are those where the state is not as the
+base branch says. tfbraid cannot tell whose they are: they are of this pull
+request, or of another one that was merged without being applied. What a
+pull request holds that is applied and not merged yet is not listed, and
+stays with that one.
+
 ### Changes that wait on the base branch
 
 A commit on the base branch that nobody applied yet is not the change of a
@@ -747,14 +812,56 @@ object is there, by its name or its tags:
 Then `tfbraid recover -release <tx>`, and apply the pull request again: it
 creates what is missing, as a new transaction. Instead of the release you can
 run `tfbraid recover <tx>` again after an import: a resource that was to be
-created where the state had nothing, that had no event in the log, and that
-the state now has, is no longer listed. A resource that was to be replaced
-stays listed whatever the state has, because the state had an object there
-before as well: for those the release is the way. When none
+created where the state had nothing, whose creation has no recorded end, and
+that the state now has, is no longer listed, whether the log has the start
+of its creation or no event of it. When none
 is left, the transaction ends as after any recover, COMMITTED or PARTIAL, and
 a PARTIAL one is finished by applying the pull request again. Rules with
 `natural_key` and `import_id` for the types that you create often spare you
 the looking: recover then does it.
+
+A resource that was to be replaced had an object in the state before the
+transaction as well, so an object there says nothing by itself. Recover
+compares what the state has with what it had before the transaction: the log
+keeps a digest of that. As long as the state has the old object, the resource
+is listed, and the report says so; recover writes nothing at its address
+meanwhile. Look in the cloud for the old object and for a new one:
+
+- Only the old one is there: nothing was replaced. Leave the state as it is.
+- A new one is there, and the old one is gone: put the new one into the state
+  in the place of the old one. With the configuration of the pull request
+  checked out, `terraform state rm <address>` and then `terraform import
+  <address> <id>`.
+- Both are there, as they can be with `create_before_destroy`: delete the new
+  one and leave the state as it is, or put the new one into the state as
+  above and delete the old one yourself. The state no longer knows the old
+  one then, and nothing else will delete it.
+- Neither is there: take the old one out of the state, with `terraform state
+  rm <address>`.
+
+Then run `tfbraid recover <tx>` again. A replacement is no longer listed once
+the state has another object at its address than before the transaction, and
+the transaction goes on as above. Where the state still has the old object,
+or none, the resource stays listed however often recover runs: tfbraid cannot
+know that no new object exists, unless the rule of the type lets it look.
+`tfbraid recover -release <tx>` and a new apply are the way on then. Three
+things to know:
+
+- Do not refresh or apply around tfbraid while a transaction is QUARANTINED,
+  and write the state at such an address in no other way than these. Recover
+  takes a change of the state there for your word about what is real: any
+  other content than before the transaction is the new object to it, and it
+  cannot tell a new object from the old one written again. `terraform
+  refresh` and `terraform apply -refresh-only` write the old object again,
+  with what they read and in the form of the configuration that is checked
+  out. Recover would take it for the new one, and applying the pull request
+  again would then create one more.
+- If the transaction had been applied before, as a retry of a PARTIAL one
+  has, the state settles no replacement: the log does not say what the state
+  had when the last apply began. The resource stays listed, and the release
+  is the way on.
+- Where the log has the ID of the new object, the report names it, and the
+  replacement is settled when the state has the object with that ID.
 
 `tfbraid recover -show <tx>` reads the log and changes nothing. It says how
 many resources have a start in the log, whether the log is known to be
@@ -1274,11 +1381,17 @@ after the other again, which is what tfbraid is there to avoid.
 Apply before the merge, and do not merge while the apply of the pull request
 runs or waits. tfbraid compares the pull request with the base branch, and the
 action fetches that branch first. A pull request that is merged already is in
-its base: with `auto-approve` the apply then finds nothing to apply and ends
-with success, and the change is in no resource. With a `digest` it is refused
-as changed. If a change was merged before it was applied, `reconcile` reports
-it as a difference of the configuration, and `reconcile` with `apply-base`
-applies it.
+its base, and nothing of it is left to apply. If a transaction of the pull
+request applied it, or the state has what the base branch says all the same,
+the job ends with success and says so in its log (with a `digest` and no
+transaction that applied it, it is told that the plan changed, as for any plan
+that is not the approved one). If the state lacks it, the
+apply fails with exit code 3 and `MERGED_NOT_APPLIED`, with `auto-approve`
+and with a `digest` alike, and a plan carries the same finding as a note: the
+change is merged and in no resource. `reconcile` then reports it as a
+difference of the configuration, and `reconcile` with `apply-base` applies
+it. See
+[a pull request that was merged before it was applied](#a-pull-request-that-was-merged-before-it-was-applied).
 
 Land when a pull request is merged:
 

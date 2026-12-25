@@ -8,10 +8,10 @@ This document describes the design, and not all of it is built. As of December
 | Part | Sections | Status |
 |---|---|---|
 | Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. Not built: the cache of the base plan. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. Not followed: the `depends_on` of a module call |
-| Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. Not built: a fetch inside tfbraid, and `land` checking that the commit has the change |
+| Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. Not built: a fetch inside tfbraid, and `land` checking that the commit has the change. A plan or apply of a head that the base has already asks the log and then the plan of the base, and answers `MERGED_NOT_APPLIED` where the state lacks what the base branch says (13.1) |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
 | Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
-| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 49 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one |
+| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 49 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, a replacement on a first attempt only; recover writes nothing at an address that it leaves in doubt while the object there still exists. Not built: a digest of what identifies an object, and the state at the start of each attempt of a retry |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`. `export` prints numbers and no report |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
@@ -688,6 +688,132 @@ text merge conflict is reported with `rebase` as the next action. "Current" is
 the base commit that passed the check above: on an older one, the merge would
 be with a base branch that other changes have left behind.
 
+**A head that the base has already.** The change of a pull request is what
+that merge adds to the base branch. If the merge changes no file, there is
+nothing to compare: base and head are one configuration, their plans are
+equal, and Δ is empty, whether the change is in a resource or not. That is
+what a plan or an apply of a pull request finds that runs after the merge,
+because the base branch that it fetched has the merge. Taken for a plan
+without changes, it would end `ok` with nothing to apply while the change is
+merged and in no resource.
+- **How it is told.** The files that differ between the base commit and the
+  merged tree are listed for every plan, and here the list is empty. No
+  further call of git is needed, and it covers both ways into a base branch:
+  the base commit contains the head commit, after a merge commit or a
+  fast-forward, and the merge of an ancestor is the tree of the base; or the
+  base branch has other commits that make the same change, after a squash or
+  a rebase. No message of a commit and no name of a branch is read. One call
+  (`git merge-base --is-ancestor`) tells the two apart for the wording of a
+  finding, and decides nothing.
+- **For which plans.** `plan` and `apply` of a change. Not the repair of
+  reconcile, which plans the base branch against itself on purpose (13.9),
+  and not a rollback, whose commits are made for its plan (13.8).
+- **The log is asked first**: the transactions of the pull request (`-pr`)
+  and the one that an apply was told to continue (`-tx`), in the registry. A
+  transaction of the pull request that has not ended goes before one that
+  has: where there is one, cases 2 and 3 below decide, whatever an earlier
+  transaction applied.
+  If none of those decides and the registry has forgotten transactions, the
+  history of the last 30 days is read, as for `land -pr` (13.2,
+  "Forgetting"). The registry is read as the next reservation will see it: a
+  RESERVED transaction whose lease ran out has given up and counts for
+  nothing, and one that had begun and fell silent is QUARANTINED (13.2,
+  "Leases"). A line of the log says what was found.
+  1. *A transaction is the record that this head was applied.* It is of kind
+     `change`; it is COMMITTED, or LANDED after it was COMMITTED, which its
+     commit position says (a transaction that landed while PARTIAL, or that
+     `recover -release` ended, has none: 13.7, "Landing"); its head commit is
+     this one; and no rollback of it is known, other than one that gave up
+     before it began. Then nothing is left to do. The plan goes on and finds
+     nothing, and the result is `ok`. An apply with `-digest` is not told
+     `PLAN_CHANGED` if the digest is the one that this transaction applied:
+     the plan that was approved is applied, and nothing is applied on this
+     approval. With another digest it is told so as before.
+  2. *A transaction is PARTIAL.* The merge changes nothing about it: the plan
+     is its retry, of what its earlier attempt wrote or was about to write
+     (13.7, "Retry"), now from the base branch.
+  3. *Otherwise the log leaves it open*, and the state is asked, below. That
+     is the case without a transaction of the pull request, with one that is
+     no such record, with one that is RESERVED, APPLYING, APPLIED, or
+     QUARANTINED, and where no pull request was named or there is no
+     coordinator.
+- **Then the state is asked**, by the plan of the base commit on the state,
+  without refresh, which step 1 below makes for every change. With such a
+  head it is the plan of the head as well, and it changes nothing exactly if
+  the state has all that the base branch says. A missing record alone decides
+  nothing: a pull request that changes no resource of this root module, such
+  as one that edits a text file or another root module, and one whose change
+  was applied by other means, have none and nothing left to apply.
+  - *It changes nothing.* The result is `ok` with nothing to apply, and a
+    line of the log says that the state has what the base branch says. No
+    finding. An apply with `-digest` is the exception: with no transaction as
+    the record there is no digest that was applied, the plan of nothing has
+    another digest than the one that was approved, and the answer is
+    `PLAN_CHANGED` as for any plan that changed.
+  - *It changes resources*: the finding `MERGED_NOT_APPLIED`, with their
+    addresses and no values. They can be of this pull request or of another
+    one that was merged without being applied; nothing tells them apart, and
+    the message says so. The next action is `apply_base` with
+    `tfbraid reconcile -apply` (13.9). The message also says what the
+    nearest transaction of the pull request lacks, if there is one: it
+    applied another commit, landed without a commit of its own, or was
+    rolled back. A resource that such a transaction still holds is listed,
+    too; the repair can apply it once that transaction has landed.
+  - *A transaction of the pull request that has not ended holds them*
+    (RESERVED, APPLYING, APPLIED, QUARANTINED; holding is what a reservation
+    of the address would be refused for). `apply_base` would be wrong: the
+    repair would meet that reservation. The finding has the same code, lists
+    the transaction in `conflicts_with`, and its next action is `wait` with
+    the transaction in `after_tx`, or `recover` with its command for a
+    QUARANTINED one. The same code was chosen because it is the same fact,
+    merged and not in the state, and the next action tells the cases apart,
+    as for `STALE_BASE`. The conflict codes do not fit: this plan claims
+    nothing that could conflict. Resources that this transaction does not
+    hold get the finding with `apply_base` beside it.
+  - *The change of another pull request holds, for writing, a resource that
+    the base plan changes.* That is the common state of a change that is
+    applied and not merged yet: the state is ahead of the base branch there,
+    and the base plan would undo it. It is left to that transaction, as
+    reconcile leaves it (13.9, `NOT_SETTLED`), counts for nothing here, and
+    a line of the log gives the number. Only that: a transaction that reads
+    the resource does not have the state ahead there; a rollback or a repair
+    is no change that waits for a merge; and a reservation whose lease ran
+    out holds nothing. A resource that only those claim gets the finding.
+  - `apply` with such a finding is `blocked` (exit code 3). Nothing is
+    reserved or applied, and the report has no writes, no footprint, and no
+    transaction. With `-digest` as well: the finding comes in place of
+    `PLAN_CHANGED`, whose next action, to approve the new digest, would lead
+    to an apply of nothing that ends `ok`.
+  - `plan` gets the findings as notes, and the result stays `ok`: a plan
+    changes nothing, and a job that plans after the merge must not begin to
+    fail. Its comment does not say "No changes to apply".
+  - The check of the base commit comes before all of this and refuses as
+    always (`STALE_BASE`). A base plan that fails is the error of the
+    command, as for any plan.
+- Limits:
+  - The plan of the base branch is made without reading the real resources.
+    A change that was made by other means and is not in the state is listed;
+    `reconcile` reads the resources and repairs the state first.
+  - What the base branch has beyond this pull request and nobody applied is
+    listed with it (13.1, step 4 calls it `pending`). In a repository where
+    the base branch is ahead of its resources for long, every apply after a
+    merge is refused until the base branch is applied.
+  - A resource that this pull request changed and that a transaction of
+    another pull request holds is left to that one, although the two may
+    want different things of it.
+  - The retry of a PARTIAL transaction applies what was planned for the head
+    of its earlier attempt. What the pull request got since is in the base
+    branch and not in the retry, and the result is `ok`. A line of the log
+    warns where the heads differ; `reconcile` finds the rest.
+  - A transaction of the pull request whose retry reserved and died before
+    it began, and whose lease ran out, is PARTIAL for the next reservation
+    and RESERVED in the registry until then. The plan does not continue it,
+    and the finding says to wait: any reservation, of any change, ends that
+    attempt, and the next apply of the pull request goes on with it.
+- tfbraid does not fetch for this either. In a clone whose base is from
+  before the merge, the pull request is compared with that base and applied
+  as before the merge, unless the base is refused for a landing (above).
+
 **Writes.**
 1. In a private workspace, plan base and head with `-refresh=false`. The base
    plan is cached by commit and log position and shared by all PRs.
@@ -999,6 +1125,13 @@ releases the reservation either way (13.7, "Landing"). tfbraid merges the PR rig
 commit if permitted. `apply_on: merge` applies from the base branch instead, and
 landing directly follows commit.
 
+So the apply comes before the merge. A pull request that is merged first is
+in its base branch, and an apply of it has nothing to compare. Unless a
+transaction of the pull request applied that head, the plan of the base
+branch decides: where the state lacks what the base branch says, the apply is
+`blocked` with `MERGED_NOT_APPLIED`, and `reconcile -apply` is what applies
+the base branch (13.1, "A head that the base has already").
+
 ### 13.3 Transaction log schema
 [internal/coord/sqlite/schema.sql](../internal/coord/sqlite/schema.sql) is the
 normative schema. Its principles:
@@ -1094,7 +1227,9 @@ it is.
 **After a crash.** A process that dies during the apply leaves the rows without
 an outcome. `recover` (13.7) stores the list again, after it has committed what
 it found and before the transaction can end. The before-digests stay. Each
-after-digest is that of the state that recover committed, and each outcome
+after-digest is that of the state that recover committed, which at an address
+that recover left in doubt and did not write (13.7, "The state decides
+first") is what the state had there. Each outcome
 comes from the journal and from a plan of the written addresses that recover
 makes once it has read the real objects again:
 - `applied` if that plan has nothing left to do at the address, or the journal
@@ -1118,7 +1253,12 @@ replacement whose delete ran, which is one half of a replacement. The journal
 itself keeps what it has. The state stands in for the journal in the same
 way: an object at the address of a create where the state had nothing before
 the transaction counts as a create that began and ended, whether the journal
-has its events or not.
+has its events or not. So does the object of a replacement that the state
+settles (13.7, "The state decides first"): it stands for the create of the
+replacement. Nothing stands for its destroy but the journal. With the end of
+the destroy in the journal the outcome is `applied`; without it, it is
+`failed`, one half of a replacement, unless the plan has nothing left to do at
+the address: nothing says what became of the old object.
 
 Recover never says less than the record already does. The journal can lack
 events that the apply itself saw, and the apply may have lived to store its
@@ -2125,7 +2265,10 @@ objects again and imports them, and an import only reads. In a private
 workspace with the configuration that was applied, it reads the written
 instances that the state knows again, which covers updates and deletes whether
 they finished or not; imports each object whose creation ended; and commits
-the result like an apply. A creation without a recorded end that recover
+the result like an apply, except at an address that it leaves in doubt while
+the object that the state has there still exists: there it writes nothing
+("The state decides first", below). A creation without a recorded end that
+recover
 cannot settle, a planned creation without any event in a journal that is not
 known to be complete, or an import that the provider refuses, is IN_DOUBT: the
 transaction stays QUARANTINED and a person decides. Otherwise it becomes
@@ -2153,7 +2296,10 @@ cannot lead to another object of the type; for a type that is imported by
 something else the import fails, and the object is IN_DOUBT.
 
 **A creation without a recorded end** may have left an object, and nothing
-knows its ID. Recover looks for it if the rule of the type has both a
+knows its ID. The state decides first, as for a creation without an event
+(below): an object at an address where the state had none before the
+transaction is the one that was created, and nothing is looked for. Otherwise
+recover looks for it if the rule of the type has both a
 `natural_key` and an `import_id`: the first says that at most one object has
 these values, the second how to find it. It fills in the template from the
 planned values and tries the import in the private workspace.
@@ -2179,22 +2325,23 @@ These stay IN_DOUBT:
 - A template that cannot be filled in (13.4), a plan that cannot be made or
   that does not create the resource, and an import that fails for any other
   reason.
-- A creation that was reported as failed, unless the state has its object,
-  marked. Such an object can be incomplete. The engine marks it for
-  replacement in its own state, and an import would bring it back without the
-  mark.
+- A creation that was reported as failed, unless the state has its object:
+  marked, as the apply pushed it, or put there since. Such an object can be
+  incomplete. The engine marks it for replacement in its own state, and an
+  import by recover would bring it back without the mark.
 - An end in the journal that tells no ID, for an object that is then not
   found. The journal says that it exists, so recover is looking in the wrong
   place, such as another account or region.
 - An object that is found and whose `id` the state already has at another
   address of the same type. It existed before the create and belongs there.
   It was imported into the private state only, and is not committed.
-- An address at which the state has an object, unless every part of that
-  object's natural key has the planned value. Then it is the object of that
-  name, and nothing is in doubt: this is how a second run of recover finds
-  what the first one imported, and how a replacement is settled for a type
-  whose ID is its name. An old object that waits for its replacement has
-  another name and stays in doubt.
+- An address at which the state had an object before the transaction and
+  still has one, as that of a replacement, unless the state settles it ("The
+  state decides first", below) or every part of that object's natural key has
+  the planned value. Then it is the object of that name, and nothing is in
+  doubt: this is how a replacement is settled for a type whose ID is its
+  name. An old object that waits for its replacement has another name and
+  stays in doubt, until the state has another object in its place.
 
 **A creation without an event.** The journal is written beside the engine,
 which does not wait for it, and an event that the log refuses is only a
@@ -2236,9 +2383,83 @@ recover does not take it for "not begun".
 - *The state decides first.* If the state had nothing at the address before
   the transaction and has an object there now, that object is the one that
   was created: the apply pushed it before it died, an earlier run of recover
-  imported it, or a person did. Nothing is in doubt then. For a replacement,
-  and for an address at which the state had an object before, an object in
-  the state says nothing, and the rules above hold whatever the state has.
+  imported it, or a person did. Nothing is in doubt then. That holds for
+  every creation that the journal leaves open: without an event in a journal
+  that is not known to be complete, with a start and no end, and with an end
+  that tells no ID. It holds for a retried transaction as for a first
+  attempt, with one condition that matters for a retry: the object must
+  still exist when recover has read the state again. A retry plans on its
+  own state, in which it has read everything again. An object that an
+  earlier attempt created and that was deleted outside since is gone from
+  that state, the retry plans its creation anew, and the shared state keeps
+  the old entry until something is committed. That entry settles nothing:
+  reading again finds the object gone, takes it out, and the creation that
+  the retry began is in doubt. An object that is still there was put there
+  by an attempt, by recover, or by a person. One case is left
+  out, on the safe side. A retry that finds the object in the state plans the
+  address as an update, and the row says so from then on. If that retry dies
+  as well, the start that the first attempt left in the journal still reads
+  as a creation without an end, the row is no creation any more, and the
+  address is IN_DOUBT again until the transaction is released. Not built:
+  taking the creations that are open from the journal of the last attempt
+  only.
+
+  At an address at which the state had an object before, an object in the
+  state says nothing by itself. For a replacement, recover compares what the
+  state has with the
+  digest from before the transaction, which the row of `tx_writes` keeps
+  (13.3). This holds for every replacement whose creation the journal leaves
+  open: without an event in a journal that is not known to be complete, with
+  a start and no end, and with an end that tells no ID.
+  - *Another content than before:* the state has the new object. Nobody
+    writes an address that a transaction holds but the apply itself, which
+    pushes the state of its engine once the engine has ended; recover; and a
+    person who was told to look, and who puts the object that is real now in
+    the place of the old one (`terraform state rm`, then `terraform import`).
+    Reconciliation leaves such an address alone (13.9). Nothing is in doubt
+    then, and the object counts as the create of the replacement (13.3).
+  - *The content from before:* the state still has the old object. Whether
+    a new one exists beside it, as it can with `create_before_destroy`, or
+    in its place while the state does not know that the old one is gone,
+    nobody knows. It stays IN_DOUBT, by the rules above, and the report says
+    what to look for.
+  - *Nothing:* the old object is gone: reading it again found none, or a
+    person took it out of the state. That says nothing about the new one,
+    which is in doubt like any creation without an event at an address
+    without an object: looked for by its natural key, or IN_DOUBT.
+
+  Two things keep "another content" from meaning less than "another
+  object". A digest is of the content of an object and not of its identity
+  (13.3), so the old object, written again with other attributes, would
+  differ from before as a new one does.
+  - *Recover writes nothing where it leaves doubt.* It reads the object at
+    such an address again like every other, and what it reads can differ
+    from the state: the object was changed outside, or the engine writes it
+    in another form under the configuration of the change, as it does for
+    `create_before_destroy`. Committed, that would be another content with
+    the old object in it, and a run that dies between its commit and its
+    record leaves no trace of having written. So at an address that recover
+    leaves in doubt, of whatever kind, the state keeps what it has as long as
+    reading again finds that the object still exists, and the after-digest in
+    the log is the one of what the state has. What was read is committed by
+    the run that settles the doubt. An object that reading again found gone
+    is taken out of the state as before. A row that an earlier tfbraid
+    recorded as `in_doubt` after it had committed what it read is not taken
+    for news either: the state then has the after-digest of that row.
+  - *Only a first attempt.* The before-digest of a retried transaction is
+    from before its first attempt (13.3), and the state has what the
+    attempts before the last one left, such as the marked object of a
+    creation that failed, which the retry replaces. Nothing in the log says
+    what the state had when the last attempt began. So for a transaction
+    that was retried, the state settles no replacement: it stays IN_DOUBT
+    whatever the state has, and `recover -release` is the way on. Whether
+    an attempt continued an earlier one is in the registry (13.2).
+
+  A journal that is known to be complete and has no event of a replacement
+  says that it was not begun, whatever the state has. And where the journal
+  has the end of the creation with its ID, that ID says which object is the
+  new one: the address is in doubt while the state has an object with
+  another ID, and settled when it has the one with that ID.
 - *What the apply recorded stands in for the events.* An apply that lived to
   store its outcomes knew more than a journal that lacks events: it saw every
   event of its engine, unless the output of the engine was cut, and then it
@@ -2294,6 +2515,33 @@ What this relies on, and where it ends:
   so the report has only the command and its status.
 - The answer is not written to the journal. A later run of recover asks
   again.
+- Whoever writes the state at an address that a transaction holds in doubt
+  is believed to have put there what is real ("The state decides first"): a
+  change of the state at such an address while its transaction is
+  QUARANTINED is taken for the word of a person. So nobody refreshes or
+  applies around tfbraid while a transaction is QUARANTINED.
+  Recover does not check it, and cannot: without the state that the apply
+  kept, it has no snapshot to compare with, only the digest from before, and
+  the import that a person is told to make is itself such a change.
+  Someone who reads the old object of a replacement again outside tfbraid
+  and writes the result, with `terraform apply -refresh-only` or `terraform
+  refresh`, gives the address another content with the old object in it, by
+  a changed attribute or only by the form in which the engine writes it.
+  Recover then takes the old object for the new one. The plan still replaces
+  it, and the retry creates an object: a second one, if the apply that died
+  had created one beside the old. The same holds for a recover by a tfbraid
+  from before it left such addresses alone, if it was killed between its
+  commit and its record: it wrote what it read and recorded nothing. A
+  digest of what identifies an object, stored with the digest of its
+  content, would tell the two apart; it is not built, and the engines have
+  no attribute that identifies the object of every type.
+- An apply pushes the state of its engine when the engine has ended, and its
+  plan may have read the old object of a replacement again (13.1 step 5). If
+  the engine failed before it began the replacement, the process dies between
+  that push and its record, and the journal lacks an event, the state has
+  another content than before and the old object. Nothing is hidden then:
+  the state is the one of the engine. But recover records one half of a
+  replacement where nothing was begun, and the retry replaces the object.
 - The journal is believed for what it has, and for what it lacks only when
   it says that it is complete ("A creation without an event", above). That
   mark is believed: it is written when the engine has ended, and an engine
@@ -2404,8 +2652,9 @@ doubt, and then releases; `recover -show` only reads.
 |---|---|---|
 | Crash before APPLYING | lease expiry | released automatically |
 | Crash during apply | lease expiry | QUARANTINED; `recover` reads the written instances again, imports what was created, commits, then records how each write went |
-| Create started, no result journalled | `recover` | Looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
+| Create started, no result journalled | `recover` | Settled if the state has an object where it had none before the transaction. Otherwise looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
 | Create planned, no event journalled | `recover` | Not begun if the journal of the attempt has `journal_complete`. Otherwise, as after a kill while the engine ran or an event that the log refused: handled like a create that started, so looked for or IN_DOUBT. A create that the apply itself recorded as `applied` and that the state lacks: the same |
+| Replacement, no end of its creation journalled | `recover` | IN_DOUBT while the state has the object from before the transaction, or none and no natural key to look by; recover writes nothing at the address meanwhile. Settled when the state has another object there than before, for a first attempt. A retried transaction: IN_DOUBT until it is released |
 | `journal_begun` not stored | the apply | nothing is applied; the reservation is given up |
 | Provider error | exit status | PARTIAL; retry, which keeps what the first attempt wrote, or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
@@ -2968,6 +3217,23 @@ action carries, `tfbraid recover -forget-base`, is the last way out and not
 for an agent to run by itself. The same code with `blocking` false is the
 note of that command.
 
+`MERGED_NOT_APPLIED` is the answer of `plan` and `apply` to a head commit
+that the base branch has already, as after the merge of its pull request,
+when no transaction of the pull request is a record that this head was
+applied and the plan of the base branch changes resources: the state does
+not have them as the base branch says (13.1, "A head that the base has
+already"). The finding lists their addresses. From `apply` it is `blocked`,
+exit code 3, with or without `-digest`, and nothing was reserved or applied.
+From `plan` it is a note and the result is `ok`. The next action says which
+case it is. `apply_base`, with the command `tfbraid reconcile -apply`, which
+runs in a checkout of the base branch: nothing that the change must wait for
+holds the resources. `wait`, with a transaction in `after_tx` and in
+`conflicts_with`: a transaction of the pull request holds them and has not
+committed; run the command again when it has. `recover`, with its command:
+that transaction is QUARANTINED. Approving a new digest or applying the pull
+request again does not help in any of them, so the code is not
+`PLAN_CHANGED`.
+
 A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
 changed and the plan was made from what they are; and the reason of a `blocked`
@@ -2986,6 +3252,7 @@ Every command but `export` takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
 (examples: [blocked](spec/examples/blocked.json),
 [a stale base](spec/examples/stale-base.json),
+[a merged pull request](spec/examples/merged-not-applied.json),
 [reconcile](spec/examples/reconcile.json),
 [reconcile -apply](spec/examples/reconcile-apply.json),
 [rollback](spec/examples/rollback.json)). A blocked report names the

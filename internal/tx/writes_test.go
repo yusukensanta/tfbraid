@@ -244,6 +244,15 @@ func TestRecoveredWritesWithoutEvents(t *testing.T) {
 		{"not found without a start, and no plan", record("create", "", ""), nil, "", nil, nil, absent, "not_started"},
 		{"the create of a replacement, found without its start", record("replace", "x0", ""), half, "x1", some, nil, found, "applied"},
 		{"the create of a replacement, not found, after its delete", record("replace", "x0", ""), half, "", some, nil, absent, "failed"},
+		// A replacement that the state settles: it has another object at the
+		// address than before the transaction, which stands for the create.
+		// Nothing stands for the destroy but the journal.
+		{"a replacement that the state settles, after its delete", record("replace", "x0", ""), half, "x1", some, nil, found, "applied"},
+		{"a replacement that the state settles, with a start of its create", record("replace", "x0", ""), append(slices.Clone(half), e("apply_start", "t.x")), "x1", some, nil, found, "applied"},
+		{"a replacement that the state settles, without an event", record("replace", "x0", ""), nil, "x1", some, nil, found, "failed"},
+		{"a replacement that the state settles, without an event, and nothing is left", record("replace", "x0", ""), nil, "x1", none, nil, found, "applied"},
+		{"a replacement that the state settles after it was in doubt", record("replace", "x0", "in_doubt"), half, "x1", some, nil, found, "applied"},
+		{"a replacement that stays in doubt", record("replace", "x0", "in_doubt"), half, "x0", some, []string{"t.x"}, nil, "in_doubt"},
 		// No event, and nobody looked: the journal is known to be complete.
 		{"not begun", record("create", "", ""), nil, "", some, nil, nil, "not_started"},
 		// No event, and the state has an object where there was none: the
@@ -251,6 +260,9 @@ func TestRecoveredWritesWithoutEvents(t *testing.T) {
 		{"in the state without an event", record("create", "", ""), nil, "x1", some, nil, nil, "applied"},
 		{"in the state after it was in doubt", record("create", "", "in_doubt"), nil, "x1", some, nil, nil, "applied"},
 		{"in the state with a start and no end, and left to a person", record("create", "", ""), half[:1], "x1", some, []string{"t.x"}, nil, "in_doubt"},
+		// The state settles a create with a start and no end as well.
+		{"in the state with a start and no end", record("create", "", ""), half[:1], "x1", some, nil, found, "applied"},
+		{"in the state with a start and no end, after it was in doubt", record("create", "", "in_doubt"), half[:1], "x1", some, nil, found, "applied"},
 		// That is no rule for an address that had an object before.
 		{"an update in the state without an event", record("update", "x0", ""), nil, "x1", some, nil, nil, "not_started"},
 		// What the apply itself recorded is not replaced by "not_started" on
