@@ -688,6 +688,99 @@ text merge conflict is reported with `rebase` as the next action. "Current" is
 the base commit that passed the check above: on an older one, the merge would
 be with a base branch that other changes have left behind.
 
+**A head that the base has already.** The change of a pull request is what
+that merge adds to the base branch. If the merge changes no file, there is
+nothing to compare: base and head are one configuration, their plans are
+equal, and Δ is empty, whether the change is in a resource or not. That is
+what a plan or an apply of a pull request finds that runs after the merge,
+because the base branch that it fetched has the merge. Taken for a plan
+without changes, it would end `ok` with nothing to apply while the change is
+merged and in no resource.
+- **How it is told.** The files that differ between the base commit and the
+  merged tree are listed for every plan, and here the list is empty. No
+  further call of git is needed, and it covers both ways into a base branch:
+  the base commit contains the head commit, after a merge commit or a
+  fast-forward, and the merge of an ancestor is the tree of the base; or the
+  base branch has other commits that make the same change, after a squash or
+  a rebase. No message of a commit and no name of a branch is read. One call
+  (`git merge-base --is-ancestor`) tells the two apart for the wording of
+  the message, and decides nothing.
+- **For which plans.** `plan` and `apply` of a change. Not the repair of
+  reconcile, which plans the base branch against itself on purpose (13.9),
+  and not a rollback, whose commits are made for its plan (13.8).
+- **What it means is asked of the log**: of the transactions of the pull
+  request (`-pr`) and of the one that an apply was told to continue (`-tx`),
+  in the registry. If none of those decides and the registry has forgotten
+  transactions, the history of the last 30 days is read, as for `land -pr`
+  (13.2, "Forgetting"). The registry is read as the next reservation will
+  see it: a RESERVED transaction whose lease ran out has given up and counts
+  for nothing, and one that had begun and fell silent is QUARANTINED (13.2,
+  "Leases").
+  1. *One has not ended* (PARTIAL, RESERVED, APPLYING, APPLIED, QUARANTINED).
+     The merge changes nothing about it, and the plan goes on as before. The
+     retry of a PARTIAL transaction plans what its earlier attempt wrote or
+     was about to write (13.7, "Retry"), now from the base branch. Beside a
+     transaction in one of the other statuses nothing is planned: the report
+     is `ok` and has no writes. A line of the log names the transaction and
+     its status, and for a QUARANTINED one `recover`.
+  2. *One is the record that this head was applied.* It is of kind `change`;
+     it is COMMITTED, or LANDED after it was COMMITTED, which its commit
+     position says (a transaction that landed while PARTIAL, or that
+     `recover -release` ended, has none: 13.7, "Landing"); its head commit is
+     this one; and no rollback of it is known, other than one that gave up
+     before it began.
+     Then nothing is left to do. The plan goes on and finds nothing, the
+     result is `ok`, and a line of the log names the transaction. An apply
+     with `-digest` is not told `PLAN_CHANGED` if the digest is the one that
+     this transaction applied: the plan that was approved is applied, and
+     nothing is applied on this approval. With another digest it is told so
+     as before.
+  3. *Otherwise* the change is merged, and nothing says that it was applied:
+     the finding `MERGED_NOT_APPLIED`. Also where no pull request was named,
+     or there is no coordinator.
+     - `apply` is `blocked` (exit code 3) before anything is planned or
+       reserved, and the report has no writes, no footprint, and no
+       transaction. With `-digest` as well: the finding comes in place of
+       `PLAN_CHANGED`, whose next action, to approve the new digest, would
+       lead to an apply of nothing that ends `ok`.
+     - `plan` gets the finding as a note, and the result stays `ok`: a plan
+       changes nothing, and a job that plans after the merge must not begin
+       to fail. Its comment does not say "No changes to apply".
+     - The next action is `apply_base` with `tfbraid reconcile -apply`
+       (13.9). The message says that nothing is to be done if the change was
+       applied by other means, that `reconcile` shows what differs, and what
+       the nearest transaction of the pull request lacks, if there is one:
+       it applied another commit, landed without a commit of its own, or was
+       rolled back.
+- Whatever is in doubt is no record. That refuses applies that had nothing
+  left to do:
+  - A pull request whose commits change no file is told like one that was
+    squashed, and so is one whose whole change the base branch got from
+    another pull request. Nothing in the commits tells them apart.
+  - A pull request that changes no resource of this root module, such as one
+    that edits a text file or another root module, has no transaction: an
+    apply of it before the merge ends `ok` with nothing to reserve. After the
+    merge the apply is `blocked`.
+  - A transaction that applied an older head is no record, also where the
+    commits since changed no resource, as when the base branch was merged
+    into the pull request.
+  - A transaction that applied the head, landed, and left the 30 days of
+    history that are read is not found.
+  In each of these `reconcile` finds no difference, and nothing is to be
+  done.
+- Limits, in which the result is `ok` as it was before this check:
+  - The retry of a PARTIAL transaction applies what was planned for the head
+    of its earlier attempt. What the pull request got since is in the base
+    branch and not in the retry. A line of the log warns where the heads
+    differ; `reconcile` finds the rest.
+  - Beside a transaction of the pull request that is RESERVED, APPLYING,
+    APPLIED, or QUARANTINED, the apply ends `ok` with nothing to apply: its
+    plan is empty and claims nothing, so that transaction is not in its way.
+    Only the log says that it is there.
+- tfbraid does not fetch for this either. In a clone whose base is from
+  before the merge, the pull request is compared with that base and applied
+  as before the merge, unless the base is refused for a landing (above).
+
 **Writes.**
 1. In a private workspace, plan base and head with `-refresh=false`. The base
    plan is cached by commit and log position and shared by all PRs.
@@ -998,6 +1091,12 @@ and that the checkout has it, records the commit that is checked out, and
 releases the reservation either way (13.7, "Landing"). tfbraid merges the PR right after
 commit if permitted. `apply_on: merge` applies from the base branch instead, and
 landing directly follows commit.
+
+So the apply comes before the merge. A pull request that is merged first is
+in its base branch, and an apply of it has nothing to compare: unless a
+transaction of the pull request applied that head, it is `blocked` with
+`MERGED_NOT_APPLIED`, and `reconcile -apply` is what applies the base branch
+(13.1, "A head that the base has already").
 
 ### 13.3 Transaction log schema
 [internal/coord/sqlite/schema.sql](../internal/coord/sqlite/schema.sql) is the
@@ -3079,6 +3178,17 @@ action carries, `tfbraid recover -forget-base`, is the last way out and not
 for an agent to run by itself. The same code with `blocking` false is the
 note of that command.
 
+`MERGED_NOT_APPLIED` is the answer of `plan` and `apply` to a head commit
+that the base branch has already, as after the merge of its pull request,
+when no transaction of the pull request is a record that this head was
+applied (13.1, "A head that the base has already"). From `apply` it is
+`blocked`, exit code 3, with or without `-digest`, and nothing was planned.
+From `plan` it is a note and the result is `ok`. The next action is
+`apply_base` with the command `tfbraid reconcile -apply`, which runs in a
+checkout of the base branch; if the change was applied by other means,
+nothing is to be done. Approving a new digest or applying the pull request
+again does not help, so the code is not `PLAN_CHANGED`.
+
 A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
 changed and the plan was made from what they are; and the reason of a `blocked`
@@ -3097,6 +3207,7 @@ Every command but `export` takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
 (examples: [blocked](spec/examples/blocked.json),
 [a stale base](spec/examples/stale-base.json),
+[a merged pull request](spec/examples/merged-not-applied.json),
 [reconcile](spec/examples/reconcile.json),
 [reconcile -apply](spec/examples/reconcile-apply.json),
 [rollback](spec/examples/rollback.json)). A blocked report names the

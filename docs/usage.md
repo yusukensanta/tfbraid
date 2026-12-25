@@ -68,6 +68,10 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    base branch, so tfbraid keeps the reservation: any plan from the base branch
    would otherwise undo it.
 
+   Merge after the apply, not before. Once the pull request is merged, the
+   base branch has it and there is nothing left to compare it with: see
+   [a pull request that was merged before it was applied](#a-pull-request-that-was-merged-before-it-was-applied).
+
 4. **Land**, from the base branch after the merge:
 
    ```bash
@@ -407,6 +411,9 @@ provider.
 - **Land after every merge.** A transaction that is not landed blocks others.
   Land in a checkout of the base branch that has the merge, never in one of
   the pull request.
+- **Apply before the merge.** A pull request that is merged is in its base
+  branch, and nothing of it is left to apply: an apply of it is refused with
+  `MERGED_NOT_APPLIED` unless a transaction of the pull request applied it.
 - **Fetch the base branch before every plan and apply.** tfbraid plans on the
   commit that `-base` stands for in your clone and does not fetch. The GitHub
   Action does it for a base such as `origin/main`.
@@ -482,6 +489,7 @@ provider.
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 3, `STALE_BASE`, next action `fetch` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
 | 3, `STALE_BASE`, next action `ask_human` | the base commit and the commit that a landing recorded have gone apart: a fetch does not help | find out which of the two is not the base branch; land the transaction again where it should have landed, or as the last way out `tfbraid recover -forget-base`. See [below](#a-base-branch-that-is-behind) |
+| 3, `MERGED_NOT_APPLIED` | the pull request is in the base branch already, and tfbraid has no record that it was applied | nothing, if it was applied by other means; else `tfbraid reconcile` shows what differs and `tfbraid reconcile -apply` applies the base branch. See [below](#a-pull-request-that-was-merged-before-it-was-applied) |
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
@@ -619,6 +627,58 @@ command is refused although the base branch may be up to date, and the
 finding says that the history is missing (`git fetch --unshallow`, or
 `fetch-depth: 0` for `actions/checkout`). That goes for `reconcile` and
 `rollback` as for `plan` and `apply`; `land` needs no history.
+
+### A pull request that was merged before it was applied
+
+tfbraid applies what a pull request adds to its base branch. A pull request
+that is merged adds nothing: the base branch has it. This is what an apply
+finds that runs after the merge, on a base branch that was fetched: the job
+started late, or was run again. tfbraid notices it, whether the merge was a
+merge commit, a fast-forward, a squash, or a rebase, and then goes by what it
+knows of the pull request (`-pr`):
+
+- **A transaction of the pull request applied this commit**, and is
+  COMMITTED or has landed. Nothing is left to do: the result is `ok`, and a
+  line of the log names the transaction. An apply with the digest that this
+  transaction applied ends `ok` as well.
+- **A transaction of the pull request has not ended.** Nothing changes: a
+  PARTIAL one is continued and applies what is left, as
+  [after a failed apply](#after-a-failed-apply); the log names any other,
+  and `tfbraid status` shows it.
+- **Neither.** The change is merged, and tfbraid has no record that it was
+  applied. `apply` ends with exit code 3 and the finding `MERGED_NOT_APPLIED`
+  ([example](spec/examples/merged-not-applied.json)), with a digest or
+  without, and has planned and reserved nothing. `plan` has the same finding
+  as a note and ends with 0.
+
+What to do about `MERGED_NOT_APPLIED`: if the change was applied by other
+means, nothing. Otherwise it is in no resource, and the base branch is what
+has to be applied, in a checkout of it:
+
+```bash
+tfbraid reconcile                 # shows what differs, as CONFIG_DRIFT
+tfbraid reconcile -apply          # plans the repair; see "Applying the base branch"
+```
+
+Approving another digest or applying the pull request again does not help:
+there is nothing of it left to plan.
+
+tfbraid says this rather too often than too seldom. It also says it
+
+- for a pull request that changed no resource of this root module, such as
+  one that only edits a text file: before the merge its apply ends `ok` with
+  nothing to do, and leaves no transaction;
+- for a pull request that got commits after its apply, even if those changed
+  no resource, as when the base branch was merged into it: its transaction
+  applied another commit;
+- when the transaction of the pull request landed while it was PARTIAL, or
+  was rolled back;
+- when no `-pr` was given, or the pull request was applied and landed more
+  than 30 days ago;
+- for a `-head` that is the base commit itself or behind it.
+
+In each of these `tfbraid reconcile` tells: where it finds no difference,
+nothing is to be done.
 
 ### Changes that wait on the base branch
 
@@ -1316,11 +1376,14 @@ after the other again, which is what tfbraid is there to avoid.
 Apply before the merge, and do not merge while the apply of the pull request
 runs or waits. tfbraid compares the pull request with the base branch, and the
 action fetches that branch first. A pull request that is merged already is in
-its base: with `auto-approve` the apply then finds nothing to apply and ends
-with success, and the change is in no resource. With a `digest` it is refused
-as changed. If a change was merged before it was applied, `reconcile` reports
+its base, and nothing of it is left to apply. If a transaction of the pull
+request applied it, the job ends with success and says so in its log. If none
+did, the apply fails with exit code 3 and `MERGED_NOT_APPLIED`, with
+`auto-approve` and with a `digest` alike, and a plan carries the same finding
+as a note: the change is merged and in no resource. `reconcile` then reports
 it as a difference of the configuration, and `reconcile` with `apply-base`
-applies it.
+applies it. See
+[a pull request that was merged before it was applied](#a-pull-request-that-was-merged-before-it-was-applied).
 
 Land when a pull request is merged:
 

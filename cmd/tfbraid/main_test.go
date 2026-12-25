@@ -289,13 +289,30 @@ git commit -q -a -m change`)
 	sh(`"$TF" plan -detailed-exitcode >/dev/null`)
 	sh("git checkout -q pr")
 
+	// Applied and merged: nothing is left to do, and the log says which
+	// transaction of the pull request applied it.
+	if got := tfbraid(exitOK, "plan", "-dir", dir, "-base", "main", "-pr", "o/r#1"); !strings.HasPrefix(got, "### tfbraid plan: ok") ||
+		!strings.Contains(got, "No changes to apply.") || strings.Contains(got, "MERGED_NOT_APPLIED") ||
+		!strings.Contains(stderr.String(), "the change is in the base branch already, and transaction") {
+		t.Errorf("stdout = %s\nstderr = %s", got, stderr.String())
+	}
+	if got := tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-pr", "o/r#1", "-digest", planned.Transaction.PlanDigest); !strings.Contains(got, "No changes to apply.") {
+		t.Errorf("apply of what is applied and merged: %s", got)
+	}
+	// Without the pull request, or without a coordinator, tfbraid cannot
+	// know that: the head is in its base, and nothing says that it was
+	// applied. A plan says so in a note, and an apply is refused.
 	stdout.Reset()
 	if code := run(context.Background(), []string{"plan", "-dir", dir, "-base", "main"}, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit code %d\n%s", code, stderr.String())
 	}
-	// Applied and merged: nothing is left to do.
-	if got := stdout.String(); !strings.HasPrefix(got, "### tfbraid plan: ok") || !strings.Contains(got, "No changes to apply.") {
+	if got := stdout.String(); !strings.HasPrefix(got, "### tfbraid plan: ok") || !strings.Contains(got, "**Note: MERGED_NOT_APPLIED.**") ||
+		!strings.Contains(got, "What can be done: apply base.") || strings.Contains(got, "No changes to apply.") {
 		t.Errorf("stdout = %s", got)
+	}
+	if got := tfbraid(3, "apply", "-dir", dir, "-base", "main", "-auto-approve"); !strings.Contains(got, "**Blocked: MERGED_NOT_APPLIED.**") ||
+		!strings.Contains(got, "No pull request was named (-pr)") {
+		t.Errorf("apply without -pr: %s", got)
 	}
 
 	// What git ignores is named, each path with its own -input.

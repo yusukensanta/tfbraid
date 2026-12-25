@@ -39,6 +39,9 @@ type PlanOptions struct {
 	// Base and Head are commits. The plan is for Head merged into Base, compared
 	// with Base. Both are resolved in the clone, which nothing fetches: a Base
 	// that is older than a transaction that has landed is refused (STALE_BASE).
+	// A Head that Base has already, as after the merge of the pull request,
+	// leaves nothing to compare: unless a transaction of PRRef applied it,
+	// an apply is refused and a plan has a note (MERGED_NOT_APPLIED).
 	Base, Head string
 	// Engine is the terraform or tofu binary.
 	Engine string
@@ -197,6 +200,12 @@ type prepared struct {
 	// "Continues"), and is told to plan again if the transaction has been
 	// through another attempt since.
 	continues attemptOf
+	// appliedDigest is the digest of the plan that a transaction of the pull
+	// request applied, if the head is in the base branch already and that
+	// transaction is the record that it was applied (PlanOptions.merged);
+	// else empty. Nothing is left of that plan, and an apply that is given
+	// its digest is not told that the plan has changed.
+	appliedDigest string
 }
 
 // attemptOf names one attempt of a transaction: the epoch grows with each.
@@ -311,6 +320,27 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	files, err := changedFiles(ctx, repo, rep.BaseSHA, tree)
 	if err != nil {
 		return p, err
+	}
+	// A merge that changes no file: the base branch has the head already, as
+	// when the pull request is merged. The two plans below are then one and
+	// the same and say nothing about whether the change was applied, so the
+	// log is asked (13.1, "A head that the base has already").
+	if len(files) == 0 && opt.comparesAChange(command) {
+		applied, missing, err := opt.merged(ctx, repo, reg, rep.BaseSHA, rep.HeadSHA)
+		switch {
+		case err != nil:
+			return p, err
+		case missing != nil && command == "apply":
+			missing.Blocking = true
+			rep.Result, rep.Findings = report.Blocked, []report.Finding{*missing}
+			return p, nil
+		case missing != nil:
+			// A plan changes nothing, and a job that plans after the merge
+			// must not begin to fail: a note.
+			rep.Findings = append(rep.Findings, *missing)
+		case applied != nil:
+			p.appliedDigest = applied.PlanDigest
+		}
 	}
 
 	shared, err := engine.Open(ctx, opt.Engine, opt.Dir)

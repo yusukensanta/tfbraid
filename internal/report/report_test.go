@@ -156,6 +156,7 @@ func TestReportsFollowTheSchema(t *testing.T) {
 		"empty": New("plan", now), "blocked": blocked(), "failed": Failed("plan", now, errors.New("boom")), "note": note,
 		"reconciled": reconciled(), "dry run that found nothing": dry, "repair planned": repaired(),
 		"rolled back": rolledBack(), "rollback refused": refusedRollback(), "stale base": staleBase(), "base forgotten": forgotBase(),
+		"merged, apply": mergedNotApplied("apply"), "merged, plan": mergedNotApplied("plan"),
 	} {
 		if docs[name], err = json.Marshal(r); err != nil {
 			t.Fatal(err)
@@ -186,6 +187,23 @@ func staleBase() Report {
 		Code: "STALE_BASE", Blocking: true, Message: "The record does not fit: land again, or \"tfbraid recover -forget-base\".",
 		ConflictsWith: []TxRef{{Tx: "01KD4N0A7T2M9Q4R6S8V0W1X3Y", Status: "LANDED", PRRef: "o/r#43"}},
 		NextActions:   []Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-forget-base"}}},
+	}}
+	return r
+}
+
+// mergedNotApplied is the report of an apply or a plan of a pull request that
+// is in its base branch already, and of which no record says that it was
+// applied: an apply is blocked, and a plan has a note.
+func mergedNotApplied(command string) Report {
+	r := New(command, now)
+	r.BaseSHA, r.HeadSHA = "5a1c3e7f9b2d4f6081a3c5e7f9b1d3f507294b6d", "c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70"
+	blocking := command == "apply"
+	if blocking {
+		r.Result = Blocked
+	}
+	r.Findings = []Finding{{
+		Code: "MERGED_NOT_APPLIED", Blocking: blocking, Message: "The change is in the base branch already.",
+		NextActions: []Action{{Action: "apply_base", Command: []string{"tfbraid", "reconcile", "-apply"}}},
 	}}
 	return r
 }
@@ -408,6 +426,15 @@ func TestMarkdown(t *testing.T) {
 	}
 	// What recover -forget-base removed is a note.
 	if got, want := forgotBase().Markdown(), "### tfbraid recover: ok\n\n\n**Note: STALE_BASE.** The records were removed.\n- transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (LANDED) of `o/r#41`\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("missing %q in:\n%s", want, got)
+	}
+	// A pull request that is merged and not known to be applied: the apply
+	// is blocked, and the plan, which is ok, does not say that there are no
+	// changes to apply.
+	if got, want := mergedNotApplied("apply").Markdown(), "### tfbraid apply: blocked\n\n\n**Blocked: MERGED_NOT_APPLIED.** The change is in the base branch already.\n\nWhat can be done: apply base.\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("missing %q in:\n%s", want, got)
+	}
+	if got, want := mergedNotApplied("plan").Markdown(), "### tfbraid plan: ok\n\n\n**Note: MERGED_NOT_APPLIED.** The change is in the base branch already.\n\nWhat can be done: apply base.\n"; !strings.HasSuffix(got, want) || strings.Contains(got, "No changes to apply") {
 		t.Errorf("missing %q in:\n%s", want, got)
 	}
 	took := New("rollback", now)

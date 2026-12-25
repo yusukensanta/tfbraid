@@ -154,6 +154,12 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", PRRef: tx.PRRef, BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
 	}
 	approved := opt.AutoApprove || tx.PlanDigest == opt.Digest
+	if len(tx.Claims) == 0 && p.appliedDigest != "" && p.appliedDigest == opt.Digest {
+		// The pull request is merged, and the plan that was approved is the
+		// one that its transaction applied: that nothing is left of it is no
+		// change of the plan. Nothing is applied on this approval.
+		approved = true
+	}
 	m.planned(tx, len(p.found.Writes), opt.Digest, approved)
 	if !approved {
 		rep.Result = report.Blocked

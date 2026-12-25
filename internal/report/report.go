@@ -205,6 +205,16 @@ type Action struct {
 	Command        []string `json:"command,omitempty"`
 }
 
+// has reports whether the report has a finding with the given code.
+func (r Report) has(code string) bool {
+	for _, f := range r.Findings {
+		if f.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
 // Marker starts a comment of tfbraid, so that it can be found and replaced.
 const Marker = "<!-- tfbraid -->"
 
@@ -252,7 +262,9 @@ func (r Report) Markdown() string {
 		fmt.Fprintf(&b, "\nThe base branch applied to what differs: %s.\n\n| Action | Resource | Changes | Why | Rollback |\n|---|---|---|---|---|\n", strings.Join(summary, ", "))
 	case len(summary) > 0:
 		fmt.Fprintf(&b, "%s.\n\n| Action | Resource | Changes | Why | Rollback |\n|---|---|---|---|---|\n", strings.Join(summary, ", "))
-	case r.Result == OK && (r.Command == "plan" || r.Command == "apply" || r.Command == "rollback"):
+	case r.Result == OK && (r.Command == "plan" || r.Command == "apply" || r.Command == "rollback") && !r.has("MERGED_NOT_APPLIED"):
+		// Not for a change that is in its base already and may be in no
+		// resource: the plan had nothing to compare, and its note says so.
 		b.WriteString("No changes to apply.\n")
 	}
 	why := map[string]string{

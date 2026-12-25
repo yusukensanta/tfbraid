@@ -25,7 +25,9 @@ import (
 
 // remoteAndClone is a repository with a base branch and a clone of it, as the
 // checkout of a job is one. What is committed to the remote afterwards is in
-// the clone only after a fetch.
+// the clone only after a fetch. The branch pr is a pull request: it has a
+// change that the base branch lacks. Without one, its head would be in the
+// base branch already, and a plan of it would say so (merged_test.go).
 type remoteAndClone struct {
 	t             *testing.T
 	remote, clone string
@@ -37,7 +39,10 @@ func newRemoteAndClone(t *testing.T) *remoteAndClone {
 	r.remote = gitRepo(t, `
 echo 'resource "terraform_data" "a" {}' > main.tf
 git add -A; git commit -q -m base
-git branch pr
+git checkout -q -b pr
+echo 'resource "terraform_data" "b" {}' > pr.tf
+git add -A; git commit -q -m 'the pull request'
+git checkout -q main
 git commit -q --allow-empty -m first`)
 	cmd := exec.Command("git", "clone", "-q", r.remote, r.clone)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -932,6 +937,11 @@ func TestPlanInAShallowClone(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %v\n%s", fetch, err, out)
 	}
+	// With the history the base passes, and the plan goes on to the engine.
+	// The head of this plan is the base commit itself, which the note of a
+	// head that the base has already says (merged_test.go).
 	rep, err = Plan(ctx, plan)
-	passes(t, "with the history", rep, err)
+	if err == nil || !strings.Contains(err.Error(), noEngine) || findingsOf(rep) != "MERGED_NOT_APPLIED blocking=false [] (apply_base tfbraid reconcile -apply)" {
+		t.Errorf("with the history: the plan did not go on to the engine: %s, %v", findingsOf(rep), err)
+	}
 }
