@@ -758,3 +758,167 @@ func TestRemoveWorkspace(t *testing.T) {
 		t.Errorf("log: %q", got)
 	}
 }
+
+// A state is kept where the user said, and a place in the work tree is a
+// place in the checkout of the change: no link of the checkout may lead to
+// it. Outside the work tree the place is the user's own.
+func TestKeepStatePlace(t *testing.T) {
+	repo := gitRepo(t, `mkdir -p env/prod real; echo x > env/prod/main.tf; git add -A; git commit -q -m base`)
+	repo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(repo, "env", "prod")
+	for name, target := range map[string]string{
+		filepath.Join(root, "out"):          outside,                     // a link of the checkout that leaves it
+		filepath.Join(root, "in"):           filepath.Join(repo, "real"), // one that stays in it
+		filepath.Join(root, "nowhere"):      filepath.Join(outside, "missing"),
+		filepath.Join(repo, "envs"):         "env",
+		filepath.Join(outside, "to-tree"):   root, // a link of the user's, into the work tree
+		filepath.Join(outside, "elsewhere"): outside,
+	} {
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, keep := range []string{
+		filepath.Join(root, "out"), filepath.Join(root, "out", "kept"), filepath.Join(root, "in"), filepath.Join(root, "in", "deeper", "kept"),
+		filepath.Join(root, "nowhere"), filepath.Join(repo, "envs", "prod", "kept"), filepath.Join(outside, "to-tree", "out", "kept"),
+	} {
+		if _, err := keepStatePlace(ctx, root, keep); err == nil || !strings.Contains(err.Error(), "is a symbolic link in the work tree") {
+			t.Errorf("%s: %v", keep, err)
+		}
+	}
+	for keep, want := range map[string]keepPlace{
+		filepath.Join(root, "kept"):               {tree: repo, rel: filepath.Join("env", "prod", "kept")},
+		filepath.Join(root, "kept", "deeper"):     {tree: repo, rel: filepath.Join("env", "prod", "kept", "deeper")},
+		root:                                      {tree: repo, rel: filepath.Join("env", "prod")},
+		filepath.Join(repo, "real"):               {tree: repo, rel: "real"},
+		filepath.Join(outside, "to-tree", "kept"): {tree: repo, rel: filepath.Join("env", "prod", "kept")},
+		outside:                               {},
+		filepath.Join(outside, "new", "kept"): {},
+		filepath.Join(outside, "elsewhere", "kept"):    {},
+		filepath.Join(outside, "elsewhere", "to-tree"): {tree: repo, rel: filepath.Join("env", "prod")},
+	} {
+		want.dir = keep
+		if got, err := keepStatePlace(ctx, root, keep); err != nil || got != want {
+			t.Errorf("%s: %+v, %v, want %+v", keep, got, err, want)
+		}
+	}
+	// Without a repository there is no checkout to guard against.
+	plain := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(plain, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := keepStatePlace(ctx, plain, filepath.Join(plain, "link", "kept")); err != nil || got.tree != "" {
+		t.Errorf("outside a repository: %+v, %v", got, err)
+	}
+}
+
+// The file of a kept state is written into the directory that was checked,
+// and nowhere else: a link that appears on the way after the check, as code
+// of the change can make one while it is applied, is not followed, and a link
+// under the name of the file is replaced.
+func TestKeepStateFollowsNoLink(t *testing.T) {
+	k := newKeeper(t, "TX1")
+	snapshot, ours := tfstate(5, "a=a0"), tfstate(6, "a=secret")
+	repo := gitRepo(t, `echo x > main.tf; git add -A; git commit -q -m base`)
+	outside := t.TempDir()
+	leaked := func() []string {
+		t.Helper()
+		var found []string
+		filepath.WalkDir(outside, func(path string, d os.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				if data, _ := os.ReadFile(path); bytes.Contains(data, []byte("secret")) || len(data) == 0 {
+					found = append(found, path)
+				}
+			}
+			return nil
+		})
+		return found
+	}
+	// A link in place of the directory.
+	if err := os.Symlink(outside, filepath.Join(repo, "kept")); err != nil {
+		t.Fatal(err)
+	}
+	opt := k.options(filepath.Join(repo, "kept"))
+	opt.Dir = repo
+	if file, err := opt.keepState(ctx, k.key, "TX1", snapshot, ours, []string{"t.a"}); err == nil || file != "" || len(leaked()) != 0 {
+		t.Errorf("through a link of the work tree: %q, %v; outside: %v", file, err, leaked())
+	}
+	// A link under the name of the file is replaced by the file.
+	if err := os.Remove(filepath.Join(repo, "kept")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, "kept"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(outside, "target")
+	if err := os.Symlink(target, filepath.Join(repo, "kept", "tfbraid-TX1.tfstate")); err != nil {
+		t.Fatal(err)
+	}
+	file, err := opt.keepState(ctx, k.key, "TX1", snapshot, ours, []string{"t.a"})
+	if err != nil || file != filepath.Join(repo, "kept", "tfbraid-TX1.tfstate") || !ownerOnly(t, file) || len(leaked()) != 0 {
+		t.Errorf("over a link: %q, %v; outside: %v", file, err, leaked())
+	}
+	if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
+		t.Errorf("the kept state: %v, %v", info, err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(repo, "kept")); len(left) != 1 {
+		t.Errorf("left beside the file: %v", left)
+	}
+}
+
+// The reported case, with an engine: the job has the commit of the change
+// checked out, as its workflow does, the state is to be kept in a directory
+// of the root module, and the commit has a link of that name. The apply ends
+// before it plans, and nothing is written where the link points.
+func TestApplyRefusesToKeepStateBehindALinkOfTheChange(t *testing.T) {
+	f := newApplyFixture(t)
+	outside := t.TempDir()
+	f.onBranch("leak", func(dir string) {
+		if err := os.Symlink(outside, filepath.Join(dir, "kept")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "d.tf"), []byte(`resource "terraform_data" "d" { input = "secret-d1" }`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	before := f.state()
+	f.run(f.repo, "git", "checkout", "-q", "--detach", "leak")
+	opt, _ := f.keeping(f.sha("leak"), filepath.Join(f.root, "kept"))
+	var log strings.Builder
+	opt.Log = &log
+	rep, err := Apply(ctx, opt)
+	if err == nil || !strings.Contains(err.Error(), "is a symbolic link in the work tree") {
+		t.Errorf("apply: %+v, %v", rep, err)
+	}
+	if strings.Contains(log.String(), "planning") {
+		t.Errorf("the change was planned:\n%s", log.String())
+	}
+	if left, _ := os.ReadDir(outside); len(left) != 0 {
+		t.Errorf("written where the link of the commit points: %v", left)
+	}
+	if got := f.state(); got != before {
+		t.Errorf("the state changed from [%s] to [%s]", before, got)
+	}
+	if reg, _, err := f.c.Load(ctx); err != nil || len(reg.Txs) != 0 {
+		t.Errorf("transactions: %+v, %v", reg.Txs, err)
+	}
+	// A rollback takes the same option, and asks the same.
+	f.run(f.repo, "git", "checkout", "-q", "main")
+	id := f.apply(f.options("d")).Transaction.ID
+	f.run(f.repo, "git", "checkout", "-q", "--detach", "leak")
+	undo := f.rollbackOptions(id)
+	undo.KeepState = filepath.Join(f.root, "kept")
+	if rep, err := Rollback(ctx, undo); err == nil || !strings.Contains(err.Error(), "is a symbolic link in the work tree") {
+		t.Errorf("rollback: %+v, %v", rep, err)
+	}
+	if left, _ := os.ReadDir(outside); len(left) != 0 {
+		t.Errorf("written where the link of the commit points: %v", left)
+	}
+}

@@ -81,6 +81,13 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 		return rep, nil
 	}
 	opt.exactHead = opt.approvesACommit()
+	// A place for the state that cannot be used is said now, and not when
+	// the changes are made and the state has nowhere to go.
+	if opt.KeepState != "" {
+		if _, err := keepStatePlace(ctx, opt.Dir, opt.KeepState); err != nil {
+			return report.Report{}, err
+		}
+	}
 	m := opt.measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
 	if err != nil {
@@ -578,17 +585,22 @@ func (opt ApplyOptions) keepState(ctx context.Context, key []byte, id string, sn
 	if id == "" || id == "." || id == ".." || id != filepath.Base(id) {
 		return "", fmt.Errorf("the ID %q of the transaction cannot be part of a file name", id)
 	}
-	dir, err := filepath.Abs(opt.KeepState)
+	// Checked before the plan, and again now that engines have run: no link
+	// of the work tree leads to the place.
+	place, err := keepStatePlace(ctx, opt.Dir, opt.KeepState)
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := place.open()
+	if err != nil {
 		return "", err
 	}
-	file = filepath.Join(dir, "tfbraid-"+id+".tfstate")
-	if err := writeOwnerOnly(file, ours); err != nil {
+	defer dir.Close()
+	name := "tfbraid-" + id + ".tfstate"
+	if err := writeOwnerOnlyIn(dir, name, ours); err != nil {
 		return "", err
 	}
+	file = filepath.Join(place.dir, name)
 	addresses := slices.Compact(slices.Sorted(slices.Values(written)))
 	base, err := state.Digests(snapshot, key, addresses)
 	if err != nil {
@@ -606,26 +618,6 @@ func (opt ApplyOptions) keepState(ctx context.Context, key []byte, id string, sn
 		}
 	}
 	return file, nil
-}
-
-// writeOwnerOnly writes a file that only its owner can read, whatever was at
-// the path before: a file of an earlier attempt, with any mode, or a link.
-func writeOwnerOnly(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tfbraid-*.tmp") // made with mode 0600
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-	}
-	return err
 }
 
 // keptDigest is the digest that ties a kept state to its transaction: of the

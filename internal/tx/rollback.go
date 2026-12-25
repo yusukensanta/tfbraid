@@ -95,6 +95,12 @@ func Rollback(ctx context.Context, opt RollbackOptions) (report.Report, error) {
 	if opt.Poll == 0 {
 		opt.Poll = 5 * time.Second
 	}
+	// As for an apply: before anything is planned.
+	if opt.KeepState != "" {
+		if _, err := keepStatePlace(ctx, opt.Dir, opt.KeepState); err != nil {
+			return report.Report{}, err
+		}
+	}
 	m := opt.apply().measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
 	if err != nil {
