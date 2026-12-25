@@ -7,11 +7,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
 // The tests in this file apply changes in which the engine moves an object to
@@ -290,51 +296,166 @@ func TestRecoverTakesAMovedInstanceFromTheKeptState(t *testing.T) {
 	}
 }
 
+// Recover cannot make the plan that says which objects the change moves. It
+// goes on without, and reading again then fails, because the engine reads
+// nothing with -target while a move is left out. The error says what to do,
+// and a report of it has nothing that an engine printed, for the plan or for
+// the reading: the log of the run has that.
+func TestRecoverThatCannotPlanTheMoves(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("before", map[string]string{"w.tf": resourceW("w", `input = "w1"`)})
+	f.appliedAndLanded("before")
+	f.branch("change", map[string]string{"w.tf": resourceW("v", `input = "w1"`) + movedWToV, "d.tf": changeOfD})
+	before := instancesOf(t, f.sharedState())
+	id := f.diesApplying(f.options("change"))
+	f.bin = f.failingEngine(`[ "$1" = plan ] && echo " $* " | grep -q -- "/moves.plan "`)
+	var log strings.Builder
+	_, err := Recover(ctx, RecoverOptions{
+		Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Log: &log, Now: func() time.Time { return time.Now().Add(later) },
+	})
+	if err == nil || f.status(id) != registry.Quarantined || instancesOf(t, f.sharedState()) != before {
+		t.Fatalf("recover: %v; transaction %s; state %s\n%s", err, f.status(id), instancesOf(t, f.sharedState()), log.String())
+	}
+	public := engine.Public(err)
+	for _, part := range []string{"tfbraid recover -show " + id, "tfbraid recover -release " + id, "nothing says whether it moves resources"} {
+		if !strings.Contains(public, part) {
+			t.Errorf("the error lacks %q: %s", part, public)
+		}
+	}
+	for _, part := range []string{leakedSecret, "Error running command", "Moved resource instances", "@someone"} {
+		if strings.Contains(public, part) {
+			t.Errorf("the error of a report has %q, which an engine printed: %s", part, public)
+		}
+	}
+	if !strings.Contains(log.String(), leakedSecret) || !strings.Contains(log.String(), "could not plan the change to learn which objects it moves") {
+		t.Errorf("the log does not have what the engine printed:\n%s", log.String())
+	}
+	ownLines(t, log.String())
+}
+
 // The engine is killed while it creates the replacement of an object that it
 // has moved, after it wrote to its state that the old object is destroyed.
 // Nothing is committed at the new address, where its state does not say what
 // the creation left, and so the shared state keeps the object under the old
 // address: taken out there alone, it would be under neither, and recover
 // would find nothing that says there ever was an object.
+//
+// Recover then leaves the replacement in doubt, writes nothing at either
+// address, and says where the state has the old object. The old object under
+// the new address settles nothing, whoever put it there: the journal has the
+// digest of the object that was moved, and the state settles the replacement
+// only with another one.
 func TestApplyKilledInTheCreationOfAMovedInstance(t *testing.T) {
-	f := newApplyFixture(t)
-	dir := t.TempDir()
-	gate, begun, armed := filepath.Join(dir, "gate"), filepath.Join(dir, "begun"), filepath.Join(dir, "armed")
-	f.branch("before", map[string]string{"w.tf": resourceW("w", `input = "w1"`+"\n"+`triggers_replace = "x"`)})
-	f.appliedAndLanded("before")
-	before := instancesOf(t, f.sharedState())
-	f.branch("change", map[string]string{"w.tf": resourceW("v", `input = "w1"`+"\n"+`triggers_replace = "y"`+"\n"+
-		`provisioner "local-exec" {`+"\n"+`command = "touch '`+begun+`'; while [ ! -e '`+gate+`' ]; do sleep 0.1; done"`+"\n}") + movedWToV})
-	// An engine writes its state now and then. Here it is killed in the
-	// creation, and its state is then made what it had written after the
-	// destroy: the old object is gone from it, under either address.
-	real := f.bin
-	script := "#!/bin/sh\nif [ -e '" + armed + "' ] && [ \"$1\" = apply ]; then\n" +
-		"  '" + real + "' \"$@\" &\n  pid=$!\n" +
-		"  while [ ! -e '" + begun + "' ] && kill -0 $pid 2>/dev/null; do sleep 0.05; done\n" +
-		"  kill -9 $pid 2>/dev/null\n  wait $pid 2>/dev/null\n" +
-		"  for a in terraform_data.w terraform_data.v; do '" + real + "' state rm $a >/dev/null 2>&1; done\n  exit 1\nfi\nexec '" + real + "' \"$@\"\n"
-	f.bin = filepath.Join(t.TempDir(), "engine")
-	if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(armed, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	rep := f.apply(f.options("change"))
-	if err := os.WriteFile(gate, nil, 0o600); err != nil { // what the engine had started ends
-		t.Fatal(err)
-	}
-	os.Remove(armed)
-	// The report names the address that has the record, the record says that
-	// the write is in doubt and that the state has nothing there, and nothing
-	// is recorded for the address that the object came from.
-	f.leftToRecoverBy(rep, "terraform_data.v")
-	if rows := f.recorded(rep.Transaction.ID); len(rows) != 1 || rows["v"].Outcome != "in_doubt" || rows["v"].AfterDigest != "" || rows["v"].BeforeDigest != "" {
-		t.Errorf("recorded %+v", rows)
-	}
-	if got := instancesOf(t, f.sharedState()); got != before {
-		t.Errorf("the shared state has\n  %s\nand had before the apply\n  %s", got, before)
+	engineBinary(t)
+	for _, tc := range []struct{ name, from, to, before, after string }{
+		{"moved block", "terraform_data.w", "terraform_data.v", resourceW("w", `input = "w1"`+"\n"+`triggers_replace = "x"`),
+			resourceW("v", `input = "w1"`+"\n"+`triggers_replace = "y"`+"\n%s") + movedWToV},
+		// The instance gets a key: the digest of the state at the new address
+		// is not the one of the object as the old address had it.
+		{"count 1 on a resource without count", "terraform_data.w", "terraform_data.w[0]", resourceW("w", `input = "w1"`+"\n"+`triggers_replace = "x"`),
+			resourceW("w", "count = 1\n"+`input = "w1"`+"\n"+`triggers_replace = "y"`+"\n%s")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newApplyFixture(t)
+			dir := t.TempDir()
+			gate, begun, armed := filepath.Join(dir, "gate"), filepath.Join(dir, "begun"), filepath.Join(dir, "armed")
+			f.branch("before", map[string]string{"w.tf": tc.before})
+			f.appliedAndLanded("before")
+			before, name := instancesOf(t, f.sharedState()), strings.TrimPrefix(tc.to, "terraform_data.")
+			old := f.attribute(strings.TrimPrefix(tc.from, "terraform_data."), "id")
+			f.branch("change", map[string]string{"w.tf": fmt.Sprintf(tc.after,
+				`provisioner "local-exec" {`+"\n"+`command = "touch '`+begun+`'; while [ ! -e '`+gate+`' ]; do sleep 0.1; done"`+"\n}")})
+			// An engine writes its state now and then. Here it is killed in
+			// the creation, and its state is then made what it had written
+			// after the destroy: the old object is gone from it, under either
+			// address.
+			real := f.bin
+			script := "#!/bin/sh\nif [ -e '" + armed + "' ] && [ \"$1\" = apply ]; then\n" +
+				"  '" + real + "' \"$@\" &\n  pid=$!\n" +
+				"  while [ ! -e '" + begun + "' ] && kill -0 $pid 2>/dev/null; do sleep 0.05; done\n" +
+				"  kill -9 $pid 2>/dev/null\n  wait $pid 2>/dev/null\n" +
+				"  for a in '" + tc.from + "' '" + tc.to + "'; do '" + real + "' state rm \"$a\" >/dev/null 2>&1; done\n  exit 1\nfi\nexec '" + real + "' \"$@\"\n"
+			f.bin = filepath.Join(t.TempDir(), "engine")
+			if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(armed, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rep := f.apply(f.options("change"))
+			if err := os.WriteFile(gate, nil, 0o600); err != nil { // what the engine had started ends
+				t.Fatal(err)
+			}
+			os.Remove(armed)
+			f.bin = real
+			// The report names the address that has the record, the record
+			// says that the write is in doubt and that the state has nothing
+			// there, and nothing is recorded for the address that the object
+			// came from.
+			f.leftToRecoverBy(rep, tc.to)
+			id := rep.Transaction.ID
+			if rows := f.recorded(id); len(rows) != 1 || rows[name].Outcome != "in_doubt" || rows[name].AfterDigest != "" || rows[name].BeforeDigest != "" {
+				t.Errorf("recorded %+v", rows)
+			}
+			if got := instancesOf(t, f.sharedState()); got != before {
+				t.Errorf("the shared state has\n  %s\nand had before the apply\n  %s", got, before)
+			}
+			// The journal says what the attempt was about to replace: the
+			// object from the old address.
+			events, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, err := f.c.DigestKey(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			was, err := state.ObjectDigests(f.sharedState(), key, []string{tc.from})
+			if got := planOfLast(events).before[tc.to]; err != nil || got == "" || got != was[tc.from] {
+				t.Errorf("the journal has %q for what the attempt found, and the object has %q (%v)", got, was[tc.from], err)
+			}
+
+			// Recover: the object under the old address still exists, and
+			// nothing says whether a new one does.
+			inDoubt := func(what string) (why string, fd report.Finding, log string) {
+				t.Helper()
+				rep, log := f.recoverLogged(id)
+				why, doubt := doubtAbout(rep, tc.to)
+				if row := f.recorded(id)[name]; !doubt || f.status(id) != registry.Quarantined || row.Outcome != "in_doubt" ||
+					!strings.HasPrefix(why, "its creation began and no end is recorded"+stillOld) {
+					t.Fatalf("%s: in doubt: %t (%s), transaction %s, recorded %+v\n%s", what, doubt, why, f.status(id), row, log)
+				}
+				return why, finding(rep, "IN_DOUBT"), log
+			}
+			// Where the state has the old object: a key of the finding and
+			// the log name the address, and the message names none.
+			why, fd, log := inDoubt("recover")
+			if want := []report.Key{{Key: "addr:" + tc.from, Mode: "w", Reason: movedEntry}}; !strings.HasSuffix(why, stillUnderOld) || !reflect.DeepEqual(fd.Keys, want) ||
+				strings.Contains(fd.Message, "terraform_data") || !strings.Contains(log, tc.to+": the state has the object that the change moves there as "+tc.from) {
+				t.Errorf("the report does not say where the state has the old object: %s\nkeys %+v\n%s", fd.Message, fd.Keys, log)
+			}
+			if got := instancesOf(t, f.sharedState()); got != before {
+				t.Errorf("recover left the write in doubt, and the state has\n  %s\nand had\n  %s", got, before)
+			}
+			// The old object under the new address is not the new one,
+			// whoever moved it there.
+			f.run(f.repo, "git", "checkout", "-q", "change")
+			f.run(f.root, real, "state", "mv", tc.from, tc.to)
+			f.run(f.repo, "git", "checkout", "-q", "main")
+			if got := f.attribute(name, "id"); got != old {
+				t.Fatalf("the state after the move by hand: %q at %s, the object was %q", got, tc.to, old)
+			}
+			if why, fd, _ := inDoubt("recover with the old object under the new address"); strings.Contains(why, stillUnderOld) || len(fd.Keys) != 0 {
+				t.Errorf("the state has the object under the new address, and the report: %s, keys %+v", why, fd.Keys)
+			}
+			// Another object there is.
+			f.byHand("change", tc.to, "new-by-hand")
+			rep, log = f.recoverLogged(id)
+			if _, doubt := doubtAbout(rep, tc.to); doubt || f.status(id) != registry.Partial || f.attribute(name, "id") != "new-by-hand" {
+				t.Fatalf("recover after the import: transaction %s, %+v\n%s", f.status(id), rep.Findings, log)
+			}
+		})
 	}
 }
 
@@ -367,5 +488,168 @@ func TestRollbackOfAMovedBlockNeedsTheLossAccepted(t *testing.T) {
 	}
 	if got := f.attribute("w", "id"); got == "" || got == object || f.attribute("v", "id") != "" {
 		t.Errorf("after the rollback: w is %q, and v %q; the object was %q", got, f.attribute("v", "id"), object)
+	}
+}
+
+// diesApplying applies a branch and stops like a process that is killed when
+// the engine has ended: nothing is committed, and its private state is gone.
+// Other transactions may be in the registry.
+func (f *applyFixture) diesApplying(opt ApplyOptions) (id string) {
+	f.t.Helper()
+	done := make(chan struct{})
+	opt.died = runtime.Goexit
+	go func() {
+		defer close(done)
+		Apply(ctx, opt)
+	}()
+	<-done
+	for _, tx := range f.txs() {
+		if tx.Status == registry.Applying {
+			return tx.ID
+		}
+	}
+	f.t.Fatalf("no transaction is APPLYING: %+v", f.txs())
+	return ""
+}
+
+// withoutImported leaves out of a list of instances those that recover
+// imported: the built-in resource comes back without its input.
+func withoutImported(instances string) string {
+	return strings.Join(slices.DeleteFunc(strings.Fields(instances), func(i string) bool { return strings.HasSuffix(i, "=<nil>") }), " ")
+}
+
+// movedOnly returns the state that the engine leaves when it reads everything
+// again under the configuration of a commit and changes nothing: what the
+// shared state has now, with every object under the address that the
+// configuration moves it to.
+func (f *applyFixture) movedOnly(head string) []byte {
+	f.t.Helper()
+	dir := filepath.Join(f.t.TempDir(), "moved")
+	f.run(f.repo, "git", "worktree", "add", "-q", "--detach", dir, head)
+	if err := os.WriteFile(filepath.Join(dir, "terraform.tfstate"), f.sharedState(), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	f.run(dir, f.bin, "init")
+	f.run(dir, f.bin, "apply", "-refresh-only", "-auto-approve")
+	data, err := os.ReadFile(filepath.Join(dir, "terraform.tfstate"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return data
+}
+
+// An apply that moved an object dies when its engine has ended, before it
+// commits. Recover reads the object again under both of its addresses and
+// commits both: the state has it under the new address, as reading again
+// found it, and the plan says what is left. Up to v0.2.4, and until recover
+// knew moves, it ended with the engine's "Moved resource instances excluded
+// by targeting" where the transaction had anything else to read, and
+// committed no move otherwise.
+//
+// The replacement of a moved object is in doubt here, because the built-in
+// resource is never gone: the journal has the ID of the new object, and
+// reading again still finds the old one. Recover then writes nothing at
+// either address and says under which address the state has the old object.
+// A person takes that entry out and imports the new object, and the next run
+// has nothing in doubt.
+func TestRecoverOfAMovedInstance(t *testing.T) {
+	engineBinary(t)
+	for _, beside := range []bool{false, true} {
+		for _, tc := range movingChanges {
+			name := tc.name
+			if beside {
+				name += ", beside an update of d"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				f := newApplyFixture(t)
+				f.branch("before", map[string]string{"w.tf": tc.before})
+				f.appliedAndLanded("before")
+				files := map[string]string{"w.tf": tc.after}
+				if beside {
+					files["d.tf"] = `resource "terraform_data" "d" { input = "d1" }`
+				}
+				f.branch("change", files)
+				before, moved, want := instancesOf(t, f.sharedState()), instancesOf(t, f.movedOnly("change")), instancesOf(t, f.engineOwn("change"))
+				id := f.diesApplying(f.options("change"))
+				if got := instancesOf(t, f.sharedState()); got != before {
+					t.Fatalf("the state after the death: %s", got)
+				}
+
+				rep, log := f.recoverLogged(id)
+				if strings.Contains(tc.writes, "replace") {
+					// "w replace diff" or "v replace diff".
+					to := "terraform_data." + strings.Fields(tc.writes)[0]
+					from := map[string]string{"terraform_data.w": "terraform_data.w[0]", "terraform_data.v": "terraform_data.w"}[to]
+					why, doubt := doubtAbout(rep, to)
+					events, err := f.c.Events(ctx, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					created, _ := createdIn(events, to)
+					row := f.recorded(id)[strings.TrimPrefix(to, "terraform_data.")]
+					if !doubt || f.status(id) != registry.Quarantined || created == "" ||
+						why != "a new object exists beside the one in the state, and the log of this run has its ID"+stillUnderOld ||
+						row.Outcome != "in_doubt" || row.AfterDigest != "" {
+						t.Fatalf("recover: in doubt: %t (%s), transaction %s, recorded %+v\n%s", doubt, why, f.status(id), row, log)
+					}
+					// Under which address the state has the old object is a
+					// name of the change: a key of the finding and the log
+					// have it, with the ID of the new object, and the message
+					// has neither.
+					fd := finding(rep, "IN_DOUBT")
+					if want := []report.Key{{Key: "addr:" + from, Mode: "w", Reason: movedEntry}}; !reflect.DeepEqual(fd.Keys, want) {
+						t.Errorf("the keys of the finding: %+v, want %+v", fd.Keys, want)
+					}
+					if strings.Contains(fd.Message, "terraform_data") || strings.Contains(fd.Message, created) ||
+						!strings.Contains(log, to+": the state has the object that the change moves there as "+from) ||
+						!strings.Contains(log, to+": the new object "+created+" exists beside the one in the state") {
+						t.Errorf("the message: %s\nthe log:\n%s", fd.Message, log)
+					}
+					// Nothing is written at either address.
+					if got := instancesOf(t, f.sharedState()); got != before {
+						t.Errorf("recover left the write in doubt, and the state has\n  %s\nand had\n  %s", got, before)
+					}
+					// What the report says to do.
+					f.run(f.repo, "git", "checkout", "-q", "change")
+					f.run(f.root, f.bin, "state", "rm", from)
+					f.run(f.root, f.bin, "import", to, created)
+					f.run(f.repo, "git", "checkout", "-q", "main")
+					rep, log = f.recoverLogged(id)
+					if _, doubt := doubtAbout(rep, to); doubt || f.attribute(strings.TrimPrefix(to, "terraform_data."), "id") != created {
+						t.Fatalf("recover after the import: %+v\n%s", rep.Findings, log)
+					}
+				} else if got := withoutImported(instancesOf(t, f.sharedState())); got != moved {
+					// The built-in resource has no object that an update or a
+					// delete could be read from, so the state has what it had,
+					// under the new addresses, and what was created.
+					t.Errorf("after recover the shared state has\n  %s\nand the engine, which only reads again, leaves\n  %s\n%s", got, moved, log)
+				}
+				if finding(rep, "IN_DOUBT").Code != "" || rep.Transaction == nil {
+					t.Fatalf("recover: %+v %+v\n%s", rep, rep.Findings, log)
+				}
+				// No object is in the state twice, and none under an address
+				// that the configuration has no more: a plan moves nothing.
+				f.run(f.repo, "git", "checkout", "-q", "change")
+				if out := f.run(f.root, f.bin, "plan", "-refresh=false", "-no-color"); strings.Contains(out, "has moved to") || strings.Contains(out, "could not move") {
+					t.Errorf("a plan after recover still moves:\n%s", out)
+				}
+				f.run(f.repo, "git", "checkout", "-q", "main")
+
+				// The way on is the one of the report.
+				switch status := rep.Transaction.Status; status {
+				case "COMMITTED":
+				case "PARTIAL":
+					if again := f.apply(f.options("change")); again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+						t.Fatalf("the retry: %+v %+v", again, again.Findings)
+					}
+				default:
+					t.Fatalf("recover ended %s: %+v\n%s", status, rep.Findings, log)
+				}
+				if got := instancesOf(t, f.sharedState()); got != want {
+					t.Errorf("in the end the shared state has\n  %s\nand the engine, by itself, leaves\n  %s", got, want)
+				}
+			})
+		}
 	}
 }

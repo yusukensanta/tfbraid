@@ -1070,10 +1070,9 @@ other, unless a `moved` block says which becomes which.
   claimed for the old address beside `*`, and none for a move that changes
   nothing else: `*` overlaps every key. The addresses that are kept beside
   `*` are those of the writes, as for any change of the whole state, and a
-  moved object that is changed is written under its new address. An address
-  that a transaction holds for writing is one that recover reads again and
-  commits (13.7); it does that for one address at a time, and with the old
-  address of a move among them it would take the object out of the state.
+  moved object that is changed is written under its new address. Recover
+  does not learn the moves from the footprint: it plans the change again
+  (13.7, "Moves").
 - The moves are part of what an approval covers (13.2), and of what a commit
   takes from the state of the engine (13.7, "Moves").
 
@@ -1407,7 +1406,11 @@ normative schema. Its principles:
     it, and in the column of the ID the keyed digest of what the snapshot of
     the attempt has at the address, or nothing where the snapshot has no
     object. The snapshot is the shared state as the attempt found it, not the
-    state of its own in which it read objects again. The epoch is there so
+    state of its own in which it read objects again. For an address to which
+    the plan moves an object (13.1), where the snapshot has nothing, the
+    digest is that of the object as the snapshot has it under the address
+    that it comes from, without the key of its instance (below, "A digest"):
+    what the attempt is about to change there is that object. The epoch is there so
     that an event which a process that had lost the transaction appends late
     is not taken for one of a later attempt. If the log does not take one of them, nothing is
     applied and the reservation is given up, as for `journal_begun`. For a
@@ -1469,6 +1472,16 @@ empty digest. So a digest in the log equals the digest of an address in any
 later state exactly if the objects have the same content in that form.
 The coordinator refuses anything else in a digest column.
 
+The key of an instance (`index_key`) is part of its object in a state file, so
+the digest of an address changes when an engine moves the object to an
+instance with another key, or to one without. Where an object has to be known
+again after a move, the digest is taken without that key: the same form, with
+`index_key` left out of each object. An object under `w`, under `w[0]`, and
+under `module.m.v["k"]` has one such digest as long as nothing but its place
+changes, and for an instance without a key it is the digest of the address.
+Only the journal has such digests, in `write_planned` (above), and recover
+compares the state with them (13.7, "The state decides first").
+
 The address under which an instance of a state is looked up is built from the
 state file, and has to be the address that the engine writes into a plan. For
 an instance with a string key that means the quoting of HCL, not that of JSON
@@ -1485,9 +1498,10 @@ address, where the engine reports it, and the digests are of that address:
 before the transaction the state had nothing there. The address that the
 object left has no row, and a move that changes nothing else has none at all.
 A row says what an engine did to an object, and the actions that it can name
-are part of the stored format; a move is none of them. So the log does not
-say what the state had under the old address, and a rollback does not compare
-it (13.8).
+are part of the stored format; a move is none of them. So no row says what
+the state had under the old address, and a rollback does not compare it
+(13.8). The journal of the attempt says what the moved object was, for a
+write to it (`write_planned`, above).
 
 An address has one row, with the action of the current object if a deposed one
 is written beside it. A retry of a PARTIAL transaction continues the list: an
@@ -2461,50 +2475,53 @@ log COMMITTED
     so `recover -state` commits both from the file.
   - A rollback commits in the same way, and so does the repair of the state by
     reconcile (13.9).
-  - *What is left.* Recover without a kept state does not know moves. It
-    reads again the addresses that the transaction holds for writing, each
-    under the address that the state has, and the engine reads a moved object
-    only if it is told both of its addresses. So when a transaction that
-    moved an object died, and the state has anything else that it wrote,
-    recover ends with the error of the engine ("Moved resource instances
-    excluded by targeting"), nothing is written, and the transaction stays
-    QUARANTINED until a person releases it. Where there is nothing else to
-    read, recover goes on and commits no move: the state keeps the object
-    under the old address, with what it had, also when the journal says that
-    its update or its delete ended, and for a replacement the new object is
-    imported beside the entry of the old one. Nothing real is destroyed by
-    this. The next apply, which is of the whole state while the move is
-    pending, moves the object and commits both addresses, and a run of
-    reconcile that finds the object changed does the same.
-- Data source instances that this plan read again are copied whole, like
-  written instances. They are the instances of mode `data` whose object in the
-  private state after the apply differs from the one in the snapshot, or that
-  the snapshot did not have. One that equals the snapshot was not read again,
-  or was read with the same result, and stays as theirs. With a plan limited by
-  `-target`, the engines read the data sources that the targets depend on, at
-  plan time; the others keep the object of the snapshot.
-  - They are never a conflict. A data source instance is a cache of what the
-    data source returned: every plan reads it again, nobody reserves it, and no
-    check depends on it. If theirs changed such an instance since the snapshot,
-    ours replaces it all the same. The last commit wins, also when it carries
-    the older result of two.
-  - An instance that the private state has no more is removed only if theirs
-    still has it exactly as in the snapshot. If someone changed it since, it
-    stays. The private state loses an instance in two cases: the configuration
-    dropped the data source, which the engines act on only in a plan without
-    `-target`; or its read had to wait for a resource whose apply then failed.
-    In both, an apply without tfbraid leaves the state without the instance,
-    too, and the next plan reads the data source again.
-  - There is no commit for data sources alone. If W is empty, or theirs has
-    every instance of W as ours has it, nothing is pushed, whatever was read
-    again: a cache is not worth a new serial of the shared state. After a
-    refused push, too, only the instances of W decide whether ours is there.
-  - They are not writes: the footprint reserves nothing for them, and
-    `tx_writes` does not list them.
-  - The comparison is of the object as the engine wrote it. An engine that
-    writes instances in another form than the snapshot has them makes every
-    data source instance count as read again. That is harmless for the same
-    reason: the last commit wins.
+  - *Recover* without a kept state learns the moves from a plan of its own.
+    Its private workspace has the configuration of the change and the shared
+    state, so a plan there, without reading a real object, names every
+    object that the state still has under the address that it is to leave.
+    Recover makes that plan for a transaction that holds the whole state,
+    which every plan with a move does (13.1), and for a repair of the state
+    by reconcile, which holds both addresses of what it moves (13.9).
+    - It reads both addresses of every such object again, with those of the
+      writes that the state knows: the engine reads a moved object only if it
+      is told both, and nothing else while one is left out. Its own state
+      then has each object under the new address, as reading again found it,
+      or under neither if the object is gone.
+    - It commits both addresses, with what it read and imported: the object
+      under the new address, nothing under the old one. That holds for a
+      move that changes nothing else as well. From there on a moved address
+      is like any other: an update or a delete was read again, a creation
+      that ended is imported by its ID in place of the object that it
+      replaced if that one is gone, and a plan of the writes says what is
+      left.
+    - Where it leaves the write at the new address in doubt, and reading
+      again found that the object still exists, it writes nothing at either
+      address ("Recover writes nothing where it leaves doubt", below): the
+      state keeps the object under the old address. That address is the
+      entry that a person takes out when the new object is put into the
+      state. It is a name of the change, so the finding has it as a key,
+      `addr:` and the address with the mode `w`, and the log of the run
+      names it beside the new address; the reason in the message says that
+      the keys are those entries, and names none (13.10).
+    - The record of the write is by the new address (13.3). What the state
+      had there before the transaction is nothing, and the digest of the
+      object that was moved there is in the journal of the attempt, without
+      the key of its instance. A replacement of a moved object is settled
+      by the state only against that digest ("The state decides first").
+    - If the plan cannot be made, recover does not know whether anything
+      moves. It goes on as for a change that moves nothing, and if reading
+      again then fails, the error says so and names `recover -show` and
+      `recover -release` as the way on. What the engine printed for the plan
+      and for the reading is in the log of the run, as for every error of an
+      engine (13.10).
+    - Up to v0.2.4, and in this version until recover knew moves, a recover
+      of a transaction that had moved an object ended with the error of the
+      engine ("Moved resource instances excluded by targeting") where the
+      state had anything else that it wrote, and the transaction stayed
+      QUARANTINED until a person released it; otherwise it committed no
+      move, recorded an update or a delete as `applied` with a state that
+      had the object under the old address as before, and imported the new
+      object of a replacement beside the entry of the old one.
 - `check_results` are taken from theirs. Reconciliation recomputes them in its
   private workspace only: nothing writes them to the shared state yet (13.9).
 - Outputs are left as theirs.
@@ -2766,7 +2783,9 @@ from the journal and from reality, and changes no real resource: it reads
 objects again and imports them, and an import only reads. In a private
 workspace with the configuration that was applied, it reads the written
 instances that the state knows again, which covers updates and deletes whether
-they finished or not; imports each object whose creation ended; and commits
+they finished or not, and with them both addresses of every object that the
+change moves and that the state still has under its old address (above,
+"Moves"); imports each object whose creation ended; and commits
 the result like an apply, except at an address that it leaves in doubt while
 the object that the state has there still exists: there it writes nothing
 ("The state decides first", below). A creation without a recorded end that
@@ -3078,7 +3097,21 @@ recover does not take it for "not begun".
   state has with the digest of what it had when the attempt that died began.
   For a first attempt that is the digest from before the transaction, which
   the row of `tx_writes` keeps (13.3); for a retry it is the digest that the
-  journal of the retry keeps ("The digest of the attempt", below). This
+  journal of the retry keeps ("The digest of the attempt", below). For the
+  replacement of an object that the plan of the attempt moved to the address
+  ("Moves", above), neither is of that address: the state had nothing there,
+  the row says so, and "nothing before" is what makes it such a replacement.
+  What the attempt found is the object from the other address, and the
+  journal of the attempt has its digest without the key of its instance
+  (13.3), for a first attempt as for a retry. The state is compared with
+  that digest, by the address and without the key: the object that was
+  moved, under its new address, is "the content from before" whoever put it
+  there, the engine of an apply that ended before it replaced anything, or a
+  person with `terraform state mv`; and only another object is "another
+  content". While the state has the object under the old address there is
+  nothing to compare: the new address is empty. Where the journal has no
+  such digest, because a tfbraid up to v0.2.4 wrote it, the state settles no
+  replacement at such an address, as for a retry without a digest. This
   holds for every replacement whose creation the journal leaves
   open: without an event in a journal that is not known to be complete, with
   a start and no end, and with an end that tells no ID.
@@ -3113,8 +3146,11 @@ recover does not take it for "not begun".
     record leaves no trace of having written. So at an address that recover
     leaves in doubt, of whatever kind, the state keeps what it has as long as
     reading again finds that the object still exists, and the after-digest in
-    the log is the one of what the state has. What was read is committed by
-    the run that settles the doubt. An object that reading again found gone
+    the log is the one of what the state has. For an object that the change
+    moves, the state has it under the address that it is to leave: nothing
+    is written there or at the new address, and the after-digest of the row,
+    which is by the new address, is that of nothing. What was read is
+    committed by the run that settles the doubt. An object that reading again found gone
     is taken out of the state as before. A row that an earlier tfbraid
     recorded as `in_doubt` after it had committed what it read is not taken
     for news either: the state then has the after-digest of that row.
@@ -3687,8 +3723,8 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
      came in between or a waiting one may not be overtaken (13.2), those are
      `NOT_SETTLED`, and the rest is repaired.
    - The base branch can move an object that the state still has under its
-     old address (13.1): its change was merged and not applied, or recover
-     left the move undone (13.7, "Moves"). The plan names such an object by
+     old address (13.1): its change was merged and not applied, or an apply
+     by tfbraid up to v0.2.4 left it so. The plan names such an object by
      its new address. The repair then reserves, reads, and commits both
      addresses: the engine reads a moved object only if it is told both, and
      writes it under the new one. Committed there alone, the object would be

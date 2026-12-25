@@ -233,7 +233,9 @@ func addresses(writes []discover.Write) []string {
 //
 // before are the digests of the snapshot of this attempt. For a retry they
 // are not the before-digests of the records, which are from before the first
-// attempt: the journal of the attempt keeps them (attemptJournal.begin).
+// attempt: the journal of the attempt keeps them (attemptJournal.begin), with
+// the digests of the objects that the plan moves, which are stored on p
+// (plannedBefore).
 func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string, epoch int64, p *prepared) (records []coord.Write, private, before map[string]string, err error) {
 	earlier, err := opt.Coordinator.Writes(ctx, id)
 	if err != nil {
@@ -250,6 +252,9 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 		return nil, nil, nil, err
 	}
 	if private, err = state.Digests(ours, key, written); err != nil {
+		return nil, nil, nil, err
+	}
+	if p.movedObjects, err = movedObjects(p.snapshot, key, p.found.Moves); err != nil {
 		return nil, nil, nil, err
 	}
 	records = planned(p.policy, earlier, p.found.Writes, before)

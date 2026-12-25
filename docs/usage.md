@@ -915,13 +915,16 @@ delete there.
   plan shows the rollback class `lossy`: the rollback would destroy it and
   create another under the old address. Write the move back as a pull request
   instead. A change of `count` goes back by itself.
-- If the job of such an apply dies, `tfbraid recover` can end with the
-  engine's error "Moved resource instances excluded by targeting": it cannot
-  read one resource again while the move is not in the state. Nothing was
-  written. Look at `tfbraid recover -show <tx>`, import by hand what the job
-  created, release the transaction with `tfbraid recover -release <tx>`, and
-  apply the change again. Where recover does end, the move may still be
-  missing from the state: the next apply writes it.
+- If the job of such an apply dies, `tfbraid recover` reads the resource
+  again under both addresses and writes it to the state under the new one,
+  like the apply would have. Where it cannot tell whether a replacement of
+  the moved resource was made, it writes nothing. Its report (`IN_DOUBT`)
+  lists the resource under its new address, and has the address under which
+  the state still has the old object as a key (`addr:...`); the log of the
+  run names both. That entry is the one to take out of the state
+  (`terraform state rm`) before you import a new object under the new
+  address. A `terraform state mv` of the old object settles nothing, and
+  recover lists the resource again.
 
 ### A job that died
 

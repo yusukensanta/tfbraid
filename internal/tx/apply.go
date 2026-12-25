@@ -325,7 +325,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		status()
 		return rep, false, fmt.Errorf("record what the transaction was approved for: %w", err)
 	}
-	if err := log.planned(ctx, p.found.Writes, before); err != nil {
+	if err := log.planned(ctx, p.found.Writes, p.plannedBefore(before)); err != nil {
 		held.giveUp()
 		status()
 		return rep, false, fmt.Errorf("say in the journal what the transaction is about to write: %w", err)
@@ -554,7 +554,9 @@ const (
 // (DESIGN.md 13.3, 13.7): one event for each address that the attempt is about
 // to write, after journal_begun and before the engine is started, with the
 // planned action and the keyed digest of what the snapshot of the attempt has
-// at the address. No digest says that the snapshot has no object there. The
+// at the address. No digest says that the snapshot has no object there. For
+// an address to which the plan moves an object, it is the digest of that
+// object, without the key of its instance (plannedBefore). The
 // column of the ID key has `before@` and the epoch of the attempt, as
 // journal_begun has it: an event that a process which had lost the
 // transaction appends late, into the journal of a later attempt, is then not

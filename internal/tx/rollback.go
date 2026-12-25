@@ -415,7 +415,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		status()
 		return rep, false, fmt.Errorf("record what the rollback was approved for: %w", err)
 	}
-	if err := log.planned(ctx, p.found.Writes, before); err != nil {
+	if err := log.planned(ctx, p.found.Writes, p.plannedBefore(before)); err != nil {
 		held.giveUp()
 		status()
 		return rep, false, fmt.Errorf("say in the journal what the rollback is about to write: %w", err)

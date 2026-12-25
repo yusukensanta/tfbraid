@@ -223,6 +223,11 @@ type prepared struct {
 	// of what an apply ran with (approval), whatever the digest covers.
 	headTree  string
 	fetchedBy fetchedSet
+	// movedObjects has, for each address to which the plan moves an object,
+	// the digest of that object as the snapshot has it under the address
+	// that it comes from, without the key of its instance. recordPlanned
+	// sets it.
+	movedObjects map[string]string
 }
 
 // attemptOf names one attempt of a transaction: the epoch grows with each.

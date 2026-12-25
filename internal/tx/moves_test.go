@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
 // The tests in this file are about objects that a plan moves to another
@@ -143,5 +145,34 @@ func TestRollbackClassOfAMovedWrite(t *testing.T) {
 		if got := rollbackClass(nil, tt.w); got != tt.want {
 			t.Errorf("%s %s, moved from %q: %s, want %s", tt.w.Address, tt.w.Action, tt.w.Previous, got, tt.want)
 		}
+	}
+}
+
+// The journal of an attempt says what the attempt found at each address that
+// it is about to write. Where its plan moves an object to the address, that
+// is the object, by the digest that it has wherever it is.
+func TestPlannedBefore(t *testing.T) {
+	key, snapshot := []byte("0123456789abcdef"), tfstate(3, "old=o1", "other=p1", "kept=k1")
+	moves := []discover.Move{{From: "t.old", To: "t.new[0]"}, {From: "t.other", To: "t.taken"}, {From: "t.none", To: "t.fresh"}}
+	objects, err := movedObjects(snapshot, key, moves)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, err := state.ObjectDigests(snapshot, key, []string{"t.old", "t.other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(objects) != 3 || objects["t.new[0]"] != was["t.old"] || was["t.old"] == "" || objects["t.taken"] != was["t.other"] || objects["t.fresh"] != "" {
+		t.Errorf("the objects that are moved: %v, and the state has %v", objects, was)
+	}
+	p := &prepared{movedObjects: objects}
+	before := map[string]string{"t.new[0]": "", "t.taken": "t0", "t.kept": "k0"}
+	got := p.plannedBefore(before)
+	want := map[string]string{"t.new[0]": was["t.old"], "t.taken": "t0", "t.kept": "k0", "t.fresh": ""}
+	if !maps.Equal(got, want) || before["t.new[0]"] != "" {
+		t.Errorf("the journal gets %v, want %v; the digests by address are %v", got, want, before)
+	}
+	if _, err := movedObjects([]byte("no state"), key, moves); err == nil {
+		t.Error("a state that cannot be read")
 	}
 }

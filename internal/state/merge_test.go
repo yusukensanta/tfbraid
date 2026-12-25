@@ -456,6 +456,42 @@ func TestDigests(t *testing.T) {
 
 // An engine writes the whole state again when it saves it. An instance that it
 // did not touch must keep its digest, however the engine orders its keys.
+// The digest of an object without the key of its instance is the same
+// wherever the object is: under another key, without one, under another name,
+// or in a module.
+func TestObjectDigests(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	state := st(5, "t.a=x", "t.b[0]=x", `t.c["k"]=x`, "module.m.t.a=x", "t.other[0]=y", "t.dep=x+old", "t.dep2[1]=x+old", "t.none=-")
+	all := []string{"t.a", "t.b[0]", `t.c["k"]`, "module.m.t.a", "t.other[0]", "t.dep", "t.dep2[1]", "t.none", "t.missing"}
+	objects, err := ObjectDigests(state, key, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAddress, err := Digests(state, key, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range all[1:4] {
+		if objects[a] != objects["t.a"] || objects[a] == "" {
+			t.Errorf("the object at %s has the digest %q, and at t.a %q", a, objects[a], objects["t.a"])
+		}
+	}
+	if objects["t.other[0]"] == objects["t.a"] || objects["t.dep"] == objects["t.a"] || objects["t.dep"] != objects["t.dep2[1]"] {
+		t.Errorf("other objects: %v", objects)
+	}
+	if objects["t.none"] != "" || objects["t.missing"] != "" {
+		t.Errorf("no object: %q, %q", objects["t.none"], objects["t.missing"])
+	}
+	// Without a key there is nothing to leave out, and with one the digest by
+	// address is another.
+	if objects["t.a"] != byAddress["t.a"] || objects["t.b[0]"] == byAddress["t.b[0]"] || byAddress["t.b[0]"] == byAddress[`t.c["k"]`] {
+		t.Errorf("by address: %v", byAddress)
+	}
+	if _, err := ObjectDigests(state, nil, all); err == nil {
+		t.Error("no key")
+	}
+}
+
 func TestDigestsAreOfTheContent(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	state := func(instance string) []byte {

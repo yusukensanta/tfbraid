@@ -407,7 +407,7 @@ func unjournalled(records []coord.Write, events []coord.Event, digests map[strin
 			continue
 		}
 		looked, now := digests != nil, digests[r.Address]
-		if looked && r.Action == "create" && settledByState(r, now, originOf(r, plan, retried)) {
+		if looked && r.Action == "create" && settledByState(r, now, "", originOf(r, plan, retried)) {
 			continue
 		}
 		left := looked && r.AfterDigest == now
@@ -486,13 +486,21 @@ func unjournalled(records []coord.Write, events []coord.Event, digests map[strin
 //     a new one does. Recover therefore writes nothing at an address that it
 //     leaves in doubt (heldBack), and a record of a run that did, before that
 //     rule, is caught here.
-func settledByState(r coord.Write, now string, before origin) bool {
+//
+// A replacement of an object that the plan of the attempt moved to the
+// address found nothing there, and the record says so, by address. What it
+// replaced is the object from the other address, and the journal of the
+// attempt has its digest, without the key of its instance (plannedBefore):
+// object is that digest of what the state has now. The state settles such a
+// replacement when it has another object than the one that was moved, and
+// never where the journal does not have that digest (originOf).
+func settledByState(r coord.Write, now, object string, before origin) bool {
 	switch {
 	case now == "":
 		return false
 	case r.Action == "create":
-		return r.BeforeDigest == "" && (before.idle || before.another(now))
-	case r.Action != "replace" || !before.another(now):
+		return r.BeforeDigest == "" && (before.idle || before.another(now, object))
+	case r.Action != "replace" || !before.another(now, object):
 		return false
 	}
 	return !(r.Outcome == "in_doubt" && now == r.AfterDigest)
@@ -511,21 +519,43 @@ type origin struct {
 	idle bool
 }
 
-// another reports whether a digest of now is known to be of other objects
-// than the attempt found.
-func (o origin) another(now string) bool { return o.said && now != o.digest }
+// another reports whether what the state has now is known to be other
+// objects than the attempt found. now is the digest of what the state has at
+// the address, and object the same without the key of the instance
+// (state.ObjectDigests), or empty if that was not asked. The digest of what
+// the attempt found is of one of the two kinds: of the address, or, for an
+// object that its plan moved to the address, of the object without its key
+// (plannedBefore). The same objects have one of the two in common.
+func (o origin) another(now, object string) bool {
+	return o.said && now != o.digest && (object == "" || object != o.digest)
+}
 
 // originOf returns what the last attempt of the transaction of a record found
 // in the state at its address.
+//
+// For a replacement at an address where the attempt found nothing, that is
+// the object which the plan of the attempt moved there: nothing else can be
+// replaced where nothing is. The journal of the attempt has the digest of
+// that object (plannedBefore), for a first attempt as for a retry. A journal
+// that says "nothing" there is of a tfbraid from before that digest, and then
+// the log does not say what the attempt found.
 func originOf(r coord.Write, plan lastPlan, retried bool) origin {
 	digest, planned := plan.before[r.Address]
+	var o origin
 	switch {
+	case !retried && r.Action == "replace" && r.BeforeDigest == "":
+		o = origin{said: plan.listed && planned, digest: digest}
 	case !retried:
 		return origin{said: true, digest: r.BeforeDigest}
 	case !plan.listed:
 		return origin{}
+	default:
+		o = origin{said: planned, digest: digest, idle: !planned}
 	}
-	return origin{said: planned, digest: digest, idle: !planned}
+	if r.Action == "replace" && o.said && o.digest == "" {
+		o.said = false
+	}
+	return o
 }
 
 // journalAndState returns what is known about the written addresses of a
@@ -541,14 +571,18 @@ func originOf(r coord.Write, plan lastPlan, retried bool) origin {
 // that ID says which object is the new one; and where the journal is complete
 // and has no event, nothing began, whatever the state has. A create without
 // any event that the state has is not listed at all (unjournalled).
-func journalAndState(records []coord.Write, events []coord.Event, digests map[string]string, retried bool) map[string]journalled {
+//
+// objects has the digests of the same without the keys of their instances, by
+// which an object that a plan moved is known again (settledByState); nil if
+// they were not asked.
+func journalAndState(records []coord.Write, events []coord.Event, digests, objects map[string]string, retried bool) map[string]journalled {
 	known := journal(unsettled(events))
 	for a, j := range unjournalled(records, events, digests, retried) {
 		known[a] = j
 	}
 	plan := planOfLast(events)
 	for _, r := range records {
-		if j := known[r.Address]; j.doubt && settledByState(r, digests[r.Address], originOf(r, plan, retried)) {
+		if j := known[r.Address]; j.doubt && settledByState(r, digests[r.Address], objects[r.Address], originOf(r, plan, retried)) {
 			known[r.Address] = journalled{started: j.started, settled: true}
 		}
 	}
@@ -576,8 +610,11 @@ func journalAndState(records []coord.Write, events []coord.Event, digests map[st
 //     failed and left nothing new.
 //   - Without a record nothing says what was there, and the mark decides
 //     alone, as it always did.
-func ownMark(r coord.Write, recorded bool, from origin, now string) bool {
-	return !recorded || from.another(now) || r.Outcome == "failed" && r.AfterDigest == now
+//
+// object is the digest of what the state has without the key of its instance,
+// for an attempt that found the object under another address (another).
+func ownMark(r coord.Write, recorded bool, from origin, now, object string) bool {
+	return !recorded || from.another(now, object) || r.Outcome == "failed" && r.AfterDigest == now
 }
 
 // heldBack returns the addresses among those left in doubt at which recover
@@ -605,6 +642,55 @@ func heldBack(doubt, before, after []string, digests map[string]string) map[stri
 	return out
 }
 
+// heldBackMoved does for an object that the change moves what heldBack does
+// for one that stays: where recover leaves the write at the new address in
+// doubt and reading again found that the object still exists, it writes
+// nothing, and the state keeps the object as it has it, which is under the
+// address that the object comes from. It adds those new addresses to held,
+// with the digest of what the state has there, which is nothing, and returns
+// the addresses that the objects come from: nothing is written there either.
+// moved has the address from which each object came. Taken out of the state
+// under the old address alone, the object would be under neither.
+func heldBackMoved(held map[string]string, doubt, after []string, moved, digests map[string]string) (origins []string) {
+	for _, a := range doubt {
+		if from, came := moved[a]; came && slices.Contains(after, a) {
+			held[a] = digests[a]
+			origins = append(origins, from)
+		}
+	}
+	return origins
+}
+
+// What a report says about a creation in doubt at an address to which the
+// change moves an object that still exists. The state has that object under
+// the address that it is to leave, and that address is a key of the finding
+// (Recover, underOld): the reason names nothing.
+const (
+	stillUnderOld = ". The change moves that object to this address, and the state has it under the address that it is to leave: " +
+		"the keys of this finding are those entries of the state, in the order of the reasons that say this, " +
+		"and such an entry is the one to take out of the state"
+	movedEntry = "the state has an object under this address that the change moves to another, where its replacement is in doubt"
+)
+
+// mayMove reports whether the plan of a transaction can have moved an object
+// to another address. A plan that moves holds the whole state (DESIGN.md
+// 13.1); the repair of the state by reconcile holds both addresses of what
+// the base branch moves (13.9), and nothing else.
+func mayMove(tx registry.Tx) bool {
+	return tx.Kind == "repair" || slices.ContainsFunc(tx.Claims, func(c footprint.Claim) bool { return c.Key == footprint.All })
+}
+
+// pendingMoves plans the configuration of dir on its state, without reading a
+// real object, and returns the objects that the plan moves: for each new
+// address the one that the state has the object under.
+func pendingMoves(ctx context.Context, dir *engine.Dir, file string) (map[string]string, error) {
+	plan, err := planAndShow(ctx, dir, file, engine.PlanOptions{})
+	if err != nil {
+		return map[string]string{}, err
+	}
+	return origins(plan), nil
+}
+
 // Recover deals with a transaction whose process stopped during the apply: its
 // state is lost, and the shared state does not have what it changed. Recover
 // changes no real resource. It makes the shared state follow reality as far
@@ -612,6 +698,12 @@ func heldBack(doubt, before, after []string, digests map[string]string) map[stri
 //
 //   - What the state knows is read again, which covers updates and deletes,
 //     finished or not.
+//   - An object that the change moves, and that the state still has under
+//     the address that it is to leave, is read again under both addresses
+//     and committed under both: the object under the new one, nothing under
+//     the old one. Which objects those are, a plan of the change says
+//     (pendingMoves). Where the write at the new address stays in doubt,
+//     nothing is written at either (heldBackMoved).
 //   - What was created with a recorded ID is imported, by that ID or by the
 //     one that the policy gives for its type.
 //   - A create without a recorded end is looked for, if the policy tells how:
@@ -839,9 +931,37 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			touched = append(touched, a)
 		}
 	}
+	// An object that the change moves is in this state under the address that
+	// it leaves, if the apply died before its commit. The engine reads such an
+	// object only if it is told both of its addresses, and while one is left
+	// out it reads nothing else either. So both addresses of every such
+	// object are read, and committed below: the object, read again, under the
+	// new address, and nothing under the old one (DESIGN.md 13.7, "Moves").
+	// With the state that the apply kept, the commit above took both.
+	moved, movesErr := map[string]string{}, error(nil)
+	if kept == nil && mayMove(tx) {
+		if moved, movesErr = pendingMoves(ctx, head, filepath.Join(tmp, "moves.plan")); movesErr != nil {
+			logf("warning: could not plan the change to learn which objects it moves: %v", movesErr)
+		}
+	}
+	for _, to := range slices.Sorted(maps.Keys(moved)) {
+		logf("%s is in the state as %s: the change moves it", to, moved[to])
+		for _, a := range []string{moved[to], to} {
+			if !slices.Contains(touched, a) {
+				touched = append(touched, a)
+			}
+		}
+	}
 	if len(touched) > 0 {
-		logf("reading %d resources again", len(touched))
-		if err := head.Refresh(ctx, touched); err != nil {
+		logf("reading %d resources again", len(touched)-len(moved))
+		if err := head.Refresh(ctx, touched); err != nil && movesErr != nil {
+			// Both errors are of an engine: wrapped, so that a report has
+			// neither of what it printed (engine.Public).
+			return rep, fmt.Errorf("read the real resources: %w\nThe change could not be planned either, so nothing says whether it moves resources to other addresses: %w\n"+
+				"The engine reads a moved resource only if it is told both addresses, and no other resource while one is left out. "+
+				"If the plan cannot be made, look at what \"tfbraid recover -show %s\" lists, and release the transaction with \"tfbraid recover -release %s\"",
+				err, movesErr, tx.ID, tx.ID)
+		} else if err != nil {
 			return rep, fmt.Errorf("read the real resources: %w", err)
 		}
 	}
@@ -854,9 +974,15 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// the apply wrote.
 	// And a creation that the journal leaves open is settled if the state has
 	// its object.
-	var digests map[string]string
+	// digests are of what the state has at each written address, and objects
+	// of the same without the keys of the instances, by which an object that
+	// a plan moved is known again (settledByState).
+	var digests, objects map[string]string
 	if kept == nil {
 		if digests, err = state.Digests(snapshot, key, written); err != nil {
+			return rep, err
+		}
+		if objects, err = state.ObjectDigests(snapshot, key, written); err != nil {
 			return rep, err
 		}
 		// Only an object that is still there can settle anything. The state
@@ -870,8 +996,14 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		if err != nil {
 			return rep, err
 		}
+		left := slices.Collect(maps.Values(moved))
 		for _, a := range touched {
-			if !slices.Contains(stillThere, a) {
+			switch from, came := moved[a]; {
+			case slices.Contains(stillThere, a), slices.Contains(left, a):
+				// It is there, or it is the address that a moved object left.
+			case came:
+				logf("%s: reading again found no object, and its entry, %s, goes out of the state", a, from)
+			default:
 				// Deleted by the transaction or by someone else: the log
 				// and the plan say which, not this line.
 				logf("%s: reading again found no object, and its entry goes out of the state", a)
@@ -879,10 +1011,10 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 		for a := range digests {
 			if !slices.Contains(stillThere, a) {
-				digests[a] = ""
+				digests[a], objects[a] = "", ""
 			}
 		}
-		known = journalAndState(records, events, digests, tx.Dirty)
+		known = journalAndState(records, events, digests, objects, tx.Dirty)
 	}
 	// What the last attempt found in the state at each address, as far as the
 	// log says.
@@ -890,7 +1022,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	for _, r := range records {
 		actions[r.Address], origins[r.Address], rows[r.Address] = r.Action, originOf(r, last, tx.Dirty), r
 	}
-	look := &lookup{ctx: ctx, logf: logf, head: head, policy: policy, ours: ours, before: inState}
+	// An object that was moved was in the state before, under either address.
+	look := &lookup{ctx: ctx, logf: logf, head: head, policy: policy, ours: ours, before: slices.AppendSeq(slices.Clone(inState), maps.Keys(moved))}
 	look.plan = sync.OnceValues(func() (*tfjson.Plan, error) {
 		plan, err := planAndShow(ctx, head, filepath.Join(tmp, "lookup.plan"), engine.PlanOptions{Targets: look.templated(written)})
 		if err != nil {
@@ -902,6 +1035,22 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// advice: the report says how a person settles a creation at an address
 	// that has an object.
 	advice := false
+	// underOld adds to the reason of a doubt at an address to which the change
+	// moves an object, where reading again found that object: the state has
+	// it under the address that it is to leave, and a person who puts the new
+	// object into the state takes the old one out there. Which address that
+	// is, is a name of the change: a key of the finding has it, and the log,
+	// and the reason says no more than that (DESIGN.md 13.10).
+	var entries []report.Key
+	underOld := func(address string, after []string) string {
+		from, came := moved[address]
+		if !came || !slices.Contains(after, address) {
+			return ""
+		}
+		logf("%s: the state has the object that the change moves there as %s", address, from)
+		entries = append(entries, report.Key{Key: string(footprint.Addr(from)), Mode: string(footprint.Write), Reason: movedEntry})
+		return stillUnderOld
+	}
 	found := map[string]bool{}
 	for _, a := range rebuild {
 		j := known[a]
@@ -917,7 +1066,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			return rep, err
 		}
 		from, recorded := origins[a]
-		marked := j.errored && tainted && ownMark(rows[a], recorded, from, digests[a])
+		marked := j.errored && tainted && ownMark(rows[a], recorded, from, digests[a], objects[a])
 		switch {
 		case j.settled:
 			// The state has the new object. It counts as a create that began
@@ -949,7 +1098,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 				if j.errored {
 					said = "its creation was reported as failed, and the state does not have what it left"
 				}
-				notes = append(notes, cmpOr(j.unseen, said)+why)
+				notes = append(notes, cmpOr(j.unseen, said)+why+underOld(a, after))
 			}
 		case j.id == "" || exists && current == j.id:
 			// Nothing was created, or the state has it.
@@ -957,7 +1106,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			// The replacement was created, and the object it replaces is still
 			// there. One address cannot hold both.
 			doubt = append(doubt, a)
-			notes = append(notes, "a new object exists beside the one in the state, and the log of this run has its ID")
+			notes = append(notes, "a new object exists beside the one in the state, and the log of this run has its ID"+underOld(a, after))
 			logf("%s: the new object %s exists beside the one in the state", a, j.id)
 		default:
 			id, err := look.importID(a, j)
@@ -991,7 +1140,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, err
 	}
 	asFound := heldBack(doubt, inState, after, digests)
-	touched = slices.DeleteFunc(touched, func(a string) bool { _, held := asFound[a]; return held })
+	cameFrom := heldBackMoved(asFound, doubt, after, moved, digests)
+	touched = slices.DeleteFunc(touched, func(a string) bool { _, held := asFound[a]; return held || slices.Contains(cameFrom, a) })
 	if len(touched) > 0 {
 		if err := commit(ctx, shared, tmp, snapshot, ours(), touched); err != nil {
 			return rep, fmt.Errorf("commit the recovered state: %w", err)
@@ -1041,7 +1191,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		rep.Result = report.NeedsAttention
 		rep.Transaction.Status = string(registry.Quarantined)
 		rep.Findings = []report.Finding{{
-			Code: "IN_DOUBT", Blocking: true, Addresses: doubt, Message: message,
+			Code: "IN_DOUBT", Blocking: true, Addresses: doubt, Keys: entries, Message: message,
 			NextActions: []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-release", tx.ID}}},
 		}}
 		return rep, nil

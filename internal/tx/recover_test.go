@@ -676,8 +676,75 @@ func TestSettledByState(t *testing.T) {
 		{"a delete", w("delete", "x0", "", ""), "x1", false, silent, false},
 	}
 	for _, tt := range tests {
-		if got := settledByState(tt.record, tt.now, originOf(tt.record, tt.plan, tt.retried)); got != tt.want {
+		if got := settledByState(tt.record, tt.now, "", originOf(tt.record, tt.plan, tt.retried)); got != tt.want {
 			t.Errorf("%s: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+	// A replacement of an object that the plan moved to the address: the row
+	// says that the state had nothing there, and the journal of the attempt
+	// has the digest of the object that was moved, without the key of its
+	// instance. Another object than that one settles it, and the moved object
+	// under its new address does not, whoever put it there.
+	moved := w("replace", "", "", "")
+	for _, tt := range []struct {
+		name        string
+		record      coord.Write
+		now, object string
+		retried     bool
+		plan        lastPlan
+		want        bool
+	}{
+		{"the state has nothing at the new address", moved, "", "", false, retry("k0"), false},
+		{"the state has another object than the one that was moved", moved, "x1", "k1", false, retry("k0"), true},
+		{"the state has the object that was moved, under its new key", moved, "x0", "k0", false, retry("k0"), false},
+		{"the state has the object that was moved, in an instance without a key", moved, "k0", "k0", false, retry("k0"), false},
+		{"a retry whose plan moved the object, and the state has another", moved, "x1", "k1", true, retry("k0"), true},
+		{"a retry whose plan moved the object, and the state has that object", moved, "x0", "k0", true, retry("k0"), false},
+		{"left in doubt with nothing there, and a person put the new object there", w("replace", "", "", "in_doubt"), "x1", "k1", false, retry("k0"), true},
+		// A journal from before the digest of a moved object: nothing says
+		// what was replaced, and nothing settles it.
+		{"the journal has no list", moved, "x1", "k1", false, silent, false},
+		{"the journal says that nothing was there", moved, "x1", "k1", false, retry(""), false},
+		{"a retry whose journal says that nothing was there", moved, "x1", "k1", true, retry(""), false},
+	} {
+		if got := settledByState(tt.record, tt.now, tt.object, originOf(tt.record, tt.plan, tt.retried)); got != tt.want {
+			t.Errorf("a replacement of a moved object: %s: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+}
+
+// Where recover leaves a write in doubt at the new address of a moved object
+// that still exists, it writes nothing at either address.
+func TestHeldBackMoved(t *testing.T) {
+	moved := map[string]string{"t.new": "t.old", "t.gone[0]": "t.gone", "t.sure": "t.was"}
+	after := []string{"t.new", "t.sure", "t.plain"}
+	digests := map[string]string{"t.new": "", "t.gone[0]": "", "t.plain": "p1"}
+	held := map[string]string{"t.plain": "p1"}
+	origins := heldBackMoved(held, []string{"t.new", "t.gone[0]", "t.plain"}, after, moved, digests)
+	if !slices.Equal(origins, []string{"t.old"}) || len(held) != 2 || held["t.plain"] != "p1" {
+		t.Errorf("origins %q, held %v", origins, held)
+	}
+	if d, ok := held["t.new"]; !ok || d != "" {
+		t.Errorf("the new address: %q, %t", d, ok)
+	}
+}
+
+func TestMayMove(t *testing.T) {
+	claim := func(key footprint.Key) []footprint.Claim {
+		return []footprint.Claim{{Key: footprint.Addr("t.a"), Mode: footprint.Write}, {Key: key, Mode: footprint.Write}}
+	}
+	for _, tt := range []struct {
+		name string
+		tx   registry.Tx
+		want bool
+	}{
+		{"a change of the whole state", registry.Tx{Kind: "change", Claims: claim(footprint.All)}, true},
+		{"a change beside others", registry.Tx{Kind: "change", Claims: claim(footprint.Addr("t.b"))}, false},
+		{"a repair of the state", registry.Tx{Kind: "repair", Claims: claim(footprint.Addr("t.b"))}, true},
+		{"a rollback of the whole state", registry.Tx{Kind: "rollback", Claims: claim(footprint.All)}, true},
+	} {
+		if got := mayMove(tt.tx); got != tt.want {
+			t.Errorf("%s: %t", tt.name, got)
 		}
 	}
 }
@@ -845,7 +912,7 @@ func TestJournalAndState(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		got := journalAndState(tt.records, tt.events, tt.state, tt.retried)
+		got := journalAndState(tt.records, tt.events, tt.state, nil, tt.retried)
 		// Without what the journal says about itself, which has no address.
 		delete(got, "")
 		if !reflect.DeepEqual(got, tt.want) {
@@ -874,7 +941,12 @@ func TestOwnMark(t *testing.T) {
 	}{
 		// A first attempt goes by the digest of its record.
 		{"a first attempt, and the state has another object than before the transaction", w("x0", "", ""), true, false, silent, "x1", true},
-		{"a first attempt where nothing was before", w("", "", ""), true, false, silent, "x1", true},
+		{"a first attempt where nothing was before", coord.Write{Address: "t.x", Action: "create", RollbackClass: "reversible"}, true, false, silent, "x1", true},
+		// A replacement where nothing was replaced an object that the plan
+		// had moved to the address, and a journal from before the digest of
+		// such an object does not say which it was.
+		{"a first attempt that replaced a moved object, and the journal does not say which", w("", "", ""), true, false, silent, "x1", false},
+		{"a first attempt that replaced a moved object, and its journal says nothing was there", w("", "", ""), true, false, retry(""), "x1", false},
 		// The object was marked before the transaction, which was to replace
 		// it: that mark is not of this creation.
 		{"a first attempt, and the state has the marked object from before the transaction", w("x0", "", ""), true, false, silent, "x0", false},
@@ -899,7 +971,26 @@ func TestOwnMark(t *testing.T) {
 		{"a retried transaction without a record", coord.Write{}, false, true, silent, "x1", true},
 	}
 	for _, tt := range tests {
-		if got := ownMark(tt.record, tt.recorded, originOf(tt.record, tt.plan, tt.retried), tt.now); got != tt.want {
+		if got := ownMark(tt.record, tt.recorded, originOf(tt.record, tt.plan, tt.retried), tt.now, ""); got != tt.want {
+			t.Errorf("%s: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+	// The journal of the attempt has the digest of the object that its plan
+	// moved to the address, without the key of its instance. The state has
+	// that object again if it has that digest, by address or without the key.
+	for _, tt := range []struct {
+		name        string
+		retried     bool
+		now, object string
+		want        bool
+	}{
+		{"the state has another marked object than the one that was moved", false, "x1", "k1", true},
+		{"the state has the object that was moved, under the key of its new instance", false, "x1", "k0", false},
+		{"the state has the object that was moved, and the instance has no key", false, "k0", "k0", false},
+		{"a retry, and the state has another marked object than the one that it moved", true, "x1", "k1", true},
+		{"a retry, and the state has the object that it moved", true, "x1", "k0", false},
+	} {
+		if got := ownMark(w("", "", ""), true, originOf(w("", "", ""), retry("k0"), tt.retried), tt.now, tt.object); got != tt.want {
 			t.Errorf("%s: %t, want %t", tt.name, got, tt.want)
 		}
 	}
