@@ -768,16 +768,26 @@ func TestRepresentationWhereATransactionIsInTheWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	form := []string{"terraform_data.b", "terraform_data.d", "terraform_data.e"}
+	// notSettled returns which of b, d, and e the one finding names. It names
+	// a as well, which the base branch plans to change back, and with some
+	// engines c, whose plan is not known while that of a is open.
+	notSettled := func(rep report.Report) string {
+		t.Helper()
+		if len(rep.Findings) != 1 || rep.Findings[0].Code != "NOT_SETTLED" || !slices.Contains(rep.Findings[0].Addresses, "terraform_data.a") {
+			t.Fatalf("findings: %+v", rep.Findings)
+		}
+		return strings.Join(filter(rep.Findings[0].Addresses, func(a string) bool { return slices.Contains(form, a) }), " ")
+	}
 	dry := f.reconcile(ReconcileOptions{Engine: f.bin, DryRun: true, fake: &fakeReality{form: form}})
-	if got := codes(dry); got != "NOT_SETTLED a,b" || dry.Reconciliation.RepresentationOnly != 2 {
-		t.Errorf("dry run: %s; %+v", got, dry.Reconciliation)
+	if got := notSettled(dry); got != "terraform_data.b" || dry.Reconciliation.RepresentationOnly != 2 {
+		t.Errorf("dry run: not settled %s; %+v", got, dry.Reconciliation)
 	}
 	rep := f.reconcile(ReconcileOptions{Engine: f.bin, fake: &fakeReality{form: form}})
-	if got := codes(rep); got != "NOT_SETTLED a,b,e" || rep.Result != report.OK {
-		t.Fatalf("%s; %+v", got, rep)
+	if got := notSettled(rep); got != "terraform_data.b terraform_data.e" || rep.Result != report.OK {
+		t.Fatalf("not settled %s; %+v", got, rep)
 	}
 	// Only d was read again and written.
-	if rc := rep.Reconciliation; rc.RepresentationOnly != 1 || rc.Drifted != 0 || rc.Repaired != 0 || rc.Skipped != 3 {
+	if rc := rep.Reconciliation; rc.RepresentationOnly != 1 || rc.Drifted != 0 || rc.Repaired != 0 || rc.Skipped != len(rep.Findings[0].Addresses) {
 		t.Errorf("%+v", rc)
 	}
 	reg, _, _ := f.c.Load(ctx)
