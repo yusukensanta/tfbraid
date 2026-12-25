@@ -242,6 +242,100 @@ A token that can only read contents is enough for the attestation.
 Not checked: the whole action pinned to a release. v0.1.0 has the earlier
 `action.yml`, so the next release is the first that can show it. macOS runners.
 
+## The release v0.2.0
+
+The tag `v0.2.0` on commit 7643d46, 25 December 2026 (run 51711372092), checked
+as v0.1.0 was: the six archives pass `sha256sum -c checksums.txt`; the binary
+for Linux on amd64 and the one from `go install …@v0.2.0` print
+`tfbraid v0.2.0`; the tags `0.2.0`, `0.2`, and `latest` name one image, for
+linux/amd64 and linux/arm64; GitHub has an attestation for the archive for
+macOS on arm64 and for the image; the notes are `docs/releases/v0.2.0.md`.
+
+**The action pinned to the release** (`verify.yml`, job `action-release`, run
+51713239700), called as `yusukensanta/tfbraid@7643d46…` with a Go of its own
+set up before it:
+
+- On a Linux runner the action installed the verified binary of v0.2.0, made
+  the plan, and left the Go version of the job as it was.
+- On a macOS runner, arm64, it installed the verified binary, so
+  `gh attestation verify` passed for that archive there, and then stopped:
+  `run.sh: line 95: syntax error near unexpected token '&'`. The script ended a
+  case branch with `;;&`, which the bash 3.2 of macOS does not have. **The
+  action of v0.1.0 and v0.2.0 does not run on macOS.** No job had run the
+  action there.
+
+With that fixed, the job `action`, which goes through plan, a refused apply,
+apply, land, status, reconcile, and export with the action of the commit under
+test, passes on macOS as on Linux (run 51713529464).
+
+## The checks before v0.2.1
+
+25 December 2026, on the code of v0.2.0. Two readers that had not written the
+code, as CONTRIBUTING.md asks before a release from now on. What they found
+was read again in the code before anything was changed.
+
+**The code, everything from v0.1.0 to v0.2.0.** Looked at: forgetting in the
+registry and its two formats, the history, attempts and the export, the
+install script of the action, and the IDs of the S3 coordinator; with a run of
+six workers and 150 transactions on the stand-in for S3, with and without
+faults. No bug that the shipped settings reach. Found:
+
+- The notes on upgrading promised v0.1.0 a day that a coordinator in use for
+  longer does not get. Corrected in docs/usage.md and in the notes of v0.2.1.
+- A reservation step read the clock twice, for expiry and for forgetting. With
+  a time to keep of zero, as tests set it, a lease that ran out in the step was
+  forgotten in it and its history said RESERVED. Fixed; a day cannot do it.
+- `export` and `status` create a SQLite log that is missing and migrate an
+  older one. Both seen with the binaries. Issue 86.
+- The lists of attempt outcomes exist four times (issue 87), and the history
+  on S3 is listed with every event (issue 88).
+
+Not looked at by this reader: the 82 tests of `internal/tx` that need an
+engine were read and not run by it; `e2e/`; a real S3 store.
+
+**The design, docs/DESIGN.md and the ADRs against the code.** Found:
+
+- A retry that paused for longer than its lease was let into APPLYING beside a
+  second retry of the same transaction: the step took a status that was already
+  there for reached, at any epoch. Shown by a test, fixed. A recover that had
+  been overtaken could set the final status in the same way. Fixed.
+- `plan` of a pull request with a PARTIAL transaction was blocked by that
+  transaction; `recover` ended with 0 for a transaction that it left PARTIAL.
+  Fixed, each with a test that failed before.
+- Only `TF_CLI_ARGS` and `TF_CLI_ARGS_plan` were checked. Seen with Terraform
+  1.6.6, 1.15.9, 1.16.7, 1.17.3 and OpenTofu 1.6.3, 1.11.14, 1.12.13, 1.13.11,
+  all alike: `state push` reads `TF_CLI_ARGS_state_push`; `-force` from there
+  or from `TF_CLI_ARGS` makes it accept a state with the same serial and
+  other content, and one of another lineage; `-lock=false` makes `state push`
+  and the apply of a saved plan write under a lock that another process holds;
+  `TF_CLI_ARGS_init=-backend-config=path=…` makes a directory without a state
+  plan everything as new; `TF_CLI_ARGS_import=-state=…` sends an import to
+  another file. The apply of a saved plan ignores `-target`, `-replace`, and
+  `-destroy` from the environment. Every such variable is checked now, before
+  every command, and `-lock` is refused.
+- Ten places where the text no longer said what the code does, among them the
+  journal, which is written when the engine reports and not before the action;
+  what `land` accepts; and what commands that only read do to a coordinator.
+  The text was corrected, and what it now admits has issues: 85 (a base commit
+  older than a landed transaction; reasoned from the code, not reproduced), 89
+  (a creation whose start is missing from the journal; not reproduced), 90
+  (`land` checks neither the merge nor that the apply finished), 86.
+
+Found to hold, by reading, with the tests that cover each named in the report
+of the reader: the conflict rule, the one compare-and-swap of a reservation,
+forgetting, the order of an apply (reserve, record the writes, APPLYING,
+engine, commit), the checks of a commit, writes bound to the epoch in both
+stores, the steps of planning again, the keys of layer 1, recover, rollback,
+reconcile, and the codes and exit codes of the report against its schema.
+
+Not looked at by this reader: `action/run.sh` and `action.yml` beyond a skim,
+docs/usage.md line by line, docs/policy-aws.md rule by rule against the
+built-in policy, how the backend and the workspace are derived, the inputs and
+Git LFS, the output for Prometheus and the Markdown of reports, `e2e/`, and
+`spikes/`. One thing it suspected and nobody checked: instance keys are
+written with Go's `%q` when states are merged, which may differ from the
+engines for keys with `${` or `%{` (issue 91).
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform

@@ -17,7 +17,9 @@ import (
 	tfjson "github.com/hashicorp/terraform-json"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/verify"
@@ -1136,5 +1138,272 @@ func TestRecoverAfterARefusedPushLeavesAReplacementInDoubt(t *testing.T) {
 	}
 	if w := f.recorded(id)["d"]; w.Outcome != "in_doubt" {
 		t.Errorf("recorded %+v", w)
+	}
+}
+
+// Recover sets the final status of a transaction at the epoch that it holds
+// it at. If another process took the transaction over or retried it since,
+// the status is that one's to set (DESIGN.md 13.2, "Leases", and 13.3). The
+// release of a person is the exception: it takes a QUARANTINED transaction
+// over in the swap that ends it.
+func TestFinishIsBoundToTheEpoch(t *testing.T) {
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ropt := registry.DefaultOptions()
+	t0 := time.Now()
+	late := t0.Add(ropt.Lease + time.Minute)
+	opt := RecoverOptions{Coordinator: c, Now: func() time.Time { return late }}
+	update := func(id string, change func(registry.Registry) (registry.Registry, error)) registry.Tx {
+		t.Helper()
+		reg, err := coord.Update(ctx, c, change)
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		tx, _ := reg.Find(id)
+		return tx
+	}
+	// died is a transaction whose process stopped during the apply: it is
+	// QUARANTINED at epoch 1.
+	died := func(id string) registry.Tx {
+		t.Helper()
+		return update(id, func(reg registry.Registry) (registry.Registry, error) {
+			tx := registry.Tx{
+				ID: id, Kind: "change", Actor: registry.Actor{Kind: "human", Name: "x"},
+				Claims: []footprint.Claim{{Key: footprint.Addr("terraform_data." + strings.ToLower(id)), Mode: footprint.Write}},
+			}
+			reg, d, err := registry.Reserve(reg, tx, false, t0, ropt)
+			if err != nil || d.Outcome != registry.Granted {
+				t.Fatalf("reserve %s: %+v, %v", id, d, err)
+			}
+			if reg, err = registry.Advance(reg, id, 1, registry.Applying, t0, ropt); err != nil {
+				return reg, err
+			}
+			return registry.Expire(reg, late), nil
+		})
+	}
+	// takenOver is what a run of recover holds after its first step.
+	takenOver := func(id string) registry.Tx {
+		t.Helper()
+		return update(id, func(reg registry.Registry) (registry.Registry, error) {
+			next, _, err := registry.TakeOver(reg, id, late)
+			return next, err
+		})
+	}
+	now := func(id string) registry.Tx {
+		t.Helper()
+		return update(id, func(reg registry.Registry) (registry.Registry, error) { return reg, nil })
+	}
+	finish := func(tx registry.Tx, to registry.Status) (string, error) {
+		rep := txReport("recover", late, tx)
+		err := opt.finish(ctx, &rep, tx, to)
+		return rep.Transaction.Status, err
+	}
+	is := func(id string, status registry.Status, epoch int64) {
+		t.Helper()
+		if tx := now(id); tx.Status != status || tx.Epoch != epoch {
+			t.Errorf("%s is %s at epoch %d, want %s at epoch %d", id, tx.Status, tx.Epoch, status, epoch)
+		}
+	}
+
+	t.Run("recover holds the transaction to the end", func(t *testing.T) {
+		mine := takenOver(died("A").ID)
+		if reported, err := finish(mine, registry.Committed); err != nil || reported != "COMMITTED" {
+			t.Fatalf("%s, %v", reported, err)
+		}
+		is("A", registry.Committed, 2)
+	})
+	t.Run("another recover took the transaction over", func(t *testing.T) {
+		mine := takenOver(died("B").ID)
+		theirs := takenOver("B")
+		if mine.Epoch != 2 || theirs.Epoch != 3 {
+			t.Fatalf("epochs %d and %d", mine.Epoch, theirs.Epoch)
+		}
+		for _, to := range []registry.Status{registry.Committed, registry.Partial} {
+			reported, err := finish(mine, to)
+			if !errors.Is(err, registry.ErrStaleEpoch) || !strings.Contains(err.Error(), "taken over") || reported != "QUARANTINED" {
+				t.Errorf("a recover that lost the transaction set it to %s: reported %s, %v", to, reported, err)
+			}
+			is("B", registry.Quarantined, 3)
+		}
+		// The one that holds it ends it, and the first cannot change that.
+		if reported, err := finish(theirs, registry.Partial); err != nil || reported != "PARTIAL" {
+			t.Fatalf("%s, %v", reported, err)
+		}
+		if _, err := finish(mine, registry.Landed); !errors.Is(err, registry.ErrStaleEpoch) {
+			t.Errorf("a recover that lost the transaction landed it: %v", err)
+		}
+		is("B", registry.Partial, 3)
+	})
+	t.Run("a person releases a quarantined transaction", func(t *testing.T) {
+		seen := died("C")
+		if reported, err := finish(seen, registry.Landed); err != nil || reported != "LANDED" {
+			t.Fatalf("%s, %v", reported, err)
+		}
+		is("C", registry.Landed, 2) // taken over on the way
+	})
+	t.Run("a person releases what a recover holds", func(t *testing.T) {
+		seen := died("D")
+		recovering := takenOver("D")
+		if reported, err := finish(seen, registry.Landed); err != nil || reported != "LANDED" {
+			t.Fatalf("%s, %v", reported, err)
+		}
+		is("D", registry.Landed, 3)
+		if _, err := finish(recovering, registry.Committed); !errors.Is(err, registry.ErrStaleEpoch) {
+			t.Errorf("the recover that was shut out set the status: %v", err)
+		}
+		is("D", registry.Landed, 3)
+	})
+	t.Run("a person releases a partial transaction", func(t *testing.T) {
+		if _, err := finish(takenOver(died("E").ID), registry.Partial); err != nil {
+			t.Fatal(err)
+		}
+		if reported, err := finish(now("E"), registry.Landed); err != nil || reported != "LANDED" {
+			t.Fatalf("%s, %v", reported, err)
+		}
+		is("E", registry.Landed, 2)
+	})
+	t.Run("a partial transaction was retried before its release", func(t *testing.T) {
+		if _, err := finish(takenOver(died("F").ID), registry.Partial); err != nil {
+			t.Fatal(err)
+		}
+		seen := now("F")
+		// A retry reserves it again, at a new epoch, and commits.
+		retried := update("F", func(reg registry.Registry) (registry.Registry, error) {
+			reg, d, err := registry.Reserve(reg, seen, false, late, ropt)
+			if err != nil || d.Outcome != registry.Granted {
+				t.Fatalf("reserve again: %+v, %v", d, err)
+			}
+			for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed} {
+				if reg, err = registry.Advance(reg, "F", seen.Epoch+1, to, late, ropt); err != nil {
+					return reg, err
+				}
+			}
+			return reg, nil
+		})
+		if reported, err := finish(seen, registry.Landed); !errors.Is(err, registry.ErrStaleEpoch) || reported != "PARTIAL" {
+			t.Errorf("the release ended an attempt that the person has not seen: reported %s, %v", reported, err)
+		}
+		is("F", registry.Committed, retried.Epoch)
+	})
+}
+
+// overtaking is a coordinator at which another process takes a transaction
+// over right after the records of its writes are stored, which is the last
+// thing that recover does before it sets the final status.
+type overtaking struct {
+	coord.Coordinator
+	now   func() time.Time
+	epoch int64 // the epoch of the other process
+}
+
+func (c *overtaking) RecordWrites(ctx context.Context, id string, epoch int64, writes []coord.Write) error {
+	if err := c.Coordinator.RecordWrites(ctx, id, epoch, writes); err != nil {
+		return err
+	}
+	_, err := coord.Update(ctx, c.Coordinator, func(reg registry.Registry) (next registry.Registry, err error) {
+		next, c.epoch, err = registry.TakeOver(reg, id, c.now())
+		return next, err
+	})
+	return err
+}
+
+// Two runs of recover on one transaction: the second takes it over while the
+// first works. The first then has no say about how the transaction ended
+// (DESIGN.md 13.3, "Bound to the epoch").
+func TestRecoverThatWasOvertakenSetsNoStatus(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": `resource "terraform_data" "d" { input = "d1" }`})
+	id := f.dies(f.options("pr"))
+	later := func() time.Time { return time.Now().Add(10 * time.Minute) }
+
+	store := &overtaking{Coordinator: f.c, now: later}
+	rep, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: store, TxID: id, Now: later})
+	if !errors.Is(err, registry.ErrStaleEpoch) || !strings.Contains(err.Error(), "taken over") {
+		t.Fatalf("recover ended a transaction that it no longer held: %+v, %v", rep.Transaction, err)
+	}
+	if rep.Transaction.Status != "QUARANTINED" {
+		t.Errorf("the report says %s", rep.Transaction.Status)
+	}
+	if tx := f.tx(id); tx.Status != registry.Quarantined || tx.Epoch != store.epoch || store.epoch < 3 {
+		t.Errorf("the transaction is %s at epoch %d, and the other process took it over at epoch %d", tx.Status, tx.Epoch, store.epoch)
+	}
+	// The run that holds it now ends it.
+	if rep, err := f.recover(id, 10*time.Minute); err != nil || rep.Transaction.Status != "PARTIAL" || f.status(id) != registry.Partial {
+		t.Fatalf("%+v %+v, %v", rep, rep.Findings, err)
+	}
+}
+
+// unplannable returns the engine of the fixture, except that it cannot make
+// the plan by which recover asks what is left of a change.
+func (f *applyFixture) unplannable() string {
+	f.t.Helper()
+	if runtime.GOOS == "windows" {
+		f.t.Skip("the engine that fails a plan is a shell script")
+	}
+	wrapper := filepath.Join(f.t.TempDir(), "engine")
+	script := "#!/bin/sh\nif [ \"$1\" = plan ]; then for a in \"$@\"; do case \"$a\" in -out=*/check.plan)\n" +
+		"  echo 'Error: the provider does not answer' >&2\n  exit 1;;\nesac; done; fi\nexec '" + f.bin + "' \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	return wrapper
+}
+
+// Recover cannot plan the change again, so nothing says what is left of it.
+// The transaction becomes PARTIAL, and the report says that it needs
+// attention, with what to do: exit code 4 (DESIGN.md 13.7, 13.11).
+func TestRecoverNeedsAttentionWhenItCannotPlan(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": `resource "terraform_data" "d" { input = "d1" }`})
+	id := f.dies(f.options("pr"))
+	created := createdID(t, f.c, id, "terraform_data.ok")
+
+	working := f.bin
+	f.bin = f.unplannable()
+	rep, log := f.recoverLogged(id)
+	f.bin = working
+	if !strings.Contains(log, "could not plan the change again") {
+		t.Fatalf("the plan of what is left was made:\n%s", log)
+	}
+	if rep.Transaction.Status != "PARTIAL" || f.status(id) != registry.Partial {
+		t.Fatalf("the report says %s, the registry %s", rep.Transaction.Status, f.status(id))
+	}
+	if rep.Result != report.NeedsAttention || rep.ExitCode() != 4 || len(rep.Findings) != 1 {
+		t.Fatalf("a PARTIAL transaction with result %s, exit code %d: %+v", rep.Result, rep.ExitCode(), rep.Findings)
+	}
+	finding := rep.Findings[0]
+	want := report.Finding{
+		Code: "PARTIAL_APPLY", Blocking: true, Message: finding.Message,
+		NextActions: []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", id}}},
+	}
+	if got := must(json.Marshal(finding)); string(got) != string(must(json.Marshal(want))) {
+		t.Errorf("finding = %s\n     want %s", got, must(json.Marshal(want)))
+	}
+	for _, part := range []string{"could not be planned again", "the provider does not answer", "retry"} {
+		if !strings.Contains(finding.Message, part) {
+			t.Errorf("the message does not say %q: %s", part, finding.Message)
+		}
+	}
+	// The state was made safe all the same, and the log says how the writes
+	// went as far as the journal tells.
+	if got := f.attribute("ok", "id"); got != created {
+		t.Errorf("ok has ID %q, the created object has %q", got, created)
+	}
+	for name, w := range f.recorded(id) {
+		if w.Outcome == "" || w.AfterDigest != f.digest(name) {
+			t.Errorf("%s after recover: recorded %+v, the state has %q", name, w, f.digest(name))
+		}
+	}
+
+	// The retry, which the finding names, finds out what is left and does it.
+	again := f.apply(f.options("pr"))
+	if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+		t.Fatalf("%+v %+v", again, again.Findings)
+	}
+	if got := f.attribute("ok", "id"); got != created {
+		t.Errorf("ok was created again: ID %q, was %q", got, created)
 	}
 }

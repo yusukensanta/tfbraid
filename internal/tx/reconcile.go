@@ -907,9 +907,10 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 		}
 		var decision registry.Decision
 		_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
-			next, d, err := registry.Reserve(reg, w.tx, false, plan.now(), opt.Registry)
+			now := plan.now() // one reading of the clock for both, as in apply
+			next, d, err := registry.Reserve(reg, w.tx, false, now, opt.Registry)
 			decision = d
-			return reserveAndForget(next, d, plan.now(), opt.Registry), err
+			return reserveAndForget(next, d, now, opt.Registry), err
 		})
 		if err != nil {
 			return refused, fmt.Errorf("reserve: %w", err)

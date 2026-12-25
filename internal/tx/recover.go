@@ -179,10 +179,10 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, nil
 	}
 	if opt.Release {
-		if err := opt.recordReleased(ctx, tx); err != nil {
+		if tx.Epoch, err = opt.recordReleased(ctx, tx); err != nil {
 			return rep, fmt.Errorf("record how the writes of transaction %s went; it is not released: %w", tx.ID, err)
 		}
-		err := opt.finish(ctx, &rep, tx, registry.Landed)
+		err = opt.finish(ctx, &rep, tx, registry.Landed)
 		return rep, err
 	}
 	key, err := c.DigestKey(ctx)
@@ -415,16 +415,28 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, nil
 	}
 
-	// 6. Is the change done?
+	// 6. Is the change done? A transaction that ends PARTIAL needs attention,
+	// whether the plan says what is left or could not be made (13.11).
 	final := registry.Partial
-	if planErr == nil && len(pending) == 0 {
-		final = registry.Committed
-	} else if planErr == nil {
+	retry := []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", tx.ID}}}
+	switch {
+	case planErr != nil:
+		// Nothing says what is left, so the finding names no address: the
+		// retry plans the change again and finds out.
 		rep.Result = report.NeedsAttention
 		rep.Findings = []report.Finding{{
-			Code: "PARTIAL_APPLY", Blocking: true, Addresses: pending,
-			Message:     "The state follows the real resources again. The change was not applied completely: these are left.",
-			NextActions: []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", tx.ID}}},
+			Code: "PARTIAL_APPLY", Blocking: true, NextActions: retry,
+			Message: "The state follows the real resources again. Whether the change was applied completely is not known, " +
+				"because it could not be planned again: " + firstLine(planErr) + ". " +
+				"The transaction keeps its footprint until it is retried or landed; a retry finds out what is left.",
+		}}
+	case len(pending) == 0:
+		final = registry.Committed
+	default:
+		rep.Result = report.NeedsAttention
+		rep.Findings = []report.Finding{{
+			Code: "PARTIAL_APPLY", Blocking: true, Addresses: pending, NextActions: retry,
+			Message: "The state follows the real resources again. The change was not applied completely: these are left.",
 		}}
 	}
 	if err := opt.finish(ctx, &rep, tx, final); err != nil {
@@ -771,28 +783,32 @@ func (opt RecoverOptions) recordRecovered(ctx context.Context, key []byte, tx re
 
 // recordReleased completes the records before a person's release ends the
 // transaction. A quarantined one is taken over first, as recover does, so that
-// the process that held it cannot replace them should it wake up.
-func (opt RecoverOptions) recordReleased(ctx context.Context, tx registry.Tx) error {
+// the process that held it cannot replace them should it wake up. It returns
+// the epoch at which the release holds the transaction from then on: the one
+// of tx, or the one of the take-over.
+func (opt RecoverOptions) recordReleased(ctx context.Context, tx registry.Tx) (epoch int64, err error) {
 	c := opt.Coordinator
+	epoch = tx.Epoch
 	earlier, err := c.Writes(ctx, tx.ID)
 	if err != nil {
-		return err
+		return epoch, err
 	}
 	records, changed := released(earlier)
 	if !changed {
-		return nil
+		return epoch, nil
 	}
-	epoch := tx.Epoch
 	if tx.Status == registry.Quarantined {
 		now := PlanOptions{Now: opt.Now}.now()
+		var taken int64
 		if _, err := coord.Update(ctx, c, func(reg registry.Registry) (next registry.Registry, err error) {
-			next, epoch, err = registry.TakeOver(reg, tx.ID, now)
+			next, taken, err = registry.TakeOver(reg, tx.ID, now)
 			return next, err
 		}); err != nil {
-			return err
+			return epoch, err
 		}
+		epoch = taken
 	}
-	return c.RecordWrites(ctx, tx.ID, epoch, records)
+	return epoch, c.RecordWrites(ctx, tx.ID, epoch, records)
 }
 
 // pendingChanges returns the addresses among targets that a plan without
@@ -811,8 +827,18 @@ func pendingChanges(plan *tfjson.Plan) []string {
 	return out
 }
 
-// finish moves a recovered transaction to its final status. A quarantined one
-// is released by way of PARTIAL.
+// finish moves a recovered transaction to its final status, at the epoch at
+// which this run holds it: tx.Epoch, which is the epoch that recover took the
+// transaction over with, and for a release the epoch that it found or took
+// over with (recordReleased). If the registry has another epoch by now,
+// another process has taken the transaction over or retried it since, and the
+// status is its to set: this run ends with an error and changes nothing
+// (DESIGN.md 13.2, "Leases", and 13.3).
+//
+// A quarantined transaction is released by way of PARTIAL. The release is the
+// word of a person and holds whoever has the transaction: it takes the
+// transaction over in the very swap that ends it, so there is no time in
+// between at which another process could.
 func (opt RecoverOptions) finish(ctx context.Context, rep *report.Report, tx registry.Tx, to registry.Status) error {
 	now := PlanOptions{Now: opt.Now}.now()
 	_, err := coord.Update(ctx, opt.Coordinator, func(reg registry.Registry) (registry.Registry, error) {
@@ -820,7 +846,7 @@ func (opt RecoverOptions) finish(ctx context.Context, rep *report.Report, tx reg
 		if !ok {
 			return reg, registry.ErrNotFound
 		}
-		epoch := current.Epoch
+		epoch := tx.Epoch
 		var err error
 		if to == registry.Landed && current.Status == registry.Quarantined {
 			if reg, epoch, err = registry.TakeOver(reg, tx.ID, now); err != nil {
@@ -832,7 +858,11 @@ func (opt RecoverOptions) finish(ctx context.Context, rep *report.Report, tx reg
 		}
 		return registry.Advance(reg, tx.ID, epoch, to, now, registry.DefaultOptions())
 	})
-	if err != nil && !(to == registry.Landed && errors.Is(err, registry.ErrNotFound)) {
+	switch {
+	case errors.Is(err, registry.ErrStaleEpoch):
+		return fmt.Errorf("transaction %s was taken over or retried by another process while this one worked on it, so its status is not set to %s here. "+
+			"tfbraid status shows what became of it: %w", tx.ID, to, err)
+	case err != nil && !(to == registry.Landed && errors.Is(err, registry.ErrNotFound)):
 		return err
 	}
 	rep.Transaction.Status = string(to)

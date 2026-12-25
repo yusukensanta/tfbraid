@@ -11,7 +11,7 @@ This document describes the design, and not all of it is built. As of December
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
 | Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
-| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 48 types, from the provider's documentation; two were tried, against an emulator |
+| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 49 types, from the provider's documentation; two were tried, against an emulator |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`. `export` prints numbers and no report |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
@@ -24,7 +24,9 @@ What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
 far as footprints are complete. Two changes to one real object under different
 addresses are found where the policy names the relation, as it does for two
 rules of one security group; what the policy does not name, and the limits of
-13.5, remain. G4 holds through the journal. G5 holds for the state against
+13.5, remain. G4 holds through the list of what a transaction writes, which
+is stored before its apply begins; the journal adds how far each write got, as
+far as its events were stored (13.3, and the limits in 13.7). G5 holds for the state against
 reality once `reconcile` has run; differences of the configuration are
 reported, and repaired by `reconcile -apply` with an approval.
 
@@ -260,16 +262,22 @@ stateDiagram-v2
     APPLIED --> COMMITTED: state pushed
     APPLIED --> QUARANTINED: foreign write in range
     QUARANTINED --> COMMITTED: recover, all done
-    QUARANTINED --> PARTIAL: recover, some missing
+    QUARANTINED --> PARTIAL: recover, some missing, or recover -release
     PARTIAL --> RESERVED: retry
-    PARTIAL --> LANDED: superseded by rollback
-    COMMITTED --> LANDED: PR merged, or superseded by rollback
+    PARTIAL --> LANDED: land, recover -release, or superseded by rollback
+    COMMITTED --> LANDED: land, or superseded by rollback
     LANDED --> [*]
     ABORTED --> [*]
 ```
 
 A reservation is held in RESERVED, APPLYING, APPLIED, COMMITTED, PARTIAL, and
 QUARANTINED. It is released only by LANDED or ABORTED.
+
+`recover -release` ends a QUARANTINED transaction by way of PARTIAL: it goes
+QUARANTINED, PARTIAL, LANDED in one write of the registry, so nothing sees it
+as PARTIAL, and a PARTIAL transaction goes to LANDED directly (13.7). `land`
+is meant for after the merge of the pull request and does not check it; it
+ends a PARTIAL transaction the same way as a COMMITTED one (13.7, "Landing").
 
 ### 8.2 Parallel plan/apply (disjoint footprints)
 
@@ -520,9 +528,11 @@ into a job with cloud credentials.
 
 Adoption target: from zero to first parallel plan in under 1 minute using
 the GitHub Action or Docker image, with no state migration. `tfbraid plan` needs
-only read access to the state. The coordinator is created on first apply; a
-plan creates only its digest key, if it may, so that even the first plan has a
-digest to approve.
+only read access to the state. In object storage the coordinator is created by
+the first command that writes to it, as a rule the first apply; a plan creates
+only its digest key, if it may, so that even the first plan has a digest to
+approve. A SQLite log is created by the first command that opens it, a plan
+included (13.6, "Commands that only read").
 
 ### Living with plain Terraform
 State stays in its backend in its normal format, so removing tfbraid means
@@ -668,7 +678,10 @@ to `a` and `b` can each leave `c = f(a, b)` unchanged, yet change it together
   downstream of it can see a difference.
 
 **Edges.** `depends_on` only orders execution. It never adds to W or R, except
-on a data source or a module containing one, where it delays the read.
+on a data source, where it delays the read: what the `depends_on` of a data
+source names is followed like its other references. The `depends_on` of a
+module call delays the reads of the data sources in the module in the same way,
+and it is not followed (see the end of "Alike in both plans" above).
 
 **References that cannot be resolved** to an instance widen to the resource
 block, then to the module.
@@ -811,8 +824,11 @@ jobs.
 
 **When to apply.** `apply_on: pr` (default) applies before merging, so a failed
 apply is fixed in the PR and never reaches the base branch. The reservation is
-held until the PR merges; otherwise another PR, whose configuration does not
-have the change yet, could plan to undo it. tfbraid merges the PR right after
+held until `land` releases it, and `land` is to run when the PR has merged;
+otherwise another PR, whose configuration does not have the change yet, could
+plan to undo it. `land` itself looks neither at the base branch nor at the
+pull request: it trusts its caller that the change is merged, and releases the
+reservation either way (13.7, "Landing"). tfbraid merges the PR right after
 commit if permitted. `apply_on: merge` applies from the base branch instead, and
 landing directly follows commit.
 
@@ -825,9 +841,19 @@ normative schema. Its principles:
   is its attempt, below.
 - Footprint keys, written addresses, digests, and events only. **No attribute
   values**: state can contain any secret, and the log is read more widely.
-- `tx_events` is append-only and written before the action it describes. Two
-  kinds of event describe no action: `state_base` and `state_kept` tie a state
-  that was kept after a refused push to its transaction (13.7). They are
+- `tx_events`, the journal, is append-only. An event is written when the
+  engine reports it: the start of an action on a resource, its end, or its
+  error. The engine does not wait for the log, so an action can be under way,
+  or over, before its start is stored. An event that the log does not take is
+  a warning: the apply goes on, and the journal lacks the event. What is
+  durable before the first action is not the journal but the list of what the
+  transaction writes (`tx_writes`, below), beside its reservation: if that
+  list cannot be stored, nothing is applied. So after a crash every address
+  that the transaction may have changed is known, and the journal says of each
+  how far it got, as far as its events were stored. `recover` goes by what the
+  journal has: a create whose start is not in it counts as not begun (13.7).
+  Two kinds of event describe no action: `state_base` and `state_kept` tie a
+  state that was kept after a refused push to its transaction (13.7). They are
   written after the file, and their value is a keyed digest, in the column of
   the ID.
 - `released_seq` orders transactions; state serials do not. A push can advance
@@ -848,11 +874,18 @@ holder stores the whole list twice, and each time replaces what is there:
   stored, the apply is done all the same: it warns, and the outcome stays empty.
 
 A digest is `hmac-sha256:` and the hex HMAC-SHA-256, with the digest key of the
-coordinator (13.10), over the objects that the state has at the address: the
-instance object as the state file holds it, without insignificant space,
-followed by a line break; the current object and deposed ones in the order of
-the state. No object gives the empty digest. So a digest in the log equals the
-digest of an address in any later state exactly if the objects are the same.
+coordinator (13.10), over the objects that the state has at the address: each
+instance object of the state file in one form for one content, followed by a
+line break; the current object and deposed ones in the order of the state. The
+form is the JSON of the object written again by `encoding/json` of Go: the
+keys of every object, nested ones too, sorted; no space between anything;
+every number with the digits that the file has; lists in their order; and
+strings as that package writes them, with `\u003c`, `\u003e`, and `\u0026`
+for `<`, `>`, and `&`. So the digest is of the content and not of the bytes:
+an engine that writes an untouched instance again with its keys in another
+order, or with other space, leaves the digest as it is. No object gives the
+empty digest. So a digest in the log equals the digest of an address in any
+later state exactly if the objects have the same content in that form.
 The coordinator refuses anything else in a digest column.
 
 An address has one row, with the action of the current object if a deposed one
@@ -907,6 +940,18 @@ transaction and wakes up can therefore not replace what was recorded after it:
 its second list is refused, it warns, and its final status is refused the same
 way. The journal is not bound to the epoch: an event that such a process still
 appends is accepted.
+
+The final status of recover is bound like the list. Recover sets it at the
+epoch that it took the transaction over with, never at the epoch that the
+registry has at that moment: if a second recover took the transaction over
+while the first worked, the first is refused as stale, changes nothing, and
+ends with an error that says so. What it committed to the state stays, and the
+second finds it there. `recover -release` of a PARTIAL transaction is
+bound to the epoch at which it found the transaction, so it does not end an
+attempt that began after the person looked. The release of a QUARANTINED
+transaction is not bound: it is the word of a person about whoever holds the
+transaction, and it takes the transaction over in the same compare-and-swap
+that ends it.
 
 `verifications` has one row for each log position that reconciliation has
 compared up to: the serial of the state and the commit that were compared, and
@@ -1489,14 +1534,38 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   transaction store the same.
 - **409.** S3 answers this when writes collide. Nothing was stored and the
   condition may still hold, so the same write is repeated.
-- **Stores that ignore conditions** would void G1. Opening the coordinator sends
-  two writes that must be refused, and stops if either is accepted. This cannot
-  show that the store checks and writes atomically; the store must promise it.
+- **Stores that ignore conditions** would void G1. Opening the coordinator to
+  write sends two writes that must be refused, and stops if either is
+  accepted. This cannot show that the store checks and writes atomically; the
+  store must promise it. A command that only reads does not send them (below).
 - **Deleted registry.** If `probe.json` exists without the registry, opening
-  fails. Starting empty would forget who holds what. Exclude the prefix from
-  lifecycle rules that expire current objects.
+  to write fails. Starting empty would forget who holds what. Exclude the
+  prefix from lifecycle rules that expire current objects. A command that only
+  reads does not notice (below).
 - **Permissions:** `s3:GetObject` and `s3:PutObject` on the prefix, and
   `s3:ListBucket`. Without the last, S3 reports missing objects as 403.
+
+**Commands that only read.** `plan`, `status`, `export`, and
+`reconcile -dry-run` reserve nothing and record nothing. What they do to the
+coordinator when they open it differs by store:
+- *Object storage* is opened without a write. The two writes that test the
+  conditions are not sent, so nothing shows whether the store honors them: a
+  command that writes finds that out. A registry that is missing is read as an
+  empty one, and `probe.json` is not looked at. So where a command that writes
+  would create the registry, or stop because it was deleted, a plan forecasts
+  no conflict, `status` lists nothing, `export` counts the attempts and no
+  transaction, and none of them says that the registry is not there. The one
+  object that such a command writes is the digest key:
+  `plan` and `reconcile -dry-run` ask for it when they need a digest, and
+  create it if there is none and the role may. If the role may not, the plan
+  has no digest to approve and says so, and the dry run names causes by
+  position alone (13.9).
+- *SQLite* has no such opening: every command opens the file for reading and
+  writing. A command that only reads creates the log if there is none, with an
+  empty registry, and brings an older log to the newest schema (13.3). From
+  then on an older tfbraid refuses the file, as after any other command of the
+  newer version. `plan` and `reconcile -dry-run` create the digest key here,
+  too.
 
 The SQLite implementation came first, S3 second; Postgres follows in Phase 2.
 
@@ -1508,11 +1577,54 @@ version warns on `plan` and is refused on `apply` unless
 tfbraid runs. A configuration with a `cloud` block is refused as unsupported, and
 so is one with an OpenTofu `encryption` block (7).
 
-**Running the engine.** `TF_CLI_ARGS` and `TF_CLI_ARGS_plan` may only hold options
-that do not change what a plan covers, such as `-var-file`; anything else,
-`-target` above all, is refused. `TF_DATA_DIR` is ignored, because workspaces run
-in parallel. Engines write plan files with mode 0644, so tfbraid creates the file
+**Running the engine.** `TF_DATA_DIR` is ignored, because workspaces run in
+parallel. Engines write plan files with mode 0644, so tfbraid creates the file
 first, with 0600.
+
+**Options from the environment.** The engines add the content of `TF_CLI_ARGS`
+to every command, and that of `TF_CLI_ARGS_<command>` to that command, in front
+of the options that tfbraid gives. A command of two words has them joined:
+`state push` reads `TF_CLI_ARGS_state_push`. tfbraid runs `version`,
+`workspace show`, `init`, `plan`, `show`, `apply` (of a saved plan, and with
+`-refresh-only`), `import`, `state pull`, and `state push`. Before each of
+them it checks `TF_CLI_ARGS` and every variable whose name starts with
+`TF_CLI_ARGS_`, whatever command that one names. They may only hold options
+that change neither what a plan covers, nor what an apply changes, nor which
+state a command reads and writes, for any of these commands:
+
+`-compact-warnings`, `-input`, `-lock-timeout`, `-no-color`, `-parallelism`,
+`-var`, `-var-file`
+
+Any other option, and any that tfbraid does not know, stops the command before
+the engine runs, with an error that names the variable and the option.
+- The variables are not taken out of the environment instead. Whoever set one
+  expects it to count, and must be told that it does not.
+- `-target`, `-replace`, `-destroy`, and `-refresh` change what a plan covers,
+  without tfbraid knowing.
+- `-force` for a `state push` switches off the comparison of serial and
+  lineage, which is the compare-and-swap of the commit (13.7).
+- `-lock=false` reaches every command that has the option, `state push` and
+  the `apply` of a saved plan among them. tfbraid runs both on the shared
+  state, for the commit and for the outputs that `land` settles, and they
+  would write it while another process holds its lock. So `-lock` is refused
+  in every variable. `-lock-timeout` is allowed: where the wait matters,
+  tfbraid gives its own after it, and of two the engines take the later.
+- `-backend-config` for an `init` and `-state` for an `import` make the engine
+  keep the state of a private workspace in another file than the one that
+  tfbraid filled with the snapshot and reads afterwards (13.7).
+- The value is split at white space. Quotes and a backslash in front of an
+  option do not hide it: the engines split the value as a shell does and
+  remove them. A word that is not an option is not checked. It is the value of
+  the option before it; if it is not, the engine refuses it, or ignores it for
+  a command that only reads.
+- On Windows the name of a variable is found in any case, so the names are
+  compared without regard to case everywhere.
+- The engines take an option only for the commands that have it. `version`,
+  which is the first command of every run, has none of the allowed ones but
+  `-no-color` and, from Terraform 1.17 and OpenTofu 1.12, `-compact-warnings`.
+  So `-var-file` in `TF_CLI_ARGS` fails there, with the message of the engine;
+  it belongs in `TF_CLI_ARGS_plan` and the like. tfbraid does not look at which
+  command has which option: that differs between versions.
 
 ### 13.7 Workspace, commit, and landing
 
@@ -1657,6 +1769,35 @@ flight and will settle the output when it lands. Then release. Reconciliation
 settles outputs by the same plan, for the instances that it compared (13.9,
 step 5).
 
+What `land` does with the transaction that it is given:
+- **Which one.** By ID, the transaction of that ID. With `-pr`, the one of
+  the pull request that changed last among those that are COMMITTED, PARTIAL,
+  or LANDED.
+- **By status.** A COMMITTED or a PARTIAL transaction is settled and
+  released, and ends LANDED. For one that is LANDED already nothing is done
+  and the result is `ok`, so that a job can be run again. Any other status is
+  an error, and nothing changes.
+- **PARTIAL.** `land` asks no more of a PARTIAL transaction than of a
+  COMMITTED one. What its apply did not finish stays as it is, and a later
+  apply of the pull request begins a new transaction.
+- **The merge is not checked.** `land` reads neither the base branch nor the
+  pull request. The plan that settles the outputs is of the configuration
+  that is checked out in `-dir`, whatever commit that is. That the change is
+  merged, and that the checkout has it, is for the caller to make sure. For a
+  change that is not merged the reservation is released all the same. The
+  plan of the outputs is then of a configuration without the change. Where it
+  would change a resource, as it does when an output reads a resource that
+  the change wrote and the base branch has otherwise, the outputs are left as
+  they are, as if another transaction were in flight; where it would not,
+  they are written from that configuration.
+- **A failure to settle** is an error, and the transaction is not released.
+  `land` is run again, or with `-skip-outputs`.
+- **`-skip-outputs`**, `skip-outputs` of the action, releases without
+  settling. Nothing is planned or applied, and the engine is not run. The
+  outputs that depend on what the transaction wrote stay as they are until
+  another landing or a run of reconciliation settles them. Reconciliation
+  ends its own repairs this way, because it settles the outputs itself.
+
 **Retry.** An apply continues a PARTIAL transaction: the one that it is given
 by ID, and else the PARTIAL one of the pull request. It plans again, on a state
 that has what the earlier attempt did, and Δ of 13.1 alone no longer tells
@@ -1685,6 +1826,17 @@ that its digest is the digest of the retry. It cannot for a transaction that
 has no pull request and is named to `apply` by ID only: that apply then
 answers PLAN_CHANGED with the digest to approve.
 
+The forecast of that plan is the forecast of the retry as well. The PARTIAL
+transaction still holds its footprint, and the retry reserves under its ID
+(13.2): so the plan asks the registry under that ID, too. The transaction is
+then its own and not in its way, and the footprint that it kept is asked for
+together with the new one, so that a transaction which waits for a part of it
+and may no longer be overtaken blocks the plan as it will block the retry.
+Every other transaction is in the way as for any plan, the PARTIAL one of
+another pull request included. Only a PARTIAL transaction is continued: any
+other transaction of the pull request that still holds its footprint is in
+the way of the plan, as it is in the way of an apply.
+
 **Recover.** The private state of a lost process is gone, so `recover` works
 from the journal and from reality, and changes no real resource: it reads
 objects again and imports them, and an import only reads. In a private
@@ -1695,8 +1847,15 @@ the result like an apply. A creation without a recorded end that recover
 cannot settle, or an import that the provider refuses, is IN_DOUBT: the
 transaction stays QUARANTINED and a person decides. Otherwise it becomes
 COMMITTED if a plan of its writes has nothing left to do, and PARTIAL if a
-retry has to finish it. Recover takes the transaction over first, so that the
-lost process, should it only be slow, cannot record an end later.
+retry has to finish it. It is PARTIAL as well if that plan cannot be made:
+nothing then says what is left, and the retry finds out. A recover that ends
+PARTIAL needs attention (13.11), whichever it is: its report has
+PARTIAL_APPLY with the retry as the next action, and with the addresses that
+are left if the plan told them. Recover takes the transaction over first, so
+that the lost process, should it only be slow, cannot record an end later.
+Its own end is bound in the same way: it sets the final status at the epoch
+of its take-over, and if another run has taken the transaction over since,
+it stops with an error and leaves the status to that one (13.3).
 
 An object whose creation ended is imported by the ID in the journal, or, if
 the rule of its type has an `import_id` (13.4), by that template. The policy
@@ -1772,6 +1931,13 @@ What this relies on, and where it ends:
   so the report has only the command and its status.
 - The answer is not written to the journal. A later run of recover asks
   again.
+- The journal is believed as well, and it can lack an event: the engine does
+  not wait for the log, and an event that the log does not take is only a
+  warning of the apply (13.3). A creation whose start is missing is not
+  looked for. Recover takes it as not begun and leaves it to the retry, as it
+  does for every address without an event. If the object was created all the
+  same, the natural key of its type is again what stops a second one, and a
+  type without one has nothing that does.
 - The template is believed, too. For an object whose creation ended, recover
   does not compare what the template finds with the ID in the journal: a
   wrong template that finds another object puts that one into the state.
@@ -2306,15 +2472,18 @@ Limits of the rates:
 | `tfbraid rollback <tx>` | 13.8 |
 | `tfbraid recover <tx>` | Resolve QUARANTINED |
 | `tfbraid reconcile [-apply]` | Compare configuration, state, and reality; repair the state; with `-apply`, apply the base branch where it differs (13.9) |
-| `tfbraid status [<tx>]` | Active reservations and queue |
+| `tfbraid status` | Active reservations and queue |
 | `tfbraid export` | The rates of 13.9, as JSON or for Prometheus |
 
 `tfbraid plan` plans the commit `-head` merged into `-base`, in the root module
 `-dir`, which must be initialized because the state is read through its backend.
 `-coordinator` is `s3://bucket/prefix` or `sqlite:path`. If none is given and
 none follows from the backend (see below), the report has no forecast and no
-transaction, and a line on standard error says why. A plan job opens the
-coordinator read-only.
+transaction, and a line on standard error says why. A plan reserves nothing,
+and in object storage it opens the coordinator without the right to write. A
+SQLite log is opened for writing by every command: a plan creates it if there
+is none and brings an older one to the newest schema (13.6, "Commands that
+only read").
 `-json` prints the report, and `-markdown file` writes the pull request comment.
 Inputs that git does not track, such as an ignored `terraform.tfvars`, are named
 with `-input path`, which may be repeated; the path is a file or directory of
@@ -2327,7 +2496,9 @@ PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
 continued. `-keep-state directory` names where the state of the transaction is
 kept if the backend refuses it (13.7); without it and without `keep_state` in
 the file, nothing is kept. `tfbraid land` takes a transaction or `-pr`, and runs in the root
-module at the base branch after the merge. `tfbraid recover <tx>` brings the
+module at the base branch after the merge. It does not check that the change
+is merged, and `-skip-outputs` makes it release without settling the outputs
+(13.7, "Landing"). `tfbraid recover <tx>` brings the
 state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
 the inputs that the transaction recorded, `-show` only reports what the journal knows, and
 `-release` ends the transaction once a person has made sure that the state
@@ -2349,7 +2520,7 @@ commit `-base`, by default `HEAD`: run it in a checkout of the base branch. It
 takes `-dir`, `-engine`, `-coordinator`, `-input` like a plan, `-json`,
 `-markdown`, and `-dry-run`, which only reports. It needs the right to write
 the state and the coordinator, and read access to the resources; a dry run
-opens the coordinator read-only. `-apply` applies the base branch where a
+opens the coordinator as a plan does (13.6). `-apply` applies the base branch where a
 resource is not as it wants it, and takes `-digest` or `-auto-approve`,
 `-actor`, and `-allow-untested-engine` like an apply; it needs the right to
 change resources, and excludes `-dry-run`. `-digest` and `-auto-approve`
@@ -2362,7 +2533,7 @@ standard output. `-format` is `json`, the default, which follows
 format 0.0.4. `-since` is the window up to now, such as `28d`, the default, or
 `72h`; Go has no unit for days, so `d` is added to what its durations know. It
 finds the coordinator as `status` does, with `-coordinator` and `-dir`, opens it
-read-only, and needs no engine. It is no report, so it has neither `-json` nor
+as `status` and a plan do (13.6, "Commands that only read"), and needs no engine. It is no report, so it has neither `-json` nor
 `-markdown`, and its exit code is 0 or 1.
 - The JSON has the window, the three rates, and for each kind of transaction
   its rates, the attempts by outcome and by kind of actor, and how long
@@ -2552,8 +2723,8 @@ can see a runner that GitHub hosts (`GITHUB_ACTIONS=true` and
 `RUNNER_ENVIRONMENT=github-hosted`), which is a new machine for every job: a
 SQLite file there is empty in every job, and every check would pass without
 meaning anything. So with a SQLite coordinator, given or derived, `apply`,
-`land`, and `recover` stop there with an error, and `plan`, `status`, and
-`export` warn.
+`land`, `recover`, `rollback`, and `reconcile`, with `-dry-run` too, stop there
+with an error, and `plan`, `status`, and `export` warn.
 A workflow that runs every tfbraid command in one job says so with
 `TFBRAID_ALLOW_LOCAL_COORDINATOR=1`. Self-hosted runners and other CI systems
 are not recognized: there the table of section 12 is for the user to follow.

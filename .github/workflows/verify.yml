@@ -75,9 +75,15 @@ jobs:
   # named by .tfbraid/config.yaml of the base branch; one call names it by the
   # input. A local action has no commit, so these calls build from source; the
   # download of a release is tested by its script, with a release that exists.
+  # On macOS too: its bash is 3.2 and its tools are not GNU's, and the scripts
+  # of the action run there.
   action:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -241,6 +247,62 @@ jobs:
           test "$(jq -c '.kinds.change | [.outcomes.plan_changed, .outcomes.committed, .not_reconciled]' "$EXPORT_REPORT")" = '[1,1,0]'
           grep '^| Conflict rate: .* | 50% | 1/2 |$' "$EXPORT_SUMMARY"
           cd "$RUNNER_TEMP/demo" && terraform plan -detailed-exitcode -input=false
+
+  # The action pinned to the commit of a release, as docs/usage.md tells users to
+  # do it: it installs the binary of the release and leaves the Go version of
+  # the job alone. This is the action of that release and not of the commit
+  # under test, so change the commit after a release.
+  #
+  # Not on macOS yet: the action of v0.2.0 installs the binary there and then
+  # stops, because its script needs a newer bash than macOS has. Add
+  # macos-latest when the commit is of a release with that fixed.
+  action-release:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      # A version that the action would replace if it built from source.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.25"
+          cache: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      - name: Make a repository with a change
+        env:
+          GIT_AUTHOR_NAME: ci
+          GIT_AUTHOR_EMAIL: ci@example.invalid
+          GIT_COMMITTER_NAME: ci
+          GIT_COMMITTER_EMAIL: ci@example.invalid
+        run: |
+          mkdir "$RUNNER_TEMP/demo" && cd "$RUNNER_TEMP/demo"
+          git init -q -b main
+          printf '.terraform/\nterraform.tfstate*\n' > .gitignore
+          echo 'resource "terraform_data" "a" { input = "0" }' > main.tf
+          git add -A && git commit -q -m base
+          terraform init -input=false && terraform apply -auto-approve -input=false
+          git checkout -q -b pr
+          echo 'resource "terraform_data" "a" { input = "1" }' > main.tf
+          git commit -q -a -m change
+          go version > "$RUNNER_TEMP/go-before"
+      - id: plan
+        uses: yusukensanta/tfbraid@7643d46e9ec9ca5d72260d8d64989b9042a5f8b1 # v0.2.0
+        with:
+          command: plan
+          working-directory: ${{ runner.temp }}/demo
+          base: main
+          head: pr
+          comment: "false"
+      - name: The binary of the release made the plan, and Go is what it was
+        env:
+          PLAN: ${{ steps.plan.outputs.result }} ${{ steps.plan.outputs.exit-code }}
+        run: |
+          set -x
+          test "$PLAN" = "ok 0"
+          test "$("$RUNNER_TEMP/tfbraid-bin/tfbraid" version)" = "tfbraid v0.2.0"
+          test "$(go version)" = "$(cat "$RUNNER_TEMP/go-before")"
 
   # The Terraform behaviours the design relies on: 1.6 and the three newest
   # minors of each engine (DESIGN.md 13.6).

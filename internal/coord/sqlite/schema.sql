@@ -77,7 +77,9 @@ CREATE TABLE tx_writes (
   PRIMARY KEY (tx_id, address)
 );
 
--- Append-only. Written before (start) and after (complete) each resource apply.
+-- Append-only. Written when the engine reports the start, the end, or the error
+-- of an action on a resource. The engine does not wait for it, and an apply
+-- goes on if an event cannot be stored: DESIGN.md 13.3.
 CREATE TABLE tx_events (
   tx_id    TEXT NOT NULL REFERENCES transactions(id),
   n        INTEGER NOT NULL,

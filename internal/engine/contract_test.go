@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -36,7 +37,8 @@ resource "terraform_data" "b" {
 }
 `
 	write(config)
-	t.Setenv("TF_CLI_ARGS_plan", "-var=n=9007199254740993")
+	// What users may add to a plan (DESIGN.md 13.6).
+	t.Setenv("TF_CLI_ARGS_plan", "-var=n=9007199254740993 -parallelism=5 -no-color")
 	d, err := Open(ctx, binary, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +137,7 @@ resource "terraform_data" "never" { input = terraform_data.bad.output }`)
 			t.Fatal(err)
 		}
 		n := 0
-		push := func(serial int) error {
+		stateFile := func(serial int) string {
 			n++ // other content each time
 			fields["serial"] = json.RawMessage(fmt.Sprint(serial))
 			fields["outputs"] = json.RawMessage(fmt.Sprintf(`{"n":{"value":"%d","type":"string"}}`, n))
@@ -144,16 +146,33 @@ resource "terraform_data" "never" { input = terraform_data.bad.output }`)
 			if err := os.WriteFile(file, next, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			return d.StatePush(ctx, file)
+			return file
 		}
-		if err := push(head.Serial + 1); err != nil {
+		if err := d.StatePush(ctx, stateFile(head.Serial+1)); err != nil {
 			t.Errorf("push of a newer state: %v", err)
 		}
-		if err := push(head.Serial + 1); err == nil {
+		if err := d.StatePush(ctx, stateFile(head.Serial+1)); err == nil {
 			t.Error("a second push with the same serial and other content was accepted")
 		}
-		if err := push(head.Serial); err == nil {
+		older := stateFile(head.Serial)
+		if err := d.StatePush(ctx, older); err == nil {
 			t.Error("a push with an older serial was accepted")
+		}
+
+		// Why the variables of every command are checked, and not only those
+		// of a plan: "state push" reads TF_CLI_ARGS_state_push, and with
+		// -force in it the engine drops the check that has just refused this
+		// file. The engine is asked directly, because a Dir does not run it
+		// so.
+		forced := exec.CommandContext(ctx, d.binary, "state", "push", older)
+		forced.Dir = dir
+		forced.Env = append(os.Environ(), "TF_CLI_ARGS_state_push=-force")
+		if out, err := forced.CombinedOutput(); err != nil {
+			t.Errorf("the engine did not take -force from TF_CLI_ARGS_state_push: %v\n%s", err, out)
+		}
+		err = d.With("TF_CLI_ARGS_state_push=-force").StatePush(ctx, older)
+		if err == nil || !strings.Contains(err.Error(), "TF_CLI_ARGS_state_push contains -force") {
+			t.Errorf("push with -force in the environment: %v", err)
 		}
 	})
 	t.Run("import", func(t *testing.T) {

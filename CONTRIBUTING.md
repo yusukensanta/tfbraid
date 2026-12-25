@@ -60,7 +60,8 @@ is merged. The workflows are kept small so that merging stays fast:
 | `contract` | the engine behaviours the design relies on (`spikes/assumptions/check.sh`) and every test that runs an engine, on Terraform 1.6 and its three newest minors and the same for OpenTofu |
 | `s3` | the S3 coordinator against RustFS |
 | `e2e` | `e2e/aws.sh` against moto |
-| `action` | the GitHub Action, called the way a user calls it, and its download of a release |
+| `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS |
+| `action-release` | the GitHub Action pinned to the latest release; change the commit after a release |
 | `docker` | the image builds and starts |
 
 Start it by hand, on the branch of a change that touches what it covers, from
@@ -99,6 +100,35 @@ The notes of a release are the file `docs/releases/vX.Y.Z.md` at the tag, if
 there is one, and are made from the pull requests otherwise. Write the file
 before the tag: what the release does, what it was tried with, and what it does
 not do yet.
+
+### Before a release
+
+Tests show that the code does what its author meant. Two more checks, each by a
+reader who did not write the code, show the rest. Both look at everything since
+the last release, and both are done on the commit that will be tagged:
+
+1. **The code.** Bugs, errors that are swallowed, races between transactions,
+   what runs before it is verified, and tests that would still pass with the
+   change removed.
+2. **The design.** Every checkable statement of [docs/DESIGN.md](docs/DESIGN.md),
+   the records in [docs/adr/](docs/adr/), [docs/usage.md](docs/usage.md), and
+   the schemas in [docs/spec/](docs/spec/), against what the code does. A
+   difference is settled one way or the other: the code changes, or the
+   document does.
+
+What either check finds is fixed before the tag, or has an issue and a line
+under "does not do yet" in the notes. A finding that touches the order
+reserve, verify, apply, reconcile is always fixed first. Then:
+
+3. All of `verify.yml` passes on that commit.
+4. [docs/validation/](docs/validation/) says what the two checks covered, what
+   they found, and what they did not look at.
+
+### After a release
+
+Download an archive and check it against `checksums.txt`, run it, install with
+`go install`, and look at the tags and platforms of the image. Then set the
+commit of the job `action-release` to the new tag and run `verify.yml`.
 
 ## Security
 

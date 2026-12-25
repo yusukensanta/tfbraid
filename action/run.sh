@@ -92,11 +92,12 @@ case $cmd in
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -z "$pr" ] || args+=(-pr "$pr")
     add_inputs
-    ;;&
-  apply)
-    add_actor
-    add_approval
-    [ -z "$INPUT_WAIT" ] || args+=(-wait "$INPUT_WAIT")
+    # Not with ";;&" and a second pattern: macOS runners have bash 3.2.
+    if [ "$cmd" = apply ]; then
+      add_actor
+      add_approval
+      [ -z "$INPUT_WAIT" ] || args+=(-wait "$INPUT_WAIT")
+    fi
     ;;
   land)
     args+=(-dir "$dir")
