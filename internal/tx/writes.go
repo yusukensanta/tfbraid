@@ -135,7 +135,11 @@ func outcome(action string, p progress, left rest, changed bool) string {
 // whether their object exists. That stands in for what the journal lacks: an
 // object that exists is a create that began and ended, and one that does not
 // means that the create never began. The journal may lack the start as well
-// (unjournalled), so the counts are only moved as far as they go.
+// (unjournalled), so the counts are only moved as far as they go. A
+// replacement that the state settles (settledByState) is among them, as
+// found: the state has its new object. Its destroy counts as the journal has
+// it, so a replacement without the end of its destroy is recorded as one half
+// of a replacement unless a plan has nothing left to do there.
 //
 // The journal can lack events, and what an earlier record says of an address
 // is then more than the journal knows. So an outcome that is on record as

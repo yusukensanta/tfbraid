@@ -223,7 +223,9 @@ func TestUnjournalled(t *testing.T) {
 		},
 		{
 			// With a deposed object at the address before, or the old object
-			// of a replacement, an object in the state says nothing.
+			// of a replacement, an object in the state says nothing by
+			// itself. What it says about a replacement when it is compared
+			// with the digest from before is in TestJournalAndState.
 			"an object that the state had before does not settle a creation",
 			[]coord.Write{w("t.deposed", "create", "x0", "", ""), w("t.repl", "replace", "r0", "", ""), w("t.moved", "replace", "m0", "", "")},
 			[]coord.Event{begun("1")},
@@ -272,6 +274,182 @@ func TestUnjournalled(t *testing.T) {
 		if got := unjournalled(tt.records, tt.events, tt.state); !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("%s:\ngot  %+v\nwant %+v", tt.name, got, tt.want)
 		}
+	}
+}
+
+// What the state says about a replacement whose creation the journal leaves
+// open, given its record and the digest of what the state has at the address:
+// DESIGN.md 13.7, "The state decides first".
+func TestSettledByState(t *testing.T) {
+	w := func(action, before, after, outcome string) coord.Write {
+		return coord.Write{Address: "t.x", Action: action, BeforeDigest: before, AfterDigest: after, Outcome: outcome, RollbackClass: "lossy"}
+	}
+	tests := []struct {
+		name    string
+		record  coord.Write
+		now     string
+		retried bool
+		want    bool
+	}{
+		{"another object than before the transaction", w("replace", "x0", "", ""), "x1", false, true},
+		// The old object is still there. Whether a new one exists beside it,
+		// as after create_before_destroy, nobody knows.
+		{"the object from before", w("replace", "x0", "", ""), "x0", false, false},
+		// The old object is gone, and that says nothing about the new one.
+		{"nothing", w("replace", "x0", "", ""), "", false, false},
+		// The digest in the record is from before the first attempt, and the
+		// state has what an earlier attempt left: here the marked object of a
+		// creation that failed, at an address that had nothing before.
+		{"a retry, and the state has what an earlier attempt left", w("replace", "", "", ""), "x1", true, false},
+		{"a retry, where the state had another object before the transaction", w("replace", "x0", "", ""), "x1", true, false},
+		// A run of recover from before it left such an address alone read the
+		// old object again, committed what it read, and recorded that.
+		{"what an earlier run left in doubt there", w("replace", "x0", "x0-read-again", "in_doubt"), "x0-read-again", false, false},
+		{"written since an earlier run left it in doubt", w("replace", "x0", "x0-read-again", "in_doubt"), "x1", false, true},
+		{"written since an earlier run left it in doubt with nothing there", w("replace", "x0", "", "in_doubt"), "x1", false, true},
+		// The apply lived to record, the backend refused its state, and a
+		// person put the new object there.
+		{"recorded as applied, and the state has the object from before", w("replace", "x0", "private", "applied"), "x0", false, false},
+		{"recorded as applied, and the state has another object", w("replace", "x0", "private", "applied"), "x1", false, true},
+		// Only a replacement has an object before and another one after.
+		{"a create beside a deposed object", w("create", "x0", "", ""), "x1", false, false},
+		{"an update", w("update", "x0", "", ""), "x1", false, false},
+		{"a delete", w("delete", "x0", "", ""), "x1", false, false},
+	}
+	for _, tt := range tests {
+		if got := settledByState(tt.record, tt.now, tt.retried); got != tt.want {
+			t.Errorf("%s: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+}
+
+// What recover knows about the written addresses before it looks at anything
+// real: the journal, the planned creations that it has no event of, and what
+// the state settles of the replacements among both.
+func TestJournalAndState(t *testing.T) {
+	e := func(typ, address, action string) coord.Event {
+		return coord.Event{Type: typ, Address: address, Action: action}
+	}
+	w := func(address, action, before, after, outcome string) coord.Write {
+		return coord.Write{Address: address, Action: action, BeforeDigest: before, AfterDigest: after, Outcome: outcome, RollbackClass: "lossy"}
+	}
+	unknown := journalled{doubt: true, unseen: unseenUnknown}
+	settled := journalled{replaced: true}
+	ended := coord.Event{Type: "apply_complete", Address: "t.known", Action: "create", IDKey: "id", IDValue: "i-1"}
+	// The journal of an attempt that died: the destroy of t.half ended, the
+	// creation of t.open began, that of t.blank ended without telling an ID,
+	// and that of t.known ended with one.
+	died := []coord.Event{
+		begun("1"),
+		e("apply_start", "t.half", "delete"), e("apply_complete", "t.half", "delete"),
+		e("apply_start", "t.open", "create"),
+		e("apply_start", "t.blank", "create"), e("apply_complete", "t.blank", "create"),
+		e("apply_start", "t.known", "create"), ended,
+	}
+	records := []coord.Write{
+		w("t.none", "replace", "n0", "", ""), w("t.half", "replace", "h0", "", ""), w("t.open", "replace", "o0", "", ""),
+		w("t.blank", "replace", "b0", "", ""), w("t.known", "replace", "k0", "", ""),
+		w("t.new", "create", "", "", ""), w("t.deposed", "create", "x0", "", ""), w("t.upd", "update", "u0", "", ""),
+	}
+	// What the journal alone says, whatever the state has.
+	half := journalled{started: true}
+	open := journalled{started: true, doubt: true}
+	blank := journalled{started: true, doubt: true, created: true}
+	known := journalled{started: true, created: true, idKey: "id", id: "i-1"}
+	tests := []struct {
+		name    string
+		records []coord.Write
+		events  []coord.Event
+		state   map[string]string
+		retried bool
+		want    map[string]journalled
+	}{
+		{
+			"the state has what it had before the transaction: every creation that the journal leaves open stays open",
+			records, died,
+			map[string]string{"t.none": "n0", "t.half": "h0", "t.open": "o0", "t.blank": "b0", "t.known": "k0", "t.deposed": "x0", "t.upd": "u0"}, false,
+			map[string]journalled{"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known, "t.new": unknown, "t.deposed": unknown},
+		},
+		{
+			"the state has other objects: the replacements are settled, whatever the journal has of them short of the ID",
+			records, died,
+			map[string]string{"t.none": "n1", "t.half": "h1", "t.open": "o1", "t.blank": "b1", "t.known": "k1", "t.new": "c1", "t.deposed": "x1", "t.upd": "u1"}, false,
+			map[string]journalled{
+				"t.none": settled, "t.half": settled, "t.open": {started: true, replaced: true}, "t.blank": {started: true, replaced: true},
+				// The journal names the new object, and the ID decides.
+				"t.known": known,
+				// Only a replacement is asked about in this way.
+				"t.deposed": unknown,
+			},
+		},
+		{
+			"the state has nothing where the old objects were: gone, and nothing is known of the new ones",
+			records, died, map[string]string{"t.upd": "u0"}, false,
+			map[string]journalled{"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known, "t.new": unknown, "t.deposed": unknown},
+		},
+		{
+			"a retry: the state has what the attempts before left, and settles no replacement",
+			records, died,
+			map[string]string{"t.none": "n1", "t.half": "h1", "t.open": "o1", "t.blank": "b1", "t.known": "k1", "t.new": "c1"}, true,
+			map[string]journalled{"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known, "t.deposed": unknown},
+		},
+		{
+			// The engine ended, every event is there, and a replacement has
+			// none: it was not begun, and another content of the state, such
+			// as what the plan of the apply read, does not make it done.
+			"a journal that is known to be complete: what has no event was not begun, whatever the state has",
+			records[:2], []coord.Event{begun("1"), e("apply_start", "t.half", "delete"), e("apply_complete", "t.half", "delete"), complete("1")},
+			map[string]string{"t.none": "n1", "t.half": "h1"}, false,
+			map[string]journalled{"t.half": half},
+		},
+		{
+			"what earlier runs recorded",
+			[]coord.Write{
+				// Left in doubt, and the state has what it had then.
+				w("t.none", "replace", "n0", "n0", "in_doubt"), w("t.open", "replace", "o0", "o0-read", "in_doubt"),
+				// Left in doubt, and written since.
+				w("t.half", "replace", "h0", "h0", "in_doubt"), w("t.blank", "replace", "b0", "", "in_doubt"),
+				// Settled by an earlier run, and as it left it.
+				w("t.done", "replace", "d0", "d1", "failed"),
+			},
+			died,
+			map[string]string{"t.none": "n0", "t.open": "o0-read", "t.half": "h1", "t.blank": "b1", "t.done": "d1"}, false,
+			map[string]journalled{
+				"t.none": unknown, "t.open": open, "t.half": settled, "t.blank": {started: true, replaced: true},
+				"t.known": known,
+			},
+		},
+		{
+			"the state was not looked at",
+			records[:3], died, nil, false,
+			map[string]journalled{"t.none": unknown, "t.half": unknown, "t.open": open, "t.blank": blank, "t.known": known},
+		},
+	}
+	for _, tt := range tests {
+		got := journalAndState(tt.records, tt.events, tt.state, tt.retried)
+		// Without what the journal says about itself, which has no address.
+		delete(got, "")
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s:\ngot  %+v\nwant %+v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// Where recover leaves an address in doubt and the state has an object that
+// still exists, it writes nothing (DESIGN.md 13.7).
+func TestHeldBack(t *testing.T) {
+	digests := map[string]string{"t.old": "o0", "t.gone": "g0", "t.new": "", "t.fine": "f0"}
+	before := []string{"t.old", "t.gone", "t.fine"}
+	// Reading again found t.gone gone, and t.fine is not in doubt. At t.new
+	// the state had nothing, and what was imported there is not in doubt
+	// either: only what is committed counts.
+	after := []string{"t.old", "t.fine", "t.new"}
+	got := heldBack([]string{"t.old", "t.gone", "t.new"}, before, after, digests)
+	if want := map[string]string{"t.old": "o0"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got := heldBack(nil, before, after, digests); len(got) != 0 {
+		t.Errorf("nothing in doubt: %v", got)
 	}
 }
 
@@ -622,6 +800,49 @@ func TestRecoverDoesNotTakeTheMarkOfAnEarlierAttempt(t *testing.T) {
 	if got := f.state(); f.attribute("ok", "id") != created || !strings.Contains(got, "bad=ok1tainted") || f.attribute("late", "id") != "" {
 		t.Errorf("state: %s, ok has ID %q, was %q", got, f.attribute("ok", "id"), created)
 	}
+	// The report says what the state has at the address of the replacement,
+	// and does not promise that another object there would settle it.
+	if message := rep.Findings[0].Message; !strings.Contains(message, "terraform_data.bad: "+unseenUnknown+stillEarlier) ||
+		!strings.Contains(message, "terraform_data.late: "+unseenUnknown+". Look for them") || strings.Contains(message, settleAdvice) {
+		t.Errorf("the report: %s", message)
+	}
+
+	// A person puts an object into the state at both addresses. Where the
+	// state had nothing when the retry planned, that settles the creation.
+	// The replacement stays in doubt: the digest in its record is from before
+	// the first attempt, which the state differed from before the retry did
+	// anything, so another content says nothing about the retry (DESIGN.md
+	// 13.7, "The state decides first"). The release is the way on.
+	f.byHand("bad", "terraform_data.late", "late-by-hand")
+	f.byHand("bad", "terraform_data.bad", "bad-by-hand")
+	rep, log = f.recoverLogged(id)
+	if len(rep.Findings) != 1 || rep.Findings[0].Code != "IN_DOUBT" || f.status(id) != registry.Quarantined ||
+		!reflect.DeepEqual(rep.Findings[0].Addresses, []string{"terraform_data.bad"}) {
+		t.Fatalf("after a person put objects there: %+v %+v\n%s", rep, rep.Findings, log)
+	}
+	recorded = f.recorded(id)
+	if recorded["bad"].Outcome != "in_doubt" || recorded["late"].Outcome != "applied" || f.attribute("bad", "id") != "bad-by-hand" || f.attribute("late", "id") != "late-by-hand" {
+		t.Errorf("recorded %+v; the state has %q and %q", recorded, f.attribute("bad", "id"), f.attribute("late", "id"))
+	}
+	if released, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id, Release: true}); err != nil || released.Transaction.Status != "LANDED" {
+		t.Errorf("the release: %+v, %v", released, err)
+	}
+}
+
+// byHand does what a person does who has found the new object: with the
+// configuration of the pull request checked out, the object that the state
+// has at the address is taken out of it, and the one with the ID is imported
+// in its place. The transaction holds the address meanwhile.
+func (f *applyFixture) byHand(head, address, id string) {
+	f.t.Helper()
+	f.run(f.repo, "git", "checkout", "-q", head)
+	if f.attribute(strings.TrimPrefix(address, "terraform_data."), "id") != "" {
+		f.run(f.root, f.bin, "state", "rm", address)
+	}
+	if id != "" {
+		f.run(f.root, f.bin, "import", address, id)
+	}
+	f.run(f.repo, "git", "checkout", "-q", "main")
 }
 
 // A person who finds the object of a creation that the journal has no event

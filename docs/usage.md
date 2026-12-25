@@ -748,13 +748,52 @@ Then `tfbraid recover -release <tx>`, and apply the pull request again: it
 creates what is missing, as a new transaction. Instead of the release you can
 run `tfbraid recover <tx>` again after an import: a resource that was to be
 created where the state had nothing, that had no event in the log, and that
-the state now has, is no longer listed. A resource that was to be replaced
-stays listed whatever the state has, because the state had an object there
-before as well: for those the release is the way. When none
+the state now has, is no longer listed. When none
 is left, the transaction ends as after any recover, COMMITTED or PARTIAL, and
 a PARTIAL one is finished by applying the pull request again. Rules with
 `natural_key` and `import_id` for the types that you create often spare you
 the looking: recover then does it.
+
+A resource that was to be replaced had an object in the state before the
+transaction as well, so an object there says nothing by itself. Recover
+compares what the state has with what it had before the transaction: the log
+keeps a digest of that. As long as the state has the old object, the resource
+is listed, and the report says so; recover writes nothing at its address
+meanwhile. Look in the cloud for the old object and for a new one:
+
+- Only the old one is there: nothing was replaced. Leave the state as it is.
+- A new one is there, and the old one is gone: put the new one into the state
+  in the place of the old one. With the configuration of the pull request
+  checked out, `terraform state rm <address>` and then `terraform import
+  <address> <id>`.
+- Both are there, as they can be with `create_before_destroy`: delete the new
+  one and leave the state as it is, or put the new one into the state as
+  above and delete the old one yourself. The state no longer knows the old
+  one then, and nothing else will delete it.
+- Neither is there: take the old one out of the state, with `terraform state
+  rm <address>`.
+
+Then run `tfbraid recover <tx>` again. A replacement is no longer listed once
+the state has another object at its address than before the transaction, and
+the transaction goes on as above. Where the state still has the old object,
+or none, the resource stays listed however often recover runs: tfbraid cannot
+know that no new object exists, unless the rule of the type lets it look.
+`tfbraid recover -release <tx>` and a new apply are the way on then. Three
+things to know:
+
+- Write the state at such an address in no other way than these. Recover
+  takes any other content than before the transaction for the new object, and
+  it cannot tell a new object from the old one written again. `terraform
+  refresh` and `terraform apply -refresh-only` write the old object again,
+  with what they read and in the form of the configuration that is checked
+  out. Recover would take it for the new one, and applying the pull request
+  again would then create one more.
+- If the transaction had been applied before, as a retry of a PARTIAL one
+  has, the state settles no replacement: the log does not say what the state
+  had when the last apply began. The resource stays listed, and the release
+  is the way on.
+- Where the log has the ID of the new object, the report names it, and the
+  replacement is settled when the state has the object with that ID.
 
 `tfbraid recover -show <tx>` reads the log and changes nothing. It says how
 many resources have a start in the log, whether the log is known to be
