@@ -213,17 +213,22 @@ func TestOwnBackend(t *testing.T) {
 		}
 	}
 	for name, record := range map[string]string{
-		"no record":          "",
-		"not JSON":           "backend",
-		"no backend":         `{"version": 3}`,
-		"null":               `{"version": 3, "backend": null}`,
-		"another type":       `{"version": 3, "backend": {"type": "s3", "config": {"bucket": "b", "key": "k"}, "hash": 1}}`,
-		"a path":             `{"version": 3, "backend": {"type": "local", "config": {"path": "/real/terraform.tfstate", "workspace_dir": null}, "hash": 1}}`,
-		"a workspace dir":    `{"version": 3, "backend": {"type": "local", "config": {"path": null, "workspace_dir": "/real"}, "hash": 1}}`,
-		"an empty path":      `{"version": 3, "backend": {"type": "local", "config": {"path": "", "workspace_dir": null}, "hash": 1}}`,
-		"a state store":      `{"version": 3, ` + local + `, "state_store": {"type": "x_store"}}`,
-		"a legacy remote":    `{"version": 3, ` + local + `, "remote": {"type": "s3"}}`,
-		"only a state store": `{"version": 3, "state_store": {"type": "x_store"}}`,
+		"no record":    "",
+		"not JSON":     "backend",
+		"no backend":   `{"version": 3}`,
+		"null":         `{"version": 3, "backend": null}`,
+		"another type": `{"version": 3, "backend": {"type": "s3", "config": {"bucket": "b", "key": "k"}, "hash": 1}}`,
+		// The type decides by itself: a backend that needs no argument, or
+		// takes all of them from the environment, has none in the record.
+		"another type, no argument":    `{"version": 3, "backend": {"type": "s3", "config": {}, "hash": 1}}`,
+		"another type, null arguments": `{"version": 3, "backend": {"type": "remote", "config": {"hostname": null, "organization": null}, "hash": 1}}`,
+		"no type":                      `{"version": 3, "backend": {"config": {"path": null}, "hash": 1}}`,
+		"a path":                       `{"version": 3, "backend": {"type": "local", "config": {"path": "/real/terraform.tfstate", "workspace_dir": null}, "hash": 1}}`,
+		"a workspace dir":              `{"version": 3, "backend": {"type": "local", "config": {"path": null, "workspace_dir": "/real"}, "hash": 1}}`,
+		"an empty path":                `{"version": 3, "backend": {"type": "local", "config": {"path": "", "workspace_dir": null}, "hash": 1}}`,
+		"a state store":                `{"version": 3, ` + local + `, "state_store": {"type": "x_store"}}`,
+		"a legacy remote":              `{"version": 3, ` + local + `, "remote": {"type": "s3"}}`,
+		"only a state store":           `{"version": 3, "state_store": {"type": "x_store"}}`,
 	} {
 		if err := check(t, record); err == nil || !strings.Contains(err.Error(), "not on the local backend") {
 			t.Errorf("%s: %v", name, err)

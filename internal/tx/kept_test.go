@@ -937,3 +937,47 @@ func TestApplyRefusesToKeepStateBehindALinkOfTheChange(t *testing.T) {
 		t.Errorf("written where the link of the commit points: %v", left)
 	}
 }
+
+// Between the check of the place and the moment a state is kept, code of the
+// change has run. A directory on the way that is a link by then leads
+// nowhere: the place is opened from the work tree, through a handle that
+// cannot leave it, and nothing is made where the link points.
+func TestKeepPlaceIsOpenedInsideTheWorkTree(t *testing.T) {
+	repo := gitRepo(t, `echo x > main.tf; git add -A; git commit -q -m base`)
+	repo, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	place, err := keepStatePlace(ctx, repo, filepath.Join(repo, "a", "kept"))
+	if err != nil || place.tree != repo || place.rel != filepath.Join("a", "kept") {
+		t.Fatalf("%+v, %v", place, err)
+	}
+	// What the change does while it is applied.
+	if err := os.Symlink(outside, filepath.Join(repo, "a")); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := place.open()
+	if err == nil {
+		dir.Close()
+		t.Errorf("the place was opened through a link")
+	}
+	if made, _ := os.ReadDir(outside); len(made) != 0 {
+		t.Errorf("a directory was made where the link points: %v", made)
+	}
+	// Without the link it is made in the work tree, for its owner only.
+	if err := os.Remove(filepath.Join(repo, "a")); err != nil {
+		t.Fatal(err)
+	}
+	dir, err = place.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir.Close()
+	if info, err := os.Lstat(filepath.Join(repo, "a", "kept")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Errorf("the directory: %v, %v", info, err)
+	}
+}
