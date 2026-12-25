@@ -24,6 +24,10 @@ fail() {
 # which runs no code of the pull request (comment.sh): see docs/usage.md.
 comment_token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
+# The login that the token writes comments as: only its comments are replaced.
+comment_author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
+[[ $comment_author =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] ||
+  fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
 
 cmd=$INPUT_COMMAND
 case $cmd in
@@ -279,7 +283,15 @@ if [ -n "$comment_text" ]; then
       key=$(printf '%s' "$dir" | sha256sum | cut -c1-12)
       marker="<!-- tfbraid:$cmd:$key -->"
       comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
-      id=$(GH_TOKEN=$comment_token gh api "$comments?per_page=100" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | tail -n 1) || id=""
+      # Only a comment that this token wrote is replaced, the last such one.
+      # The marker is no secret: anyone who can comment on the pull request
+      # can begin a comment with it, and that comment is never touched.
+      id=$(GH_TOKEN=$comment_token gh api "$comments?per_page=100" --paginate |
+        jq -r --arg author "$comment_author" --arg marker "$marker" '
+          .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' |
+        tail -n 1) || id=""
+      # An ID is a number, and becomes a part of a path below.
+      [[ $id =~ ^[0-9]+$ ]] || id=""
       if [ -n "$id" ]; then
         printf '%s\n%s\n' "$marker" "$comment_text" |
           GH_TOKEN=$comment_token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent ||

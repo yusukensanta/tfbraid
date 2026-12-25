@@ -99,16 +99,28 @@ inputs:
       included, so it is for repositories where only trusted people can open pull requests.
       Required for command comment.
     default: ""
+  comment-author:
+    description: >-
+      The login that the token writes comments as. Only a comment of this author is replaced
+      by a run; a comment of anyone else is never changed, whatever it begins with. The
+      default is right for the token of the job. For a GitHub App give its name with [bot],
+      for a personal token the user: with a wrong name every run writes a new comment.
+    default: "github-actions[bot]"
   about:
     description: >-
       For comment, the command whose report is posted: plan, apply, or land. The report has to
       say the same.
     default: plan
   report-file:
-    description: For comment, the report of the job that ran tfbraid (its output report), as a file.
+    description: >-
+      For comment, the report of the job that ran tfbraid (its output report), as a file:
+      download it into a new directory of the runner. No part of the path may be a symbolic
+      link. The output report of comment is a copy of it as the command read it.
     default: ""
   comment-file:
-    description: For comment, the comment of the job that ran tfbraid (its output comment-file), as a file.
+    description: >-
+      For comment, the comment of the job that ran tfbraid (its output comment-file), as a
+      file, beside the report. No part of the path may be a symbolic link.
     default: ""
 
 outputs:
@@ -211,6 +223,7 @@ runs:
         # what the step was started with. So it is passed only when a comment
         # is to be written, and command comment is the way to need none here.
         INPUT_GITHUB_TOKEN: ${{ inputs.comment == 'true' && inputs.github-token || '' }}
+        INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: '"$GITHUB_ACTION_PATH/action/run.sh"'
@@ -227,5 +240,6 @@ runs:
         INPUT_PR: ${{ inputs.pr }}
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: '"$GITHUB_ACTION_PATH/action/comment.sh"'

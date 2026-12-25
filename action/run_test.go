@@ -3,6 +3,10 @@
 package action
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,10 +34,18 @@ cat "$FAKE/report"
 echo "gh token=${GH_TOKEN:-} $*" >>"$FAKE/gh"
 for arg in "$@"; do
   if [ "$arg" = "body=@-" ]; then cat >"$FAKE/body"; fi
-  # The comments that are there: the ID of one, if the test left one.
-  if [ "$arg" = --paginate ] && [ -e "$FAKE/existing" ]; then cat "$FAKE/existing"; fi
+  # The comments that are there, as the API lists them: those that the test
+  # left, or none.
+  if [ "$arg" = --paginate ]; then cat "$FAKE/comments.json" 2>/dev/null || echo "[]"; fi
 done
+env | grep -E '^INPUT_GITHUB_TOKEN=' >>"$FAKE/tool-env"
 [ ! -e "$FAKE/gh-fails" ] || exit 1
+`
+	// A tool that the scripts use, with a note of every variable of its
+	// environment that has the token.
+	wrappedTool = `#!/usr/bin/env bash
+env | grep -F "` + actionToken + `" | sed "s|^|%[1]s: |" >>"$FAKE/tool-env"
+exec "%[2]s" "$@"
 `
 	approvedCommit = "0123456789abcdef0123456789abcdef01234567"
 	approvedDigest = "sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea"
@@ -99,7 +111,18 @@ func (a *action) report(doc string) {
 // run runs the script and returns what it printed and how it ended.
 func (a *action) run() (out string, code int) {
 	a.t.Helper()
-	cmd := exec.Command("bash", a.script)
+	return a.runIn("")
+}
+
+// runIn runs the script from another directory than that of the scripts.
+func (a *action) runIn(dir string) (out string, code int) {
+	a.t.Helper()
+	script, err := filepath.Abs(a.script)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	cmd := exec.Command("bash", script)
+	cmd.Dir = dir
 	for name, value := range a.env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
@@ -110,6 +133,46 @@ func (a *action) run() (out string, code int) {
 		a.t.Fatal(err)
 	}
 	return string(raw), 0
+}
+
+// comments leaves the comments that the pull request has, as the API of
+// GitHub lists them: each with its ID, the login of its author, and its body.
+func (a *action) comments(list ...[3]string) {
+	a.t.Helper()
+	type user struct {
+		Login string `json:"login"`
+	}
+	type comment struct {
+		ID   json.RawMessage `json:"id"`
+		User user            `json:"user"`
+		Body string          `json:"body"`
+	}
+	var all []comment
+	for _, c := range list {
+		all = append(all, comment{ID: json.RawMessage(c[0]), User: user{c[1]}, Body: c[2]})
+	}
+	data, err := json.Marshal(all)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(a.fake, "comments.json"), data, 0o600); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+// wrapTools puts a stand-in before each tool that notes whether it was given
+// the token, and then runs the tool.
+func (a *action) wrapTools(tools ...string) {
+	a.t.Helper()
+	for _, tool := range tools {
+		real, err := exec.LookPath(tool)
+		if err != nil {
+			a.t.Skipf("%s is not installed", tool)
+		}
+		if err := os.WriteFile(filepath.Join(a.fake, "bin", tool), fmt.Appendf(nil, wrappedTool, tool, real), 0o700); err != nil {
+			a.t.Fatal(err)
+		}
+	}
 }
 
 // read returns a file that a stand-in wrote, or "" if it was never started.
@@ -233,6 +296,42 @@ func TestRunPostsTheComment(t *testing.T) {
 	}
 }
 
+// run.sh, where it comments itself, replaces only a comment of the token's
+// own as well: see TestCommentReplacesOnlyACommentOfItsOwn.
+func TestRunReplacesOnlyACommentOfItsOwn(t *testing.T) {
+	marker := func(a *action) string {
+		sum := sha256.Sum256([]byte(a.dir))
+		return "<!-- tfbraid:plan:" + hex.EncodeToString(sum[:])[:12] + " -->\n"
+	}
+	a := newAction(t, "plan")
+	a.env["PR_NUMBER"] = "7"
+	a.comments([3]string{"111", "github-actions[bot]", marker(a) + "first"}, [3]string{"222", "github-actions[bot]", marker(a) + "second"},
+		[3]string{"999", "author-of-the-pull-request", marker(a) + "forged"})
+	out, code := a.run()
+	if calls := a.read("gh"); code != 0 || !strings.Contains(calls, " api -X PATCH repos/o/r/issues/comments/222 ") || strings.Count(calls, " -X ") != 1 {
+		t.Errorf("exit %d, calls of gh:\n%s\n%s", code, calls, out)
+	}
+	b := newAction(t, "plan")
+	b.env["PR_NUMBER"] = "7"
+	b.comments([3]string{"999", "author-of-the-pull-request", marker(b) + "forged"}, [3]string{`"1/../2"`, "github-actions[bot]", marker(b) + "x"})
+	out, code = b.run()
+	if calls := b.read("gh"); code != 0 || !strings.Contains(calls, " api -X POST repos/o/r/issues/7/comments ") || strings.Count(calls, " -X ") != 1 {
+		t.Errorf("exit %d, calls of gh:\n%s\n%s", code, calls, out)
+	}
+	c := newAction(t, "plan")
+	c.env["PR_NUMBER"], c.env["INPUT_COMMENT_AUTHOR"] = "7", "my-app[bot]"
+	c.comments([3]string{"111", "github-actions[bot]", marker(c) + "x"}, [3]string{"555", "my-app[bot]", marker(c) + "x"})
+	out, code = c.run()
+	if calls := c.read("gh"); code != 0 || !strings.Contains(calls, " api -X PATCH repos/o/r/issues/comments/555 ") {
+		t.Errorf("exit %d, calls of gh:\n%s\n%s", code, calls, out)
+	}
+	d := newAction(t, "plan")
+	d.env["INPUT_COMMENT_AUTHOR"] = "x y"
+	if out, code := d.run(); code != 1 || !strings.Contains(out, "comment-author must be the login") || d.read("args") != "" {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
 // What tfbraid wrote is read once, right after it ends, and the outputs, the
 // summary, and the comment are made of that reading. A plan runs code of the
 // pull request, and a process that such code left can rewrite the report and
@@ -313,6 +412,16 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 	}
 	if token, ok := action.Inputs["github-token"]; !ok || token.Default == nil || *token.Default != "" || token.Required {
 		t.Errorf("the input github-token: %+v, want one that is empty unless it is given", token)
+	}
+	// Whose comments are replaced: by default those of the token of a job,
+	// and both scripts are told.
+	if author := action.Inputs["comment-author"]; author.Default == nil || *author.Default != "github-actions[bot]" {
+		t.Errorf("the input comment-author: %+v", author)
+	}
+	for _, step := range action.Runs.Steps {
+		if (step.ID == "run" || step.ID == "comment") && step.Env["INPUT_COMMENT_AUTHOR"] != "${{ inputs.comment-author }}" {
+			t.Errorf("the step %s is not told whose comments to replace: %q", step.ID, step.Env["INPUT_COMMENT_AUTHOR"])
+		}
 	}
 	steps := map[string]bool{}
 	for _, step := range action.Runs.Steps {

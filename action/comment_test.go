@@ -3,7 +3,9 @@
 package action
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,7 +28,11 @@ func newComment(t *testing.T, report, comment string) *action {
 	t.Helper()
 	a := newAction(t, "plan")
 	a.script = "comment.sh"
-	files := t.TempDir()
+	// As the workflows have it: a new directory below the one of the runner.
+	files := filepath.Join(a.fake, "artifact")
+	if err := os.Mkdir(files, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for name, content := range map[string]string{"report.json": report, "comment.md": comment} {
 		if err := os.WriteFile(filepath.Join(files, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -50,8 +56,12 @@ func planReport(head string) string {
 		`"transaction": {"id": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "plan_digest": "` + approvedDigest + `"}}`
 }
 
-// The marker of the comment for the directory ".", as run.sh makes it.
-const markerOfPlan = "<!-- tfbraid:plan:cdb4ee2aea69 -->\n"
+const (
+	// The marker of the comment for the directory ".", as run.sh makes it.
+	markerOfPlan = "<!-- tfbraid:plan:cdb4ee2aea69 -->\n"
+	// Who the token of a job writes as.
+	bot = "github-actions[bot]"
+)
 
 // A report that names the commit of the workflow is posted, under a first
 // paragraph that the script writes: which commit, where the rest comes from,
@@ -81,9 +91,7 @@ func TestCommentPostsTheReportUnderItsOwnWords(t *testing.T) {
 	}
 	// The comment of an earlier run is replaced.
 	again := newComment(t, planReport(approvedCommit), planComment)
-	if err := os.WriteFile(filepath.Join(again.fake, "existing"), []byte("4711\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	again.comments([3]string{"4711", bot, markerOfPlan + "of an earlier run"})
 	if out, code := again.run(); code != 0 || !strings.Contains(again.read("gh"), "-X PATCH repos/o/r/issues/comments/4711") || again.read("body") != want {
 		t.Errorf("exit %d, calls %s\n%s", code, again.read("gh"), out)
 	}
@@ -210,7 +218,7 @@ func TestCommentGivesOnlyOutputsOfTheExpectedForm(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	want := "result=error\nexit-code=0\ndigest=\ncommit=" + approvedCommit + "\ntransaction=\n" +
-		"report=" + a.env["INPUT_REPORT_FILE"] + "\ncomment-file=" + a.env["INPUT_COMMENT_FILE"] + "\n"
+		"report=" + filepath.Join(a.fake, "tfbraid-comment-plan-report.json") + "\ncomment-file=" + a.env["INPUT_COMMENT_FILE"] + "\n"
 	if output := a.read("output"); output != want {
 		t.Errorf("outputs:\n%s\nwant:\n%s", output, want)
 	}
@@ -280,5 +288,217 @@ func TestCommentNeedsItsInputs(t *testing.T) {
 	}
 	if out, code := failing.run(); code != 1 || !strings.Contains(out, "could not write the comment") {
 		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// The marker of a comment is no secret, and whoever can comment on a pull
+// request can begin a comment with it. Only a comment that the token of the
+// job wrote is ever replaced: in a comment of anyone else, the paragraph of
+// the workflow would stand where its author can change it afterwards, and
+// the comment of the workflow itself would go stale.
+func TestCommentReplacesOnlyACommentOfItsOwn(t *testing.T) {
+	for name, c := range map[string]struct {
+		comments [][3]string
+		author   string
+		want     string // the call that writes
+	}{
+		"a later comment of someone else with the marker": {
+			[][3]string{{"111", bot, markerOfPlan + "of the workflow"}, {"999", "author-of-the-pull-request", markerOfPlan + "forged"}},
+			"", "-X PATCH repos/o/r/issues/comments/111",
+		},
+		"only a comment of someone else": {
+			[][3]string{{"999", "author-of-the-pull-request", markerOfPlan + "forged"}},
+			"", "-X POST repos/o/r/issues/7/comments",
+		},
+		"the last of its own, of several": {
+			[][3]string{
+				{"111", bot, markerOfPlan + "first"}, {"222", bot, markerOfPlan + "second"},
+				// Not these: the marker is not what it begins with, or it is
+				// of another command, or of another author.
+				{"333", bot, "quoted: " + markerOfPlan}, {"444", bot, "<!-- tfbraid:apply:cdb4ee2aea69 -->\nof an apply"},
+				{"999", "github-actions", markerOfPlan + "a user with a name alike"},
+			},
+			"", "-X PATCH repos/o/r/issues/comments/222",
+		},
+		"no comment": {nil, "", "-X POST repos/o/r/issues/7/comments"},
+		"the author that the workflow names": {
+			[][3]string{{"111", bot, markerOfPlan + "of the token of a job"}, {"555", "my-app[bot]", markerOfPlan + "of the app"}},
+			"my-app[bot]", "-X PATCH repos/o/r/issues/comments/555",
+		},
+		// An ID becomes a part of the path that is written to.
+		"an ID that is no number": {
+			[][3]string{{`"12/../../../issues/7"`, bot, markerOfPlan + "x"}},
+			"", "-X POST repos/o/r/issues/7/comments",
+		},
+		"a comment without a body": {
+			[][3]string{{"111", bot, markerOfPlan + "x"}, {"null", bot, ""}},
+			"", "-X PATCH repos/o/r/issues/comments/111",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newComment(t, planReport(approvedCommit), planComment)
+			a.comments(c.comments...)
+			a.env["INPUT_COMMENT_AUTHOR"] = c.author
+			out, code := a.run()
+			calls := a.read("gh")
+			if code != 0 || !strings.Contains(calls, " api "+c.want+" ") || strings.Count(calls, " -X ") != 1 || strings.Contains(calls, "999") {
+				t.Errorf("exit %d, calls of gh:\n%s\n%s", code, calls, out)
+			}
+		})
+	}
+	bad := newComment(t, planReport(approvedCommit), planComment)
+	bad.env["INPUT_COMMENT_AUTHOR"] = `x" or true or "`
+	if out, code := bad.run(); code != 1 || !strings.Contains(out, "comment-author must be the login") || bad.read("gh") != "" {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// The token is for gh. No other program that the script starts has it in
+// its environment, under any name, and gh has it under the one name that it
+// reads.
+func TestCommentGivesTheTokenToGhAlone(t *testing.T) {
+	a := newComment(t, planReport(approvedCommit), planComment)
+	a.wrapTools("jq", "awk", "head", "tail", "sha256sum", "cut", "rm")
+	a.comments([3]string{"111", bot, markerOfPlan + "x"})
+	if out, code := a.run(); code != 0 || !strings.Contains(a.read("gh"), "gh token="+actionToken+" api -X PATCH") {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if got := a.read("tool-env"); got != "" {
+		t.Errorf("programs that were given the token:\n%s", got)
+	}
+}
+
+// What was downloaded is content that the code of a pull request chose. A
+// link in it, as the file or as a directory on the way to the file, would
+// have the job post a file of the runner: neither is followed. A path that
+// climbs with ".." is not taken either.
+func TestCommentFollowsNoLink(t *testing.T) {
+	for _, input := range []string{"INPUT_REPORT_FILE", "INPUT_COMMENT_FILE"} {
+		for _, how := range []string{"the file is a link", "a directory on the way is a link", "the path climbs"} {
+			t.Run(input+", "+how, func(t *testing.T) {
+				a := newComment(t, planReport(approvedCommit), planComment)
+				// What the runner holds, outside of the download.
+				outside := filepath.Join(a.fake, "outside")
+				if err := os.Mkdir(outside, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				content := map[string]string{"INPUT_REPORT_FILE": planReport(approvedCommit), "INPUT_COMMENT_FILE": "credentials of the runner\n"}[input]
+				if err := os.WriteFile(filepath.Join(outside, "creds"), []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				artifact := filepath.Join(a.fake, "artifact")
+				switch how {
+				case "the file is a link":
+					a.env[input] = filepath.Join(artifact, "link")
+					if err := os.Symlink(filepath.Join(outside, "creds"), a.env[input]); err != nil {
+						t.Fatal(err)
+					}
+				case "a directory on the way is a link":
+					a.env[input] = filepath.Join(artifact, "o", "creds")
+					if err := os.Symlink(outside, filepath.Join(artifact, "o")); err != nil {
+						t.Fatal(err)
+					}
+				case "the path climbs":
+					a.env[input] = filepath.Join(artifact) + "/../outside/creds"
+				}
+				out, code := a.run()
+				want := map[string]string{"INPUT_REPORT_FILE": "set report-file", "INPUT_COMMENT_FILE": "set comment-file"}[input]
+				if code != 1 || !strings.Contains(out, "::error title=tfbraid::"+want) || a.read("gh") != "" || a.read("output") != "" {
+					t.Errorf("exit %d, gh %q\n%s", code, a.read("gh"), out)
+				}
+			})
+		}
+	}
+	// A path that is given from where the job runs is checked from there.
+	a := newComment(t, planReport(approvedCommit), planComment)
+	a.dir = filepath.Join(a.fake, "artifact")
+	if err := os.Symlink(".", filepath.Join(a.dir, "self")); err != nil {
+		t.Fatal(err)
+	}
+	a.env["INPUT_REPORT_FILE"], a.env["INPUT_COMMENT_FILE"] = "report.json", "./comment.md"
+	if out, code := a.runIn(a.dir); code != 0 {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+	a.env["INPUT_COMMENT_FILE"] = "self/comment.md"
+	if out, code := a.runIn(a.dir); code != 1 || !strings.Contains(out, "set comment-file") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+// Neither file is read beyond a bound: a report that is larger than any
+// report of tfbraid is none, and of a comment that is one endless line only
+// the bound is read, and nothing of it fits.
+func TestCommentReadsNoMoreThanItsBounds(t *testing.T) {
+	large := strings.Replace(planReport(approvedCommit), `"result"`, `"padding": "`+strings.Repeat("x", 5<<20)+`", "result"`, 1)
+	a := newComment(t, large, planComment)
+	out, code := a.run()
+	if code != 1 || !strings.Contains(out, "the report is not a report of tfbraid plan: it is not one JSON value, or it is larger than a report is") || a.read("gh") != "" {
+		t.Errorf("a report of 5 MiB: exit %d\n%s", code, out[:min(len(out), 500)])
+	}
+	b := newComment(t, planReport(approvedCommit), strings.Repeat("x", 3<<20))
+	// awk notes how much it was given.
+	awk, err := exec.LookPath("awk")
+	if err != nil {
+		t.Skip("awk is not installed")
+	}
+	counting := "#!/usr/bin/env bash\ntee >(wc -c >\"$FAKE/awk-read\") | '" + awk + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(b.fake, "bin", "awk"), []byte(counting), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := b.run(); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if body := b.read("body"); len(body) > 2000 || !strings.Contains(body, "(The workflow cut the report here") {
+		t.Errorf("a comment of %d bytes", len(body))
+	}
+	if read := strings.TrimSpace(b.read("awk-read")); read != "262144" {
+		t.Errorf("awk was given %s bytes of a file of 3 MiB", read)
+	}
+}
+
+// A file can give a key twice, and readers differ in which one they take.
+// The commit that is compared and the one that a later step reads must be
+// the same: the report that the command gives on is what it read itself,
+// written out again, where every key is there once.
+func TestCommentGivesOnTheReportThatItChecked(t *testing.T) {
+	other := strings.Repeat("e", 40)
+	twice := `{"schema_version": "1", "command": "plan", "result": "ok", "head_sha": "%s", "head_sha": "%s", ` +
+		`"transaction": {"id": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "plan_digest": "` + approvedDigest + `"}}`
+	a := newComment(t, fmt.Sprintf(twice, other, approvedCommit), planComment)
+	out, code := a.run()
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	checked := filepath.Join(a.fake, "tfbraid-comment-plan-report.json")
+	if !strings.Contains(a.read("output"), "report="+checked+"\n") {
+		t.Errorf("outputs:\n%s", a.read("output"))
+	}
+	data, err := os.ReadFile(checked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), "head_sha") != 1 || strings.Contains(string(data), other) || !strings.Contains(string(data), `"head_sha":"`+approvedCommit+`"`) {
+		t.Errorf("the report that is given on: %s", data)
+	}
+	// The other way round, the commit that jq takes is not the one of the
+	// workflow, and nothing is posted.
+	b := newComment(t, fmt.Sprintf(twice, approvedCommit, other), planComment)
+	if out, code := b.run(); code != 1 || !strings.Contains(out, "the report is about another commit") || b.read("gh") != "" || b.read("output") != "" {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+	// A file that is in the way of the copy is replaced, not written through.
+	c := newComment(t, planReport(approvedCommit), planComment)
+	target := filepath.Join(c.fake, "target")
+	if err := os.WriteFile(target, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(c.fake, "tfbraid-comment-plan-report.json")); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := c.run(); code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	if kept, _ := os.ReadFile(target); string(kept) != "kept" {
+		t.Errorf("the copy was written through a link: %s", kept)
 	}
 }
