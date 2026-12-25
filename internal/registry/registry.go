@@ -407,6 +407,48 @@ func Land(reg Registry, id string, epoch int64, commit string, now time.Time, op
 	return reg, nil
 }
 
+// LandedAt replaces the commit that the landing of a LANDED transaction
+// recorded, for a landing that ran in a checkout that was not the base branch
+// and is run again in one that is. The caller proves with epoch that it means
+// the transaction as it read it. Nothing else changes: the transaction
+// released where it did, and ended when it did.
+func LandedAt(reg Registry, id string, epoch int64, commit string) (Registry, error) {
+	i := reg.index(id)
+	switch {
+	case commit == "":
+		return reg, fmt.Errorf("%s: no commit to record", id)
+	case i < 0:
+		return reg, fmt.Errorf("%s: %w", id, ErrNotFound)
+	case reg.Txs[i].Epoch != epoch:
+		return reg, fmt.Errorf("%s has epoch %d, not %d: %w", id, reg.Txs[i].Epoch, epoch, ErrStaleEpoch)
+	case reg.Txs[i].Status != Landed:
+		return reg, fmt.Errorf("record the commit of %s in %s: %w", id, reg.Txs[i].Status, ErrTransition)
+	}
+	reg.Txs = slices.Clone(reg.Txs)
+	reg.Txs[i].LandedSHA = commit
+	reg.Version = max(reg.Version, LandedVersion)
+	return reg, nil
+}
+
+// ForgetBase takes out every commit that a landing recorded, that of the
+// forgotten ones included, and returns what it took out, in the order of the
+// releases. Until the next landing records one, no base commit can be told to
+// be older than a landing. It is for a person, when a record does not fit the
+// base branch and nothing else corrects it (DESIGN.md 13.1). The version of
+// the format stays: the fields are known to whoever wrote them.
+func ForgetBase(reg Registry) (Registry, []Landing) {
+	gone := reg.Landings(reg.Seq)
+	if len(gone) == 0 {
+		return reg, nil
+	}
+	reg.ForgottenBase = Landing{}
+	reg.Txs = slices.Clone(reg.Txs)
+	for i := range reg.Txs {
+		reg.Txs[i].LandedSHA = ""
+	}
+	return reg, gone
+}
+
 // Landings returns the landed transactions that recorded a commit and released
 // at or before the position seq, in the order of their release. The one that
 // stands for those that are forgotten is among them. A base commit that was

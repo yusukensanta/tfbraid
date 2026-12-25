@@ -585,15 +585,55 @@ changes to one resource the old base also hides that they do not merge. So:
   old base hides merge conflicts with changes that the footprint does not
   name.
 - **A base that fails is refused**: the result is `blocked` (exit code 3) with
-  the one finding `STALE_BASE`, which lists the transactions whose commits the
+  the finding `STALE_BASE`, which lists the transactions whose commits the
   base lacks, with their pull requests. Nothing is planned, so the report has
-  no writes, no footprint, and no transaction. The next action is `fetch`,
-  with the `git fetch` that brings the branch up to date if `-base` named a
-  remote-tracking branch such as `origin/main`. It is an action of its own:
-  `rebase` asks for a change of the pull request, which is not needed here,
-  and `retry` without the fetch gets the same answer again.
+  no writes, no footprint, and no transaction.
+- **Behind, or apart.** What can be done depends on how the base commit stands
+  to a recorded commit, and a report has one finding for each of the two
+  cases that it meets, both `STALE_BASE`:
+  - *The base may only be behind*: the clone does not have the recorded
+    commit, or has it and the base commit is one of its ancestors. The next
+    action is `fetch`, with the `git fetch` that brings the branch up to date
+    if `-base` named a remote-tracking branch such as `origin/main`. It is an
+    action of its own: `rebase` asks for a change of the pull request, which
+    is not needed here, and `retry` without the fetch gets the same answer
+    again. A fetch does not always help: a commit that the clone lacks can
+    be one that the base branch never gets. The message says what to do then,
+    which is the same as in the other case.
+  - *The two have gone apart*: the clone has the recorded commit, and neither
+    it nor the base commit contains the other. A fetch moves the base forward
+    and cannot bring in what is beside it. Either the base that was given is
+    not the base branch, or a copy of it with commits of its own, or the
+    record does not fit the base branch: `land` ran in a checkout that was not
+    the base branch, or the base branch was rewritten or set back. Which one
+    it is nobody but a person can tell, so the next action is `ask_human`. Its
+    command is `tfbraid recover -forget-base`, the last of the ways out below.
+    There is one code for both cases, because both say the same of the base
+    commit, that it lacks what has landed, and the next action tells them
+    apart. In a shallow clone nothing counts as apart: it has a part of the
+    history only, and what looks apart there may not be.
+- **Ways out of a record that does not fit.** Without one, such a record
+  would refuse every plan for good: nothing is reserved any more, so nothing
+  is forgotten either, and what is forgotten leaves its commit behind (13.2).
+  1. The base branch gets the commit: by a merge, also one that takes nothing
+     of it (`git merge -s ours`).
+  2. `land` is run again for the transaction, in a checkout of the base
+     branch or with `-base`: it records that commit in place of the other
+     (13.7, "Landing"). This is the way for a transaction that the registry
+     still has.
+  3. `tfbraid recover -forget-base` removes every recorded commit from the
+     registry in one swap, that of the forgotten landings included, and
+     changes nothing else. It reports which transactions and commits it was.
+     It is for a person, like `recover -release`, and no automation calls it:
+     until the next landing records a commit, nothing checks a base commit,
+     and a plan on an old base can undo what has landed, as before this check
+     existed.
 - This is every plan: `plan`, `apply` with each plan that it makes again,
-  `rollback`, and the repair of `reconcile -apply`. A transaction that lands
+  `rollback`, and the repair of `reconcile -apply`. `reconcile` makes the
+  same check of the commit that it compares, with or without `-apply`, right
+  after it has resolved it, and compares nothing on a commit that fails: what
+  a transaction landed would be reported as a difference between the
+  configuration and the real resources (13.9). A transaction that lands
   after the position was read is not checked by that plan. It is concurrent,
   and the reservation refuses the plan as stale if the footprints meet (13.2).
 - A rollback is checked by the commit of the base branch that it was given
@@ -621,17 +661,25 @@ Limits:
   the change passes. Landed in a checkout of something that the base branch
   never gets, such as the branch of a pull request that is then squashed, it
   records a commit that no base commit will contain, and every plan is refused
-  until the base branch has that commit.
+  until one of the ways out above is taken.
 - What the registry has forgotten is checked by one commit (13.2,
   "Forgetting").
 - A base branch must not lose a commit that a landing recorded. If it is set
   back behind one, or its history is written anew so that the commit has
-  another ID, every plan is refused until the base branch contains the
-  recorded commit again, as with a landing in the wrong checkout. To go back,
-  the base branch gets a commit on top that reverts.
+  another ID, every plan is refused as with a landing in the wrong checkout,
+  and the ways out are the same. To go back, the base branch gets a commit on
+  top that reverts.
+- Whether a refused base is behind or apart is told from the clone alone. A
+  recorded commit that the clone lacks, or that follows the base commit on a
+  branch of its own, counts as behind, and a fetch is asked for that will not
+  help. The message of that finding says what to do then.
+- The ways out weaken the check on purpose. `land` again records whatever
+  commit it is given, and `recover -forget-base` leaves no record at all.
 - A shallow clone has only the commits that were fetched. A recorded commit
   beyond them is not contained, whatever the base branch really has, and the
-  plan is refused.
+  plan is refused; the finding then says that the history is what to fetch,
+  and its command has `--unshallow`. So every command that checks its base
+  needs a clone with its history, `reconcile` and `rollback` included.
 
 **Head configuration** is always the PR merged into the current base branch. A
 text merge conflict is reported with `rebase` as the next action. "Current" is
@@ -893,6 +941,9 @@ holds is never taken out.
   commit that was recorded from a side branch, a base commit can lack the
   commit of a forgotten landing and pass. That is a clone that was not fetched
   for more than a day.
+  Landing a transaction again corrects the record of one that the registry
+  still has, and not `forgotten_base`; `tfbraid recover -forget-base` removes
+  that with all other records (13.1).
 - **The history** (13.6) keeps what the registry forgets. It does not have
   the commit of a landing: the check reads the registry alone. A command whose
   answer depends on what has ended goes there when `floor` says that the
@@ -1937,9 +1988,10 @@ What `land` does with the transaction that it is given:
   the pull request that changed last among those that are COMMITTED, PARTIAL,
   or LANDED.
 - **By status.** A COMMITTED or a PARTIAL transaction is settled and
-  released, and ends LANDED. For one that is LANDED already nothing is done
-  and the result is `ok`, so that a job can be run again. Any other status is
-  an error, and nothing changes.
+  released, and ends LANDED. For one that is LANDED already nothing is settled
+  or released and the result is `ok`, so that a job can be run again; only
+  the recorded commit can change, see "Landing again" below. Any other status
+  is an error, and nothing changes.
 - **PARTIAL.** `land` asks no more of a PARTIAL transaction than of a
   COMMITTED one. What its apply did not finish stays as it is, and a later
   apply of the pull request begins a new transaction.
@@ -1948,13 +2000,32 @@ What `land` does with the transaction that it is given:
   transaction, as the commit of the base branch that has the change. From
   then on a plan is refused on a base commit that does not contain it (13.1,
   "Snapshot order"). The commit is read before the outputs are settled, and it
-  is the one whose configuration they are settled with. A second run for a
-  transaction that is LANDED changes nothing, the commit included.
+  is the one whose configuration they are settled with.
+  - `-base <ref>` names the commit to record, for a landing whose checkout is
+    not the base branch: the commit that the ref stands for in the clone,
+    which tfbraid does not fetch. The outputs are settled with what is
+    checked out all the same. A ref that names no commit is an error, and
+    nothing is released or recorded.
   - Where `-dir` is no checkout of a git repository, the landing records no
     commit, with a warning, and releases all the same.
   - A repair of reconcile (13.9) records the base commit that it applied,
     which its transaction has, wherever its landing runs: that commit is what
-    the resources follow now.
+    the resources follow now. `-base` goes before it.
+- **Landing again** corrects the record. For a transaction that is LANDED and
+  that the registry still has, `land` works out the commit as for a first
+  landing. If that is another one than the recorded one, or none is
+  recorded, it records it in one swap, bound to the epoch of the transaction
+  as the landing was, and a line of the log names the old and the new commit.
+  Nothing else of the transaction changes: it released where it did and
+  ended when it did. A run in the same checkout as before changes nothing,
+  and neither does a run that can read no commit. This is the way out for a
+  landing that ran in the wrong checkout (13.1). It also means that the
+  record follows the last run: a job that is run again in a checkout that
+  has moved on records the newer commit, which is stricter and still true,
+  and one that is run again in a wrong checkout makes a right record wrong.
+  A transaction that the registry has forgotten has no record of its own;
+  if its commit is the one that stands for the forgotten landings, a line of
+  the log says that only `recover -forget-base` removes it.
   - A transaction that is released without a landing of its change records
     none: by `recover -release`, by a rollback that takes over the
     reservation of the transaction that it undoes, and the repair of the
@@ -2577,7 +2648,10 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    - What it applied is the base branch, so there is no merge to wait for: the
      transaction ends LANDED at once, and its landing records the commit that
      was applied (13.7, "Landing"). A later plan on a base commit without it
-     is refused (13.1). That holds after a partial failure, too:
+     is refused (13.1). So is the run itself, before it compares anything, if
+     the commit that it was given is older than a landing: the result is
+     `blocked` with `STALE_BASE`, with or without `-apply` and in a dry run,
+     and no position is recorded as verified. That holds after a partial failure, too:
      what was changed is committed, the transaction lands, the run reports
      `PARTIAL_APPLY`, and the next run finds what still differs. A repair that
      could not write the state, or was killed, is recovered like any apply
@@ -2796,13 +2870,19 @@ continued. `-keep-state directory` names where the state of the transaction is
 kept if the backend refuses it (13.7); without it and without `keep_state` in
 the file, nothing is kept. `tfbraid land` takes a transaction or `-pr`, and runs in the root
 module at the base branch after the merge. It records the commit that is
-checked out as the one that has the change, does not check that the change
+checked out as the one that has the change, or the one that `-base` names,
+does not check that the change
 is merged, and `-skip-outputs` makes it release without settling the outputs
-(13.7, "Landing"). `tfbraid recover <tx>` brings the
+(13.7, "Landing"). Run again for a transaction that has landed, it corrects
+that record and does nothing else. `tfbraid recover <tx>` brings the
 state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
 the inputs that the transaction recorded, `-show` only reports what the journal knows, and
 `-release` ends the transaction once a person has made sure that the state
-matches reality. `-state file` takes what the transaction wrote from the state
+matches reality. `tfbraid recover -forget-base`, without a transaction and
+with none of the other three, recovers nothing: it removes every commit that a
+landing recorded (13.1), for a person, when `STALE_BASE` cannot be mended
+otherwise. Its report is `ok` with `STALE_BASE` as a note that lists the
+transactions. `-state file` takes what the transaction wrote from the state
 that its apply kept (13.7), and goes with neither of the two. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
@@ -2861,12 +2941,17 @@ is not approved), and unsupported where nothing can (an irreversible write, a
 transaction without a record of its writes).
 
 `STALE_BASE` is the answer of every command that plans (`plan`, `apply`,
-`rollback`, `reconcile -apply`) to a base commit that is older than a
-transaction that has landed (13.1, "Snapshot order"). It is `blocked`, exit
-code 3, and safe to retry after its next action, `fetch`: bring the base
-branch of the clone up to date, with the command that the action carries if
-`-base` named a remote-tracking branch, and run the same command again. The
-finding lists the landed transactions that the base lacks in `conflicts_with`.
+`rollback`), and of `reconcile`, to a base commit that lacks what a
+transaction recorded when it landed (13.1, "Snapshot order"). It is `blocked`,
+exit code 3. The finding lists those transactions in `conflicts_with`, and its
+next action says which case it is. `fetch`: the base may only be behind, and
+the command is safe to run again once the base branch of the clone is up to
+date, with the command that the action carries if `-base` named a
+remote-tracking branch. `ask_human`: the base commit and the recorded commit
+have gone apart, and a person has to find out why; the command that the
+action carries, `tfbraid recover -forget-base`, is the last way out and not
+for an agent to run by itself. The same code with `blocking` false is the
+note of that command.
 
 A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been

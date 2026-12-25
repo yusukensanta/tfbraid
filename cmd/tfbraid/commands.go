@@ -387,12 +387,18 @@ func land(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 Ends a transaction after its pull request is merged: brings the outputs that
 depend on its changes up to date, and releases its reservation. Run it in the
 root module, checked out at the base branch with the merge: the commit that is
-checked out is recorded, and a later plan needs a base commit that contains it.`, stdout, stderr)
+checked out is recorded, and a later plan needs a base commit that contains it.
+Where that is not the base branch, -base names the commit to record.
+
+For a transaction that has landed already, it changes nothing but that record,
+if this run names another commit than the one that was recorded: that is how a
+landing in the wrong checkout is put right.`, stdout, stderr)
 	opt := tx.LandOptions{Log: stderr}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.engine(&opt.Engine)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "land the transaction of this pull request, such as owner/repo#12")
 	c.flags.BoolVar(&opt.SkipOutputs, "skip-outputs", false, "release without bringing outputs up to date")
+	c.flags.StringVar(&opt.Base, "base", "", "record this `commit` as the one of the base branch that has the change, such as origin/main after a fetch (default: HEAD, what is checked out)")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if len(rest) == 1 {
 			opt.TxID = rest[0]
@@ -433,6 +439,7 @@ Lists the transactions that hold a reservation or wait for one.`, stdout, stderr
 
 func recoverTx(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := newCommand("recover", `recover [options] <transaction>
+  tfbraid recover -forget-base [options]
 
 Deals with a transaction whose process stopped during the apply. It changes no
 real resource: it reads the resources of the transaction again, imports what
@@ -445,7 +452,13 @@ refused the state, nothing is read again: what the transaction wrote is taken
 from the file, which is removed when the transaction has ended.
 
 Run it in the initialized root module. The commits of the transaction must be
-in the repository.`, stdout, stderr)
+in the repository.
+
+With -forget-base and no transaction it does something else, and only that: it
+removes from the coordinator every commit of the base branch that a landing
+recorded. That is for a person, when plans are refused with STALE_BASE for a
+record that no fetch and no second "tfbraid land" can put right. Until the
+next landing, a base commit that is older than what has landed is not noticed.`, stdout, stderr)
 	opt := tx.RecoverOptions{Log: stderr}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.engine(&opt.Engine)
@@ -453,7 +466,23 @@ in the repository.`, stdout, stderr)
 	c.flags.BoolVar(&opt.Show, "show", false, "only show what is recorded about the transaction")
 	c.flags.BoolVar(&opt.Release, "release", false, "end the transaction and free what it reserved, without looking at anything; only after the state is known to match the real resources")
 	c.flags.StringVar(&opt.State, "state", "", "take what the transaction wrote from this `file`, the state that its apply kept with -keep-state, instead of reading the resources again")
+	forgetBase := c.flags.Bool("forget-base", false, "remove every commit of the base branch that a landing recorded, and recover no transaction; for a person, only when STALE_BASE cannot be mended otherwise")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
+		if *forgetBase {
+			// Apart from the recovery of a transaction: nothing of it runs.
+			if len(rest) != 0 || opt.Show || opt.Release || opt.State != "" {
+				return report.Report{}, errors.New("-forget-base is about no transaction: it goes with no transaction and with none of -show, -release, and -state")
+			}
+			if err := c.configure(ctx, opt.Dir, "HEAD", nil, nil); err != nil {
+				return report.Report{}, err
+			}
+			store, err := c.coordinator(ctx, false, true)
+			if err != nil {
+				return report.Report{}, err
+			}
+			defer store.Close()
+			return tx.ForgetBase(ctx, tx.ForgetBaseOptions{Coordinator: store, Log: stderr})
+		}
 		if len(rest) != 1 {
 			return report.Report{}, errors.New("name the transaction")
 		}

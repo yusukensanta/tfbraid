@@ -817,3 +817,123 @@ func TestRetryMustBePlannedAfterTheAttempt(t *testing.T) {
 		t.Error("what a plan continues was stored")
 	}
 }
+
+// The record of a landing can be put right, and all records can be removed:
+// the two ways out of a recorded commit that the base branch will not have.
+func TestCorrectAndForgetTheRecordedCommit(t *testing.T) {
+	reg := New()
+	for _, id := range []string{"A", "B", "HOLDS"} {
+		reg, _ = reserve(t, reg, newTx(id, reg.Seq, write(id)), t0, Granted)
+		reg = advance(t, reg, id, t0, Applying, Applied, Committed)
+	}
+	var err error
+	if reg, err = Land(reg, "A", 1, "wrong", t0, opt); err != nil {
+		t.Fatal(err)
+	}
+	reg = advance(t, reg, "B", t0, Landed) // without a commit
+	unchanged := func(when string, before, after Registry) {
+		t.Helper()
+		a, _ := json.Marshal(before)
+		b, _ := json.Marshal(after)
+		if string(a) != string(b) {
+			t.Errorf("%s: the registry changed\n%s\n%s", when, a, b)
+		}
+	}
+	input, _ := json.Marshal(reg)
+
+	// Only the commit changes: the transaction released where it did, and
+	// ended when it did, so it is forgotten when it would have been.
+	next, err := LandedAt(reg, "A", 1, "right")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := reg.Find("A")
+	want.LandedSHA = "right"
+	if got := mustFind(t, next, "A"); fmt.Sprintf("%+v", got) != fmt.Sprintf("%+v", want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if next.Seq != reg.Seq || next.Version != LandedVersion || len(next.Txs) != len(reg.Txs) {
+		t.Errorf("%+v", next)
+	}
+	// A landing without a record gets one, and the format says so.
+	bare := New()
+	bare, _ = reserve(t, bare, newTx("X", 0, write("x")), t0, Granted)
+	bare = advance(t, bare, "X", t0, Applying, Applied, Committed, Landed)
+	if got, err := LandedAt(bare, "X", 1, "c1"); err != nil || mustFind(t, got, "X").LandedSHA != "c1" || got.Version != LandedVersion || bare.Version != FormatVersion {
+		t.Errorf("%+v, %v", got, err)
+	}
+	// Refused: no commit, an unknown transaction, another epoch, and one that
+	// has not landed. Nothing changes then.
+	for name, try := range map[string]func() (Registry, error){
+		"no commit":     func() (Registry, error) { return LandedAt(reg, "A", 1, "") },
+		"unknown":       func() (Registry, error) { return LandedAt(reg, "Z", 1, "c") },
+		"another epoch": func() (Registry, error) { return LandedAt(reg, "A", 2, "c") },
+		"not landed":    func() (Registry, error) { return LandedAt(reg, "HOLDS", 1, "c") },
+	} {
+		got, err := try()
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		unchanged(name, reg, got)
+	}
+	if _, err := LandedAt(reg, "A", 2, "c"); !errors.Is(err, ErrStaleEpoch) {
+		t.Errorf("another epoch: %v", err)
+	}
+	if _, err := LandedAt(reg, "HOLDS", 1, "c"); !errors.Is(err, ErrTransition) {
+		t.Errorf("not landed: %v", err)
+	}
+
+	// Forgetting the base takes out every commit, with the one that stands
+	// for what Prune took out, and says what it took. Nothing else changes.
+	next, _ = reserve(t, next, newTx("C", next.Seq, write("c")), t0, Granted)
+	next = advance(t, next, "C", t0, Applying, Applied, Committed)
+	if next, err = Land(next, "C", 1, "third", t0.Add(time.Hour), opt); err != nil {
+		t.Fatal(err)
+	}
+	pruned := Prune(next, t0.Add(time.Minute), Options{})
+	if pruned.ForgottenBase.SHA != "right" || len(pruned.Txs) != 2 {
+		t.Fatalf("%+v", pruned)
+	}
+	before, _ := json.Marshal(pruned)
+	cleared, gone := ForgetBase(pruned)
+	if len(gone) != 2 || gone[0].TxID != "A" || gone[0].SHA != "right" || gone[1].TxID != "C" || gone[1].SHA != "third" {
+		t.Errorf("removed %+v", gone)
+	}
+	if got := cleared.Landings(cleared.Seq); len(got) != 0 || cleared.ForgottenBase != (Landing{}) {
+		t.Errorf("left: %+v, %+v", got, cleared.ForgottenBase)
+	}
+	expect := pruned
+	expect.ForgottenBase, expect.Txs = Landing{}, slices.Clone(pruned.Txs)
+	for i := range expect.Txs {
+		expect.Txs[i].LandedSHA = ""
+	}
+	unchanged("but for the commits", expect, cleared)
+	if cleared.Version != LandedVersion || cleared.Floor != pruned.Floor {
+		t.Errorf("version %d, floor %d", cleared.Version, cleared.Floor)
+	}
+	// Again, and on a registry without any record: nothing, and the same value.
+	again, gone := ForgetBase(cleared)
+	if len(gone) != 0 {
+		t.Errorf("removed again: %+v", gone)
+	}
+	unchanged("a second time", cleared, again)
+	if _, gone := ForgetBase(New()); len(gone) != 0 {
+		t.Errorf("removed from an empty registry: %+v", gone)
+	}
+	// None of this changed its input.
+	if after, _ := json.Marshal(pruned); string(after) != string(before) {
+		t.Error("ForgetBase modified its input")
+	}
+	if after, _ := json.Marshal(reg); string(after) != string(input) {
+		t.Error("LandedAt modified its input")
+	}
+	// After it the next landing records again, and that is checked.
+	cleared, _ = reserve(t, cleared, newTx("D", cleared.Seq, write("d")), t0, Granted)
+	cleared = advance(t, cleared, "D", t0, Applying, Applied, Committed)
+	if cleared, err = Land(cleared, "D", 1, "fourth", t0, opt); err != nil {
+		t.Fatal(err)
+	}
+	if got := cleared.Landings(cleared.Seq); len(got) != 1 || got[0].SHA != "fourth" {
+		t.Errorf("landings %+v", got)
+	}
+}

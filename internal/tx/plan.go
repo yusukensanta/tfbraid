@@ -250,13 +250,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	// transaction that lands in between then counts as concurrent (13.1).
 	// That holds only for a base commit that is as new as the position: it
 	// has to contain what the landings up to there recorded.
-	var landings []registry.Landing
+	var reg registry.Registry
 	if opt.Coordinator != nil {
-		reg, _, err := opt.Coordinator.Load(ctx)
-		if err != nil {
+		if reg, _, err = opt.Coordinator.Load(ctx); err != nil {
 			return p, fmt.Errorf("read the coordinator: %w", err)
 		}
-		p.seq, landings = reg.Seq, reg.Landings(reg.Seq)
+		p.seq = reg.Seq
 		if p.earlier, p.continues, err = opt.earlier(ctx, reg); err != nil {
 			return p, err
 		}
@@ -283,13 +282,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if opt.branch.sha != "" {
 		branch = opt.branch
 	}
-	lacking, err := baseLacks(ctx, repo, branch.sha, landings)
+	refusal, err := checkBase(ctx, repo, branch, reg, p.seq)
 	if err != nil {
 		return p, err
 	}
-	if len(lacking) > 0 {
-		rep.Result = report.Blocked
-		rep.Findings = []report.Finding{staleBase(ctx, repo, branch, lacking)}
+	if len(refusal) > 0 {
+		rep.Result, rep.Findings = report.Blocked, refusal
 		return p, nil
 	}
 	if dirty, _ := git(ctx, repo, "status", "--porcelain", "--untracked-files=no"); dirty != "" {

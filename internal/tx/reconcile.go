@@ -146,6 +146,18 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	if rep.BaseSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Base+"^{commit}"); err != nil {
 		return rep, err
 	}
+	// On a commit from before a landing, what that transaction applied would
+	// be a difference between the configuration and the real resources, and
+	// with Apply the repair would undo it. As for a plan, the commit has to
+	// be as new as the log position (13.1): nothing is compared otherwise.
+	refusal, err := checkBase(ctx, repo, baseBranch{name: opt.Base, sha: rep.BaseSHA}, reg, seq)
+	if err != nil {
+		return rep, err
+	}
+	if len(refusal) > 0 {
+		rep.Result, rep.Findings = report.Blocked, refusal
+		return rep, nil
+	}
 	shared, err := engine.Open(ctx, opt.Engine, opt.Dir)
 	if err != nil {
 		return rep, err

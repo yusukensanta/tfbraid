@@ -162,44 +162,68 @@ func TestBaseLacks(t *testing.T) {
 		t.Fatalf("landings to check at %d: %s", seq, got)
 	}
 
-	lacking, err := baseLacks(ctx, r.clone, first, checked)
-	if err != nil || ids(lacking) != "UNKNOWN ASIDE" {
-		t.Errorf("the base commit %s lacks %q, %v", first, ids(lacking), err)
+	// What the base commit lacks, and whether a fetch can bring it.
+	lacks := func(dir, base string, landings []registry.Landing) string {
+		t.Helper()
+		behind, apart, err := baseLacks(ctx, dir, base, landings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "behind [" + ids(behind) + "] apart [" + ids(apart) + "]"
 	}
-	if len(lacking) == 2 && (lacking[0].SHA != second || lacking[0].PRRef != "o/r#UNKNOWN") {
-		t.Errorf("%+v", lacking[0])
+	// UNKNOWN is not in the clone: a fetch brings it with the base branch.
+	// ASIDE is, and it and the base commit both follow the older commit, each
+	// on its own: no fetch of the base branch brings it.
+	if got := lacks(r.clone, first, checked); got != "behind [UNKNOWN] apart [ASIDE]" {
+		t.Errorf("the base commit %s: %s", first, got)
 	}
-	// An older base commit lacks more, and with a fetch the newest lacks only
-	// what is on no base branch.
-	if lacking, err := baseLacks(ctx, r.clone, old, checked); err != nil || ids(lacking) != "SAME UNKNOWN ASIDE" {
-		t.Errorf("the base commit %s lacks %q, %v", old, ids(lacking), err)
+	if behind, _, _ := baseLacks(ctx, r.clone, first, checked); len(behind) != 1 || behind[0].SHA != second || behind[0].PRRef != "o/r#UNKNOWN" {
+		t.Errorf("%+v", behind)
 	}
+	// An older base commit lacks more. The commit of ASIDE follows it, so for
+	// all that the clone can tell, the base is only behind.
+	if got := lacks(r.clone, old, checked); got != "behind [SAME UNKNOWN ASIDE] apart []" {
+		t.Errorf("the base commit %s: %s", old, got)
+	}
+	// With a fetch the newest lacks only what is on no base branch.
 	gitScript(t, r.clone, "git fetch -q origin main")
-	if lacking, err := baseLacks(ctx, r.clone, r.sha(r.clone, "origin/main"), reg.Landings(reg.Seq)); err != nil || ids(lacking) != "ASIDE" {
-		t.Errorf("after a fetch the base commit lacks %q, %v", ids(lacking), err)
+	if got := lacks(r.clone, r.sha(r.clone, "origin/main"), reg.Landings(reg.Seq)); got != "behind [] apart [ASIDE]" {
+		t.Errorf("after a fetch: %s", got)
+	}
+	// A shallow clone has both commits and not what joins them. What looks
+	// apart there may not be: it is taken for behind, and a fetch is asked for.
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	gitScript(t, r.remote, "git clone -q --depth 1 file://"+r.remote+" "+shallow+"; cd "+shallow+"; git fetch -q --depth 1 origin pr:refs/remotes/origin/pr")
+	if got := lacks(shallow, r.sha(shallow, "origin/main"), reg.Landings(reg.Seq)); got != "behind [ANCESTOR SAME ASIDE] apart []" {
+		t.Errorf("in a shallow clone: %s", got)
 	}
 	// A commit that was recorded from a side branch is lacking until the base
 	// branch has it, which a merge that takes nothing of it gives, too.
 	gitScript(t, r.remote, "git merge -q -s ours --no-edit "+aside)
 	gitScript(t, r.clone, "git fetch -q origin main")
-	if lacking, err := baseLacks(ctx, r.clone, r.sha(r.clone, "origin/main"), reg.Landings(reg.Seq)); err != nil || len(lacking) != 0 {
-		t.Errorf("with that commit merged into the base branch, the base commit lacks %q, %v", ids(lacking), err)
+	if got := lacks(r.clone, r.sha(r.clone, "origin/main"), reg.Landings(reg.Seq)); got != "behind [] apart []" {
+		t.Errorf("with that commit merged into the base branch: %s", got)
 	}
-	if lacking, err := baseLacks(ctx, r.clone, first, nil); err != nil || lacking != nil {
-		t.Errorf("no landing: %+v, %v", lacking, err)
+	if got := lacks(r.clone, first, nil); got != "behind [] apart []" {
+		t.Errorf("no landing: %s", got)
 	}
 
 	// What is no full commit ID is contained in nothing, and git is not asked:
 	// it could take it for an option, or for the name of something else.
 	for _, name := range []string{"", "main", "origin/main", first[:12], "--help", strings.ToUpper(first), first + "0"} {
-		if in, err := contains(ctx, r.clone, first, name); in || err != nil {
-			t.Errorf("contains %q: %t, %v", name, in, err)
+		if rel, err := relate(ctx, r.clone, first, name); rel != behind || err != nil {
+			t.Errorf("relate %q: %d, %v", name, rel, err)
+		}
+	}
+	for commit, want := range map[string]relation{first: within, old: within, second: within, aside: within} {
+		if rel, err := relate(ctx, r.clone, r.sha(r.clone, "origin/main"), commit); rel != want || err != nil {
+			t.Errorf("relate %s to the base branch that has all: %d, %v", commit, rel, err)
 		}
 	}
 	// A question that was not answered is an error, and not a yes or a no.
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := baseLacks(cancelled, r.clone, first, checked); err == nil {
+	if _, _, err := baseLacks(cancelled, r.clone, first, checked); err == nil {
 		t.Error("a cancelled check gave an answer")
 	}
 }
@@ -434,14 +458,16 @@ func TestLandRecordsTheCommitOfTheCheckout(t *testing.T) {
 	if got := reg.Landings(reg.Seq); len(got) != 1 || got[0].TxID != "A" || got[0].SHA != head || got[0].PRRef != "o/r#1" {
 		t.Errorf("landings %+v", got)
 	}
-	// A second run of the job, in a checkout that has moved on, changes
-	// nothing: the commit is that of the landing.
-	gitScript(t, r.clone, "git commit -q --allow-empty -m later")
-	if tx := land(LandOptions{Dir: r.clone, TxID: "A"}); tx.LandedSHA != head {
-		t.Errorf("landed again with %q, want %s", tx.LandedSHA, head)
+	// A second run of the job in the same checkout changes nothing.
+	before := loaded(t, c)
+	if tx := land(LandOptions{Dir: r.clone, TxID: "A"}); tx.LandedSHA != head || log.Len() != 0 {
+		t.Errorf("landed again with %q, want %s; log %q", tx.LandedSHA, head, log.String())
+	}
+	if after := loaded(t, c); !reflect.DeepEqual(after, before) {
+		t.Errorf("a second landing in the same checkout changed the registry:\n%+v\n%+v", before, after)
 	}
 	// In a subdirectory, and on a commit that no branch names.
-	gitScript(t, r.clone, "mkdir -p env/prod; git checkout -q --detach HEAD~1")
+	gitScript(t, r.clone, "git commit -q --allow-empty -m later; mkdir -p env/prod; git checkout -q --detach HEAD~1")
 	applied(t, c, registry.Tx{ID: "B"})
 	if tx := land(LandOptions{Dir: filepath.Join(r.clone, "env/prod"), TxID: "B"}); tx.LandedSHA != head {
 		t.Errorf("landed with %q, want %s", tx.LandedSHA, head)
@@ -471,4 +497,401 @@ func TestLandRecordsTheCommitOfTheCheckout(t *testing.T) {
 	if want := []string{"A=" + head, "B=" + head, "REPAIR=" + base}; !slices.Equal(commits, want) {
 		t.Errorf("landings %v, want %v", commits, want)
 	}
+}
+
+// A landing in a checkout that was not the base branch records a commit that
+// the base branch never gets, and every plan is refused from then on. Landing
+// the transaction again, in a checkout of the base branch or with the commit
+// named, records that commit in its place.
+func TestLandAgainCorrectsTheRecord(t *testing.T) {
+	r := newRemoteAndClone(t)
+	c := logOf(t)
+	var log strings.Builder
+	land := func(opt LandOptions) (registry.Tx, error) {
+		t.Helper()
+		log.Reset()
+		opt.Coordinator, opt.SkipOutputs, opt.Log = c, true, &log
+		rep, err := Land(ctx, opt)
+		if err == nil && (rep.Result != report.OK || rep.Transaction.Status != "LANDED") {
+			t.Fatalf("land %+v: %+v", opt, rep)
+		}
+		tx, _ := loaded(t, c).Find(cmpOr(opt.TxID, "A"))
+		return tx, err
+	}
+	plan := PlanOptions{Dir: r.clone, Base: "origin/main", Head: "origin/pr", Engine: noEngine, Coordinator: c}
+	main := r.sha(r.clone, "origin/main")
+
+	// The job checked out the pull request, as it is tested: a commit of its
+	// own, which the base branch does not get when the merge is a squash.
+	gitScript(t, r.clone, "git checkout -q -b tested origin/pr; git commit -q --allow-empty -m 'the pull request as it was tested'")
+	tested := r.sha(r.clone, "HEAD")
+	applied(t, c, registry.Tx{ID: "A", PRRef: "o/r#1"})
+	if tx, err := land(LandOptions{Dir: r.clone, PRRef: "o/r#1"}); err != nil || tx.LandedSHA != tested {
+		t.Fatalf("landed with %q, %v", tx.LandedSHA, err)
+	}
+	rep, err := Plan(ctx, plan)
+	if len(rep.Findings) != 1 || rep.Findings[0].Code != "STALE_BASE" || err != nil {
+		t.Fatalf("a plan after a landing in the wrong checkout: %+v, %v", rep, err)
+	}
+	version := loaded(t, c)
+
+	// Run again where it should have run. One swap, and nothing but the
+	// commit differs: the transaction released where it did.
+	gitScript(t, r.clone, "git checkout -q --detach origin/main")
+	tx, err := land(LandOptions{Dir: r.clone, PRRef: "o/r#1"})
+	if err != nil || tx.LandedSHA != main {
+		t.Fatalf("landed again with %q, want %s, %v", tx.LandedSHA, main, err)
+	}
+	for _, text := range []string{"transaction A", tested, main} {
+		if !strings.Contains(log.String(), text) {
+			t.Errorf("the log of the correction lacks %q: %q", text, log.String())
+		}
+	}
+	corrected := loaded(t, c)
+	was, _ := version.Find("A")
+	was.LandedSHA = main
+	if now, _ := corrected.Find("A"); !reflect.DeepEqual(now, was) || corrected.Seq != version.Seq || corrected.Version != registry.LandedVersion {
+		t.Errorf("the correction changed more than the commit:\n%+v\n%+v", was, now)
+	}
+	rep, err = Plan(ctx, plan)
+	passes(t, "after the landing was run again in a checkout of the base branch", rep, err)
+	// And again: nothing.
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "A"}); err != nil || tx.LandedSHA != main || log.Len() != 0 {
+		t.Errorf("a third run: %q, %v, log %q", tx.LandedSHA, err, log.String())
+	}
+	if after := loaded(t, c); !reflect.DeepEqual(after, corrected) {
+		t.Errorf("a run that corrects nothing changed the registry")
+	}
+
+	// With -base the checkout does not count: the commit that is named does.
+	gitScript(t, r.clone, "git checkout -q tested")
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "A"}); err != nil || tx.LandedSHA != tested {
+		t.Fatalf("landed in the wrong checkout again: %q, %v", tx.LandedSHA, err)
+	}
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "A", Base: "origin/main"}); err != nil || tx.LandedSHA != main {
+		t.Errorf("landed again with -base: %q, want %s, %v", tx.LandedSHA, main, err)
+	}
+	applied(t, c, registry.Tx{ID: "B"})
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "B", Base: "origin/main"}); err != nil || tx.LandedSHA != main {
+		t.Errorf("a first landing with -base: %q, want %s, %v", tx.LandedSHA, main, err)
+	}
+	// A base that names no commit is an error, and nothing is released or
+	// recorded: whoever names one wants it recorded.
+	applied(t, c, registry.Tx{ID: "C"})
+	for _, base := range []string{"origin/nobody", "--all", "HEAD:main.tf"} {
+		for _, id := range []string{"A", "C"} {
+			before := loaded(t, c)
+			if _, err := land(LandOptions{Dir: r.clone, TxID: id, Base: base}); err == nil || !strings.Contains(err.Error(), "names no commit") {
+				t.Errorf("land %s -base %s: %v", id, base, err)
+			}
+			if after := loaded(t, c); !reflect.DeepEqual(after, before) {
+				t.Errorf("land %s -base %s failed and changed the registry", id, base)
+			}
+		}
+	}
+	// A repair records what it applied, and -base says otherwise.
+	applied(t, c, registry.Tx{ID: "REPAIR", Kind: "repair", BaseSHA: tested, HeadSHA: tested})
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "REPAIR"}); err != nil || tx.LandedSHA != tested {
+		t.Fatalf("a repair: %q, %v", tx.LandedSHA, err)
+	}
+	gitScript(t, r.clone, "git checkout -q --detach origin/main")
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "REPAIR"}); err != nil || tx.LandedSHA != tested || log.Len() != 0 {
+		t.Errorf("a repair that is landed again without -base: %q, %v, log %q", tx.LandedSHA, err, log.String())
+	}
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "REPAIR", Base: "origin/main"}); err != nil || tx.LandedSHA != main {
+		t.Errorf("a repair that is landed again with -base: %q, %v", tx.LandedSHA, err)
+	}
+	// A transaction that landed without a record gets one by a second run,
+	// and a run that can read no commit takes none away.
+	applied(t, c, registry.Tx{ID: "BARE"})
+	if tx, err := land(LandOptions{Dir: t.TempDir(), TxID: "BARE"}); err != nil || tx.LandedSHA != "" {
+		t.Fatalf("landed outside a checkout: %q, %v", tx.LandedSHA, err)
+	}
+	if tx, err := land(LandOptions{Dir: r.clone, TxID: "BARE"}); err != nil || tx.LandedSHA != main || !strings.Contains(log.String(), "without a recorded commit") {
+		t.Errorf("landed again in a checkout: %q, %v, log %q", tx.LandedSHA, err, log.String())
+	}
+	if tx, err := land(LandOptions{Dir: t.TempDir(), TxID: "BARE"}); err != nil || tx.LandedSHA != main || log.Len() != 0 {
+		t.Errorf("landed again outside a checkout: %q, %v, log %q", tx.LandedSHA, err, log.String())
+	}
+	rep, err = Plan(ctx, plan)
+	passes(t, "with every record on the base branch", rep, err)
+
+	// What the registry has forgotten has no record of its own. The commit
+	// that stands for it is not corrected by landing again, and the log says
+	// what does remove it.
+	gitScript(t, r.clone, "git checkout -q tested")
+	if _, err := land(LandOptions{Dir: r.clone, TxID: "C"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		return registry.Prune(reg, time.Now().Add(48*time.Hour), registry.DefaultOptions()), nil
+	})
+	if reg := loaded(t, c); err != nil || len(reg.Txs) != 0 || reg.ForgottenBase.TxID != "C" || reg.ForgottenBase.SHA != tested {
+		t.Fatalf("%+v, %v", reg, err)
+	}
+	gitScript(t, r.clone, "git checkout -q --detach origin/main")
+	forgotten := loaded(t, c)
+	log.Reset()
+	rep, err = Land(ctx, LandOptions{Dir: r.clone, TxID: "C", Coordinator: c, SkipOutputs: true, Log: &log})
+	if err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" || !strings.Contains(log.String(), "recover -forget-base") {
+		t.Errorf("landing a forgotten transaction again: %+v, %v, log %q", rep, err, log.String())
+	}
+	if after := loaded(t, c); !reflect.DeepEqual(after, forgotten) {
+		t.Errorf("landing a forgotten transaction again changed the registry")
+	}
+	rep, err = Plan(ctx, plan)
+	if len(rep.Findings) != 1 || rep.Findings[0].Code != "STALE_BASE" || err != nil {
+		t.Errorf("a plan with a forgotten record that does not fit: %+v, %v", rep, err)
+	}
+}
+
+// findingsOf returns the code, the next action, and the transactions of each
+// finding of a report.
+func findingsOf(rep report.Report) string {
+	var out []string
+	for _, f := range rep.Findings {
+		var txs, actions []string
+		for _, ref := range f.ConflictsWith {
+			txs = append(txs, ref.Tx)
+		}
+		for _, a := range f.NextActions {
+			actions = append(actions, strings.TrimSpace(a.Action+" "+strings.Join(a.Command, " ")))
+		}
+		out = append(out, fmt.Sprintf("%s blocking=%t [%s] (%s)", f.Code, f.Blocking, strings.Join(txs, " "), strings.Join(actions, "; ")))
+	}
+	return strings.Join(out, " | ")
+}
+
+// A base that is behind is told from a record that does not fit the base. For
+// the first a fetch helps. For the second the clone has the recorded commit,
+// and it and the base commit have gone apart: the finding has the same code,
+// says so, and leaves the next step to a person. Then the person's way out,
+// recover -forget-base, removes every record, and the plan passes.
+func TestPlanTellsARecordThatDoesNotFitTheBase(t *testing.T) {
+	r := newRemoteAndClone(t)
+	c := logOf(t)
+	plan := PlanOptions{Dir: r.clone, Base: "origin/main", Head: "origin/pr", Engine: noEngine, Coordinator: c}
+	base := r.sha(r.clone, "origin/main")
+	const fetch = "fetch git fetch origin +refs/heads/main:refs/remotes/origin/main"
+	const ask = "ask_human tfbraid recover -forget-base"
+
+	// WRONG landed in a checkout of the pull request as it was tested, which
+	// this clone has. BEHIND landed on the base branch after the clone was
+	// made, and FETCHED likewise, on a commit that the clone has got since
+	// without its base branch moving. The pull request of GONE was tested in
+	// another clone: this one does not have the commit.
+	gitScript(t, r.clone, "git checkout -q -b tested origin/pr; git commit -q --allow-empty -m tested; git checkout -q --detach origin/main")
+	tested := r.sha(r.clone, "tested")
+	applied(t, c, registry.Tx{ID: "WRONG", PRRef: "o/r#7"})
+	landedAt(t, c, "WRONG", tested)
+	rep, err := Plan(ctx, plan)
+	if got := findingsOf(rep); got != "STALE_BASE blocking=true [WRONG] ("+ask+")" || err != nil || rep.Result != report.Blocked || rep.ExitCode() != 3 {
+		t.Fatalf("%s, %v", got, err)
+	}
+	apart := rep.Findings[0]
+	for _, text := range []string{
+		tested[:12], base[:12], "although this clone has it", "a fetch does not help", "Nothing was planned",
+		"not the base branch", "rewritten", `"tfbraid land"`, "-base", `"tfbraid recover -forget-base"`, "nothing then checks the base commit",
+	} {
+		if !strings.Contains(apart.Message, text) {
+			t.Errorf("the message lacks %q: %s", text, apart.Message)
+		}
+	}
+	if strings.Contains(apart.Message, "Fetch the base branch") {
+		t.Errorf("a fetch is asked for where none helps: %s", apart.Message)
+	}
+	md := rep.Markdown()
+	if !strings.Contains(md, "**Blocked: STALE_BASE.**") || !strings.Contains(md, "- transaction `WRONG` (LANDED) of `o/r#7`\n\nWhat can be done: ask human.") {
+		t.Errorf("the comment:\n%s", md)
+	}
+
+	applied(t, c, registry.Tx{ID: "BEHIND"})
+	landedAt(t, c, "BEHIND", r.commit("main"))
+	applied(t, c, registry.Tx{ID: "FETCHED"})
+	newest := r.commit("main")
+	landedAt(t, c, "FETCHED", newest)
+	gitScript(t, r.clone, "git fetch -q origin main:refs/remotes/origin/elsewhere; git update-ref refs/remotes/origin/main "+base)
+	applied(t, c, registry.Tx{ID: "GONE"})
+	landedAt(t, c, "GONE", gitScript(t, r.remote, "git checkout -q --detach pr; git commit -q --allow-empty -m 'tested elsewhere'; git rev-parse HEAD; git checkout -q main"))
+
+	// Two findings with one code: what a fetch may bring, in the order of the
+	// landings, and what it cannot.
+	rep, err = Plan(ctx, plan)
+	if got, want := findingsOf(rep), "STALE_BASE blocking=true [BEHIND FETCHED GONE] ("+fetch+") | STALE_BASE blocking=true [WRONG] ("+ask+")"; got != want || err != nil {
+		t.Fatalf("got  %s\nwant %s, %v", got, want, err)
+	}
+	// Where a fetch may help, the message also says what to do if it does not.
+	behind := rep.Findings[0]
+	for _, text := range []string{
+		base[:12], "3 transactions that have landed", `"git fetch origin main"`, "If the base branch is up to date and still lacks that commit",
+		`"tfbraid land"`, `"tfbraid recover -forget-base"`,
+	} {
+		if !strings.Contains(behind.Message, text) {
+			t.Errorf("the message lacks %q: %s", text, behind.Message)
+		}
+	}
+	// A fetch brings what is on the base branch, and no more.
+	gitScript(t, r.clone, "git fetch -q origin")
+	rep, err = Plan(ctx, plan)
+	if got, want := findingsOf(rep), "STALE_BASE blocking=true [GONE] ("+fetch+") | STALE_BASE blocking=true [WRONG] ("+ask+")"; got != want || err != nil {
+		t.Fatalf("after a fetch:\ngot  %s\nwant %s, %v", got, want, err)
+	}
+	want := func(fetch, ask string) string {
+		return "STALE_BASE blocking=true [GONE] (" + fetch + ") | STALE_BASE blocking=true [WRONG] (" + ask + ")"
+	}
+	// An apply, and reconcile with and without -apply, are refused alike,
+	// before an engine is asked: reconcile would take what landed for a
+	// difference between the configuration and the real resources.
+	if rep, err := Apply(ctx, ApplyOptions{PlanOptions: plan, Actor: registry.Actor{Kind: "agent", Name: "test"}, AutoApprove: true}); findingsOf(rep) != want(fetch, ask) || err != nil {
+		t.Errorf("apply: %s, %v", findingsOf(rep), err)
+	}
+	for _, opt := range []ReconcileOptions{{}, {DryRun: true}, {Apply: true, AutoApprove: true}} {
+		opt.Dir, opt.Base, opt.Engine, opt.Coordinator = r.clone, "origin/main", noEngine, c
+		rep, err := Reconcile(ctx, opt)
+		if findingsOf(rep) != want(fetch, ask) || err != nil || rep.Result != report.Blocked || rep.Command != "reconcile" || rep.Reconciliation != nil ||
+			rep.BaseSHA != r.sha(r.clone, "origin/main") {
+			t.Errorf("reconcile %+v: %+v, %v", opt, rep, err)
+		}
+	}
+	if v, err := c.Verifications(ctx); err != nil || len(v) != 0 {
+		t.Errorf("a reconcile that compared nothing recorded a position: %+v, %v", v, err)
+	}
+
+	// The way out that a person has. The registry is as before but for the
+	// commits, and the next plan goes on to the engine.
+	before := loaded(t, c)
+	var log strings.Builder
+	rep, err = ForgetBase(ctx, ForgetBaseOptions{Coordinator: c, Log: &log})
+	if got := findingsOf(rep); got != "STALE_BASE blocking=false [WRONG BEHIND FETCHED GONE] ()" || err != nil || rep.Result != report.OK ||
+		rep.Command != "recover" || rep.ExitCode() != 0 || rep.Transaction != nil {
+		t.Fatalf("recover -forget-base: %s, %+v, %v", got, rep, err)
+	}
+	note := rep.Findings[0].Message
+	for _, text := range []string{"4 landings", tested[:12], newest[:12], "Until the next landing records a commit, nothing checks"} {
+		if !strings.Contains(note, text) {
+			t.Errorf("the note lacks %q: %s", text, note)
+		}
+	}
+	for _, text := range []string{"commit " + tested + ", of the landing of transaction WRONG", "transaction GONE", "until the next landing, nothing checks"} {
+		if !strings.Contains(log.String(), text) {
+			t.Errorf("the log lacks %q: %s", text, log.String())
+		}
+	}
+	after := loaded(t, c)
+	if got := after.Landings(after.Seq); len(got) != 0 || after.Seq != before.Seq || after.Floor != before.Floor || len(after.Txs) != len(before.Txs) {
+		t.Errorf("after: %+v", after)
+	}
+	for i, tx := range before.Txs {
+		tx.LandedSHA = ""
+		if !reflect.DeepEqual(after.Txs[i], tx) {
+			t.Errorf("recover -forget-base changed more than the commit of %s:\n%+v\n%+v", tx.ID, tx, after.Txs[i])
+		}
+	}
+	rep, err = Plan(ctx, plan)
+	passes(t, "after recover -forget-base", rep, err)
+	if _, err := Reconcile(ctx, ReconcileOptions{Dir: r.clone, Base: "origin/main", Engine: noEngine, Coordinator: c}); err == nil || !strings.Contains(err.Error(), noEngine) {
+		t.Errorf("reconcile after recover -forget-base did not go on to the engine: %v", err)
+	}
+	// A second run finds nothing to remove, and says so.
+	rep, err = ForgetBase(ctx, ForgetBaseOptions{Coordinator: c})
+	if got := findingsOf(rep); got != "STALE_BASE blocking=false [] ()" || err != nil || !strings.Contains(rep.Findings[0].Message, "nothing was removed") {
+		t.Errorf("a second recover -forget-base: %s, %v", got, err)
+	}
+	if again := loaded(t, c); !reflect.DeepEqual(again, after) {
+		t.Errorf("a second recover -forget-base changed the registry")
+	}
+	// The next landing records a commit, and the check is back.
+	applied(t, c, registry.Tx{ID: "NEXT"})
+	landedAt(t, c, "NEXT", r.commit("main"))
+	rep, err = Plan(ctx, plan)
+	if got := findingsOf(rep); got != "STALE_BASE blocking=true [NEXT] ("+fetch+")" || err != nil {
+		t.Errorf("after the next landing: %s, %v", got, err)
+	}
+	if _, err := ForgetBase(ctx, ForgetBaseOptions{}); err == nil {
+		t.Error("recover -forget-base without a coordinator")
+	}
+}
+
+// recover -forget-base removes the commit that stands for the landings that
+// the registry has forgotten, too: nothing else can.
+func TestForgetBaseRemovesTheForgottenRecord(t *testing.T) {
+	r := newRemoteAndClone(t)
+	c := logOf(t)
+	gitScript(t, r.clone, "git checkout -q -b tested origin/pr; git commit -q --allow-empty -m tested")
+	applied(t, c, registry.Tx{ID: "A", PRRef: "o/r#1"})
+	landedAt(t, c, "A", r.sha(r.clone, "tested"))
+	_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		return registry.Prune(reg, time.Now().Add(48*time.Hour), registry.DefaultOptions()), nil
+	})
+	if reg := loaded(t, c); err != nil || len(reg.Txs) != 0 || reg.ForgottenBase.TxID != "A" {
+		t.Fatalf("%+v, %v", reg, err)
+	}
+	plan := PlanOptions{Dir: r.clone, Base: "origin/main", Head: "origin/pr", Engine: noEngine, Coordinator: c}
+	rep, err := Plan(ctx, plan)
+	if got := findingsOf(rep); got != "STALE_BASE blocking=true [A] (ask_human tfbraid recover -forget-base)" || err != nil {
+		t.Fatalf("%s, %v", got, err)
+	}
+	rep, err = ForgetBase(ctx, ForgetBaseOptions{Coordinator: c})
+	if got := findingsOf(rep); got != "STALE_BASE blocking=false [A] ()" || err != nil {
+		t.Fatalf("%s, %v", got, err)
+	}
+	if reg := loaded(t, c); reg.ForgottenBase != (registry.Landing{}) || reg.Floor == 0 || reg.Version != registry.LandedVersion {
+		t.Errorf("%+v", reg)
+	}
+	rep, err = Plan(ctx, plan)
+	passes(t, "after recover -forget-base", rep, err)
+}
+
+// A shallow clone can be at the newest commit of the base branch and still
+// not show that it contains what a landing recorded: it lacks the history
+// between the two. The plan is refused, and the finding says that it is the
+// history that has to be fetched. A job that checks out with a depth, as
+// actions/checkout does unless it is told otherwise, gets this for reconcile,
+// rollback, and every other command that checks its base.
+func TestPlanInAShallowClone(t *testing.T) {
+	r := newRemoteAndClone(t)
+	c := logOf(t)
+	applied(t, c, registry.Tx{ID: "A"})
+	landedAt(t, c, "A", r.sha(r.remote, "main")) // on the base branch
+	r.commit("main")
+	shallow := filepath.Join(t.TempDir(), "shallow")
+	gitScript(t, r.remote, "git clone -q --depth 1 file://"+r.remote+" "+shallow)
+	if r.sha(shallow, "origin/main") != r.sha(r.remote, "main") {
+		t.Fatal("the shallow clone is not at the base branch")
+	}
+
+	plan := PlanOptions{Dir: shallow, Base: "origin/main", Head: "origin/main", Engine: noEngine, Coordinator: c}
+	rep, err := Plan(ctx, plan)
+	fetch := []string{"git", "fetch", "--unshallow", "origin", "+refs/heads/main:refs/remotes/origin/main"}
+	f := staleFinding(t, rep, err)
+	if !reflect.DeepEqual(f.NextActions, []report.Action{{Action: "fetch", Command: fetch}}) {
+		t.Errorf("next actions %+v", f.NextActions)
+	}
+	for _, text := range []string{"This clone is shallow", `"git fetch --unshallow"`, "fetch-depth: 0"} {
+		if !strings.Contains(f.Message, text) {
+			t.Errorf("the message lacks %q: %s", text, f.Message)
+		}
+	}
+	// Reconcile compares what is checked out, which no fetch is named for.
+	rep, err = Reconcile(ctx, ReconcileOptions{Dir: shallow, Base: "HEAD", Engine: noEngine, Coordinator: c})
+	if f := staleFinding(t, rep, err); !reflect.DeepEqual(f.NextActions, []report.Action{{Action: "fetch"}}) || !strings.Contains(f.Message, "This clone is shallow") {
+		t.Errorf("reconcile: %+v", f)
+	}
+	// A clone with its history is not told about depth.
+	applied(t, c, registry.Tx{ID: "B"})
+	landedAt(t, c, "B", r.commit("main"))
+	rep, err = Plan(ctx, PlanOptions{Dir: r.clone, Base: "origin/main", Head: "origin/pr", Engine: noEngine, Coordinator: c})
+	if f := staleFinding(t, rep, err); strings.Contains(f.Message, "shallow") {
+		t.Errorf("a whole clone: %s", f.Message)
+	}
+
+	// The command of the finding fetches the history, and with it the base
+	// branch as it is by now.
+	cmd := exec.Command(fetch[0], fetch[1:]...)
+	cmd.Dir = shallow
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %v\n%s", fetch, err, out)
+	}
+	rep, err = Plan(ctx, plan)
+	passes(t, "with the history", rep, err)
 }

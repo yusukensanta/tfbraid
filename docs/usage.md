@@ -80,8 +80,11 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    `land` records the commit that is checked out where it runs as the commit
    of the base branch that has the change. From then on, a plan or an apply
    whose base commit does not contain it is refused with `STALE_BASE`. So the
-   checkout has to be the base branch and nothing else: see
-   [a base branch that is behind](#a-base-branch-that-is-behind).
+   checkout has to be the base branch and nothing else. Where it cannot be,
+   name the commit with `-base`, after a fetch:
+   `tfbraid land -base origin/main -pr owner/repo#12`. A landing that recorded
+   the wrong commit is put right by running `land` for the transaction again:
+   see [a base branch that is behind](#a-base-branch-that-is-behind).
 
    tfbraid does not check that the pull request is merged. `land` releases the
    reservation of a transaction that is applied, or applied in part (PARTIAL),
@@ -476,7 +479,8 @@ provider.
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
 | 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed, or split off the addresses that the finding lists; it also names the key |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
-| 3, `STALE_BASE` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
+| 3, `STALE_BASE`, next action `fetch` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
+| 3, `STALE_BASE`, next action `ask_human` | the base commit and the commit that a landing recorded have gone apart: a fetch does not help | find out which of the two is not the base branch; land the transaction again where it should have landed, or as the last way out `tfbraid recover -forget-base`. See [below](#a-base-branch-that-is-behind) |
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
@@ -497,25 +501,76 @@ fetch, the state has that change and your base commit does not, and a plan
 made from the two would take the change out again.
 
 So every landing records the commit of the base branch, and `plan`, `apply`,
-`rollback`, and `reconcile -apply` first check that their base commit contains
+`rollback`, and `reconcile` first check that their base commit contains
 the commits of the transactions that have landed. If it does not, nothing is
-planned, reserved, or applied. The result is `blocked`, exit code 3, with the
-finding `STALE_BASE`, which lists the transactions that the base lacks and
-their pull requests. It lists every one of them, also those that have nothing
-to do with your change: what a change touches is worked out from the base
-commit, too.
+planned, compared, reserved, or applied. The result is `blocked`, exit code 3,
+with the finding `STALE_BASE`, which lists the transactions that the base
+lacks and their pull requests. It lists every one of them, also those that
+have nothing to do with your change: what a change touches is worked out from
+the base commit, too.
 
-What to do: fetch, and run the same command again. The pull request does not
-have to change.
+The finding comes in two forms, and its next action says which. A report can
+have one of each.
+
+**`fetch`: the base is behind.** The clone does not have the recorded commit,
+or has it ahead of your base commit. Fetch, and run the same command again.
+The pull request does not have to change.
 
 ```bash
 git fetch origin main
 tfbraid apply -base origin/main ...
 ```
 
-In the JSON report the next action is `fetch`, and it has the command when
-`-base` named a branch of a remote. With a base that you named as a commit or
-as a local branch, name a newer one, or move the branch.
+In the JSON report the action has the command when `-base` named a branch of a
+remote. With a base that you named as a commit or as a local branch, name a
+newer one, or move the branch. If the base branch is up to date and the
+finding stays, the record does not fit the base branch: go on as in the
+second form.
+
+**`ask_human`: the base and the record have gone apart.** The clone has the
+recorded commit, and neither it nor your base commit contains the other. No
+fetch changes that, and tfbraid cannot tell which of the two is wrong. A
+person looks at the two commits that the message names:
+
+1. *The base that you gave is not the base branch*, or it is a copy with
+   commits of its own that lacks some of the base branch: a pull request
+   stacked on another, a local `main` with commits that were never pushed.
+   Name the base branch, or bring yours up to date with it. Nothing is wrong
+   with the record.
+2. *The landing recorded the wrong commit*: `land` ran in a checkout that was
+   not the base branch, such as the branch of a pull request that was then
+   merged by squashing, or the merge commit that CI tests a pull request on.
+   Run `land` for that transaction again, in a checkout of the base branch,
+   or with `-base`:
+
+   ```bash
+   git fetch origin main
+   tfbraid land <transaction> -base origin/main
+   ```
+
+   Nothing is settled or released a second time. tfbraid records that commit
+   in place of the other and says so, and the next plan passes.
+3. *The base branch lost the commit*: it was reset to an older commit, or its
+   history was rewritten and pushed with force. If the commit should be part
+   of the base branch, merge it back; `git merge -s ours <commit>` gives the
+   base branch the commit and nothing of its content. Otherwise land the
+   transaction again as in 2, now that the base branch is what you want it to
+   be. To go back on a change, use a commit that reverts, never a reset.
+4. *None of that is possible*: the transaction left the list more than a day
+   ago, so `land` has no record of it to correct, or there are too many. Then
+
+   ```bash
+   tfbraid recover -forget-base
+   ```
+
+   removes every recorded commit from the coordinator, that of the
+   transactions that left the list included, and prints which they were. It
+   touches no transaction, no state, and no resource. **It is for a person,
+   and no workflow or agent should run it by itself.** Until the next landing
+   records a commit, nothing checks the base any more: a plan or an apply in
+   a clone that was not fetched can undo a change that has landed, with the
+   result `ok`. So fetch by hand before every plan and apply until then, and
+   land the next change in a checkout of the base branch.
 
 **An apply that waited.** `apply -wait` queues behind a transaction that is in
 its way. When that transaction lands, its pull request has merged, and the
@@ -527,24 +582,24 @@ If it is another plan than the one that was approved, the apply answers
 `PLAN_CHANGED` and shows it for approval.
 
 **Where to land.** The commit that `land` records is the one that is checked
-out where it runs. In a checkout of the base branch after the merge, as under
-[GitHub Actions](#github-actions), that is right. Two ways to get it wrong:
+out where it runs, or the one that `-base` names. In a checkout of the base
+branch after the merge, as under [GitHub Actions](#github-actions), that is
+right. Two ways to get it wrong:
 
-- In a checkout from before the merge, the recorded commit is too old, and a
-  plan on a base without the change is not refused. tfbraid cannot tell: it
-  does not check that the commit has the change.
-- In a checkout of something that the base branch never gets, such as the
-  branch of a pull request that is merged by squashing, no base commit will
-  ever contain the recorded commit, and every plan and apply with this
+- In a checkout from before the merge, or with a `-base` that was not fetched,
+  the recorded commit is too old, and a plan on a base without the change is
+  not refused. tfbraid cannot tell: it does not check that the commit has the
+  change.
+- In a checkout of something that the base branch never gets, no base commit
+  will ever contain the recorded commit, and every plan and apply with this
   coordinator answers `STALE_BASE` with that transaction, however often you
-  fetch. The way out is to give the base branch that commit: fetch it, and
-  merge it into the base branch, with `git merge -s ours <commit>` if its
-  content must not come in again.
+  fetch: the second form above, or the first in a clone that does not have
+  the commit.
 
-The same holds for a base branch that loses a commit which a landing
-recorded: one that is reset to an older commit, or whose history is rewritten
-and pushed with force. Go back with a commit that reverts, and after a rewrite
-merge the recorded commit as above.
+A job that lands is safe to run again, in the same checkout. In another
+checkout it records the commit of that one: a second run on a base branch
+that has moved on records the newer commit, which is fine, and a second run
+in a wrong checkout makes a right record wrong.
 
 Limits: a landing by tfbraid v0.2.1 or older, and one that ran outside a git
 checkout, record no commit, and a base from before them is not noticed. A
@@ -552,7 +607,10 @@ transaction leaves the list a day after it ended, and of those that left, one
 commit is kept: the one of the last landing. A clone that was not fetched for
 more than a day is still refused if its base lacks that one. A shallow clone
 has only the commits that were fetched: for a recorded commit beyond them, the
-plan is refused.
+command is refused although the base branch may be up to date, and the
+finding says that the history is missing (`git fetch --unshallow`, or
+`fetch-depth: 0` for `actions/checkout`). That goes for `reconcile` and
+`rollback` as for `plan` and `apply`; `land` needs no history.
 
 ### Changes that wait on the base branch
 
@@ -705,6 +763,10 @@ Recover needs the commits of the transaction. For a pull request whose branch
 is gone: `git fetch origin pull/<number>/head`. It also needs the files that
 the apply was given as inputs, at the same paths: the transaction recorded the
 paths, so no `-input` is needed.
+
+`tfbraid recover -forget-base` has nothing to do with a job that died, and
+takes no transaction. It is the last way out of `STALE_BASE`, for a person:
+see [a base branch that is behind](#a-base-branch-that-is-behind).
 
 ### When the backend refuses the state
 
@@ -876,6 +938,11 @@ initialized root module, in a checkout of the base branch:
 ```bash
 tfbraid reconcile
 ```
+
+The checkout has to be up to date. On a commit that is older than a change
+that has landed, reconcile would report that change as a difference, so it
+compares nothing and answers `STALE_BASE` with exit code 3, like a plan: see
+[a base branch that is behind](#a-base-branch-that-is-behind).
 
 It makes one full plan of the base branch, with refresh, in a private copy, and
 compares three things:
@@ -1053,7 +1120,8 @@ Before it, check out with `fetch-depth: 0`, set up credentials and Terraform or
 OpenTofu, and run `terraform init`. The setup actions may keep their wrapper
 script: tfbraid runs the binary behind it.
 
-Before `plan` and `apply`, the action fetches the base branch when the base is
+Before `plan` and `apply`, and before `land` with `base`, the action fetches the
+base branch when the base is
 a branch of `origin`, such as `origin/main`, which it is by default for a pull
 request. The checkout of a job can be minutes old by then, and tfbraid refuses
 a base commit from before a change that has landed (`STALE_BASE`, see
@@ -1097,6 +1165,7 @@ action builds from source at the pinned commit.
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
 | `base` | reconcile | the commit that is compared; default `HEAD` |
+| `base` | land | the commit to record as the one of the base branch that has the change (`-base`); default `HEAD`. Set it where the checkout of the job is not the base branch |
 | `apply-base` | reconcile | `true` applies the base branch where a resource is not as it wants it (`-apply`); without `digest` and `auto-approve` the repair is only planned |
 | `skip-outputs` | land | `true` releases without bringing outputs up to date (`-skip-outputs`) |
 | `digest` | apply, reconcile with `apply-base` | the plan digest that was approved |
@@ -1231,6 +1300,7 @@ jobs:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
       - uses: actions/checkout@v7   # the default branch: its HEAD is compared
+        with: { fetch-depth: 0 }    # with its history: reconcile checks that it has what landed
       # ... credentials that may read the resources and write the state and
       # the coordinator; setup-terraform ...
       - run: terraform init

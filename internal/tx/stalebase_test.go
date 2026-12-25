@@ -313,6 +313,16 @@ func (f *staleFixture) judge(sc staleCase, rep, first report.Report, fetched boo
 			f.t.Fatalf("plan of B: %v", err)
 		}
 		f.refusedAsStale("plan", planned, first)
+		// Reconcile would take what A landed for a difference between the
+		// configuration and the real resources, and with -apply undo it.
+		for _, opt := range []ReconcileOptions{{}, {Apply: true, AutoApprove: true}} {
+			opt.Dir, opt.Base, opt.Engine, opt.Coordinator = f.ci.root, "origin/main", f.ci.bin, f.c
+			compared, err := Reconcile(ctx, opt)
+			if err != nil {
+				f.t.Fatalf("reconcile: %v", err)
+			}
+			f.refusedAsStale("reconcile", compared, first)
+		}
 		return
 	}
 	if rep.BaseSHA != f.remoteMain() {
@@ -616,5 +626,88 @@ func TestStaleBaseRollback(t *testing.T) {
 	}
 	if got := f.state(); got != "a=a0 u=u0" {
 		t.Errorf("after the rollback of B the state has [%s]", got)
+	}
+}
+
+// A landing in a checkout that is not the base branch records a commit that
+// the base branch never gets: here the branch of a pull request that is
+// merged as one new commit. Every plan is refused from then on, however often
+// the clone is fetched. The clone has the commit, so the finding says that the
+// record does not fit and leaves the next step to a person, and nothing is
+// applied. Landing again in a checkout of the base branch corrects the
+// record; where that is not possible, recover -forget-base removes it. After
+// either, the change of B is applied on top of that of A.
+func TestStaleBaseAfterALandingInTheWrongCheckout(t *testing.T) {
+	engineBinary(t)
+	for _, way := range []string{"land again", "land again with -base", "recover -forget-base"} {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			var sc staleCase
+			for _, sc = range staleCases() {
+				if sc.name == "reads" {
+					break
+				}
+			}
+			f := newStaleFixture(t, sc)
+			first := f.applyA(sc)
+			// Merged by squashing, and landed where the pull request is
+			// checked out.
+			f.dev.run(f.dev.repo, "git", "merge", "-q", "--squash", "pr-a")
+			f.dev.run(f.dev.repo, "git", "commit", "-q", "-m", "A, squashed")
+			f.dev.run(f.dev.repo, "git", "push", "-q", "origin", "main")
+			f.dev.run(f.dev.repo, "git", "checkout", "-q", "pr-a")
+			land := LandOptions{Dir: f.dev.root, Engine: f.dev.bin, Coordinator: f.c, TxID: first.Transaction.ID, SkipOutputs: true}
+			if rep, err := Land(ctx, land); err != nil || rep.Transaction.Status != "LANDED" {
+				t.Fatalf("landing A: %+v, %v", rep, err)
+			}
+			f.ci.run(f.ci.repo, "git", "fetch", "-q", "origin")
+			if f.jobBase() != f.remoteMain() {
+				t.Fatalf("origin/main of the job is at %s and the remote at %s", f.jobBase(), f.remoteMain())
+			}
+
+			rep := f.apply(f.options("pr-b"))
+			t.Logf("apply with a base that is up to date: %s", observed(rep, f.state()))
+			if got := findingsOf(rep); got != "STALE_BASE blocking=true ["+first.Transaction.ID+"] (ask_human tfbraid recover -forget-base)" ||
+				rep.Result != report.Blocked || rep.Transaction != nil || len(rep.Writes) != 0 {
+				t.Fatalf("%s: %+v", got, rep)
+			}
+			if got := f.state(); got != sc.landed {
+				t.Fatalf("an apply that was refused changed the state from [%s] to [%s]", sc.landed, got)
+			}
+
+			switch way {
+			case "land again":
+				f.dev.run(f.dev.repo, "git", "checkout", "-q", "main")
+				if rep, err := Land(ctx, land); err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" {
+					t.Fatalf("landing A again: %+v, %v", rep, err)
+				}
+			case "land again with -base":
+				land.Base = "main" // the checkout is still that of the pull request
+				if rep, err := Land(ctx, land); err != nil || rep.Result != report.OK || rep.Transaction.Status != "LANDED" {
+					t.Fatalf("landing A again: %+v, %v", rep, err)
+				}
+			default:
+				if rep, err := ForgetBase(ctx, ForgetBaseOptions{Coordinator: f.c}); err != nil || rep.Result != report.OK {
+					t.Fatalf("recover -forget-base: %+v, %v", rep, err)
+				}
+			}
+			reg, _, err := f.c.Load(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := f.remoteMain()
+			if way == "recover -forget-base" {
+				want = ""
+			}
+			if tx, _ := reg.Find(first.Transaction.ID); tx.Status != registry.Landed || tx.LandedSHA != want {
+				t.Errorf("the record of A is %q, want %q", tx.LandedSHA, want)
+			}
+
+			rep = f.apply(f.options("pr-b"))
+			t.Logf("apply after %s: %s", way, observed(rep, f.state()))
+			if rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || f.state() != sc.merged {
+				t.Fatalf("after %s, want the result ok and the state [%s]: %s", way, sc.merged, observed(rep, f.state()))
+			}
+		})
 	}
 }
