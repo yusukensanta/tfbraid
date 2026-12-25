@@ -404,6 +404,69 @@ on those two runners; the image started from the registry; what
 test; a second start of `release.yml` at a released tag, which the job `fresh`
 is there to refuse.
 
+## The checks before v0.2.2
+
+25 December 2026. After v0.2.1, the two things that its notes named as
+reasoned from the code and not reproduced were tried with an engine first, and
+both were real.
+
+**A base commit older than a landing** (issue 85). With OpenTofu 1.13.11 and
+Terraform 1.6.6, alike: a bare remote, a clone that merges and lands, and a job
+checkout that plans with `origin/main` and is not fetched.
+
+- Before the fix: a landed change was undone with result `ok`, COMMITTED, no
+  finding, in four of six shapes of change when the second change was applied
+  after the landing, and in four of five when its apply had waited. A digest
+  approved while the first change was applied and not merged did not help: the
+  plan after the wait had the approved digest. Changes without anything in
+  common were safe.
+- After it: plan, apply, rollback, and reconcile are refused with STALE_BASE in
+  every one of those cases, and the state keeps the landed change; with a
+  fetch all of them go on as before. A landing in a checkout of the pull
+  request, squash-merged, blocks every plan with the next action `ask_human`,
+  and each of three ways puts it right: landing again in a checkout of the
+  base branch, landing again with `-base`, `recover -forget-base`.
+- A coordinator shared with a binary of the registry code of v0.2.1: both work
+  until this version lands something; from then on the older one stops with
+  "registry format 3 is not supported".
+
+**A creation that the journal lacks** (issue 89). With the same two engines:
+
+- Before the fix: with the events of one address refused and the process dead
+  before the commit, recover recorded `not_started`, and the retry created the
+  resource a second time. The same after a real kill between the engine's
+  report and the write of the event, with a healthy coordinator. The same
+  without any crash, when the events were refused and the push was refused:
+  recover replaced the `applied` that the apply had recorded. With a natural
+  key and an import ID in the policy, recover still did not look.
+- Storing one event in SQLite took about 1 ms at the median here; the engine
+  had created six objects when the journal had none of twelve events.
+- After it: IN_DOUBT in the first three cases, and no retry until a person has
+  looked; found by import, and updated and not created by the retry, with a
+  natural key.
+
+**Readers.** A review in another session found that the first version of "do
+not mark a journal complete when the output was cut" worked only for an engine
+that succeeded, because os/exec reports output that was left behind only then;
+the output is now read by tfbraid, and the test has an engine that fails. A
+reader of the whole difference from v0.2.1 found nothing that had to be fixed
+before a release, and five things that were fixed all the same: a landing run
+again in an older checkout put an older commit in the record (seen with
+OpenTofu: the plan on the old base then passed and set a resource back); a
+waited apply that ended refused left its place in the queue (the test fails
+eleven times without the change); `not_started` recorded after a cut output; an
+import with a cut output taken for "no such object"; a failed fetch before a
+landing with a base in the action. About 45 changes to the new code were tried
+by that reader against the tests, and all but one were noticed: a refused
+`journal_begun` in a rollback has no test.
+
+Not checked: either fix with a real cloud provider, where a second object by
+the same natural key is refused; real S3; the fetch in `action/run.sh` on a
+runner, which no job reaches, and on bash 3.2; Windows; engines other than the
+eight of `verify.yml` for the whole suite and the two above for the
+reproductions; what GitHub checks out for a merged pull request when a workflow
+names no `ref`.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform

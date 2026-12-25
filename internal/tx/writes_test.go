@@ -215,6 +215,67 @@ func TestRecoveredWrites(t *testing.T) {
 	}
 }
 
+// The journal can lack events (DESIGN.md 13.3). What recover found by looking
+// counts all the same, and what a record said before is not replaced by less.
+func TestRecoveredWritesWithoutEvents(t *testing.T) {
+	e := func(typ, address string) coord.Event { return coord.Event{Type: typ, Address: address} }
+	record := func(action, before, outcome string) []coord.Write {
+		return []coord.Write{{Address: "t.x", Action: action, BeforeDigest: before, AfterDigest: "private", RollbackClass: "reversible", Outcome: outcome}}
+	}
+	some, none := map[string]rest{"t.x": restSome}, map[string]rest{"t.x": restNone}
+	found, absent := map[string]bool{"t.x": true}, map[string]bool{"t.x": false}
+	half := []coord.Event{e("apply_start", "t.x"), e("apply_complete", "t.x")} // the delete of a replacement
+	tests := []struct {
+		name    string
+		records []coord.Write
+		events  []coord.Event
+		after   string
+		left    map[string]rest
+		doubt   []string
+		found   map[string]bool
+		want    string
+	}{
+		// A create that the journal has no event of, and that recover looked
+		// for. The object that was imported lacks attributes, so a plan has
+		// something left to do there.
+		{"found without a start", record("create", "", ""), nil, "x1", some, nil, found, "applied"},
+		{"found without a start, nothing left", record("create", "", ""), nil, "x1", none, nil, found, "applied"},
+		{"not found without a start", record("create", "", ""), nil, "", some, nil, absent, "not_started"},
+		{"not found without a start, and no plan", record("create", "", ""), nil, "", nil, nil, absent, "not_started"},
+		{"the create of a replacement, found without its start", record("replace", "x0", ""), half, "x1", some, nil, found, "applied"},
+		{"the create of a replacement, not found, after its delete", record("replace", "x0", ""), half, "", some, nil, absent, "failed"},
+		// No event, and nobody looked: the journal is known to be complete.
+		{"not begun", record("create", "", ""), nil, "", some, nil, nil, "not_started"},
+		// No event, and the state has an object where there was none: the
+		// apply pushed it before it died, or a person imported it.
+		{"in the state without an event", record("create", "", ""), nil, "x1", some, nil, nil, "applied"},
+		{"in the state after it was in doubt", record("create", "", "in_doubt"), nil, "x1", some, nil, nil, "applied"},
+		{"in the state with a start and no end, and left to a person", record("create", "", ""), half[:1], "x1", some, []string{"t.x"}, nil, "in_doubt"},
+		// That is no rule for an address that had an object before.
+		{"an update in the state without an event", record("update", "x0", ""), nil, "x1", some, nil, nil, "not_started"},
+		// What the apply itself recorded is not replaced by "not_started" on
+		// the word of a journal that has no event.
+		{"recorded as applied", record("update", "x0", "applied"), nil, "x0", some, nil, nil, "applied"},
+		{"recorded as failed", record("update", "x0", "failed"), nil, "x0", some, nil, nil, "failed"},
+		{"recorded as in doubt", record("update", "x0", "in_doubt"), nil, "x0", some, nil, nil, "in_doubt"},
+		{"recorded as in doubt, and no plan", record("update", "x0", "in_doubt"), nil, "x0", nil, nil, nil, "in_doubt"},
+		{"recorded as not started", record("update", "x0", "not_started"), nil, "x0", some, nil, nil, "not_started"},
+		// More than the record said is taken: the object was read again.
+		{"recorded as failed, and nothing is left", record("update", "x0", "failed"), nil, "x1", none, nil, nil, "applied"},
+		{"recorded as applied, and left to a person", record("create", "", "applied"), nil, "", some, []string{"t.x"}, nil, "in_doubt"},
+		// Recover looked and the provider said that there is no object: that
+		// is certain, whatever was recorded.
+		{"recorded as in doubt, and not found", record("create", "", "in_doubt"), nil, "", some, nil, absent, "not_started"},
+		{"recorded as applied, and found", record("create", "", "applied"), nil, "x1", some, nil, found, "applied"},
+	}
+	for _, tt := range tests {
+		got := recovered(tt.records, tt.events, map[string]string{"t.x": tt.after}, tt.left, tt.doubt, tt.found)
+		if len(got) != 1 || got[0].Outcome != tt.want || got[0].AfterDigest != tt.after || got[0].BeforeDigest != tt.records[0].BeforeDigest {
+			t.Errorf("%s: %+v, want %s", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestReleasedWrites(t *testing.T) {
 	records := []coord.Write{
 		{Address: "t.a", Action: "update", BeforeDigest: "a0", AfterDigest: "a1", RollbackClass: "reversible", Outcome: "applied"},
@@ -233,5 +294,32 @@ func TestReleasedWrites(t *testing.T) {
 	}
 	if got, changed := released(nil); changed || len(got) != 0 {
 		t.Errorf("no records: %+v, changed %t", got, changed)
+	}
+}
+
+// An apply whose engine output was cut did not see every event. What has no
+// start for it may have begun: it is recorded as in doubt, and never as not
+// started, which recover would keep. The engine failed, so nothing says that
+// the plan was applied as a whole (restUnknown).
+func TestSeenOutcomeWhenTheOutputWasCut(t *testing.T) {
+	var none progress
+	started := none.with("apply_start")
+	for name, c := range map[string]struct {
+		p       progress
+		left    rest
+		changed bool
+		cut     bool
+		want    string
+	}{
+		"no event, all read":        {none, restUnknown, false, false, "not_started"},
+		"no event, cut":             {none, restUnknown, false, true, "in_doubt"},
+		"begun, no end, all read":   {started, restUnknown, false, false, "in_doubt"},
+		"begun, no end, cut":        {started, restUnknown, false, true, "in_doubt"},
+		"the engine succeeded":      {none, restNone, true, false, "applied"},
+		"the engine succeeded, cut": {none, restNone, true, true, "applied"},
+	} {
+		if got := seenOutcome("create", c.p, c.left, c.changed, c.cut); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
 	}
 }

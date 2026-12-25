@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	tfjson "github.com/hashicorp/terraform-json"
@@ -24,12 +25,19 @@ import (
 // LandOptions says which transaction to land.
 type LandOptions struct {
 	// Dir is the initialized root module, checked out at the base branch after
-	// the change was merged. Outputs are settled with its configuration.
+	// the change was merged. Outputs are settled with its configuration, and
+	// the commit that is checked out is recorded as the one that has the
+	// change.
 	Dir         string
 	Engine      string
 	Coordinator coord.Coordinator
 	// TxID or PRRef selects the transaction.
 	TxID, PRRef string
+	// Base names the commit to record as the one of the base branch that has
+	// the change, for a landing that does not run in a checkout of the base
+	// branch. Empty records what is checked out. Outputs are settled with
+	// what is checked out either way.
+	Base string
 	// SkipOutputs releases without bringing outputs up to date.
 	SkipOutputs bool
 	Now         func() time.Time
@@ -70,7 +78,9 @@ func txReport(command string, now time.Time, tx registry.Tx) report.Report {
 
 // Land ends a transaction after its change is merged: it brings the outputs
 // that depend on its writes up to date, and releases the footprint
-// (DESIGN.md 13.7).
+// (DESIGN.md 13.7). With the release it records the commit of the base branch
+// that has the change. For a transaction that has landed already, it only
+// puts that record right, if this run would record another commit.
 func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	reg, _, err := opt.Coordinator.Load(ctx)
 	if err != nil {
@@ -86,10 +96,20 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	rep := txReport("land", opt.plan().now(), tx)
 	switch tx.Status {
 	case registry.Landed:
-		return rep, nil // a second run of the same job
+		return rep, opt.correct(ctx, reg, tx) // a second run of the same job
 	case registry.Committed, registry.Partial:
 	default:
 		return rep, fmt.Errorf("transaction %s is %s: only a committed or partial transaction can land", tx.ID, tx.Status)
+	}
+	// Read before the outputs are settled: the commit whose configuration
+	// they are settled with, unless Base names another.
+	commit, err := opt.landedCommit(ctx, tx)
+	if err != nil {
+		return rep, err
+	}
+	if commit == "" {
+		opt.plan().logf("warning: %s is no checkout of a git repository, so the landing records no commit of the base branch: "+
+			"a plan on a base commit from before this landing cannot be refused for it", cmpOr(opt.Dir, "the directory"))
 	}
 	if !opt.SkipOutputs {
 		if err := opt.settle(ctx, tx); err != nil {
@@ -102,13 +122,112 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		if now, ok := reg.Find(tx.ID); !ok || now.Status == registry.Landed {
 			return reg, nil
 		}
-		return registry.Advance(reg, tx.ID, tx.Epoch, registry.Landed, opt.plan().now(), registry.DefaultOptions())
+		return registry.Land(reg, tx.ID, tx.Epoch, commit, opt.plan().now(), registry.DefaultOptions())
 	})
 	if err != nil {
 		return rep, err
 	}
 	rep.Transaction.Status = string(registry.Landed)
 	return rep, nil
+}
+
+// landedCommit returns the commit of the base branch that has the change of
+// tx, for the registry to record: from then on a plan is refused on a base
+// commit that does not contain it (DESIGN.md 13.1, "Snapshot order").
+//
+// A landing runs in a checkout of the base branch after the merge, so the
+// commit is the one that is checked out, unless Base names it. That it has
+// the change is not checked (13.7, "Landing"). A repair applied a commit of
+// the base branch, and without Base that is the one, wherever its landing
+// runs.
+//
+// Without a checkout to ask it returns no commit, and the landing records
+// none. A Base that names no commit is an error: who gives one wants it
+// recorded.
+func (opt LandOptions) landedCommit(ctx context.Context, tx registry.Tx) (string, error) {
+	if opt.Base != "" {
+		commit, err := "", errors.New("it begins like an option")
+		if !strings.HasPrefix(opt.Base, "-") {
+			commit, err = git(ctx, opt.Dir, "rev-parse", "--verify", "--quiet", opt.Base+"^{commit}")
+		}
+		if err != nil || !fullSHA(commit) {
+			return "", fmt.Errorf("-base %q names no commit in the repository of %s: the landing records the commit of the base branch "+
+				"that has the change, such as origin/main after a fetch", opt.Base, cmpOr(opt.Dir, "this directory"))
+		}
+		return commit, nil
+	}
+	if tx.Kind == "repair" && fullSHA(tx.BaseSHA) {
+		return tx.BaseSHA, nil
+	}
+	if opt.Dir == "" {
+		return "", nil
+	}
+	commit, _ := git(ctx, opt.Dir, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if !fullSHA(commit) {
+		return "", nil
+	}
+	return commit, nil
+}
+
+// correct puts the record of a transaction that has landed right: if this
+// run would record another commit of the base branch than the landing did,
+// that one is recorded in its place (DESIGN.md 13.7, "Landing"). It is the
+// way out for a landing that ran in a checkout that was not the base branch,
+// after which every plan is refused (13.1): land again where it should have
+// run, or with Base.
+//
+// A run in the same checkout as before changes nothing, so a job can be run
+// again. A run that can read no commit changes nothing either. A transaction
+// that the registry has forgotten has no record of its own to correct.
+func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx registry.Tx) error {
+	logf := opt.plan().logf
+	if _, listed := reg.Find(tx.ID); !listed {
+		if f := reg.ForgottenBase; f.TxID == tx.ID {
+			logf("transaction %s landed, and the registry has forgotten it: the commit that it recorded, %s, stands for all landings up to it "+
+				"and is not corrected by landing again. If no base commit can contain it, a person removes it with \"tfbraid recover -forget-base\"", tx.ID, f.SHA)
+		}
+		return nil
+	}
+	commit, err := opt.landedCommit(ctx, tx)
+	if err != nil || commit == "" || commit == tx.LandedSHA {
+		return err
+	}
+	if opt.Base == "" && tx.LandedSHA != "" {
+		// Without Base, the record only moves forward, or away from a commit
+		// that this history does not lead to. A checkout from before the
+		// landing, or one that does not have the recorded commit at all, must
+		// not put an older commit in its place: plans on a base from before
+		// the change would pass again (13.1).
+		rel, err := relate(ctx, opt.Dir, commit, tx.LandedSHA)
+		if err != nil {
+			return err
+		}
+		if rel == behind {
+			logf("transaction %s keeps commit %s as the one of the base branch that has its change: this checkout is at %s, which is older, "+
+				"or its clone does not have that commit. To record another commit all the same, name it with -base", tx.ID, tx.LandedSHA, commit)
+			return nil
+		}
+	}
+	was, changed := tx.LandedSHA, false
+	_, err = coord.Update(ctx, opt.Coordinator, func(reg registry.Registry) (registry.Registry, error) {
+		// If it is gone, the registry has forgotten it since. If another run
+		// has recorded this commit, there is nothing left to do.
+		now, ok := reg.Find(tx.ID)
+		if changed = ok && now.LandedSHA != commit; !changed {
+			return reg, nil
+		}
+		was = now.LandedSHA
+		return registry.LandedAt(reg, tx.ID, tx.Epoch, commit)
+	})
+	if err != nil || !changed {
+		return err
+	}
+	if was == "" {
+		logf("transaction %s had landed without a recorded commit of the base branch: it is now recorded with commit %s", tx.ID, commit)
+	} else {
+		logf("transaction %s had landed with commit %s recorded as that of the base branch: it is now recorded with commit %s", tx.ID, was, commit)
+	}
+	return nil
 }
 
 // landedWindow is how far back a landing by pull request looks in the history.

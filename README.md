@@ -32,7 +32,12 @@ clouds.
 go install github.com/yusukensanta/tfbraid/cmd/tfbraid@latest
 ```
 
-In an initialized root module, on a branch with committed changes:
+In an initialized root module, on a branch with committed changes, with the
+base branch fetched just before:
+
+```bash
+git fetch origin main
+```
 
 ```bash
 tfbraid plan -base origin/main
@@ -51,7 +56,9 @@ derives it from the backend block:
 tfbraid apply -base origin/main -coordinator sqlite:/tmp/tfbraid.db -auto-approve
 ```
 
-After the branch is merged, `tfbraid land` releases what the change reserved.
+After the branch is merged, `tfbraid land`, run in a checkout of the base
+branch, releases what the change reserved. A plan on a base that does not have
+a change that has landed is refused: fetch and run it again.
 [docs/usage.md](docs/usage.md) has the whole flow, and the GitHub Action:
 
 ```yaml

@@ -47,6 +47,11 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    another transaction is in the way; the report says which and what can be
    done. Nothing is reserved.
 
+   `-base` is a commit of your clone, and tfbraid does not fetch. Fetch the
+   base branch right before every plan and apply (`git fetch origin main`): on
+   a base from before another change landed, tfbraid plans nothing and answers
+   `STALE_BASE`. See [a base branch that is behind](#a-base-branch-that-is-behind).
+
 2. **Apply** what was reviewed:
 
    ```bash
@@ -69,8 +74,18 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    tfbraid land -coordinator s3://my-bucket/tfbraid/v1/prod -pr owner/repo#12
    ```
 
-   This brings outputs up to date and releases the reservation. Landing again
-   does nothing, so the job can be run again.
+   This brings outputs up to date and releases the reservation. The job can
+   be run again: landing again releases nothing more, and in the same checkout
+   it changes nothing.
+
+   `land` records the commit that is checked out where it runs as the commit
+   of the base branch that has the change. From then on, a plan or an apply
+   whose base commit does not contain it is refused with `STALE_BASE`. So the
+   checkout has to be the base branch and nothing else. Where it cannot be,
+   name the commit with `-base`, after a fetch:
+   `tfbraid land -base origin/main -pr owner/repo#12`. A landing that recorded
+   the wrong commit is put right by running `land` for the transaction again:
+   see [a base branch that is behind](#a-base-branch-that-is-behind).
 
    tfbraid does not check that the pull request is merged. `land` releases the
    reservation of a transaction that is applied, or applied in part (PARTIAL),
@@ -209,6 +224,21 @@ than it. Afterwards:
 - `export` counts what is left.
 
 With SQLite, all of this is in one file: keep it.
+
+Upgrading from v0.2.1 or older: this version records, with each landing, the
+commit of the base branch that has the change, in the list of transactions. An
+older tfbraid does not know that record and would write the list without it.
+So the first landing by this version that records a commit, with
+`tfbraid land` or by a repair of `tfbraid reconcile -apply`, changes the
+format of the list, and every older version then stops, in every command, with
+"registry format 3 is not supported". An apply of an older version that is
+running at that moment still changes its resources and the state, can no
+longer write to the list, and is left QUARANTINED for `recover`. So let the
+applies that are running finish, and then upgrade every job that uses the same
+coordinator at the same time: the action in every workflow, and the binary
+wherever a person runs it. Until the first landing of this version, both
+versions work with the list, and the landings of the older version record no
+commit. There is no way back to an older version after that landing.
 
 Upgrading from v0.1.0, whose list kept everything: a long list gets shorter by
 up to 50 transactions with each apply. v0.1.0 cannot work with a list that is
@@ -375,6 +405,11 @@ provider.
 - **Every apply goes through tfbraid.** A plain `terraform apply` from a branch
   does not see reservations and can undo the changes of others.
 - **Land after every merge.** A transaction that is not landed blocks others.
+  Land in a checkout of the base branch that has the merge, never in one of
+  the pull request.
+- **Fetch the base branch before every plan and apply.** tfbraid plans on the
+  commit that `-base` stands for in your clone and does not fetch. The GitHub
+  Action does it for a base such as `origin/main`.
 - **Commit what the plan needs.** tfbraid plans commits, not the work tree:
   an uncommitted change of a tracked file is left out, with a warning.
 - **Name what git ignores.** A file or directory that the plan needs and git
@@ -445,6 +480,8 @@ provider.
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
 | 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed, or split off the addresses that the finding lists; it also names the key |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
+| 3, `STALE_BASE`, next action `fetch` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
+| 3, `STALE_BASE`, next action `ask_human` | the base commit and the commit that a landing recorded have gone apart: a fetch does not help | find out which of the two is not the base branch; land the transaction again where it should have landed, or as the last way out `tfbraid recover -forget-base`. See [below](#a-base-branch-that-is-behind) |
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
@@ -455,6 +492,133 @@ provider.
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
 | 3 or 5, `NOT_REVERSIBLE` | a rollback: a write cannot be undone (5), or only with a loss (3) | for a loss, `-accept-loss <address>`; else decide by hand what puts things right |
 | 3, `MERGE_CONFLICT` from rollback | the change cannot be taken out of the base branch | write the revert as a pull request and apply it like any change |
+
+### A base branch that is behind
+
+tfbraid plans a pull request merged into the base branch, and takes the base
+branch from your clone: the commit that `-base` stands for there. It does not
+fetch. If another change was applied, merged, and landed after your last
+fetch, the state has that change and your base commit does not, and a plan
+made from the two would take the change out again.
+
+So every landing records the commit of the base branch, and `plan`, `apply`,
+`rollback`, and `reconcile` first check that their base commit contains
+the commits of the transactions that have landed. If it does not, nothing is
+planned, compared, reserved, or applied. The result is `blocked`, exit code 3,
+with the finding `STALE_BASE`, which lists the transactions that the base
+lacks and their pull requests. It lists every one of them, also those that
+have nothing to do with your change: what a change touches is worked out from
+the base commit, too.
+
+The finding comes in two forms, and its next action says which. A report can
+have one of each.
+
+**`fetch`: the base is behind.** The clone does not have the recorded commit,
+or has it ahead of your base commit. Fetch, and run the same command again.
+The pull request does not have to change.
+
+```bash
+git fetch origin main
+tfbraid apply -base origin/main ...
+```
+
+In the JSON report the action has the command when `-base` named a branch of a
+remote. With a base that you named as a commit or as a local branch, name a
+newer one, or move the branch. If the base branch is up to date and the
+finding stays, the record does not fit the base branch: go on as in the
+second form.
+
+**`ask_human`: the base and the record have gone apart.** The clone has the
+recorded commit, and neither it nor your base commit contains the other. No
+fetch changes that, and tfbraid cannot tell which of the two is wrong. A
+person looks at the two commits that the message names:
+
+1. *The base that you gave is not the base branch*, or it is a copy with
+   commits of its own that lacks some of the base branch: a pull request
+   stacked on another, a local `main` with commits that were never pushed.
+   Name the base branch, or bring yours up to date with it. Nothing is wrong
+   with the record.
+2. *The landing recorded the wrong commit*: `land` ran in a checkout that was
+   not the base branch, such as the branch of a pull request that was then
+   merged by squashing, or the merge commit that CI tests a pull request on.
+   Run `land` for that transaction again, in a checkout of the base branch,
+   or with `-base`:
+
+   ```bash
+   git fetch origin main
+   tfbraid land <transaction> -base origin/main
+   ```
+
+   Nothing is settled or released a second time. tfbraid records that commit
+   in place of the other and says so, and the next plan passes.
+3. *The base branch lost the commit*: it was reset to an older commit, or its
+   history was rewritten and pushed with force. If the commit should be part
+   of the base branch, merge it back; `git merge -s ours <commit>` gives the
+   base branch the commit and nothing of its content. Otherwise land the
+   transaction again as in 2, now that the base branch is what you want it to
+   be. To go back on a change, use a commit that reverts, never a reset.
+4. *None of that is possible*: the transaction left the list more than a day
+   ago, so `land` has no record of it to correct, or there are too many. Then
+
+   ```bash
+   tfbraid recover -forget-base
+   ```
+
+   removes every recorded commit from the coordinator, that of the
+   transactions that left the list included, and prints which they were. It
+   touches no transaction, no state, and no resource. **It is for a person,
+   and no workflow or agent should run it by itself.** Until the next landing
+   records a commit, nothing checks the base any more: a plan or an apply in
+   a clone that was not fetched can undo a change that has landed, with the
+   result `ok`. So fetch by hand before every plan and apply until then, and
+   land the next change in a checkout of the base branch.
+
+**An apply that waited.** `apply -wait` queues behind a transaction that is in
+its way. When that transaction lands, its pull request has merged, and the
+clone of the waiting job is from before the merge. tfbraid does not fetch
+while it waits: the apply ends with `STALE_BASE` and nothing applied. Run it
+again. In GitHub Actions that is a new run of the job, which checks out and
+fetches again; the plan is then that of your change on top of the other one.
+If it is another plan than the one that was approved, the apply answers
+`PLAN_CHANGED` and shows it for approval.
+
+**Where to land.** The commit that `land` records is the one that is checked
+out where it runs, or the one that `-base` names. In a checkout of the base
+branch after the merge, as under [GitHub Actions](#github-actions), that is
+right. Two ways to get it wrong:
+
+- In a checkout from before the merge, or with a `-base` that was not fetched,
+  the recorded commit is too old, and a plan on a base without the change is
+  not refused. tfbraid cannot tell: it does not check that the commit has the
+  change.
+- In a checkout of something that the base branch never gets, no base commit
+  will ever contain the recorded commit, and every plan and apply with this
+  coordinator answers `STALE_BASE` with that transaction, however often you
+  fetch: the second form above, or the first in a clone that does not have
+  the commit.
+
+A job that lands is safe to run again, in the same checkout. In another
+checkout, without `-base`, the record only moves forward or away from a commit
+that the checkout's history does not lead to: a second run on a base branch
+that has moved on records the newer commit, which is fine; a second run in a
+checkout from before the landing, or in a clone that does not have the
+recorded commit, keeps the record and says so; and a second run in a wrong
+checkout, such as a branch of a pull request, makes a right record wrong.
+With `-base` the commit that is named is recorded, whatever it is. In the
+action, a `base` for `land` is fetched first, and the landing fails if that
+fetch fails: an old commit must not be recorded as the one that has the
+change.
+
+Limits: a landing by tfbraid v0.2.1 or older, and one that ran outside a git
+checkout, record no commit, and a base from before them is not noticed. A
+transaction leaves the list a day after it ended, and of those that left, one
+commit is kept: the one of the last landing. A clone that was not fetched for
+more than a day is still refused if its base lacks that one. A shallow clone
+has only the commits that were fetched: for a recorded commit beyond them, the
+command is refused although the base branch may be up to date, and the
+finding says that the history is missing (`git fetch --unshallow`, or
+`fetch-depth: 0` for `actions/checkout`). That goes for `reconcile` and
+`rollback` as for `plan` and `apply`; `land` needs no history.
 
 ### Changes that wait on the base branch
 
@@ -538,13 +702,26 @@ pull request again finishes it without creating anything twice. A recover
 that ends PARTIAL has exit code 4 and `PARTIAL_APPLY`, also when it could not
 plan the change again to see what is left.
 
-One case is special: a resource whose creation began and has no recorded end.
-It may exist, and nothing knows its ID. If the rule for its type has both a
-`natural_key` and an `import_id`, recover looks for the object by the planned
-values. One that exists is imported. If the engine says that there is no such
-object, the creation did not happen, and applying the pull request again
-creates it. Run recover with the credentials and the region of the apply: it
-believes what the provider tells it.
+One case is special: a resource that the transaction was to create, and of
+which the log does not say that it exists or that it does not. There are two
+kinds:
+
+- Its creation began and has no recorded end.
+- The log has no event of it at all, and does not say that it is complete.
+  The apply writes its log while the engine works, and the engine does not
+  wait for it. A job that is killed in the middle of an apply can have
+  created an object whose start it had not written down yet. So after such
+  a death, every creation of the change that has no event counts as one
+  that may have begun. Only an apply whose engine came to its end, with
+  every event stored, marks its log as complete; then a creation without an
+  event was not begun, and applying the pull request again creates it.
+
+Such an object may exist, and nothing knows its ID. If the rule for its type
+has both a `natural_key` and an `import_id`, recover looks for the object by
+the planned values. One that exists is imported. If the engine says that there
+is no such object, the creation did not happen, and applying the pull request
+again creates it. Run recover with the credentials and the region of the
+apply: it believes what the provider tells it.
 
 Everything else is left to a person: a type without such a rule, a value of
 the import ID that the plan does not know or marks sensitive, an import that
@@ -554,6 +731,41 @@ reservation, so that nobody creates the object a second time. Look for it,
 import or delete what you find, and release the transaction with
 `tfbraid recover -release <tx>`.
 
+What that means after an ordinary crash in the middle of an apply with many
+creations: recover recovers what it can, and then lists as `IN_DOUBT` every
+resource that was to be created, has no event in the log, and is of a type
+without `natural_key` and `import_id`. Most of them were probably not begun,
+but tfbraid cannot know which. For each one, look in the cloud whether the
+object is there, by its name or its tags:
+
+- It is not there: nothing to do.
+- It is there: import it into the state (`terraform import` in the root
+  module, with the configuration of the pull request checked out; the
+  transaction still holds the address, so nobody else writes it), or delete
+  it.
+
+Then `tfbraid recover -release <tx>`, and apply the pull request again: it
+creates what is missing, as a new transaction. Instead of the release you can
+run `tfbraid recover <tx>` again after an import: a resource that was to be
+created where the state had nothing, that had no event in the log, and that
+the state now has, is no longer listed. A resource that was to be replaced
+stays listed whatever the state has, because the state had an object there
+before as well: for those the release is the way. When none
+is left, the transaction ends as after any recover, COMMITTED or PARTIAL, and
+a PARTIAL one is finished by applying the pull request again. Rules with
+`natural_key` and `import_id` for the types that you create often spare you
+the looking: recover then does it.
+
+`tfbraid recover -show <tx>` reads the log and changes nothing. It says how
+many resources have a start in the log, whether the log is known to be
+complete, and which creations may have left an object.
+
+The mark that a log is complete is written by the apply. Upgrade all jobs
+that share a coordinator together: an apply by a tfbraid from before the
+mark writes none, and recover then takes its log for not complete. A retry
+by such an older tfbraid, after an attempt by a newer one, is recovered as
+before the mark existed.
+
 Recover also writes into the log how each write of the transaction went. If
 the coordinator cannot store that, recover ends with an error that says so.
 The state is correct by then: run recover again.
@@ -562,6 +774,10 @@ Recover needs the commits of the transaction. For a pull request whose branch
 is gone: `git fetch origin pull/<number>/head`. It also needs the files that
 the apply was given as inputs, at the same paths: the transaction recorded the
 paths, so no `-input` is needed.
+
+`tfbraid recover -forget-base` has nothing to do with a job that died, and
+takes no transaction. It is the last way out of `STALE_BASE`, for a person:
+see [a base branch that is behind](#a-base-branch-that-is-behind).
 
 ### When the backend refuses the state
 
@@ -577,6 +793,12 @@ transaction is recovered like [a job that died](#a-job-that-died):
 ```bash
 tfbraid recover <tx>
 ```
+
+The log of such an apply is complete, unless the coordinator refused an event
+while the engine ran; the apply warns when it did. A resource that the apply
+recorded as created, and that neither the events of the log nor the state
+have, is then looked for by its `natural_key`, or is `IN_DOUBT`: recover does
+not leave it to be created again.
 
 What cannot be read from the real resources is then not in the state:
 
@@ -727,6 +949,11 @@ initialized root module, in a checkout of the base branch:
 ```bash
 tfbraid reconcile
 ```
+
+The checkout has to be up to date. On a commit that is older than a change
+that has landed, reconcile would report that change as a difference, so it
+compares nothing and answers `STALE_BASE` with exit code 3, like a plan: see
+[a base branch that is behind](#a-base-branch-that-is-behind).
 
 It makes one full plan of the base branch, with refresh, in a private copy, and
 compares three things:
@@ -904,6 +1131,19 @@ Before it, check out with `fetch-depth: 0`, set up credentials and Terraform or
 OpenTofu, and run `terraform init`. The setup actions may keep their wrapper
 script: tfbraid runs the binary behind it.
 
+Before `plan` and `apply`, and before `land` with `base`, the action fetches the
+base branch when the base is
+a branch of `origin`, such as `origin/main`, which it is by default for a pull
+request. The checkout of a job can be minutes old by then, and tfbraid refuses
+a base commit from before a change that has landed (`STALE_BASE`, see
+[a base branch that is behind](#a-base-branch-that-is-behind)). The fetch uses
+the credentials that `actions/checkout` left in the clone; with
+`persist-credentials: false` on a private repository it fails, the action
+prints a warning and goes on, and tfbraid decides. A base that is a commit or
+a local branch is not fetched. An apply with `wait` that waited for another
+pull request ends with `STALE_BASE` once that one has merged and landed: start
+the job again.
+
 **Which commit to pin.** The first use in a job installs tfbraid; later uses find
 it there. How it is installed depends on the commit:
 
@@ -936,6 +1176,7 @@ action builds from source at the pinned commit.
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
 | `base` | reconcile | the commit that is compared; default `HEAD` |
+| `base` | land | the commit to record as the one of the base branch that has the change (`-base`); default `HEAD`. Set it where the checkout of the job is not the base branch |
 | `apply-base` | reconcile | `true` applies the base branch where a resource is not as it wants it (`-apply`); without `digest` and `auto-approve` the repair is only planned |
 | `skip-outputs` | land | `true` releases without bringing outputs up to date (`-skip-outputs`) |
 | `digest` | apply, reconcile with `apply-base` | the plan digest that was approved |
@@ -1030,6 +1271,15 @@ jobs:
 Do not put all applies into one `concurrency` group: that would run them one
 after the other again, which is what tfbraid is there to avoid.
 
+Apply before the merge, and do not merge while the apply of the pull request
+runs or waits. tfbraid compares the pull request with the base branch, and the
+action fetches that branch first. A pull request that is merged already is in
+its base: with `auto-approve` the apply then finds nothing to apply and ends
+with success, and the change is in no resource. With a `digest` it is refused
+as changed. If a change was merged before it was applied, `reconcile` reports
+it as a difference of the configuration, and `reconcile` with `apply-base`
+applies it.
+
 Land when a pull request is merged:
 
 ```yaml
@@ -1070,6 +1320,7 @@ jobs:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
       - uses: actions/checkout@v7   # the default branch: its HEAD is compared
+        with: { fetch-depth: 0 }    # with its history: reconcile checks that it has what landed
       # ... credentials that may read the resources and write the state and
       # the coordinator; setup-terraform ...
       - run: terraform init

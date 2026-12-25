@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -42,6 +43,23 @@ func TestMain(m *testing.M) {
 		if os.Getenv(fakeEnv+"_STATUS") == "2" {
 			os.Exit(2)
 		}
+	case "noeol":
+		// Ends without a line break after its last line.
+		fmt.Print(`{"type":"apply_start","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+		os.Exit(0)
+	case "holds":
+		// Something that it started keeps its output open when it has ended,
+		// and reports a start only then. It ends as its status says.
+		child := exec.Command("sh", "-c", `sleep 2; echo '{"type":"apply_start","hook":{"resource":{"addr":"x.late"},"action":"create"}}'; sleep 28`)
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			panic(err)
+		}
+		fmt.Println(`{"type":"apply_start","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+		if os.Getenv(fakeEnv+"_STATUS") == "1" {
+			os.Exit(1)
+		}
+		os.Exit(0)
 	case "slow":
 		interrupted := make(chan os.Signal, 1)
 		signal.Notify(interrupted, os.Interrupt)
@@ -462,4 +480,68 @@ func TestFind(t *testing.T) {
 			t.Errorf("Open by the path of the wrapper: %v, want the failure of the wrapper", err)
 		}
 	})
+}
+
+// A last line without a line break is a line all the same: the start of a
+// creation that is reported there must reach whoever follows the apply.
+func TestApplySeesALastLineWithoutALineBreak(t *testing.T) {
+	d := openFake(t, "noeol")
+	var seen []ApplyEvent
+	if err := d.Apply(context.Background(), "plan", func(e ApplyEvent) { seen = append(seen, e) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 1 || seen[0].Type != "apply_start" || seen[0].Address != "x.a" {
+		t.Fatalf("events: %+v", seen)
+	}
+}
+
+// If the output of the engine is not read to its end, the error says so, for
+// those who must know whether they saw every line. Also when the engine
+// failed, which is when recover is run: os/exec reports output that was left
+// behind only for a command that succeeded.
+func TestOutputThatWasCutIsSaid(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs a shell")
+	}
+	for _, status := range []string{"0", "1"} {
+		t.Setenv(fakeEnv+"_STATUS", status)
+		d := openFake(t, "holds")
+		var seen []string
+		start := time.Now()
+		err := func() error {
+			_, err := d.exec(context.Background(), 300*time.Millisecond, func(line []byte) { seen = append(seen, string(line)) }, "apply")
+			return err
+		}()
+		if !errors.Is(err, ErrOutputCut) {
+			t.Errorf("the engine ended with %s: the error does not say that the output was cut: %v", status, err)
+		}
+		// What it printed itself was read, the late line was not waited for.
+		if len(seen) != 1 || !strings.Contains(seen[0], "x.a") || time.Since(start) > 1500*time.Millisecond {
+			t.Errorf("the engine ended with %s: saw %q after %s", status, seen, time.Since(start))
+		}
+	}
+	// An engine that only fails, and whose output ends, is no such case.
+	d := openFake(t, "crash")
+	if _, err := d.exec(context.Background(), time.Second, func([]byte) {}, "apply"); err == nil || errors.Is(err, ErrOutputCut) {
+		t.Fatalf("a failing engine: %v", err)
+	}
+}
+
+// "No such object" is an answer only if all of the import's output was read.
+func TestNoObjectNeedsTheWholeOutput(t *testing.T) {
+	status := exec.Command(os.Args[0], "-test.run=^$")
+	status.Env = append(os.Environ(), fakeEnv+"=crash")
+	err := status.Run() // the stand-in ends with 1
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("the stand-in ended with %v", err)
+	}
+	whole := &Error{Command: "tofu import", Err: exit, Output: noObjectTerraform}
+	if !saysNoObject(whole) {
+		t.Fatal("the answer of a provider is not taken for one")
+	}
+	cut := &Error{Command: "tofu import", Err: errors.Join(exit, ErrOutputCut), Output: noObjectTerraform}
+	if saysNoObject(cut) {
+		t.Error("an import whose output was cut was taken to say that there is no such object")
+	}
 }

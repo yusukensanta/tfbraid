@@ -37,7 +37,8 @@ type PlanOptions struct {
 	// initialized: the state is read through it.
 	Dir string
 	// Base and Head are commits. The plan is for Head merged into Base, compared
-	// with Base.
+	// with Base. Both are resolved in the clone, which nothing fetches: a Base
+	// that is older than a transaction that has landed is refused (STALE_BASE).
 	Base, Head string
 	// Engine is the terraform or tofu binary.
 	Engine string
@@ -62,6 +63,12 @@ type PlanOptions struct {
 	// retry is the ID of the PARTIAL transaction that an apply was told to
 	// continue. Without it, the PARTIAL transaction of PRRef is the one.
 	retry string
+	// branch is the commit of the base branch that the plan is of, and the
+	// name that it was given by, where Base is not that commit: a rollback
+	// plans commits that it made for the plan, and Base can be the
+	// configuration with the change (DESIGN.md 13.8). The check that the base
+	// branch is as new as the log goes by this commit (13.1).
+	branch baseBranch
 	// repair are the addresses that reconcile applies the base branch to
 	// (DESIGN.md 13.9, step 4). Base and Head are then the same commit, and
 	// the plans of both change these addresses alike: they belong to the
@@ -69,6 +76,9 @@ type PlanOptions struct {
 	// retry, and the transaction is of kind repair.
 	repair []string
 }
+
+// baseBranch is a commit of the base branch, and how the user named it.
+type baseBranch struct{ name, sha string }
 
 // Plan computes what a change would write, what its plan depends on, and
 // whether another transaction is in the way. It reserves nothing and changes
@@ -238,9 +248,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 
 	// The order matters: log position, then base commit, then state. A
 	// transaction that lands in between then counts as concurrent (13.1).
+	// That holds only for a base commit that is as new as the position: it
+	// has to contain what the landings up to there recorded.
+	var reg registry.Registry
 	if opt.Coordinator != nil {
-		reg, _, err := opt.Coordinator.Load(ctx)
-		if err != nil {
+		if reg, _, err = opt.Coordinator.Load(ctx); err != nil {
 			return p, fmt.Errorf("read the coordinator: %w", err)
 		}
 		p.seq = reg.Seq
@@ -262,6 +274,21 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	if rep.HeadSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Head+"^{commit}"); err != nil {
 		return p, err
+	}
+	// Before anything is made of the base commit: on one from before a
+	// landing, the merge, the footprint, and the plan are all of a
+	// configuration that the state has left behind.
+	branch := baseBranch{name: opt.Base, sha: rep.BaseSHA}
+	if opt.branch.sha != "" {
+		branch = opt.branch
+	}
+	refusal, err := checkBase(ctx, repo, branch, reg, p.seq)
+	if err != nil {
+		return p, err
+	}
+	if len(refusal) > 0 {
+		rep.Result, rep.Findings = report.Blocked, refusal
+		return p, nil
 	}
 	if dirty, _ := git(ctx, repo, "status", "--porcelain", "--untracked-files=no"); dirty != "" {
 		logf("warning: uncommitted changes are not part of the plan")

@@ -517,9 +517,15 @@ func TestApplyPartialAndRetry(t *testing.T) {
 	if rep := f.apply(f.options("other")); rep.Result != report.Blocked {
 		t.Errorf("%+v", rep)
 	}
+	// The journal has what the engine reported, between the two events that
+	// say where the journal of this attempt begins and that it is complete.
 	events, err := f.c.Events(ctx, rep.Transaction.ID)
-	if err != nil || len(events) != 4 || events[1].Type != "apply_complete" || events[1].IDKey != "id" || events[3].Type != "apply_errored" {
-		t.Errorf("journal: %+v, %v", events, err)
+	if err != nil || len(events) != 6 || events[2].Type != "apply_complete" || events[2].IDKey != "id" || events[4].Type != "apply_errored" {
+		t.Fatalf("journal: %+v, %v", events, err)
+	}
+	if b, e := events[0], events[5]; b.Type != "journal_begun" || e.Type != "journal_complete" || b.Address != "" || e.Address != "" ||
+		b.IDKey != "epoch" || b.IDValue != "1" || e.IDKey != "epoch" || e.IDValue != "1" {
+		t.Errorf("journal: %+v", events)
 	}
 	// The log says which write went how. Neither resource was there before.
 	first := f.recorded(rep.Transaction.ID)
@@ -606,6 +612,49 @@ func TestApplyRecordsWhatItWrites(t *testing.T) {
 	}
 	if w := f.recorded(rep.Transaction.ID)["d"]; w.BeforeDigest == "" || w.BeforeDigest == f.digest("d") || w.Outcome != "" || w.AfterDigest != "" {
 		t.Errorf("recorded %+v", w)
+	}
+}
+
+// The journal of an attempt is opened before the engine is started, and
+// nothing is applied if it cannot be: recover tells by that event which
+// attempt the rest of the journal is of (DESIGN.md 13.7).
+func TestApplyBeginsItsJournalFirst(t *testing.T) {
+	f := newApplyFixture(t)
+	before := f.state()
+	deaf := func(head string) ApplyOptions {
+		opt := f.options(head)
+		opt.Coordinator = &dropping{Coordinator: f.c, typ: "journal_begun"}
+		return opt
+	}
+	rep, err := Apply(ctx, deaf("d"))
+	if err == nil || !strings.Contains(err.Error(), "begin the journal of the transaction") || rep.Transaction.Status != "ABORTED" {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	if got := f.state(); got != before {
+		t.Errorf("an apply without a journal changed the state: %s", got)
+	}
+	if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+		t.Errorf("something is still held: %+v, %v", st.Transactions, err)
+	}
+
+	// A retry that cannot open its journal applies nothing either, and the
+	// transaction stays as the first attempt left it.
+	f.branch("bad", map[string]string{"bad.tf": strings.Replace(failing, "%d", "3", 1)})
+	first := f.apply(f.options("bad"))
+	if first.Transaction.Status != "PARTIAL" {
+		t.Fatalf("%+v %+v", first, first.Findings)
+	}
+	id, partial := first.Transaction.ID, f.state()
+	events, err := f.c.Events(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err = Apply(ctx, deaf("bad"))
+	if err == nil || !strings.Contains(err.Error(), "begin the journal of the transaction") || rep.Transaction.ID != id || f.status(id) != registry.Partial {
+		t.Fatalf("%+v, %v; status %s", rep, err, f.status(id))
+	}
+	if after, err := f.c.Events(ctx, id); err != nil || !reflect.DeepEqual(after, events) || f.state() != partial {
+		t.Errorf("a retry without a journal did something: journal %+v, %v; state %s", after, err, f.state())
 	}
 }
 

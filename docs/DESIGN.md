@@ -8,10 +8,10 @@ This document describes the design, and not all of it is built. As of December
 | Part | Sections | Status |
 |---|---|---|
 | Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. Not built: the cache of the base plan. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. Not followed: the `depends_on` of a module call |
-| Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request |
+| Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. Not built: a fetch inside tfbraid, and `land` checking that the commit has the change |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
 | Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
-| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 49 types, from the provider's documentation; two were tried, against an emulator |
+| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 49 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`. `export` prints numbers and no report |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
@@ -25,8 +25,10 @@ far as footprints are complete. Two changes to one real object under different
 addresses are found where the policy names the relation, as it does for two
 rules of one security group; what the policy does not name, and the limits of
 13.5, remain. G4 holds through the list of what a transaction writes, which
-is stored before its apply begins; the journal adds how far each write got, as
-far as its events were stored (13.3, and the limits in 13.7). G5 holds for the state against
+is stored before its apply begins; the journal adds how far each write got.
+Where a journal is not known to be complete, a creation without a start in it
+is looked for or left to a person, and is not taken for one that was not begun
+(13.3, and the limits in 13.7). G5 holds for the state against
 reality once `reconcile` has run; differences of the configuration are
 reported, and repaired by `reconcile -apply` with an approval.
 
@@ -154,7 +156,13 @@ Within one coordination scope (one state):
   running them one by one in reservation order, as far as footprints are
   complete. Model-checked in `spikes/footprint-model`.
 - **G4 Traceable.** Intent is durable before the first API call, so every
-  resource a transaction may have changed can be found after a crash.
+  resource a transaction may have changed can be found after a crash. How far
+  each write got is in the journal, which is written beside the engine and
+  can lag behind it or lack an event. So where the journal has no event of a
+  planned creation, recover takes the creation for not begun only if the
+  journal says of itself that it is complete; otherwise it looks for the
+  object or leaves it to a person, and never to a retry that would create it
+  a second time (13.7).
 - **G5 Eventual consistency.** If reconciliation keeps running and outside
   writers stop, configuration, state, and reality converge or the difference is
   reported.
@@ -323,7 +331,9 @@ sequenceDiagram
         B->>L: queue ticket, poll
         Note over L: tx A lands and releases
         B->>B: re-merge base, re-plan
-        alt same plan digest as approved
+        alt base commit from before A landed
+            B-->>AI: STALE_BASE, fetch (13.1)
+        else same plan digest as approved
             B->>L: reserve (ok), apply
         else plan changed
             B-->>AI: PLAN_CHANGED, reapprove
@@ -556,8 +566,127 @@ then the state. Any transaction released after that position is treated as
 concurrent. Reading in the other order could miss a transaction that landed
 between the reads and then revert it.
 
+The order alone is not enough. A transaction that released before the position
+is taken for part of the base branch, and that holds only if the base commit is
+as new as the position. tfbraid takes the commit from the local clone, as what
+`-base` stands for there, and does not fetch: in CI the clone is as old as the
+checkout of the job. On a base commit from before a landing, the state has what
+that transaction wrote and the configuration of base and head alike lacks it.
+Both plans would undo it, so it would be a `pending` write (step 4 below) and
+be applied where the change depends on it, with the result `ok`. For two
+changes to one resource the old base also hides that they do not merge. So:
+- **A landing records a commit.** `land` stores the commit of the base branch
+  that has the change with the transaction in the registry (13.7, "Landing").
+- **A plan checks its base commit** right after it has resolved it, and before
+  anything is made of it: the base commit must contain the recorded commit of
+  every LANDED transaction that released at or before the log position that
+  was read. "Contains" is `git merge-base --is-ancestor <recorded> <base>`. A
+  commit that the clone does not have at all is not contained. This holds for
+  every such transaction and not only for those whose footprint meets that of
+  the change: the footprint itself is computed from the base commit, and an
+  old base hides merge conflicts with changes that the footprint does not
+  name.
+- **A base that fails is refused**: the result is `blocked` (exit code 3) with
+  the finding `STALE_BASE`, which lists the transactions whose commits the
+  base lacks, with their pull requests. Nothing is planned, so the report has
+  no writes, no footprint, and no transaction.
+- **Behind, or apart.** What can be done depends on how the base commit stands
+  to a recorded commit, and a report has one finding for each of the two
+  cases that it meets, both `STALE_BASE`:
+  - *The base may only be behind*: the clone does not have the recorded
+    commit, or has it and the base commit is one of its ancestors. The next
+    action is `fetch`, with the `git fetch` that brings the branch up to date
+    if `-base` named a remote-tracking branch such as `origin/main`. It is an
+    action of its own: `rebase` asks for a change of the pull request, which
+    is not needed here, and `retry` without the fetch gets the same answer
+    again. A fetch does not always help: a commit that the clone lacks can
+    be one that the base branch never gets. The message says what to do then,
+    which is the same as in the other case.
+  - *The two have gone apart*: the clone has the recorded commit, and neither
+    it nor the base commit contains the other. A fetch moves the base forward
+    and cannot bring in what is beside it. Either the base that was given is
+    not the base branch, or a copy of it with commits of its own, or the
+    record does not fit the base branch: `land` ran in a checkout that was not
+    the base branch, or the base branch was rewritten or set back. Which one
+    it is nobody but a person can tell, so the next action is `ask_human`. Its
+    command is `tfbraid recover -forget-base`, the last of the ways out below.
+    There is one code for both cases, because both say the same of the base
+    commit, that it lacks what has landed, and the next action tells them
+    apart. In a shallow clone nothing counts as apart: it has a part of the
+    history only, and what looks apart there may not be.
+- **Ways out of a record that does not fit.** Without one, such a record
+  would refuse every plan for good: nothing is reserved any more, so nothing
+  is forgotten either, and what is forgotten leaves its commit behind (13.2).
+  1. The base branch gets the commit: by a merge, also one that takes nothing
+     of it (`git merge -s ours`).
+  2. `land` is run again for the transaction, in a checkout of the base
+     branch or with `-base`: it records that commit in place of the other
+     (13.7, "Landing"). This is the way for a transaction that the registry
+     still has.
+  3. `tfbraid recover -forget-base` removes every recorded commit from the
+     registry in one swap, that of the forgotten landings included, and
+     changes nothing else. It reports which transactions and commits it was.
+     It is for a person, like `recover -release`, and no automation calls it:
+     until the next landing records a commit, nothing checks a base commit,
+     and a plan on an old base can undo what has landed, as before this check
+     existed.
+- This is every plan: `plan`, `apply` with each plan that it makes again,
+  `rollback`, and the repair of `reconcile -apply`. `reconcile` makes the
+  same check of the commit that it compares, with or without `-apply`, right
+  after it has resolved it, and compares nothing on a commit that fails: what
+  a transaction landed would be reported as a difference between the
+  configuration and the real resources (13.9). A transaction that lands
+  after the position was read is not checked by that plan. It is concurrent,
+  and the reservation refuses the plan as stale if the footprints meet (13.2).
+- A rollback is checked by the commit of the base branch that it was given
+  (`-base`), which is not always the base of its plan: where the base branch
+  does not have the change, the plan compares two commits that were made for
+  it, and neither has a history (13.8). On a base branch from before the
+  landing of the transaction that it rolls back, a rollback would take the
+  change for one that was never merged.
+- **tfbraid does not fetch**, and it does not fetch before it plans again
+  after a wait. An apply that waited for a transaction whose pull request then
+  merged plans again on the base commit of its clone, which is from before the
+  merge, and ends with `STALE_BASE`. It is run again in a clone that is up to
+  date. The action fetches the base branch before `plan` and `apply`, which
+  covers what landed before the job began; a fetch that fails is a warning,
+  because the check is what protects.
+
+Limits:
+- A landing without a recorded commit cannot be checked and is passed over:
+  one that an older tfbraid made, one outside a git checkout, and the releases
+  that are no landing of a change (13.7, "Landing"). A base from before such a
+  landing is planned on as it was before this check existed.
+- The commit is the one that was checked out where `land` ran. `land` does not
+  check that it has the change (13.7). Landed in a checkout from before the
+  merge, a transaction records a commit that is too old, and a base without
+  the change passes. Landed in a checkout of something that the base branch
+  never gets, such as the branch of a pull request that is then squashed, it
+  records a commit that no base commit will contain, and every plan is refused
+  until one of the ways out above is taken.
+- What the registry has forgotten is checked by one commit (13.2,
+  "Forgetting").
+- A base branch must not lose a commit that a landing recorded. If it is set
+  back behind one, or its history is written anew so that the commit has
+  another ID, every plan is refused as with a landing in the wrong checkout,
+  and the ways out are the same. To go back, the base branch gets a commit on
+  top that reverts.
+- Whether a refused base is behind or apart is told from the clone alone. A
+  recorded commit that the clone lacks, or that follows the base commit on a
+  branch of its own, counts as behind, and a fetch is asked for that will not
+  help. The message of that finding says what to do then.
+- The ways out weaken the check on purpose. `land` again records whatever
+  commit it is given, and `recover -forget-base` leaves no record at all.
+- A shallow clone has only the commits that were fetched. A recorded commit
+  beyond them is not contained, whatever the base branch really has, and the
+  plan is refused; the finding then says that the history is what to fetch,
+  and its command has `--unshallow`. So every command that checks its base
+  needs a clone with its history, `reconcile` and `rollback` included.
+
 **Head configuration** is always the PR merged into the current base branch. A
-text merge conflict is reported with `rebase` as the next action.
+text merge conflict is reported with `rebase` as the next action. "Current" is
+the base commit that passed the check above: on an older one, the merge would
+be with a base branch that other changes have left behind.
 
 **Writes.**
 1. In a private workspace, plan base and head with `-refresh=false`. The base
@@ -800,7 +929,25 @@ holds is never taken out.
   ABORTED transaction raises `floor` as well. It would not have to, but this
   way `floor` also says what is missing: every transaction that released after
   it is in the registry.
-- **The history** (13.6) keeps what the registry forgets. A command whose
+- **The base commit.** The commit that a landing recorded (13.1, "Snapshot
+  order") would go with the transaction, and a clone that was last fetched
+  before that landing would pass for a fresh one. So when a LANDED transaction
+  with a recorded commit is taken out, the registry keeps that commit, the ID,
+  and the pull request in a field of its own, `forgotten_base`: those of the
+  landing that released last among all that were ever taken out. The check of
+  a base commit includes it. It is one commit and not all of them. It stands
+  for the others where the commit of a later landing contains those of the
+  landings before it, which holds for a base branch with a linear history
+  whose landings run in checkouts that are up to date. Where it does not, as
+  with two landings whose checkouts were made in the other order, or with a
+  commit that was recorded from a side branch, a base commit can lack the
+  commit of a forgotten landing and pass. That is a clone that was not fetched
+  for more than a day.
+  Landing a transaction again corrects the record of one that the registry
+  still has, and not `forgotten_base`; `tfbraid recover -forget-base` removes
+  that with all other records (13.1).
+- **The history** (13.6) keeps what the registry forgets. It does not have
+  the commit of a landing: the check reads the registry alone. A command whose
   answer depends on what has ended goes there when `floor` says that the
   registry is not enough: rollback for the dependents (13.8), reconcile for the
   causes (13.9), and every command that is given a transaction, for that one.
@@ -819,6 +966,19 @@ holds is never taken out.
   to 2, and v0.1.0 refuses to work with that registry from then on. Until then
   both versions can share a scope in S3. A SQLite log is refused by v0.1.0 as
   soon as a newer version has opened it (13.3).
+- **Version 3.** The commit of a landing (`landed_sha` of a transaction) and
+  `forgotten_base` are fields of the registry value that tfbraid up to v0.2.1
+  does not know. Such a version reads a registry without them and writes it
+  back whole, so it would drop them, and the check of 13.1 with them, with
+  every reservation and landing of its own. So the swap that first records a
+  commit raises the version of the format to 3, and v0.2.0 and v0.2.1 refuse
+  that registry from then on, in every command ("registry format 3 is not
+  supported"). A registry in which no landing has recorded a commit stays at
+  version 1 or 2, and older versions go on with it: a landing by an older
+  version records nothing, and nothing is lost by it. Version 3 says nothing
+  about forgetting; `floor` does. This version reads 1, 2, and 3. The fields
+  are in the registry value only: no table of the SQLite log has them, and its
+  schema version is not changed by them.
 
 **Approval.** Approval binds to the plan digest: a SHA-256 over sorted
 addresses, actions, changed paths, and keyed digests of planned values. Apply
@@ -830,9 +990,12 @@ jobs.
 apply is fixed in the PR and never reaches the base branch. The reservation is
 held until `land` releases it, and `land` is to run when the PR has merged;
 otherwise another PR, whose configuration does not have the change yet, could
-plan to undo it. `land` itself looks neither at the base branch nor at the
-pull request: it trusts its caller that the change is merged, and releases the
-reservation either way (13.7, "Landing"). tfbraid merges the PR right after
+plan to undo it. After the release, what keeps such a plan out is the commit
+that the landing recorded: a base commit without it is refused (13.1,
+"Snapshot order"). `land` itself does not look for the change in the base
+branch or at the pull request: it trusts its caller that the change is merged
+and that the checkout has it, records the commit that is checked out, and
+releases the reservation either way (13.7, "Landing"). tfbraid merges the PR right after
 commit if permitted. `apply_on: merge` applies from the base branch instead, and
 landing directly follows commit.
 
@@ -855,11 +1018,30 @@ normative schema. Its principles:
   list cannot be stored, nothing is applied. So after a crash every address
   that the transaction may have changed is known, and the journal says of each
   how far it got, as far as its events were stored. `recover` goes by what the
-  journal has: a create whose start is not in it counts as not begun (13.7).
-  Two kinds of event describe no action: `state_base` and `state_kept` tie a
-  state that was kept after a refused push to its transaction (13.7). They are
-  written after the file, and their value is a keyed digest, in the column of
-  the ID.
+  journal has, and does not read its silence as "not begun": a create that
+  has no event in it counts as not begun only if the journal is known to be
+  complete (13.7).
+  Four kinds of event describe no action.
+  - `journal_begun` and `journal_complete` are what the journal says about
+    itself. An attempt is one run of the engine under one reservation, and it
+    is named by the epoch at which it holds the transaction (13.2). Before
+    APPLYING, the apply appends `journal_begun`; if the log does not take it,
+    nothing is applied and the reservation is given up, as for the list of
+    writes. When the engine has ended, however it ended, and every event that
+    it reported was read and stored, the apply appends `journal_complete`. If
+    an event was refused, or if the output of the engine was not read to its
+    end because something that the engine had started still held it, it does
+    not, and warns; if the mark itself is refused, that
+    is a warning, too. Both events have no address, `epoch` in the column of
+    the ID key, and the epoch in the column of the ID. Neither makes the
+    engine wait: one is written before it starts and one after it ended.
+  - `state_base` and `state_kept` tie a state that was kept after a refused
+    push to its transaction (13.7). They are written after the file, and
+    their value is a keyed digest, in the column of the ID.
+
+  The type of an event is free text in both coordinators, so these kinds
+  needed no new schema version. A journal that an older tfbraid wrote has
+  neither of the first two, and is never known to be complete.
 - `released_seq` orders transactions; state serials do not. A push can advance
   the serial by more than one, and outside writers advance it too.
 
@@ -924,13 +1106,30 @@ makes once it has read the real objects again:
 - `not_started` if the plan still changes the address and the journal has no
   event for it;
 - `in_doubt` for what recover reports as IN_DOUBT, whatever the plan says.
+  That includes a planned creation that has no event in a journal which is
+  not known to be complete (13.7, "A creation without an event").
 
-Where recover looked for the object of a create without a recorded end and
-got a certain answer (13.7), that answer stands in for what the journal
-lacks. An object that exists counts as the end of the create, so the outcome
-is `applied`. One that does not exist counts as a create that never began: the
-outcome is `not_started`, or `failed` for a replacement whose delete ran,
-which is one half of a replacement. The journal itself keeps what it has.
+Where recover looked for the object of a create without a recorded end, or
+without any event, and got a certain answer (13.7), that answer stands in for
+what the journal lacks. An object that exists counts as a create that began
+and ended, so the outcome is `applied`. One that does not exist counts as a
+create that never began: the outcome is `not_started`, or `failed` for a
+replacement whose delete ran, which is one half of a replacement. The journal
+itself keeps what it has. The state stands in for the journal in the same
+way: an object at the address of a create where the state had nothing before
+the transaction counts as a create that began and ended, whether the journal
+has its events or not.
+
+Recover never says less than the record already does. The journal can lack
+events that the apply itself saw, and the apply may have lived to store its
+outcomes, as it does when the backend refuses the push. So an outcome that is
+on record as `applied`, `failed`, or `in_doubt` is not replaced by
+`not_started` because the journal has no event. Only where recover looked for
+the object and the provider said that there is none does `not_started` stand,
+whatever was recorded. A row has an outcome when recover reads it only if the
+last attempt recorded it, an earlier run of recover did, or no attempt planned
+the address again since: an apply clears the outcome of every address that it
+plans (above).
 
 If the plan cannot be made, the journal decides alone, as it does for an apply:
 a start without an end is then `in_doubt`. The journal of a retried transaction
@@ -1721,7 +1920,11 @@ to that list (13.11).
 - `land` runs in the work tree, where the files are, and needs no option.
 
 **Journal.** `apply -json` reports the start and end of each resource, including
-its new ID. Both are appended to the log as they happen.
+its new ID. Both are appended to the log as they happen: one after the other,
+in the order of the engine, while the engine goes on. The journal of an
+attempt begins with `journal_begun`, written before the engine starts, and
+ends with `journal_complete` if the engine has ended and every event was
+stored (13.3).
 
 **Commit.**
 ```
@@ -1789,17 +1992,66 @@ What `land` does with the transaction that it is given:
   the pull request that changed last among those that are COMMITTED, PARTIAL,
   or LANDED.
 - **By status.** A COMMITTED or a PARTIAL transaction is settled and
-  released, and ends LANDED. For one that is LANDED already nothing is done
-  and the result is `ok`, so that a job can be run again. Any other status is
-  an error, and nothing changes.
+  released, and ends LANDED. For one that is LANDED already nothing is settled
+  or released and the result is `ok`, so that a job can be run again; only
+  the recorded commit can change, see "Landing again" below. Any other status
+  is an error, and nothing changes.
 - **PARTIAL.** `land` asks no more of a PARTIAL transaction than of a
   COMMITTED one. What its apply did not finish stays as it is, and a later
   apply of the pull request begins a new transaction.
-- **The merge is not checked.** `land` reads neither the base branch nor the
-  pull request. The plan that settles the outputs is of the configuration
+- **The commit.** `land` runs in a checkout of the base branch after the
+  merge, and records the commit that is checked out there (`HEAD`) with the
+  transaction, as the commit of the base branch that has the change. From
+  then on a plan is refused on a base commit that does not contain it (13.1,
+  "Snapshot order"). The commit is read before the outputs are settled, and it
+  is the one whose configuration they are settled with.
+  - `-base <ref>` names the commit to record, for a landing whose checkout is
+    not the base branch: the commit that the ref stands for in the clone,
+    which tfbraid does not fetch. The outputs are settled with what is
+    checked out all the same. A ref that names no commit is an error, and
+    nothing is released or recorded.
+  - Where `-dir` is no checkout of a git repository, the landing records no
+    commit, with a warning. With `-skip-outputs` it releases all the same;
+    without, the outputs are settled first, and that needs the configuration
+    of the checkout, so the transaction stays as it is if there is none.
+  - A repair of reconcile (13.9) records the base commit that it applied,
+    which its transaction has, wherever its landing runs: that commit is what
+    the resources follow now. `-base` goes before it.
+- **Landing again** corrects the record. For a transaction that is LANDED and
+  that the registry still has, `land` works out the commit as for a first
+  landing. If that is another one than the recorded one, or none is
+  recorded, it records it in one swap, bound to the epoch of the transaction
+  as the landing was, and a line of the log names the old and the new commit.
+  Nothing else of the transaction changes: it released where it did and
+  ended when it did. A run in the same checkout as before changes nothing,
+  and neither does a run that can read no commit. This is the way out for a
+  landing that ran in the wrong checkout (13.1). Without `-base` the record
+  only moves forward, or away from a commit that the history of the checkout
+  does not lead to: a job that is run again in a checkout that has moved on
+  records the newer commit, which is stricter and still true. A run in a
+  checkout from before the landing, or in a clone that does not have the
+  recorded commit, keeps the record and says so in the log: an older commit
+  in its place would let a plan on a base from before the change pass again.
+  A run in a wrong checkout, such as a branch of the pull request, still
+  makes a right record wrong; the next plan is then refused, which is the
+  safe side. With `-base` the commit that is named is recorded, whatever it
+  is.
+  A transaction that the registry has forgotten has no record of its own;
+  if its commit is the one that stands for the forgotten landings, a line of
+  the log says that only `recover -forget-base` removes it.
+  - A transaction that is released without a landing of its change records
+    none: by `recover -release`, by a rollback that takes over the
+    reservation of the transaction that it undoes, and the repair of the
+    state by reconcile, which applies no configuration. The rollback itself
+    lands like a change, in a checkout of the base branch.
+- **The merge is not checked.** `land` does not look whether the commit that
+  it records has the change, and it does not read the pull request. The plan
+  that settles the outputs is of the configuration
   that is checked out in `-dir`, whatever commit that is. That the change is
   merged, and that the checkout has it, is for the caller to make sure. For a
-  change that is not merged the reservation is released all the same. The
+  change that is not merged the reservation is released all the same, and the
+  commit that is recorded is one without the change: a plan on it is not
+  refused. The
   plan of the outputs is then of a configuration without the change. Where it
   would change a resource, as it does when an output reads a resource that
   the change wrote and the base branch has otherwise, the outputs are left as
@@ -1874,7 +2126,8 @@ workspace with the configuration that was applied, it reads the written
 instances that the state knows again, which covers updates and deletes whether
 they finished or not; imports each object whose creation ended; and commits
 the result like an apply. A creation without a recorded end that recover
-cannot settle, or an import that the provider refuses, is IN_DOUBT: the
+cannot settle, a planned creation without any event in a journal that is not
+known to be complete, or an import that the provider refuses, is IN_DOUBT: the
 transaction stays QUARANTINED and a person decides. Otherwise it becomes
 COMMITTED if a plan of its writes has nothing left to do, and PARTIAL if a
 retry has to finish it. It is PARTIAL as well if that plan cannot be made:
@@ -1943,6 +2196,86 @@ These stay IN_DOUBT:
   whose ID is its name. An old object that waits for its replacement has
   another name and stays in doubt.
 
+**A creation without an event.** The journal is written beside the engine,
+which does not wait for it, and an event that the log refuses is only a
+warning (13.3). So a creation can have happened without its start in the
+journal: the process was killed between the engine's report and the write of
+the event, with a coordinator that works, or the coordinator took no event
+while the engine ran. With a slow coordinator the engine has been seen to
+create every object of a plan before the first event was stored. A journal
+without an event of a planned creation therefore says nothing by itself, and
+recover does not take it for "not begun".
+
+- *Which creations.* A creation is planned where a row of `tx_writes` (13.3)
+  says `create` or `replace`. It is without an event if the journal of the
+  last attempt has neither a start nor an end of a create at the address. The
+  error of a create without its start does not count as one: it can leave an
+  object, as any create that failed.
+- *The last attempt.* The journal of a retried transaction has the events of
+  every attempt. The last `journal_begun` in it is of the last attempt that
+  can have changed anything, because no attempt starts its engine without
+  that event, and what follows it is the journal of that attempt. That
+  journal is known to be complete if a `journal_complete` with the same epoch
+  follows. The mark of an earlier attempt comes before the event and does not
+  count for the retry, whatever the retry got into the journal, nothing
+  included. A process that lost the transaction and still writes its mark
+  later names its own epoch, which is not the one of the last attempt. If
+  such a process opens its journal late, after the retry did, the last
+  `journal_begun` names an attempt that applied nothing and has no mark: the
+  journal then counts as not complete, which is the safe side.
+- *Known to be complete:* a creation without an event was not begun. It is
+  left to the retry, as before, and recover does not look for it.
+- *Not known to be complete:* the creation may have begun. Recover treats it
+  as it treats a creation with a start and no end, below: it looks for the
+  object if the rule of the type has a `natural_key` and an `import_id`,
+  imports it if it exists, and takes the creation for not begun if the
+  provider says that there is no such object. Without such a rule, and
+  without a certain answer, it is IN_DOUBT, with the same finding, the same
+  next action, and the same way out as every IN_DOUBT: a person looks,
+  imports or deletes, and releases with `recover -release`.
+- *The state decides first.* If the state had nothing at the address before
+  the transaction and has an object there now, that object is the one that
+  was created: the apply pushed it before it died, an earlier run of recover
+  imported it, or a person did. Nothing is in doubt then. For a replacement,
+  and for an address at which the state had an object before, an object in
+  the state says nothing, and the rules above hold whatever the state has.
+- *What the apply recorded stands in for the events.* An apply that lived to
+  store its outcomes knew more than a journal that lacks events: it saw every
+  event of its engine, unless the output of the engine was cut, and then it
+  records an address without a start as `in_doubt`. A row that it recorded as
+  `not_started` was not begun.
+  A row recorded as `applied` or `failed` is settled if the state has at the
+  address what the row says was left there (the after-digest). If it has not,
+  as after a push that the backend refused, the object exists, or may exist,
+  without the state knowing it: `applied` counts as an end of the create that
+  tells no ID, and `failed` as a create that failed, each handled as below.
+  So a creation that is on record as `applied` is looked for by its natural
+  key, and is IN_DOUBT if it has none or is not found; it is never left to
+  the retry. A row recorded as `in_doubt` stays in doubt until its object is
+  found or is in the state. What an earlier run of recover recorded is read
+  in the same way: it was recorded by these rules.
+- *The price.* A process that is killed while its engine runs leaves a
+  journal without the mark. Every creation that it planned and that has no
+  event by then is looked for, or, for a type without a natural key and an
+  import ID, left to a person, although most of them had not begun. That
+  holds as well for a process that dies between APPLYING and the start of
+  the engine: nothing in the log tells the two apart. A transaction that
+  never reached APPLYING is not recovered at all; its lease releases it
+  (13.2). Not chosen, for now: making the engine wait for the log, stopping
+  the engine when an event is refused, and writing the events without
+  waiting for each other.
+- `recover -show` reads the log only. It lists the creations with a start and
+  no end and, unless the journal is known to be complete or the transaction
+  is PARTIAL, the planned creations without an event, and says which of the
+  two the journal is. It does not say that what has no start was not begun
+  unless the journal says so. It does not read the state, so it can list a
+  creation that recover then finds there.
+- A transaction without rows in `tx_writes` has no planned creation that
+  could be named. It is recovered from the journal alone, as before.
+- With the state that the apply kept (`recover -state`, below) none of this
+  applies: the file has what the apply wrote.
+- A rollback writes its journal like an apply, with both events.
+
 What this relies on, and where it ends:
 - The engine and the provider are believed. If recover runs with other
   credentials or another region than the apply, or reads so soon after the
@@ -1961,13 +2294,23 @@ What this relies on, and where it ends:
   so the report has only the command and its status.
 - The answer is not written to the journal. A later run of recover asks
   again.
-- The journal is believed as well, and it can lack an event: the engine does
-  not wait for the log, and an event that the log does not take is only a
-  warning of the apply (13.3). A creation whose start is missing is not
-  looked for. Recover takes it as not begun and leaves it to the retry, as it
-  does for every address without an event. If the object was created all the
-  same, the natural key of its type is again what stops a second one, and a
-  type without one has nothing that does.
+- The journal is believed for what it has, and for what it lacks only when
+  it says that it is complete ("A creation without an event", above). That
+  mark is believed: it is written when the engine has ended, and an engine
+  reports the start of an action before it calls the provider. An update or a
+  delete without an event is not in doubt in any case: the object is in the
+  state and is read again.
+- `journal_begun` is one more write that must succeed before an apply
+  starts. A coordinator that takes the reservation and the list of writes
+  and then not this event stops the apply, with nothing done.
+- Every process that applies in a scope must write these events. A tfbraid
+  from before them opens no journal for its attempt. If it retries a
+  transaction whose earlier attempt, by a newer tfbraid, left a complete
+  journal, and dies while its engine runs, the journal still reads as
+  complete, and what the retry created without an event is taken for not
+  begun, as it was before the events existed. Nothing refuses such a
+  process: the events need no new schema version. So the jobs of a scope
+  are upgraded together.
 - The template is believed, too. For an object whose creation ended, recover
   does not compare what the template finds with the ID in the journal: a
   wrong template that finds another object puts that one into the state.
@@ -1982,10 +2325,15 @@ a place by default would be right outside CI, where the disk is the user's
 own, is not decided.
 
 *Without a place*, the apply ends like a crash, on purpose. The journal was
-written to the end, so a creation lacks its recorded end only where the
-coordinator did not take the event. What recover cannot read from reality is
-lost with the private state, as after a crash. These are the two limits of
-recovering from the journal and from reality:
+written to the end, and says that it is complete unless the coordinator did
+not take an event. Where it did not, a creation lacks its recorded end, or
+every event; the apply has recorded how each write went by then (13.3), and
+recover does not say less: a creation that is on record as `applied` and is
+in neither the journal nor the state is looked for by its natural key or is
+IN_DOUBT, and is not left to the retry ("A creation without an event"). What
+recover cannot read from reality is lost with the private state, as after a
+crash. These are the two limits of recovering from the journal and from
+reality:
 - A resource that has no object outside the state, such as `terraform_data`,
   reads again as the state has it. Its update or delete is left to the retry
   (PARTIAL). Its replacement is IN_DOUBT: the state has the object that is gone,
@@ -2057,6 +2405,8 @@ doubt, and then releases; `recover -show` only reads.
 | Crash before APPLYING | lease expiry | released automatically |
 | Crash during apply | lease expiry | QUARANTINED; `recover` reads the written instances again, imports what was created, commits, then records how each write went |
 | Create started, no result journalled | `recover` | Looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
+| Create planned, no event journalled | `recover` | Not begun if the journal of the attempt has `journal_complete`. Otherwise, as after a kill while the engine ran or an event that the log refused: handled like a create that started, so looked for or IN_DOUBT. A create that the apply itself recorded as `applied` and that the state lacks: the same |
+| `journal_begun` not stored | the apply | nothing is applied; the reservation is given up |
 | Provider error | exit status | PARTIAL; retry, which keeps what the first attempt wrote, or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
@@ -2168,6 +2518,9 @@ workspace, record of its writes, commit. It is approved like an apply, by the
 digest of its plan or with `-auto-approve`; without either it is planned and
 reported, with the digest, and nothing is reserved. Its `reverts` names X.
 Because it records its writes, it can be rolled back like any transaction.
+The base branch that it was given must be as new as the log, like the base of
+any plan (13.1, "Snapshot order"): the commit that is checked is that one,
+whichever commits the plan compares.
 
 **Taking over.** If X is COMMITTED or PARTIAL, it still holds its reservation.
 The rollback then reserves its own footprint together with all claims of X, in
@@ -2308,7 +2661,12 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
      has a change of its own which a transaction holds, the reservation is
      refused, and the repair is blocked like any apply. It does not wait.
    - What it applied is the base branch, so there is no merge to wait for: the
-     transaction ends LANDED at once. That holds after a partial failure, too:
+     transaction ends LANDED at once, and its landing records the commit that
+     was applied (13.7, "Landing"). A later plan on a base commit without it
+     is refused (13.1). So is the run itself, before it compares anything, if
+     the commit that it was given is older than a landing: the result is
+     `blocked` with `STALE_BASE`, with or without `-apply` and in a dry run,
+     and no position is recorded as verified. That holds after a partial failure, too:
      what was changed is committed, the transaction lands, the run reports
      `PARTIAL_APPLY`, and the next run finds what still differs. A repair that
      could not write the state, or was killed, is recovered like any apply
@@ -2526,13 +2884,20 @@ PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
 continued. `-keep-state directory` names where the state of the transaction is
 kept if the backend refuses it (13.7); without it and without `keep_state` in
 the file, nothing is kept. `tfbraid land` takes a transaction or `-pr`, and runs in the root
-module at the base branch after the merge. It does not check that the change
+module at the base branch after the merge. It records the commit that is
+checked out as the one that has the change, or the one that `-base` names,
+does not check that the change
 is merged, and `-skip-outputs` makes it release without settling the outputs
-(13.7, "Landing"). `tfbraid recover <tx>` brings the
+(13.7, "Landing"). Run again for a transaction that has landed, it corrects
+that record and does nothing else. `tfbraid recover <tx>` brings the
 state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
 the inputs that the transaction recorded, `-show` only reports what the journal knows, and
 `-release` ends the transaction once a person has made sure that the state
-matches reality. `-state file` takes what the transaction wrote from the state
+matches reality. `tfbraid recover -forget-base`, without a transaction and
+with none of the other three, recovers nothing: it removes every commit that a
+landing recorded (13.1), for a person, when `STALE_BASE` cannot be mended
+otherwise. Its report is `ok` with `STALE_BASE` as a note that lists the
+transactions. `-state file` takes what the transaction wrote from the state
 that its apply kept (13.7), and goes with neither of the two. `apply -lease` sets how long a process may
 be silent before it counts as lost.
 
@@ -2590,6 +2955,19 @@ A rollback that is refused is blocked where something can be done first
 is not approved), and unsupported where nothing can (an irreversible write, a
 transaction without a record of its writes).
 
+`STALE_BASE` is the answer of every command that plans (`plan`, `apply`,
+`rollback`), and of `reconcile`, to a base commit that lacks what a
+transaction recorded when it landed (13.1, "Snapshot order"). It is `blocked`,
+exit code 3. The finding lists those transactions in `conflicts_with`, and its
+next action says which case it is. `fetch`: the base may only be behind, and
+the command is safe to run again once the base branch of the clone is up to
+date, with the command that the action carries if `-base` named a
+remote-tracking branch. `ask_human`: the base commit and the recorded commit
+have gone apart, and a person has to find out why; the command that the
+action carries, `tfbraid recover -forget-base`, is the last way out and not
+for an agent to run by itself. The same code with `blocking` false is the
+note of that command.
+
 A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
 changed and the plan was made from what they are; and the reason of a `blocked`
@@ -2607,6 +2985,7 @@ applied while the base branch still has the change (13.8).
 Every command but `export` takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
 (examples: [blocked](spec/examples/blocked.json),
+[a stale base](spec/examples/stale-base.json),
 [reconcile](spec/examples/reconcile.json),
 [reconcile -apply](spec/examples/reconcile-apply.json),
 [rollback](spec/examples/rollback.json)). A blocked report names the

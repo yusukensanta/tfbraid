@@ -155,7 +155,7 @@ func TestReportsFollowTheSchema(t *testing.T) {
 	for name, r := range map[string]Report{
 		"empty": New("plan", now), "blocked": blocked(), "failed": Failed("plan", now, errors.New("boom")), "note": note,
 		"reconciled": reconciled(), "dry run that found nothing": dry, "repair planned": repaired(),
-		"rolled back": rolledBack(), "rollback refused": refusedRollback(),
+		"rolled back": rolledBack(), "rollback refused": refusedRollback(), "stale base": staleBase(), "base forgotten": forgotBase(),
 	} {
 		if docs[name], err = json.Marshal(r); err != nil {
 			t.Fatal(err)
@@ -169,6 +169,35 @@ func TestReportsFollowTheSchema(t *testing.T) {
 	if !strings.Contains(string(docs["note"]), `"next_actions":[]`) {
 		t.Errorf("a finding without next actions: %s", docs["note"])
 	}
+}
+
+// staleBase is the report of an apply whose base commit is older than two
+// transactions that have landed, and has gone apart from the commit of a
+// third: nothing was planned.
+func staleBase() Report {
+	r := New("apply", now)
+	r.Result = Blocked
+	r.BaseSHA, r.HeadSHA = "5a1c3e7f9b2d4f6081a3c5e7f9b1d3f507294b6d", "c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70"
+	r.Findings = []Finding{{
+		Code: "STALE_BASE", Blocking: true, Message: "The base commit is older.",
+		ConflictsWith: []TxRef{{Tx: "01KD4M2Y1F5G8H0J3K6M9P2R4S", Status: "LANDED", PRRef: "o/r#41"}, {Tx: "01KD4M5Z8Q0V6T3N2B7C9XHJRW", Status: "LANDED"}},
+		NextActions:   []Action{{Action: "fetch", Command: []string{"git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"}}},
+	}, {
+		Code: "STALE_BASE", Blocking: true, Message: "The record does not fit: land again, or \"tfbraid recover -forget-base\".",
+		ConflictsWith: []TxRef{{Tx: "01KD4N0A7T2M9Q4R6S8V0W1X3Y", Status: "LANDED", PRRef: "o/r#43"}},
+		NextActions:   []Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-forget-base"}}},
+	}}
+	return r
+}
+
+// forgotBase is the report of recover -forget-base.
+func forgotBase() Report {
+	r := New("recover", now)
+	r.Findings = []Finding{{
+		Code: "STALE_BASE", Message: "The records were removed.",
+		ConflictsWith: []TxRef{{Tx: "01KD4M2Y1F5G8H0J3K6M9P2R4S", Status: "LANDED", PRRef: "o/r#41"}},
+	}}
+	return r
 }
 
 // refusedRollback is the report of a rollback that nothing was done for.
@@ -360,6 +389,26 @@ func TestMarkdown(t *testing.T) {
 	}
 	if strings.Contains(refused, "Of the 0 resources") || strings.Contains(refused, "No changes to apply") {
 		t.Error(refused)
+	}
+	// The transactions that a base commit lacks have landed: nobody holds
+	// anything, and nothing was planned.
+	stale := staleBase().Markdown()
+	if want := "### tfbraid apply: blocked\n\n\n**Blocked: STALE_BASE.** The base commit is older.\n" +
+		"- transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (LANDED) of `o/r#41`\n- transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (LANDED)\n\nWhat can be done: fetch.\n"; !strings.Contains(stale, want) {
+		t.Errorf("missing %q in:\n%s", want, stale)
+	}
+	// A record that does not fit the base is for a person, and the message
+	// says what the person does.
+	if want := "\n**Blocked: STALE_BASE.** The record does not fit: land again, or \"tfbraid recover -forget-base\".\n" +
+		"- transaction `01KD4N0A7T2M9Q4R6S8V0W1X3Y` (LANDED) of `o/r#43`\n\nWhat can be done: ask human.\n"; !strings.HasSuffix(stale, want) {
+		t.Errorf("missing %q in:\n%s", want, stale)
+	}
+	if strings.Contains(stale, "held by") || strings.Contains(stale, "No changes to apply") {
+		t.Error(stale)
+	}
+	// What recover -forget-base removed is a note.
+	if got, want := forgotBase().Markdown(), "### tfbraid recover: ok\n\n\n**Note: STALE_BASE.** The records were removed.\n- transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (LANDED) of `o/r#41`\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("missing %q in:\n%s", want, got)
 	}
 	took := New("rollback", now)
 	took.Rollback = &Rollback{Reverts: "T1", TookOver: true, Compared: true, Restored: 1}

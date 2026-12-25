@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
@@ -85,14 +87,44 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	// One ID for all attempts, so that the place in the queue is kept.
 	id := cmpOr(opt.TxID, newID(opt.now()))
 	opt.retry = opt.TxID // the plan keeps what that transaction wrote before
+	var queued []string
 	for attempt := 1; ; attempt++ {
 		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale, m)
 		if !stale {
+			opt.leave(queued)
 			m.record(ctx, rep, err)
 			return rep, err
 		}
+		queued = kept(queued, id, rep)
 		m.a.Replans++
 		opt.logf("a transaction that conflicts with this one landed meanwhile: planning again")
+	}
+}
+
+// kept adds the IDs under which a stale attempt kept its place in the queue:
+// the one of all attempts, and the one of the transaction that it went on
+// with, if that is another.
+func kept(queued []string, id string, rep report.Report) []string {
+	if !slices.Contains(queued, id) {
+		queued = append(queued, id)
+	}
+	if rep.Transaction != nil && rep.Transaction.ID != "" && !slices.Contains(queued, rep.Transaction.ID) {
+		queued = append(queued, rep.Transaction.ID)
+	}
+	return queued
+}
+
+// leave gives up the places that earlier attempts kept while the plan was
+// made again. A reservation has taken its own place already; an attempt that
+// ends without one, because the new plan is refused or has nothing to do,
+// would leave a place that nobody comes for, and one that is old enough is
+// in the way of others until it runs out, the next run of this change among
+// them.
+func (opt ApplyOptions) leave(queued []string) {
+	for _, id := range queued {
+		if _, err := opt.update(id, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, id), nil }); err != nil {
+			opt.logf("warning: could not give up the place of %s in the queue; it runs out by itself: %v", id, err)
+		}
 	}
 }
 
@@ -225,6 +257,14 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		status()
 		return rep, false, fmt.Errorf("record what the transaction writes: %w", err)
 	}
+	// The journal of this attempt begins here, and nothing is applied if it
+	// cannot: recover tells the attempts apart by this event.
+	log := opt.journal(tx.ID, held.epoch)
+	if err := log.begin(ctx); err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("begin the journal of the transaction: %w", err)
+	}
 	crash("apply:reserved")
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.
@@ -246,14 +286,12 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 				failed = append(failed, e.Address)
 			}
 			seen[e.Address] = seen[e.Address].with(e.Type)
-			event := coord.Event{At: opt.now(), Type: e.Type, Address: e.Address, Action: e.Action, IDKey: e.IDKey, IDValue: e.IDValue}
-			if err := c.AppendEvent(context.WithoutCancel(ctx), tx.ID, event); err != nil {
-				opt.logf("warning: could not record %s of %s: %v", e.Type, e.Address, err)
-			}
+			log.record(context.WithoutCancel(ctx), e)
 			crash("apply:" + e.Type + ":" + e.Action)
 		})
 		applied()
 	}
+	log.complete(context.WithoutCancel(ctx), applyErr)
 	crash("apply:applied")
 	if opt.died != nil {
 		opt.died()
@@ -275,7 +313,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		}
 	}
 	crash("apply:pushed")
-	opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, private, seen, applyErr == nil)
+	opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, private, seen, applyErr == nil, errors.Is(applyErr, engine.ErrOutputCut))
 
 	var foreign *state.ForeignWriteError
 	switch {
@@ -334,6 +372,77 @@ const (
 	eventStateBase = "state_base"
 	eventStateKept = "state_kept"
 )
+
+// What the journal says about itself (DESIGN.md 13.3, 13.7). An attempt is one
+// run of the engine under one reservation, and its events follow its
+// journal_begun. journal_complete says that the engine of the attempt has
+// ended and that every event which it reported is in the journal: what has no
+// start there was not begun. Both name the attempt by the epoch at which it
+// held the transaction (13.2), in the columns of the ID, so that the mark of
+// one attempt is never taken for another.
+const (
+	eventJournalBegun    = "journal_begun"
+	eventJournalComplete = "journal_complete"
+	epochKey             = "epoch"
+)
+
+// attemptJournal writes the journal of one attempt.
+type attemptJournal struct {
+	c     coord.Coordinator
+	id    string
+	epoch int64
+	now   func() time.Time
+	logf  func(format string, args ...any)
+	// lost: an event of the engine was not stored.
+	lost atomic.Bool
+}
+
+func (opt ApplyOptions) journal(id string, epoch int64) *attemptJournal {
+	return &attemptJournal{c: opt.Coordinator, id: id, epoch: epoch, now: opt.now, logf: opt.logf}
+}
+
+func (j *attemptJournal) mark(typ string) coord.Event {
+	return coord.Event{At: j.now(), Type: typ, IDKey: epochKey, IDValue: strconv.FormatInt(j.epoch, 10)}
+}
+
+// begin opens the journal of the attempt. It has to succeed before the engine
+// is started. Without it a journal that an earlier attempt left complete, and
+// that got no event of this one, would look like the complete journal of this
+// one, and recover would take what this one created for not begun.
+func (j *attemptJournal) begin(ctx context.Context) error {
+	return j.c.AppendEvent(ctx, j.id, j.mark(eventJournalBegun))
+}
+
+// record stores an event that the engine reported. The action is under way
+// by then, so an event that is not stored is a warning, and the apply goes on
+// (DESIGN.md 13.3). The journal is then not marked as complete.
+func (j *attemptJournal) record(ctx context.Context, e engine.ApplyEvent) {
+	event := coord.Event{At: j.now(), Type: e.Type, Address: e.Address, Action: e.Action, IDKey: e.IDKey, IDValue: e.IDValue}
+	if err := j.c.AppendEvent(ctx, j.id, event); err != nil {
+		j.lost.Store(true)
+		j.logf("warning: could not record %s of %s: %v", e.Type, e.Address, err)
+	}
+}
+
+// complete marks the journal as complete. It is called when the engine has
+// ended, however it ended: from then on it reports nothing and begins
+// nothing. Without the mark the journal is as good as before; recover then
+// counts a creation that has no start in it as one that may have begun.
+//
+// Nor is there a mark if the engine's output was not read to its end
+// (engine.ErrOutputCut): a start that it reported may not have been seen.
+func (j *attemptJournal) complete(ctx context.Context, applyErr error) {
+	if errors.Is(applyErr, engine.ErrOutputCut) {
+		j.lost.Store(true)
+	}
+	if j.lost.Load() {
+		j.logf("warning: the journal of transaction %s lacks an event, so it is not marked as complete", j.id)
+		return
+	}
+	if err := j.c.AppendEvent(ctx, j.id, j.mark(eventJournalComplete)); err != nil {
+		j.logf("warning: could not record that the journal of transaction %s is complete: %v", j.id, err)
+	}
+}
 
 // notCommitted is the finding of an apply whose changes are made and whose
 // state the backend did not take; commitErr says why.

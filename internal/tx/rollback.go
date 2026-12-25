@@ -102,12 +102,15 @@ func Rollback(ctx context.Context, opt RollbackOptions) (report.Report, error) {
 	}
 	// One ID for all attempts, so that the place in the queue is kept.
 	id := newID(opt.apply().now())
+	var queued []string
 	for attempt := 1; ; attempt++ {
 		rep, stale, err := opt.attempt(ctx, key, id, attempt == maxStale, m)
 		if !stale {
+			opt.apply().leave(queued)
 			m.record(ctx, rep, err)
 			return rep, err
 		}
+		queued = kept(queued, id, rep)
 		m.a.Replans++
 		opt.apply().logf("a transaction that conflicts with the rollback landed meanwhile: planning again")
 	}
@@ -228,6 +231,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 	defer removeWorkspace(tmp, logf)
 	apply.Base, apply.Head = target.base, target.head
+	// The commits of the plan can be made for it. Whether the base branch is
+	// as new as the log is asked of the commit that they were made from.
+	apply.branch = baseBranch{name: opt.Base, sha: target.recordedBase}
 	made := m.during(&m.a.Planning)
 	p, err := prepare(ctx, apply.PlanOptions, tmp, "rollback")
 	made()
@@ -386,6 +392,13 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		status()
 		return rep, false, fmt.Errorf("record what the rollback writes: %w", err)
 	}
+	// The journal of this attempt begins here, as for any apply.
+	log := apply.journal(tx.ID, held.epoch)
+	if err := log.begin(ctx); err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("begin the journal of the rollback: %w", err)
+	}
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.
 	took, err := opt.start(held, x.ID)
@@ -408,14 +421,12 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 				failed = append(failed, e.Address)
 			}
 			seen[e.Address] = seen[e.Address].with(e.Type)
-			event := coord.Event{At: now(), Type: e.Type, Address: e.Address, Action: e.Action, IDKey: e.IDKey, IDValue: e.IDValue}
-			if err := c.AppendEvent(context.WithoutCancel(ctx), tx.ID, event); err != nil {
-				logf("warning: could not record %s of %s: %v", e.Type, e.Address, err)
-			}
+			log.record(context.WithoutCancel(ctx), e)
 		})
 		applied()
 	}
 	after := context.WithoutCancel(ctx)
+	log.complete(after, applyErr)
 
 	written := addresses(p.found.Writes)
 	ours, readErr := os.ReadFile(p.headState)
@@ -426,7 +437,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	if commitErr == nil && len(written) > 0 {
 		commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 	}
-	apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, private, seen, applyErr == nil)
+	apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, private, seen, applyErr == nil, errors.Is(applyErr, engine.ErrOutputCut))
 
 	again := []string{"tfbraid", "rollback", x.ID}
 	var foreign *state.ForeignWriteError

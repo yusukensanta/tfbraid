@@ -280,12 +280,20 @@ var ErrNoObject = errors.New("no real object has this ID")
 // ErrNoObject; any other failure says nothing about whether one exists.
 func (d *Dir) Import(ctx context.Context, address, id string) error {
 	_, err := d.run(ctx, "import", "-input=false", "-no-color", lockTimeout, address, id)
-	var failed *Error
-	var exit *exec.ExitError
-	if errors.As(err, &failed) && errors.As(failed.Err, &exit) && exit.ExitCode() == 1 && noObject(failed.Output) {
+	if saysNoObject(err) {
 		return fmt.Errorf("%w: %w", ErrNoObject, err)
 	}
 	return err
+}
+
+// saysNoObject reports whether the error of an import is the provider's
+// answer that there is no such object. An import whose output was not read to
+// its end gives no such answer, whatever the part that was read says.
+func saysNoObject(err error) bool {
+	var failed *Error
+	var exit *exec.ExitError
+	return !errors.Is(err, ErrOutputCut) &&
+		errors.As(err, &failed) && errors.As(failed.Err, &exit) && exit.ExitCode() == 1 && noObject(failed.Output)
 }
 
 // noObjectSummary is how Terraform and OpenTofu, from 1.6 to the newest
@@ -364,20 +372,91 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		}
 		return nil
 	}
+	// After a cancel, the engine gets this long to stop by itself.
 	cmd.WaitDelay = stop
+
+	// The output is read here and not by os/exec, to know for certain whether
+	// it was read to its end. Wait reports that only for a command that
+	// succeeded: for one that failed it returns the exit status and says
+	// nothing of output that was left behind. And a failed apply is the one
+	// that recover is run for.
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var reader *lines
+	var out io.Writer = &stdout
 	if line != nil {
-		cmd.Stdout = io.MultiWriter(&stdout, &lines{f: line})
+		reader = &lines{f: line}
+		out = io.MultiWriter(&stdout, reader)
 	}
-	if err := cmd.Run(); err != nil {
+	name := filepath.Base(d.binary) + " " + command
+	outRead, outWrite, err := os.Pipe()
+	if err != nil {
+		return nil, newError(name, err, nil, nil)
+	}
+	errRead, errWrite, err := os.Pipe()
+	if err != nil {
+		outRead.Close()
+		outWrite.Close()
+		return nil, newError(name, err, nil, nil)
+	}
+	cmd.Stdout, cmd.Stderr = outWrite, errWrite
+	err = cmd.Start()
+	outWrite.Close()
+	errWrite.Close()
+	if err != nil {
+		outRead.Close()
+		errRead.Close()
+		return nil, newError(name, err, nil, nil)
+	}
+	read := make(chan error, 2)
+	go func() { _, err := io.Copy(out, outRead); read <- err }()
+	go func() { _, err := io.Copy(&stderr, errRead); read <- err }()
+	err = cmd.Wait()
+	// The engine has ended. Its output ends when everything that it started
+	// has let go of it as well, such as a provider that is still running. If
+	// that takes too long, reading stops, and what was printed last may be
+	// missing.
+	cut := false
+	var late <-chan time.Time
+	if stop > 0 {
+		timer := time.NewTimer(stop)
+		defer timer.Stop()
+		late = timer.C
+	}
+	for range 2 {
+		select {
+		case readErr := <-read:
+			cut = cut || readErr != nil
+		case <-late:
+			cut, late = true, nil
+			outRead.Close() // ends both readers
+			errRead.Close()
+			<-read
+		}
+	}
+	outRead.Close()
+	errRead.Close()
+	if reader != nil && !cut && len(bytes.TrimSpace(reader.rest)) > 0 {
+		line(reader.rest) // a last line without its line break
+	}
+	if cut && err == nil {
+		err = exec.ErrWaitDelay // as os/exec calls it
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		}
-		return nil, newError(filepath.Base(d.binary)+" "+command, err, stdout.Bytes(), stderr.Bytes())
+		if cut {
+			err = errors.Join(err, ErrOutputCut)
+		}
+		return nil, newError(name, err, stdout.Bytes(), stderr.Bytes())
 	}
 	return stdout.Bytes(), nil
 }
+
+// ErrOutputCut is in the error of a command whose output was not read to its
+// end. Whoever follows the engine line by line, as an apply follows what was
+// started, then does not know that it saw everything.
+var ErrOutputCut = errors.New("the output of the engine was not read to its end")
 
 // allowedArgs are the options that the environment may add to the commands of
 // the engine (DESIGN.md 13.6). None of them changes what a plan covers, what

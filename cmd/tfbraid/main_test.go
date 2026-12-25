@@ -13,8 +13,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/config"
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
 // plainEnvironment takes away what the commands read from the environment, so
@@ -56,6 +61,12 @@ func TestRun(t *testing.T) {
 		{"plan with an input outside the root module", []string{"plan", "-base", "main", "-input", "../terraform.tfvars"}, exitError, "", `input "../terraform.tfvars"`},
 		{"recover help", []string{"recover", "-help"}, exitOK, "", "-input"},
 		{"recover help has the kept state", []string{"recover", "-help"}, exitOK, "", "-state file"},
+		{"recover help has the way out of a stale base", []string{"recover", "-help"}, exitOK, "", "-forget-base"},
+		{"recover -forget-base with a transaction", []string{"recover", "-forget-base", "tx1"}, exitError, "", "-forget-base is about no transaction"},
+		{"recover -forget-base with -release", []string{"recover", "-forget-base", "-release"}, exitError, "", "-forget-base is about no transaction"},
+		{"recover -forget-base with a kept state", []string{"recover", "-state", "x.tfstate", "-forget-base"}, exitError, "", "-forget-base is about no transaction"},
+		{"recover -forget-base without a coordinator", []string{"recover", "-forget-base"}, exitError, "", "-coordinator is required"},
+		{"land help has the commit to record", []string{"land", "-help"}, exitOK, "", "-base commit"},
 		{"apply help has the place for a refused state", []string{"apply", "-help"}, exitOK, "", "-keep-state directory"},
 		{"rollback help has the place for a refused state", []string{"rollback", "-help"}, exitOK, "", "-keep-state directory"},
 		{"plan keeps no state", []string{"plan", "-base", "main", "-keep-state", "x"}, exitError, "", "not defined: -keep-state"},
@@ -266,8 +277,11 @@ git commit -q -a -m change`)
 	if got := tfbraid(exitOK, "status"); !strings.Contains(got, "No transaction holds") {
 		t.Errorf("status: %s", got)
 	}
-	// And back, with whatever the plan is.
-	sh("git reset -q --hard HEAD~1")
+	// And back, with whatever the plan is. The base branch goes back by a
+	// commit on top, and not by a reset: the repair has landed, and a base
+	// commit that does not contain the one that it applied is refused as
+	// older than that landing (STALE_BASE).
+	sh("git revert --no-edit HEAD >/dev/null")
 	if err := json.Unmarshal([]byte(tfbraid(exitOK, "reconcile", "-dir", dir, "-apply", "-auto-approve", "-json")), &repair); err != nil ||
 		repair.Result != "ok" || repair.Transaction.Status != "LANDED" || repair.Reconciliation.Applied != 1 {
 		t.Errorf("reconcile -apply -auto-approve: %v\n%s", err, stdout.String())
@@ -1076,4 +1090,78 @@ git commit -q -a -m change`)
 	// Both states have the change, and the default workspace was left alone.
 	gitScript(t, dir, `for w in prod stage; do TF_WORKSPACE=$w '`+bin+`' plan -detailed-exitcode >/dev/null; done
 test ! -e terraform.tfstate`)
+}
+
+// recover -forget-base removes every recorded commit of a landing, says which,
+// and recovers no transaction. It needs no engine and no repository.
+func TestRecoverForgetBase(t *testing.T) {
+	plainEnvironment(t)
+	t.Chdir(t.TempDir())
+	path := filepath.Join(t.TempDir(), "log.db")
+	ctx := context.Background()
+	const commit = "0b7d3e1f5a9c8b2d4e6f7a8b9c0d1e2f3a4b5c6d"
+	store, err := sqlite.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = coord.Update(ctx, store, func(reg registry.Registry) (registry.Registry, error) {
+		now, opt := time.Now(), registry.DefaultOptions()
+		reg, _, err := registry.Reserve(reg, registry.Tx{
+			ID: "TX1", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "test"}, PRRef: "o/r#1",
+			Claims: []footprint.Claim{{Key: footprint.Addr("terraform_data.a"), Mode: footprint.Write}},
+		}, false, now, opt)
+		for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed} {
+			if err == nil {
+				reg, err = registry.Advance(reg, "TX1", 1, to, now, opt)
+			}
+		}
+		if err != nil {
+			return reg, err
+		}
+		return registry.Land(reg, "TX1", 1, commit, now, opt)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	var stdout, stderr bytes.Buffer
+	args := []string{"recover", "-forget-base", "-coordinator", "sqlite:" + path}
+	if code := run(ctx, args, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit code %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+	for _, want := range []string{"### tfbraid recover: ok", "**Note: STALE_BASE.**", commit[:12], "- transaction `TX1` (LANDED) of `o/r#1`", "nothing checks"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, stdout.String())
+		}
+	}
+	if !strings.Contains(stderr.String(), "removed the record of commit "+commit+", of the landing of transaction TX1") {
+		t.Errorf("stderr = %s", stderr.String())
+	}
+	store, err = sqlite.Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	reg, _, err := store.Load(ctx)
+	if tx, ok := reg.Find("TX1"); err != nil || !ok || tx.Status != registry.Landed || tx.LandedSHA != "" || len(reg.Landings(reg.Seq)) != 0 {
+		t.Errorf("%+v, %v", reg, err)
+	}
+	// As JSON, and with nothing left to remove.
+	stdout.Reset()
+	var rep struct {
+		Result   string
+		Findings []struct {
+			Code     string
+			Blocking bool
+			Message  string
+		}
+	}
+	if code := run(ctx, append(args, "-json"), &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit code %d\n%s", code, stderr.String())
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil || rep.Result != "ok" || len(rep.Findings) != 1 ||
+		rep.Findings[0].Code != "STALE_BASE" || rep.Findings[0].Blocking || !strings.Contains(rep.Findings[0].Message, "nothing was removed") {
+		t.Errorf("%v\n%s", err, stdout.String())
+	}
 }

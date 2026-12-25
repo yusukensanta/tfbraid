@@ -1,0 +1,32 @@
+{
+  "schema_version": "1",
+  "command": "apply",
+  "result": "blocked",
+  "generated_at": "2026-12-25T03:00:00Z",
+  "base_sha": "5a1c3e7f9b2d4f6081a3c5e7f9b1d3f507294b6d",
+  "head_sha": "c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70",
+  "findings": [
+    {
+      "code": "STALE_BASE",
+      "blocking": true,
+      "message": "The base commit 5a1c3e7f9b2d is older than a transaction that has landed: it does not contain commit 0b7d3e1f5a9c, which was recorded as the commit of the base branch when the newest of them landed. The state has what they changed, and a plan on this base would undo it, so nothing was planned. Fetch the base branch, as \"git fetch origin main\" does for origin/main, and run the command again; in CI, run the job again. If the base branch is up to date and still lacks that commit, the record does not fit the base branch: the landing ran in a checkout of something else, or the base branch was rewritten. Then run \"tfbraid land\" for the transaction again, in a checkout of the base branch or with -base and a commit of it: that records the commit in place of this one. For a transaction that the registry has forgotten, or to drop every record at once, a person runs \"tfbraid recover -forget-base\"; until the next landing, nothing then checks the base commit.",
+      "conflicts_with": [
+        { "tx": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "status": "LANDED", "pr_ref": "example/infra#41" }
+      ],
+      "next_actions": [
+        { "action": "fetch", "command": ["git", "fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"] }
+      ]
+    },
+    {
+      "code": "STALE_BASE",
+      "blocking": true,
+      "message": "Commit 9e8d7c6b5a40 is not in the history of the base commit 5a1c3e7f9b2d, although this clone has it: neither contains the other, so a fetch does not help. It was recorded as the commit of the base branch when the transaction listed here landed. Nothing was planned. If the base that was given is not the base branch, or has commits of its own and lacks some of the base branch, name the base branch or bring this one up to date with it. Otherwise the record does not fit the base branch: land was run in a checkout that was not the base branch, or the base branch was rewritten or set back. Then run \"tfbraid land\" for the transaction again, in a checkout of the base branch or with -base and a commit of it: that records the commit in place of this one. For a transaction that the registry has forgotten, or to drop every record at once, a person runs \"tfbraid recover -forget-base\"; until the next landing, nothing then checks the base commit.",
+      "conflicts_with": [
+        { "tx": "01KD4M5Z8Q0V6T3N2B7C9XHJRW", "status": "LANDED", "pr_ref": "example/infra#42" }
+      ],
+      "next_actions": [
+        { "action": "ask_human", "command": ["tfbraid", "recover", "-forget-base"] }
+      ]
+    }
+  ]
+}

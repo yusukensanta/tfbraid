@@ -80,6 +80,15 @@ CREATE TABLE tx_writes (
 -- Append-only. Written when the engine reports the start, the end, or the error
 -- of an action on a resource. The engine does not wait for it, and an apply
 -- goes on if an event cannot be stored: DESIGN.md 13.3.
+-- Four types describe no action. journal_begun opens the journal of one
+-- attempt, before its engine is started, and journal_complete says that the
+-- engine has ended and that every event which it reported is stored: both
+-- have no address, id_key 'epoch', and the epoch of the attempt in id_value.
+-- Recover goes by them when a creation has no event (DESIGN.md 13.7).
+-- state_base, with an address, and state_kept tie a kept state to the
+-- transaction, by a keyed digest in id_value. The type is free text, so a new
+-- type needs no new schema version; a log from before the first two has
+-- journals without them, which count as not known to be complete.
 CREATE TABLE tx_events (
   tx_id    TEXT NOT NULL REFERENCES transactions(id),
   n        INTEGER NOT NULL,

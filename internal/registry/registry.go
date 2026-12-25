@@ -26,10 +26,18 @@ const (
 	// back without seeing the dependents that are gone. It refuses this
 	// version.
 	PrunedVersion = 2
+	// LandedVersion is that of a registry in which a landing has recorded the
+	// commit of the base branch that has its change (Tx.LandedSHA,
+	// Registry.ForgottenBase). A plan on a base commit without it is refused
+	// (DESIGN.md 13.1, "Snapshot order"). tfbraid up to v0.2.1 does not know
+	// these fields and would drop them, and the check with them, whenever it
+	// writes the registry. It refuses this version. Such a registry may have
+	// forgotten transactions or not: Floor says which.
+	LandedVersion = 3
 )
 
 // Supported reports whether this package can work with a serialized version.
-func Supported(version int) bool { return version == FormatVersion || version == PrunedVersion }
+func Supported(version int) bool { return version >= FormatVersion && version <= LandedVersion }
 
 // Status is the state of a transaction. DESIGN.md 8.1 has the diagram. PLANNED
 // and WAITING are absent because such transactions hold nothing; a waiting one
@@ -94,8 +102,12 @@ type Tx struct {
 	LeaseUntil   time.Time `json:"lease_until,omitzero"`
 	CommittedSeq int64     `json:"committed_seq,omitempty"`
 	ReleasedSeq  int64     `json:"released_seq,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	// LandedSHA is the commit of the base branch that had the change when the
+	// transaction landed, as Land was told. Empty if the landing knew none. A
+	// base commit that does not contain it is older than the landing.
+	LandedSHA string    `json:"landed_sha,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 
 	// Continues is said to Reserve and never stored. A reservation under the
 	// ID of a PARTIAL transaction is a retry, and its plan must have been made
@@ -114,6 +126,14 @@ type Ticket struct {
 	Until  time.Time         `json:"until"` // dropped after this unless renewed
 }
 
+// Landing is a landed transaction with the commit that it recorded.
+type Landing struct {
+	TxID        string `json:"tx_id"`
+	PRRef       string `json:"pr_ref,omitempty"`
+	SHA         string `json:"sha"`
+	ReleasedSeq int64  `json:"released_seq"`
+}
+
 // Registry is the shared state of one coordination scope.
 type Registry struct {
 	Version int `json:"version"`
@@ -122,9 +142,14 @@ type Registry struct {
 	// Floor is the highest released position that Prune has forgotten. A
 	// snapshot older than it cannot be validated. Every transaction that
 	// released its footprint after it is in Txs.
-	Floor   int64    `json:"floor"`
-	Txs     []Tx     `json:"txs"`
-	Tickets []Ticket `json:"tickets"`
+	Floor int64 `json:"floor"`
+	// ForgottenBase is the landing with a recorded commit that released last
+	// among those that Prune has forgotten; the zero value if there is none.
+	// It is one commit and stands for all of them only where each landing
+	// recorded a commit that contains those of the landings before it.
+	ForgottenBase Landing  `json:"forgotten_base,omitzero"`
+	Txs           []Tx     `json:"txs"`
+	Tickets       []Ticket `json:"tickets"`
 }
 
 // New returns an empty registry.
@@ -365,6 +390,89 @@ func Advance(reg Registry, id string, epoch int64, to Status, now time.Time, opt
 	return reg.set(i, tx, to, now), nil
 }
 
+// Land releases a transaction whose change the base branch has: Advance to
+// LANDED, with the commit of the base branch that has the change, if the caller
+// knows one. An empty commit records none, and such a landing is the same as
+// Advance.
+//
+// The first commit that is recorded raises the version of the format, so that
+// a tfbraid that does not know the field cannot write the registry without it.
+func Land(reg Registry, id string, epoch int64, commit string, now time.Time, opt Options) (Registry, error) {
+	reg, err := Advance(reg, id, epoch, Landed, now, opt)
+	if err != nil || commit == "" {
+		return reg, err
+	}
+	reg.Txs[reg.index(id)].LandedSHA = commit // Advance made the slice anew
+	reg.Version = max(reg.Version, LandedVersion)
+	return reg, nil
+}
+
+// LandedAt replaces the commit that the landing of a LANDED transaction
+// recorded, for a landing that ran in a checkout that was not the base branch
+// and is run again in one that is. The caller proves with epoch that it means
+// the transaction as it read it. Nothing else changes: the transaction
+// released where it did, and ended when it did.
+func LandedAt(reg Registry, id string, epoch int64, commit string) (Registry, error) {
+	i := reg.index(id)
+	switch {
+	case commit == "":
+		return reg, fmt.Errorf("%s: no commit to record", id)
+	case i < 0:
+		return reg, fmt.Errorf("%s: %w", id, ErrNotFound)
+	case reg.Txs[i].Epoch != epoch:
+		return reg, fmt.Errorf("%s has epoch %d, not %d: %w", id, reg.Txs[i].Epoch, epoch, ErrStaleEpoch)
+	case reg.Txs[i].Status != Landed:
+		return reg, fmt.Errorf("record the commit of %s in %s: %w", id, reg.Txs[i].Status, ErrTransition)
+	}
+	reg.Txs = slices.Clone(reg.Txs)
+	reg.Txs[i].LandedSHA = commit
+	reg.Version = max(reg.Version, LandedVersion)
+	return reg, nil
+}
+
+// ForgetBase takes out every commit that a landing recorded, that of the
+// forgotten ones included, and returns what it took out, in the order of the
+// releases. Until the next landing records one, no base commit can be told to
+// be older than a landing. It is for a person, when a record does not fit the
+// base branch and nothing else corrects it (DESIGN.md 13.1). The version of
+// the format stays: the fields are known to whoever wrote them.
+func ForgetBase(reg Registry) (Registry, []Landing) {
+	gone := reg.Landings(reg.Seq)
+	if len(gone) == 0 {
+		return reg, nil
+	}
+	reg.ForgottenBase = Landing{}
+	reg.Txs = slices.Clone(reg.Txs)
+	for i := range reg.Txs {
+		reg.Txs[i].LandedSHA = ""
+	}
+	return reg, gone
+}
+
+// Landings returns the landed transactions that recorded a commit and released
+// at or before the position seq, in the order of their release. The one that
+// stands for those that are forgotten is among them. A base commit that was
+// read after the position seq has to contain the commit of each. A transaction
+// that released after seq is concurrent with a snapshot at seq, and Reserve
+// deals with it.
+func (reg Registry) Landings(seq int64) []Landing {
+	var out []Landing
+	if f := reg.ForgottenBase; f.SHA != "" && f.ReleasedSeq <= seq {
+		out = append(out, f)
+	}
+	for _, tx := range reg.Txs {
+		if tx.Status == Landed && tx.LandedSHA != "" && tx.ReleasedSeq <= seq {
+			out = append(out, landingOf(tx))
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Landing) int { return cmp.Compare(a.ReleasedSeq, b.ReleasedSeq) })
+	return out
+}
+
+func landingOf(tx Tx) Landing {
+	return Landing{TxID: tx.ID, PRRef: tx.PRRef, SHA: tx.LandedSHA, ReleasedSeq: tx.ReleasedSeq}
+}
+
 // gaveUp returns the status of a RESERVED transaction that will not start.
 func gaveUp(tx Tx) Status {
 	if tx.Dirty {
@@ -424,6 +532,13 @@ const maxPrune = 50
 // still accepted. Taking the first ones first keeps Floor as low as it can
 // be. An aborted transaction changed nothing and would not need to raise it;
 // it does all the same, so that Floor says what is no longer in Txs.
+//
+// The commit that a landing recorded would go with it, and a base commit from
+// before that landing would pass for a fresh one. So ForgottenBase keeps the
+// commit of the landing that released last among all that were ever taken
+// out. Retention goes by the clock of whoever ended a transaction, so a later
+// call can take out one that released before: it does not replace a commit
+// from a later release.
 func Prune(reg Registry, now time.Time, opt Options) Registry {
 	before := now.Add(-opt.Retention)
 	old := func(tx Tx) bool { return !tx.Status.Holds() && tx.UpdatedAt.Before(before) }
@@ -438,9 +553,15 @@ func Prune(reg Registry, now time.Time, opt Options) Registry {
 	}
 	slices.Sort(released)
 	last := released[min(len(released), maxPrune)-1]
-	reg.Txs = slices.DeleteFunc(slices.Clone(reg.Txs), func(tx Tx) bool { return old(tx) && tx.ReleasedSeq <= last })
+	gone := func(tx Tx) bool { return old(tx) && tx.ReleasedSeq <= last }
+	for _, tx := range reg.Txs {
+		if gone(tx) && tx.Status == Landed && tx.LandedSHA != "" && tx.ReleasedSeq > reg.ForgottenBase.ReleasedSeq {
+			reg.ForgottenBase = landingOf(tx)
+		}
+	}
+	reg.Txs = slices.DeleteFunc(slices.Clone(reg.Txs), gone)
 	reg.Floor = max(reg.Floor, last)
-	reg.Version = PrunedVersion
+	reg.Version = max(reg.Version, PrunedVersion)
 	return reg
 }
 

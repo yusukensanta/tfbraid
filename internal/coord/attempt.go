@@ -115,9 +115,11 @@ func (a Attempt) Same(o Attempt) bool {
 
 // History returns tx as Coordinator.Transactions gives it: with its claims,
 // which say what it read and wrote, and without what only a transaction that
-// still holds them needs.
+// still holds them needs. The commit that a landing recorded is not there
+// either: it is checked from the registry alone (registry.Landings), which
+// keeps the one that counts when it forgets a transaction.
 func History(tx registry.Tx) registry.Tx {
-	tx.Inputs, tx.LeaseUntil, tx.Dirty = nil, time.Time{}, false
+	tx.Inputs, tx.LeaseUntil, tx.Dirty, tx.LandedSHA = nil, time.Time{}, false, ""
 	if len(tx.Claims) == 0 {
 		tx.Claims = nil
 	}
