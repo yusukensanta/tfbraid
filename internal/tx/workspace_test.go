@@ -74,6 +74,9 @@ func TestStagedRoot(t *testing.T) {
 		}
 	}
 	refused(t, stage(t, map[string]string{"main.tf": "", "errored.tfstate": ""}, nil), ".", "errored.tfstate")
+	// The lock file under a name that a file system without cases takes for it.
+	refused(t, stage(t, map[string]string{"main.tf": ""}, map[string]string{".Terraform.Lock.HCL": outside}), ".", ".Terraform.Lock.HCL")
+	refused(t, stage(t, map[string]string{"main.tf": "", ".TERRAFORM.LOCK.HCL/x": ""}, nil), ".", ".TERRAFORM.LOCK.HCL")
 	// The root module, or a directory above it, is a link.
 	refused(t, stage(t, map[string]string{"env/real/main.tf": ""}, map[string]string{"env/prod": "real"}), "env/prod", "")
 	refused(t, stage(t, map[string]string{"real/prod/main.tf": ""}, map[string]string{"env": "real"}), "env/prod", "")

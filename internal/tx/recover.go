@@ -429,17 +429,6 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			"Going on without it, from the log and the real resources; the file is then yours to delete", tx.ID)
 	}
 
-	// Shut out the process that held it, should it still run.
-	var epoch int64
-	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (next registry.Registry, err error) {
-		next, epoch, err = registry.TakeOver(reg, tx.ID, now)
-		return next, err
-	}); err != nil {
-		return rep, err
-	}
-	tx.Epoch = epoch
-	crash("recover:taken-over")
-
 	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return rep, err
@@ -448,6 +437,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err != nil {
 		return rep, err
 	}
+	rootDir = filepath.Clean(rootDir)
 	// The configuration that was applied: it has the blocks of what was created.
 	tree, err := mergedTree(ctx, repo, tx.BaseSHA, tx.HeadSHA)
 	if err != nil {
@@ -462,6 +452,52 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err != nil {
 		return rep, err
 	}
+	tmp, err := os.MkdirTemp("", "tfbraid-")
+	if err != nil {
+		return rep, err
+	}
+	defer removeWorkspace(tmp, logf)
+	// The checkout is made and checked as for a plan (stagedRoot, supported),
+	// before the transaction is taken over and before a kept state is
+	// committed: up to here recover has changed nothing, and it says so. A
+	// transaction of a version that did not check, whose commit has a name
+	// of the private workspace or an override file with a backend, cannot be
+	// recovered by an engine in a checkout of that commit.
+	checkout := filepath.Join(tmp, "head")
+	if err := extract(ctx, repo, tree, checkout); err != nil {
+		return rep, err
+	}
+	root := filepath.Join(checkout, rootDir)
+	refuse := func(why error) error {
+		return fmt.Errorf("the configuration that transaction %s applied cannot be made a private workspace: %w. "+
+			"Recover has done nothing: the transaction stays %s, nobody took it over, no resource was read, and no state was written, "+
+			"a kept state included. An engine cannot recover it. Compare the real resources of the transaction with the state yourself "+
+			"(tfbraid recover -show %s lists what the journal has), put the state right with the engine (import, state rm), "+
+			"and then end the transaction with \"tfbraid recover -release %s\": that frees what it reserved and looks at nothing, "+
+			"so it is for when the state is known to be right",
+			tx.ID, why, tx.Status, tx.ID, tx.ID)
+	}
+	if err := stagedRoot(checkout, rootDir); err != nil {
+		return rep, refuse(err)
+	}
+	if err := copyInputs(opt.Dir, root, inputs); err != nil {
+		return rep, err
+	}
+	if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
+		return rep, refuse(err)
+	}
+
+	// Shut out the process that held it, should it still run.
+	var epoch int64
+	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (next registry.Registry, err error) {
+		next, epoch, err = registry.TakeOver(reg, tx.ID, now)
+		return next, err
+	}); err != nil {
+		return rep, err
+	}
+	tx.Epoch = epoch
+	crash("recover:taken-over")
+
 	workspace, err := shared.Workspace(ctx)
 	if err != nil {
 		return rep, err
@@ -470,11 +506,6 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err != nil {
 		return rep, err
 	}
-	tmp, err := os.MkdirTemp("", "tfbraid-")
-	if err != nil {
-		return rep, err
-	}
-	defer removeWorkspace(tmp, logf)
 	// 0. With the state that the apply kept, commit what it wrote from there.
 	// The private workspace then starts from a state that has it, and there
 	// is nothing to read again or to import.
@@ -492,25 +523,6 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			return rep, err
 		}
 		rebuild = nil
-	}
-	checkout := filepath.Join(tmp, "head")
-	if err := extract(ctx, repo, tree, checkout); err != nil {
-		return rep, err
-	}
-	rootDir = filepath.Clean(rootDir)
-	root := filepath.Join(checkout, rootDir)
-	// As for a plan: nothing is written into a checkout, and no engine runs
-	// there, that could put the state of the private workspace elsewhere.
-	// The transaction then stays as it is, for a person.
-	const refused = "the configuration that transaction %s applied cannot be made a private workspace, so nothing was read or written: %w"
-	if err := stagedRoot(checkout, rootDir); err != nil {
-		return rep, fmt.Errorf(refused, tx.ID, err)
-	}
-	if err := copyInputs(opt.Dir, root, inputs); err != nil {
-		return rep, err
-	}
-	if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
-		return rep, fmt.Errorf(refused, tx.ID, err)
 	}
 	head, err := private(ctx, opt.Engine, root, workspace, snapshot)
 	if err != nil {

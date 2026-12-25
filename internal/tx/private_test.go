@@ -148,8 +148,14 @@ func TestPrivateChecksTheBackendAfterInit(t *testing.T) {
 // of the fixture, where the shared state is, stays as it is.
 func (f *fixture) onBranch(branch string, change func(dir string)) {
 	f.t.Helper()
+	f.onBranchFrom(branch, "main", change)
+}
+
+// onBranchFrom is onBranch for a branch that starts at another commit.
+func (f *fixture) onBranchFrom(branch, start string, change func(dir string)) {
+	f.t.Helper()
 	dir := filepath.Join(f.t.TempDir(), "checkout")
-	f.run(f.repo, "git", "worktree", "add", "-q", "-b", branch, dir, "main")
+	f.run(f.repo, "git", "worktree", "add", "-q", "-b", branch, dir, start)
 	change(dir)
 	f.run(dir, "git", "add", "-A", "-f")
 	f.run(dir, "git", "commit", "-q", "-m", "change")

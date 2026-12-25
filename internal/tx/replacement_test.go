@@ -48,26 +48,6 @@ func replacing(order string) map[string]string {
 	return map[string]string{"l.tf": "locals { l = \"v0\" }\nresource \"terraform_data\" \"g\" {\n  input            = local.l\n  triggers_replace = \"again\"\n" + lifecycle + "}\n"}
 }
 
-// doubtAbout returns what a report of recover says about an address that it
-// leaves in doubt, and whether it does. The reasons of a finding are numbered
-// in the order of its addresses, and name none: an address is data of a
-// report, and no part of a message (DESIGN.md 13.10).
-func doubtAbout(rep report.Report, address string) (why string, doubt bool) {
-	for _, fd := range rep.Findings {
-		at := slices.Index(fd.Addresses, address)
-		if fd.Code != "IN_DOUBT" || at < 0 {
-			continue
-		}
-		_, why, _ = strings.Cut(fd.Message, fmt.Sprintf("(%d) ", at+1))
-		if next := strings.Index(why, fmt.Sprintf("; (%d) ", at+2)); next >= 0 {
-			why = why[:next]
-		}
-		why, _, _ = strings.Cut(why, ". Look for them")
-		return why, true
-	}
-	return "", false
-}
-
 func TestRecoverAReplacement(t *testing.T) {
 	engineBinary(t)
 	deaths := []struct {

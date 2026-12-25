@@ -307,4 +307,15 @@ func TestStateOverride(t *testing.T) {
 	if _, err := StateOverride(tree(t, "x_override.tf", "terraform {")); err == nil {
 		t.Error("an override file that does not parse was accepted")
 	}
+	// A file that cannot be read is not passed over: the engine may be able
+	// to read what this check could not.
+	for name, target := range map[string]string{"a link to nothing": "missing.tf", "a link to a directory": "."} {
+		dir := tree(t, "main.tf", "")
+		if err := os.Symlink(target, filepath.Join(dir, "x_override.tf")); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := StateOverride(dir); err == nil {
+			t.Errorf("%s as an override file was passed over: %q", name, got)
+		}
+	}
 }
