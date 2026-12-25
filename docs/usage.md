@@ -72,6 +72,21 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    This brings outputs up to date and releases the reservation. Landing again
    does nothing, so the job can be run again.
 
+   tfbraid does not check that the pull request is merged. `land` releases the
+   reservation of a transaction that is applied, or applied in part (PARTIAL),
+   whenever it is run, and it settles outputs with the configuration that is
+   checked out, whatever commit that is. So run it only after the merge, in a
+   checkout that has it, as the workflow under
+   [GitHub Actions](#github-actions) does. Landed before the merge, the change
+   is no longer held, and a plan from the base branch can undo it. A PARTIAL
+   transaction that is landed is not continued: a later apply of the pull
+   request is a new transaction.
+
+   `-skip-outputs` releases without bringing outputs up to date, and does not
+   run the engine. It is for the case that this step fails: `land` then ends
+   with an error and releases nothing. The outputs stay as they are until
+   another landing or `tfbraid reconcile` brings them up to date.
+
 `tfbraid status` shows who holds or waits for what. `tfbraid reconcile` checks,
 apart from any change, that state, configuration, and resources still agree:
 see [Reconcile](#reconcile). `tfbraid rollback <tx>` undoes a transaction: see
@@ -87,8 +102,9 @@ Processes find each other through the coordinator.
 | CI with separate runners | `s3://bucket/prefix` | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket`; conditional writes |
 | One machine | `sqlite:/path/to/log.db` | a local disk |
 
-The state bucket with its own prefix is a good place. Plan needs read access
-only. Do not expire objects under the prefix with a rule for the whole prefix:
+The state bucket with its own prefix is a good place. With S3, plan needs read
+access only: see "Commands that only read" below. Do not expire objects under
+the prefix with a rule for the whole prefix:
 see [what can be deleted](#what-can-be-deleted).
 
 Without `-coordinator`, `TFBRAID_COORDINATOR`, and `coordinator` in the file
@@ -136,9 +152,27 @@ found at the new place: pass the old one, as in the first table, with
 `-coordinator` to land or recover it.
 
 On a runner that GitHub hosts, every job is a new machine, so a SQLite
-coordinator would be empty in every job. Apply, land, and recover refuse it
-there, and plan, status, and export warn. If one job runs every tfbraid command, set
+coordinator would be empty in every job. Apply, land, recover, rollback, and
+reconcile, with `-dry-run` too, refuse it there, and plan, status, and export
+warn. If one job runs every tfbraid command, set
 `TFBRAID_ALLOW_LOCAL_COORDINATOR=1`.
+
+**Commands that only read.** Plan, status, export, and `reconcile -dry-run`
+reserve nothing and record nothing. What they do to the coordinator depends on
+where it is:
+
+- With S3, read access is enough. The one object that they write is
+  `digest-key.json`, which a plan creates if it is not there and its role may:
+  without it a plan has no digest to approve. They do not test, as an apply
+  does, that the bucket refuses a write whose condition fails. If
+  `registry.json` is not there, they take the list of transactions for empty:
+  a plan shows no conflict and status shows nothing, also when the file was
+  deleted and an apply would stop and say so.
+- With SQLite, every command opens the file for writing. These commands, too,
+  create it if it is not there, and bring a file that an older tfbraid made to
+  the form of their own version. An older tfbraid refuses the file from then
+  on. So upgrade every job that uses one file together, whichever command it
+  runs.
 
 ### What can be deleted
 
@@ -821,8 +855,9 @@ What to know when you read the numbers:
   yet. The cause that reconcile names is the likely one.
 
 `-since` takes hours, minutes, and days (`d`). `-coordinator` and `-dir` are as
-for `tfbraid status`. Export only reads, so read access to the coordinator is
-enough, and it needs no engine. tfbraid sends the numbers nowhere: for
+for `tfbraid status`. Export only reads, so with S3 read access to the
+coordinator is enough, and it needs no engine. tfbraid sends the numbers
+nowhere: for
 Prometheus, write them to a file of the textfile collector or push them
 yourself. With SQLite, every tfbraid that uses the file must be at least the
 version that last opened it: this version adds a table, and an older one then
@@ -877,6 +912,7 @@ action builds from source at the pinned commit.
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
 | `base` | reconcile | the commit that is compared; default `HEAD` |
 | `apply-base` | reconcile | `true` applies the base branch where a resource is not as it wants it (`-apply`); without `digest` and `auto-approve` the repair is only planned |
+| `skip-outputs` | land | `true` releases without bringing outputs up to date (`-skip-outputs`) |
 | `digest` | apply, reconcile with `apply-base` | the plan digest that was approved |
 | `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is |
 | `wait` | apply | how long to queue, such as `15m` |

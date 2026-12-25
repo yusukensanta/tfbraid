@@ -77,7 +77,9 @@ it closes the gap in guarantee G3.
 - [x] Provisioners and external programs as one exclusive domain
       ([#53](https://github.com/yusukensanta/tfbraid/issues/53))
 - [x] Rollback classes from the policy ([#54](https://github.com/yusukensanta/tfbraid/issues/54))
-- [x] The registry never forgets finished transactions ([#81](https://github.com/yusukensanta/tfbraid/issues/81))
+- [x] The registry forgets finished transactions: those that hold nothing and
+      ended more than 24 hours ago leave it when a reservation is granted, and
+      the history keeps them ([#81](https://github.com/yusukensanta/tfbraid/issues/81))
 - [ ] Policy format and keys: what the first rules could not say ([#67](https://github.com/yusukensanta/tfbraid/issues/67)).
       Built: another name for a type, one finding for one address, a replaced
       parent, a note for a rule that does not fit. Open: the scope of a name,
