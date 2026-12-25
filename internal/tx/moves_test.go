@@ -122,3 +122,26 @@ func TestMovedBefore(t *testing.T) {
 		t.Errorf("a creation where nothing was: open at %q, %v", open, err)
 	}
 }
+
+// Undoing a change of an object that a moved block brought to its address
+// loses the object: the configuration from before the change does not move it
+// back. A move that the engine makes by itself goes back by itself.
+func TestRollbackClassOfAMovedWrite(t *testing.T) {
+	for _, tt := range []struct {
+		w    discover.Write
+		want string
+	}{
+		{discover.Write{Address: "t.new", Action: "update", Previous: "t.old"}, "lossy"},
+		{discover.Write{Address: "module.m.t.a", Action: "import", Previous: "t.a"}, "lossy"},
+		{discover.Write{Address: `t.a["k"]`, Action: "update", Previous: "t.a[0]"}, "lossy"},
+		{discover.Write{Address: "t.a[0]", Action: "update", Previous: "t.a"}, "reversible"},
+		{discover.Write{Address: "t.a", Action: "update", Previous: "t.a[0]"}, "reversible"},
+		{discover.Write{Address: "t.new", Action: "update"}, "reversible"},
+		{discover.Write{Address: "t.new", Action: "delete", Previous: "t.old"}, "lossy"},
+		{discover.Write{Address: "t.new", Action: "update", Previous: "t.old", Opaque: true}, "irreversible"},
+	} {
+		if got := rollbackClass(nil, tt.w); got != tt.want {
+			t.Errorf("%s %s, moved from %q: %s, want %s", tt.w.Address, tt.w.Action, tt.w.Previous, got, tt.want)
+		}
+	}
+}

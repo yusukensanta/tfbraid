@@ -68,6 +68,14 @@ type Write struct {
 // first instance of the same resource with count.
 type Move struct{ From, To string }
 
+// Implied reports whether the move is one that an engine makes by itself:
+// between a resource without count and the first instance of the same
+// resource. Such a move goes back when the configuration does. Any other
+// needs a moved block, and a configuration from before that block has
+// nothing that moves the object back: the engine would destroy it under the
+// new address and create another under the old one.
+func (m Move) Implied() bool { return m.To == m.From+"[0]" || m.From == m.To+"[0]" }
+
 // moving says in the words of a footprint that a plan moves an object.
 func moving(from, to string) string { return fmt.Sprintf("%s moves to %s", from, to) }
 

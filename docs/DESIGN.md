@@ -3575,14 +3575,23 @@ trigger, or a delete beside a `removed` block with a provisioner (13.4): what
 the program did is in no state, so the write is irreversible whatever the rule
 of its type says.
 
-The rollback of a change in which the engine moved an object by itself,
-between a resource without `count` and its first instance (13.1), is a change
-in which it moves the object back: it holds the whole state, as the change
-did, and commits both addresses (13.7). The comparison of step 5 is by
-address, and the old address has no row (13.3): for a write that was moved,
-it says that the new address is empty again and nothing about what came back
-under the old one. A move that changes nothing else has no row, and a
-transaction that only moved is refused for want of a record.
+A write to an object that a `moved` block brought to its address (13.1) is
+lossy where its action alone would make it reversible. The rollback applies
+the configuration without the change, and that configuration need not have a
+block that moves the object back: the engine then destroys the object under
+the new address and creates another under the old one. A move that the engine
+makes by itself, between a resource without `count` and its first instance,
+goes back by itself when the configuration does, and changes no class; the
+rollback of such a change holds the whole state, as the change did, and
+commits both addresses (13.7). Two limits follow from what the log records
+(13.3). The comparison of step 5 is by address, and the old address has no
+row: for a write that was moved, it says that the new address is empty again
+and nothing about what came back under the old one. And a move that changes
+nothing else has no row. A transaction that only moved is refused for want of
+a record. One that moved an object by a block, left it as it was, and wrote
+something else is rolled back by its other writes, with a plan that destroys
+the moved object and creates it again: the plan of the rollback shows both
+before anything is applied, and nothing else warns.
 
 The class is shown before the apply, when it can still change the decision: as
 `rollback_class` of each write in the report and in the column "Rollback" of

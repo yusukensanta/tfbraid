@@ -910,6 +910,11 @@ delete there.
 - A `for_each` in place of a `count` is no move. The engine destroys the
   instances of the one and creates those of the other, and the plan lists
   both, unless `moved` blocks say which becomes which.
+- A rollback does not write a `moved` block back. For a resource that a
+  `moved` block brought to its address and that the change also changed, the
+  plan shows the rollback class `lossy`: the rollback would destroy it and
+  create another under the old address. Write the move back as a pull request
+  instead. A change of `count` goes back by itself.
 - If the job of such an apply dies, `tfbraid recover` can end with the
   engine's error "Moved resource instances excluded by targeting": it cannot
   read one resource again while the move is not in the state. Nothing was

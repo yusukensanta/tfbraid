@@ -337,3 +337,35 @@ func TestApplyKilledInTheCreationOfAMovedInstance(t *testing.T) {
 		t.Errorf("the shared state has\n  %s\nand had before the apply\n  %s", got, before)
 	}
 }
+
+// A moved block is not undone by the configuration from before it: the engine
+// would destroy the object and create another. So the rollback of a change
+// that moved an object by a block and changed it needs that loss accepted.
+func TestRollbackOfAMovedBlockNeedsTheLossAccepted(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("before", map[string]string{"w.tf": resourceW("w", `input = "w1"`)})
+	f.appliedAndLanded("before")
+	f.branch("change", map[string]string{"w.tf": resourceW("v", `input = "w2"`) + movedWToV})
+	x := f.appliedAndLanded("change")
+	if w := f.recorded(x)["v"]; w.Action != "update" || w.RollbackClass != "lossy" {
+		t.Fatalf("recorded %+v", w)
+	}
+	before, object := instancesOf(t, f.sharedState()), f.attribute("v", "id")
+	rep := f.rollback(f.rollbackOptions(x))
+	if nr := finding(rep, "NOT_REVERSIBLE"); rep.Result != report.Blocked || strings.Join(nr.Addresses, " ") != "terraform_data.v" || rep.Transaction != nil {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	if got := instancesOf(t, f.sharedState()); got != before || f.attribute("v", "id") != object {
+		t.Errorf("a refused rollback did something: %s", got)
+	}
+	// With the loss accepted, it is what the engine makes of that
+	// configuration: another object under the old address.
+	opt := f.rollbackOptions(x)
+	opt.AcceptLoss = []string{"terraform_data.v"}
+	if rep := f.rollback(opt); rep.Result != report.OK || writes(rep) != "v delete diff, w create diff" {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	if got := f.attribute("w", "id"); got == "" || got == object || f.attribute("v", "id") != "" {
+		t.Errorf("after the rollback: w is %q, and v %q; the object was %q", got, f.attribute("v", "id"), object)
+	}
+}
