@@ -107,6 +107,10 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       ([#68](https://github.com/yusukensanta/tfbraid/issues/68))
 - [x] Block rate, conflict rate, drift repair rate; `tfbraid export`
       ([#22](https://github.com/yusukensanta/tfbraid/issues/22))
+- [x] A base commit that is older than a landing is refused, and `land`
+      records the commit ([#85](https://github.com/yusukensanta/tfbraid/issues/85))
+- [x] Recover does not take a creation for not begun on the silence of the
+      journal ([#89](https://github.com/yusukensanta/tfbraid/issues/89))
 - [ ] Strict mode when the drift repair rate passes the threshold
       ([#23](https://github.com/yusukensanta/tfbraid/issues/23))
 - [x] Copy refreshed data source instances at commit ([#24](https://github.com/yusukensanta/tfbraid/issues/24))
