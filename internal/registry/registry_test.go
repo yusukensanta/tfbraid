@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -288,8 +289,12 @@ func TestPrune(t *testing.T) {
 		t.Error("A was not forgotten")
 	}
 	// An older tfbraid must not take this registry for a complete one.
-	if reg.Version != PrunedVersion || !Supported(reg.Version) || Supported(PrunedVersion+1) || Supported(0) {
+	if reg.Version != PrunedVersion || !Supported(reg.Version) || Supported(LandedVersion+1) || Supported(0) {
 		t.Errorf("version %d, want %d", reg.Version, PrunedVersion)
+	}
+	// A landing that recorded no commit leaves none behind.
+	if reg.ForgottenBase != (Landing{}) {
+		t.Errorf("forgotten base %+v of a landing without a commit", reg.ForgottenBase)
 	}
 	status(t, reg, "H", Reserved)
 	// Whether A conflicted can no longer be told, so an old snapshot is refused
@@ -464,6 +469,9 @@ func TestRandomInterleavings(t *testing.T) {
 				}
 				to := transitions[tx.Status][rng.IntN(len(transitions[tx.Status]))]
 				n, err := Advance(reg, id, tx.Epoch, to, now, opt)
+				if to == Landed && rng.IntN(2) == 0 {
+					n, err = Land(reg, id, tx.Epoch, fmt.Sprintf("commit-%d-%s", reg.Seq, id), now, opt)
+				}
 				if err != nil {
 					continue
 				}
@@ -476,8 +484,14 @@ func TestRandomInterleavings(t *testing.T) {
 			if after, _ := json.Marshal(input); string(after) != string(before) {
 				t.Fatalf("seed %d: the input was modified", seed)
 			}
-			if next.Seq < reg.Seq || next.Floor < reg.Floor {
+			if next.Seq < reg.Seq || next.Floor < reg.Floor || next.ForgottenBase.ReleasedSeq < reg.ForgottenBase.ReleasedSeq {
 				t.Fatalf("seed %d: the log went backwards", seed)
+			}
+			if next.Version < reg.Version || !Supported(next.Version) {
+				t.Fatalf("seed %d: version %d after %d", seed, next.Version, reg.Version)
+			}
+			if next.ForgottenBase.ReleasedSeq > next.Floor {
+				t.Fatalf("seed %d: a landing at %d is forgotten, and the floor is %d", seed, next.ForgottenBase.ReleasedSeq, next.Floor)
 			}
 			for i, a := range next.Txs {
 				switch a.Status {
@@ -517,7 +531,7 @@ func TestRandomInterleavings(t *testing.T) {
 func TestForgettingAcceptsNothingMore(t *testing.T) {
 	const runs, steps = 100, 300
 	names := []string{"a", "b", "c", "d", "e", "f"}
-	forgotten, stale, tooOld, granted := 0, 0, 0, 0
+	forgotten, stale, tooOld, granted, keptCommits := 0, 0, 0, 0, 0
 	for seed := range uint64(runs) {
 		rng := rand.New(rand.NewPCG(seed, 1))
 		whole, reg, now := New(), New(), t0
@@ -561,11 +575,18 @@ func TestForgettingAcceptsNothingMore(t *testing.T) {
 					continue
 				}
 				to := transitions[tx.Status][rng.IntN(len(transitions[tx.Status]))]
-				next, err := Advance(reg, tx.ID, tx.Epoch, to, now, opt)
+				// Two landings of three record a commit.
+				move := func(reg Registry) (Registry, error) { return Advance(reg, tx.ID, tx.Epoch, to, now, opt) }
+				if to == Landed && rng.IntN(3) != 0 {
+					move = func(reg Registry) (Registry, error) {
+						return Land(reg, tx.ID, tx.Epoch, fmt.Sprintf("commit-%d", step), now, opt)
+					}
+				}
+				next, err := move(reg)
 				if err != nil {
 					continue
 				}
-				if whole, err = Advance(whole, tx.ID, tx.Epoch, to, now, opt); err != nil {
+				if whole, err = move(whole); err != nil {
 					t.Fatal(err)
 				}
 				reg = next
@@ -579,16 +600,171 @@ func TestForgettingAcceptsNothingMore(t *testing.T) {
 			if reg.Seq != whole.Seq {
 				t.Fatalf("seed %d: the positions differ", seed)
 			}
+			// The last landing that is gone and had a commit, by the registry
+			// that has them all.
+			var last Landing
 			for _, tx := range whole.Txs {
-				if _, ok := reg.Find(tx.ID); !ok && (tx.Status.Holds() || tx.ReleasedSeq > reg.Floor) {
+				kept, ok := reg.Find(tx.ID)
+				if !ok && (tx.Status.Holds() || tx.ReleasedSeq > reg.Floor) {
 					t.Fatalf("seed %d: %s is %s, released at %d, and gone with the floor at %d", seed, tx.ID, tx.Status, tx.ReleasedSeq, reg.Floor)
+				}
+				if ok && kept.LandedSHA != tx.LandedSHA {
+					t.Fatalf("seed %d: %s landed with %q, and the registry that forgets has %q", seed, tx.ID, tx.LandedSHA, kept.LandedSHA)
+				}
+				if !ok && tx.LandedSHA != "" && tx.ReleasedSeq > last.ReleasedSeq {
+					last = landingOf(tx)
+				}
+			}
+			// The commit of that one is kept, so a base commit that is older
+			// than what was forgotten is still told from a fresh one. And the
+			// version says that commits are recorded, from the first on.
+			if reg.ForgottenBase != last {
+				t.Fatalf("seed %d: the forgotten base is %+v, and the last landing with a commit that is gone is %+v", seed, reg.ForgottenBase, last)
+			}
+			if last.SHA != "" {
+				keptCommits++
+			}
+			recorded := slices.ContainsFunc(whole.Txs, func(tx Tx) bool { return tx.LandedSHA != "" })
+			if (reg.Version == LandedVersion) != recorded || (whole.Version == LandedVersion) != recorded {
+				t.Fatalf("seed %d: versions %d and %d, a commit is recorded: %t", seed, reg.Version, whole.Version, recorded)
+			}
+			// Every recorded commit is still checked, by itself or by a later one.
+			for _, l := range whole.Landings(whole.Seq) {
+				if !slices.Contains(reg.Landings(reg.Seq), l) && l.ReleasedSeq > reg.ForgottenBase.ReleasedSeq {
+					t.Fatalf("seed %d: the landing %+v is checked by nothing", seed, l)
 				}
 			}
 		}
 	}
 	t.Logf("%d forgotten, %d granted, %d stale, %d too old to tell", forgotten, granted, stale, tooOld)
-	if forgotten == 0 || granted == 0 || stale == 0 || tooOld == 0 {
+	if forgotten == 0 || granted == 0 || stale == 0 || tooOld == 0 || keptCommits == 0 {
 		t.Error("the test did not reach every outcome")
+	}
+}
+
+// A landing records the commit of the base branch that has the change. The
+// first one that does raises the version of the format, which older versions
+// of tfbraid refuse: they would write the registry without the commits.
+func TestLandRecordsTheCommit(t *testing.T) {
+	// What v0.2.0 and v0.2.1 accept.
+	older := func(version int) bool { return version == FormatVersion || version == PrunedVersion }
+	keys := func(reg Registry) string {
+		doc, err := json.Marshal(reg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(doc)
+	}
+	reg := New()
+	for _, id := range []string{"A", "B", "C"} {
+		reg, _ = reserve(t, reg, newTx(id, reg.Seq, write(id)), t0, Granted)
+		reg = advance(t, reg, id, t0, Applying, Applied, Committed)
+	}
+	// Without a commit a landing is what it was, and so is the format: an
+	// older version reads and writes this registry and loses nothing.
+	a := mustFind(t, reg, "A")
+	reg, err := Land(reg, "A", a.Epoch, "", t0, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := status(t, reg, "A", Landed); got.LandedSHA != "" || got.ReleasedSeq != reg.Seq {
+		t.Errorf("%+v", got)
+	}
+	if doc := keys(reg); reg.Version != FormatVersion || !older(reg.Version) || strings.Contains(doc, "landed_sha") || strings.Contains(doc, "forgotten_base") {
+		t.Errorf("version %d: %s", reg.Version, doc)
+	}
+	if got := reg.Landings(reg.Seq); len(got) != 0 {
+		t.Errorf("landings without a commit: %+v", got)
+	}
+
+	before := reg
+	b := mustFind(t, reg, "B")
+	if reg, err = Land(reg, "B", b.Epoch, "c0ffee", t0, opt); err != nil {
+		t.Fatal(err)
+	}
+	landed := status(t, reg, "B", Landed)
+	if landed.LandedSHA != "c0ffee" || reg.Version != LandedVersion || !Supported(reg.Version) || older(reg.Version) {
+		t.Errorf("version %d, %+v", reg.Version, landed)
+	}
+	if doc := keys(reg); !strings.Contains(doc, `"version":3`) || !strings.Contains(doc, `"landed_sha":"c0ffee"`) {
+		t.Error(doc)
+	}
+	if b, _ := before.Find("B"); b.Status != Committed || before.Version != FormatVersion {
+		t.Errorf("the input was modified: %+v", before)
+	}
+	want := []Landing{{TxID: "B", SHA: "c0ffee", ReleasedSeq: landed.ReleasedSeq}}
+	if got := reg.Landings(reg.Seq); !slices.Equal(got, want) {
+		t.Errorf("landings %+v, want %+v", got, want)
+	}
+	// A snapshot from before the release: the landing is concurrent with it.
+	if got := reg.Landings(landed.ReleasedSeq - 1); len(got) != 0 {
+		t.Errorf("landings before the release: %+v", got)
+	}
+	// The version stays, whatever follows.
+	reg = advance(t, reg, "C", t0, Landed)
+	if reg.Version != LandedVersion {
+		t.Errorf("version %d after a landing without a commit", reg.Version)
+	}
+	// Only who holds the transaction lands it, and only once.
+	if _, err := Land(reg, "B", b.Epoch, "other", t0, opt); !errors.Is(err, ErrTransition) {
+		t.Errorf("landing twice: %v", err)
+	}
+	if _, err := Land(before, "B", b.Epoch+1, "c0ffee", t0, opt); !errors.Is(err, ErrStaleEpoch) {
+		t.Errorf("landing at another epoch: %v", err)
+	}
+}
+
+// What Prune takes out leaves its commit behind: the one of the landing that
+// released last among all that are gone.
+func TestPruneKeepsTheLastCommit(t *testing.T) {
+	reg, none := New(), Options{}
+	land := func(id, commit string, at time.Time) Tx {
+		t.Helper()
+		reg, _ = reserve(t, reg, newTx(id, reg.Seq, write(id)), at, Granted)
+		reg = advance(t, reg, id, at, Applying, Applied, Committed)
+		var err error
+		if reg, err = Land(reg, id, 1, commit, at, opt); err != nil {
+			t.Fatal(err)
+		}
+		return mustFind(t, reg, id)
+	}
+	land("A", "commit-a", t0)
+	// B ended on a machine whose clock was ahead: it is forgotten later.
+	late := land("B", "commit-b", t0.Add(2*time.Hour))
+	last := land("C", "commit-c", t0)
+	land("D", "", t0) // released after all, with no commit
+	kept := land("E", "commit-e", t0.Add(3*time.Hour))
+
+	reg = Prune(reg, t0.Add(time.Hour), none)
+	if len(reg.Txs) != 2 || reg.ForgottenBase != landingOf(last) || reg.Version != LandedVersion {
+		t.Fatalf("version %d, forgotten base %+v, want that of C: %+v", reg.Version, reg.ForgottenBase, reg.Txs)
+	}
+	// The commits to check, in the order of the releases: that of B, that of
+	// C, which stands for A as well, and that of E.
+	want := []Landing{landingOf(late), landingOf(last), landingOf(kept)}
+	if got := reg.Landings(reg.Seq); !slices.Equal(got, want) {
+		t.Errorf("landings %+v, want %+v", got, want)
+	}
+	// B goes now. It released before C, and C stays the last.
+	reg = Prune(reg, t0.Add(2*time.Hour+time.Minute), none)
+	if len(reg.Txs) != 1 || reg.ForgottenBase != landingOf(last) {
+		t.Fatalf("forgotten base %+v, want that of C still: %+v", reg.ForgottenBase, reg.Txs)
+	}
+	reg = Prune(reg, t0.Add(4*time.Hour), none)
+	if len(reg.Txs) != 0 || reg.ForgottenBase != landingOf(kept) || reg.Floor != kept.ReleasedSeq {
+		t.Fatalf("forgotten base %+v, want that of E", reg.ForgottenBase)
+	}
+	if got := reg.Landings(reg.Seq); !slices.Equal(got, []Landing{landingOf(kept)}) {
+		t.Errorf("landings %+v", got)
+	}
+	// It survives the trip through a coordinator.
+	doc, err := json.Marshal(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Registry
+	if err := json.Unmarshal(doc, &back); err != nil || back.ForgottenBase != reg.ForgottenBase || back.Version != LandedVersion {
+		t.Errorf("%s: %+v, %v", doc, back, err)
 	}
 }
 

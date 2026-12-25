@@ -301,10 +301,10 @@ func TestOpenMigrates(t *testing.T) {
 
 func TestLoadRefusesNewerRegistryFormat(t *testing.T) {
 	c := open(t, filepath.Join(t.TempDir(), "log.db"))
-	if _, err := c.(*store).db.Exec(`UPDATE registry SET body = '{"version": 3}'`); err != nil {
+	if _, err := c.(*store).db.Exec(`UPDATE registry SET body = '{"version": 4}'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), "format 3") {
+	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), "format 4") {
 		t.Errorf("err = %v", err)
 	}
 }

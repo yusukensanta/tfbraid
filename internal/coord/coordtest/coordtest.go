@@ -616,6 +616,10 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 			t.Helper()
 			for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed, registry.Landed} {
 				_, err := coord.Update(ctx, a, func(reg registry.Registry) (registry.Registry, error) {
+					if to == registry.Landed {
+						// With the commit of the base branch, as tfbraid land records it.
+						return registry.Land(reg, id, 1, "commit-of-"+id, at, registry.DefaultOptions())
+					}
 					return registry.Advance(reg, id, 1, to, at, registry.DefaultOptions())
 				})
 				check(t, err)
@@ -635,6 +639,11 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		}
 		if len(known["A"].Claims) != 2 || known["A"].Inputs != nil || known["A"].PRRef == "" || known["B"].ReleasedSeq != 4 {
 			t.Fatalf("%+v", known)
+		}
+		// The commit of a landing is in the registry, for every process, and
+		// the history does not have it.
+		if tx, _ := reg.Find("A"); tx.LandedSHA != "commit-of-A" || known["A"].LandedSHA != "" || reg.Version != registry.LandedVersion {
+			t.Fatalf("version %d, landed with %q, in the history %q", reg.Version, tx.LandedSHA, known["A"].LandedSHA)
 		}
 		stored := func(since time.Time, ids ...string) {
 			t.Helper()
@@ -672,8 +681,9 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 				return registry.Prune(reg, second.Add(time.Minute), registry.Options{}), nil
 			})
 			check(t, err)
-			if reg, _, err := a.Load(ctx); err != nil || len(reg.Txs) != 2 {
-				t.Fatalf("not pruned: %+v, %v", reg.Txs, err)
+			// What the registry forgot left its last commit there.
+			if reg, _, err := a.Load(ctx); err != nil || len(reg.Txs) != 2 || reg.ForgottenBase.SHA != "commit-of-B" {
+				t.Fatalf("not pruned: %+v, %+v, %v", reg.Txs, reg.ForgottenBase, err)
 			}
 		}
 	})
