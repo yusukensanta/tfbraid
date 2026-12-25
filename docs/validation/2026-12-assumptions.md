@@ -664,6 +664,25 @@ real change is in `DRIFT_IN_RANGE` and in `STATE_DRIFT`, with the cause
 counts the real one alone. With the rule switched off, six of these tests
 fail. No assertion of an older test changed.
 
+A reader of the change found a fault before the release, and ran it: reconcile
+took such an address from its plan, then read the objects a second time for
+the repair and wrote what it read. An object that was really changed between
+the two reads went into the state as a difference that nobody made, with the
+result `ok` and nothing counted, where the code before gave `STATE_DRIFT`.
+Reconcile now compares, at each such address, the instance that the state had
+with the one that it read and wrote, by the same rule, and what differs
+otherwise is drift: reported, attributed, repaired, counted, also when the
+object is gone. A plan does the same with its private state around the
+refresh of a repeat. Tests run the change and the deletion between the reads,
+with a stand-in for a provider; with the comparison switched off they give
+`ok` and no finding. Two state files of the AWS provider from before and after
+a refresh are test files: they differ in `tags` alone.
+
+The reader's mutations that no test had noticed now each fail a test: the
+cause of a difference of the configuration at such an address, an address that
+a transaction holds or that is refused at the reservation, a write that stays
+`pending` after a repeat, and an address that a later round finds changed.
+
 Skipping the repeat of planning was looked at and not built: with the AWS
 provider, an output `aws_sqs_queue.q.tags == null` planned `true -> false`
 after the read, so a plan from the state as it was would be another plan.
@@ -671,19 +690,26 @@ after the read, so a plan from the state as it was would be another plan.
 `E2E_FULL=1 e2e/aws.sh`, which now fails where it printed `OBSERVED:`, passed
 against moto with OpenTofu 1.13.11 and Terraform 1.17.3: the first reconcile
 finds one resource in another form and no drift, a dry run after it finds
-neither, and the second of two applies names no drift.
+neither, and the second of two applies names no drift. With the fix that the
+reader's finding led to, it passed again with OpenTofu 1.13.11.
 
 **The status of an apply that gave up waiting** (issue 104). A test with an
 engine for the first apply (ABORTED), for the rollback, and for a retry that
 gives up behind another transaction (PARTIAL, under the ID of the transaction
 that it continues, the registry unchanged, the attempt recorded as blocked).
+From the reader: a run that cannot give up its place in the queue says
+WAITING and logs why (a test with a coordinator that refuses it), and a
+blocked run is recorded as blocked whatever status another run has given the
+transaction meanwhile (a case of the table of outcomes).
 
 Engine suites of `internal/tx` and `cmd/tfbraid` on the final code of each
 change: OpenTofu 1.13.11 and Terraform 1.6.6. `verify.yml` on the branch with
 both: run 51800632970.
 
 Not checked: the fix of issue 103 on the real account (the run above was
-before it); a provider that plans a change for null against an empty
+before it); the change between the two reads with a real provider; a retried
+rollback that gives up waiting; a run with no place in the queue whose
+registry fails as it gives up; a provider that plans a change for null against an empty
 collection, which the rule's handling of a difference of the configuration at
 such an address is written for and which was not seen; any other difference
 of form, such as null against `""`.
