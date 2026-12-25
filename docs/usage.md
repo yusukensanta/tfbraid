@@ -43,23 +43,81 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    `-coordinator` can be left out in every command when the repository names it
    or it follows from the backend: see [the coordinator](#the-coordinator).
 
-   It prints what the change would do and a plan digest. Exit code 3 means that
-   another transaction is in the way; the report says which and what can be
-   done. Nothing is reserved.
+   It prints what the change would do, a plan digest, and the commit that
+   was planned. Exit code 3 means that another transaction is in the way; the
+   report says which and what can be done. Nothing is reserved.
+
+   The digest is of that commit: it covers what the plan writes, the content
+   of the commit, and what `init` fetched for it (the versions of the
+   providers, and the modules that were downloaded). A plan cannot show what
+   a provisioner, an `external` data source, or an action of a provider runs,
+   so the content is what an approval is of. Where a change runs such code,
+   the plan says so in the note `OPAQUE_EFFECT`, with the resources: read
+   what they run before you approve.
+
+   **What an approval means: read the commit, not only the comment.** A
+   plan is made by running code of the pull request: its providers, its
+   `external` data sources, its modules. Code that runs in the job that
+   reports can change what that job reports, the comment file and the report
+   included, and nothing in that job can rule it out.
+
+   What holds, whatever that code does:
+   - The apply plans the commit that you name, itself, and applies what that
+     plan says or stops with `PLAN_CHANGED`. A digest or a commit that a
+     comment made up does not get anything else applied: either the plan of
+     the apply does not have that digest, or the commit named is the one
+     that is planned and applied.
+   - In a workflow of its own for the comment
+     ([GitHub Actions](#github-actions)), the first paragraph of the
+     comment is written by a job that ran none of that code, and names the
+     commit that the workflow ran the plan for. That paragraph is as true as
+     the workflow files of the default branch, against the code of a change
+     and against a pull request from a fork.
+
+   What does not hold: that the rest of the comment, below the line, says
+   what the commit does. It is only as true as the code of that commit lets
+   it be, and so is a plan that a provider of the change made up. So before
+   you approve, look at the commit that the first paragraph names, and above
+   all at whether it adds or changes anything that runs at plan time: an
+   `external` data source, a provider or its version, a module. Approving
+   the digest approves that commit to run with the credentials of the apply.
+
+   A comment is no gate, either. Someone who may push a branch to the
+   repository can run a workflow of their own and post a comment that looks
+   like this one, first paragraph included. What decides whether an apply
+   runs is who may approve it and what its credentials trust: see
+   [whom a workflow can trust](#whom-a-workflow-can-trust).
 
    `-base` is a commit of your clone, and tfbraid does not fetch. Fetch the
    base branch right before every plan and apply (`git fetch origin main`): on
    a base from before another change landed, tfbraid plans nothing and answers
    `STALE_BASE`. See [a base branch that is behind](#a-base-branch-that-is-behind).
 
-2. **Apply** what was reviewed:
+2. **Apply** what was reviewed, with the commit and the digest of the plan.
+   The report of the plan has both, as `head_sha` and
+   `transaction.plan_digest`, and as `apply_command`; the comment shows them
+   in one line to copy:
 
    ```bash
    tfbraid apply -base origin/main -coordinator s3://my-bucket/tfbraid/v1/prod -pr owner/repo#12 \
-     -digest sha256:... -wait 15m -actor agent:my-bot
+     -head 4f0c...e91a -digest sha256:... -wait 15m -actor agent:my-bot
    ```
 
-   tfbraid plans again and applies only if the digest is the same. It reserves
+   With `-digest`, `-head` is the ID of that commit, whole, as the plan
+   printed it. A branch, `HEAD`, `refs/pull/12/head`, or a short ID is
+   refused with `PLAN_CHANGED` before anything is planned and before the
+   coordinator is opened: such a name can stand for a newer commit than the
+   one that was approved, and planning a commit runs its providers and
+   external programs with the credentials of the apply. tfbraid asks git, so
+   it is the object that decides and not the look of the argument: a tag or
+   a branch whose name looks like an ID, and the ID of an annotated tag, are
+   refused as well. `-auto-approve`, which approves no plan, takes any name.
+
+   tfbraid plans again and applies only if the digest is the same. If the
+   pull request, a provider version, or a downloaded module changed since the
+   approval, it is not: the answer is `PLAN_CHANGED`, nothing is applied, and
+   the report shows the plan, the commit, and the digest to approve now. A
+   base branch that moved on does not change the digest. It reserves
    what the change writes and reads, applies in a private copy, and merges only
    what it wrote into the shared state, with what its plan read again of data
    sources. `-wait` queues instead of giving up. An apply that is still
@@ -289,8 +347,13 @@ keep_state: /mnt/encrypted/tfbraid            # what -keep-state names; not set:
 - `keep_state`: a directory, as `-keep-state` of `apply` and `rollback` takes
   it. If the changes are applied and the backend does not take the state, the
   state of the transaction is written there, for `tfbraid recover -state`. A
-  relative path is a place in the root module. Without the field and the
-  option nothing is kept. See
+  relative path is a place in the root module, and so in the checkout: name
+  a whole path outside of it, such as one on an encrypted volume. A place in
+  the checkout that a symbolic link leads to is refused before anything is
+  planned, since the link could be one of the pull request: the result is
+  `unsupported`, exit code 5, the finding names the link as
+  `cfg:file:<path>`, and the log says where it points. Without the
+  field and the option nothing is kept. See
   [When the backend refuses the state](#when-the-backend-refuses-the-state).
 - `apply_on`, `mode`, and `proxy` exist with one value each (`pr`, `aggressive`,
   `off`). Their other values are refused as not built yet.
@@ -481,9 +544,48 @@ provider.
   configuration reads such a file with `file`, `templatefile`, or the like. It
   cannot see a file that only a provider reads, such as an archive named by
   path: keep those out of Git LFS, or pass them with `-input`.
-- Run plan with read-only cloud credentials: it runs code from the pull request.
+- **Give a job only what the pull request may have.** Planning runs code
+  from the pull request, and so does applying. Whatever the job holds, that
+  code can take: the cloud credentials, a token, the files of the runner. So
+  run plan with read-only cloud credentials and without a token that can
+  write, and let a job that runs nothing of the pull request post the
+  comment: the workflows under [GitHub Actions](#github-actions) do. A token
+  with `pull-requests: write` in the job of a plan lets a thief write
+  comments on pull requests, and approve them if the repository setting
+  "Allow GitHub Actions to create and approve pull requests" is on: keep it
+  off.
+- **Pin what `init` fetches.** Commit `.terraform.lock.hcl`, and name modules
+  by a commit or by an exact version of a registry, not by a branch or a
+  range. The digest covers the versions of the providers and the modules that
+  were downloaded, so a newer one after the approval is found: the apply ends
+  with `PLAN_CHANGED`. But it is found after the plan of the apply, for which
+  the newer provider was started, and an `external` program of the newer
+  module ran, with the credentials of the apply. What the commit pins cannot
+  move. Of a provider the digest has the version and not the content; the
+  hashes of a committed lock file are what the engine checks.
+- **Keep the names of a private workspace out of the repository.** tfbraid
+  refuses a commit, with the result `unsupported`, whose root module has a
+  file, a directory, or a link named `.terraform`, `terraform.tfstate`,
+  `terraform.tfstate.backup`, `terraform.tfstate.d`,
+  `.terraform.tfstate.lock.info`, `errored.tfstate`, or a name that begins
+  with `tfbraid_override.`; a lock file `.terraform.lock.hcl` that is a link;
+  and a root module whose directory, or one above it, is a link. It writes
+  the state of its private workspace there, and a link would send that
+  elsewhere. Most repositories ignore these names already. The finding names
+  the file or the link as `cfg:file:<path>`, and the log of the run says what
+  was found there: a file, a directory, or a link and where it points.
+- **No backend in an override file.** A commit whose root module has
+  `override.tf` or a file ending in `_override.tf` (or `.tofu`, `.tf.json`,
+  `.tofu.json`) with a `backend`, `cloud`, or `state_store` block is refused
+  as `unsupported`: tfbraid gives the private workspace its backend with an
+  override file of its own, and yours would take it away. A backend block in
+  an ordinary file is fine. The finding has the file as a key.
 - Set `TF_PLUGIN_CACHE_DIR`. tfbraid initializes two private copies for each
-  plan, and without the cache each one downloads the providers.
+  plan, and without the cache each one downloads the providers. Make the
+  cache anew in every job, as the example below does. A cache that jobs share
+  on a runner that is kept between them is a place that code of an earlier
+  job could have written: commit the lock file, against whose hashes the
+  engine checks a cached provider, or do not share it.
 
 ## When something goes wrong
 
@@ -497,10 +599,13 @@ provider.
 | 3, `MERGED_NOT_APPLIED`, next action `apply_base` | the pull request is in the base branch already, no transaction of it applied this commit, and the state lacks what the base branch says at the resources that the finding lists | `tfbraid reconcile` compares them with the real resources, and `tfbraid reconcile -apply` applies the base branch. See [below](#a-pull-request-that-was-merged-before-it-was-applied) |
 | 3, `MERGED_NOT_APPLIED`, next action `wait` or `recover` | the same, and a transaction of the pull request that has not ended holds those resources | wait until it has committed and run the command again; if it is QUARANTINED, `tfbraid recover <tx>` first |
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
-| 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state | fix the pull request and apply again: the same transaction continues |
+| 3, `PLAN_CHANGED` | the plan is not the one that was approved: the pull request, a provider version, or a downloaded module changed since, or the digest is of tfbraid v0.2.4 or older. Nothing was applied | review the plan of the report and approve its commit and digest |
+| 3, `PLAN_CHANGED`, no transaction in the report | an apply with `-digest` whose `-head` is not the ID of a commit: a branch or another name, a short ID, a tag whose name looks like an ID, or the ID of an annotated tag. Nothing was planned | pass the commit of the approved plan as `-head`: `head_sha` of its report, in the comment beside the digest |
+| 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state. The finding lists the resources at which the engine reported the failure; why it failed is in the log of the run (standard error), never in the report or the comment | read the log, fix the pull request, and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
-| 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the finding names the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
-| 4, `IN_DOUBT` | a resource may exist that the state does not know, and recover could not find out | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
+| 4, `IN_DOUBT` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the IDs of the objects that it knows, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
@@ -705,13 +810,19 @@ plan lists both:
 
 ### After a failed apply
 
-`PARTIAL_APPLY` leaves the transaction with what it did. Apply the pull
+`PARTIAL_APPLY` leaves the transaction with what it did. The finding lists the
+resources at which the engine reported the failure, and says no more about
+it: what the engine printed is in the log of the run, on standard error, and
+in no report and no comment. An engine prints the output of a provisioner
+that failed, with whatever that was given, and a comment on a pull request is
+not masked as the log of a job is. Apply the pull
 request again, fixed if it has to be: the same transaction goes on, and it
 finishes what the first attempt began. That includes resources that the base
 branch would by now change in the same way, such as one whose creation failed
 and that every plan replaces, and what reads them. The digest of
 `tfbraid plan` with the same `-pr` is the digest of that retry, and that plan
-is not blocked by the transaction that it continues.
+is not blocked by the transaction that it continues. A fix is a new commit,
+with a plan and a digest of its own to approve.
 
 ### Resources that were changed outside tfbraid
 
@@ -765,6 +876,11 @@ The plan lists a resource with a provisioner or an action trigger with the
 rollback class `irreversible`: what the program did is in no state, and nothing
 can take it back.
 
+A plan of such a change has `OPAQUE_EFFECT` as a note as well, with the
+resources, and the result stays `ok`: the plan shows what the state will
+have, not what the program does. The digest covers the commit, with its
+scripts, so what was approved is what runs; whoever approves reads it.
+
 ### A job that died
 
 A job that is killed during an apply leaves its transaction reserved, and what
@@ -784,8 +900,26 @@ pull request again finishes it without creating anything twice. A recover
 that ends PARTIAL has exit code 4 and `PARTIAL_APPLY`, also when it could not
 plan the change again to see what is left.
 
+A recover that could not plan the change again, or whose import failed, says
+so without the words of the engine: those are in the log of the run.
+
+Recover works in a checkout of the commit that the transaction applied, and
+asks of it what a plan asks (see [Rules to keep](#rules-to-keep)). For a
+transaction of an older version whose commit has a name of the private
+workspace or an override file with a backend, it ends with an error before
+it has done anything: the transaction stays QUARANTINED, nothing was taken
+over, read, or written, and a kept state was not used. tfbraid cannot recover
+such a transaction. Compare its resources with the state yourself
+(`tfbraid recover -show <tx>` lists what the journal has), put the state
+right with `terraform import` and `terraform state rm`, and then end it with
+`tfbraid recover -release <tx>`, which frees what it reserved and looks at
+nothing.
+
 One case is special: a resource that the transaction was to create, and of
-which the log does not say that it exists or that it does not. There are two
+which the log does not say that it exists or that it does not. The finding
+`IN_DOUBT` lists such resources and gives its reasons by number, in the order
+of the list; the log of the run names each resource with its reason, and the
+ID of an object where one is known. There are two
 kinds:
 
 - Its creation began and has no recorded end.
@@ -937,8 +1071,9 @@ What cannot be read from the real resources is then not in the state:
 **With a kept state.** Name a directory, with `-keep-state <directory>` of
 `apply` and `rollback` or with `keep_state` in `.tfbraid/config.yaml` of the
 base branch. A refused state is then written to
-`<directory>/tfbraid-<tx>.tfstate`, and the finding names the file and the
-command:
+`<directory>/tfbraid-<tx>.tfstate`. The finding gives the name of the file,
+and its next action the command with the whole path, which the log of the
+run has as well:
 
 ```bash
 tfbraid recover <tx> -state <directory>/tfbraid-<tx>.tfstate
@@ -969,10 +1104,10 @@ and the file is removed.
   there is one. If it leaves something `IN_DOUBT`, you can still run recover
   with `-state` afterwards. Once the transaction has ended, the file is of no
   use to tfbraid: delete it.
-- If the file cannot be written, the finding says why, and the first way is
-  the one that is left. If the file is written and the log cannot take its
-  digest, the finding says so: recover will not take that file, and it is
-  yours to read and to delete.
+- If the file cannot be written, the finding says so and the log of the run
+  says why, and the first way is the one that is left. If the file is written
+  and the log cannot take its digest, the finding says so: recover will not
+  take that file, and it is yours to read and to delete.
 
 ## Rolling back
 
@@ -1259,11 +1394,173 @@ yourself. With SQLite, every tfbraid that uses the file must be at least the
 version that last opened it: this version adds a table, and an older one then
 refuses the file.
 
+## Finding out what happened
+
+Where to look when you want to know, afterwards, what was applied, why, and
+on whose approval. Every refusal and every apply leaves something in each of
+these places that can be checked against the commit.
+
+**The log of the job** (standard error of tfbraid). It is the only place
+that has what the engine itself printed: the output of a plan or an apply,
+its error messages, the output of a provisioner. tfbraid keeps that text out
+of every report, because it can hold secrets and text of the change.
+
+How to read it: a line that begins with `tfbraid:` or `tfbraid <command>:`
+is tfbraid's own, and is one message. Text that tfbraid passes on, which is
+what an engine, a program that the engine started, or git printed, comes
+only as the later lines of an error, and each of those lines begins with
+two spaces and a bar (`  | `), whatever it says. tfbraid reads all output of
+the engine through pipes and prints none of it otherwise. A name that the
+change chose (a file, an address, the source of a module) stands on the
+line of the message that names it, with every line break and control
+character written as an escape such as `\n`; the names of files, modules,
+sources, and providers are in quotes as well. So a line of the first kind
+was not written by a file name or by a provisioner.
+
+That holds for what goes through tfbraid. Code of the change that runs in
+the job runs as the same user, and can write to the output of the job by
+itself, past tfbraid. Against the commit that is applied the log is
+therefore only as good as the coordinator is (below): it serves against
+mistakes, and for a job that only plans.
+
+Where a commit is refused for what it contains, the report names the rule
+and the file, and the log adds the detail: which block of an override file,
+where a link points. Before the engine applies anything, an apply, a
+rollback, and a repair of reconcile print what they run with:
+
+```
+tfbraid: applying as transaction 01MAQBVGRQEW8DYRZNT5H5C3KE:
+tfbraid:   head commit 4195a9985f4bd3e6ed4957acf412edefd1032f59, tree 92f007af6f4b6b8f2b827672b62f9d7c74284520
+tfbraid:   base commit 4aa325c8b3938084b65f5661eb260f8a4fad5122
+tfbraid:   the digest given is sha256:7587...39aa; the digest of the plan is sha256:7587...39aa
+tfbraid:   engine opentofu 1.13.11
+tfbraid:   provider "registry.opentofu.org/hashicorp/aws", version "6.1.0"
+tfbraid:   module "net" from "git::https://example.com/org/net.git?ref=v1.2.3"
+tfbraid:   (a source is printed without its user, without what follows a number sign, and with nothing of what follows a question mark but ref: each of these can hold a credential)
+```
+
+The source of a module is printed without the user information of its
+address and without its query, except for `ref`, which says what was asked
+for and is kept where it has the form of a branch, a tag, or a commit. The
+last line is there when something was left out. A secret in the path of a
+source is not known as one and is printed.
+
+The providers are those that `init` selected for the commit, with their
+versions, and the modules those that it downloaded. GitHub keeps the log of a
+run for as long as the repository's setting for logs and artifacts says, 90
+days unless it was changed.
+
+**The report and the comment.** The JSON report of a command
+([schema](spec/report.schema.json)) has the result, the findings with their
+codes and keys, the commits, the digest, and the transaction. A finding
+`UNSUPPORTED` for content of a commit has the file as a key,
+`cfg:file:<path>`: an override file that names a backend, a name that a
+private workspace needs for itself, a link on the way to the root module or
+to the directory for a kept state. In the workflows below both files are
+uploaded as an artifact of the run, and `retention-days` says how long that
+copy exists: seven days for a plan and thirty for an apply in the examples;
+set what you will want to look back over. The comment on the pull request
+stays, and GitHub keeps the earlier versions of a comment that was replaced,
+under "edited".
+
+**The coordinator** has the record of every transaction, and tfbraid never
+deletes it:
+
+- the transaction: kind, status, who ran it (`actor`), the pull request, the
+  base and head commits, the plan digest, the engine with its version, the
+  keys that it reserved;
+- what it wrote: for each address the action, keyed digests of the object
+  before and after, the paths of the attributes that changed, and how it went
+  (`applied`, `failed`, `not_started`, `in_doubt`);
+- its journal, one event after the other: `journal_begun` and
+  `journal_complete` around each attempt, `apply_start`, `apply_complete`,
+  and `apply_errored` for each resource, with the ID of a created object, and
+  `approval_checked`;
+- each run of an apply and how it ended (`attempts`), and each run of
+  reconcile (`verifications`).
+
+The record is written by the job that applies, with the credentials of that
+job, and the code of the commit that is applied runs in the same job with the
+same credentials. So the record is evidence against mistakes, and against a
+job that only plans, whose role cannot write there. It is not evidence
+against the approved commit itself, nor against whoever holds the role of
+the applies: either can write a record.
+
+`approval_checked` is written before the engine applies anything, and
+nothing is applied if it cannot be stored. Its value is JSON: `by` is
+`digest` or `auto-approve`, `head` and `base` are the commits, `tree` is the
+tree of the head commit, `plan_digest` the digest of the plan that was
+applied, `fetched` a keyed digest of what `init` fetched (the same value that
+the plan digest covers), and `epoch` the attempt. One is written for each
+attempt, so a retry adds another.
+
+The list that tfbraid decides on forgets a transaction a day after it ended
+(see [what can be deleted](#what-can-be-deleted)). Its record stays: in
+SQLite in the tables, in S3 as `tx/<id>/record.json`.
+
+`tfbraid status` shows the transactions that hold or wait for something,
+`tfbraid recover -show <tx>` what the journal of one says about its
+creations, and `tfbraid export` the rates. A command that prints the whole
+record of one transaction is planned (issue 42). Until then, read the store
+itself. With SQLite, which is `.terraform/tfbraid.db` in the root module
+unless you named another file:
+
+```bash
+sqlite3 -header .terraform/tfbraid.db "
+  SELECT id, kind, status, actor, pr_ref, head_sha, plan_digest, engine
+  FROM transactions ORDER BY created_at DESC LIMIT 10"
+sqlite3 -header .terraform/tfbraid.db "
+  SELECT n, at, type, address, action, id_value
+  FROM tx_events WHERE tx_id = '01MAQBVGRQEW8DYRZNT5H5C3KE' ORDER BY n"
+sqlite3 .terraform/tfbraid.db "
+  SELECT address, action, outcome FROM tx_writes WHERE tx_id = '01MAQBVGRQEW8DYRZNT5H5C3KE'"
+```
+
+With S3, under the prefix of the coordinator: `registry.json` has the
+transactions of the last day and all that hold something, and each
+transaction has `tx/<id>/record.json` once the list forgot it,
+`tx/<id>/events/<number>.json` for each event of its journal, and
+`tx/<id>/writes-<epoch>.json` for what it wrote:
+
+```bash
+aws s3 ls s3://my-bucket/tfbraid/v1/prod/tx/01MAQBVGRQEW8DYRZNT5H5C3KE/ --recursive
+aws s3 cp s3://my-bucket/tfbraid/v1/prod/tx/01MAQBVGRQEW8DYRZNT5H5C3KE/events/00000002.json -
+aws s3 cp s3://my-bucket/tfbraid/v1/prod/registry.json - | jq '.registry.txs[] | {id, status, head_sha, plan_digest}'
+```
+
+Reading needs `s3:GetObject` and `s3:ListBucket` on the prefix. Whoever can
+read the coordinator reads the key of the digests with it, so give that to
+people and not to the job of a plan beyond what it needs.
+
+**Git.** The commits in a record are IDs: `git show <head>` is what was
+applied, and the tree in `approval_checked` and in the log is
+`git rev-parse <head>^{tree}`. If they agree, the configuration that ran is
+the content of that commit. A branch that was deleted or rewritten since may
+no longer have the commit; GitHub keeps the commits of a pull request under
+`refs/pull/<number>/head`.
+
+**The release of tfbraid** that ran. The action installs a binary only after
+it has checked it against `checksums.txt` of the release and with
+`gh attestation verify`, and its log says which it installed: see "Which
+commit to pin" under [GitHub Actions](#github-actions), and
+[Distribution](DESIGN.md#distribution) for what the two checks prove.
+
+**What is not recorded, on purpose.** No value of an attribute of a
+resource, anywhere: the log has paths and keyed digests. Nothing that an
+engine printed, outside the log of the job. No state and no saved plan: they
+are deleted when the command ends, unless you named a place to keep a state.
+The source of a module in the log of an apply is printed without its user
+and without its query but for `ref`, and the journal has only a digest of
+it.
+
 ## GitHub Actions
 
-The action in this repository installs tfbraid, runs one command, writes the
-report as a comment on the pull request, and gives the result as outputs. Pin a
-full commit, not a branch, and best the commit of a release:
+The action in this repository installs tfbraid, runs one command, and gives
+the result as outputs and as two files: the report as JSON, and the comment
+for the pull request. It holds no token of its own and posts nothing by
+itself: a second workflow, which runs no code of the pull request, posts the
+comment with `command: comment` (the examples below). Pin a full commit, not a
+branch, and best the commit of a release:
 
 ```yaml
 - uses: yusukensanta/tfbraid@<full commit SHA>
@@ -1313,25 +1610,83 @@ action builds from source at the pinned commit.
 
 | Input | For | Meaning |
 |---|---|---|
-| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, or `export` |
+| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, or `comment` |
 | `working-directory` | all | the root module, default `.` |
 | `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
+| `head` | apply with `digest` | required: the commit that the approved plan was made of, with all 40 or 64 digits of its ID. No default, and no name: a branch, `HEAD`, and the head of the pull request can be another commit by now |
 | `base` | reconcile | the commit that is compared; default `HEAD` |
 | `base` | land | the commit to record as the one of the base branch that has the change (`-base`); default `HEAD`. Set it where the checkout of the job is not the base branch |
 | `apply-base` | reconcile | `true` applies the base branch where a resource is not as it wants it (`-apply`); without `digest` and `auto-approve` the repair is only planned |
 | `skip-outputs` | land | `true` releases without bringing outputs up to date (`-skip-outputs`) |
-| `digest` | apply, reconcile with `apply-base` | the plan digest that was approved |
+| `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head` |
 | `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is |
 | `wait` | apply | how long to queue, such as `15m` |
 | `actor` | apply, reconcile with `apply-base` | `kind:name`; default: who started the workflow |
-| `comment` | plan, apply, land | `false` writes no comment |
+| `github-token` | plan, apply, land | default: none, and no comment is written. With a token the job that ran tfbraid writes the comment itself: see [one job with a token](#one-job-with-a-token) |
+| `comment` | plan, apply, land | with a `github-token`: `false` writes no comment, and the step that runs tfbraid is then given no token |
+| `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
+| `report-file`, `comment-file` | comment | the two files of the job that ran tfbraid, its outputs `report` and `comment-file`, as that job uploaded them: download them into a new directory of the runner. Neither a file nor a directory on the way to it may be a symbolic link |
+| `comment-author` | plan, apply, land, comment | the login that the token writes comments as; default `github-actions[bot]`, the token of a job. Only a comment of this author is replaced |
+| `head` | comment | required: the commit that the report is about, with all 40 or 64 digits, from the event or from what the workflow was given. Never from the report |
+| `pr` | comment | default: the pull request of the event |
+| `working-directory` | comment | the root module that the report is of, as the job that ran tfbraid had it: each root module has a comment of its own, and this names which one is replaced. Nothing is read there |
+| `github-token` | comment | required: a token with `pull-requests: write` |
 | `fail-on-blocked` | all | default: `false` for plan, `true` otherwise |
 
-Outputs: `result`, `exit-code`, `digest`, `transaction`, `report` (path of the
-JSON), and `comment-file`.
+Outputs: `result`, `exit-code`, `digest`, `commit` (for plan and apply, the
+commit that was planned: with `digest`, what an approval names),
+`transaction`, `report` (path of the JSON), and `comment-file`.
+
+**What a job is given.** Code of the pull request runs in every job that
+plans or applies it: its providers, its `external` programs, its modules. It
+runs as the user of the job, so it can read what the processes of the job
+were started with, write to `$GITHUB_ENV` and `$GITHUB_PATH`, and leave a
+process behind for a later step. Whatever such a job holds, that code can
+take, however carefully it is passed on. So the examples give the job that
+runs tfbraid as little as they can: read-only cloud credentials for a plan,
+no token for the action, and `contents: read`. The comment is written by a
+workflow of its own, which is given the token and runs nothing of the pull
+request. What a workflow file itself can be trusted with is under
+[whom a workflow can trust](#whom-a-workflow-can-trust).
+
+The one use that the action makes of the token of the job (`github.token`)
+by itself is to read the attestation of a release, when it installs tfbraid:
+that step runs before any code of the pull request does, and leaves nothing
+behind. A variable that your job sets itself, such as `GITHUB_TOKEN` for a
+provider, stays as you set it, and the code of the pull request can read it.
+
+**`command: comment`** posts the two files of another job on the pull
+request, and replaces the comment of the previous run. It needs neither
+tfbraid nor an engine and installs nothing. It reads both files as text, up
+to a bound, follows no link to them, and runs nothing of them. Before it
+posts, it checks that the report is one of
+tfbraid for the command you name with `about`, and that the commit in it
+(`head_sha`) is exactly the one you pass as `head`; if not, it posts nothing,
+fails, and its log names both commits. A report that names no commit, as one
+of a command that ended with an error before it had one, is posted with a
+note that says so. The outputs `digest` and `commit` are set only from a
+report that names the commit of the workflow, and the output `report` is a
+copy of the report as the command read it, written by this job: read that
+one in later steps, not the file that was downloaded, which can say
+something else to another reader. The step succeeds when it has
+posted, whatever the result in the report is: a blocked apply fails the job
+that ran it, not this one.
+
+It replaces only a comment that its own token wrote (`comment-author`). The
+marker that a comment of tfbraid begins with is no secret, and a comment of
+someone else that begins with it is left alone: otherwise the paragraph of
+the workflow would stand in a comment that its author can edit.
+
+The comment begins with a paragraph that this job writes and the files cannot
+change: which commit the workflow ran the command for, that everything below
+the line comes from a job that ran the code of that commit, and what to read
+before approving. A line follows it, and then the file. So the first
+paragraph, up to the line, is what the workflow says; what stands below can
+have been written by the code of the pull request, whatever it looks like,
+a second such paragraph included.
 
 `command: export` gives the numbers of [Measuring](#measuring) for the last 28
 days: the JSON as `report`, and the three rates as a table in the summary of the
@@ -1352,65 +1707,348 @@ Files that git ignores and the plan needs, for plan and apply alike:
 The action refuses to run on `pull_request_target`: a plan runs code that the
 pull request chooses, and that event would give it your secrets.
 
-These workflows are examples to adapt. The action itself is tested before every release with
-a local coordinator, for plan, apply, land, status, a reconcile that finds
-nothing, and export; the workflows below were not run.
+These workflows are examples to adapt. **They were written and not run on
+GitHub.** The action itself is tested before every release with a local
+coordinator, for plan, apply, land, status, a reconcile that finds nothing,
+export, and a comment that is posted to a stand-in. Every action in them is
+pinned to a commit, with its version beside it: do the same in yours, and for
+this action too.
 
-Plan on every push to a pull request:
+### Whom a workflow can trust
+
+Three facts about GitHub decide how the workflows are cut. Check each for
+your organization where it depends on a setting.
+
+- **A workflow of a pull request is the file as the pull request has it.**
+  On `pull_request`, for a branch of the same repository, GitHub runs the
+  workflow file of the pull request, with the permissions that this file
+  asks for, within what the settings of the repository and the organization
+  allow. So the author of a pull request can rewrite every job that runs
+  on `pull_request`. Nothing that such a run does or says is trusted, and
+  nothing that it can reach may be worth more than reading.
+- **Anyone who may push a branch can run workflows of their own.** With the
+  token of the repository they can post comments that look like those of
+  tfbraid, and start `workflow_dispatch` workflows from their branch, with
+  the file of that branch. What they cannot do, if you set it up so: use an
+  environment that only the default branch may use, or change the default
+  branch without a review.
+- **A cloud role is taken by whatever run presents the subject that the role
+  trusts.** The job proves who it is with a token of GitHub (OpenID Connect),
+  whose `sub` claim says what kind of run it is: for a run on `pull_request`
+  it names the event and not a file or an author, for a job with an
+  `environment` it names the environment. A role that trusts the subject of
+  pull requests can be taken by any workflow of any pull request, an edited
+  one included.
+
+A fourth holds for runners that you keep yourself: **a job that ran code of
+a pull request leaves a runner that cannot be trusted afterwards.** The
+examples use runners of GitHub, which are new for every job. On runners of
+your own that are kept between jobs, the plan must not share a runner, or a
+group of runners, with the jobs that comment, apply, or land: a process or a
+file that the plan left behind would be in their job.
+
+What follows from them:
+
+| Workflow | Runs the file of | Runs code of the change | May hold |
+|---|---|---|---|
+| plan, on `pull_request` | the pull request | yes | `contents: read`, and a role that can only read |
+| comment, on `workflow_run` of the plan | the default branch | no | `pull-requests: write` |
+| apply, on `workflow_dispatch` | the default branch, because its environment admits no other | yes, the approved commit | a role that can write, through the environment |
+| land and reconcile, on a push to the default branch or a schedule | the default branch | what is merged | a role that can write, through an environment |
+
+The settings that carry this, outside of any file of the repository:
+
+- **The trust policy of each role.** A role that can write the state, the
+  coordinator, or resources trusts exactly one subject, that of an
+  environment, with an exact match: never the subject of pull requests, and
+  never a pattern over branches, which a new branch can satisfy. Only a role
+  that can read, and nothing stronger, may trust the subject of pull
+  requests. The form of the subject depends on settings of the organization
+  and the repository, so do not write it from memory: let a job print the
+  `sub` claim of its token once, and put exactly that into the policy.
+  [The trial of this repository](../e2e/trial/README.md) does it that way,
+  with a role for applies that trusts
+  `repo:<owner>/<repository>:environment:<name>` in the form that GitHub
+  gave it.
+- **The environments.** One for applies, with required reviewers and with
+  the default branch as the only branch that may deploy to it: the reviewers
+  are who approves an apply, and the branch rule is what keeps a workflow
+  file of another branch away from the role. One for landing and
+  reconciling, with the same branch rule and without reviewers. Whether your
+  plan of GitHub has required reviewers for a private repository is to be
+  checked.
+- **The protection of the default branch**: changes only through a reviewed
+  pull request, for everyone. The workflow files and the code that the
+  second and the fourth row run are whatever that branch has.
+
+**What decides an apply is the environment and the trust of the role, not a
+comment.** The comment and its first paragraph are sound against the code of
+a change and against pull requests from forks. They are not sound against
+someone who can change workflow files or push branches: such a person can
+post a comment of their own under the same account, with any paragraph.
+Whoever approves a deployment to the environment looks at the commit and the
+digest that the run was started with, and at the commit itself.
+
+### Plan
+
+On every push to a pull request. This file runs as the pull request has it,
+and it runs the code of the pull request: everything that it produces is
+untrusted, and it is given nothing but the right to read.
 
 ```yaml
+name: tfbraid plan
 on: pull_request
-permissions:
-  contents: read
-  pull-requests: write   # for the comment
-  id-token: write        # for cloud credentials through OIDC
+permissions: {}
 jobs:
   plan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write      # only for a role that can read, and nothing stronger
     env:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
-      - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
       # ... read-only credentials, setup-terraform ...
-      - run: |
-          mkdir -p "$RUNNER_TEMP/plugins"
-          echo "TF_PLUGIN_CACHE_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - run: terraform init
-      - uses: yusukensanta/tfbraid@<full commit SHA>
+      - id: plan
+        uses: yusukensanta/tfbraid@<full commit SHA>
         with: { command: plan }
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-plan
+          retention-days: 7
+          path: |
+            ${{ steps.plan.outputs.report }}
+            ${{ steps.plan.outputs.comment-file }}
 ```
 
-Apply what a reviewer approved. Started by hand here, with the number of the
-pull request and the digest from the plan comment:
+The action is given no token, so it posts nothing: it writes
+`tfbraid-plan-report.json` and `tfbraid-plan-comment.md`, which the job
+uploads. They hold names of the change (addresses, files, the pull request,
+who ran it, IDs of objects) and no value of an attribute, and whoever can
+read the runs of the repository can download the artifact. `retention-days`
+is how long GitHub keeps it: seven days are enough for the comment, and
+longer keeps a copy of what the comment said for that time (see
+[finding out what happened](#finding-out-what-happened)).
+
+With `persist-credentials: false` the checkout leaves no token in the clone.
+On a private repository the action then cannot fetch the base branch: it
+prints a warning and goes on, and tfbraid answers `STALE_BASE` if the base is
+behind; run the job again. Without that line the token of the checkout stays
+in the clone, where the code of the pull request can read it; with
+`contents: read` it can read the repository and no more.
+
+For a pull request from a fork, GitHub gives the run a token that can only
+read and none of the secrets of the repository. Whether such a run can get
+credentials for a cloud role at all depends on GitHub and on your settings:
+check it before you count on plans of forks, and on their being harmless.
+
+The role of this job reads the state and the coordinator, and whoever can
+open a pull request in the repository can have this workflow, edited or
+not, read both: the state with whatever secrets it holds, and the key of
+the digests in the coordinator. That is what planning the code of a pull
+request with credentials means. Give the role nothing beyond those reads,
+and keep the right to push branches to people who may see the state.
+
+### Comment
+
+A second file, which GitHub runs from the default branch when a run of the
+plan has ended. It checks nothing out and runs nothing of the pull request;
+it posts what the plan made, under a paragraph of its own.
 
 ```yaml
+name: tfbraid comment
+on:
+  workflow_run:
+    workflows: [tfbraid plan]
+    types: [completed]
+permissions: {}
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read          # to download the artifact of the other run
+      pull-requests: write
+    steps:
+      # The pull request, where GitHub names it, and only if its last commit
+      # is the one that was planned. Values of the event reach the script as
+      # variables, never as text of the script.
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if ! [[ $NUMBER =~ ^[0-9]+$ ]]; then
+            echo "the run names no pull request of this repository: nothing is posted"
+            exit 0
+          fi
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .head.sha)" != "$HEAD" ]; then
+            echo "pull request $NUMBER has another last commit than the run: nothing is posted"
+            exit 0
+          fi
+          echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
+      # Into a new directory of the runner, never into a checkout.
+      - if: steps.pr.outputs.number != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfbraid-plan
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/tfbraid-plan
+      - if: steps.pr.outputs.number != ''
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: comment
+          about: plan
+          report-file: ${{ runner.temp }}/tfbraid-plan/tfbraid-plan-report.json
+          comment-file: ${{ runner.temp }}/tfbraid-plan/tfbraid-plan-comment.md
+          head: ${{ github.event.workflow_run.head_sha }}
+          pr: ${{ github.repository }}#${{ steps.pr.outputs.number }}
+          github-token: ${{ github.token }}
+```
+
+The commit comes from the event of this run, which GitHub fills in, and not
+from anything that the plan wrote. The run that is answered can be any run of
+a workflow with that name, an edited one included: that changes nothing,
+because nothing of it is trusted. If the plan ended before tfbraid wrote its
+files, there is no artifact, and this job fails with nothing to post.
+
+For a pull request from a fork GitHub does not name the pull request in this
+event, and the job posts nothing. To comment there, the pull request has to
+be found through the API by the commit, in this same job; the name of the
+branch of a fork is text that its author chose, so it must not become part
+of a command. This example leaves forks out.
+
+GitHub lists in this event the open pull requests whose head is the commit or
+the branch of the run, not only the one that started it. The job takes the
+first and checks that its head is the commit. Two pull requests on one commit
+against different base branches can so get the plan of the other under the
+first paragraph: the paragraph names the commit truly, and the plan below it
+is of another base. Give such pull requests a commit of their own.
+
+### Apply
+
+What a reviewer approved. Started by hand, with the number of the pull
+request, and the commit and the digest from the plan comment. **An apply
+runs the approved code with credentials that can change your resources.**
+Whoever approves, approves the commit: everything in it that runs when it is
+planned or applied, not only the changes that the plan lists.
+
+A workflow that is started by hand can be started from any branch, by anyone
+who may write to the repository, and then it is the file of that branch that
+runs. So the gate is not this file. It is the environment that the job names:
+its reviewers approve each run, and it lets only the default branch deploy,
+so that a run from another branch never gets as far as the role. And the
+role that can apply trusts the subject of this environment and nothing else.
+
+```yaml
+name: tfbraid apply
+run-name: apply pull request ${{ inputs.pr }} at ${{ inputs.commit }} with ${{ inputs.digest }}
 on:
   workflow_dispatch:
     inputs:
       pr: { description: Number of the pull request, required: true }
+      commit: { description: "Commit that was planned and approved, all 40 digits", required: true }
       digest: { description: Plan digest that was approved, required: true }
-permissions: { contents: read, pull-requests: write, id-token: write }
+permissions: {}
 # Two applies of one pull request must not overlap. Different pull requests may.
 concurrency: tfbraid-apply-${{ inputs.pr }}
 jobs:
   apply:
     runs-on: ubuntu-latest
+    # Required reviewers, and the default branch as the only one that may
+    # deploy. The role of the apply trusts this environment alone.
+    environment: tfbraid-apply
+    permissions:
+      contents: read
+      id-token: write
     env:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
-      - uses: actions/checkout@v7
-        with: { fetch-depth: 0, ref: "refs/pull/${{ inputs.pr }}/head" }
+      # A name that can move is no approval: stop before anything is checked
+      # out or initialized. tfbraid refuses it as well, later.
+      - env:
+          COMMIT: ${{ inputs.commit }}
+        run: '[[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, ref: "${{ inputs.commit }}" }
       # ... credentials that may change resources, setup-terraform ...
       - run: terraform init
-      - uses: yusukensanta/tfbraid@<full commit SHA>
+      - id: apply
+        uses: yusukensanta/tfbraid@<full commit SHA>
         with:
           command: apply
           base: origin/main
           pr: ${{ github.repository }}#${{ inputs.pr }}
+          head: ${{ inputs.commit }}
           digest: ${{ inputs.digest }}
           wait: 15m
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-apply
+          retention-days: 30
+          path: |
+            ${{ steps.apply.outputs.report }}
+            ${{ steps.apply.outputs.comment-file }}
+  comment:
+    needs: apply
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      # No checkout: this job runs nothing of the pull request.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfbraid-apply
+          path: ${{ runner.temp }}/tfbraid-apply
+      - uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: comment
+          about: apply
+          report-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-report.json
+          comment-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-comment.md
+          head: ${{ inputs.commit }}
+          pr: ${{ github.repository }}#${{ inputs.pr }}
+          github-token: ${{ github.token }}
 ```
+
+Here the comment is a second job of the same file, which is simpler than a
+second workflow and sound in this place: whenever the apply job runs at all,
+the environment has admitted the run, so the file is the one of the default
+branch, and the second job is that file's too. A run that was started from
+another branch stops at the environment; its second job then finds no
+artifact. That such a run can post comments of its own is the limit above,
+and no property of this file.
+
+The reviewers of the environment are the one check that an apply has, so
+they are people who read the commit: the run shows them the pull request,
+the commit, and the digest that it was started with (`run-name`). Turn on
+"Prevent self-review" for the environment: without it, one person who may
+write to the repository and is a reviewer can start an apply and approve it
+alone.
+
+The apply job has no token for the action. What it holds is the credentials
+of the apply, which the approved code runs with in any case. The log of that
+job says, before the engine applies anything, what it runs with: the commits,
+the digests, the engine, the providers, and the modules (see
+[finding out what happened](#finding-out-what-happened)). The token of the
+checkout stays in the clone, for the action to fetch the base branch with;
+it can read the repository, which is nothing beside what this job holds
+anyway.
+
+With `digest`, the action requires `head` in the form of a full ID of a commit
+and fails before it starts tfbraid otherwise; tfbraid refuses the same by
+itself, and asks git whether it is the ID of a commit. A
+commit of a pull request from a fork is not in the repository under its ID
+alone: fetch `refs/pull/<number>/head` first, and still check out and pass
+the commit.
 
 Do not put all applies into one `concurrency` group: that would run them one
 after the other again, which is what tfbraid is there to avoid.
@@ -1430,47 +2068,102 @@ difference of the configuration, and `reconcile` with `apply-base` applies
 it. See
 [a pull request that was merged before it was applied](#a-pull-request-that-was-merged-before-it-was-applied).
 
-Land when a pull request is merged:
+### Land
+
+When a pull request is merged: on the push to the default branch that the
+merge is. A landing writes the coordinator and can write the state, so it
+must not run on an event of the pull request, whose workflow file the pull
+request chooses. This file runs from the default branch, the code that it
+runs is what was merged, and its role trusts an environment that only the
+default branch may use.
 
 ```yaml
+name: tfbraid land
 on:
-  pull_request: { types: [closed] }
-permissions: { contents: read, pull-requests: write, id-token: write }
+  push:
+    branches: [main]
+permissions: {}
 jobs:
   land:
-    if: github.event.pull_request.merged
     runs-on: ubuntu-latest
+    # No reviewers; the default branch as the only one that may deploy.
+    environment: tfbraid-base
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
     env:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
-      - uses: actions/checkout@v7
-        with: { ref: "${{ github.event.pull_request.base.ref }}" }
-      # ... credentials, setup-terraform ...
-      - run: terraform init
-      - uses: yusukensanta/tfbraid@<full commit SHA>
-        with: { command: land }
+      # The pull request that this commit was merged by, if there is one.
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.merged_at != null)][0].number // empty')
+          if ! [[ $number =~ ^[0-9]+$ ]]; then
+            echo "no merged pull request has this commit: nothing lands"
+            exit 0
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+      - if: steps.pr.outputs.number != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      # ... credentials, setup-terraform, each with the same condition ...
+      - if: steps.pr.outputs.number != ''
+        run: terraform init
+      - if: steps.pr.outputs.number != ''
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: land
+          pr: ${{ github.repository }}#${{ steps.pr.outputs.number }}
 ```
 
-Reconcile on a schedule. Exit code 4 fails the job, which is the notice that
+The checkout is the commit of the push, which is the base branch with the
+merge, and that is the commit that the landing records. The job looks at the
+last commit of a push only: where one push brings several pull requests, as a
+merge queue can, land the others by hand (`tfbraid land -pr`), or let the
+step loop over the commits of the push. A pull request that was merged
+without an apply has no transaction, and its landing fails saying so.
+`tfbraid status` shows what is applied and not landed.
+
+The report is in the summary of the run. To have it on the pull request as
+well, add the upload and a comment job as for the apply, with `about: land`
+and, as `head`, the commit that the transaction was applied at, which the
+report names; take it from the pull request through the API in the trusted
+job, not from the report.
+
+### Reconcile
+
+On a schedule. Exit code 4 fails the job, which is the notice that
 something differs; the report is the summary of the run, and `report` is the
-path of its JSON:
+path of its JSON. It writes the state and the coordinator, so its role is
+trusted through the environment as well:
 
 ```yaml
+name: tfbraid reconcile
 on:
   schedule:
     - cron: "17 3 * * *"   # daily
   workflow_dispatch: {}     # by hand, after a recover
-permissions: { contents: read, id-token: write }
+permissions: {}
 # One run at a time is enough.
 concurrency: tfbraid-reconcile
 jobs:
   reconcile:
     runs-on: ubuntu-latest
+    environment: tfbraid-base
+    permissions:
+      contents: read
+      id-token: write
     env:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
-      - uses: actions/checkout@v7   # the default branch: its HEAD is compared
-        with: { fetch-depth: 0 }    # with its history: reconcile checks that it has what landed
+      # The default branch: its HEAD is compared. With its history: reconcile
+      # checks that it has what landed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 }
       # ... credentials that may read the resources and write the state and
       # the coordinator; setup-terraform ...
       - run: terraform init
@@ -1480,13 +2173,52 @@ jobs:
 
 To have the base branch applied where a resource differs from it, a second
 workflow, started by hand with the digest that a run with `apply-base` and no
-approval gave as its output `digest`. It needs credentials that may change
-resources:
+approval gave as its output `digest`. It changes resources, so its job names
+the environment of the applies, with its reviewers:
 
 ```yaml
+    environment: tfbraid-apply
+    steps:
+      # ... as above ...
       - uses: yusukensanta/tfbraid@<full commit SHA>
         with:
           command: reconcile
           apply-base: "true"
           digest: ${{ inputs.digest }}
 ```
+
+### One job with a token
+
+The action still writes the comment from the job that ran tfbraid if you give
+it a token: `github-token: ${{ github.token }}` for the plan above, with
+`pull-requests: write` among the permissions of its job. It is one file
+less, and less safe: the code of the pull request, which is also every
+provider and module that the change brings in, runs in a job that holds a
+token which can write to pull requests. It can take that token, write
+comments with it, and, where the repository lets Actions approve pull
+requests, approve one. tfbraid and the engine do not inherit the token: the
+script of the action takes it out of its environment and gives it to the
+calls of `gh` alone. That stops inheritance and no more, for the reasons
+under "What a job is given". The comment of this form has no first paragraph
+of the workflow: all of it comes from the job that ran the code. So this
+form is for repositories where only people you trust can open a pull
+request, with that setting off.
+
+By default the action replaces only comments of `github-actions[bot]`, which
+is who the token of a job writes as. With the token of a GitHub App or of a
+person, name that login as `comment-author`, or every run writes a new
+comment. A comment of anyone else is never changed, whatever it begins with.
+
+**Coming from v0.2.4 or older.** Two things change for a workflow.
+
+The action no longer takes the token of the job by default, so a workflow
+that relied on that writes no comment after the upgrade; its log says "no
+token, so no comment is written". Move to the workflows above, or pass
+`github-token: ${{ github.token }}` to keep one job.
+
+A digest that such a version printed no
+longer matches: it covered what the plan writes and not the commit. An apply
+with it ends with `PLAN_CHANGED`, applies nothing, and shows the digest of
+now. Plan again, and approve the commit and the digest of that plan. Workflows
+that apply with `digest` need the input `head`, as above; those with
+`auto-approve` need no change.

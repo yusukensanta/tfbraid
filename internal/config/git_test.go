@@ -212,3 +212,25 @@ git add -A && git commit -q -m links`)
 		}
 	})
 }
+
+// A clone can hold refs/replace, which make git read another object under
+// the ID of a commit. The settings of a base commit are those of the commit
+// with that ID, whatever the clone was told to read in its place.
+func TestLoadIgnoresReplacedObjects(t *testing.T) {
+	ctx := context.Background()
+	repo := repository(t, `
+mkdir .tfbraid
+printf 'engine: tofu\n' > .tfbraid/config.yaml
+git add -A && git commit -q -m base
+git checkout -q -b other
+printf 'engine: terraform\nallow_untested_engine: true\n' > .tfbraid/config.yaml
+git commit -q -a -m other
+git checkout -q main
+git replace "$(git rev-parse main)" "$(git rev-parse other)"
+git replace "$(git rev-parse main^{tree})" "$(git rev-parse other^{tree})"
+`)
+	file, _, err := Load(ctx, repo, "main")
+	if err != nil || file.Engine != "tofu" || file.AllowUntestedEngine {
+		t.Errorf("the settings of the base commit: %+v, %v", file, err)
+	}
+}

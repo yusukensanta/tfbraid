@@ -8,11 +8,11 @@ This document describes the design, and not all of it is built. As of December
 | Part | Sections | Status |
 |---|---|---|
 | Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. A null value that reads back as an empty collection repeats the plan and is not called drift (seen with the AWS provider, on an emulator and on a real account). Not built: the cache of the base plan. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. Not followed: the `depends_on` of a module call |
-| Reservation, fairness, leases, approval by digest | 13.2 | Built. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. Not built: a fetch inside tfbraid, and `land` checking that the commit has the change. A plan or apply of a head that the base has already asks the log and then the plan of the base, and answers `MERGED_NOT_APPLIED` where the state lacks what the base branch says (13.1) |
+| Reservation, fairness, leases, approval by digest | 13.2 | Built. The digest covers what the plan writes, the tree of the head commit, and what init fetched for it; an apply with a digest takes the head only as the full ID of a commit. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. Not built: a fetch inside tfbraid, and `land` checking that the commit has the change. A plan or apply of a head that the base has already asks the log and then the plan of the base, and answers `MERGED_NOT_APPLIED` where the state lacks what the base branch says (13.1) |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
-| Private workspace, journal, commit, landing | 3.4, 13.7 | Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
+| Private workspace, journal, commit, landing | 3.4, 13.7 | Built. A checkout is refused before init for a name that a private workspace makes itself, for an override file that sets a backend, and for a root module behind a link; the backend is checked after init. Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
 | Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 49 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, a replacement on a first attempt only; recover writes nothing at an address that it leaves in doubt while the object there still exists. Not built: a digest of what identifies an object, and the state at the start of each attempt of a retry |
-| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`. `export` prints numbers and no report |
+| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
 | Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. Tested with the built-in resource only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. Not built: dependents by real object, undoing side effects, the action |
@@ -1183,11 +1183,112 @@ holds is never taken out.
   are in the registry value only: no table of the SQLite log has them, and its
   schema version is not changed by them.
 
-**Approval.** Approval binds to the plan digest: a SHA-256 over sorted
-addresses, actions, changed paths, and keyed digests of planned values. Apply
-re-plans and compares. Same digest: proceed, even if unrelated state moved.
-Different: PLAN_CHANGED. Plan files hold secrets, so none is stored between
+**Approval.** An approval is of a plan and of the commit that the plan was
+made of. It binds to the plan digest, a SHA-256 over three things:
+- **The writes:** sorted addresses, actions, changed paths, and keyed digests
+  of planned values.
+- **The content of the change:** the ID of the tree of the head commit. No
+  plan shows what a provisioner, an `external` data source, or an action of a
+  provider runs, nor the scripts and files that those read, so two commits can
+  have one plan and do different things. It is the tree and not the commit:
+  what is approved is the content, whatever its history and its messages. And
+  it is the tree of the head as it is, not of its merge into the base: the
+  base branch is trusted, and an apply is not stopped because it moved on.
+- **What init fetched** for the private workspace of the head (13.7), and no
+  commit pins: the address and the version of each provider, as the lock file
+  has them after init, and each module that init downloaded, with what the
+  manifest of the engine says of it (the call, the source, the version) and
+  every file of the download, by path, by whether it can be run, and by
+  content. A provider that is released, or the branch or tag of a module that
+  moves, between an approval and its apply makes the plan another one. This
+  part is keyed like the values, because the source of a module can hold a
+  token. Without providers in the lock file and without downloaded modules
+  there is nothing to add.
+
+Apply re-plans and compares. Same digest: proceed, even if unrelated state
+moved or the base branch did. Different: PLAN_CHANGED, with nothing reserved
+or applied and no provisioner run; the report has the digest of the plan as
+it is, and the commit. Plan files hold secrets, so none is stored between
 jobs.
+- **The commit is named.** With `-digest`, `apply` takes its head as the ID
+  of a commit, whole: the one that the approved plan reports as `head_sha`,
+  and its comment beside the digest. A branch, `HEAD`, the ref of a pull
+  request, and a short ID are refused with PLAN_CHANGED. Such a name can
+  stand for another commit by now, and to plan it is to run its providers and
+  external programs, with the credentials of an apply, before the digest
+  could say that the plan is another one. The refusal names no commit and its
+  next action has no command: the commit that the name stands for now is the
+  one that must not be taken for the approved one. With `-auto-approve`
+  nobody approved a commit, and a name is taken as it is.
+  - *The object decides, not the form.* The head must have the form of a
+    full ID, 40 or 64 lowercase hexadecimal digits, and git must resolve it
+    to that very ID. In a repository of SHA-1, 64 such digits are a name that
+    a tag or a branch can have; and the ID of an annotated tag is that of an
+    object that names a commit. Both are refused like a name. An ID that the
+    clone does not have is an error of git, from the plan.
+  - *When.* The command asks before it reads the configuration of the base
+    commit and before it opens the coordinator, which for SQLite makes a
+    file and for S3 can write the digest key. It reads the repository for
+    that, to resolve the head, and nothing else. `Apply` asks again as its
+    first step, and the plan asks a third time where it resolves the head
+    for use, before any commit is read, anything is staged, or an engine
+    starts: that answer is the one that counts, should a tag of the name
+    appear in between.
+  - *What git reads for an ID.* Every git command of tfbraid runs with
+    `GIT_NO_REPLACE_OBJECTS`: a clone can hold `refs/replace`, which make git
+    read another object under an ID. And the merge of a head into its base
+    takes its attributes, such as `merge=union` for a path, from the base
+    commit (`GIT_ATTR_SOURCE`). By itself git reads `.gitattributes` from the
+    work tree, which in the job of an apply is the checkout of the change. A
+    git older than 2.41 does not know the variable and reads the work tree.
+- **The retry** of a PARTIAL transaction has the head that it had, and so the
+  same tree: the digest of `tfbraid plan` with its pull request is the digest
+  of the retry, as before (13.7).
+- **Where the base branch alone supplies what runs,** the digest covers no
+  tree. The repair of reconcile (13.9) plans the base commit against itself.
+  A rollback (13.8) plans the base branch without the change of a
+  transaction: a commit that tfbraid makes from the base commit and from the
+  two commits that the transaction recorded, which the log has as IDs and
+  which were applied on an approval of their own. Neither command takes a
+  commit by a name from outside the base branch, so neither has a commit to
+  be given in full. What init fetched is covered as for any plan. Recover
+  plans the recorded commits of its transaction again, and takes no digest.
+- **A note says what an approval is of.** A plan whose apply runs what no plan
+  shows carries OPAQUE_EFFECT as a note, with the addresses (13.4): whoever
+  approves the plan approves the commit as it is. An apply that ends with
+  PLAN_CHANGED carries it too, since its report is the plan to approve now.
+- **Digests of older versions.** Up to v0.2.4 a digest covered the writes
+  alone. Such a digest of a change matches no plan any more: the apply
+  answers PLAN_CHANGED and shows the digest to approve. The digest of a repair
+  or a rollback that fetches nothing is the one that those versions made.
+- **Limits.**
+  - What init fetched runs for the plan before the digests are compared. If a
+    provider has a newer version, or the branch of a module moved, since the
+    approval, that provider is started and an `external` program of that
+    module runs, once, with the credentials of the apply; then the answer is
+    PLAN_CHANGED, and nothing is applied. A commit that pins what it fetches
+    closes this: a lock file in the commit, whose hashes the engine checks
+    before it starts a provider, and modules named by a commit or by an exact
+    version of a registry.
+  - Of a provider the digest has the version and not the content: which
+    hashes the lock file records depends on the platform and on where the
+    provider came from, so a digest of them would differ between two runners.
+  - Of a module that git downloaded, the directory `.git` is left out: it
+    differs from one download to the next. A change that reads code out of
+    it is not bound.
+  - A module at a path outside the repository, the inputs outside git (13.7),
+    and whatever the code of a change fetches while it runs are not covered.
+  - The ID of a tree is as strong as the hash of the repository: SHA-1, with
+    the collision detection of git, unless the repository uses SHA-256.
+  - A plugin cache that jobs share on a runner that is kept between them
+    (`TF_PLUGIN_CACHE_DIR`) is a place that the code of an earlier job could
+    write: a provider binary that was changed there has the version that the
+    digest takes for the same. A lock file in the commit closes this as well,
+    because the engine checks a cached provider against its hashes; without
+    one, do not share the cache between jobs that run code of pull requests.
+  - The digest and the commit bind what is applied to what was planned for
+    that commit. They do not make the report of a plan true: see 13.10, "What
+    a job reports".
 
 **When to apply.** `apply_on: pr` (default) applies before merging, so a failed
 apply is fixed in the PR and never reaches the base branch. The reservation is
@@ -1231,7 +1332,7 @@ normative schema. Its principles:
   journal has, and does not read its silence as "not begun": a create that
   has no event in it counts as not begun only if the journal is known to be
   complete (13.7).
-  Four kinds of event describe no action.
+  Five kinds of event describe no action.
   - `journal_begun` and `journal_complete` are what the journal says about
     itself. An attempt is one run of the engine under one reservation, and it
     is named by the epoch at which it holds the transaction (13.2). Before
@@ -1245,6 +1346,16 @@ normative schema. Its principles:
     is a warning, too. Both events have no address, `epoch` in the column of
     the ID key, and the epoch in the column of the ID. Neither makes the
     engine wait: one is written before it starts and one after it ended.
+  - `approval_checked` says what an attempt was approved for (13.10). It
+    follows `journal_begun`, before APPLYING, and like that event it has to
+    be stored or nothing is applied and the reservation is given up. It has
+    no address, `approval` in the column of the ID key, and a JSON object in
+    the column of the ID: `epoch`, `by` (`digest` or `auto-approve`), `base`,
+    `head`, `tree` (the tree of the head commit), `plan_digest`, and
+    `fetched`, the keyed digest of what init fetched, as the plan digest
+    covers it, absent if init fetched nothing. An apply, a rollback, and a
+    repair of reconcile write it. Recover reads the journal by address and
+    by the two marks, and passes it over.
   - `state_base` and `state_kept` tie a state that was kept after a refused
     push to its transaction (13.7). They are written after the file, and
     their value is a keyed digest, in the column of the ID.
@@ -2067,6 +2178,73 @@ this private state, unrelated commits cannot make the saved plan stale. When
 the plans are repeated because real objects differ from the state (13.1 step
 5), the private state is refreshed and the shared state is not.
 
+A commit is content that its author chose. What tfbraid and the engine write
+into a private workspace must stay in it, and its backend must be the local
+one that tfbraid gave it. Four things see to that, for the checkouts of base
+and head, for the one of reconcile, and for the one of recover:
+- **Names that are taken.** Before anything but the commit is written, the
+  root module of a checkout is refused if it has an entry, be it a file, a
+  directory, or a link, under a name that a private workspace makes itself:
+  `.terraform`, `terraform.tfstate`, `terraform.tfstate.backup`,
+  `terraform.tfstate.d`, `.terraform.tfstate.lock.info`, `errored.tfstate`,
+  and every name that begins with `tfbraid_override.`. Letters count whatever
+  their case, for file systems that do not tell the cases apart. The lock file
+  of the providers, which a commit may have and which init rewrites, must be
+  a regular file. And the directory of the root module, and every directory
+  above it in the checkout, must be a directory of the commit and no link. A
+  link in any of these places would send what is written there, the state
+  with its secrets, to where the link points, and that copy would stay when
+  the workspace is deleted.
+- **Override files.** The engines read `override.tf` and every file whose name
+  ends in `_override.tf` after the other files, later names over earlier
+  ones, and the `.tf.json`, `.tofu`, and `.tofu.json` forms of both; a
+  `backend`, `cloud`, or `state_store` block in one of them replaces that of
+  the module. tfbraid's own file is such a file, and another one could take
+  its backend away again: one that is read later, or under OpenTofu a `.tofu`
+  file, which hides the `.tf` file of the same name. So before init, with the
+  inputs in place, the root module is refused if any file with such a name
+  has a `terraform` block with one of the three blocks, or a `terraform`
+  block whose content cannot be told. Every such file counts, whichever
+  engine runs and whether another file hides it. A file that the engines skip
+  is not read: a name that starts with a dot, ends with a tilde, or starts
+  and ends with a number sign. A backend block in an ordinary file is what
+  the file of tfbraid replaces, and such a change is planned as before.
+- **The backend after init.** When init has run and before a state is put
+  into the workspace or anything is planned, tfbraid reads the record of the
+  backend that init left (`.terraform/terraform.tfstate`). Unless it says the
+  local backend with no argument set, in each of the forms in which the
+  supported engines write it, the command stops with an error. This is the
+  second line, for whatever makes an engine choose another backend that the
+  first does not know of.
+- **How tfbraid writes.** The override file, the state, and the directories
+  of a workspace are made as new files below the root module, through a
+  handle that cannot leave it: nothing that is there is replaced, and a link
+  under the name is not followed. The state that a later round of planning
+  writes for the base (13.1 step 5), when engines have run there, replaces
+  the file by a new one and does not write through what is under the name.
+
+A name that is taken, a link on the way to the root module, and an override
+file are reported as the result `unsupported` with the finding UNSUPPORTED,
+which has the file or the link as a key and not in its message (13.10). The
+log of the run has the detail, which can be text of the change and is in no
+report: what is under the name (a file, a directory, or a link and where it
+points), where the link to a root module points, which block the override
+file has. A backend that is not the local one, and a file
+that cannot be made as a new one, end the command with an error.
+
+Recover, which reports no plan, ends with an error. It makes and checks its
+checkout before it does anything else: before the transaction is taken over,
+before a resource is read, and before a kept state is committed. So a
+transaction of a version that did not check, whose commit has such a name or
+such a file, stays QUARANTINED as it was, and the error says that nothing was
+done. An engine cannot recover it in a checkout of that commit: a person
+compares the real resources with the state, puts the state right, and ends
+the transaction with `recover -release`, which frees what it reserved and
+looks at nothing. The backend after init is checked later, when the
+transaction is taken over; nothing is planned or applied by then either. What is not covered: code of a
+commit that runs, in a plan job or once its plan was approved, runs as the
+user of the job and can write wherever that user can.
+
 **Checkout.** The files come from the objects of git, never from the work tree:
 tfbraid reads the tree (`git ls-tree`) and its files (`git cat-file --batch`)
 and writes them itself, so that the private workspace has what an ordinary
@@ -2114,7 +2292,7 @@ to that list (13.11).
 - These are errors before anything runs: a path that is absolute, leaves the
   root module, goes through a symbolic link, or does not exist; anything that is
   neither file, directory, nor link; and the names that the private workspace
-  makes itself (`.terraform`, `terraform.tfstate*`, `tfbraid_override.tf`).
+  makes itself (see "Private workspace" above).
 - A transaction records the paths of its inputs when it reserves, as they were
   given, cleaned and in order: the paths, never the content, which may hold
   secrets (13.10). A plan with other inputs is a plan of something else, so the
@@ -2673,6 +2851,21 @@ its private state to `<directory>/tfbraid-<tx>.tfstate`: the whole file, mode
 the engines keep as `errored.tfstate`, and it has neither limit.
 STATE_NOT_COMMITTED names the file and the command
 `tfbraid recover <tx> -state <file>`.
+- The place must not be reached through a link of the work tree. A relative
+  path, of the option or of the file, is a place in the work tree, and in the
+  job of an apply the work tree is the checkout of the change: a link there
+  under the name of the directory would send the state to where it points.
+  So before anything is planned, `apply` and `rollback` end with the result
+  `unsupported` if a part of the path that lies in the work tree is a
+  symbolic link, whether it leaves the work tree or stays in it: the finding
+  has the link as its key (`cfg:file:` and its path in the work tree), and
+  the log says where the link points and which directory was asked for. When the state is kept, the path
+  is checked again, the directory is made and opened from the work tree
+  through a handle that cannot leave it, and the file is written beside its
+  name and renamed, so that a link under the name is replaced and not
+  followed. A directory outside the work tree, named by its whole path, is
+  the user's own choice with whatever links it has: that is the place to
+  name.
 - The file is tied to the transaction in the log. After the file is written,
   the journal gets one event `state_base` for each address that the apply was
   to write, with the keyed digest (13.10) of what the snapshot of the apply
@@ -2733,6 +2926,7 @@ doubt, and then releases; `recover -show` only reads.
 | Create planned, no event journalled | `recover` | Not begun if the journal of the attempt has `journal_complete`. Otherwise, as after a kill while the engine ran or an event that the log refused: handled like a create that started, so looked for or IN_DOUBT. A create that the apply itself recorded as `applied` and that the state lacks: the same |
 | Replacement, no end of its creation journalled | `recover` | IN_DOUBT while the state has the object from before the transaction, or none and no natural key to look by; recover writes nothing at the address meanwhile. Settled when the state has another object there than before, for a first attempt. A retried transaction: IN_DOUBT until it is released |
 | `journal_begun` not stored | the apply | nothing is applied; the reservation is given up |
+| `approval_checked` not stored | the apply | nothing is applied; the reservation is given up |
 | Provider error | exit status | PARTIAL; retry, which keeps what the first attempt wrote, or roll back |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
@@ -3254,13 +3448,20 @@ Limits of the rates:
 
 | Threat | Measure |
 |---|---|
-| Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval |
-| Unreviewed apply | Apply needs approval bound to the plan digest; separate role |
+| Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval. An apply plans as well, with its own credentials: with `-digest` it plans the commit that was approved and no other, because the head is given as the full ID of that commit and a name that can move is refused before an engine starts (13.2). Left: what init fetches for that commit can be newer than at the approval, and runs once for the plan before the digest says so; a lock file in the commit, and modules named by a commit or an exact version, close it. With `-auto-approve` whatever the head stands for is planned and applied |
+| Unreviewed apply | Apply needs approval bound to the plan digest; separate role. The digest covers the writes, the tree of the head commit, and what init fetched for it (the versions of the providers, the downloaded modules), so what a provisioner, an external program, or an action runs cannot change after the approval and keep the digest (13.2). A plan that runs such code says so in a note. Left: of a provider the version is bound and not the content, unless the commit has the lock file; `.git` of a downloaded module, a module outside the repository, the inputs outside git, and what code fetches while it runs are not bound; the tree ID is SHA-1 unless the repository uses SHA-256. A digest of v0.2.4 or older matches no plan of a change |
+| A change points the private workspace at the real backend, and its apply writes the shared state outside the commit protocol | An override file with a `backend`, `cloud`, or `state_store` block, in any form that an engine reads, is refused before init, and so is any entry under a name that begins with `tfbraid_override.`; after init the recorded backend must be the local one of tfbraid, or nothing is planned (13.7). The options of `TF_CLI_ARGS` that choose a backend are refused (13.6). Left: a way to choose a backend that a later engine adds and that neither check knows; the backend of the work tree itself is that of whoever ran init there |
+| A change makes tfbraid or the engine write outside the private workspace: a link under the name of the state leaves a copy of the state where it points | The names that a private workspace makes itself are refused in a commit, as file, directory, or link; the root module must not be reached through a link; tfbraid creates its files as new ones through a handle that cannot leave the root module (13.7). Left: code of a commit that runs can write wherever the user of the job can; names that a file system folds otherwise than by case |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
-| Secrets in log or reports | No attribute values stored; paths and keyed digests only. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
+| Secrets in log or reports | No attribute values stored; paths and keyed digests only. What an engine printed is in no report, neither in a message of a finding nor in `error` nor in the comment: an engine prints the output of a provisioner that failed, with whatever it was given, and a comment on a pull request is masked by nobody. A finding says that the apply, the rollback, or a plan of recover failed and at which addresses the engine reported it, and the text of the engine goes to standard error, where the job log is; of an error that ends a command, the report has the command of the engine and how it ended. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. A private workspace that cannot be deleted is a warning that names it. A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
-| Secrets in a state that is kept when the shared state cannot be written (13.7) | By default no copy is made. One is made only in a directory that the user names, with `-keep-state` or `keep_state`: the place is the user's choice. The file is the whole private state, not encrypted, mode 0600, in a directory made with mode 0700 if it is missing; an encrypted volume is the way to protect it. tfbraid does not encrypt it and uploads it nowhere. `recover -state` removes it when the transaction has ended; a file that is not used that way stays until the user deletes it. The log has keyed digests of it, never its path or content |
-| Prompt injection through reports | Agents branch on `code`; names from the PR appear only in data fields, never in `command` unescaped |
+| Secrets in a state that is kept when the shared state cannot be written (13.7) | By default no copy is made. One is made only in a directory that the user names, with `-keep-state` or `keep_state`: the place is the user's choice. The file is the whole private state, not encrypted, mode 0600, in a directory made with mode 0700 if it is missing; an encrypted volume is the way to protect it. tfbraid does not encrypt it and uploads it nowhere. `recover -state` removes it when the transaction has ended; a file that is not used that way stays until the user deletes it. The log has keyed digests of it, never its path or content. A place in the work tree, as a relative path is one, must not be reached through a link of the checkout: `apply` and `rollback` refuse it before they plan, and the file is written through a handle that stays in the work tree (13.7). Left: a directory outside the work tree is taken as the user named it |
+| Prompt injection through reports | Agents branch on `code`. Names from the PR (addresses with their instance keys, files, pull requests, actors) and the IDs of objects appear only in data fields, never in a message, and in a `command` only as one argument of an argv; a message is tfbraid's own wording with IDs of transactions and commits. Where recover gives a reason for each address in doubt, the reasons are numbered in the order of the addresses. In the comment every such name is a code span without a backtick in it, and the text of an error is a code block whose fence is longer than any run of backticks in the text: neither can be ended from inside, so nothing of it is markup, a mention, or an image. Left: `reason` of a footprint key and `error` are prose for people that can hold such names, in the JSON only and in the code block |
+| The code of a change takes what its job holds: the token of the GitHub Action, credentials, the files of the runner | The model: a job that runs the code of a change is given as little as it can be, and the job that speaks for the workflow runs none of that code. The action has no token unless the user gives one (the input is empty by default), so a job that plans or applies with it holds no token that can write to a pull request; the one use of the token of the job by the action itself is to read the attestation of a release while it installs, before any code of a change runs. Such a job is given `contents: read`, a role that can only read for a plan, and for an apply the credentials that the approved commit is meant to run with. The comment is written by a job that checks nothing out and runs neither an engine nor tfbraid (`command: comment`, below). A token that the user does give to plan, apply, or land is the less safe convenience, for repositories where only trusted people can open pull requests: the script of the action takes it out of its environment and gives it to the calls of `gh` alone, so tfbraid, the engine, and the code of a change do not inherit it, and the step is given it only when a comment is asked for; that stops inheritance and nothing more, since a process of the same user can read what the script was started with (`/proc/<pid>/environ`), and code of the change can write `$GITHUB_ENV` and `$GITHUB_PATH` or leave a process behind for a later step. A variable that the job itself sets stays, since a provider may need it. Left: whatever the job of a plan or an apply does hold, the code of the change can take, the cloud credentials above all. Not built: running the engine as another user, or in a sandbox of its own, so that the code of a change could not reach the processes and files of the job |
+| A pull request changes the workflow that handles it; someone who may push a branch runs a workflow of their own | Not closable by tfbraid: these are properties of GitHub Actions, and the measures are settings outside of the repository's files, which docs/usage.md names ("Whom a workflow can trust"). On `pull_request`, for a branch of the same repository, the workflow file is the one of the pull request, with the permissions that it asks for. So (1) the workflow of a plan is taken as untrusted as a whole and may hold nothing beyond reading: `contents: read` and a role that can only read. (2) A cloud role that can write the state, the coordinator, or resources never trusts the subject of pull requests, which any workflow of any pull request presents, nor a pattern over branches; it trusts exactly the subject of an environment whose rules admit only the default branch, and for applies require reviewers. Landing and reconciling write as well, and run on a push to the default branch or a schedule, through such an environment; not on an event of the pull request. (3) The comment of a plan is posted by a workflow on `workflow_run`, which runs the file of the default branch, takes the commit from its event and the files of the plan as an artifact, as text. (4) The default branch is protected, since its workflow files and its code are what (2) and (3) run. Left: anyone who may push a branch can run a workflow with the token of the repository and post a comment that looks like tfbraid's, first paragraph included; the comment is sound against the code of a change and against pull requests from forks, not against someone who can change workflow files. What decides an apply is therefore not the comment but the reviewers of the environment and the trust of the role. The example workflows were written and not run on GitHub |
+| What a job reports about a pull request whose code it ran | A plan is made by running code of the change: its providers, its `external` programs, its modules. Such code, or a process that it leaves behind, can rewrite the report and the comment file after tfbraid wrote them. So the job that speaks for the workflow runs none of that code: `command: comment` of the action takes the two files as text, never runs or sources them and passes nothing of them to a shell or to a command of the runner, reads each up to a bound, and refuses a path with a symbolic link in it, as the file or as a directory on the way, so that a link in what was downloaded cannot make it post a file of the runner. It takes the commit from the workflow (the event of the run of the plan, or the input of an apply), never from the files. It posts only a report of tfbraid for the command that the workflow names whose `head_sha` is exactly that commit, and fails, with both commits in its log, otherwise; a report without a commit is posted with a note that it names none. It writes the first paragraph of the comment itself: the commit, that everything below the line comes from a job that ran the code of that commit, and what to read before approving. The paragraph comes first, has no bracket or HTML that later text could give a meaning to, and a rule that the job writes ends it, so the files can neither remove nor alter it. Its outputs `digest` and `commit` come from a report that passed the check, and its output `report` is the report as it read it, written out again: a file that gives a key twice reads differently in another reader, and no later step is to see another commit than the one that was compared. Only a comment that the token of the job wrote is replaced (`comment-author`, by default `github-actions[bot]`): the marker of a comment is predictable, and in a comment of anyone else the paragraph of the workflow would stand where its author can edit it; the script that comments from the job of a plan follows the same rule. What remains is the approver's reading of the commit: the content of the comment below the line, a second paragraph that imitates the first included, and a provider of the change that lies in its plan, are only as true as the code of that commit lets them be. So whoever approves reads the commit that the first paragraph names, and above all whether the change adds or alters anything that runs at plan time: an `external` data source, a provider, a module. What holds without that: the digest and the commit bind what is applied to what tfbraid plans for that commit in the job of the apply, and a forged digest or commit in a comment makes that apply answer PLAN_CHANGED or apply exactly what the named commit plans to. Where one job plans and comments with a token of its own, the whole comment is from the job that ran the code; the action then reads both files once, right after tfbraid ends, which narrows the moment and does not remove it |
+| Finding out afterwards what was applied and why | Each place has what can be checked against the commit, and none has a value of an attribute. The log of the job has what the engine printed, which is nowhere else, and, before the engine applies anything, what an apply, a rollback, or a repair runs with: the head commit and its tree, the base commit, the digest given and the digest of the plan, the engine and its version, the providers that init selected and the modules that it downloaded; of a module source the user information of its address, its fragment, and its query are left out, but for `ref` where it has the form of a branch, a tag, or a commit. The journal of the transaction has the event `approval_checked` (13.3) for each attempt, stored before anything is applied or nothing is applied: whether a digest was approved or `-auto-approve` was given, the commits, the tree, the plan digest, and the keyed digest of what init fetched. A refusal for content of a commit names the rule and the file in the report (`cfg:file:` key: an override file, a reserved name, a link on the way to the root module or to the directory of a kept state), and the log has the detail (which block, where a link points); a head that is not the ID of a commit is said in the log as it was given, and in the report only as a rule. The comment command logs the commit that it was given and the one that the report names when it refuses. The record of a transaction is never deleted by tfbraid (13.6); docs/usage.md, "Finding out what happened", says how to read it. Left: a command that prints the whole record of one transaction (issue 42); a log of the job lives as long as the CI keeps it. And the limit of all of it: the job that applies writes the journal with its own credentials, and the code of the approved commit runs in that job with the same credentials, as the same user. So the journal and the log are evidence against mistakes and against a job that only plans, whose role cannot write the coordinator; they are not evidence against the approved commit itself, nor against whoever holds the role of the applies |
+| Text of a change passes for a line of tfbraid in the log | Every message of the log is written by one function (`internal/logline`). A message of tfbraid is one line that begins with `tfbraid:` or `tfbraid <command>:`. tfbraid reads all output of an engine through pipes and prints none of it as it comes: what an engine, a program that it started, or git printed reaches the log only inside an error, and every line of an error after the first is written behind a mark of its own, two spaces and a bar, which no message begins with. A name that a change chose (a file, an address, a module and its source, a provider) is an argument of a message and stays on its line: every character that is not printable is written as an escape, which covers line breaks, carriage returns, the escape sequences of a terminal, the line and paragraph separators and the next-line character of Unicode, and the controls of the direction of text; the names of files, modules, sources, and providers are quoted as well, so that it shows where they end. Left: this holds for what goes through tfbraid. Code of the change that runs in the job is a process of the same user and can write to the output of the job by itself |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | Forged reservations | Coordinator prefix writable only by the apply role |
 
@@ -3295,7 +3496,16 @@ in `.tfbraid/config.yaml` lists the paths that every plan needs.
 `tfbraid apply` takes the same options, and `-digest` with the digest that was
 approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
 PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
-continued. `-keep-state directory` names where the state of the transaction is
+continued. With `-digest`, `-head` is the commit that was approved, by its
+full ID (13.2): the report of a plan has it as `head_sha`, with the whole
+apply as `apply_command`, and the comment shows both. Any other head, also
+one that has the form of an ID and that git resolves to another object, is
+answered with `PLAN_CHANGED` before the configuration of the base commit is
+read, the coordinator is opened, or anything is planned: the result is
+`blocked`, exit code 3, and the report has no transaction and no `head_sha`.
+It is a finding and no error of usage, so that an agent gets a code and a
+next action, `reapprove`: take commit and digest from the plan that was
+approved. `-keep-state directory` names where the state of the transaction is
 kept if the backend refuses it (13.7); without it and without `keep_state` in
 the file, nothing is kept. `tfbraid land` takes a transaction or `-pr`, and runs in the root
 module at the base branch after the merge. It records the commit that is
@@ -3322,7 +3532,9 @@ branch. It takes `-dir`, `-engine`, `-coordinator`, `-input`, `-actor`,
 `-wait`, `-keep-state`, `-json`, and `-markdown` like an apply, `-digest` or `-auto-approve`
 for the plan of the rollback, and `-accept-loss address`, once for each lossy
 write that may be undone. It has no `-head` and no `-pr`: the change is the
-transaction.
+transaction. So it has no commit that a digest would have to be given with:
+what it plans follows from the base branch and from the commits that the
+transaction recorded (13.2).
 
 `tfbraid reconcile` (13.9) runs in the initialized root module and compares the
 commit `-base`, by default `HEAD`: run it in a checkout of the base branch. It
@@ -3399,7 +3611,11 @@ that transaction is QUARANTINED. Approving a new digest or applying the pull
 request again does not help in any of them, so the code is not
 `PLAN_CHANGED`.
 
-A finding blocks or does not (`blocking`). `DRIFT_IN_RANGE` is both: a note on
+A finding blocks or does not (`blocking`). `OPAQUE_EFFECT` is both: the
+conflict of two changes that run what no plan shows (13.4), and a note on a
+plan, and on an apply that ends with `PLAN_CHANGED`, that the change runs
+such code at the addresses listed, so that whoever approves the plan reads
+the commit (13.2). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
 changed and the plan was made from what they are; and the reason of a `blocked`
 plan, when they kept changing while it was made (13.1 step 5). An object that
@@ -3416,7 +3632,8 @@ applied while the base branch still has the change (13.8).
 
 Every command but `export` takes `--json` and prints one report following
 [spec/report.schema.json](spec/report.schema.json)
-(examples: [blocked](spec/examples/blocked.json),
+(examples: [a plan to approve](spec/examples/plan.json),
+[blocked](spec/examples/blocked.json),
 [a stale base](spec/examples/stale-base.json),
 [a merged pull request](spec/examples/merged-not-applied.json),
 [reconcile](spec/examples/reconcile.json),
@@ -3424,7 +3641,8 @@ Every command but `export` takes `--json` and prints one report following
 [rollback](spec/examples/rollback.json)). A blocked report names the
 conflicting keys, the transaction holding them, and ordered next actions. For
 `split` it lists the addresses to move out, so that an agent can ship the rest
-now. A conflict on a real object names the addresses whose writes claim the
+now. A message is tfbraid's own wording: what an engine printed, and the
+names of a change, are not in it (13.10). A conflict on a real object names the addresses whose writes claim the
 object, and is reported only where it is not the conflict on one of those
 addresses over again (13.5).
 
@@ -3492,11 +3710,32 @@ from the base commit like the rest of it; for `recover` see 13.7. The GitHub
 Action has the input `inputs`, one path on each line, which it passes on as
 `-input` options to `plan` and `apply`.
 
+**The GitHub Action and an approval.** For `apply` with `digest`, the action
+requires the input `head` as the full ID of a commit and passes it on; it
+puts nothing in its place, neither what is checked out nor the head of the
+pull request as the event has it, which are the commit of now. `plan` gives
+the commit that it planned as the output `commit`, beside `digest`. The
+action has no token unless the input `github-token` gives it one: `plan`,
+`apply`, and `land` then post nothing, and the report and the comment are
+the files of the outputs `report` and `comment-file`. `command: comment`
+posts them from a job that runs no code of the change, with the inputs
+`about`, `report-file`, `comment-file`, `head`, `pr`, `comment-author`, and
+`github-token`; it needs `jq` and `gh` and neither tfbraid nor an engine. Its
+outputs are those of the report, and its output `report` is a copy of the
+report as it read it. `comment-author` is the login that the token writes
+as, by default `github-actions[bot]`: with or without a job of its own for
+the comment, only a comment of that author is replaced. With a token for `plan`, `apply`, or `land` the job
+that ran tfbraid posts the comment itself, as before; tfbraid does not
+inherit the token, and with `comment: "false"` the step is given none. What
+each form does and does not protect is in 13.10.
+
 **`keep_state`** is a directory, and has no default and no variable: a state
 on disk is not encrypted, so one is kept only where someone said so (13.10).
 `-keep-state` wins over the file. A relative path of the option is relative to
 where the command runs, like any path of an option; a relative path of the
-file is relative to the root module, like `inputs`. An empty value, a value
+file is relative to the root module, like `inputs`. Both are then places in
+the work tree, which no link of the checkout may lead to (13.7): a whole
+path outside the work tree is the better place. An empty value, a value
 that is not text, and a path that begins with `~`, which nothing would
 replace by a home directory, are errors of the file. Like the rest of the
 file it is read from the base commit, by `apply` and `rollback`: a pull
@@ -3586,6 +3825,7 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/state` | merge of written instances, digests of instances; pure | nothing |
 | `internal/tx` | orchestration of 3.0: git, private workspaces, plan digest, record of writes, commit loop, recover, reconcile, rollback | the above |
 | `internal/report` | JSON report, PR comment | — |
+| `internal/logline` | the lines of the log on standard error: one line for a message, a mark before what is passed on, escapes for what a name could break a line with (13.10); pure | nothing |
 | `internal/metrics` | the rates of 13.9 from the log, as JSON and for Prometheus; pure | coord, registry |
 | `internal/verify` | policy file; the real keys of one planned write (13.5, layer 1); the import ID of a type (13.4); pure | footprint |
 | `action.yml`, `action/` | the GitHub Action | the binary |

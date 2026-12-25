@@ -332,3 +332,23 @@ func TestCheckInput(t *testing.T) {
 		}
 	}
 }
+
+func TestReservedName(t *testing.T) {
+	for _, name := range []string{
+		".terraform", "terraform.tfstate", "terraform.tfstate.backup", "terraform.tfstate.d",
+		".terraform.tfstate.lock.info", "errored.tfstate", "tfbraid_override.tf", "tfbraid_override.tofu", "tfbraid_override.tf.json",
+		"tfbraid_override.tofu.json", "TERRAFORM.TFSTATE", ".Terraform", "Tfbraid_Override.tf",
+	} {
+		if !ReservedName(name) {
+			t.Errorf("%s is a name of the private workspace", name)
+		}
+	}
+	for _, name := range []string{
+		"main.tf", ".terraform.lock.hcl", ".terraform-version", "terraform.tfvars", "terraform.tfstate.tfvars", "override.tf", "tfbraid.tf",
+		"tfbraid_override", "state.tf", ".tfbraid",
+	} {
+		if ReservedName(name) {
+			t.Errorf("%s is refused", name)
+		}
+	}
+}

@@ -315,7 +315,8 @@ func TestApplyNeedsTheApprovedPlan(t *testing.T) {
 	if rep.Result != report.Blocked || rep.Findings[0].Code != "PLAN_CHANGED" || rep.Transaction.PlanDigest != planned.Transaction.PlanDigest {
 		t.Fatalf("%+v", rep)
 	}
-	opt.Digest = "sha256:" + strings.Repeat("0", 64)
+	// An approval names the commit that was planned, with the digest.
+	opt.Head, opt.Digest = planned.HeadSHA, "sha256:"+strings.Repeat("0", 64)
 	if rep := f.apply(opt); rep.Result != report.Blocked {
 		t.Fatalf("%+v", rep)
 	}
@@ -551,11 +552,13 @@ func TestApplyPartialAndRetry(t *testing.T) {
 	}
 	// The journal has what the engine reported, between the two events that
 	// say where the journal of this attempt begins and that it is complete.
+	// What the attempt was approved for follows the first of them.
 	events, err := f.c.Events(ctx, rep.Transaction.ID)
-	if err != nil || len(events) != 6 || events[2].Type != "apply_complete" || events[2].IDKey != "id" || events[4].Type != "apply_errored" {
+	if err != nil || len(events) != 7 || events[1].Type != "approval_checked" || events[1].Address != "" ||
+		events[3].Type != "apply_complete" || events[3].IDKey != "id" || events[5].Type != "apply_errored" {
 		t.Fatalf("journal: %+v, %v", events, err)
 	}
-	if b, e := events[0], events[5]; b.Type != "journal_begun" || e.Type != "journal_complete" || b.Address != "" || e.Address != "" ||
+	if b, e := events[0], events[6]; b.Type != "journal_begun" || e.Type != "journal_complete" || b.Address != "" || e.Address != "" ||
 		b.IDKey != "epoch" || b.IDValue != "1" || e.IDKey != "epoch" || e.IDValue != "1" {
 		t.Errorf("journal: %+v", events)
 	}
@@ -796,11 +799,15 @@ func TestApplyKeepsNoStateWhenThePushIsRefused(t *testing.T) {
 		!reflect.DeepEqual(fd.NextActions, []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", id}}}) {
 		t.Errorf("%+v", fd)
 	}
-	for _, part := range []string{"The changes are applied", "the shared state was not written", "the backend does not answer",
+	for _, part := range []string{"The changes are applied", "the shared state was not written", "in the log of this run",
 		"Nothing of the state of this transaction was kept on disk", "tfbraid recover " + id + " brings the shared state up to date", "lease"} {
 		if !strings.Contains(fd.Message, part) {
 			t.Errorf("the message lacks %q: %s", part, fd.Message)
 		}
+	}
+	// What the engine said is for the log of the run, and in no report.
+	if strings.Contains(fd.Message, "the backend does not answer") {
+		t.Errorf("the message has what the engine printed: %s", fd.Message)
 	}
 	if got := f.state(); got != before || f.status(id) != registry.Applied {
 		t.Errorf("status %s, state %s", f.status(id), got)

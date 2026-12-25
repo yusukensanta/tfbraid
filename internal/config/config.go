@@ -198,10 +198,25 @@ func CheckCoordinator(where string) error {
 	return fmt.Errorf("%q: want s3://bucket/prefix or sqlite:path", where)
 }
 
-// reservedInputs are the names that a private workspace makes itself in the
-// root module (DESIGN.md 13.7): an input must not bring the real backend or
-// another state with it.
-var reservedInputs = []string{".terraform", "terraform.tfstate", "terraform.tfstate.backup", "terraform.tfstate.d", "tfbraid_override.tf"}
+// ReservedName reports whether a private workspace makes an entry of this
+// name itself in its root module (DESIGN.md 13.7): the directory of the
+// engine, the state with its backup, its lock, and the directory of the
+// workspaces, a state that the engine could not store, and the override file
+// of tfbraid in every form that an engine reads (.tf, .tofu, and the two of
+// JSON). Neither a commit nor an input may put anything there: it would bring
+// the real backend or another state with it, and a link there would send what
+// is written to where it points.
+//
+// Letters count whatever their case: on a file system that does not tell the
+// cases apart, Terraform.tfstate is the state file.
+func ReservedName(name string) bool {
+	name = strings.ToLower(name)
+	return slices.Contains(reservedNames, name) || strings.HasPrefix(name, "tfbraid_override.")
+}
+
+var reservedNames = []string{
+	".terraform", "terraform.tfstate", "terraform.tfstate.backup", "terraform.tfstate.d", ".terraform.tfstate.lock.info", "errored.tfstate",
+}
 
 // CheckInput says why a path cannot name an input, as far as its form tells:
 // it must be relative to the root module, stay inside it, and not be a name
@@ -211,7 +226,7 @@ func CheckInput(given string) error {
 	switch {
 	case !filepath.IsLocal(given) || first == ".":
 		return fmt.Errorf("input %q: want the path of a file or directory inside the root module, relative to it", given)
-	case slices.Contains(reservedInputs, first):
+	case ReservedName(first):
 		return fmt.Errorf("input %q: tfbraid makes %s itself in a private workspace", given, first)
 	}
 	return nil

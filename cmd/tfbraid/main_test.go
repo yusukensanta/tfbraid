@@ -206,15 +206,64 @@ git commit -q -a -m change`)
 		return stdout.String()
 	}
 	var planned struct {
+		HeadSHA     string `json:"head_sha"`
 		Transaction struct {
 			PlanDigest string `json:"plan_digest"`
 		}
+		ApplyCommand []string `json:"apply_command"`
 	}
-	if err := json.Unmarshal([]byte(tfbraid(exitOK, "plan", "-dir", dir, "-base", "main", "-json")), &planned); err != nil {
+	if err := json.Unmarshal([]byte(tfbraid(exitOK, "plan", "-dir", dir, "-base", "main", "-json", "-markdown", comment)), &planned); err != nil {
 		t.Fatal(err)
 	}
-	tfbraid(3, "apply", "-dir", dir, "-base", "main", "-digest", "sha256:"+strings.Repeat("0", 64), "-pr", "o/r#1")
-	if got := tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-digest", planned.Transaction.PlanDigest, "-pr", "o/r#1", "-actor", "agent:test"); !strings.Contains(got, "is COMMITTED") {
+	// The plan says what an approval of it is: the commit and the digest, in
+	// the report and in the comment, as the apply takes them.
+	approval := []string{"tfbraid", "apply", "-head", planned.HeadSHA, "-digest", planned.Transaction.PlanDigest}
+	if len(planned.HeadSHA) != 40 || !slices.Equal(planned.ApplyCommand, approval) {
+		t.Errorf("the plan names commit %q and the apply %v", planned.HeadSHA, planned.ApplyCommand)
+	}
+	if md, err := os.ReadFile(comment); err != nil || !strings.Contains(string(md), "Commit of the change: `"+planned.HeadSHA+"`") ||
+		!strings.Contains(string(md), "```\n"+strings.Join(approval, " ")+"\n```") {
+		t.Errorf("comment: %v\n%s", err, md)
+	}
+	tfbraid(3, "apply", "-dir", dir, "-base", "main", "-head", planned.HeadSHA, "-digest", "sha256:"+strings.Repeat("0", 64), "-pr", "o/r#1")
+	// With a digest, a name in place of the commit is refused before anything
+	// is planned: HEAD, which is the default, a branch, and a short ID.
+	for _, head := range [][]string{nil, {"-head", "pr"}, {"-head", planned.HeadSHA[:12]}} {
+		args := append([]string{"apply", "-dir", dir, "-base", "main", "-digest", planned.Transaction.PlanDigest, "-pr", "o/r#1", "-json"}, head...)
+		var refused struct {
+			Result      string
+			HeadSHA     string `json:"head_sha"`
+			Transaction *struct{}
+			Findings    []struct {
+				Code        string
+				NextActions []struct {
+					Action  string
+					Command []string
+				} `json:"next_actions"`
+			}
+		}
+		if err := json.Unmarshal([]byte(tfbraid(3, args...)), &refused); err != nil || refused.Result != "blocked" || refused.Transaction != nil ||
+			refused.HeadSHA != "" || len(refused.Findings) != 1 || refused.Findings[0].Code != "PLAN_CHANGED" ||
+			refused.Findings[0].NextActions[0].Action != "reapprove" || len(refused.Findings[0].NextActions[0].Command) != 0 {
+			t.Errorf("apply %v: %v\n%s", head, err, stdout.String())
+		}
+		if strings.Contains(stderr.String(), "planning") {
+			t.Errorf("apply %v planned:\n%s", head, stderr.String())
+		}
+	}
+	// The refusal comes before the coordinator is opened: a place that does
+	// not exist yet is not made, and no key is asked of it.
+	fresh := filepath.Join(t.TempDir(), "fresh.db")
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(context.Background(), []string{"apply", "-dir", dir, "-base", "main", "-head", "pr", "-digest", planned.Transaction.PlanDigest,
+		"-pr", "o/r#1", "-coordinator", "sqlite:" + fresh}, &stdout, &stderr); code != 3 || !strings.Contains(stdout.String(), "PLAN_CHANGED") {
+		t.Errorf("exit code %d\n%s%s", code, stdout.String(), stderr.String())
+	}
+	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
+		t.Errorf("the coordinator was opened for an apply that was refused for its head: %v", err)
+	}
+	if got := tfbraid(exitOK, append(planned.ApplyCommand[1:], "-dir", dir, "-base", "main", "-pr", "o/r#1", "-actor", "agent:test")...); !strings.Contains(got, "is COMMITTED") {
 		t.Errorf("apply: %s", got)
 	}
 	if got := tfbraid(exitOK, "status"); !strings.Contains(got, "| COMMITTED | `o/r#1` | `agent:test` |") {
@@ -307,7 +356,7 @@ git commit -q -a -m change`)
 		!strings.Contains(stderr.String(), "the change is in the base branch already, and transaction") {
 		t.Errorf("stdout = %s\nstderr = %s", got, stderr.String())
 	}
-	if got := tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-pr", "o/r#1", "-digest", planned.Transaction.PlanDigest); !strings.Contains(got, "No changes to apply.") {
+	if got := tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-pr", "o/r#1", "-head", planned.HeadSHA, "-digest", planned.Transaction.PlanDigest); !strings.Contains(got, "No changes to apply.") {
 		t.Errorf("apply of what is applied and merged: %s", got)
 	}
 	// Without the pull request and without a coordinator, tfbraid knows of no
@@ -401,10 +450,14 @@ echo 'engine: `+other+`' > .tfbraid/config.yaml`)
 		}
 		return stdout.String()
 	}
+	// approved is the commit that a plan was made of. An approval names it
+	// with the digest.
+	approved := ""
 	digest := func(report string) string {
 		t.Helper()
 		var planned struct {
 			Result      string
+			HeadSHA     string `json:"head_sha"`
 			Transaction struct {
 				PlanDigest string `json:"plan_digest"`
 			}
@@ -412,7 +465,16 @@ echo 'engine: `+other+`' > .tfbraid/config.yaml`)
 		if err := json.Unmarshal([]byte(report), &planned); err != nil || planned.Result != "ok" || planned.Transaction.PlanDigest == "" {
 			t.Fatalf("%v\n%s", err, report)
 		}
+		approved = planned.HeadSHA
 		return planned.Transaction.PlanDigest
+	}
+	commitOf := func(ref string) string {
+		t.Helper()
+		out, err := exec.Command("git", "-C", dir, "rev-parse", "--verify", ref+"^{commit}").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(out))
 	}
 
 	// The security property with a real plan: the change that names another
@@ -447,7 +509,7 @@ echo 'engine: `+other+`' > .tfbraid/config.yaml`)
 		{"an option says no against the file", "allowed", "pr", "-allow-untested-engine=false", 5},
 		{"the change cannot allow it for itself", "main", "settings", "", 5},
 	} {
-		args := []string{"apply", "-dir", dir, "-base", tt.base, "-head", tt.head, "-engine", future, "-pr", "o/r#9",
+		args := []string{"apply", "-dir", dir, "-base", tt.base, "-head", commitOf(tt.head), "-engine", future, "-pr", "o/r#9",
 			"-digest", "sha256:" + strings.Repeat("0", 64)}
 		if tt.option != "" {
 			args = append(args, tt.option)
@@ -461,8 +523,8 @@ echo 'engine: `+other+`' > .tfbraid/config.yaml`)
 		t.Errorf("status: %s", got)
 	}
 
-	approved := digest(tfbraid(exitOK, "plan", "-dir", dir, "-base", "main", "-json"))
-	if got := tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-digest", approved, "-pr", "o/r#1"); !strings.Contains(got, "is COMMITTED") {
+	plan := digest(tfbraid(exitOK, "plan", "-dir", dir, "-base", "main", "-json"))
+	if got := tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-head", approved, "-digest", plan, "-pr", "o/r#1"); !strings.Contains(got, "is COMMITTED") {
 		t.Errorf("apply: %s", got)
 	}
 	if got := tfbraid(exitOK, "status", "-dir", dir); !strings.Contains(got, "| COMMITTED | `o/r#1` |") {

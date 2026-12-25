@@ -4,16 +4,15 @@ package tx
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/big"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,6 +25,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/verify"
@@ -73,6 +73,9 @@ type PlanOptions struct {
 	// configuration with the change (DESIGN.md 13.8). The check that the base
 	// branch is as new as the log goes by this commit (13.1).
 	branch baseBranch
+	// exactHead says that Head is the approval of one commit, and has to be
+	// the ID that git resolves it to (ApplyOptions.RefuseHead).
+	exactHead bool
 	// repair are the addresses that reconcile applies the base branch to
 	// (DESIGN.md 13.9, step 4). Base and Head are then the same commit, and
 	// the plans of both change these addresses alike: they belong to the
@@ -107,10 +110,13 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	case err != nil:
 		return rep, fmt.Errorf("read the coordinator: %w", err)
 	default:
-		tx.PlanDigest = planDigest(key, p.found.Writes)
+		tx.PlanDigest = planDigest(key, p.found.Writes, p.bound)
 		rep.Transaction = &report.Transaction{
 			ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", PRRef: tx.PRRef, BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
 		}
+		// What an approval of this plan is passed on as: the digest, and the
+		// commit that it is the digest of.
+		rep.ApplyCommand = []string{"tfbraid", "apply", "-head", rep.HeadSHA, "-digest", tx.PlanDigest}
 	}
 	reg, _, err := opt.Coordinator.Load(ctx)
 	if err != nil {
@@ -170,9 +176,12 @@ func (opt PlanOptions) now() time.Time {
 	return time.Now()
 }
 
+// A message is one line that begins with "tfbraid: ". What an engine printed
+// comes in an error, and its lines follow behind a mark of their own; a name
+// that a change chose stays on the line (package logline).
 func (opt PlanOptions) logf(format string, args ...any) {
 	if opt.Log != nil {
-		fmt.Fprintf(opt.Log, "tfbraid: "+format+"\n", args...)
+		logline.Printf(opt.Log, "tfbraid: ", format, args...)
 	}
 }
 
@@ -207,6 +216,13 @@ type prepared struct {
 	// else empty. Nothing is left of that plan, and an apply that is given
 	// its digest is not told that the plan has changed.
 	appliedDigest string
+	// bound is what the digest of the plan covers beside its writes.
+	bound bound
+	// headTree is the tree of the commit that is planned as the head, and
+	// fetchedBy what init fetched for its workspace, by name: for the record
+	// of what an apply ran with (approval), whatever the digest covers.
+	headTree  string
+	fetchedBy fetchedSet
 }
 
 // attemptOf names one attempt of a transaction: the epoch grows with each.
@@ -284,6 +300,24 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	if rep.HeadSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Head+"^{commit}"); err != nil {
 		return p, err
+	}
+	if opt.exactHead && rep.HeadSHA != opt.Head {
+		// This is the resolution that the plan is made of, so it is the one
+		// that has to give the approved ID: a tag of the name of an ID can
+		// have appeared since the apply was let in. Nothing of the commit
+		// was read yet, and the report does not name it.
+		logf("the head of an apply with -digest has to be the ID of a commit, and git resolves %s to another object, the commit %s", opt.Head, rep.HeadSHA)
+		rep.Result, rep.BaseSHA, rep.HeadSHA, rep.Findings = report.Blocked, "", "", []report.Finding{unnamedCommit()}
+		return p, nil
+	}
+	// The content that an approval of this plan is an approval of (13.2).
+	// Where the head is the base branch itself, or a commit that tfbraid made
+	// from it, the base branch is what is trusted, and nothing is bound.
+	if p.headTree, err = git(ctx, repo, "rev-parse", "--verify", rep.HeadSHA+"^{tree}"); err != nil {
+		return p, err
+	}
+	if opt.comparesAChange(command) {
+		p.bound.tree = p.headTree
 	}
 	// Before anything is made of the base commit: on one from before a
 	// landing, the merge, the footprint, and the plan are all of a
@@ -390,16 +424,17 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 				return err
 			}
 			root := filepath.Join(checkout, rootDir)
-			if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) && side.name == "base" {
+			// Before anything but the commit is written there.
+			if err := stagedRoot(checkout, rootDir); errors.Is(err, fs.ErrNotExist) && side.name == "base" {
 				return nil // the change adds this root module
+			} else if err != nil {
+				return fmt.Errorf("%s: %w", side.name, err)
 			}
 			if err := copyInputs(staged, root, inputs); err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
 			}
-			if why, err := discover.Unsupported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
+			if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
-			} else if why != "" {
-				return unsupported(why)
 			}
 			dir, err := private(gctx, opt.Engine, root, workspace, state)
 			if err != nil {
@@ -407,6 +442,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			}
 			if side.name == "head" {
 				head = dir
+				// What init has just fetched is what the plans and the apply
+				// run with: nothing is fetched again in this workspace.
+				if p.fetchedBy, err = fetchedBy(root); err != nil {
+					return fmt.Errorf("%s: %w", side.name, err)
+				}
+				p.bound.fetched = p.fetchedBy.digest
 			} else {
 				base = dir
 			}
@@ -414,7 +455,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 				return fmt.Errorf("%s: %w", side.name, err)
 			}
 			if file := lfsPointerRead(checkout, *side.config); file != "" {
-				return unsupported("the file " + file + ", which Git LFS keeps: a plan would read its pointer in place of its content")
+				return unsupported{file: file, what: "a file that Git LFS keeps: a plan would read its pointer in place of its content"}
 			}
 			logf("planning %s", side.name)
 			*side.plan, err = planAndShow(gctx, dir, filepath.Join(tmp, side.name+".plan"), engine.PlanOptions{})
@@ -426,10 +467,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	var feature unsupported
 	if err := g.Wait(); errors.As(err, &feature) {
-		rep.Result = report.Unsupported
-		rep.Findings = []report.Finding{{
-			Code: "UNSUPPORTED", Blocking: true, Message: "The configuration uses " + string(feature) + ", which tfbraid does not support.",
-		}}
+		// The report has the rule and the file; the log has the rest.
+		logf("%s", feature.logLine())
+		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 		return p, nil
 	} else if err != nil {
 		return p, err
@@ -483,6 +523,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		rep.Footprint = append(rep.Footprint, report.Key{Key: string(c.Key), Mode: string(c.Mode), Reason: c.Reason})
 	}
 	rep.Findings = append(rep.Findings, unfitRules(found.Unfit)...)
+	if command == "plan" && len(found.Opaque) > 0 {
+		// For whoever approves this plan. The report of an apply that was
+		// approved does not repeat it; one that is not approved does (Apply).
+		rep.Findings = append(rep.Findings, opaqueNote(found.Opaque))
+	}
 	if len(read) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
@@ -638,27 +683,28 @@ func pullState(ctx context.Context, shared *engine.Dir) ([]byte, error) {
 	return data, err
 }
 
-// unsupported is the error of a configuration that tfbraid cannot work with.
-type unsupported string
-
-func (u unsupported) Error() string { return "not supported: " + string(u) }
-
 // statePath returns where the local backend of a private workspace keeps the
 // state.
 func statePath(root, workspace string) string {
-	if workspace != "default" {
-		return filepath.Join(root, "terraform.tfstate.d", workspace, "terraform.tfstate")
-	}
-	return filepath.Join(root, "terraform.tfstate")
+	return filepath.Join(root, filepath.FromSlash(stateName(workspace)))
 }
 
 // private makes root a private workspace: the configuration as it is, but with
 // a local backend that starts from the given state (DESIGN.md 13.7). Inputs
 // outside git must be in root already: init and the plans read them.
+//
+// root is the root module of a checkout that stagedRoot and supported have
+// passed. What is written here is written as new files below root, never
+// through a link and never over something that is there; and no engine runs
+// anything but init before the backend is known to be the one written here.
 func private(ctx context.Context, binary, root, workspace string, state []byte) (*engine.Dir, error) {
-	override := "terraform {\n  backend \"local\" {}\n}\n"
-	if err := os.WriteFile(filepath.Join(root, "tfbraid_override.tf"), []byte(override), 0o600); err != nil {
+	files, err := os.OpenRoot(root)
+	if err != nil {
 		return nil, err
+	}
+	defer files.Close()
+	if err := writeNew(files, overrideFile, []byte(override)); err != nil {
+		return nil, fmt.Errorf("give the private workspace its backend: %w", err)
 	}
 	// Init first, and without the workspace: it would try to migrate a state
 	// that is already there.
@@ -669,16 +715,20 @@ func private(ctx context.Context, binary, root, workspace string, state []byte) 
 	if err := dir.Init(ctx); err != nil {
 		return nil, err
 	}
-	stateDir := root
+	if err := ownBackend(files); err != nil {
+		return nil, err
+	}
 	if workspace != "default" {
-		stateDir = filepath.Join(root, "terraform.tfstate.d", workspace)
-		if err := os.MkdirAll(stateDir, 0o700); err != nil {
-			return nil, err
+		// New, like the state: init makes neither directory.
+		for _, name := range []string{stateDir, path.Dir(stateName(workspace))} {
+			if err := files.Mkdir(name, 0o700); err != nil {
+				return nil, fmt.Errorf("give the private workspace its state: %w", err)
+			}
 		}
 	}
 	if len(state) > 0 {
-		if err := os.WriteFile(filepath.Join(stateDir, "terraform.tfstate"), state, 0o600); err != nil {
-			return nil, err
+		if err := writeNew(files, stateName(workspace), state); err != nil {
+			return nil, fmt.Errorf("give the private workspace its state: %w", err)
 		}
 	}
 	return dir.With("TF_WORKSPACE=" + workspace), nil
@@ -703,19 +753,6 @@ func rollbackClass(policy *verify.Policy, w discover.Write) string {
 	}
 	rule, _ := policy.Rule(w.Type)
 	return string(rule.RollbackClass(w.Action, w.Changed))
-}
-
-// planDigest identifies what a plan would do, so that an approval can be bound
-// to it. Values enter through a keyed digest: without the key, nobody can test
-// a guess of a secret against a published digest (DESIGN.md 13.2, 13.10).
-func planDigest(key []byte, writes []discover.Write) string {
-	sum := sha256.New()
-	for _, w := range writes {
-		values := hmac.New(sha256.New, key)
-		json.NewEncoder(values).Encode([]any{w.Change.After, w.Change.AfterUnknown})
-		json.NewEncoder(sum).Encode([]any{w.Address, w.Deposed, w.Action, w.Changed, hex.EncodeToString(values.Sum(nil))})
-	}
-	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
 }
 
 // newID returns a ULID: 48 bits of time and 80 random bits, so that IDs sort by

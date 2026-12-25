@@ -746,6 +746,82 @@ on amd64 and for the image; the notes are `docs/releases/v0.2.4.md`.
 Not checked: what the lines above leave out, as for the releases before; and
 the list under "The checks before v0.2.4".
 
+## The checks before v0.2.5
+
+25 and 26 December 2026. A security release: an audit of v0.2.4 by a reader
+who did not write the code named five things, each with a way to show it. The
+notes of the release say what they are.
+
+**Shown first, then fixed.** Each of the five was run on the code of v0.2.4
+with OpenTofu 1.13.11 before it was changed: a later commit that changes only
+a script, or only the command of a provisioner, applied under the approved
+digest, and the changed code ran; an override file with a backend block ended
+with the shared state written directly (every form but `override.tf` with
+OpenTofu; with Terraform 1.6.6 the forms that it reads); a link named like the
+state file left a copy of the state outside; the token of the action was in
+the environment of tfbraid for every command; the report and the comment
+carried what a failing provisioner printed, and a command's mention and image
+as markup.
+
+**Attacked three times after the fixes**, by another reader who was given the
+tree and the diff and told to break them, with an engine. What that found, and
+what was done:
+- the token could still be read by code of the pull request from the
+  environment of the parent process: nothing inside one job closes that, so
+  the action takes no token by default, and a command of its own posts the
+  comment from a workflow that runs no code of the pull request;
+- the rule for a commit ID looked at the form alone (a tag named with 64
+  digits passed in a repository of SHA-1): what git resolves must now equal
+  what was given. A tag of that name, the ID of an annotated tag, a trailing
+  space or line break, a replaced commit or tree, and a branch named like the
+  ID were then tried: each is refused, or the approved commit runs;
+- the directory of a kept state was reached through a link: refused before
+  the plan and written through a handle. A link made by a provisioner during
+  the apply, and a directory swapped for a link, wrote nothing outside;
+- the comment command edited the newest comment of anyone that began with its
+  marker: it now takes only a comment of its own author;
+- a file name with a line break, a module source with a line separator, and
+  a provisioner that prints a line of its own could write lines into the log
+  that looked like tfbraid's: names are kept on their line and escaped, and
+  what an engine printed stands behind a bar;
+- a password with an `@` in it left its tail in the log;
+- nine forms of an override file were tried through the static check and the
+  check after init, with OpenTofu 1.13.11, Terraform 1.6.6 and 1.17.3: none
+  reached another backend;
+- no way was found for what an engine printed to reach a report.
+
+Rules that the reader broke in a copy without a test noticing in the first
+two rounds, 16 in all, each have a test now that fails with the rule broken.
+Three small ones of the last round have none: a comment whose body is null,
+the error line of `export`, and the quotes around a file name in the log,
+which stays on one line without them.
+
+The last round ended with nothing that stops the release: every attack that
+had worked was tried again and failed, and the new parts held.
+
+**The whole flow.** `E2E_FULL=1 e2e/aws.sh` against moto on the final code,
+with OpenTofu 1.13.11 and Terraform 1.17.3: every step passed, the apply by
+digest and commit among them. Engine suites of `internal/tx`, `cmd/tfbraid`,
+and `internal/engine`: OpenTofu 1.13.11 and Terraform 1.6.6. `verify.yml` on
+the branch and on the commit of the release, as for every release.
+
+Not checked:
+- **The example workflows of docs/usage.md were not run on GitHub.** They were
+  written from what is known of GitHub Actions and pass a linter. What they
+  rest on is listed there: that a `pull_request` run takes its workflow file
+  from the pull request, that `workflow_run` runs the file of the default
+  branch and gives the head commit of the pull request, what an environment's
+  rules stop, the forms of the subject of a token, that the token of a job
+  writes as `github-actions[bot]`, and the inputs of the artifact actions.
+- The comment command against GitHub itself: it was run against a stand-in
+  for `gh`.
+- That part of the digest that covers what init fetched, with a module from a
+  registry or an archive: it was tried with a module from a git repository on
+  the same machine, and with the providers of the end-to-end test.
+- A repository of SHA-256, beyond the rule for the commit ID; git older than
+  2.41; macOS and Windows at run time.
+- Anything of this on a real cloud account.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform

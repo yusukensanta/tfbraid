@@ -66,3 +66,8 @@ a change that has landed is refused: fetch and run it again.
   with:
     command: plan
 ```
+
+The job that plans writes the report and the comment as files and holds no
+token; a second workflow, which runs no code of the pull request, posts the
+comment. [docs/usage.md](docs/usage.md) has the workflows, and says whom each
+can trust and what an approval of a plan means.

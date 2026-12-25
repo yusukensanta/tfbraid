@@ -2,6 +2,7 @@ package tx
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -268,4 +269,44 @@ esac
 			t.Errorf("%s empty reads: the state was read %s times, want %s", tt.empty, reads, tt.reads)
 		}
 	}
+}
+
+// How a change is merged into its base is not for the change to say. Git
+// reads the attributes of a merge from the work tree, which in the job of an
+// apply is the checkout of the change: with merge=union there, lines that
+// both sides changed would be put together without a word, where the merge
+// has a conflict. The attributes of the base commit are the ones that count.
+func TestMergeTakesItsAttributesFromTheBase(t *testing.T) {
+	repo := gitRepo(t, `
+printf 'a\nb\nc\n' > main.tf; git add -A; git commit -q -m base
+git checkout -q -b pr
+printf 'a\nof the change\nc\n' > main.tf; echo '*.tf merge=union' > .gitattributes; git add -A; git commit -q -m change
+git checkout -q main
+printf 'a\nof the base\nc\n' > main.tf; git commit -q -a -m base
+git checkout -q --detach pr
+`)
+	if version := gitScript(t, repo, "git version"); !attrSourceKnown(version) {
+		t.Skipf("%s does not know GIT_ATTR_SOURCE", version)
+	}
+	if _, err := mergedTree(ctx, repo, "main", "pr"); !errors.Is(err, errMergeConflict) {
+		t.Errorf("the merge of a change that sets merge=union for itself: %v, want a conflict", err)
+	}
+	if _, conflicts, err := mergeOnto(ctx, repo, "main", "main~1", "pr"); err != nil || len(conflicts) != 1 {
+		t.Errorf("the same change put onto the base: conflicts %v, %v", conflicts, err)
+	}
+	// The base can say so, for itself and for what is merged into it.
+	gitScript(t, repo, "git checkout -q main; echo '*.tf merge=union' > .gitattributes; git add -A; git commit -q -m union; git checkout -q --detach pr")
+	if tree, err := mergedTree(ctx, repo, "main", "pr"); err != nil || tree == "" {
+		t.Errorf("the merge by the attributes of the base: %q, %v", tree, err)
+	}
+}
+
+// attrSourceKnown reports whether a git of this version reads its attributes
+// from GIT_ATTR_SOURCE: 2.41 and newer.
+func attrSourceKnown(version string) bool {
+	var major, minor int
+	if _, err := fmt.Sscanf(version, "git version %d.%d", &major, &minor); err != nil {
+		return false
+	}
+	return major > 2 || major == 2 && minor >= 41
 }

@@ -156,7 +156,6 @@ jobs:
           base: main
           head: pr
           pr: example/demo#1
-          comment: "false"
       - id: refused
         uses: ./
         continue-on-error: true
@@ -164,9 +163,9 @@ jobs:
           command: apply
           working-directory: ${{ runner.temp }}/demo
           base: main
-          head: pr
+          # With a digest, the commit that was planned and nothing that can move.
+          head: ${{ steps.plan.outputs.commit }}
           pr: example/demo#1
-          comment: "false"
           digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
           # By name, as the file has it: the wrapper is in the way here, too.
           engine: terraform
@@ -176,9 +175,8 @@ jobs:
           command: apply
           working-directory: ${{ runner.temp }}/demo
           base: main
-          head: pr
+          head: ${{ steps.plan.outputs.commit }}
           pr: example/demo#1
-          comment: "false"
           digest: ${{ steps.plan.outputs.digest }}
       - name: Merge
         env:
@@ -193,7 +191,6 @@ jobs:
           command: land
           working-directory: ${{ runner.temp }}/demo
           pr: example/demo#1
-          comment: "false"
       - id: status
         uses: ./
         with:
@@ -250,6 +247,34 @@ jobs:
           test "$(jq -c '.kinds.change | [.outcomes.plan_changed, .outcomes.committed, .not_reconciled]' "$EXPORT_REPORT")" = '[1,1,0]'
           grep '^| Conflict rate: .* | 50% | 1/2 |$' "$EXPORT_SUMMARY"
           cd "$RUNNER_TEMP/demo" && terraform plan -detailed-exitcode -input=false
+      # The command comment, as docs/usage.md uses it in a job of its own, here
+      # with a stand-in for gh: this job has no pull request to write to. What
+      # the command refuses is in the tests of the action (action/comment_test.go).
+      - name: A stand-in for gh that keeps what it is given
+        run: |
+          mkdir "$RUNNER_TEMP/standin"
+          printf '%s\n' '#!/bin/sh' 'for a in "$@"; do if [ "$a" = "body=@-" ]; then cat > "$RUNNER_TEMP/posted.md"; fi; done' > "$RUNNER_TEMP/standin/gh"
+          chmod +x "$RUNNER_TEMP/standin/gh"
+          echo "$RUNNER_TEMP/standin" >> "$GITHUB_PATH"
+      - id: comment
+        uses: ./
+        with:
+          command: comment
+          about: plan
+          report-file: ${{ steps.plan.outputs.report }}
+          comment-file: ${{ steps.plan.outputs.comment-file }}
+          head: ${{ steps.plan.outputs.commit }}
+          pr: ${{ github.repository }}#1
+          github-token: stand-in
+      - name: Check what the command comment posted
+        env:
+          COMMIT: ${{ steps.plan.outputs.commit }}
+          POSTED: ${{ steps.comment.outputs.commit }} ${{ steps.comment.outputs.digest == steps.plan.outputs.digest }}
+        run: |
+          set -x
+          test "$POSTED" = "$COMMIT true"
+          sed -n 2p "$RUNNER_TEMP/posted.md" | grep -F "**tfbraid plan for commit \`$COMMIT\`.**"
+          grep -F '| update | `terraform_data.a` |' "$RUNNER_TEMP/posted.md"
 
   # The action pinned to the commit of a release, as docs/usage.md tells users to
   # do it: it installs the binary of the release, also on macOS, and leaves the

@@ -1,6 +1,7 @@
 package discover
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -216,6 +217,115 @@ module "m" {
 		}
 		if strings.Join(differ, ",") != want {
 			t.Errorf("after replacing %q, changed: %v, want %q", change, differ, want)
+		}
+	}
+}
+
+// The engines skip a file that an editor left: one whose name starts with a
+// dot, ends with a tilde, or starts and ends with a number sign. A name that
+// only starts with a number sign is read. And OpenTofu hides a .tf file behind
+// the .tofu file of the same name and syntax, not behind the other syntax.
+func TestLoadReadsWhatTheEnginesRead(t *testing.T) {
+	repo := tree(t, "#a.tf", `locals { hash = 1 }`, "#b.tf#", `locals { autosave = 1 }`, ".c.tf", `locals { hidden = 1 }`, "d.tf~", `locals { backup = 1 }`,
+		"e.tf", `locals { e = 1 }`, "e.tofu.json", `{}`, "f.tf.json", `{}`, "f.tofu", `locals { f = 1 }`)
+	for _, tofu := range []bool{false, true} {
+		cfg, err := Load(repo, ".", tofu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := slices.Sorted(maps.Keys(cfg[""].Symbols))
+		want := []string{"local.e", "local.hash"}
+		if tofu {
+			want = []string{"local.e", "local.f", "local.hash"}
+		}
+		if !slices.Equal(got, want) || !cfg[""].JSON {
+			t.Errorf("tofu %t: read %v, want %v; JSON %t", tofu, got, want, cfg[""].JSON)
+		}
+	}
+	// A cloud block in a file that the engines read is found there, too.
+	if got, err := Unsupported(tree(t, "#a.tf", "terraform {\n  cloud {}\n}", "b.tf", "", "b.tofu.json", "{}"), ".", true); err != nil || got == "" {
+		t.Errorf("a cloud block in #a.tf: %q, %v", got, err)
+	}
+	if got, err := Unsupported(tree(t, "a.tf", "terraform {\n  cloud {}\n}", "a.tofu.json", "{}"), ".", true); err != nil || got == "" {
+		t.Errorf("a.tf beside a.tofu.json is read by OpenTofu: %q, %v", got, err)
+	}
+}
+
+// An override file that says where the state is kept is found in every form
+// that an engine reads, and only there (DESIGN.md 13.7).
+func TestStateOverride(t *testing.T) {
+	const backend = "terraform {\n  backend \"local\" {\n    path = \"/elsewhere/terraform.tfstate\"\n  }\n}\n"
+	const backendJSON = `{"terraform": {"backend": {"local": {"path": "/elsewhere/terraform.tfstate"}}}}`
+	for name, src := range map[string]string{
+		"override.tf":                 backend,
+		"zz_override.tf":              backend,
+		"zz_override.tofu":            backend,
+		"tfbraid_override.tofu":       backend,
+		"#zz_override.tf":             backend,
+		"override.tf.json":            backendJSON,
+		"zz_override.tf.json":         backendJSON,
+		"zz_override.tofu.json":       backendJSON,
+		"a_override.tf":               "terraform {\n  cloud {\n    organization = \"o\"\n  }\n}\n",
+		"b_override.tf":               "terraform {\n  state_store \"x_store\" {}\n}\n",
+		"c_override.tf":               "terraform {\n  required_version = \">= 1.6\"\n}\nterraform {\n  backend \"s3\" {}\n}\n",
+		"array_override.tf.json":      `{"terraform": [{"required_version": ">= 1.6"}, {"backend": {"s3": {}}}]}`,
+		"twice_override.tf.json":      `{"terraform": {"required_version": ">= 1.6"}, "terraform": {"backend": {"s3": {}}}}`,
+		"cloud_override.tofu.json":    `{"terraform": {"cloud": {"organization": "o"}}}`,
+		"unreadable_override.tf":      "terraform {\n  backend {}\n}\n",
+		"unreadable_override.tf.json": `{"terraform": "backend"}`,
+	} {
+		if got, block, err := StateOverride(tree(t, "main.tf", backend, name, src)); err != nil || got != name || block == "" {
+			t.Errorf("%s: found %q (%s), %v", name, got, block, err)
+		}
+	}
+	// A link is read as the engines read it.
+	dir := tree(t, "elsewhere/backend", backend)
+	if err := os.Symlink(filepath.Join(dir, "elsewhere", "backend"), filepath.Join(dir, "x_override.tf")); err != nil {
+		t.Fatal(err)
+	}
+	if got, block, err := StateOverride(dir); err != nil || got != "x_override.tf" || block != "a backend block" {
+		t.Errorf("a link: found %q (%s), %v", got, block, err)
+	}
+	// Which block it was is said, for the log of the run.
+	for src, want := range map[string]string{
+		"terraform {\n  cloud {}\n}\n":                   "a cloud block",
+		"terraform {\n  state_store \"x_store\" {}\n}\n": "a state_store block",
+		"terraform {\n  backend {}\n}\n":                 "a terraform block whose content cannot be read",
+	} {
+		if _, block, err := StateOverride(tree(t, "x_override.tf", src)); err != nil || block != want {
+			t.Errorf("%q: %q, %v, want %q", src, block, err, want)
+		}
+	}
+
+	for name, src := range map[string]string{
+		"main.tf":                backend, // the override of tfbraid replaces it
+		"backend.tf.json":        backendJSON,
+		"override.txt":           backend,
+		"x_override.tfvars":      backend,
+		".x_override.tf":         backend, // the engines skip these three
+		"x_override.tf~":         backend,
+		"#x_override.tf#":        backend,
+		"x_override.tftest.hcl":  backend,
+		"provider_override.tf":   "provider \"aws\" {\n  region = \"eu-west-1\"\n}\nterraform {\n  required_version = \">= 1.6\"\n}\n",
+		"other_override.tf.json": `{"terraform": {"required_version": ">= 1.6"}, "locals": {"backend": {"local": {}}}}`,
+		"override/main.tf":       backend, // a directory
+	} {
+		if got, _, err := StateOverride(tree(t, "a.tf", "", name, src)); err != nil || got != "" {
+			t.Errorf("%s: found %q, %v", name, got, err)
+		}
+	}
+	if _, _, err := StateOverride(tree(t, "x_override.tf", "terraform {")); err == nil {
+		t.Error("an override file that does not parse was accepted")
+	}
+	// A file that cannot be read is not passed over: the engine may be able
+	// to read what this check could not.
+	for name, target := range map[string]string{"a link to nothing": "missing.tf", "a link to a directory": "."} {
+		dir := tree(t, "main.tf", "")
+		if err := os.Symlink(target, filepath.Join(dir, "x_override.tf")); err != nil {
+			t.Fatal(err)
+		}
+		if got, _, err := StateOverride(dir); err == nil {
+			t.Errorf("%s as an override file was passed over: %q", name, got)
 		}
 	}
 }

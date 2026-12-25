@@ -238,7 +238,7 @@ func TestApplyLeavesAnAttempt(t *testing.T) {
 
 	// Refused for its digest.
 	opt := f.options("d")
-	opt.AutoApprove, opt.Digest = false, "sha256:"+strings.Repeat("0", 64)
+	opt.Head, opt.AutoApprove, opt.Digest = f.sha("d"), false, "sha256:"+strings.Repeat("0", 64)
 	rep := f.apply(opt)
 	if a := one("wrong digest", "plan_changed"); a.TxID != rep.Transaction.ID || a.Queued != 0 || a.Applying != 0 || a.Replans != 0 {
 		t.Errorf("%+v", a)

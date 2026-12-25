@@ -261,6 +261,7 @@ func TestPlanReportsOnlyWhatWasReallyChangedOutside(t *testing.T) {
 		t.Error("the plan changed the shared state")
 	}
 	log.Reset()
+	opt.Head = rep.HeadSHA // an approval names the commit of the plan
 	applied, err := Apply(ctx, ApplyOptions{PlanOptions: opt, Actor: registry.Actor{Kind: "agent", Name: "test"}, Digest: rep.Transaction.PlanDigest})
 	if err != nil {
 		t.Fatal(err)

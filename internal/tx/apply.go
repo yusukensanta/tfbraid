@@ -75,6 +75,17 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	if opt.Poll == 0 {
 		opt.Poll = 5 * time.Second
 	}
+	// Before anything but the repository is read, and before anything is
+	// staged or run.
+	if rep, refused := opt.RefuseHead(ctx); refused {
+		return rep, nil
+	}
+	opt.exactHead = opt.approvesACommit()
+	// A place for the state that cannot be used is said now, and not when
+	// the changes are made and the state has nowhere to go.
+	if rep, refused, err := opt.refuseKeepState(ctx, "apply"); refused || err != nil {
+		return rep, err
+	}
 	m := opt.measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
 	if err != nil {
@@ -169,7 +180,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		return rep, false, nil
 	}
 	tx := p.tx(opt.PlanOptions, id)
-	tx.Actor, tx.PlanDigest = opt.Actor, planDigest(key, p.found.Writes)
+	tx.Actor, tx.PlanDigest = opt.Actor, planDigest(key, p.found.Writes, p.bound)
 	rep.Transaction = &report.Transaction{
 		ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", PRRef: tx.PRRef, BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
 	}
@@ -183,9 +194,15 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	m.planned(tx, len(p.found.Writes), opt.Digest, approved)
 	if !approved {
 		rep.Result = report.Blocked
+		if len(p.found.Opaque) > 0 {
+			// This report is the plan that an approval is asked for now.
+			rep.Findings = append(rep.Findings, opaqueNote(p.found.Opaque))
+		}
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}},
-			Message: "The plan is not the one that was approved. Review it and approve its digest.",
+			Message: "The plan is not the one that was approved: what it writes, the content of its commit, or what init fetched for it " +
+				"is not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +
+				"Nothing was reserved or applied. Review this plan, and approve its commit and its digest together.",
 		})
 		return rep, false, nil
 	}
@@ -297,6 +314,15 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		status()
 		return rep, false, fmt.Errorf("begin the journal of the transaction: %w", err)
 	}
+	// What this attempt was approved for and runs with: in the log of the
+	// run, and in the journal, where it has to be before anything is applied.
+	record := opt.approvalOf(key, held.epoch, rep.BaseSHA, rep.HeadSHA, tx.PlanDigest, p)
+	opt.logApproval(tx.ID, "applying", record, opt.Digest, p)
+	if err := log.approved(ctx, record); err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("record what the transaction was approved for: %w", err)
+	}
 	crash("apply:reserved")
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.
@@ -324,6 +350,10 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		applied()
 	}
 	log.complete(context.WithoutCancel(ctx), applyErr)
+	if applyErr != nil {
+		// Here, and in no report: see failedApply.
+		opt.logf("the apply failed: %v", applyErr)
+	}
 	crash("apply:applied")
 	if opt.died != nil {
 		opt.died()
@@ -373,7 +403,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		rep.Result = report.NeedsAttention
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PARTIAL_APPLY", Blocking: true, Addresses: failed,
-			Message:     "The apply failed part way: " + firstLine(applyErr) + ". What was changed is in the state. The transaction keeps its footprint until it is retried or landed.",
+			Message:     failedApply("apply", failed) + " What was changed is in the state. The transaction keeps its footprint until it is retried or landed.",
 			NextActions: []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", tx.ID}}},
 		})
 	default:
@@ -385,6 +415,41 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		return rep, false, fmt.Errorf("the transaction log could not be updated: %w", err)
 	}
 	return rep, false, nil
+}
+
+// refuseKeepState checks the directory that was named for a kept state
+// (keepStatePlace) before anything is planned. A link of the work tree on
+// the way is reported like any content of a commit that tfbraid refuses: as
+// unsupported, with the link as the file of the finding.
+func (opt ApplyOptions) refuseKeepState(ctx context.Context, command string) (report.Report, bool, error) {
+	if opt.KeepState == "" {
+		return report.Report{}, false, nil
+	}
+	_, err := keepStatePlace(ctx, opt.Dir, opt.KeepState)
+	var feature unsupported
+	if !errors.As(err, &feature) {
+		return report.Report{}, false, err
+	}
+	opt.logf("%s", feature.logLine())
+	rep := report.New(command, opt.now())
+	rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
+	return rep, true, nil
+}
+
+// failedApply is how a finding begins that says that the engine failed while
+// it applied. It says what tfbraid knows by itself: that it failed, and
+// whether the engine named resources at which it did, which are the
+// addresses of the finding. What the engine printed is not in it, and in no
+// other part of a report: an engine prints the output of a provisioner that
+// failed, and with it whatever secret the provisioner was given, and it
+// prints the command, which is text of the pull request. A report becomes a
+// comment that nobody masks (DESIGN.md 13.10). The log of the run has it.
+func failedApply(what string, failed []string) string {
+	where := "The engine named no resource at which it failed."
+	if len(failed) > 0 {
+		where = "The engine reported the failure at the resources listed here."
+	}
+	return "The " + what + " failed part way. " + where + " Why it failed is not in this report: " + engine.InTheLog + "."
 }
 
 // removeWorkspace deletes a private workspace when the command ends. It holds
@@ -487,27 +552,40 @@ func (j *attemptJournal) complete(ctx context.Context, applyErr error) {
 func (opt ApplyOptions) notCommitted(ctx context.Context, key []byte, id string, snapshot, ours []byte, written []string, commitErr error) report.Finding {
 	command := []string{"tfbraid", "recover", id}
 	until := opt.now().Add(opt.Registry.Lease).UTC().Format(time.RFC3339)
-	message := fmt.Sprintf("The changes are applied, but the shared state was not written: %v. ", commitErr)
+	// Why, in the log alone: it is what the engine printed, or an error of
+	// the file system with a path in it (failedApply).
+	opt.logf("the shared state was not written: %v", commitErr)
+	message := "The changes are applied, but the shared state was not written: the backend did not take it, or it could not be read. " +
+		"Why is not in this report: " + engine.InTheLog + ". "
 	rebuild := fmt.Sprintf("When the backend takes a state again, tfbraid recover %s brings the shared state up to date from the log and the real resources. "+
 		"It can do so once the lease of the transaction has run out, at %s at the latest.", id, until)
 	file, err := "", error(nil)
 	if opt.KeepState != "" {
 		file, err = opt.keepState(ctx, key, id, snapshot, ours, written)
 	}
+	// The directory is a path that someone chose, and the errors are those
+	// of a file system or a coordinator: the log has them, and the report
+	// has the path where it is data, in the command.
+	const named = "the directory that was named for it (-keep-state, or keep_state of the file)"
 	switch {
 	case opt.KeepState == "":
 		message += "Nothing of the state of this transaction was kept on disk. " + rebuild
 	case file == "":
-		message += fmt.Sprintf("The state of this transaction could not be kept in %s: %v. Nothing of it is on disk. ", opt.KeepState, err) + rebuild
+		opt.logf("the state of transaction %s could not be kept in %s: %v", id, opt.KeepState, err)
+		message += "The state of this transaction could not be kept in " + named + "; the log of this run says why. Nothing of it is on disk. " + rebuild
 	case err != nil:
-		message += fmt.Sprintf("The state of this transaction is in %s, readable by its owner only and not encrypted, but the log did not take its digest: %v. "+
-			"So recover will not take the file: it is for a person to read, and to delete. ", file, err) + rebuild
+		opt.logf("the state of transaction %s is in %s, but the log did not take its digest: %v", id, file, err)
+		message += fmt.Sprintf("The state of this transaction is in %s, as the file %s, readable by its owner only and not encrypted, "+
+			"but the log did not take its digest; the log of this run says why. "+
+			"So recover will not take the file: it is for a person to read, and to delete. ", named, filepath.Base(file)) + rebuild
 	default:
+		opt.logf("the state of transaction %s is in %s", id, file)
 		command = append(command, "-state", file)
-		message += fmt.Sprintf("The state of this transaction is in %s, readable by its owner only and not encrypted. "+
-			"When the backend takes a state again, tfbraid recover %s -state %s writes what the transaction changed from that file to the shared state, and removes the file. "+
+		message += fmt.Sprintf("The state of this transaction is in %s, as the file %s, readable by its owner only and not encrypted: "+
+			"the command of the next action has its path. "+
+			"When the backend takes a state again, tfbraid recover %s with -state and that file writes what the transaction changed from the file to the shared state, and removes the file. "+
 			"It can do so once the lease of the transaction has run out, at %s at the latest. "+
-			"Without -state, recover rebuilds the state from the log and the real resources, and the file is yours to delete.", file, id, file, until)
+			"Without -state, recover rebuilds the state from the log and the real resources, and the file is yours to delete.", named, filepath.Base(file), id, until)
 	}
 	return report.Finding{
 		Code: "STATE_NOT_COMMITTED", Blocking: true, Addresses: written, Message: message,
@@ -533,17 +611,22 @@ func (opt ApplyOptions) keepState(ctx context.Context, key []byte, id string, sn
 	if id == "" || id == "." || id == ".." || id != filepath.Base(id) {
 		return "", fmt.Errorf("the ID %q of the transaction cannot be part of a file name", id)
 	}
-	dir, err := filepath.Abs(opt.KeepState)
+	// Checked before the plan, and again now that engines have run: no link
+	// of the work tree leads to the place.
+	place, err := keepStatePlace(ctx, opt.Dir, opt.KeepState)
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dir, err := place.open()
+	if err != nil {
 		return "", err
 	}
-	file = filepath.Join(dir, "tfbraid-"+id+".tfstate")
-	if err := writeOwnerOnly(file, ours); err != nil {
+	defer dir.Close()
+	name := "tfbraid-" + id + ".tfstate"
+	if err := writeOwnerOnlyIn(dir, name, ours); err != nil {
 		return "", err
 	}
+	file = filepath.Join(place.dir, name)
 	addresses := slices.Compact(slices.Sorted(slices.Values(written)))
 	base, err := state.Digests(snapshot, key, addresses)
 	if err != nil {
@@ -561,26 +644,6 @@ func (opt ApplyOptions) keepState(ctx context.Context, key []byte, id string, sn
 		}
 	}
 	return file, nil
-}
-
-// writeOwnerOnly writes a file that only its owner can read, whatever was at
-// the path before: a file of an earlier attempt, with any mode, or a link.
-func writeOwnerOnly(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".tfbraid-*.tmp") // made with mode 0600
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-	}
-	return err
 }
 
 // keptDigest is the digest that ties a kept state to its transaction: of the
@@ -679,8 +742,10 @@ func commit(ctx context.Context, shared *engine.Dir, tmp string, snapshot, ours 
 		if err != nil {
 			return err
 		}
+		// As a new file each time: engines have run beside this directory by
+		// now, and whatever is under the name is replaced, not written through.
 		file := filepath.Join(tmp, "merged.tfstate")
-		if err := os.WriteFile(file, merged, 0o600); err != nil {
+		if err := writeOwnerOnly(file, merged); err != nil {
 			return err
 		}
 		pushErr := shared.StatePush(ctx, file)

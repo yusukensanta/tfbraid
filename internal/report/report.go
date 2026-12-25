@@ -29,9 +29,13 @@ type Report struct {
 	BaseSHA       string       `json:"base_sha,omitempty"`
 	HeadSHA       string       `json:"head_sha,omitempty"`
 	Transaction   *Transaction `json:"transaction,omitempty"`
-	Writes        []Write      `json:"writes,omitempty"`
-	Footprint     []Key        `json:"footprint,omitempty"`
-	Findings      []Finding    `json:"findings,omitempty"`
+	// ApplyCommand is, for a plan with a digest, the apply that an approval
+	// of the plan allows, as argv: with the commit that was planned and the
+	// digest. The options that say where and for whom are those of the plan.
+	ApplyCommand []string  `json:"apply_command,omitempty"`
+	Writes       []Write   `json:"writes,omitempty"`
+	Footprint    []Key     `json:"footprint,omitempty"`
+	Findings     []Finding `json:"findings,omitempty"`
 	// Transactions is the answer of the status command.
 	Transactions []TxInfo `json:"transactions,omitempty"`
 	// Reconciliation is the summary of the reconcile command.
@@ -230,11 +234,32 @@ const Marker = "<!-- tfbraid -->"
 // maxRows limits the table of a comment. GitHub refuses very long comments.
 const maxRows = 100
 
-// code renders text from the pull request, such as an address, so that it
-// cannot act as Markdown or HTML.
+// code renders text that is not tfbraid's own wording, such as an address or
+// the name of a file, so that it cannot act as Markdown or HTML: as a code
+// span. A span ends at a backtick, so the text gets none; it has no line
+// break, which would end a paragraph or a row; and no bar, which would end a
+// cell of a table before the span is looked at.
 func code(s string) string {
 	s = strings.NewReplacer("`", "'", "|", "¦", "\n", " ", "\r", " ").Replace(s)
 	return "`" + s + "`"
+}
+
+// fenced renders text that is not tfbraid's own wording, with its lines, as
+// a code block. Only a line of at least as many backticks as the fence has
+// ends the block, so the fence is longer than every run of them in the text.
+func fenced(s string) string {
+	fence, run := 3, 0
+	for _, r := range s {
+		if r != '`' {
+			run = 0
+			continue
+		}
+		if run++; run >= fence {
+			fence = run + 1
+		}
+	}
+	marks := strings.Repeat("`", fence)
+	return marks + "\n" + strings.TrimRight(strings.ReplaceAll(s, "\r", ""), "\n") + "\n" + marks + "\n"
 }
 
 // Markdown renders the report as a comment for a pull request.
@@ -242,7 +267,7 @@ func (r Report) Markdown() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n### tfbraid %s: %s\n\n", Marker, r.Command, strings.ReplaceAll(r.Result, "_", " "))
 	if r.Error != "" {
-		fmt.Fprintf(&b, "```\n%s\n```\n", strings.ReplaceAll(r.Error, "```", "'''"))
+		b.WriteString(fenced(r.Error))
 	}
 	count := map[string]int{}
 	for _, w := range r.Writes {
@@ -330,7 +355,7 @@ func (r Report) Markdown() string {
 		for _, a := range f.Addresses {
 			fmt.Fprintf(&b, "- %s\n", code(a))
 		}
-		if f.Code == "MERGE_CONFLICT" {
+		if f.Code == "MERGE_CONFLICT" || f.Code == "UNSUPPORTED" {
 			// The files are named by keys only: a name from the repository
 			// is not put into a message (DESIGN.md 13.10).
 			for _, k := range f.Keys {
@@ -390,6 +415,14 @@ func (r Report) Markdown() string {
 	}
 	if t := r.Transaction; t != nil {
 		fmt.Fprintf(&b, "\nTransaction %s is %s. Plan digest: %s\n", code(t.ID), t.Status, code(t.PlanDigest))
+	}
+	if r.Transaction != nil && r.HeadSHA != "" && (r.Command == "plan" || r.Command == "apply") {
+		// The digest is of this commit: an approval names both.
+		fmt.Fprintf(&b, "\nCommit of the change: %s\n", code(r.HeadSHA))
+	}
+	if len(r.ApplyCommand) > 0 {
+		b.WriteString("\nAn approval is of this plan and this commit together. With the other options of the plan, such as `-base` and `-pr`, " +
+			"this applies them and nothing else:\n\n" + fenced(strings.Join(r.ApplyCommand, " ")))
 	}
 	return b.String()
 }

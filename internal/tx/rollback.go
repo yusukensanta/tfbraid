@@ -95,6 +95,11 @@ func Rollback(ctx context.Context, opt RollbackOptions) (report.Report, error) {
 	if opt.Poll == 0 {
 		opt.Poll = 5 * time.Second
 	}
+	// As for an apply: before anything is planned.
+	keep := opt.apply()
+	if rep, refused, err := keep.refuseKeepState(ctx, "rollback"); refused || err != nil {
+		return rep, err
+	}
 	m := opt.apply().measure()
 	key, err := opt.Coordinator.DigestKey(ctx)
 	if err != nil {
@@ -257,7 +262,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		return rep, false, nil
 	}
 	tx := p.tx(apply.PlanOptions, id)
-	tx.Kind, tx.Reverts, tx.Actor, tx.PlanDigest = "rollback", x.ID, opt.Actor, planDigest(key, p.found.Writes)
+	tx.Kind, tx.Reverts, tx.Actor, tx.PlanDigest = "rollback", x.ID, opt.Actor, planDigest(key, p.found.Writes, p.bound)
 	if earlier != nil {
 		// The plan was made after that attempt of the rollback, which the
 		// registry showed before the state was read. If another run has
@@ -401,6 +406,15 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		status()
 		return rep, false, fmt.Errorf("begin the journal of the rollback: %w", err)
 	}
+	// As for any apply: what it was approved for, in the log and the journal.
+	apply.AutoApprove = opt.AutoApprove
+	record := apply.approvalOf(key, held.epoch, rep.BaseSHA, rep.HeadSHA, tx.PlanDigest, p)
+	apply.logApproval(tx.ID, "rolling back "+x.ID, record, opt.Digest, p)
+	if err := log.approved(ctx, record); err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("record what the rollback was approved for: %w", err)
+	}
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.
 	took, err := opt.start(held, x.ID)
@@ -429,6 +443,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 	after := context.WithoutCancel(ctx)
 	log.complete(after, applyErr)
+	if applyErr != nil {
+		logf("the apply of the rollback failed: %v", applyErr) // here, and in no report (failedApply)
+	}
 
 	written := addresses(p.found.Writes)
 	ours, readErr := os.ReadFile(p.headState)
@@ -468,7 +485,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		rep.Result = report.NeedsAttention
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PARTIAL_APPLY", Blocking: true, Addresses: failed,
-			Message: "The rollback failed part way: " + firstLine(applyErr) + ". What was changed is in the state. " +
+			Message: failedApply("rollback", failed) + " What was changed is in the state. " +
 				"The rollback keeps its footprint until it is run again or landed.",
 			NextActions: []report.Action{{Action: "retry", Command: again}},
 		})
@@ -913,7 +930,8 @@ func revertTarget(ctx context.Context, repo, base string, x registry.Tx, asIs bo
 // change and base disagree. Which commit follows which in the history does
 // not count: the change is what differs between the two.
 func mergeOnto(ctx context.Context, repo, base, from, to string) (tree string, conflicts []string, err error) {
-	out, err := git(ctx, repo, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base="+from, base, to)
+	// The attributes of the merge are those of the base, as in mergedTree.
+	out, err := gitWith(ctx, repo, attributesOf(base), "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", "--merge-base="+from, base, to)
 	// The tree comes first, then the files with conflicts, each ended by NUL.
 	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
 	// Status 1 is a conflict only if git still printed a tree: see mergedTree.
@@ -938,7 +956,7 @@ type objects struct {
 
 func (o objects) run(ctx context.Context, input string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", o.repo}, args...)...)
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(slices.Concat(os.Environ(), gitEnv),
 		"GIT_AUTHOR_NAME=tfbraid", "GIT_AUTHOR_EMAIL=noreply@tfbraid.invalid", "GIT_AUTHOR_DATE="+o.date,
 		"GIT_COMMITTER_NAME=tfbraid", "GIT_COMMITTER_EMAIL=noreply@tfbraid.invalid", "GIT_COMMITTER_DATE="+o.date)
 	cmd.Stdin = strings.NewReader(input)

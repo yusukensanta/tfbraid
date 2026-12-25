@@ -444,7 +444,7 @@ func (f *staleFixture) applyWaiting(sc staleCase, fetch, digest bool) (first, re
 			t.Fatalf("the plan of B before the wait: %+v, %v", planned, err)
 		}
 		t.Logf("approved before the wait: %s", observed(planned, f.state()))
-		opt.AutoApprove, opt.Digest = false, planned.Transaction.PlanDigest
+		opt.Head, opt.AutoApprove, opt.Digest = planned.HeadSHA, false, planned.Transaction.PlanDigest
 	}
 
 	type outcome struct {
@@ -557,7 +557,7 @@ func TestStaleBaseDigestFromBeforeTheOtherApply(t *testing.T) {
 	if err != nil || planned.Result != report.OK || planned.Transaction == nil {
 		t.Fatalf("the plan of B: %+v, %v", planned, err)
 	}
-	opt.AutoApprove, opt.Digest, opt.Wait = false, planned.Transaction.PlanDigest, 10*time.Second
+	opt.Head, opt.AutoApprove, opt.Digest, opt.Wait = planned.HeadSHA, false, planned.Transaction.PlanDigest, 10*time.Second
 	first := f.applyA(sc)
 
 	changed := func(when string) {

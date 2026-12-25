@@ -74,6 +74,12 @@ type Result struct {
 	// head plan without refresh does not: something that the plans read has
 	// changed since they were made.
 	Unforeseen []string
+	// Opaque are the addresses at which an apply of the change runs what no
+	// plan shows: the writes of a resource with a provisioner or an action
+	// trigger (Write.Opaque), and what the change makes of the result of an
+	// external program. Sorted. Of a change that holds the whole state, only
+	// the writes are listed.
+	Opaque []string
 	// Unfit are the places where the policy and the planned objects
 	// disagree, by resource type and attribute. Each is a reason why the
 	// change holds the whole state (13.5).
@@ -386,6 +392,7 @@ func Footprint(in Input) (Result, error) {
 			}
 			if w.Opaque = why != ""; w.Opaque {
 				opaque = append(opaque, why)
+				res.Opaque = append(res.Opaque, w.Address)
 			}
 			res.Writes = append(res.Writes, w)
 			claims.write(footprint.Addr(rc.Address), w.Changed, w.Origin+": "+a)
@@ -402,6 +409,8 @@ func Footprint(in Input) (Result, error) {
 	slices.SortFunc(res.Writes, func(a, b Write) int {
 		return cmp.Or(cmp.Compare(a.Address, b.Address), cmp.Compare(a.Deposed, b.Deposed))
 	})
+	slices.Sort(res.Opaque)
+	res.Opaque = slices.Compact(res.Opaque)
 
 	w, instances, err := headWalker(in)
 	if err != nil {
@@ -473,6 +482,7 @@ func Footprint(in Input) (Result, error) {
 			}
 			if w.external != "" {
 				opaque = append(opaque, address+" reads "+w.external+", which runs a program")
+				res.Opaque = append(res.Opaque, address)
 			}
 		}
 	}
@@ -486,6 +496,8 @@ func Footprint(in Input) (Result, error) {
 			reason += fmt.Sprintf(", and %d more", more)
 		}
 		claims.write(footprint.Opaque, nil, reason)
+		slices.Sort(res.Opaque)
+		res.Opaque = slices.Compact(res.Opaque)
 	}
 	res.Claims = claims.sorted()
 	return res, nil

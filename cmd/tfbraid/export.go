@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/metrics"
 )
 
@@ -108,7 +109,7 @@ times but no name, address, or ID.`, stdout, stderr)
 		_, err = io.WriteString(stdout, out)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "tfbraid export: %v\n", err)
+		logline.Printf(stderr, "tfbraid export: ", "%v", err)
 		return exitError
 	}
 	return exitOK

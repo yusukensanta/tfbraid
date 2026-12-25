@@ -48,20 +48,6 @@ func replacing(order string) map[string]string {
 	return map[string]string{"l.tf": "locals { l = \"v0\" }\nresource \"terraform_data\" \"g\" {\n  input            = local.l\n  triggers_replace = \"again\"\n" + lifecycle + "}\n"}
 }
 
-// doubtAbout returns what a report of recover says about an address that it
-// leaves in doubt, and whether it does.
-func doubtAbout(rep report.Report, address string) (why string, doubt bool) {
-	for _, fd := range rep.Findings {
-		if fd.Code != "IN_DOUBT" || !slices.Contains(fd.Addresses, address) {
-			continue
-		}
-		_, why, _ = strings.Cut(fd.Message, address+": ")
-		why, _, _ = strings.Cut(why, ". Look for them")
-		return why, true
-	}
-	return "", false
-}
-
 func TestRecoverAReplacement(t *testing.T) {
 	engineBinary(t)
 	deaths := []struct {

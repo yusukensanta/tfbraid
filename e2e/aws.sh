@@ -199,10 +199,13 @@ branch pr-crash eval 'queue slow 75 >slow.tf; topic fresh >fresh.tf; gate >gate.
 step "plan forecasts nothing in the way"
 expect 0 "$tfbraid" plan -base main -head pr-jobs -pr e2e/infra#1 -json
 digest=$(jq -r .transaction.plan_digest "$work/out")
+# An approval is of the digest and of the commit that was planned.
+approved=$(jq -r .head_sha "$work/out")
 [ "$(jq -r '.writes | length' "$work/out")" = 1 ] || fail "plan: $(cat "$work/out")"
+[ "$(jq -r '.apply_command | join(" ")' "$work/out")" = "tfbraid apply -head $approved -digest $digest" ] || fail "plan: $(cat "$work/out")"
 
 step "two pull requests apply at the same time"
-"$tfbraid" apply -base main -head pr-jobs -pr e2e/infra#1 -digest "$digest" -actor agent:one >"$work/a1" 2>&1 &
+"$tfbraid" apply -base main -head "$approved" -pr e2e/infra#1 -digest "$digest" -actor agent:one >"$work/a1" 2>&1 &
 first=$!
 "$tfbraid" apply -base main -head pr-mail -pr e2e/infra#2 -auto-approve -actor agent:two >"$work/a2" 2>&1 &
 second=$!

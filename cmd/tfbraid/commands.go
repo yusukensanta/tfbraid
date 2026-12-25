@@ -22,6 +22,7 @@ import (
 	s3coord "github.com/yusukensanta/tfbraid/internal/coord/s3"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/tx"
@@ -73,7 +74,8 @@ func (c *command) change(opt *tx.PlanOptions) {
 	}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.flags.StringVar(&opt.Base, "base", base, "`commit` of the base branch, as this clone has it: fetch first (default in GitHub Actions: the base of the pull request)")
-	c.flags.StringVar(&opt.Head, "head", "HEAD", "`commit` of the change")
+	c.flags.StringVar(&opt.Head, "head", "HEAD", "`commit` of the change. For an apply with -digest: the commit that the approved plan was made of, "+
+		"with all 40 or 64 digits of its ID, as the report of the plan has it (head_sha)")
 	c.engine(&opt.Engine)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "pull request of the change, such as owner/repo#12")
 	c.inputs(&opt.Inputs, &opt.DefaultInputs)
@@ -158,7 +160,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 		if c.name != "plan" && !c.onlyReads() {
 			return err
 		}
-		fmt.Fprintf(c.stderr, "tfbraid %s: warning: %v\n", c.name, err)
+		c.logf("warning: %v", err)
 	}
 	if path, local := strings.CutPrefix(set.Coordinator, "sqlite:"); derived && local {
 		// The file is in .terraform, which an engine only makes when it has
@@ -203,12 +205,19 @@ func defaultEngine(binary string) string {
 // sayWrapped tells the user when the file that runs for an engine named
 // without a directory is not the file of that name: engine.Find goes around
 // the wrapper script that the setup actions of GitHub install by default.
+// logf writes a line of the command to standard error. What an engine
+// printed, inside an error, follows on lines that are marked as passed on,
+// and no name can break the line (package logline).
+func (c *command) logf(format string, args ...any) {
+	logline.Printf(c.stderr, "tfbraid "+c.name+": ", format, args...)
+}
+
 func (c *command) sayWrapped(name string) {
 	found, err := engine.Find(name)
 	if err != nil || filepath.Base(name) != name || !strings.HasPrefix(filepath.Base(found), name+"-bin") {
 		return // not found: the command that needs the engine says so
 	}
-	fmt.Fprintf(c.stderr, "tfbraid %s: engine %s, the binary behind the wrapper script %s\n", c.name, found, name)
+	c.logf("engine %s, the binary behind the wrapper script %s", found, name)
 }
 
 // run parses the arguments and shows the report of do. args are the arguments
@@ -237,18 +246,22 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 		rep, err = do(rest)
 	}
 	if err != nil {
-		fmt.Fprintf(c.stderr, "tfbraid %s: %v\n", c.name, err)
+		// Standard error gets the error as it is, with what an engine
+		// printed. The report, which becomes a comment on a pull request and
+		// goes wherever its JSON is sent, gets it without (DESIGN.md 13.10).
+		c.logf("%v", err)
+		public := errors.New(engine.Public(err))
 		if rep.Result == "" || rep.Result == report.OK {
-			failed := report.Failed(c.name, time.Now(), err)
+			failed := report.Failed(c.name, time.Now(), public)
 			failed.Transaction, failed.Writes, failed.Findings = rep.Transaction, rep.Writes, rep.Findings
 			rep = failed
 		} else {
-			rep.Error = err.Error()
+			rep.Error = public.Error()
 		}
 	}
 	if *c.markdown != "" {
 		if err := os.WriteFile(*c.markdown, []byte(rep.Markdown()), 0o644); err != nil {
-			fmt.Fprintf(c.stderr, "tfbraid %s: %v\n", c.name, err)
+			c.logf("%v", err)
 			return exitError
 		}
 	}
@@ -273,7 +286,7 @@ func (c *command) coordinator(ctx context.Context, readOnly, required bool) (coo
 	case where == "" && required:
 		return nil, fmt.Errorf("-coordinator is required: s3://bucket/prefix or sqlite:path, here or as \"coordinator\" in %s of the base branch. None follows from the backend: %w", config.Path, c.underived)
 	case where == "":
-		fmt.Fprintf(c.stderr, "tfbraid %s: no coordinator, so no conflicts are forecast. None follows from the backend: %v\n", c.name, c.underived)
+		c.logf("no coordinator, so no conflicts are forecast. None follows from the backend: %v", c.underived)
 		return nil, nil
 	case scheme == "sqlite" && rest != "":
 		return sqlite.Open(ctx, rest)
@@ -339,11 +352,17 @@ private workspace, and merges the result into the shared state. Other changes
 that do not conflict can be applied at the same time.
 
 The reservation stays until "tfbraid land", which follows the merge of the pull
-request. Until then no other change can touch what this one wrote.`, stdout, stderr)
+request. Until then no other change can touch what this one wrote.
+
+An approval is of a plan and of the commit that it was made of. With -digest,
+give that commit with -head, by its full ID: the report of the plan has it as
+head_sha, and its comment shows it beside the digest. A branch or another name
+is refused, because it can stand for another commit by now.`, stdout, stderr)
 	var opt tx.ApplyOptions
 	c.change(&opt.PlanOptions)
-	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan has this `digest`, as printed by plan: the plan that was approved")
-	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan is now")
+	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan has this `digest`, as printed by plan: the plan that was approved. "+
+		"It is the digest of one commit, which -head has to name by its full ID")
+	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan is now, of whatever commit -head stands for")
 	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.flags.StringVar(&opt.TxID, "tx", "", "continue the partial transaction with this `id` (default: the partial one of -pr)")
@@ -367,6 +386,11 @@ request. Until then no other change can touch what this one wrote.`, stdout, std
 		}
 		if opt.Digest == "" && !opt.AutoApprove {
 			return report.Report{}, errors.New("give the approved plan with -digest, or -auto-approve")
+		}
+		// Before the configuration of the base commit is read and before
+		// the coordinator is opened, which can create a file or a key.
+		if rep, refused := opt.RefuseHead(ctx); refused {
+			return rep, nil
 		}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return report.Report{}, err

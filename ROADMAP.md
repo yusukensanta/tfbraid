@@ -145,7 +145,10 @@ Less to set up and less to wait for in CI.
 - [x] Action: download the release binary instead of building
       ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
 - [ ] Cache the plan of the base branch ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
-- [ ] Per-agent audit trail ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
+- [ ] Per-agent audit trail, and a command that prints the whole record of
+      one transaction ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
+- [ ] The engine as another user, or in a sandbox of its own, so that the
+      code of a change cannot read what its job holds
 - [x] No unencrypted state file when a push fails ([#44](https://github.com/yusukensanta/tfbraid/issues/44))
 - [x] Checkouts: submodules, export-ignore, inputs outside git ([#45](https://github.com/yusukensanta/tfbraid/issues/45))
 - [x] A coordinator per workspace when it is derived ([#59](https://github.com/yusukensanta/tfbraid/issues/59))

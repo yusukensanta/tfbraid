@@ -467,8 +467,10 @@ func TestMarkdown(t *testing.T) {
 		!strings.Contains(got, "The rollback took over its reservation.") || strings.Contains(got, "commit") {
 		t.Error(got)
 	}
-	failed := Failed("plan", now, errors.New("bad ``` thing")).Markdown()
-	if strings.Count(failed, "```") != 2 {
+	// The text of an error is a code block that the text cannot end: the
+	// fence is longer than any run of backticks in it.
+	failed := Failed("plan", now, errors.New("bad ``` thing\n````\n@someone ![x](http://example.invalid/x.png)")).Markdown()
+	if !strings.HasSuffix(failed, "\n`````\nbad ``` thing\n````\n@someone ![x](http://example.invalid/x.png)\n`````\n") {
 		t.Error(failed)
 	}
 }
@@ -517,5 +519,109 @@ func TestRepresentationOnlyInTheReport(t *testing.T) {
 	doc, _ = json.Marshal(r)
 	if validate(t, doc) == nil {
 		t.Error("a negative number was accepted")
+	}
+}
+
+// toApprove is the report of a plan that waits for an approval: it names the
+// commit and the digest, and says that the change runs a provisioner.
+func toApprove() Report {
+	r := New("plan", now)
+	r.BaseSHA, r.HeadSHA = "5a1c3e7f9b2d4f6081a3c5e7f9b1d3f507294b6d", "c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70"
+	r.Transaction = &Transaction{
+		ID: "01KD4M5Z8Q0V6T3N2B7C9XHJRW", Kind: "change", Status: "PLANNED", BaseSerial: 3,
+		PlanDigest: "sha256:3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea",
+	}
+	r.ApplyCommand = []string{"tfbraid", "apply", "-head", r.HeadSHA, "-digest", r.Transaction.PlanDigest}
+	r.Writes = []Write{{Address: "terraform_data.x[\"k` @someone\"]", Action: "create", Origin: "diff", RollbackClass: "irreversible"}}
+	r.Findings = []Finding{{Code: "OPAQUE_EFFECT", Message: "Applying this change runs code.", Addresses: []string{"terraform_data.x[\"k` @someone\"]"}}}
+	return r
+}
+
+// The comment of a plan shows what an approval of it names: the commit, and
+// the apply with the commit and the digest. A report without a plan to
+// approve shows neither.
+func TestMarkdownOfAPlanToApprove(t *testing.T) {
+	r := toApprove()
+	doc, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validate(t, doc); err != nil {
+		t.Errorf("%v\n%s", err, doc)
+	}
+	md := r.Markdown()
+	want := "\nTransaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` is PLANNED. Plan digest: `" + r.Transaction.PlanDigest + "`\n" +
+		"\nCommit of the change: `c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70`\n" +
+		"\nAn approval is of this plan and this commit together. With the other options of the plan, such as `-base` and `-pr`, this applies them and nothing else:\n" +
+		"\n```\ntfbraid apply -head c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70 -digest " + r.Transaction.PlanDigest + "\n```\n"
+	if !strings.HasSuffix(md, want) || !strings.Contains(md, "\n**Note: OPAQUE_EFFECT.** Applying this change runs code.\n- `terraform_data.x[\"k' @someone\"]`\n") {
+		t.Errorf("missing %q in:\n%s", want, md)
+	}
+	// An apply that was approved has the commit, and no command to copy.
+	applied := toApprove()
+	applied.Command, applied.ApplyCommand, applied.Transaction.Status = "apply", nil, "COMMITTED"
+	if md := applied.Markdown(); !strings.HasSuffix(md, "Commit of the change: `c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70`\n") || strings.Contains(md, "An approval") {
+		t.Error(md)
+	}
+	// Nothing was planned: there is no commit to approve.
+	if md := staleBase().Markdown(); strings.Contains(md, "Commit of the change") {
+		t.Error(md)
+	}
+}
+
+// What is not tfbraid's own wording is code in a comment, whatever is in it:
+// an address, a file, a pull request, an actor, and the text of an error.
+func TestMarkdownHasNoMarkupOfOthers(t *testing.T) {
+	const evil = "x` @someone ![i](http://example.invalid/i.png) <img src=x> [l](http://example.invalid/) ``` | **b**"
+	plain := func(md string) string {
+		// Without the fenced blocks and the code spans. No span of this
+		// package has a backtick inside, and its fences are found by their
+		// length.
+		var out strings.Builder
+		fence := 0
+		for line := range strings.Lines(md) {
+			marks := len(line) - len(strings.TrimLeft(line, "`"))
+			switch {
+			case fence == 0 && marks >= 3:
+				fence = marks
+			case fence > 0 && marks >= fence && strings.TrimSpace(strings.TrimLeft(line, "`")) == "":
+				fence = 0
+			case fence == 0:
+				parts := strings.Split(line, "`")
+				for i := 0; i < len(parts); i += 2 {
+					out.WriteString(parts[i])
+				}
+			}
+		}
+		return out.String()
+	}
+	r := blocked()
+	r.Writes = append(r.Writes, Write{Address: evil, Action: "update", Origin: "diff", ChangedPaths: []string{evil}, RollbackClass: "reversible"})
+	r.Transaction.PRRef = evil
+	r.Findings = append(r.Findings,
+		Finding{Code: "UNSUPPORTED", Blocking: true, Message: "The configuration uses something. The key names the file.", Keys: []Key{{Key: "cfg:file:" + evil, Mode: "r"}}},
+		Finding{Code: "MERGE_CONFLICT", Blocking: true, Message: "It does not merge.", Keys: []Key{{Key: "cfg:file:" + evil, Mode: "w"}}},
+		Finding{
+			Code: "STATE_DRIFT", Message: "It differs.", Addresses: []string{evil}, ConflictsWith: []TxRef{{Tx: evil, Status: "LANDED", PRRef: evil}},
+			Cause: &Cause{Kind: "transaction", Tx: evil, PRRef: evil},
+		})
+	r.Rollback = &Rollback{Reverts: evil, PRRef: evil, RevertCommit: evil}
+	r.Error = evil + "\n````\n" + evil
+	status := New("status", now)
+	status.Transactions = []TxInfo{{ID: evil, Status: "COMMITTED", PRRef: evil, Actor: "agent:" + evil, Since: now, Writes: []string{evil}}}
+	for name, md := range map[string]string{"a plan": r.Markdown(), "status": status.Markdown()} {
+		if !strings.Contains(md, "someone") {
+			t.Fatalf("%s: the comment does not show the names at all:\n%s", name, md)
+		}
+		text := plain(md)
+		for _, mark := range []string{"`", "@someone", "![", "](", "<img", "example.invalid", "**b**"} {
+			if strings.Contains(text, mark) {
+				t.Errorf("%s: %q is outside of code:\n%s", name, mark, md)
+			}
+		}
+	}
+	// The file that an UNSUPPORTED finding is about is shown, as code.
+	if md := r.Markdown(); !strings.Contains(md, "**Blocked: UNSUPPORTED.** The configuration uses something. The key names the file.\n- `x' @someone") {
+		t.Error(md)
 	}
 }

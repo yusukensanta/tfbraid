@@ -218,7 +218,9 @@ func TestRetryKeepsWhatTheFirstAttemptWrote(t *testing.T) {
 		planned := f.plan("pr", f.c)
 		// The transaction that the retry continues still holds its footprint,
 		// and is not in the way of its own plan.
-		if planned.Result != report.OK || planned.ExitCode() != 0 || len(planned.Findings) != 0 {
+		// Its only finding is the note that the change runs a provisioner.
+		if planned.Result != report.OK || planned.ExitCode() != 0 || len(planned.Findings) != 1 ||
+			planned.Findings[0].Code != "OPAQUE_EFFECT" || planned.Findings[0].Blocking || strings.Join(planned.Findings[0].Addresses, " ") != "terraform_data.bad" {
 			t.Errorf("the plan of the retry is %s: %+v", planned.Result, planned.Findings)
 		}
 		again := f.apply(f.options("pr"))

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -19,10 +20,22 @@ import (
 // errMergeConflict means that base and head change the same lines.
 var errMergeConflict = errors.New("merge conflict")
 
+// gitEnv is what every git command of tfbraid gets beside the environment.
+// An ID must stand for the object that has it: a clone can hold refs/replace,
+// which make git read another object in its place, and a commit that was
+// approved by its ID would then be another one.
+var gitEnv = []string{"GIT_NO_REPLACE_OBJECTS=1"}
+
 // git runs a git command in dir and returns its output without the final line
 // break.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
+	return gitWith(ctx, dir, nil, args...)
+}
+
+// gitWith is git with more variables in the environment of the command.
+func gitWith(ctx context.Context, dir string, env []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = slices.Concat(os.Environ(), gitEnv, env)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -35,8 +48,15 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 // mergedTree returns the tree of head merged into base, without touching the
 // work tree or any branch. The head configuration of a change is always this
 // merge (DESIGN.md 13.1).
+//
+// The attributes that steer a merge, such as merge=union for a path, are read
+// from the base commit. By itself git reads .gitattributes from the work
+// tree, which in the job of an apply is the checkout of the change: the
+// change would then say how it is merged. Git 2.41 and newer take the source
+// from GIT_ATTR_SOURCE; an older git does not know the variable and reads the
+// work tree.
 func mergedTree(ctx context.Context, repo, base, head string) (string, error) {
-	out, err := git(ctx, repo, "merge-tree", "--write-tree", "--no-messages", base, head)
+	out, err := gitWith(ctx, repo, attributesOf(base), "merge-tree", "--write-tree", "--no-messages", base, head)
 	// Status 1 is a conflict only if git still printed a tree: it reports some
 	// errors, such as an unknown commit, with the same status.
 	var exit *exec.ExitError
@@ -49,6 +69,9 @@ func mergedTree(ctx context.Context, repo, base, head string) (string, error) {
 	tree, _, _ := strings.Cut(out, "\n")
 	return tree, nil
 }
+
+// attributesOf makes a git command read its attributes from a commit.
+func attributesOf(commit string) []string { return []string{"GIT_ATTR_SOURCE=" + commit} }
 
 // changedFiles lists the files that differ between two trees.
 func changedFiles(ctx context.Context, repo, from, to string) ([]string, error) {
@@ -165,6 +188,7 @@ func catFiles(ctx context.Context, repo string, blobs []treeEntry, write func(tr
 		ids.WriteString(e.object + "\n")
 	}
 	cmd := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "--batch")
+	cmd.Env = slices.Concat(os.Environ(), gitEnv)
 	cmd.Stdin = strings.NewReader(ids.String())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
