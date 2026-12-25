@@ -9,11 +9,19 @@ fail() {
 }
 
 # The token of the action is for the comment, and only the calls of gh below
-# get it. tfbraid passes its environment on to the engine, and so to the
-# providers, the provisioners, and the external programs of a pull request:
-# none of them needs a token of the workflow, so tfbraid is started without.
-# A variable that the job itself sets, such as GITHUB_TOKEN for a provider,
-# is the job's own and stays.
+# get it in their environment. tfbraid passes its environment on to the
+# engine, and so to the providers, the provisioners, and the external programs
+# of a pull request: none of them needs a token of the workflow, so tfbraid is
+# started without. A variable that the job itself sets, such as GITHUB_TOKEN
+# for a provider, is the job's own and stays.
+#
+# This keeps the token from being inherited, and no more. This shell was
+# started with it, and a process of the same user can read that (on Linux,
+# /proc/<pid>/environ), as it can read whatever else the job holds: its cloud
+# credentials, its files. What a job that plans or applies a pull request is
+# given, the code of that pull request can take. So the action has no token
+# unless the user gives one, and the comment is then posted by another job,
+# which runs no code of the pull request (comment.sh): see docs/usage.md.
 comment_token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
 
@@ -202,9 +210,20 @@ else
 fi
 echo "::$token::"
 
+# What tfbraid wrote is read once, here, and the outputs, the summary, and the
+# comment are made of this one reading. A plan runs code of the pull request,
+# and a process that such code left behind can rewrite the two files: read
+# again and again, they could give a digest of one content and a commit of
+# another. This narrows the time in which a rewrite counts to the moment
+# between tfbraid's end and these lines. It does not close it: what a job
+# reports about a pull request whose code it ran is no proof (docs/usage.md).
+report_json=$(cat "$report" 2>/dev/null) || report_json=""
+comment_text=""
+if [ "$cmd" != export ] && [ -s "$markdown" ]; then comment_text=$(cat "$markdown"); fi
+
 if [ "$cmd" != export ]; then
-  result=$(jq -r '.result // "error"' "$report" 2>/dev/null || echo error)
-elif [ "$code" = 0 ] && jq -r '
+  result=$(jq -r '.result // "error"' <<<"$report_json" 2>/dev/null || echo error)
+elif [ "$code" = 0 ] && comment_text=$(jq -r '
   def percent: if . == null then "none" else "\(. * 1000 | round / 10)%" end;
   def row($name): "| \($name) | \(.rate | percent) | \(.numerator)/\(.denominator) |";
   "### tfbraid: the last \(.window.seconds / 8640 | round / 10) days\n",
@@ -213,20 +232,22 @@ elif [ "$code" = 0 ] && jq -r '
   (.rates.conflict | row("Conflict rate: applies whose plan was invalidated after it was made")),
   (.rates.drift_repair | row("Drift repair rate: landed transactions that a difference was put down to")),
   (.kinds.change.not_reconciled | select(. > 0) | "\nReconcile has not looked at \(.) of the landed transactions yet.")
-' "$report" >"$markdown"; then
+' <<<"$report_json"); then
   # The numbers are not judged, so an export that worked is ok.
   result=ok
+  printf '%s\n' "$comment_text" >"$markdown"
 else
   result=error
+  comment_text=""
   [ "$code" != 0 ] || code=1
 fi
-digest=$(jq -r '.transaction.plan_digest // ""' "$report" 2>/dev/null || true)
-transaction=$(jq -r '.transaction.id // ""' "$report" 2>/dev/null || true)
+digest=$(jq -r '.transaction.plan_digest // ""' <<<"$report_json" 2>/dev/null || true)
+transaction=$(jq -r '.transaction.id // ""' <<<"$report_json" 2>/dev/null || true)
 # The commit that a plan or an apply was made of: with the digest, it is what
 # an approval names.
 commit=""
 if [ "$cmd" = plan ] || [ "$cmd" = apply ]; then
-  commit=$(jq -r '.head_sha // ""' "$report" 2>/dev/null || true)
+  commit=$(jq -r '.head_sha // ""' <<<"$report_json" 2>/dev/null || true)
 fi
 # Only values of the expected form become outputs.
 [[ $result =~ ^[a-z_]+$ ]] || result=error
@@ -243,26 +264,31 @@ fi
   echo "comment-file=$markdown"
 } >>"$GITHUB_OUTPUT"
 
-if [ -s "$markdown" ]; then
-  cat "$markdown" >>"$GITHUB_STEP_SUMMARY"
+if [ -n "$comment_text" ]; then
+  printf '%s\n' "$comment_text" >>"$GITHUB_STEP_SUMMARY"
   # These are about no pull request: their report is the summary.
   if [ "$INPUT_COMMENT" = true ] && [ -n "${PR_NUMBER:-}" ] && [[ ! $cmd =~ ^(status|reconcile|export)$ ]]; then
-    # One comment for each command and directory, replaced by every run.
-    key=$(printf '%s' "$dir" | sha256sum | cut -c1-12)
-    marker="<!-- tfbraid:$cmd:$key -->"
-    body="$RUNNER_TEMP/tfbraid-$cmd-comment-body.md"
-    {
-      echo "$marker"
-      cat "$markdown"
-    } >"$body"
-    comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
-    id=$(GH_TOKEN=$comment_token gh api "$comments?per_page=100" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | tail -n 1) || id=""
-    if [ -n "$id" ]; then
-      GH_TOKEN=$comment_token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body" --silent ||
-        echo "tfbraid: warning: could not update the comment (permission pull-requests: write?)"
+    if [ -z "$comment_token" ]; then
+      # A job that is given no token posts nothing, which is the default.
+      # Its comment is the file of the output comment-file, for a job that
+      # may write to the pull request and runs no code of it: command comment.
+      echo "tfbraid: no token, so no comment is written: the comment is in $markdown (output comment-file), for a job with command comment to post"
     else
-      GH_TOKEN=$comment_token gh api -X POST "$comments" -F "body=@$body" --silent ||
-        echo "tfbraid: warning: could not write the comment (permission pull-requests: write?)"
+      # One comment for each command and directory, replaced by every run.
+      # Its text goes to gh as it was read above, not through a file.
+      key=$(printf '%s' "$dir" | sha256sum | cut -c1-12)
+      marker="<!-- tfbraid:$cmd:$key -->"
+      comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+      id=$(GH_TOKEN=$comment_token gh api "$comments?per_page=100" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | tail -n 1) || id=""
+      if [ -n "$id" ]; then
+        printf '%s\n%s\n' "$marker" "$comment_text" |
+          GH_TOKEN=$comment_token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent ||
+          echo "tfbraid: warning: could not update the comment (permission pull-requests: write?)"
+      else
+        printf '%s\n%s\n' "$marker" "$comment_text" |
+          GH_TOKEN=$comment_token gh api -X POST "$comments" -F "body=@-" --silent ||
+          echo "tfbraid: warning: could not write the comment (permission pull-requests: write?)"
+      fi
     fi
   fi
 fi

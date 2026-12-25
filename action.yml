@@ -8,8 +8,11 @@ branding:
 inputs:
   command:
     description: >-
-      plan, apply, land, status, reconcile, or export. export writes the block rate, the conflict
-      rate, and the drift repair rate of the last 28 days to the output report and the step summary.
+      plan, apply, land, status, reconcile, export, or comment. export writes the block rate, the
+      conflict rate, and the drift repair rate of the last 28 days to the output report and the
+      step summary. comment posts the report of a plan, an apply, or a land that another job
+      made, for a job that runs no code of the pull request: it takes report-file, comment-file,
+      about, head, pr, and github-token, and installs nothing.
     required: true
   working-directory:
     description: Root module directory. It must be initialized (terraform init) before this action runs.
@@ -33,7 +36,8 @@ inputs:
       Commit of the change. Defaults to the head of the pull request, else HEAD. For apply with
       digest it has no default: set it to the commit that the approved plan was made of, with all
       40 or 64 digits of its ID. The comment of the plan shows it beside the digest, and plan
-      gives it as the output commit.
+      gives it as the output commit. For comment it is required: the commit that the workflow
+      knows from its event or its input, never from the report, which must name the same.
     default: ""
   pr:
     description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event.
@@ -75,8 +79,10 @@ inputs:
     default: ""
   comment:
     description: >-
-      "true" writes the report as a comment on the pull request and replaces the comment of
-      the previous run. Needs the permission pull-requests: write.
+      For plan, apply, and land with a github-token: "true" writes the report as a comment on
+      the pull request and replaces the comment of the previous run, which needs the permission
+      pull-requests: write. "false" writes none, and the step that runs tfbraid is then given no
+      token. Without a github-token no comment is written either way.
     default: "true"
   fail-on-blocked:
     description: >-
@@ -85,34 +91,50 @@ inputs:
     default: ""
   github-token:
     description: >-
-      Token for the comment, and to read the attestation of a release of tfbraid. tfbraid and
-      the engine do not get it.
-    default: ${{ github.token }}
+      Token that writes the comment. By default there is none, and plan, apply, and land write
+      no comment: the report and the comment are the files of the outputs report and
+      comment-file, for a job with command comment to post. Given to plan, apply, or land, the
+      comment is written by the job that ran tfbraid. That is the less safe convenience: code of
+      the pull request that runs in such a job can read whatever the job holds, this token
+      included, so it is for repositories where only trusted people can open pull requests.
+      Required for command comment.
+    default: ""
+  about:
+    description: >-
+      For comment, the command whose report is posted: plan, apply, or land. The report has to
+      say the same.
+    default: plan
+  report-file:
+    description: For comment, the report of the job that ran tfbraid (its output report), as a file.
+    default: ""
+  comment-file:
+    description: For comment, the comment of the job that ran tfbraid (its output comment-file), as a file.
+    default: ""
 
 outputs:
   result:
     description: ok, blocked, needs_attention, unsupported, or error
-    value: ${{ steps.run.outputs.result }}
+    value: ${{ steps.run.outputs.result || steps.comment.outputs.result }}
   exit-code:
     description: Exit code of tfbraid. 0 ok, 1 error, 3 blocked, 4 needs attention, 5 unsupported.
-    value: ${{ steps.run.outputs.exit-code }}
+    value: ${{ steps.run.outputs.exit-code || steps.comment.outputs.exit-code }}
   digest:
     description: The plan digest, to be approved and passed to apply, or to reconcile with apply-base
-    value: ${{ steps.run.outputs.digest }}
+    value: ${{ steps.run.outputs.digest || steps.comment.outputs.digest }}
   commit:
     description: >-
       For plan and apply, the commit of the change that was planned, by its full ID. An approval
       of the digest is an approval of this commit: pass both to apply, as head and digest.
-    value: ${{ steps.run.outputs.commit }}
+    value: ${{ steps.run.outputs.commit || steps.comment.outputs.commit }}
   transaction:
     description: ID of the transaction
-    value: ${{ steps.run.outputs.transaction }}
+    value: ${{ steps.run.outputs.transaction || steps.comment.outputs.transaction }}
   report:
     description: Path of the report as JSON (docs/spec/report.schema.json; for export, docs/spec/export.schema.json)
-    value: ${{ steps.run.outputs.report }}
+    value: ${{ steps.run.outputs.report || steps.comment.outputs.report }}
   comment-file:
     description: Path of the report as Markdown
-    value: ${{ steps.run.outputs.comment-file }}
+    value: ${{ steps.run.outputs.comment-file || steps.comment.outputs.comment-file }}
 
 runs:
   using: composite
@@ -122,22 +144,26 @@ runs:
     # built from that commit; otherwise it is built here. A second use in the
     # same job finds it in place.
     - id: binary
+      if: inputs.command != 'comment'
       shell: bash
       run: |
         dir="$RUNNER_TEMP/tfbraid-bin"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         if [ -x "$dir/tfbraid" ]; then echo "built=true" >> "$GITHUB_OUTPUT"; fi
     - id: release
-      if: steps.binary.outputs.built != 'true'
+      if: inputs.command != 'comment' && steps.binary.outputs.built != 'true'
       shell: bash
       env:
         BIN_DIR: ${{ steps.binary.outputs.dir }}
         ACTION_REPOSITORY: ${{ github.action_repository }}
         ACTION_REF: ${{ github.action_ref }}
-        GH_TOKEN: ${{ inputs.github-token }}
+        # To read the attestation of the release. This step runs before any
+        # code of a pull request does, and nothing of it stays: without a
+        # token of the user it takes the token that the job has anyway.
+        GH_TOKEN: ${{ inputs.github-token || github.token }}
       run: '"$GITHUB_ACTION_PATH/action/install.sh"'
     # Only for a build: it replaces the Go version of the job.
-    - if: steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
+    - if: inputs.command != 'comment' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ github.action_path }}/go.mod
@@ -145,7 +171,7 @@ runs:
         # setup-go does not look. Executables are not cached either: a cache
         # that someone else can fill is a way into a job with cloud credentials.
         cache: false
-    - if: steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
+    - if: inputs.command != 'comment' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       shell: bash
       env:
         CGO_ENABLED: "0"
@@ -157,6 +183,7 @@ runs:
     # Inputs reach the script through the environment only: text placed into a
     # script by ${{ }} would be run as code.
     - id: run
+      if: inputs.command != 'comment'
       shell: bash
       env:
         TFBRAID_BIN: ${{ steps.binary.outputs.dir }}/tfbraid
@@ -176,9 +203,29 @@ runs:
         INPUT_INPUTS: ${{ inputs.inputs }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_FAIL_ON_BLOCKED: ${{ inputs.fail-on-blocked }}
-        # Not as GH_TOKEN: the script gives it to gh alone, and not to tfbraid,
-        # whose environment the engine and the code of a pull request inherit.
-        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        # By default there is no token here at all. One that the user gives
+        # is passed under a name of its own and not as GH_TOKEN: the script
+        # gives it to gh alone, and tfbraid, whose environment the engine and
+        # the code of a pull request inherit, is started without it. That
+        # stops inheritance only: code that runs in this step can still read
+        # what the step was started with. So it is passed only when a comment
+        # is to be written, and command comment is the way to need none here.
+        INPUT_GITHUB_TOKEN: ${{ inputs.comment == 'true' && inputs.github-token || '' }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: '"$GITHUB_ACTION_PATH/action/run.sh"'
+    # The report of another job, posted by a job that runs no code of the pull
+    # request. Nothing is installed for it: the script needs jq and gh.
+    - id: comment
+      if: inputs.command == 'comment'
+      shell: bash
+      env:
+        INPUT_ABOUT: ${{ inputs.about }}
+        INPUT_REPORT_FILE: ${{ inputs.report-file }}
+        INPUT_COMMENT_FILE: ${{ inputs.comment-file }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_PR: ${{ inputs.pr }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
