@@ -1383,7 +1383,9 @@ runs or waits. tfbraid compares the pull request with the base branch, and the
 action fetches that branch first. A pull request that is merged already is in
 its base, and nothing of it is left to apply. If a transaction of the pull
 request applied it, or the state has what the base branch says all the same,
-the job ends with success and says so in its log. If the state lacks it, the
+the job ends with success and says so in its log (with a `digest` and no
+transaction that applied it, it is told that the plan changed, as for any plan
+that is not the approved one). If the state lacks it, the
 apply fails with exit code 3 and `MERGED_NOT_APPLIED`, with `auto-approve`
 and with a `digest` alike, and a plan carries the same finding as a note: the
 change is merged and in no resource. `reconcile` then reports it as a

@@ -709,7 +709,10 @@ merged and in no resource.
   reconcile, which plans the base branch against itself on purpose (13.9),
   and not a rollback, whose commits are made for its plan (13.8).
 - **The log is asked first**: the transactions of the pull request (`-pr`)
-  and the one that an apply was told to continue (`-tx`), in the registry.
+  and the one that an apply was told to continue (`-tx`), in the registry. A
+  transaction of the pull request that has not ended goes before one that
+  has: where there is one, cases 2 and 3 below decide, whatever an earlier
+  transaction applied.
   If none of those decides and the registry has forgotten transactions, the
   history of the last 30 days is read, as for `land -pr` (13.2,
   "Forgetting"). The registry is read as the next reservation will see it: a
@@ -743,7 +746,10 @@ merged and in no resource.
   was applied by other means, have none and nothing left to apply.
   - *It changes nothing.* The result is `ok` with nothing to apply, and a
     line of the log says that the state has what the base branch says. No
-    finding.
+    finding. An apply with `-digest` is the exception: with no transaction as
+    the record there is no digest that was applied, the plan of nothing has
+    another digest than the one that was approved, and the answer is
+    `PLAN_CHANGED` as for any plan that changed.
   - *It changes resources*: the finding `MERGED_NOT_APPLIED`, with their
     addresses and no values. They can be of this pull request or of another
     one that was merged without being applied; nothing tells them apart, and
@@ -764,12 +770,15 @@ merged and in no resource.
     as for `STALE_BASE`. The conflict codes do not fit: this plan claims
     nothing that could conflict. Resources that this transaction does not
     hold get the finding with `apply_base` beside it.
-  - *A transaction of another pull request holds a resource that the base
-    plan changes.* That is the common state of a change that is applied and
-    not merged yet: the state is ahead of the base branch there, and the
-    base plan would undo it. It is left to that transaction, as reconcile
-    leaves it (13.9, `NOT_SETTLED`), counts for nothing here, and a line of
-    the log gives the number.
+  - *The change of another pull request holds, for writing, a resource that
+    the base plan changes.* That is the common state of a change that is
+    applied and not merged yet: the state is ahead of the base branch there,
+    and the base plan would undo it. It is left to that transaction, as
+    reconcile leaves it (13.9, `NOT_SETTLED`), counts for nothing here, and
+    a line of the log gives the number. Only that: a transaction that reads
+    the resource does not have the state ahead there; a rollback or a repair
+    is no change that waits for a merge; and a reservation whose lease ran
+    out holds nothing. A resource that only those claim gets the finding.
   - `apply` with such a finding is `blocked` (exit code 3). Nothing is
     reserved or applied, and the report has no writes, no footprint, and no
     transaction. With `-digest` as well: the finding comes in place of
@@ -2378,10 +2387,15 @@ recover does not take it for "not begun".
   every creation that the journal leaves open: without an event in a journal
   that is not known to be complete, with a start and no end, and with an end
   that tells no ID. It holds for a retried transaction as for a first
-  attempt. A row says `create` only if the last attempt that planned the
-  address planned a create, which a plan does only on a state that has no
-  object there; so an object that the state has now was put there after that
-  attempt began, by the attempt, by recover, or by a person. One case is left
+  attempt, with one condition that matters for a retry: the object must
+  still exist when recover has read the state again. A retry plans on its
+  own state, in which it has read everything again. An object that an
+  earlier attempt created and that was deleted outside since is gone from
+  that state, the retry plans its creation anew, and the shared state keeps
+  the old entry until something is committed. That entry settles nothing:
+  reading again finds the object gone, takes it out, and the creation that
+  the retry began is in doubt. An object that is still there was put there
+  by an attempt, by recover, or by a person. One case is left
   out, on the safe side. A retry that finds the object in the state plans the
   address as an update, and the row says so from then on. If that retry dies
   as well, the start that the first attempt left in the journal still reads

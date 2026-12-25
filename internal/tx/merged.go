@@ -7,6 +7,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -106,21 +107,57 @@ func (opt PlanOptions) merged(ctx context.Context, reg registry.Registry, head s
 // The caller blocks an apply with the findings, and adds them to a plan as
 // notes.
 func (opt PlanOptions) unapplied(ctx context.Context, repo string, reg registry.Registry, seq int64, rec mergedRecord, plan *tfjson.Plan, base, head string) ([]report.Finding, error) {
-	flying, err := inFlight(registry.Expire(reg, opt.now()), seq) // as the next reservation will see it
-	if err != nil {
-		return nil, err
+	// As the next reservation will see them. Only a transaction that still
+	// holds counts, and only for what it holds for writing: one that gave up
+	// wrote nothing, and one that reads an address does not have the state
+	// ahead of the base branch there.
+	type holder struct {
+		tx registry.Tx
+		fp *footprint.Footprint
+	}
+	var holding []holder
+	for _, tx := range registry.Expire(reg, opt.now()).Txs {
+		if !tx.Status.Holds() {
+			continue
+		}
+		fp, err := footprint.New(tx.Claims)
+		if err != nil {
+			return nil, fmt.Errorf("transaction %s: %w", tx.ID, err)
+		}
+		holding = append(holding, holder{tx, fp})
 	}
 	var held, free []string // by the transaction in flight of the pull request; by none that the change must wait for
 	others := 0
 	for _, address := range plannedChanges(plan) {
-		refs, err := flying.holders(address)
-		if err != nil {
-			return nil, err
+		mine, theirs := false, false
+		for _, h := range holding {
+			if rec.inFlight != nil && h.tx.ID == rec.inFlight.ID {
+				// Any claim of it on the address: applying the base branch
+				// would write there, and meet it.
+				claims, err := touches(h.fp, address, footprint.Write)
+				if err != nil {
+					return nil, err
+				}
+				mine = mine || claims
+				continue
+			}
+			// The change of another pull request, applied and not merged yet,
+			// has the state ahead of the base branch where it writes. A read
+			// of the address conflicts with exactly the writes on it. A
+			// rollback or a repair is no such change.
+			if h.tx.Kind != "change" || opt.own(report.TxRef{Tx: h.tx.ID, PRRef: h.tx.PRRef}) {
+				continue
+			}
+			writes, err := touches(h.fp, address, footprint.Read)
+			if err != nil {
+				return nil, err
+			}
+			theirs = theirs || writes
 		}
 		switch {
-		case rec.inFlight != nil && slices.ContainsFunc(refs, func(r report.TxRef) bool { return r.Tx == rec.inFlight.ID }):
+		case mine:
 			held = append(held, address)
-		case slices.ContainsFunc(refs, func(r report.TxRef) bool { return !opt.own(r) }):
+		case theirs:
 			others++
 		default:
 			free = append(free, address)

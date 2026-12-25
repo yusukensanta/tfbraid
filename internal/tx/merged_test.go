@@ -808,9 +808,18 @@ func TestMergedHeadAndTheLog(t *testing.T) {
 					plan.PRRef = ""
 				}
 				before := loaded(t, c)
+				started := time.Now()
 				rep, err := Apply(ctx, ApplyOptions{PlanOptions: plan, Actor: registry.Actor{Kind: "agent", Name: "test"}, AutoApprove: true})
 				wentOn(t, "the apply", rep, err)
-				if after := loaded(t, c); !reflect.DeepEqual(after, before) {
+				// It reserves nothing and records nothing. All that it stores
+				// is what the leases that ran out mean, as any reservation
+				// does: an apply ends them before it plans.
+				after := loaded(t, c)
+				if at := registry.Expire(before, started); len(at.Txs) > 0 && len(after.Txs) > 0 && !at.Txs[0].UpdatedAt.Equal(before.Txs[0].UpdatedAt) {
+					at.Txs[0].UpdatedAt = after.Txs[0].UpdatedAt // the moment at which the lease was ended
+					before = at
+				}
+				if !reflect.DeepEqual(after, before) {
 					t.Errorf("the apply changed the registry:\n%+v\n%+v", before, after)
 				}
 				if !strings.Contains(log.String(), inBase+sc.want) {
@@ -921,14 +930,16 @@ func TestUnappliedGoesByThePlanOfTheBase(t *testing.T) {
 		}
 	}
 	// What differs and nothing holds is named, in order and once, an import
-	// included; what another pull request holds, for writing or reading, is
-	// left to it; what was released is not held; and what a transaction of
-	// this pull request holds is named, because that one did not apply it.
+	// included; what another pull request holds for writing is left to it,
+	// and what it only reads is named, because a reader does not have the
+	// state ahead of the base branch; what was released is not held; and
+	// what a transaction of this pull request holds is named, because that
+	// one did not apply it.
 	got, findings, log := ask(t, opt, basePlan("t.b", "t.a", "t.a", "t.i+", "t.same=", "t.o", "t.read", "t.gone", "t.near", "data.t.d"))
-	if want := "t.a t.b t.gone t.i t.near" + toApply; got != want {
+	if want := "t.a t.b t.gone t.i t.near t.read" + toApply; got != want {
 		t.Errorf("got\n%s, want\n%s", got, want)
 	}
-	if !strings.Contains(log, "the base branch would change 2 resources that transactions of other pull requests hold") || strings.Contains(log, stateHasIt) {
+	if !strings.Contains(log, "the base branch would change 1 resources that transactions of other pull requests hold") || strings.Contains(log, stateHasIt) {
 		t.Errorf("the log:\n%s", log)
 	}
 	for _, text := range []string{
@@ -942,6 +953,14 @@ func TestUnappliedGoesByThePlanOfTheBase(t *testing.T) {
 	// Only what others hold differs: nothing is left for this pull request.
 	if got, _, log := ask(t, opt, basePlan("t.o")); got != "" || !strings.Contains(log, "would change 1 resources") || !strings.Contains(log, stateHasIt) {
 		t.Errorf("only what another holds differs: %s\n%s", got, log)
+	}
+	// A reservation of another pull request whose lease ran out before
+	// anything began holds nothing, and a rollback that holds an address is
+	// no change that is ahead of the base branch: what they claim is named.
+	logTxAt(t, c, time.Now().Add(-time.Hour), registry.Tx{ID: "GAVEUP", PRRef: "o/r#11", Claims: []footprint.Claim{claim("w", "addr:t.gaveup")}})
+	logTx(t, c, registry.Tx{ID: "ROLLBACK", Kind: "rollback", Reverts: "LANDED", Claims: []footprint.Claim{claim("w", "addr:t.back")}}, registry.Applying)
+	if got, _, log := ask(t, opt, basePlan("t.gaveup", "t.back", "t.o")); got != "t.back t.gaveup"+toApply || !strings.Contains(log, "would change 1 resources") {
+		t.Errorf("what a reservation that ran out and a rollback claim: %s\n%s", got, log)
 	}
 	// Who was not told the pull request, or has no coordinator, is told so.
 	for text, without := range map[string]PlanOptions{"No pull request was named (-pr)": {Coordinator: c}, "No coordinator was given": {PRRef: "o/r#10"}} {
@@ -991,5 +1010,52 @@ func TestUnappliedGoesByThePlanOfTheBase(t *testing.T) {
 				t.Errorf("%+v, %v", findings, err)
 			}
 		})
+	}
+}
+
+// A retry of a PARTIAL transaction reserved and died before it began, and its
+// pull request is merged. In the registry it stands as RESERVED. An apply
+// ends its lease before it plans, so that it finds the transaction PARTIAL
+// and goes on with it; without that, every apply was told to wait for a
+// transaction that nothing would ever end.
+func TestApplyEndsTheLeaseOfARetryThatDied(t *testing.T) {
+	const pr = "o/r#7"
+	r := mergedClone(t, bySquash)
+	head := r.sha(r.clone, "origin/pr")
+	longAgo := time.Now().Add(-time.Hour)
+	c := logOf(t)
+	tx := registry.Tx{ID: "MINE", PRRef: pr, HeadSHA: head, Claims: []footprint.Claim{claim("w", "addr:t.a")}}
+	logTxAt(t, c, longAgo, tx, toPartial...)
+	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		tx.Kind, tx.Actor, tx.SnapshotSeq, tx.Continues = "change", registry.Actor{Kind: "agent", Name: "test"}, reg.Seq, 1
+		next, d, err := registry.Reserve(reg, tx, false, longAgo, registry.DefaultOptions())
+		if err == nil && d.Outcome != registry.Granted {
+			t.Fatalf("reserve: %+v", d)
+		}
+		return next, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	opt := ApplyOptions{PlanOptions: PlanOptions{Coordinator: c, PRRef: pr}}
+	// As a plan sees it, which stores nothing: in flight, and not continued.
+	rec, err := opt.recordOf(ctx, loaded(t, c), head)
+	if stored, _ := loaded(t, c).Find("MINE"); err != nil || stored.Status != registry.Reserved || rec.inFlight == nil || rec.continued {
+		t.Fatalf("before: stored %s, %+v, %v", stored.Status, rec, err)
+	}
+	if err := opt.endExpired(); err != nil {
+		t.Fatal(err)
+	}
+	reg := loaded(t, c)
+	stored, _ := reg.Find("MINE")
+	rec, err = opt.recordOf(ctx, reg, head)
+	if err != nil || stored.Status != registry.Partial || !rec.continued {
+		t.Fatalf("after: stored %s, %+v, %v", stored.Status, rec, err)
+	}
+	if earlier, continues, err := opt.earlier(ctx, reg); err != nil || len(earlier) == 0 || continues.id != "MINE" || continues.epoch != stored.Epoch {
+		t.Errorf("the plan does not go on with it: %v, %+v, %v", earlier, continues, err)
+	}
+	// Nothing to end: nothing is written.
+	if err := opt.endExpired(); err != nil || !reflect.DeepEqual(loaded(t, c), reg) {
+		t.Errorf("a second time changed the registry: %v", err)
 	}
 }

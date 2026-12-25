@@ -101,6 +101,23 @@ func Apply(ctx context.Context, opt ApplyOptions) (report.Report, error) {
 	}
 }
 
+// endExpired stores what the leases that have run out mean, before the apply
+// plans: a reservation that never began is given up, a retry that never began
+// is PARTIAL again, and an apply that fell silent is QUARANTINED (DESIGN.md
+// 13.2, "Leases"). A reservation does the same in its own step, so for most
+// applies this only comes earlier. It matters for an apply that ends before
+// it reserves: the plan is made on the registry as it is stored, and a retry
+// of this pull request that reserved and died would stand there as RESERVED
+// for ever, with every apply told to wait for it and none going on with it.
+func (opt ApplyOptions) endExpired() error {
+	if _, err := opt.update("", func(reg registry.Registry) (registry.Registry, error) {
+		return registry.Expire(reg, opt.now()), nil
+	}); err != nil {
+		return fmt.Errorf("read the coordinator: %w", err)
+	}
+	return nil
+}
+
 // kept adds the IDs under which a stale attempt kept its place in the queue:
 // the one of all attempts, and the one of the transaction that it went on
 // with, if that is another.
@@ -137,6 +154,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		return rep, false, err
 	}
 	defer removeWorkspace(tmp, opt.logf)
+	if err := opt.endExpired(); err != nil {
+		return rep, false, err
+	}
 	made := m.during(&m.a.Planning)
 	p, err := prepare(ctx, opt.PlanOptions, tmp, "apply")
 	made()

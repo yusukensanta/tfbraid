@@ -233,12 +233,14 @@ func unjournalled(records []coord.Write, events []coord.Event, digests map[strin
 // have before is taken for the object that is real now.
 //
 // A create, at an address where the state had nothing before the transaction:
-// any object is one that was put there since. That holds for a retry as well.
-// The record says create only if the last attempt that planned the address
-// planned a create, so its snapshot had no object there either, and a
-// creation that an earlier attempt left open was settled before the retry
-// could begin: an attempt ends PARTIAL with the state of its engine pushed, or
-// through a recover that left nothing in doubt.
+// any object is one that was put there since. For a retry that needs one
+// more condition, which Recover sees to before it asks: the object must still
+// exist. A retry plans on its own state, in which it has read everything
+// again. An object that an earlier attempt created and that was deleted
+// outside since is gone from that state, and the retry plans its creation
+// anew, while the shared state keeps the old entry until something is
+// committed. So "now" is the digest of what the state has and what reading
+// again still found: an entry of an object that is gone settles nothing.
 //
 // A replacement had an object before, and the record has its digest (13.3).
 // A state that has that content still has the old object, and one that has
@@ -538,6 +540,22 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if kept == nil {
 		if digests, err = state.Digests(snapshot, key, written); err != nil {
 			return rep, err
+		}
+		// Only an object that is still there can settle anything. The state
+		// can have one that was deleted outside since an earlier attempt
+		// created it: the retry read it again in its own state, planned the
+		// creation anew, and died in it, and the shared state still has the
+		// old entry. Reading again has just found it gone. Taken for the
+		// object of the creation, it would end the doubt with nothing looked
+		// for, and the retry would create blindly.
+		stillThere, err := state.Addresses(ours())
+		if err != nil {
+			return rep, err
+		}
+		for a := range digests {
+			if !slices.Contains(stillThere, a) {
+				digests[a] = ""
+			}
 		}
 		known = journalAndState(records, events, digests, tx.Dirty)
 	}
