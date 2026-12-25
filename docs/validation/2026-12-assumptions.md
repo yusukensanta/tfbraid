@@ -683,6 +683,20 @@ cause of a difference of the configuration at such an address, an address that
 a transaction holds or that is refused at the reservation, a write that stays
 `pending` after a repeat, and an address that a later round finds changed.
 
+The reader then took a second look at the fixes and found nothing that stops
+the release. The race, run again by the clock, gives `STATE_DRIFT` from
+outside in reconcile and names the address in `DRIFT_IN_RANGE` in a plan. A
+state with `count`, `for_each` (keys with a quote, `${`, a tab, a letter
+outside ASCII), and a module in `for_each`: with one instance changed at a
+time, the comparison names exactly that address, in 14 cases. Another
+`private`, a mark, and another schema version at the second read are drift;
+`dependencies` alone is not. What is committed is what was compared. Left
+without a test, by the reader's mutations: that a write at an address found
+changed at the second read keeps the label `drift`, and that a run whose
+reservation fails while it waits gives up its place. Found and written into
+the design as a limit: an instance from before its provider gained an
+attribute is drift at its first reading, once.
+
 Skipping the repeat of planning was looked at and not built: with the AWS
 provider, an output `aws_sqs_queue.q.tags == null` planned `true -> false`
 after the read, so a plan from the state as it was would be another plan.

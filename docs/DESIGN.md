@@ -2977,13 +2977,21 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
      the drifted and repaired, and in the record of step 7. That includes an
      object that is gone after the second reading, which leaves the state like
      any object that a refresh no longer finds, one more or one less deposed
-     object, and another `private`, `identity`, `status`, or schema version.
+     object, another `private`, `identity`, `status`, or schema version, and an
+     attribute that the stored instance does not have.
    - A state writes a value of a fixed type as a plan does, so the rule of
-     13.1 is used on it as it is. A value without a fixed type, such as the
-     `input` of `terraform_data`, has two shapes there: plain null when it is
-     null without a type, and an object of value and type otherwise. Nothing
-     is done about that. Null against an empty collection in such an attribute
-     is drift for this comparison, although the plan lists it like the others.
+     13.1 is used on it as it is. Two things are not as in a plan, and nothing
+     is done about either: both end as drift, on the safe side. A value without
+     a fixed type, such as the `input` of `terraform_data`, has two shapes in a
+     state: plain null when it is null without a type, and an object of value
+     and type otherwise. A null without a type against an empty collection in
+     such an attribute is drift for this comparison, although the plan lists it
+     like the others; a null that has its type is compared as the rule says.
+     And an instance that was stored before its provider gained an attribute
+     lacks that attribute in the state, where the plan fills it with null: the
+     first reading after such an upgrade is drift here, once for each instance,
+     as it was before the two were told apart. A dry run goes by the plan and
+     counts both apart.
    - If the reservation is refused for some addresses, because a transaction
      came in between or a waiting one may not be overtaken (13.2), those are
      `NOT_SETTLED`, and the rest is repaired.
@@ -3144,11 +3152,13 @@ Limits of what is built:
   there, the cause of that difference is computed as if the object was as the
   state had it. A provider on the plugin SDK v2, which the rule is for, cannot
   express that change.
-- **A value without a fixed type.** Null against an empty collection in an
-  attribute of no fixed type is counted as a difference of representation by a
-  dry run, which goes by the plan, and reported as `STATE_DRIFT` with the
-  cause `outside` by the run that reads it again (step 3): a doubtful case
-  counts as a change. A plan that repeats for such an address names it in
+- **A value without a fixed type, and an attribute that the stored instance
+  lacks.** A null without a type against an empty collection in an attribute
+  of no fixed type, and an instance from before its provider gained an
+  attribute, are counted as differences of representation by a dry run, which
+  goes by the plan, and reported as `STATE_DRIFT`, with the cause that step 6
+  gives, by the run that reads them again (step 3): a doubtful case counts as
+  a change. A plan that repeats for such an address names it in
   `DRIFT_IN_RANGE` for the same reason (13.1). Providers on the plugin SDK v2
   have no such attributes.
 - **The two readings of step 3 are compared, not more.** An object that is
