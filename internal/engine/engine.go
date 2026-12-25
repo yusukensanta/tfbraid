@@ -364,20 +364,74 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		}
 		return nil
 	}
+	// After a cancel, the engine gets this long to stop by itself.
 	cmd.WaitDelay = stop
+
+	// The output is read here and not by os/exec, to know for certain whether
+	// it was read to its end. Wait reports that only for a command that
+	// succeeded: for one that failed it returns the exit status and says
+	// nothing of output that was left behind. And a failed apply is the one
+	// that recover is run for.
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	var reader *lines
+	var out io.Writer = &stdout
 	if line != nil {
 		reader = &lines{f: line}
-		cmd.Stdout = io.MultiWriter(&stdout, reader)
+		out = io.MultiWriter(&stdout, reader)
 	}
-	err := cmd.Run()
-	// The engine has ended, but something that it started still held its
-	// output when the wait for it ran out: what it printed last may be missing.
-	cut := errors.Is(err, exec.ErrWaitDelay)
+	name := filepath.Base(d.binary) + " " + command
+	outRead, outWrite, err := os.Pipe()
+	if err != nil {
+		return nil, newError(name, err, nil, nil)
+	}
+	errRead, errWrite, err := os.Pipe()
+	if err != nil {
+		outRead.Close()
+		outWrite.Close()
+		return nil, newError(name, err, nil, nil)
+	}
+	cmd.Stdout, cmd.Stderr = outWrite, errWrite
+	err = cmd.Start()
+	outWrite.Close()
+	errWrite.Close()
+	if err != nil {
+		outRead.Close()
+		errRead.Close()
+		return nil, newError(name, err, nil, nil)
+	}
+	read := make(chan error, 2)
+	go func() { _, err := io.Copy(out, outRead); read <- err }()
+	go func() { _, err := io.Copy(&stderr, errRead); read <- err }()
+	err = cmd.Wait()
+	// The engine has ended. Its output ends when everything that it started
+	// has let go of it as well, such as a provider that is still running. If
+	// that takes too long, reading stops, and what was printed last may be
+	// missing.
+	cut := false
+	var late <-chan time.Time
+	if stop > 0 {
+		timer := time.NewTimer(stop)
+		defer timer.Stop()
+		late = timer.C
+	}
+	for range 2 {
+		select {
+		case readErr := <-read:
+			cut = cut || readErr != nil
+		case <-late:
+			cut, late = true, nil
+			outRead.Close() // ends both readers
+			errRead.Close()
+			<-read
+		}
+	}
+	outRead.Close()
+	errRead.Close()
 	if reader != nil && !cut && len(bytes.TrimSpace(reader.rest)) > 0 {
 		line(reader.rest) // a last line without its line break
+	}
+	if cut && err == nil {
+		err = exec.ErrWaitDelay // as os/exec calls it
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -386,7 +440,7 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		if cut {
 			err = errors.Join(err, ErrOutputCut)
 		}
-		return nil, newError(filepath.Base(d.binary)+" "+command, err, stdout.Bytes(), stderr.Bytes())
+		return nil, newError(name, err, stdout.Bytes(), stderr.Bytes())
 	}
 	return stdout.Bytes(), nil
 }

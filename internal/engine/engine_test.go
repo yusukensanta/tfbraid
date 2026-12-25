@@ -48,13 +48,17 @@ func TestMain(m *testing.M) {
 		fmt.Print(`{"type":"apply_start","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
 		os.Exit(0)
 	case "holds":
-		// Something that it started keeps its output open when it has ended.
-		child := exec.Command("sleep", "30")
-		child.Stdout = os.Stdout
+		// Something that it started keeps its output open when it has ended,
+		// and reports a start only then. It ends as its status says.
+		child := exec.Command("sh", "-c", `sleep 2; echo '{"type":"apply_start","hook":{"resource":{"addr":"x.late"},"action":"create"}}'; sleep 28`)
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
 		if err := child.Start(); err != nil {
 			panic(err)
 		}
 		fmt.Println(`{"type":"apply_start","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+		if os.Getenv(fakeEnv+"_STATUS") == "1" {
+			os.Exit(1)
+		}
 		os.Exit(0)
 	case "slow":
 		interrupted := make(chan os.Signal, 1)
@@ -492,18 +496,32 @@ func TestApplySeesALastLineWithoutALineBreak(t *testing.T) {
 }
 
 // If the output of the engine is not read to its end, the error says so, for
-// those who must know whether they saw every line.
+// those who must know whether they saw every line. Also when the engine
+// failed, which is when recover is run: os/exec reports output that was left
+// behind only for a command that succeeded.
 func TestOutputThatWasCutIsSaid(t *testing.T) {
-	if _, err := exec.LookPath("sleep"); err != nil {
-		t.Skip("needs sleep")
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("needs a shell")
 	}
-	d := openFake(t, "holds")
-	_, err := d.exec(context.Background(), 300*time.Millisecond, func([]byte) {}, "apply")
-	if !errors.Is(err, ErrOutputCut) {
-		t.Fatalf("the error does not say that the output was cut: %v", err)
+	for _, status := range []string{"0", "1"} {
+		t.Setenv(fakeEnv+"_STATUS", status)
+		d := openFake(t, "holds")
+		var seen []string
+		start := time.Now()
+		err := func() error {
+			_, err := d.exec(context.Background(), 300*time.Millisecond, func(line []byte) { seen = append(seen, string(line)) }, "apply")
+			return err
+		}()
+		if !errors.Is(err, ErrOutputCut) {
+			t.Errorf("the engine ended with %s: the error does not say that the output was cut: %v", status, err)
+		}
+		// What it printed itself was read, the late line was not waited for.
+		if len(seen) != 1 || !strings.Contains(seen[0], "x.a") || time.Since(start) > 1500*time.Millisecond {
+			t.Errorf("the engine ended with %s: saw %q after %s", status, seen, time.Since(start))
+		}
 	}
-	// An engine that only fails is no such case.
-	d = openFake(t, "crash")
+	// An engine that only fails, and whose output ends, is no such case.
+	d := openFake(t, "crash")
 	if _, err := d.exec(context.Background(), time.Second, func([]byte) {}, "apply"); err == nil || errors.Is(err, ErrOutputCut) {
 		t.Fatalf("a failing engine: %v", err)
 	}
