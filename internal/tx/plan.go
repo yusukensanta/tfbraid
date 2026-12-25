@@ -102,7 +102,7 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	if err != nil {
 		return rep, fmt.Errorf("read the coordinator: %w", err)
 	}
-	decision, err := opt.wouldReserve(reg, tx)
+	decision, err := opt.wouldReserve(reg, tx, p.continues)
 	if err != nil {
 		return rep, err
 	}
@@ -124,11 +124,15 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 // retry will ask. Under an ID of its own, the plan of every retry would be
 // blocked by the transaction that the retry continues. Whatever else holds or
 // waits for something of either footprint is in the way as before.
-func (opt PlanOptions) wouldReserve(reg registry.Registry, tx registry.Tx) (registry.Decision, error) {
+//
+// continues is the attempt that the plan was made after. If the transaction
+// has been through another one since, the answer is that the plan is stale,
+// as the apply would be told.
+func (opt PlanOptions) wouldReserve(reg registry.Registry, tx registry.Tx, continues attemptOf) (registry.Decision, error) {
 	if id := partialOf(reg, tx.PRRef); id != "" {
 		tx.ID = id
 	}
-	_, decision, err := registry.Reserve(reg, tx, false, opt.now(), registry.DefaultOptions())
+	_, decision, err := registry.Reserve(reg, continues.retryOf(tx), false, opt.now(), registry.DefaultOptions())
 	return decision, err
 }
 
@@ -177,6 +181,28 @@ type prepared struct {
 	// earlier are the addresses that an earlier attempt of the transaction
 	// wrote or was about to write, if this plan is for a retry.
 	earlier []string
+	// continues is the PARTIAL transaction that this plan is a retry of, as
+	// the registry had it before the state was read; the zero value if it is
+	// a retry of none. A reservation under that ID says so (registry.Tx,
+	// "Continues"), and is told to plan again if the transaction has been
+	// through another attempt since.
+	continues attemptOf
+}
+
+// attemptOf names one attempt of a transaction: the epoch grows with each.
+type attemptOf struct {
+	id    string
+	epoch int64
+}
+
+// retryOf sets on tx which attempt its plan continues, if tx has the ID of
+// that transaction. Under any other ID the plan is a retry of nothing.
+func (a attemptOf) retryOf(tx registry.Tx) registry.Tx {
+	tx.Continues = 0
+	if a.id != "" && a.id == tx.ID {
+		tx.Continues = a.epoch
+	}
+	return tx
 }
 
 // tx returns the transaction to register for p.
@@ -218,7 +244,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return p, fmt.Errorf("read the coordinator: %w", err)
 		}
 		p.seq = reg.Seq
-		if p.earlier, err = opt.earlier(ctx, reg); err != nil {
+		if p.earlier, p.continues, err = opt.earlier(ctx, reg); err != nil {
 			return p, err
 		}
 	}
@@ -410,28 +436,33 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 // A PARTIAL transaction without a record, as recover leaves one whose record
 // was never stored (13.3), is taken by the addresses that it holds for
 // writing: nothing else says what it touched.
-func (opt PlanOptions) earlier(ctx context.Context, reg registry.Registry) ([]string, error) {
+//
+// It also returns which attempt of that transaction the plan continues. The
+// caller reads the state after this, so the plan is of a state that has all
+// that the attempt wrote, and of no later attempt unless the epoch says so.
+func (opt PlanOptions) earlier(ctx context.Context, reg registry.Registry) ([]string, attemptOf, error) {
 	if len(opt.repair) > 0 {
 		// A repair of the base branch: what is kept is what reconcile found.
-		return opt.repair, nil
+		return opt.repair, attemptOf{}, nil
 	}
 	id := cmpOr(opt.retry, partialOf(reg, opt.PRRef))
 	tx, ok := reg.Find(id)
 	if !ok || tx.Status != registry.Partial {
-		return nil, nil // nothing to continue; reserving says so if that is an error
+		return nil, attemptOf{}, nil // nothing to continue; reserving says so if that is an error
 	}
+	continues := attemptOf{id: tx.ID, epoch: tx.Epoch}
 	recorded, err := opt.Coordinator.Writes(ctx, id)
 	if err != nil {
-		return nil, fmt.Errorf("read what transaction %s wrote: %w", id, err)
+		return nil, attemptOf{}, fmt.Errorf("read what transaction %s wrote: %w", id, err)
 	}
 	if len(recorded) == 0 {
-		return writtenAddresses(tx), nil
+		return writtenAddresses(tx), continues, nil
 	}
 	var out []string
 	for _, w := range recorded {
 		out = append(out, w.Address)
 	}
-	return out, nil
+	return out, continues, nil
 }
 
 // policyFile is where a repository keeps its rules for resource types.

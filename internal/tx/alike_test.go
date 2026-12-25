@@ -282,16 +282,22 @@ func TestEarlierWrites(t *testing.T) {
 		// Nothing was recorded: what it holds for writing is what it touched.
 		{"a partial transaction without a record", "o/r#2", "", "t.held"},
 	} {
-		got, err := PlanOptions{PRRef: tt.pr, retry: tt.retry, Coordinator: c}.earlier(ctx, reg)
+		got, attempt, err := PlanOptions{PRRef: tt.pr, retry: tt.retry, Coordinator: c}.earlier(ctx, reg)
 		if err != nil || strings.Join(got, " ") != tt.want {
 			t.Errorf("%s: %q, %v; want %q", tt.name, got, err, tt.want)
 		}
+		// A retry names the attempt that it continues, by the epoch that the
+		// registry has for it; a plan that continues nothing names none.
+		continued, _ := reg.Find(attempt.id)
+		if (attempt.id != "") != (tt.want != "") || attempt.id != "" && (continued.Status != registry.Partial || attempt.epoch != continued.Epoch) {
+			t.Errorf("%s: continues %+v, in the registry %+v", tt.name, attempt, continued)
+		}
 	}
 	// Without the record nobody can tell what the retry has to finish.
-	if _, err := (PlanOptions{PRRef: "o/r#1", Coordinator: unreadable{}}).earlier(ctx, reg); err == nil || !strings.Contains(err.Error(), "P1") {
+	if _, _, err := (PlanOptions{PRRef: "o/r#1", Coordinator: unreadable{}}).earlier(ctx, reg); err == nil || !strings.Contains(err.Error(), "P1") {
 		t.Errorf("a record that cannot be read: %v", err)
 	}
-	if got, err := (PlanOptions{PRRef: "o/r#9", Coordinator: unreadable{}}).earlier(ctx, reg); err != nil || got != nil {
+	if got, _, err := (PlanOptions{PRRef: "o/r#9", Coordinator: unreadable{}}).earlier(ctx, reg); err != nil || got != nil {
 		t.Errorf("no transaction, so nothing to read: %q, %v", got, err)
 	}
 }

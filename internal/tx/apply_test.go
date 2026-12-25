@@ -341,6 +341,163 @@ resource "terraform_data" "bad" {
 }
 `
 
+// Two applies of one pull request at the same time, as when a job is started
+// again while the first still runs. The second plans, finds the first in its
+// way, and waits. The first fails part way. The second then goes on under the
+// ID of the first, as a retry does, but its plan is from before what the first
+// wrote: applied as it is, it would create a second time what the first
+// created, and the state would keep only one of the two. It has to plan again
+// (DESIGN.md 13.7, "Retry").
+func TestApplyThatWaitedForItsOwnPullRequestPlansAgain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the provisioner is a shell command")
+	}
+	f := newApplyFixture(t)
+	// The failing resource waits for this file, so that the test decides when
+	// the first apply fails.
+	gate := filepath.Join(t.TempDir(), "fail-now")
+	f.branch("bad", map[string]string{"bad.tf": `resource "terraform_data" "ok" { input = "ok1" }
+resource "terraform_data" "bad" {
+  input = terraform_data.ok.output
+  provisioner "local-exec" {
+    command = "while [ ! -e '` + gate + `' ]; do sleep 0.1; done; exit 3"
+  }
+}
+`})
+	start := func(wait time.Duration) chan report.Report {
+		done := make(chan report.Report, 1)
+		go func() {
+			opt := f.options("bad")
+			opt.Wait = wait
+			rep, err := Apply(ctx, opt)
+			if err != nil {
+				t.Error(err)
+			}
+			done <- rep
+		}()
+		return done
+	}
+	until := func(what string, reached func(registry.Registry) bool) {
+		t.Helper()
+		for range 1200 {
+			if reg, _, err := f.c.Load(ctx); err == nil && reached(reg) {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("waited in vain for %s", what)
+	}
+	created := func(id string) (n int) {
+		t.Helper()
+		events, err := f.c.Events(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range events {
+			if e.Type == "apply_complete" && e.Address == "terraform_data.ok" {
+				n++
+			}
+		}
+		return n
+	}
+
+	first := start(0)
+	var id string
+	until("the first apply to create its first resource", func(reg registry.Registry) bool {
+		if len(reg.Txs) != 1 || reg.Txs[0].Status != registry.Applying {
+			return false
+		}
+		id = reg.Txs[0].ID
+		return created(id) == 1
+	})
+	// The second plans now: the shared state has nothing of the first yet.
+	second := start(time.Minute)
+	until("the second apply to wait", func(reg registry.Registry) bool { return len(reg.Tickets) == 1 })
+	if err := os.WriteFile(gate, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if rep := <-first; rep.Transaction == nil || rep.Transaction.ID != id || rep.Transaction.Status != "PARTIAL" {
+		t.Fatalf("the first apply: %+v", rep)
+	}
+	rep := <-second
+	if rep.Transaction == nil || rep.Transaction.ID != id || rep.Transaction.Status != "PARTIAL" {
+		t.Fatalf("the second apply did not go on with the transaction of the first: %+v %+v", rep, rep.Findings)
+	}
+	// It went on as a retry: what the first created is left as it is, and
+	// only what failed is tried again.
+	if n := created(id); n != 1 {
+		t.Errorf("terraform_data.ok was created %d times, by a plan from before the first apply wrote it", n)
+	}
+	if got := strings.TrimSuffix(writes(rep), ", c update diff"); !strings.Contains(got, "bad") || strings.Contains(got, "ok create") {
+		t.Errorf("the second apply wrote: %s", got)
+	}
+	reg, _, err := f.c.Load(ctx)
+	if tx, _ := reg.Find(id); err != nil || tx.Epoch != 2 {
+		t.Errorf("the transaction is at epoch %d after two attempts: %v", tx.Epoch, err)
+	}
+}
+
+// The address of an instance is in the plan as the engine writes it and is
+// built from the state by tfbraid. Both must come out alike for every key, or
+// an instance that was created is not found in the state that the apply left
+// and is missing from what is committed, while the apply reports success.
+func TestApplyInstancesWithUnusualKeys(t *testing.T) {
+	f := newApplyFixture(t)
+	keys := []string{
+		"plain", "a${b}", "c%{d}", "${", "%{", "$", "%", "x$", "$${twice}", "%%{twice}", "{}", "$ {apart}",
+		`q"uote`, `back\slash`, "tab\tkey", "line\nbreak", "ünï 日本", "bell\a", "sp ace", "dot.and[bracket]",
+	}
+	// From a file, so that the configuration needs no escaping of its own.
+	resource := "resource \"terraform_data\" \"k\" {\n" +
+		"  for_each = toset(jsondecode(file(\"${path.module}/keys.json\")))\n" +
+		"  input    = each.key\n}\n"
+	list, err := json.Marshal(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.branch("keys", map[string]string{"keys.json": string(list), "keys.tf": resource})
+	rep := f.apply(f.options("keys"))
+	if rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || len(rep.Writes) != len(keys) {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	// Every write of the plan was found in the state after the apply.
+	for address, w := range f.recorded(rep.Transaction.ID) {
+		if w.Outcome != "applied" || w.AfterDigest == "" {
+			t.Errorf("%s: %+v", address, w)
+		}
+	}
+	// And the shared state has every instance.
+	data, err := os.ReadFile(filepath.Join(f.root, "terraform.tfstate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Resources []struct {
+			Name      string
+			Instances []struct {
+				IndexKey string `json:"index_key"`
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range st.Resources {
+		if r.Name == "k" {
+			for _, i := range r.Instances {
+				got = append(got, i.IndexKey)
+			}
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(keys)
+	if !slices.Equal(got, keys) {
+		t.Errorf("the state has the instances\n%q, not\n%q", got, keys)
+	}
+}
+
 func TestApplyPartialAndRetry(t *testing.T) {
 	f := newApplyFixture(t)
 	f.branch("bad", map[string]string{"bad.tf": strings.Replace(failing, "%d", "3", 1)})

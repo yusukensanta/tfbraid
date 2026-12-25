@@ -139,8 +139,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	// Reserve the whole footprint, or queue for it.
 	deadline := opt.now().Add(opt.Wait)
 	var decision registry.Decision
+	var reserved registry.Registry
 	for {
-		_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+		reserved, err = coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
 			if _, ok := reg.Find(opt.TxID); opt.TxID != "" && !ok {
 				// Reserving would begin another transaction under an ID that
 				// the history may have already.
@@ -155,6 +156,11 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 					}
 				}
 			}
+			// The plan is a retry of the attempt that it was made after, and
+			// of no other: if this apply waited while another apply of the
+			// pull request failed part way, its plan is from before what that
+			// one wrote, and Reserve says to plan again.
+			tx = p.continues.retryOf(tx)
 			// One reading of the clock for both: what expires in this step
 			// must not be old enough to be forgotten in it.
 			now := opt.now()
@@ -202,8 +208,8 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		return rep, false, nil
 	}
 
-	held := &holder{opt: opt, id: tx.ID}
-	if err := held.load(ctx); err != nil {
+	held, err := holderOf(opt, reserved, tx.ID)
+	if err != nil {
 		return rep, false, err
 	}
 	stop := held.keepAlive()
@@ -538,17 +544,18 @@ type holder struct {
 	status registry.Status
 }
 
-func (h *holder) load(ctx context.Context) error {
-	reg, _, err := h.opt.Coordinator.Load(ctx)
-	if err != nil {
-		return err
-	}
-	tx, ok := reg.Find(h.id)
+// holderOf returns the holder of the transaction id as the reservation of this
+// process left it: reserved is the registry that its granted reservation
+// stored. The epoch is taken from there and not read again. A process that
+// pauses after its reservation for longer than its lease, while another
+// retries the transaction, would otherwise read the epoch of the other and
+// go on beside it (DESIGN.md 13.2, "Leases").
+func holderOf(opt ApplyOptions, reserved registry.Registry, id string) (*holder, error) {
+	tx, ok := reserved.Find(id)
 	if !ok {
-		return fmt.Errorf("transaction %s: %w", h.id, registry.ErrNotFound)
+		return nil, fmt.Errorf("transaction %s: %w", id, registry.ErrNotFound)
 	}
-	h.epoch, h.status = tx.Epoch, tx.Status
-	return nil
+	return &holder{opt: opt, id: id, epoch: tx.Epoch, status: tx.Status}, nil
 }
 
 // keepAlive renews the lease until the returned function is called.

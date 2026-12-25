@@ -771,7 +771,11 @@ releases the footprint: nothing has happened yet. Expiry in APPLYING or later
 never does, because cloud APIs do not check who still holds a lease and the
 lost process may still be running. Those become QUARANTINED and need
 `recover`. Entering APPLYING is itself a compare-and-swap on the epoch, so a
-paused process that wakes up late cannot start. A retry of a PARTIAL transaction
+paused process that wakes up late cannot start. The epoch that a process
+compares with is the one that its own reservation stored, taken from the
+registry that the reservation wrote. It is never read again: a process that
+pauses right after its reservation, while another retries the transaction,
+would read the epoch of the other and go on beside it. A retry of a PARTIAL transaction
 is the exception to the first rule: its first attempt changed something, so it
 keeps the old footprint too and falls back to PARTIAL, never to ABORTED. Leases compare clocks of
 different machines, but skew can only release or quarantine early; it cannot let
@@ -887,6 +891,14 @@ order, or with other space, leaves the digest as it is. No object gives the
 empty digest. So a digest in the log equals the digest of an address in any
 later state exactly if the objects have the same content in that form.
 The coordinator refuses anything else in a digest column.
+
+The address under which an instance of a state is looked up is built from the
+state file, and has to be the address that the engine writes into a plan. For
+an instance with a string key that means the quoting of HCL, not that of JSON
+or Go: a dollar or percent sign before an opening brace, which would begin a
+template, is doubled, and a character that cannot be printed is written as
+`\uXXXX`. With any other spelling the instance of the plan is not found in the
+state that the apply left, and would be missing from what is committed.
 
 An address has one row, with the action of the current object if a deposed one
 is written beside it. A retry of a PARTIAL transaction continues the list: an
@@ -1820,6 +1832,21 @@ its values or by the rule "Alike in both plans", and else `pending`, because
 the base plan has the same change, or `drift`. A PARTIAL transaction without
 rows is taken by the addresses that it holds for writing. If the rows cannot
 be read, nothing is planned.
+
+**A retry is of one attempt.** The plan of a retry must be of a state that
+has all that the earlier attempt wrote. Nothing in the registry says so by
+itself: a transaction is never in its own way, and a partial apply moves no
+log position. So the planner notes which attempt it continues, by the epoch
+that the PARTIAL transaction has before the state is read, and a reservation
+under the ID of a PARTIAL transaction names that epoch. If the transaction is
+at another epoch, or the plan continues nothing, the reservation is answered
+as stale and the apply plans again (13.1 step 5). That is the case of two
+applies of one pull request at once: the second plans while the first applies,
+waits for it, and finds it PARTIAL. Its plan is from before what the first
+wrote; applied as it is, it would create again what the first created. It is
+also the case of two retries of one transaction of which one is slower. A
+rollback that goes on with its own earlier attempt says the epoch in the same
+way.
 
 `plan` does the same for a pull request that has a PARTIAL transaction, so
 that its digest is the digest of the retry. It cannot for a transaction that

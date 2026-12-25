@@ -435,7 +435,9 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		update(func(reg registry.Registry) (registry.Registry, error) {
 			return registry.Advance(reg, "A", 2, registry.Partial, later, registry.DefaultOptions())
 		})
-		out, err := Reserve(ctx, lost, Tx("A", "t.a"), later)
+		again := Tx("A", "t.a")
+		again.Continues = 2 // planned after the attempt that the heir ended
+		out, err := Reserve(ctx, lost, again, later)
 		check(t, err)
 		if out != registry.Granted {
 			t.Fatalf("Reserve = %s", out)

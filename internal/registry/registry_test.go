@@ -29,6 +29,14 @@ func newTx(id string, snapshot int64, claims []footprint.Claim) Tx {
 	return Tx{ID: id, Kind: "change", Actor: Actor{Kind: "agent", Name: "a"}, SnapshotSeq: snapshot, Claims: claims}
 }
 
+// after returns tx as a retry that was planned after the attempt of its
+// transaction that reg shows.
+func after(reg Registry, tx Tx) Tx {
+	old, _ := reg.Find(tx.ID)
+	tx.Continues = old.Epoch
+	return tx
+}
+
 func reserve(t *testing.T, reg Registry, tx Tx, now time.Time, want Outcome) (Registry, Decision) {
 	t.Helper()
 	next, d, err := Reserve(reg, tx, true, now, opt)
@@ -187,7 +195,7 @@ func TestInputsAreKept(t *testing.T) {
 		t.Errorf("inputs after a take-over = %q, want %q", tx.Inputs, first.Inputs)
 	}
 	retry := newTx("A", reg.Seq, write("a"))
-	retry.Inputs = []string{"terraform.tfvars"}
+	retry.Inputs, retry.Continues = []string{"terraform.tfvars"}, mustFind(t, reg, "A").Epoch
 	reg, _ = reserve(t, reg, retry, late, Granted)
 	if tx := mustFind(t, reg, "A"); !slices.Equal(tx.Inputs, retry.Inputs) {
 		t.Errorf("inputs after a retry = %q, want %q", tx.Inputs, retry.Inputs)
@@ -198,7 +206,7 @@ func TestInputsAreKept(t *testing.T) {
 func TestRetryKeepsTheFirstFootprint(t *testing.T) {
 	reg, _ := reserve(t, New(), newTx("A", 0, write("a")), t0, Granted)
 	reg = advance(t, reg, "A", t0, Applying, Partial)
-	reg, _ = reserve(t, reg, newTx("A", reg.Seq, write("b")), t0, Granted)
+	reg, _ = reserve(t, reg, after(reg, newTx("A", reg.Seq, write("b"))), t0, Granted)
 	reg, _ = reserve(t, reg, newTx("B", reg.Seq, write("a")), t0, Blocked)
 
 	if tx := mustFind(t, reg, "A"); tx.Epoch != 2 {
@@ -413,6 +421,12 @@ func TestRandomInterleavings(t *testing.T) {
 					})
 				}
 				tx := newTx(id, max(0, reg.Seq-int64(rng.IntN(4))), claims)
+				// Most retries were planned after the attempt that they
+				// continue. Some were planned before it, or after an older one.
+				existing, exists := reg.Find(id)
+				if exists && rng.IntN(4) != 0 {
+					tx.Continues = existing.Epoch - int64(rng.IntN(8)/7)
+				}
 				n, d, err := Reserve(reg, tx, rng.IntN(2) == 0, now, opt)
 				if err != nil {
 					if !errors.Is(err, ErrTransition) {
@@ -427,6 +441,12 @@ func TestRandomInterleavings(t *testing.T) {
 					got := mustFind(t, next, id)
 					if got.Dirty {
 						retried++
+					}
+					if exists && tx.Continues != existing.Epoch {
+						t.Fatalf("seed %d: a retry of %s at epoch %d was granted to a plan that continues epoch %d", seed, id, existing.Epoch, tx.Continues)
+					}
+					if got.Continues != 0 {
+						t.Fatalf("seed %d: what the plan of %s continues was stored", seed, id)
 					}
 					for _, l := range landed {
 						if l.ReleasedSeq > tx.SnapshotSeq && conflicts(got, l) {
@@ -569,5 +589,55 @@ func TestForgettingAcceptsNothingMore(t *testing.T) {
 	t.Logf("%d forgotten, %d granted, %d stale, %d too old to tell", forgotten, granted, stale, tooOld)
 	if forgotten == 0 || granted == 0 || stale == 0 || tooOld == 0 {
 		t.Error("the test did not reach every outcome")
+	}
+}
+
+// A retry reserves under the ID of a PARTIAL transaction. Its plan must have
+// been made after the attempt that left the transaction PARTIAL: an apply that
+// waited while another apply of the same pull request failed part way has a
+// plan from before what that one wrote, and nothing else would make it stale,
+// because a transaction is never in its own way.
+func TestRetryMustBePlannedAfterTheAttempt(t *testing.T) {
+	reg, _ := reserve(t, New(), newTx("A", 0, write("a")), t0, Granted)
+	reg = advance(t, reg, "A", t0, Applying, Partial)
+
+	// Planned before the attempt ended, so the plan continues nothing.
+	before, _ := json.Marshal(reg)
+	next, d, err := Reserve(reg, newTx("A", reg.Seq, write("a")), false, t0, opt)
+	if err != nil || d.Outcome != Stale || len(d.Blockers) != 0 {
+		t.Fatalf("a plan from before the attempt: %+v, %v", d, err)
+	}
+	if after, _ := json.Marshal(next); string(after) != string(before) {
+		t.Errorf("a refused retry changed the registry:\n%s\n%s", before, after)
+	}
+	// Queued, it keeps its place while it plans again, as any stale plan does.
+	if next, _ := reserve(t, reg, newTx("A", reg.Seq, write("a")), t0, Stale); len(next.Tickets) != 1 {
+		t.Errorf("tickets: %+v", next.Tickets)
+	}
+
+	// Planned after it.
+	reg, _ = reserve(t, reg, after(reg, newTx("A", reg.Seq, write("a"))), t0, Granted)
+	if tx := mustFind(t, reg, "A"); tx.Epoch != 2 || tx.Continues != 0 {
+		t.Fatalf("%+v", tx)
+	}
+	// The second attempt fails, too. A plan that was made after the first
+	// attempt is from before what the second wrote.
+	reg = advance(t, reg, "A", t0, Applying, Partial)
+	old := newTx("A", reg.Seq, write("a"))
+	old.Continues = 1
+	reserve(t, reg, old, t0, Stale)
+	reserve(t, reg, after(reg, newTx("A", reg.Seq, write("a"))), t0, Granted)
+
+	// Something in the way is said first: a new plan could not start anyway.
+	reg, _ = reserve(t, New(), newTx("A", 0, write("a")), t0, Granted)
+	reg = advance(t, reg, "A", t0, Applying, Partial)
+	reg, _ = reserve(t, reg, newTx("B", reg.Seq, write("b")), t0, Granted)
+	reserve(t, reg, newTx("A", reg.Seq, write("a", "b")), t0, Blocked)
+
+	// A first reservation continues nothing, whatever it says.
+	first := newTx("C", reg.Seq, write("c"))
+	first.Continues = 7
+	if reg, _ = reserve(t, reg, first, t0, Granted); mustFind(t, reg, "C").Continues != 0 {
+		t.Error("what a plan continues was stored")
 	}
 }

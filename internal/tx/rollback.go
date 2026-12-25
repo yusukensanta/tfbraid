@@ -252,6 +252,12 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 	tx := p.tx(apply.PlanOptions, id)
 	tx.Kind, tx.Reverts, tx.Actor, tx.PlanDigest = "rollback", x.ID, opt.Actor, planDigest(key, p.found.Writes)
+	if earlier != nil {
+		// The plan was made after that attempt of the rollback, which the
+		// registry showed before the state was read. If another run has
+		// continued it since, the reservation says to plan again.
+		tx.Continues = earlier.Epoch
+	}
 	rep.Transaction = &report.Transaction{
 		ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
 	}
@@ -312,8 +318,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		return reserveAndForget(next, d, at, opt.Registry), nil
 	}
 	deadline := now().Add(opt.Wait)
+	var reserved registry.Registry
 	for {
-		if _, err := coord.Update(ctx, c, reserve); err != nil {
+		if reserved, err = coord.Update(ctx, c, reserve); err != nil {
 			return rep, false, fmt.Errorf("reserve: %w", err)
 		}
 		if len(late) > 0 || !whole {
@@ -362,8 +369,8 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		return rep, false, nil
 	}
 
-	held := &holder{opt: apply, id: tx.ID}
-	if err := held.load(ctx); err != nil {
+	held, err := holderOf(apply, reserved, tx.ID)
+	if err != nil {
 		return rep, false, err
 	}
 	stop := held.keepAlive()
