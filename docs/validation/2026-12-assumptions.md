@@ -467,6 +467,29 @@ eight of `verify.yml` for the whole suite and the two above for the
 reproductions; what GitHub checks out for a merged pull request when a workflow
 names no `ref`.
 
+## The release v0.2.2
+
+25 December 2026, the tag `v0.2.2` on commit 6d39706, made by the workflow
+`tag`. Before it: `verify.yml` passed in every job on that commit (run
+51753952022), and the workflow without `publish` said that everything was
+ready and changed nothing (run 51755286847). With `publish` it made the tag
+and started one release run, which passed (runs 51755350226 and 51755376298).
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.2.2` print `tfbraid v0.2.2`; the image tags `0.2.2`, `0.2`,
+and `latest` name one image for linux/amd64 and linux/arm64, and `0.2.1` still
+names the image of v0.2.1; GitHub has an attestation for the archive for Linux
+on amd64 and for the image; the notes are `docs/releases/v0.2.2.md`.
+
+The action pinned to the release (job `action-release`, run 51757584481)
+installed the verified binary of v0.2.2 and made the plan, on a Linux and on a
+macOS runner. That job gives the action a local branch as its base, so the
+fetch of the base branch, which is new in this release, did not run in it.
+
+Not checked: what the lines above leave out, as for v0.2.1; and the list under
+"The checks before v0.2.2".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
