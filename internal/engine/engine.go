@@ -12,10 +12,12 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/go-version"
@@ -65,6 +67,9 @@ type Dir struct {
 
 	binary string
 	env    []string
+	// alone gives a command a process group of its own (ownGroup), and
+	// passes every interrupt after the first on to it.
+	alone bool
 }
 
 // Open finds out what binary is. It asks in the directory itself, because
@@ -231,13 +236,18 @@ type ApplyEvent struct {
 
 // Apply applies a saved plan. It calls event, if not nil, as each resource
 // starts and ends. When ctx is cancelled the engine is interrupted, finishes
-// the operations under way, and Apply returns an error.
+// the operations under way, and Apply returns an error. The engine gets that
+// interrupt once, also if it came from a terminal. From then on, each further
+// interrupt that this process gets is passed on: that is how a person tells
+// the engine not to finish what is under way (Error.Forced).
 func (d *Dir) Apply(ctx context.Context, plan string, event func(ApplyEvent)) error {
 	plan, err := filepath.Abs(plan)
 	if err != nil {
 		return err
 	}
-	_, err = d.exec(ctx, ApplyStopTime, func(line []byte) {
+	alone := *d
+	alone.alone = true
+	_, err = alone.exec(ctx, ApplyStopTime, func(line []byte) {
 		var m struct {
 			Type string
 			Hook struct {
@@ -367,10 +377,14 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 	if err := checkArgs(cmd.Env); err != nil {
 		return nil, err
 	}
+	again := make(chan os.Signal, 1)
 	// Killing the engine would leave its providers running.
 	cmd.Cancel = func() error {
 		if err := cmd.Process.Signal(os.Interrupt); err != nil {
 			return cmd.Process.Kill() // Windows has no interrupt
+		}
+		if d.alone {
+			signal.Notify(again, os.Interrupt)
 		}
 		return nil
 	}
@@ -390,6 +404,13 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		out = io.MultiWriter(&stdout, reader)
 	}
 	name := filepath.Base(d.binary) + " " + command
+	if d.alone {
+		ended, err := ownGroup(cmd)
+		if err != nil {
+			return nil, newError(name, err, nil, nil)
+		}
+		defer ended()
+	}
 	outRead, outWrite, err := os.Pipe()
 	if err != nil {
 		return nil, newError(name, err, nil, nil)
@@ -409,10 +430,26 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		errRead.Close()
 		return nil, newError(name, err, nil, nil)
 	}
+	var forced atomic.Bool
+	ended := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-ended:
+				return
+			case <-again:
+				if cmd.Process.Signal(os.Interrupt) == nil {
+					forced.Store(true)
+				}
+			}
+		}
+	}()
 	read := make(chan error, 2)
 	go func() { _, err := io.Copy(out, outRead); read <- err }()
 	go func() { _, err := io.Copy(&stderr, errRead); read <- err }()
 	err = cmd.Wait()
+	close(ended)
+	signal.Stop(again)
 	// The engine has ended. Its output ends when everything that it started
 	// has let go of it as well, such as a provider that is still running. If
 	// that takes too long, reading stops, and what was printed last may be
@@ -453,6 +490,7 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		failed := newError(name, err, stdout.Bytes(), stderr.Bytes())
 		// Exited is false for a process that a signal ended.
 		failed.Signaled = cmd.ProcessState != nil && !cmd.ProcessState.Exited()
+		failed.Forced = forced.Load()
 		return nil, failed
 	}
 	return stdout.Bytes(), nil

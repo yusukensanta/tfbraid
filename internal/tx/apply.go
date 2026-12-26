@@ -346,7 +346,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	if p.planFile != "" {
 		opt.logf("applying %d changes as transaction %s", len(p.found.Writes), tx.ID)
 		applied := m.during(&m.a.Applying)
-		applyErr = p.head.Apply(ctx, p.planFile, func(e engine.ApplyEvent) {
+		applyErr = p.engineApply(ctx, func(e engine.ApplyEvent) {
 			if e.Type == "apply_errored" {
 				failed = append(failed, e.Address)
 			}
@@ -372,18 +372,19 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	// what a creation left: the engine was killed.
 	var open []string
 	written, cut := p.found.Touched(), errors.Is(applyErr, engine.ErrOutputCut)
-	var ours []byte
+	left, readErr := p.leftState(applyErr)
+	ours := left.data
+	created.lostState = left.lost
 	commitErr := error(nil)
 	if len(written) > 0 {
-		var readErr error
-		if ours, readErr = os.ReadFile(p.headState); readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		if readErr != nil {
 			commitErr = readErr
 		} else if open, written, commitErr = p.toCommit(created, ours, private, applyErr, opt.logf); commitErr == nil && len(written) > 0 {
 			commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 		}
 	}
 	crash("apply:pushed")
-	doubt := opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, private, seen, applyErr == nil, cut, open, before)
+	doubt := opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, ours, readErr, private, seen, applyErr == nil, cut, open, before)
 	crash("apply:recorded")
 
 	var foreign *state.ForeignWriteError
@@ -406,15 +407,16 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		}
 		rep.Result = report.NeedsAttention
 		rep.Findings = append(rep.Findings, opt.notCommitted(after, key, tx.ID, p.snapshot, ours, written, open, commitErr))
-	case cut || len(doubt)+len(open) > 0:
+	case cut || left.unwritten || len(doubt)+len(open) > 0:
 		// The engine ended and did not say how something ended that it had
-		// begun, or its state does not have what it said that it created. A
+		// begun, or a provider did not answer it, or its state does not have
+		// what it said that it created, or it could not write its state. A
 		// retry would plan that again, and create a second object if the
 		// first exists: the transaction is left to recover, as after the
 		// death of this process.
 		err = held.advance(registry.Applied, registry.Quarantined)
 		rep.Result = report.NeedsAttention
-		rep.Findings = append(rep.Findings, leftToRecover("apply", tx.ID, slices.Concat(doubt, open)))
+		rep.Findings = append(rep.Findings, leftToRecover("apply", tx.ID, slices.Concat(doubt, open), left.unwritten))
 	case applyErr != nil:
 		// What did happen is committed. The rest needs a retry.
 		err = held.advance(registry.Partial)
@@ -477,7 +479,9 @@ func failedApply(what string, failed []string) string {
 // started held its output. doubt are the addresses whose write is recorded as
 // in doubt, which is what began and has no end, and, after a cut output, what
 // has no event at all; and those of the creations whose object the state of
-// the engine does not have (creations.unknownTo).
+// the engine does not have, or of which a provider gave no answer
+// (creations.unknownTo). unwritten: the engine could not write its state
+// where it belongs (leftState).
 //
 // The process could go on and call the transaction PARTIAL, as after an error
 // of a provider. But an error of a provider is an end, and the state of the
@@ -487,11 +491,15 @@ func failedApply(what string, failed []string) string {
 //
 // How the engine ended is what the engine or the system said of it, and is in
 // the log of the run alone, like every failure of an engine (failedApply).
-func leftToRecover(what, id string, doubt []string) report.Finding {
+func leftToRecover(what, id string, doubt []string, unwritten bool) report.Finding {
 	slices.Sort(doubt)
 	doubt = slices.Compact(doubt)
-	message := "The engine of the " + what + " ended before it had reported how the changes listed here ended, or before it had written to its state what it created. "
-	if len(doubt) == 0 {
+	message := "The engine of the " + what + " ended before it had reported how the changes listed here ended, or before it had written to its state what it created, " +
+		"or it reported a creation as failed because the provider did not answer. "
+	switch {
+	case len(doubt) == 0 && unwritten:
+		message = "The engine of the " + what + " could not write its state where it belongs. What it left in its place is what was used. "
+	case len(doubt) == 0:
 		message = "The output of the engine of the " + what + " was not read to its end. Every change that was read has an end, and whether that was all is not known. "
 	}
 	return report.Finding{

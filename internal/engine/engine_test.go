@@ -20,8 +20,26 @@ import (
 
 const fakeEnv = "TFBRAID_TEST_FAKE"
 
+// With applierEnv set, the test binary is a process that applies with that
+// engine in the directory that the variable names, as tfbraid does.
+const applierEnv = "TFBRAID_TEST_APPLIER"
+
+func applier(dir string) {
+	os.Unsetenv(applierEnv)
+	ctx, _ := signal.NotifyContext(context.Background(), os.Interrupt)
+	d, err := Open(context.Background(), os.Args[0], dir)
+	if err == nil {
+		err = d.Apply(ctx, "plan", nil)
+	}
+	fmt.Printf("stopped: %q\n", Stopped(err))
+	os.Exit(0)
+}
+
 // The test binary doubles as an engine whose behavior fakeEnv selects.
 func TestMain(m *testing.M) {
+	if dir, ok := os.LookupEnv(applierEnv); ok {
+		applier(dir)
+	}
 	mode, ok := os.LookupEnv(fakeEnv)
 	if !ok {
 		os.Exit(m.Run())
@@ -76,6 +94,31 @@ func TestMain(m *testing.M) {
 		if self, err := os.FindProcess(os.Getpid()); err == nil {
 			self.Kill()
 			time.Sleep(time.Minute)
+		}
+	case "counts":
+		// Reports the creation of an object, starts something that lives as
+		// long as it does itself, as a provider, and writes a line for every
+		// interrupt that it gets. It ends when the file "end" is there.
+		interrupted := make(chan os.Signal, 10)
+		signal.Notify(interrupted, os.Interrupt)
+		child := exec.Command("sh", "-c", `trap "" INT; kill -TTIN $$; echo alive >asked; exec sleep 60`)
+		if err := child.Start(); err != nil {
+			panic(err)
+		}
+		os.WriteFile("pids", fmt.Appendf(nil, "%d %d", os.Getpid(), child.Process.Pid), 0o600)
+		for {
+			select {
+			case <-interrupted:
+				f, _ := os.OpenFile("interrupts", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+				fmt.Fprintln(f, "interrupted")
+				f.Close()
+			case <-time.After(20 * time.Millisecond):
+				if _, err := os.Stat("end"); err == nil {
+					child.Process.Kill()
+					fmt.Println(`{"type":"diagnostic","diagnostic":{"severity":"error","summary":"execution halted"}}`)
+					os.Exit(1)
+				}
+			}
 		}
 	case "slow":
 		interrupted := make(chan os.Signal, 1)
@@ -605,11 +648,57 @@ func TestEndedByItself(t *testing.T) {
 	if EndedByItself(&Error{Command: "tofu apply", Err: errors.New("signal: killed"), Diagnostics: e.Diagnostics, Signaled: true}) {
 		t.Error("an engine that a signal ended")
 	}
+	// Interrupted twice, or without a place for its state: the engine says
+	// why it failed, and did not finish.
+	for summary, want := range map[string]string{
+		"operation canceled":                 "it says that it gave up what was under way",
+		"execution halted":                   "", // interrupted once
+		"Operation canceled by the provider": "",
+	} {
+		if got := Stopped(&Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError, Summary: summary}}}); got != want {
+			t.Errorf("%s: %q, want %q", summary, got, want)
+		}
+	}
+	const secret = "s3cret"
+	dumped := newError("tofu apply", errors.New("exit status 1"), []byte(`{"@message":"Emergency state dump","type":"log","state":{"version":4,"x":"`+secret+`"}}
+{"type":"diagnostic","diagnostic":{"severity":"error","summary":"Failed to save state"}}
+`), nil)
+	if Stopped(dumped) != "it could write its state nowhere" || !dumped.StateDumped || strings.Contains(dumped.Error(), secret) {
+		t.Errorf("an engine that printed its state: %s: %v", Stopped(dumped), dumped)
+	}
 	cut := &Error{Command: "tofu apply", Err: errors.Join(errors.New("exit status 1"), ErrOutputCut), Diagnostics: []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError}}}
 	if EndedByItself(cut) || Stopped(cut) != "its output was not read to its end" {
 		t.Errorf("an engine whose output was cut: %s", Stopped(cut))
 	}
 	if other := errors.New("exit status 1"); EndedByItself(other) || Stopped(other) != "the error is not one of a command of the engine" {
 		t.Errorf("an error that is not of a command of the engine: %s", Stopped(other))
+	}
+}
+
+// Only the exact words by which an engine says that a provider did not answer
+// count, and each names its resource.
+func TestUnanswered(t *testing.T) {
+	said := func(d ...tfjson.Diagnostic) error {
+		return fmt.Errorf("apply: %w", &Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: d})
+	}
+	for _, tt := range []struct {
+		name string
+		err  error
+		want []string
+		all  bool
+	}{
+		{"no error", nil, nil, false},
+		{"an error that is not of an engine", errors.New("Plugin did not respond"), nil, false},
+		{"the three forms, and an error of the provider", said(
+			tfjson.Diagnostic{Address: "t.a", Summary: "Plugin did not respond"}, tfjson.Diagnostic{Address: "t.b", Summary: "Request cancelled"},
+			tfjson.Diagnostic{Address: "t.c", Summary: "Plugin error"}, tfjson.Diagnostic{Address: "t.d", Summary: "creating the bucket: denied"}), []string{"t.a", "t.b", "t.c"}, false},
+		{"one that names no resource", said(tfjson.Diagnostic{Summary: "Plugin did not respond"}), nil, true},
+		{"words that only look like it", said(
+			tfjson.Diagnostic{Address: "t.a", Summary: "plugin did not respond"}, tfjson.Diagnostic{Address: "t.a", Summary: "Plugin error: no"},
+			tfjson.Diagnostic{Address: "t.a", Summary: "creating", Detail: "Request cancelled"}), nil, false},
+	} {
+		if got, all := Unanswered(tt.err); !slices.Equal(got, tt.want) || all != tt.all {
+			t.Errorf("%s: %v, %t", tt.name, got, all)
+		}
 	}
 }

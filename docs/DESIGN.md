@@ -2276,6 +2276,46 @@ so is one with an OpenTofu `encryption` block (7).
 parallel. Engines write plan files with mode 0644, so tfbraid creates the file
 first, with 0600.
 
+**An interrupt.** A Ctrl-C at a terminal goes to every process of the
+foreground group. An engine in the group of tfbraid would get it from there
+and once more from tfbraid, which passes on what it gets; and an engine that is
+interrupted twice does not wait for what is under way (13.7). So the engine of
+an apply or a rollback, which is the only one that changes real objects, runs
+in a process group of its own, and gets each interrupt once, from tfbraid.
+- *It must not outlive tfbraid.* Whoever kills the group of tfbraid, as a
+  runner does with a job, no longer reaches the engine that way, and an engine
+  that lives on would change objects while others recover the transaction. So
+  the group of the engine is led by a guard: `/bin/sh`, waiting for the end of
+  a pipe whose other end only tfbraid has. When tfbraid dies, however it dies,
+  the system closes that end and the guard kills the whole group: the engine,
+  its providers, its provisioners. It is started before the engine, which
+  begins its life in that group, so there is no moment without it. This also
+  covers what was open before: a tfbraid that is killed alone took nothing
+  with it. Left: a guard that is killed before tfbraid is.
+- *The first interrupt*, or a SIGTERM to tfbraid, tells the engine to stop. It
+  finishes what is under way, and what it did is committed.
+- *Every further interrupt* is passed on, one for one. The engine then gives up
+  what is under way: Terraform and OpenTofu 1.6.0 at the second, OpenTofu
+  1.13.11 at the third. A further SIGTERM is not passed on: it comes from a
+  runner that is about to kill, and not from a person who has seen that the
+  engine is still working.
+- *The terminal.* The group of the engine is in its background. A process there
+  that asks the terminal for input would be stopped by the system, with the
+  whole group and for good, so the signals that do that are ignored in it: the
+  question fails with an error. Up to v0.2.6 a program that the engine started,
+  such as one that asks for a second factor, could ask during an apply. It
+  still can for the plan, which runs in the group of tfbraid. Ctrl-Z stops
+  tfbraid and no longer the engine, which goes on until nobody has read its
+  output for too long; the lease is not renewed meanwhile.
+- *Without `/bin/sh`* the engine stays in the group of tfbraid, as before.
+- *On Windows* nothing is changed. A process there cannot interrupt another
+  one the way that a terminal does, so tfbraid kills an engine that is to
+  stop, and the apply is left to recover (13.7).
+- The other commands of the engine stay in the group of tfbraid. One of them
+  matters: a Ctrl-C while the state is being written, after the engine of the
+  apply has ended, reaches the `state pull` or `state push` directly, and can
+  end it. That is a push that failed (`STATE_NOT_COMMITTED`, 13.7).
+
 **Options from the environment.** The engines add the content of `TF_CLI_ARGS`
 to every command, and that of `TF_CLI_ARGS_<command>` to that command, in front
 of the options that tfbraid gives. A command of two words has them joined:
@@ -2630,27 +2670,44 @@ ends like a crash, and recover does the looking.
       says nothing. This is what is left when an engine is killed with
       nothing under way, after the last end that it reported, behind a
       wrapper, whose own end hides how the engine ended, or on a system that
-      does not tell how a process ended.
+      does not tell how a process ended;
+    - an engine that was interrupted until it gave up: tfbraid passed on more
+      than one interrupt (13.6), or the engine says `operation canceled`. Its
+      errors come before its end then, and its state can lack what was under
+      way;
+    - a state that the engine could not write, with nothing that has all of
+      it ("An engine that could not write its state", below).
 
     An engine that was killed after it had said why it failed, and so after
     it had written its state, shows none of them unless its own process took
     the signal, and its state is that of an engine that ended.
 
-    Three ways are known in which an engine ends by itself, says why, and
-    its state still lacks what a failed creation left. They are older than
-    these rules, none of the above shows them, and the creation is recorded
-    as failed, with a retry that can make a second object (not built: to
-    tell them):
-    - the engine could not write its state, as on a full disk: it says so
-      and leaves the file `errored.tfstate`, which would tell;
-    - the process of the provider was killed, not the engine: the engine
-      reports the creation as failed, with an error of the plugin;
-    - an interrupt reached the engine twice, as one Ctrl-C at a terminal
-      can, because the engine is in the process group of tfbraid and
-      tfbraid passes the interrupt on as well: Terraform 1.6.6 and 1.17.3
-      then cancelled the request of a creation that was under way in about
-      half of the runs. An interrupt that reaches the engine once ends it
-      in order.
+  - A creation failed because the provider did not answer, however the engine
+    ended. The process of the provider was killed, which the kernel does to
+    one when memory runs out, or the engine took the request back. The object
+    can exist, and the engine knows nothing of it. Nothing in the events tells
+    such a failure from one that the provider reported: both are
+    `apply_errored`. So this goes by the errors that the engine prints for
+    machines, by their `summary`, compared as a whole, and by their `address`:
+
+    | `summary` | When |
+    |---|---|
+    | `Plugin did not respond` | the process of the provider is gone, or its connection |
+    | `Request cancelled` | the engine did not wait for the answer. Also after the process of the provider was killed, in place of the first |
+    | `Plugin error` | the provider answered with an error of the protocol and no result |
+
+    All three, and `operation canceled` above, were seen in this form with
+    Terraform 1.6.6 and 1.17.3 and with OpenTofu 1.6.0 and 1.13.11. Only the
+    creations at those addresses are in doubt; one that failed beside them
+    with an error of its provider is not. If such an error names no address,
+    every creation that failed is. An update or a delete without an answer is
+    not in doubt: the next plan reads the object again. The text decides
+    this and goes nowhere: no report and no record has it. The limit: an
+    engine that words these errors otherwise is not recognized, and the
+    creation counts as failed, with a retry, as up to v0.2.6. The contract
+    tests kill a provider with every version that CI runs, so a new wording
+    is noticed there.
+  - The engine could not write its state (below), whatever else is known.
 
   An engine that ended with an error by itself meets none of them: every
   change that it began has an end, it said why it failed, and its state has
@@ -2659,9 +2716,38 @@ ends like a crash, and recover does the looking.
   as before. One case is left to recover although the engine may have ended
   by itself: the replacement of a resource that the engine names by nothing
   ("Whether the state has the object", below).
+- *An engine that could not write its state*, as on a full disk, says so among
+  its errors and ends with a status of its own. At its very end it writes the
+  state that it has in memory to the file `errored.tfstate`, in the root
+  module of the private workspace, and if that fails as well it prints it.
+  tfbraid looks for both when an engine has failed.
+  - *The file for errors wins* over the state file if it is whole and of the
+    lineage of the state that the apply began with (of any, if there was
+    none). It is what the engine knew when it ended, marked objects included,
+    while the state file has what an earlier write left: nothing of this
+    apply, a part of it, or half a file. The serial does not tell them apart:
+    Terraform leaves both with the same. It is then the state of the engine
+    for everything here: what is committed, recorded, and kept after a refused
+    push. So nothing that is known is thrown away, and a creation that failed
+    is recorded as `failed` with the marked object in the state, which settles
+    it for recover. The transaction is left to recover all the same, with an
+    IN_DOUBT that lists no address unless something else is in doubt.
+  - *If there is none, or it cannot be used*, what stands for the state of the
+    engine is the state file, or, if that cannot be read, the private state
+    from before the apply. Either can lack anything that the engine did, so it
+    counts as an engine that did not end by itself: every creation that
+    failed, and every one that ended and is not in that state, is in doubt.
+    Recover imports the latter by the IDs of the journal. A state that the
+    engine printed is not used: it is in no log and no report, since it has
+    every secret.
+  - A file under that name cannot come from the commit or an input, whose
+    names are checked, and one that something made while planning is removed
+    before the engine starts. It goes with the private workspace.
+  - An engine that succeeded has written its state, and nothing is looked for.
 - *What is committed.* The state of the engine, as after any apply, except at
-  the addresses of three kinds of creation: one that began and has no end,
-  one that ended and whose object the state of the engine does not have,
+  the addresses of four kinds of creation: one that began and has no end,
+  one that ended and whose object the state of the engine does not have, one
+  that failed because the provider did not answer,
   and, where the engine did not end by itself, one that failed: the file can
   be from before what it left. At those addresses the shared state keeps what
   it had. What the
@@ -3553,7 +3639,7 @@ doubt, and then releases; `recover -show` only reads.
 | `journal_begun` not stored | the apply | nothing is applied; the reservation is given up |
 | `approval_checked` not stored | the apply | nothing is applied; the reservation is given up |
 | Provider error | exit status | PARTIAL; retry, which keeps what the first attempt wrote, or roll back |
-| Engine killed, or its output cut, and the process of the apply lives | a change without an end, a creation that the state of the engine lacks, or the cut | QUARANTINED at once, IN_DOUBT with `recover` as the next action; nothing is committed where the state of the engine does not say what a creation left; `recover` as after a crash |
+| Engine killed, or its output cut, its provider killed, or its state not written, and the process of the apply lives | a change without an end, a creation that the state of the engine lacks or that got no answer, the cut, or `errored.tfstate` | QUARANTINED at once, IN_DOUBT with `recover` as the next action; nothing is committed where the state of the engine does not say what a creation left; `recover` as after a crash |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
 | State backend unreachable at commit | push error | STATE_NOT_COMMITTED: stays APPLIED and reserved, or APPLYING if the apply failed as well. Without a place for it, no copy of the private state is kept (13.10), and when the lease has run out, `recover` brings the state up to date as after a crash. With `-keep-state` or `keep_state`, the private state is kept there, and `recover -state` commits what the apply wrote from it |

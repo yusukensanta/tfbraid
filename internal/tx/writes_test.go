@@ -474,6 +474,14 @@ func TestCreationsUnknownToTheState(t *testing.T) {
 		{"a creation that failed, in an engine whose output was cut", bad,
 			&engine.Error{Command: "tofu apply", Err: errors.Join(errors.New("exit status 1"), engine.ErrOutputCut), Diagnostics: said}, []string{"t.bad"}},
 		{"a creation that failed, and an error that is not of an engine", bad, killed, []string{"t.bad"}},
+		// A provider that did not answer leaves its own creation in doubt, and
+		// no other: the engine ended by itself.
+		{"two creations that failed, one without an answer of the provider", append(slices.Clone(bad), e("apply_start", "t.new", "create", ""), e("apply_errored", "t.new", "create", "")),
+			&engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: []tfjson.Diagnostic{
+				{Severity: tfjson.DiagnosticSeverityError, Address: "t.bad", Summary: "denied"}, {Severity: tfjson.DiagnosticSeverityError, Address: "t.new", Summary: "Plugin did not respond"},
+			}}, []string{"t.new"}},
+		{"an update without an answer of the provider", []engine.ApplyEvent{e("apply_start", "t.b", "update", ""), e("apply_errored", "t.b", "update", "")},
+			&engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError, Address: "t.b", Summary: "Plugin did not respond"}}}, nil},
 		// Without a creation there is nothing whose object the state could
 		// lack: the delete without an end is in doubt by its own record.
 		{"a delete without an end, and no creation", []engine.ApplyEvent{e("apply_start", "t.b", "delete", "id-b")}, killed, nil},
