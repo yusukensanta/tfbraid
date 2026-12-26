@@ -35,8 +35,8 @@ the release v0.1.0 carries much of v0.2.0 to v0.5.0 below as well
 parts were planned, and as the list of what each part still lacks. So a release
 can carry parts of several of them: what is in one is in its notes, such as
 those of [v0.2.0](docs/releases/v0.2.0.md),
-[v0.3.0](docs/releases/v0.3.0.md), [v0.3.1](docs/releases/v0.3.1.md), and
-[v0.3.2](docs/releases/v0.3.2.md).
+[v0.3.0](docs/releases/v0.3.0.md), [v0.3.1](docs/releases/v0.3.1.md),
+[v0.3.2](docs/releases/v0.3.2.md), and [v0.3.3](docs/releases/v0.3.3.md).
 
 Built:
 - [x] Footprints from plan differences and configuration symbols; whole-state
@@ -86,8 +86,12 @@ it closes the gap in guarantee G3.
       Built: another name for a type, one finding for one address, a replaced
       parent, a note for a rule that does not fit. Open: the scope of a name,
       domains over lists, normal forms, and the rest of the issue
-- [ ] Compare predicted real IDs with the calls the provider makes
+- [x] Compare predicted real IDs with the calls the provider makes
       ([#55](https://github.com/yusukensanta/tfbraid/issues/55))
+- [ ] One key for a parent that is named by its name in one place and by its ARN
+      in another ([#157](https://github.com/yusukensanta/tfbraid/issues/157))
+- [ ] Database clusters and search domains that share their names
+      ([#158](https://github.com/yusukensanta/tfbraid/issues/158))
 - [x] Recover: find objects in doubt by natural key, import by other IDs
       ([#56](https://github.com/yusukensanta/tfbraid/issues/56))
 - [x] Import IDs in the built-in rules for AWS ([#76](https://github.com/yusukensanta/tfbraid/issues/76))
@@ -144,9 +148,14 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       ([#129](https://github.com/yusukensanta/tfbraid/pull/129))
 - [x] A change of alias is read through the new provider and reaches the state
       ([#126](https://github.com/yusukensanta/tfbraid/issues/126))
-- [ ] Recover keeps the entry of an object that a change of the settings of a
+- [x] Recover keeps the entry of an object that a change of the settings of a
       provider moves out of sight
       ([#143](https://github.com/yusukensanta/tfbraid/issues/143))
+- [ ] A change of the settings of a provider that comes only through a local, a
+      variable, or a module argument, in a plan and in reconcile
+      ([#152](https://github.com/yusukensanta/tfbraid/issues/152))
+- [x] Reading again gets the values that a plan gets
+      ([#155](https://github.com/yusukensanta/tfbraid/issues/155))
 - [ ] Moves in the JSON report; a landing with a pending move; the rollback of
       a `moved` block, and of a module call that got `count`
 - [ ] The record of an update that was not begun, where only the list of
@@ -169,7 +178,10 @@ Less to set up and less to wait for in CI.
 - [x] `.tfbraid/config.yaml`, read from the base branch ([#33](https://github.com/yusukensanta/tfbraid/issues/33))
 - [ ] Merge the pull request after the apply; `apply_on: merge`
       ([#34](https://github.com/yusukensanta/tfbraid/issues/34))
-- [ ] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36))
+- [ ] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36)).
+      Built: the check of an approval, `command: approval`. Open: the try on
+      GitHub, and the workflow in the documents
+- [ ] Approve by a comment ([#151](https://github.com/yusukensanta/tfbraid/issues/151))
 - [x] Action: download the release binary instead of building
       ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
 - Not planned: a cache of the plan of the base branch. Measured, it would save
