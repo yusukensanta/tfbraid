@@ -756,6 +756,9 @@ What a transaction holds is left out. Without -digest and -auto-approve the
 repair is planned and shown, with the digest to approve, and the exit code
 is 3.
 
+If too many of the transactions that landed were at fault for a difference, it
+switches strict mode on, with exit code 4: see "tfbraid mode -help".
+
 Run it in the initialized root module, in a checkout of the base branch, on a
 schedule and after a transaction was recovered.`, stdout, stderr)
 	opt := tx.ReconcileOptions{Log: stderr}

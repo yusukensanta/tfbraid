@@ -31,7 +31,8 @@ Commands:
   apply      Apply a change beside others that do not conflict
   land       Release a transaction after its pull request is merged
   rollback   Undo what a transaction wrote, as a transaction of its own
-  status     List the transactions that hold or wait for a reservation
+  status     List the transactions that hold or wait for a reservation, or those
+             of one actor or pull request
   show       Print everything that the coordinator has about one transaction
   recover    Bring the state up to date after an apply that stopped part way
   reconcile  Compare state, configuration, and real resources; repair the state
@@ -43,8 +44,8 @@ Commands:
 Run "tfbraid <command> -help" for the options of a command.
 
 Exit codes: 0 ok, 1 error, 3 blocked by another transaction (safe to retry),
-4 a transaction needs attention or reconcile found a difference that it does
-not repair, 5 unsupported.
+4 a transaction needs attention, or reconcile found a difference that it does
+not repair or switched strict mode on, 5 unsupported.
 `
 
 func main() {

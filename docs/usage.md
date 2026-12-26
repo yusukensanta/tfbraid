@@ -6,8 +6,8 @@ runs the unmodified `terraform` or `tofu` binary and keeps your backend.
 
 Status: plan, apply, land, status, show, recover, reconcile, rollback, mode, and export work.
 Tested with the built-in `terraform_data` resource on Terraform 1.6 to 1.17 and
-OpenTofu 1.6 to 1.13, and once with the AWS provider against an emulator, not
-yet with a real cloud account; rollback with the built-in resource only. Try it
+OpenTofu 1.6 to 1.13, and with the AWS provider against an emulator; the basic
+flow also on a real AWS account; rollback with the built-in resource only. Try it
 on a state you can afford to repair.
 
 ## Install
@@ -210,8 +210,8 @@ of the root module on the base branch:
 
 "Anything else" includes a bucket or key that comes from `-backend-config` or a
 variable, a `local` backend with a `path`, and a root module that the base
-branch does not have yet. Apply, land, recover, status, show, and export then stop and say so;
-plan goes on without a forecast. The S3 coordinator is opened with the region
+branch does not have yet. Apply, land, recover, status, show, export, and mode then stop
+and say so; plan goes on without a forecast. The S3 coordinator is opened with the region
 and credentials of the environment, not with those of the backend block.
 
 **Workspaces.** A coordinator is for one state. When tfbraid derives it, every
@@ -305,6 +305,7 @@ change the backend by hand, on the base branch, while nothing is in flight:
      `default`. The objects do not name their place. A SQLite file is copied
      as a file while no command runs. There is no way from SQLite to S3.
    - A new, empty one works, too, since nothing is in flight. What is lost:
+     strict mode, if `reconcile` had switched it on: the new one is aggressive;
      rollback and `land` of transactions from before, the causes that
      reconcile names, the rates, the check that a base is as new as the last
      landing, and every digest that was approved and not applied.
@@ -1994,9 +1995,10 @@ checkout of the base branch.
 
 Each run records how far it compared the log, so that the next one knows which
 transactions are new, and what it found: how many resources it compared, how
-many differed in which way, and which transactions it put differences down
-to. `-dry-run` reports and does nothing else: no reservation, no write to the
-state or the outputs, no record; any difference then gives exit code 4. A
+many differed in which way, and which transactions were at fault for a
+difference: those that wrote the resource and did something wrong there, which
+can be fewer than the report names as a likely cause. `-dry-run` reports and
+does nothing else: no reservation, no write to the state or the outputs, no record; any difference then gives exit code 4. A
 state that only has resources in another form than they are read is no
 difference: a dry run counts them and ends with exit code 0.
 `-json` prints the report ([example](spec/examples/reconcile.json)), and
@@ -2239,9 +2241,9 @@ the jobs with the policy of the bucket or of their IAM roles.
 
 | Who | On the prefix of the coordinator |
 |---|---|
-| Audit: `status`, `show`, `export` | `s3:GetObject`, `s3:ListBucket` |
+| Audit: `status`, `show`, `export`, `mode` | `s3:GetObject`, `s3:ListBucket` |
 | Plan, and `reconcile -dry-run` | the same; and `s3:PutObject` on `digest-key.json` alone, if a plan may create the key before anything was applied |
-| Apply, land, rollback, recover, reconcile | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket` |
+| Apply, land, rollback, recover, reconcile, `mode aggressive` | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket` |
 
 Reading the coordinator includes the key of the digests and the IDs of
 objects, so give the audit role to people and jobs that may see those.
@@ -2361,10 +2363,12 @@ transaction "01MARBCH3XHK8TW6MNSBE7XFE4"
     engine "opentofu 1.13.11"
     state lineage "c205bc72-d177-1759-9e8e-8ab14761f8cf", serial 9 when it was read; log position 0 before that
     created 2026-12-26T04:57:45.162569851Z, last changed 2026-12-26T04:57:45.276910566Z
-    footprint: 4 keys
+    footprint: 6 keys
       w "addr:terraform_data.a", changed "input", "output", reason "diff: update"
       w "addr:terraform_data.bad[\"x\"]", reason "diff: create"
+      r "cfg:attributes[\"\"]", reason "attributes of a changed file"
       w "real:opaque", reason "terraform_data.bad[\"x\"] has a provisioner"
+      c "real:terraform/terraform_data/*", reason "the policy has no rule for the type terraform_data"
       w "real:terraform/terraform_data/hmac:5f0c2e9a71d4b386", reason "id of terraform_data.a"
   journal: 9 events
     1  2026-12-26T04:57:45.165793159Z  "journal_begun"  id_key="epoch"  id_value="1"
@@ -2386,7 +2390,7 @@ transaction "01MARBCH3XHK8TW6MNSBE7XFE4"
       keyed digest before none (no object), after "hmac-sha256:ce61...376a"
   attempts: 1 run
     01MARBCHHYA7Z0DPJ313YCX8J0  change by agent  ended partial: began 2026-12-26T04:57:44.829047976Z, ended 2026-12-26T04:57:45.278741827Z
-      queued 0s, planned 332.727326ms with 0 plans made again, applied 39.863582ms; footprint of 4, plan of 2
+      queued 0s, planned 332.727326ms with 0 plans made again, applied 39.863582ms; footprint of 6, plan of 2
   reconcile put a difference down to it: none
 ```
 
