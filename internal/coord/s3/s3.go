@@ -11,6 +11,7 @@
 //	tx/<id>/lease.json         renewed without touching the registry
 //	tx/<id>/events/<n>.json    journal, one object per event
 //	tx/<id>/record.json        final state of a transaction the registry forgot
+//	records/<time>-<id>.json   says that there is such a record, see indexKey
 //	tx/<id>/writes-<epoch>.json  what the transaction writes, replaced as a whole
 //	verifications/<seq>.json   written once per log position by reconciliation
 //	attempts/<id>.json         written once per run, when it ends
@@ -78,9 +79,19 @@ type envelope struct {
 	// Writes are the IDs of the latest swaps. They show whether a swap whose
 	// response was lost succeeded. They also make every body, and with it
 	// every ETag, unique, so an old version can never match again.
-	Writes   []string          `json:"writes"`
+	Writes []string `json:"writes"`
+	// Index says whether records/ names every transaction that the registry
+	// has forgotten: indexComplete if it does, the token of a process that is
+	// completing it, or nothing if nobody knows. A tfbraid from before the
+	// index does not write the field, so its swap, which may forget a
+	// transaction without an entry, takes the word back in the same write.
+	Index    string            `json:"index,omitempty"`
 	Registry registry.Registry `json:"registry"`
 }
+
+// indexComplete is the Index of a registry whose forgotten transactions all
+// have an entry under records/. No token is this word.
+const indexComplete = "complete"
 
 // entry is the content of an event object.
 type entry struct {
@@ -180,7 +191,8 @@ func (s *store) init(ctx context.Context) error {
 	if err := s.look(ctx); !errors.Is(err, coord.ErrNoLog) {
 		return err
 	}
-	err := s.put(ctx, "registry.json", envelope{Writes: []string{rand.Text()}, Registry: registry.New()}, "")
+	// Nothing was forgotten yet, so the index of the records is complete.
+	err := s.put(ctx, "registry.json", envelope{Writes: []string{rand.Text()}, Index: indexComplete, Registry: registry.New()}, "")
 	if errors.Is(err, errCondition) {
 		return nil // another process created it
 	}
@@ -386,17 +398,39 @@ func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registr
 	g.SetLimit(parallel)
 	for _, tx := range env.Registry.Txs {
 		if _, kept := next.Find(tx.ID); !kept {
-			g.Go(func() error { return s.replace(gctx, recordKey(tx.ID), tx) })
+			g.Go(func() error { return s.forget(gctx, tx) })
 		}
 	}
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("store final records: %w", err)
 	}
+	// Each of them has its entry now, so what was said of the index stays
+	// true. A floor of 0 says that nothing was forgotten before, and then
+	// these are all.
+	index := env.Index
+	if env.Registry.Floor == 0 {
+		index = indexComplete
+	}
+	return s.replaceRegistry(ctx, env, etag, next, index)
+}
 
+// forget stores the final record of a transaction that is about to leave the
+// registry, where every version of tfbraid looks for it, and before that its
+// entry in the index: a record that this version wrote always has one.
+func (s *store) forget(ctx context.Context, tx registry.Tx) error {
+	if err := s.replace(ctx, indexEntry(tx.ID, tx), indexed{ID: tx.ID}); err != nil {
+		return err
+	}
+	return s.replace(ctx, recordKey(tx.ID), tx)
+}
+
+// replaceRegistry stores next and index in place of env, which was read with
+// etag. It returns coord.ErrConflict if the registry is no longer that one.
+func (s *store) replaceRegistry(ctx context.Context, env envelope, etag string, next registry.Registry, index string) error {
 	id := rand.Text()
 	writes := append(env.Writes, id)
 	writes = writes[max(0, len(writes)-keepWrites):]
-	err = s.put(ctx, "registry.json", envelope{Writes: writes, Registry: next}, etag)
+	err := s.put(ctx, "registry.json", envelope{Writes: writes, Index: index, Registry: next}, etag)
 	if !errors.Is(err, errCondition) {
 		return err
 	}
@@ -828,6 +862,57 @@ func readAll[T any](ctx context.Context, s *store, keys []string) ([]T, error) {
 	return out, nil
 }
 
+// The index of the final records (DESIGN.md 13.6). tx/ holds the objects of
+// every event beside the records, so finding the records there costs a listing
+// of all that was ever written. records/ has one small object for each record,
+// and its name begins with the time at which the transaction changed last, so
+// a listing can start at the time that is asked for. The record itself stays
+// where it was: an entry only says that there is one.
+const (
+	indexKey = "records/"
+	// stampLayout makes the keys sort like the times: UTC, a fixed width.
+	stampLayout = "20060102T150405.000000000Z"
+	// stampAlways is after every time that is asked for.
+	stampAlways = "99991231T235959.999999999Z"
+)
+
+// indexed is the content of an entry. Nothing reads it: the key says it all.
+type indexed struct {
+	ID string `json:"id"`
+}
+
+// stamp returns a time as it stands in a key, if it can stand there.
+func stamp(t time.Time) (string, bool) {
+	t = t.UTC()
+	if t.Year() < 0 || t.Year() > 9999 {
+		return "", false
+	}
+	return t.Format(stampLayout), true
+}
+
+// indexEntry returns the key of the entry for the record of the transaction
+// id, which holds tx. The time in it is never before the UpdatedAt of the
+// record: a transaction that has ended no longer changes it, and one that has
+// not is found whatever time is asked for.
+func indexEntry(id string, tx registry.Tx) string {
+	at, ok := stamp(tx.UpdatedAt)
+	if !ok || tx.Status.Holds() {
+		at = stampAlways
+	}
+	return indexKey + at + "-" + id + ".json"
+}
+
+// indexedID returns the ID of the transaction that an entry is for.
+func indexedID(key string) (id string, ok bool) {
+	rest, ok := strings.CutPrefix(key, indexKey)
+	id, json := strings.CutSuffix(rest, ".json")
+	if !ok || !json || len(id) <= len(stampLayout)+1 || id[len(stampLayout)] != '-' {
+		return "", false
+	}
+	id = id[len(stampLayout)+1:]
+	return id, !strings.Contains(id, "/")
+}
+
 // maxSkew is how far the clocks of the store and of the processes that write
 // to it are trusted to be together, where that only saves reading objects.
 const maxSkew = 24 * time.Hour
@@ -836,7 +921,7 @@ const maxSkew = 24 * time.Hour
 // that it has forgotten. The registry comes first: what is forgotten after
 // that is in what was read, and has its record before it is forgotten.
 func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.Tx, error) {
-	env, _, err := s.registry(ctx)
+	env, etag, err := s.registry(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -845,25 +930,12 @@ func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.T
 	// Every transaction that ended released its footprint at a position of the
 	// log, so a floor of 0 says that none was forgotten.
 	if env.Registry.Floor > 0 {
-		var keys []string
-		err := s.each(ctx, "tx/", "", func(key string, o types.Object) {
-			id, ok := strings.CutSuffix(strings.TrimPrefix(key, "tx/"), "/record.json")
-			if !ok {
-				return
-			}
-			if _, known := env.Registry.Find(id); known {
-				return // the registry is the record as long as it has it
-			}
-			// The record is written after the transaction has ended.
-			if o.LastModified != nil && o.LastModified.Before(since.Add(-maxSkew)) {
-				return
-			}
-			keys = append(keys, key)
-		})
-		if err != nil {
-			return nil, err
+		var records []registry.Tx
+		if env.Index == indexComplete {
+			records, err = s.fromIndex(ctx, env.Registry, since)
+		} else {
+			records, err = s.fromEverything(ctx, env, etag, since)
 		}
-		records, err := readAll[registry.Tx](ctx, s, keys)
 		if errors.Is(err, coord.ErrDamaged) {
 			damaged = err
 		} else if err != nil {
@@ -879,4 +951,158 @@ func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.T
 	}
 	slices.SortFunc(out, func(a, b registry.Tx) int { return cmp.Compare(a.ID, b.ID) })
 	return out, damaged
+}
+
+// fromIndex reads the records that the index names from since on, for the
+// transactions that reg does not have. The index must be complete.
+func (s *store) fromIndex(ctx context.Context, reg registry.Registry, since time.Time) ([]registry.Tx, error) {
+	// A store that ignores where to start costs time and changes nothing, and
+	// so does a time that cannot stand in a key.
+	from := ""
+	if at, ok := stamp(since); ok {
+		from = indexKey + at
+	}
+	seen := map[string]bool{}
+	var keys []string
+	err := s.each(ctx, indexKey, from, func(key string, _ types.Object) {
+		id, ok := indexedID(key)
+		if _, known := reg.Find(id); !ok || known || seen[id] || key <= from {
+			return // the registry is the record as long as it has it
+		}
+		seen[id] = true
+		keys = append(keys, recordKey(id))
+	})
+	if err != nil {
+		return nil, err
+	}
+	// An entry is written before its record, and outlives it where a rule of
+	// the bucket deletes old objects. readAll passes over what is not there.
+	return readAll[registry.Tx](ctx, s, keys)
+}
+
+// fromEverything finds the records without the index, by listing tx/ as a
+// whole, as every tfbraid before the index did: a transaction that ended
+// lately can have begun, and have its ID, at any time before. A process that
+// may write completes the index on the way, so that the next one need not do
+// this again.
+func (s *store) fromEverything(ctx context.Context, env envelope, etag string, since time.Time) ([]registry.Tx, error) {
+	token := ""
+	if !s.readOnly {
+		token = s.beginIndex(ctx, env, etag)
+	}
+	var all, wanted []string
+	err := s.each(ctx, "tx/", "", func(key string, o types.Object) {
+		id, ok := strings.CutSuffix(strings.TrimPrefix(key, "tx/"), "/record.json")
+		if !ok {
+			return
+		}
+		all = append(all, id)
+		if _, known := env.Registry.Find(id); known {
+			return // the registry is the record as long as it has it
+		}
+		// The record is written after the transaction has ended.
+		if o.LastModified != nil && o.LastModified.Before(since.Add(-maxSkew)) {
+			return
+		}
+		wanted = append(wanted, key)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		// The answer does not depend on the index. If this fails, the next
+		// process that reads the history tries again.
+		_ = s.completeIndex(ctx, token, all)
+	}
+	return readAll[registry.Tx](ctx, s, wanted)
+}
+
+// casTries is how often a change of Index is attempted while others swap.
+const casTries = 5
+
+// setIndex changes Index from one value to another, and nothing else. It
+// reports whether it did; it did not if Index was no longer the first value.
+func (s *store) setIndex(ctx context.Context, env envelope, etag string, from, to string) (bool, error) {
+	for try := 1; ; try++ {
+		if env.Index != from {
+			return false, nil
+		}
+		err := s.replaceRegistry(ctx, env, etag, env.Registry, to)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, coord.ErrConflict) || try == casTries {
+			return false, err
+		}
+		if env, etag, err = s.registry(ctx); err != nil {
+			return false, err
+		}
+	}
+}
+
+// beginIndex returns the token under which this process may complete the
+// index, or nothing if it may not now. The token is in the registry before
+// this returns, and stays there as long as every swap is one of a tfbraid
+// that writes an entry for each transaction that it forgets. So whoever lists
+// the records after this, and finds the token still there afterwards, has
+// seen every record that has no entry.
+func (s *store) beginIndex(ctx context.Context, env envelope, etag string) string {
+	if env.Index != "" {
+		return env.Index // another process began; its token says the same for us
+	}
+	token := rand.Text()
+	if ok, err := s.setIndex(ctx, env, etag, "", token); !ok || err != nil {
+		return ""
+	}
+	return token
+}
+
+// completeIndex writes the entries that are missing for the transactions ids,
+// which are all that have a record, and then says in the registry that the
+// index is complete, if the token is still there.
+func (s *store) completeIndex(ctx context.Context, token string, ids []string) error {
+	has := map[string]bool{}
+	err := s.each(ctx, indexKey, "", func(key string, _ types.Object) {
+		if id, ok := indexedID(key); ok {
+			has[id] = true
+		}
+	})
+	if err != nil {
+		return err
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(parallel)
+	for _, id := range ids {
+		if has[id] {
+			continue
+		}
+		g.Go(func() error {
+			// The time of the entry comes from the record itself, not from a
+			// clock of the store.
+			body, _, err := s.get(gctx, recordKey(id))
+			if errors.Is(err, errMissing) {
+				return nil // deleted since it was listed
+			}
+			if err != nil {
+				return err
+			}
+			var tx registry.Tx
+			key := indexKey + stampAlways + "-" + id + ".json"
+			if json.Unmarshal(body, &tx) == nil {
+				key = indexEntry(id, tx)
+			}
+			// One that does not decode has no time, and is found and reported
+			// as damaged whatever time is asked for.
+			return s.replace(gctx, key, indexed{ID: id})
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	env, etag, err := s.registry(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = s.setIndex(ctx, env, etag, token, indexComplete)
+	return err
 }

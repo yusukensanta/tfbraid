@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -46,6 +47,7 @@ type fake struct {
 	modified                       map[string]time.Time // LastModified of listed objects, for those that have one
 	ignoreStart                    bool                 // list from the beginning whatever StartAfter says
 	listed                         []string             // keys that were listed
+	lists                          int                  // requests that listed
 	gets                           []string             // keys that were read
 }
 
@@ -150,6 +152,7 @@ func (f *fake) list(w http.ResponseWriter, r *http.Request) {
 	}{}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lists++
 	q := r.URL.Query()
 	var keys []string
 	for k := range f.objects {
@@ -201,7 +204,12 @@ func (f *fake) next(suffix string, faults ...fault) {
 
 func newFake(t *testing.T) (*fake, *s3.Client) {
 	t.Helper()
-	f := &fake{objects: map[string][]byte{}}
+	return (&fake{objects: map[string][]byte{}}).client(t)
+}
+
+// client returns the fake with one more client for it.
+func (f *fake) client(t *testing.T) (*fake, *s3.Client) {
+	t.Helper()
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
 	return f, s3.New(s3.Options{
@@ -209,9 +217,12 @@ func newFake(t *testing.T) (*fake, *s3.Client) {
 		UsePathStyle: true,
 		Region:       "us-east-1",
 		Credentials:  credentials.NewStaticCredentialsProvider("id", "secret", ""),
-		// The normal rules for what to repeat, without the waiting.
+		// The normal rules for what to repeat, without the waiting, and without
+		// the budget for repetitions: a test in which every first attempt fails
+		// spends it, the sooner the more objects a call writes.
 		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
 			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+			o.RateLimiter = ratelimit.None
 		}),
 	})
 }

@@ -287,6 +287,7 @@ itself:
 |---|---|---|
 | `registry.json`, `probe.json`, `digest-key.json` | **never**, however old | the reservations; the check that they are there; the comparison with every digest in the log |
 | `tx/` | only after a time that no transaction holds its reservation for, and that you will not look back beyond: a year, not a month | see below |
+| `records/` | not before `tx/`: give both the same rule, or none | the index of the transactions under `tx/`: one without its entry is missing where the history is listed, as for `export` and for a rollback |
 | `verifications/` | after 90 days, if `tfbraid reconcile` runs on a schedule. The latest must stay: without it, reconcile takes every transaction for new | the drift repair rate of that time |
 | `attempts/` | after the longest time that you give to `tfbraid export -since` | the block and conflict rates of that time |
 | versions that are not current, in a bucket with versioning | at any time | nothing: tfbraid reads the current ones |
@@ -309,6 +310,15 @@ than it. Afterwards:
   that they were longer.
 
 With SQLite, all of this is in one file: keep it.
+
+Upgrading from v0.2.6 or older, with a coordinator in S3: this version keeps an
+index of the transactions, so that reading the history no longer lists every
+event that was ever written. The first command that reads the history and may
+write, such as `land` or `rollback`, makes the index: one read and one small
+object for each transaction in the history, once. Both versions can work with
+the coordinator at the same time, but each apply or landing of the older one
+makes the next reader check the index again. If the role of a job may write
+only under some of the prefixes of the coordinator, add `records/`.
 
 Upgrading from v0.2.1 or older: this version records, with each landing, the
 commit of the base branch that has the change, in the list of transactions. An

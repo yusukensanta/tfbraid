@@ -1,0 +1,627 @@
+package s3
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+)
+
+const day = 24 * time.Hour
+
+// oldEnvelope is registry.json as tfbraid v0.2.2 to v0.2.5 read and wrote it:
+// they do not know the field for the index, and leave it out when they write.
+type oldEnvelope struct {
+	Writes   []string          `json:"writes"`
+	Registry registry.Registry `json:"registry"`
+}
+
+// oldUpdate changes the registry the way those versions did: the final record
+// of each transaction that goes, under tx/ alone, and then the swap.
+func oldUpdate(t *testing.T, s *store, change func(registry.Registry) registry.Registry) {
+	t.Helper()
+	for {
+		var env oldEnvelope
+		etag, err := s.getJSON(ctx, "registry.json", &env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := change(env.Registry)
+		for _, tx := range env.Registry.Txs {
+			if _, kept := next.Find(tx.ID); !kept {
+				if err := s.replace(ctx, recordKey(tx.ID), tx); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		err = s.put(ctx, "registry.json", oldEnvelope{Writes: append(env.Writes, rand.Text()), Registry: next}, etag)
+		if errors.Is(err, errCondition) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+}
+
+// forgetAt returns the change that forgets what ended before a time.
+func forgetAt(at time.Time) func(registry.Registry) registry.Registry {
+	return func(reg registry.Registry) registry.Registry { return registry.Prune(reg, at, registry.Options{}) }
+}
+
+// end reserves a transaction, gives it two events, and aborts it at a time.
+func end(t *testing.T, c coord.Coordinator, id string, at time.Time) {
+	t.Helper()
+	reserve(t, c, id)
+	for _, typ := range []string{"journal_begun", "journal_complete"} {
+		if err := c.AppendEvent(ctx, id, coord.Event{At: at, Type: typ}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+		return registry.Advance(reg, id, 1, registry.Aborted, at, registry.DefaultOptions())
+	})
+}
+
+// indexOf returns what the registry says about the index, and the keys of the
+// entries, without the prefix of the coordinator.
+func indexOf(t *testing.T, f *fake) (said string, entries []string) {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var env envelope
+	if err := json.Unmarshal(f.objects[prefix+"/registry.json"], &env); err != nil {
+		t.Fatal(err)
+	}
+	for key := range f.objects {
+		if rest, ok := strings.CutPrefix(key, prefix+"/"+indexKey); ok {
+			entries = append(entries, rest)
+		}
+	}
+	slices.Sort(entries)
+	return env.Index, entries
+}
+
+// history returns the IDs of the transactions since a time, and what the call
+// asked of the store.
+func history(t *testing.T, f *fake, c coord.Coordinator, since time.Time) (ids string, asked cost) {
+	t.Helper()
+	asked = f.measure(func() {
+		txs, err := c.Transactions(ctx, since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tx := range txs {
+			ids += tx.ID + " "
+		}
+	})
+	return ids, asked
+}
+
+func readOnly(t *testing.T, f *fake) coord.Coordinator {
+	t.Helper()
+	_, client := f.client(t)
+	c, err := OpenReadOnly(ctx, client, "bucket", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// underTx counts the listed keys that are under tx/, where the events are.
+func underTx(f *fake) (n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, key := range f.listed {
+		if strings.HasPrefix(key, prefix+"/tx/") {
+			n++
+		}
+	}
+	return n
+}
+
+// Issue 88: the history is found without listing the objects of the events,
+// and what is older than the time that is asked for is not listed at all.
+func TestTransactionsListsNoEvents(t *testing.T) {
+	f, client := newFake(t)
+	f.pageSize = 2
+	c := open(t, client)
+	const n = 12
+	for i := range n {
+		end(t, c, fmt.Sprintf("T%02d", i), t0.Add(time.Duration(i)*day))
+	}
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+		return forgetAt(t0.Add((n - 2) * day))(reg), nil
+	})
+	if said, entries := indexOf(t, f); said != indexComplete || len(entries) != n-2 {
+		t.Fatalf("the index is %q with %d entries", said, len(entries))
+	}
+	for _, reader := range []coord.Coordinator{c, readOnly(t, f)} {
+		for _, ignore := range []bool{false, true} {
+			f.ignoreStart = ignore
+			got, asked := history(t, f, reader, time.Time{})
+			if len(strings.Fields(got)) != n || asked.events != 0 || underTx(f) != 0 || asked.listed != n-2 || asked.gets != 1+n-2 || asked.puts != 0 {
+				t.Errorf("all: %s: %s", got, asked)
+			}
+			// Three of the forgotten ones ended at the time or later.
+			got, asked = history(t, f, reader, t0.Add((n-5)*day))
+			if got != "T07 T08 T09 T10 T11 " || underTx(f) != 0 || asked.gets != 1+3 || !ignore && asked.listed != 3 {
+				t.Errorf("the last five, store ignores the start: %t: %s: %s", ignore, got, asked)
+			}
+		}
+	}
+}
+
+// A coordinator that tfbraid v0.2.2 to v0.2.5 wrote has no index. It is read
+// completely, the slow way, and the first process that may write builds the
+// index from it.
+func TestHistoryOfOlderVersionsIsReadAndIndexed(t *testing.T) {
+	const n = 60
+	now := t0.Add(400 * day)
+	f, client := newFake(t)
+	f.pageSize = 50
+	oldHistory(t, f, n, now)
+	sinces := []time.Time{{}, now.Add(-40 * time.Hour), now.Add(-30 * time.Hour), now.Add(-time.Hour), now}
+	ro := readOnly(t, f)
+	var want []string
+	for i, since := range sinces {
+		got, asked := history(t, f, ro, since)
+		want = append(want, got)
+		if count := len(strings.Fields(got)); count != []int{n, 40, 30, 1, 0}[i] {
+			t.Errorf("since %s: %d transactions", since, count)
+		}
+		if asked.puts != 0 || asked.events == 0 {
+			t.Errorf("a process that only reads: %s", asked)
+		}
+	}
+	if said, entries := indexOf(t, f); said != "" || len(entries) != 0 {
+		t.Fatalf("a process that only reads left an index: %q, %v", said, entries)
+	}
+
+	// It does not matter which time the first one asks for.
+	rw := open(t, client)
+	if got, _ := history(t, f, rw, sinces[3]); got != want[3] {
+		t.Errorf("while the index is built: %s, want %s", got, want[3])
+	}
+	said, entries := indexOf(t, f)
+	if said != indexComplete || len(entries) != n-costKept {
+		t.Fatalf("the index is %q with %d entries, want one for each of the %d records", said, len(entries), n-costKept)
+	}
+	for _, reader := range []coord.Coordinator{ro, rw} {
+		for i, since := range sinces {
+			got, asked := history(t, f, reader, since)
+			if got != want[i] || asked.events != 0 || underTx(f) != 0 || asked.puts != 0 {
+				t.Errorf("with the index, since %s: %s\n got %s\nwant %s", since, asked, got, want[i])
+			}
+		}
+	}
+	// An older version still finds every record where it looks for it, and
+	// reads the registry.
+	var env oldEnvelope
+	if _, err := rw.getJSON(ctx, "registry.json", &env); err != nil || len(env.Registry.Txs) != costKept {
+		t.Errorf("the registry as an older version reads it: %d transactions, %v", len(env.Registry.Txs), err)
+	}
+}
+
+// What this version forgets is where older versions look for it, too.
+func TestForgottenTransactionHasBothObjects(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	end(t, c, "A", t0)
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(t0.Add(day))(reg), nil })
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, key := range []string{"/tx/A/record.json", "/records/20260101T000000.000000000Z-A.json"} {
+		if _, ok := f.objects[prefix+key]; !ok {
+			t.Errorf("%s is not where DESIGN.md 13.6 says: %v", key, f.puts)
+		}
+	}
+	// The entry comes first: a record of this version never lacks one.
+	entry, record := slices.Index(f.puts, prefix+"/records/20260101T000000.000000000Z-A.json"), slices.Index(f.puts, prefix+"/tx/A/record.json")
+	if entry < 0 || record < entry {
+		t.Errorf("the record was written before its entry: %v", f.puts)
+	}
+}
+
+// An older version that forgets a transaction writes no entry for it. Its
+// swap takes back what the registry said about the index, so the transaction
+// is found all the same, and the index is completed again.
+func TestOlderVersionForgetsAfterTheIndexWasComplete(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	end(t, c, "A", t0)
+	end(t, c, "B", t0.Add(2*day))
+	end(t, c, "C", t0.Add(4*day))
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(t0.Add(day))(reg), nil })
+	ro := readOnly(t, f)
+	if got, asked := history(t, f, ro, t0); got != "A B C " || underTx(f) != 0 {
+		t.Fatalf("%s: %s", got, asked)
+	}
+
+	oldUpdate(t, c, forgetAt(t0.Add(3*day)))
+	said, entries := indexOf(t, f)
+	if said != "" || len(entries) != 1 {
+		t.Fatalf("after the swap of an older version the index is %q with %v: this tests nothing", said, entries)
+	}
+	for _, since := range []time.Time{t0, t0.Add(2 * day)} {
+		if got, asked := history(t, f, ro, since); !strings.Contains(got, "B ") || asked.puts != 0 {
+			t.Errorf("since %s, a process that only reads: %s: %s", since, got, asked)
+		}
+	}
+	if got, _ := history(t, f, c, t0.Add(2*day)); got != "B C " {
+		t.Errorf("a process that may write: %s", got)
+	}
+	if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 2 {
+		t.Errorf("the index is %q with %v", said, entries)
+	}
+	if got, asked := history(t, f, ro, t0.Add(2*day)); got != "B C " || underTx(f) != 0 {
+		t.Errorf("with the index again: %s: %s", got, asked)
+	}
+
+	// An older version that only changes something else does the same, as it
+	// cannot say that it forgot nothing; and nothing is lost by it.
+	oldUpdate(t, c, func(reg registry.Registry) registry.Registry { reg.Seq++; return reg })
+	if said, _ := indexOf(t, f); said != "" {
+		t.Errorf("the index is %q after a swap of an older version", said)
+	}
+	if got, _ := history(t, f, ro, t0); got != "A B C " {
+		t.Errorf("after it: %s", got)
+	}
+}
+
+// onFirstPut runs do once, when the first write of a key with the suffix
+// arrives (before) or is stored (after).
+func onFirstPut(f *fake, suffix string, before bool, do func()) {
+	var done atomic.Bool
+	hook := func(key string) {
+		if strings.HasSuffix(key, suffix) && done.CompareAndSwap(false, true) {
+			do()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if before {
+		f.beforePut = hook
+	} else {
+		f.afterPut = hook
+	}
+}
+
+func TestIndexIsCompletedBesideOtherProcesses(t *testing.T) {
+	// A coordinator of an older version with A forgotten, and B and C ended.
+	begin := func(t *testing.T) (*fake, *store, *store) {
+		f, client := newFake(t)
+		a, b := open(t, client), open(t, client)
+		end(t, a, "A", t0)
+		end(t, a, "B", t0.Add(2*day))
+		end(t, a, "C", t0.Add(4*day))
+		oldUpdate(t, a, forgetAt(t0.Add(day)))
+		return f, a, b
+	}
+	all := func(t *testing.T, f *fake, want string) {
+		t.Helper()
+		ro := readOnly(t, f)
+		for _, since := range []time.Time{{}, t0.Add(2 * day), t0.Add(4 * day)} {
+			wanted := want
+			if !since.IsZero() {
+				wanted = want[strings.Index(want, map[time.Time]string{t0.Add(2 * day): "B", t0.Add(4 * day): "C"}[since]):]
+			}
+			if got, _ := history(t, f, ro, since); got != wanted {
+				t.Errorf("since %s: %s, want %s", since, got, wanted)
+			}
+		}
+	}
+
+	t.Run("an older version forgets after the token is there", func(t *testing.T) {
+		f, a, b := begin(t)
+		// The listing that follows the token may or may not see the record of
+		// B. Either way nobody may say that the index is complete.
+		onFirstPut(f, "/registry.json", false, func() { oldUpdate(t, b, forgetAt(t0.Add(3*day))) })
+		if got, _ := history(t, f, a, time.Time{}); got != "A B C " {
+			t.Errorf("%s", got)
+		}
+		if said, _ := indexOf(t, f); said != "" {
+			t.Fatalf("the index is %q although an older version forgot a transaction meanwhile", said)
+		}
+		all(t, f, "A B C ")
+		if got, _ := history(t, f, a, time.Time{}); got != "A B C " {
+			t.Errorf("%s", got)
+		}
+		if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 2 {
+			t.Errorf("the index is %q with %v", said, entries)
+		}
+		all(t, f, "A B C ")
+	})
+
+	t.Run("an older version forgets before the token is there", func(t *testing.T) {
+		f, a, b := begin(t)
+		// The reader has the registry with B in it. B must get its entry
+		// although the reader takes it from that registry.
+		onFirstPut(f, "/registry.json", true, func() { oldUpdate(t, b, forgetAt(t0.Add(3*day))) })
+		if got, _ := history(t, f, a, time.Time{}); got != "A B C " {
+			t.Errorf("%s", got)
+		}
+		if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 2 {
+			t.Fatalf("the index is %q with %v", said, entries)
+		}
+		all(t, f, "A B C ")
+	})
+
+	t.Run("this version forgets meanwhile", func(t *testing.T) {
+		f, a, b := begin(t)
+		onFirstPut(f, "/registry.json", false, func() {
+			update(t, b, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(t0.Add(3 * day))(reg), nil })
+		})
+		if got, _ := history(t, f, a, time.Time{}); got != "A B C " {
+			t.Errorf("%s", got)
+		}
+		// Its swap kept the token, and it wrote the entry of B itself.
+		if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 2 {
+			t.Fatalf("the index is %q with %v", said, entries)
+		}
+		all(t, f, "A B C ")
+	})
+
+	t.Run("the process stops before it is done", func(t *testing.T) {
+		f, a, b := begin(t)
+		f.next("-A.json", loseRequest, loseRequest, loseRequest)
+		if got, _ := history(t, f, a, time.Time{}); got != "A B C " {
+			t.Errorf("the answer depends on the index: %s", got)
+		}
+		said, entries := indexOf(t, f)
+		if said == "" || said == indexComplete || len(entries) != 0 {
+			t.Fatalf("the index is %q with %v: this tests nothing", said, entries)
+		}
+		all(t, f, "A B C ")
+		// Another process continues under the token that is there.
+		puts := f.count("/registry.json")
+		if got, _ := history(t, f, b, time.Time{}); got != "A B C " {
+			t.Errorf("%s", got)
+		}
+		if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 1 || f.count("/registry.json") != puts+1 {
+			t.Errorf("the index is %q with %v", said, entries)
+		}
+		all(t, f, "A B C ")
+	})
+
+	t.Run("two processes at once, with faults", func(t *testing.T) {
+		f, a, b := begin(t)
+		flaky(f)
+		var wg sync.WaitGroup
+		for _, c := range []*store{a, b, a, b} {
+			wg.Go(func() {
+				txs, err := c.Transactions(ctx, time.Time{})
+				if err != nil || len(txs) != 3 {
+					t.Errorf("%d transactions, %v", len(txs), err)
+				}
+			})
+		}
+		wg.Wait()
+		history(t, f, a, time.Time{}) // whoever lost the race for the registry gave up for this time
+		if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 1 {
+			t.Errorf("the index is %q with %v", said, entries)
+		}
+		all(t, f, "A B C ")
+	})
+}
+
+// A swap of this version that loses leaves entries behind, and so does a
+// process that dies between the entry and the record. Neither adds a
+// transaction to the history or takes one away.
+func TestEntriesOfSwapsThatFailed(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	end(t, c, "A", t0)
+	end(t, c, "B", t0.Add(2*day))
+	reg, v, err := c.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The entry is stored, the record is not, and the registry keeps A.
+	f.next("/tx/A/record.json", loseRequest, loseRequest, loseRequest)
+	if err := c.Swap(ctx, v, forgetAt(t0.Add(day))(reg)); err == nil {
+		t.Fatal("swap succeeded without the final record")
+	}
+	if _, entries := indexOf(t, f); len(entries) != 1 {
+		t.Fatalf("entries %v: this tests nothing", entries)
+	}
+	ro := readOnly(t, f)
+	if got, _ := history(t, f, ro, time.Time{}); got != "A B " {
+		t.Errorf("with an entry for a transaction that the registry has: %s", got)
+	}
+	// An older version forgets it. The entry is there already, and right.
+	oldUpdate(t, c, forgetAt(t0.Add(day)))
+	if got, _ := history(t, f, c, time.Time{}); got != "A B " {
+		t.Errorf("%s", got)
+	}
+	if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 1 {
+		t.Errorf("the index is %q with %v", said, entries)
+	}
+	if got, asked := history(t, f, ro, t0); got != "A B " || underTx(f) != 0 {
+		t.Errorf("%s: %s", got, asked)
+	}
+	// A swap that would have forgotten B stored both and lost: the registry
+	// has B, and it is there once.
+	if err := c.forget(ctx, reg.Txs[1]); err != nil {
+		t.Fatal(err)
+	}
+	if got, asked := history(t, f, ro, time.Time{}); got != "A B " || asked.gets != 2 {
+		t.Errorf("with the record of a transaction that the registry has: %s: %s", got, asked)
+	}
+	// A second entry for a transaction does not make it count twice.
+	f.mu.Lock()
+	f.objects[prefix+"/records/20260101T000000.000000001Z-A.json"] = []byte("{}")
+	// What only looks like an entry is not read.
+	f.objects[prefix+"/records/A.json"] = []byte("{}")
+	f.objects[prefix+"/records/20260101T000000.000000000Z-A.json.bak"] = []byte("{}")
+	f.objects[prefix+"/records/20260101T000000.000000000Z-.json"] = []byte("{}")
+	f.objects[prefix+"/records/20260101T000000.000000000Z-A/B.json"] = []byte("{}")
+	f.mu.Unlock()
+	if got, _ := history(t, f, ro, time.Time{}); got != "A B " {
+		t.Errorf("with more entries: %s", got)
+	}
+	// A rule of the bucket deleted the record and left the entry: the
+	// transaction is gone, as it was before there was an index.
+	f.mu.Lock()
+	delete(f.objects, prefix+"/tx/A/record.json")
+	f.mu.Unlock()
+	if got, _ := history(t, f, ro, time.Time{}); got != "B " {
+		t.Errorf("without the record: %s", got)
+	}
+}
+
+// The time in an entry may never be before the time of the record. A
+// transaction that ended keeps its time. One that still holds does not, so
+// its entry, which only a swap that removes it out of turn writes, is found
+// for every time.
+func TestEntryOfATransactionThatChangedLater(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	end(t, c, "A", t0)
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(t0.Add(day))(reg), nil })
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+		tx := coordtest.Tx("H", "t.H")
+		tx.SnapshotSeq = reg.Seq
+		next, d, err := registry.Reserve(reg, tx, false, t0.Add(2*day), registry.DefaultOptions())
+		if err == nil && d.Outcome != registry.Granted {
+			err = fmt.Errorf("reserve H: %s", d.Outcome)
+		}
+		return next, err
+	})
+	without := func(reg registry.Registry) registry.Registry {
+		reg.Txs = slices.DeleteFunc(slices.Clone(reg.Txs), func(tx registry.Tx) bool { return tx.ID == "H" })
+		return reg
+	}
+	// A swap that removes H writes its entry and loses.
+	reg, v, err := c.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onFirstPut(f, "/registry.json", true, func() {
+		oldUpdate(t, c, func(reg registry.Registry) registry.Registry { reg.Seq++; return reg })
+	})
+	if err := c.Swap(ctx, v, without(reg)); !errors.Is(err, coord.ErrConflict) {
+		t.Fatalf("err = %v, want ErrConflict: this tests nothing", err)
+	}
+	if _, entries := indexOf(t, f); !slices.Contains(entries, stampAlways+"-H.json") {
+		t.Fatalf("entries %v", entries)
+	}
+	// H goes on, and an older version removes it.
+	later := t0.Add(10 * day)
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+		return registry.Advance(reg, "H", 1, registry.Applying, later, registry.DefaultOptions())
+	})
+	oldUpdate(t, c, without)
+	if got, _ := history(t, f, c, later); got != "H " {
+		t.Errorf("while the index is completed: %s", got)
+	}
+	if said, _ := indexOf(t, f); said != indexComplete {
+		t.Fatalf("the index is %q", said)
+	}
+	if got, asked := history(t, f, readOnly(t, f), later); got != "H " || underTx(f) != 0 {
+		t.Errorf("with the index: %s: %s", got, asked)
+	}
+}
+
+func TestIndexKeys(t *testing.T) {
+	tx := coordtest.Tx("01ARZ3NDEKTSV4RRFFQ69G5FAV", "t.a")
+	tx.Status = registry.Landed
+	at := func(s string) time.Time {
+		at, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	var keys []string
+	// In the order of the times; as texts in RFC 3339 they have another one.
+	for _, s := range []string{"0001-01-01T00:00:00Z", "2026-03-01T10:00:00+09:00", "2026-03-01T01:00:00.5Z", "2026-03-01T01:00:01Z", "9999-12-31T23:59:59.999999999Z"} {
+		tx.UpdatedAt = at(s)
+		key := indexEntry(tx.ID, tx)
+		if id, ok := indexedID(key); !ok || id != tx.ID {
+			t.Errorf("%s: the ID of %s is %q, %t", s, key, id, ok)
+		}
+		keys = append(keys, key)
+	}
+	if !slices.IsSorted(keys) || keys[1] != "records/20260301T010000.000000000Z-01ARZ3NDEKTSV4RRFFQ69G5FAV.json" {
+		t.Errorf("keys %v", keys)
+	}
+	// What cannot stand in a key, or can still change, is found for every time.
+	for name, change := range map[string]func(*registry.Tx){
+		"holds":      func(tx *registry.Tx) { tx.Status = registry.Committed },
+		"year 10000": func(tx *registry.Tx) { tx.UpdatedAt = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) },
+		"before 0":   func(tx *registry.Tx) { tx.UpdatedAt = time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC) },
+	} {
+		other := tx
+		change(&other)
+		if key := indexEntry(other.ID, other); key != "records/"+stampAlways+"-"+other.ID+".json" {
+			t.Errorf("%s: %s", name, key)
+		}
+	}
+	if !reflect.DeepEqual(len(stampAlways), len(stampLayout)) {
+		t.Error("the two forms of a time differ in length")
+	}
+}
+
+// Nothing was forgotten in a new coordinator, nor in one of an older version
+// whose registry has everything: the index is complete from the start, and no
+// process ever lists tx/ for it.
+func TestIndexIsCompleteWhereNothingWasForgotten(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	if said, _ := indexOf(t, f); said != indexComplete {
+		t.Errorf("the index of a new coordinator is %q", said)
+	}
+	end(t, c, "A", t0)
+	oldUpdate(t, c, func(reg registry.Registry) registry.Registry { reg.Seq++; return reg })
+	if said, _ := indexOf(t, f); said != "" {
+		t.Fatalf("the index is %q: this tests nothing", said)
+	}
+	update(t, c, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(t0.Add(day))(reg), nil })
+	if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 1 {
+		t.Errorf("the index is %q with %v", said, entries)
+	}
+	if got, asked := history(t, f, c, time.Time{}); got != "A " || underTx(f) != 0 {
+		t.Errorf("%s: %s", got, asked)
+	}
+}
+
+// A record that does not decode does not keep the index from being completed,
+// and is reported as before, whatever time is asked for.
+func TestDamagedRecordInTheIndex(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	end(t, c, "A", t0)
+	end(t, c, "B", t0)
+	oldUpdate(t, c, forgetAt(t0.Add(day)))
+	f.mu.Lock()
+	// It has a status and no time that can be read.
+	f.objects[prefix+"/tx/A/record.json"] = []byte(`{"id":"A","status":"ABORTED","updated_at":1}`)
+	f.mu.Unlock()
+	for _, since := range []time.Time{{}, t0.Add(day)} {
+		for range 2 { // while the index is completed, and with it
+			txs, err := c.Transactions(ctx, since)
+			if !errors.Is(err, coord.ErrDamaged) || since.IsZero() && (len(txs) != 1 || txs[0].ID != "B") {
+				t.Errorf("since %s: %v, %v", since, txs, err)
+			}
+		}
+	}
+	if _, entries := indexOf(t, f); !slices.Contains(entries, stampAlways+"-A.json") {
+		t.Errorf("a record without a time is not found for every time: %v", entries)
+	}
+	if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 2 {
+		t.Errorf("the index is %q with %v", said, entries)
+	}
+}
