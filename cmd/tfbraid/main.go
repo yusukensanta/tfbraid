@@ -10,6 +10,8 @@ import (
 	"os/signal"
 	"runtime/debug"
 	"syscall"
+
+	"github.com/yusukensanta/tfbraid/internal/isolate"
 )
 
 // version is set at release time with -ldflags "-X main.version=...".
@@ -49,6 +51,7 @@ not repair or switched strict mode on, 5 unsupported.
 `
 
 func main() {
+	isolate.Inside() // does not return in the process that becomes an engine
 	// On an interrupt the commands stop the engine and delete their files.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)

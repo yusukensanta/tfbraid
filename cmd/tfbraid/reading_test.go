@@ -25,6 +25,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/isolate"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -275,6 +276,7 @@ const holdEnv = "TFBRAID_TEST_HOLD_LOG"
 // reserves the log, says so, and keeps its change uncommitted until its
 // standard input ends.
 func TestMain(m *testing.M) {
+	isolate.Inside()
 	path := os.Getenv(holdEnv)
 	if path == "" {
 		os.Exit(m.Run())

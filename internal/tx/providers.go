@@ -19,6 +19,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/regular"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
 )
@@ -118,7 +119,7 @@ func strangers(data []byte, locked []lockedProvider, tofu bool) ([]string, error
 // nothing but init: what it fetches is what the engine fetches in the
 // directory of the user, for the same state and in the same way.
 func (from selections) provide(ctx context.Context, dir *engine.Dir, files *os.Root, own, data []byte) ([]string, error) {
-	lock, err := readIn(files, lockFile)
+	lock, err := regular.Read(files, lockFile)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}

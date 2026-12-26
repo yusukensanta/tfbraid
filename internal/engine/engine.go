@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -22,6 +23,8 @@ import (
 
 	"github.com/hashicorp/go-version"
 	tfjson "github.com/hashicorp/terraform-json"
+
+	"github.com/yusukensanta/tfbraid/internal/isolate"
 )
 
 // Kind is the program behind a binary.
@@ -72,6 +75,18 @@ type Dir struct {
 	// to it.
 	apply *applyRun
 	warn  func(string)
+	// isolated runs every command apart from the job (package isolate), and
+	// seen is what of the private workspaces its engine sees.
+	isolated *isolate.Settings
+	seen     []isolate.Bind
+}
+
+// Isolated is how and with what an engine is run apart from the job.
+type Isolated struct {
+	Settings *isolate.Settings
+	// Tree is the directory that the engine may write to: the checkout that
+	// the root module is in.
+	Tree string
 }
 
 // applyRun is what is known of an apply while it runs.
@@ -95,11 +110,20 @@ func (d *Dir) Warning(warn func(string)) *Dir {
 // that tfbraid does not allow, or that contradict each other: see checkArgs and
 // planValues.
 func Open(ctx context.Context, binary, path string, env ...string) (*Dir, error) {
+	return OpenIsolated(ctx, binary, path, nil, env...)
+}
+
+// OpenIsolated is Open for an engine that is run apart, from its first
+// command on. Without settings it is Open.
+func OpenIsolated(ctx context.Context, binary, path string, apart *Isolated, env ...string) (*Dir, error) {
 	found, err := Find(binary)
 	if err != nil {
 		return nil, err
 	}
 	d := &Dir{Path: path, binary: found, env: env}
+	if apart != nil {
+		d.isolated, d.seen = apart.Settings, []isolate.Bind{{Path: apart.Tree, Write: true}}
+	}
 	// Not version -json: OpenTofu calls itself terraform there.
 	out, err := d.run(ctx, "version")
 	if err != nil {
@@ -157,6 +181,14 @@ func parseVersion(out string) (Kind, *version.Version, error) {
 func (d *Dir) With(env ...string) *Dir {
 	c := *d
 	c.env = slices.Concat(d.env, env)
+	return &c
+}
+
+// showing returns a copy of d whose engine also sees a file, if it is run
+// apart. Otherwise it sees everything anyway.
+func (d *Dir) showing(file string, write bool) *Dir {
+	c := *d
+	c.seen = append(slices.Clone(d.seen), isolate.Bind{Path: file, Write: write})
 	return &c
 }
 
@@ -219,19 +251,54 @@ func (d *Dir) Plan(ctx context.Context, out string, opt PlanOptions) error {
 	}
 	// The engine would create the file readable by everyone, but keeps the mode
 	// of a file that exists.
-	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
+	defer f.Close()
 	args := []string{"-json", "-out=" + out, fmt.Sprintf("-refresh=%t", opt.Refresh), lockTimeout}
 	for _, t := range opt.Targets {
 		args = append(args, "-target="+t)
 	}
-	_, err = d.run(ctx, "plan", args...)
-	return err
+	if _, err = d.showing(out, true).run(ctx, "plan", args...); err != nil {
+		return err
+	}
+	return takePlan(f, out)
+}
+
+// ErrPlanReplaced is the error of a plan whose file is not the one that the
+// engine was given to write.
+var ErrPlanReplaced = errors.New("something that ran while the engine planned replaced the plan file: the plan is not used")
+
+// takePlan puts a copy of what the engine wrote to f in the place of out,
+// where f was. The engines write to the file that is there. Code that a plan
+// runs, such as an external program, can put another file, a link, or a pipe
+// under its name: so the content is read from the file that tfbraid made, and
+// not by the name, and a plan whose file was replaced is no plan. The copy is
+// a new file, to which nothing that ran holds a handle.
+//
+// This does not make the plan true. Code that runs beside the engine as the
+// same user can write into the file itself, or into the engine
+// (DESIGN.md 13.10).
+func takePlan(f *os.File, out string) error {
+	made, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	there, err := os.Lstat(out)
+	if err != nil || made.Size() == 0 || !os.SameFile(made, there) {
+		return ErrPlanReplaced
+	}
+	fresh, err := os.CreateTemp(filepath.Dir(out), "plan-") // mode 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(fresh.Name()) // nothing, once it has its name
+	_, err = io.Copy(fresh, io.NewSectionReader(f, 0, math.MaxInt64))
+	if err := errors.Join(err, fresh.Close(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(fresh.Name(), out)
 }
 
 // Show reads a plan file.
@@ -240,7 +307,7 @@ func (d *Dir) Show(ctx context.Context, plan string) (*tfjson.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := d.run(ctx, "show", "-json", plan)
+	out, err := d.showing(plan, false).run(ctx, "show", "-json", plan)
 	if err != nil {
 		return nil, err
 	}
@@ -480,6 +547,20 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 			own.release()
 		}
 	}()
+	started := func(err error) error { return err }
+	if d.isolated != nil {
+		if d.apply != nil {
+			return nil, errors.New("-isolate: an apply cannot be run apart yet")
+		}
+		phase := isolate.Run
+		if command == "init" {
+			phase = isolate.Init
+		}
+		var err error
+		if started, err = d.isolated.Command(cmd, phase, d.seen); err != nil {
+			return nil, err
+		}
+	}
 	outRead, outWrite, err := os.Pipe()
 	if err != nil {
 		return nil, newError(name, err, nil, nil)
@@ -491,12 +572,18 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		return nil, newError(name, err, nil, nil)
 	}
 	cmd.Stdout, cmd.Stderr = outWrite, errWrite
-	err = cmd.Start()
+	err = started(cmd.Start())
 	outWrite.Close()
 	errWrite.Close()
 	if err != nil {
 		outRead.Close()
 		errRead.Close()
+		if d.isolated != nil {
+			if cmd.Process != nil {
+				cmd.Wait() // it has said why, and ends
+			}
+			return nil, err
+		}
 		return nil, newError(name, err, nil, nil)
 	}
 	var forced atomic.Bool

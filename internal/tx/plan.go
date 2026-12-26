@@ -27,8 +27,10 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/isolate"
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/regular"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
@@ -71,6 +73,10 @@ type PlanOptions struct {
 	// Strict says that the configuration of the base branch asks for strict
 	// mode, whatever mode the coordinator has stored (DESIGN.md 13.9).
 	Strict bool
+	// Isolate runs the engines of the private workspaces apart from the job
+	// (DESIGN.md 13.10). The engine in Dir, which reads the shared state and
+	// starts nothing of the change, stays where it is. Only for Plan.
+	Isolate *isolate.Settings
 
 	// retry is the ID of the PARTIAL transaction that an apply was told to
 	// continue. Without it, the PARTIAL transaction of PRRef is the one.
@@ -303,6 +309,36 @@ type side struct {
 	lineEnds             []string // parts.lineEnds
 }
 
+// isolation is how the engines of the private workspaces in tmp are run
+// apart, and says in the log what they are not given.
+func (opt PlanOptions) isolation(tmp string) (*isolate.Settings, error) {
+	apart := *opt.Isolate
+	if err := apart.CheckFiles(tmp); err != nil {
+		return nil, err
+	}
+	apart.Mount = filepath.Join(tmp, "root")
+	if err := os.Mkdir(apart.Mount, 0o700); err != nil {
+		return nil, err
+	}
+	if os.Getuid() == 0 {
+		opt.logf("-isolate: tfbraid runs as root, and so does the engine that is kept apart: an ordinary user is safer")
+	}
+	env := os.Environ()
+	_, left := apart.Variables(env, isolate.Run)
+	_, never := apart.Variables(env, isolate.Init)
+	if fetching := without(left, never); len(fetching) > 0 {
+		opt.logf("-isolate: only init is given these variables, and not the engine that plans: %s", strings.Join(fetching, ", "))
+	}
+	if left = never; len(left) > 0 {
+		opt.logf("-isolate: the engine is not given these variables of the job: %s. If a provider needs one, name it with -isolate-env", strings.Join(left, ", "))
+	}
+	there := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	if unseen := apart.Unseen(env, there); len(unseen) > 0 {
+		opt.logf("-isolate: warning: these variables name a file or a directory that the engine cannot see: %s. If a provider needs it, name its path with -isolate-file", strings.Join(unseen, ", "))
+	}
+	return &apart, nil
+}
+
 // refuse turns the error of a configuration that tfbraid cannot work with
 // into the result of the report, and says so. Any other error it returns.
 func refuse(rep *report.Report, err error, logf func(string, ...any)) (refused bool, _ error) {
@@ -320,6 +356,13 @@ func refuse(rep *report.Report, err error, logf func(string, ...any)) (refused b
 func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepared, error) {
 	p := &prepared{rep: report.New(command, opt.now())}
 	rep, logf := &p.rep, opt.logf
+	var apart *isolate.Settings
+	if opt.Isolate != nil {
+		var err error
+		if apart, err = opt.isolation(tmp); err != nil {
+			return p, err
+		}
+	}
 	// Copy the inputs once, so that base and head get the same content even
 	// if a file changes while they are planned.
 	inputs, err := findInputs(ctx, opt.Dir, opt.Inputs)
@@ -574,7 +617,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return nil
 		}
 		root := filepath.Join(s.checkout, rootDir)
-		dir, strange, err := private(ctx, opt.Engine, root, workspace, state,
+		var alone *engine.Isolated
+		if apart != nil {
+			alone = &engine.Isolated{Settings: apart, Tree: s.checkout}
+		}
+		dir, strange, err := privateApart(ctx, alone, opt.Engine, root, workspace, state,
 			selections{side: s.name, others: []selection{locks[s.name], used}, logf: logf})
 		if err != nil {
 			return err
@@ -748,7 +795,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
 	// An approval is of the moves of the plan as well (bound).
 	p.bound.moves = found.Moves
-	private, err := os.ReadFile(statePath(head.Path, workspace))
+	private, err := readState(head.Path, statePath(head.Path, workspace))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return p, err
 	}
@@ -926,6 +973,17 @@ func statePath(root, workspace string) string {
 	return filepath.Join(root, filepath.FromSlash(stateName(workspace)))
 }
 
+// readState reads a state file of the private workspace in root, where an
+// engine has run: only a file in its own place, whatever code of the change
+// put there (package regular).
+func readState(root, file string) ([]byte, error) {
+	name, err := filepath.Rel(root, file)
+	if err != nil {
+		return nil, err
+	}
+	return regular.ReadBelow(root, filepath.ToSlash(name))
+}
+
 // private makes root a private workspace: the configuration as it is, but with
 // a local backend that starts from the given state (DESIGN.md 13.7). Inputs
 // outside git must be in root already: init and the plans read them.
@@ -939,6 +997,12 @@ func statePath(root, workspace string) string {
 // install, since nothing in the configuration uses them. They are installed
 // then, in the versions that from has, and returned (selections.provide).
 func private(ctx context.Context, binary, root, workspace string, state []byte, from selections) (dir *engine.Dir, strange []string, err error) {
+	return privateApart(ctx, nil, binary, root, workspace, state, from)
+}
+
+// privateApart is private for engines that are run apart from the job, if
+// apart is not nil.
+func privateApart(ctx context.Context, apart *engine.Isolated, binary, root, workspace string, state []byte, from selections) (dir *engine.Dir, strange []string, err error) {
 	files, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, nil, err
@@ -947,13 +1011,13 @@ func private(ctx context.Context, binary, root, workspace string, state []byte, 
 	if err := writeNew(files, overrideFile, []byte(override)); err != nil {
 		return nil, nil, fmt.Errorf("give the private workspace its backend: %w", err)
 	}
-	own, err := readIn(files, lockFile) // before init takes out what the configuration does not use
+	own, err := regular.Read(files, lockFile) // before init takes out what the configuration does not use
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, err
 	}
 	// Init first, and without the workspace: it would try to migrate a state
 	// that is already there.
-	if dir, err = engine.Open(ctx, binary, root, "TF_WORKSPACE=default"); err != nil {
+	if dir, err = engine.OpenIsolated(ctx, binary, root, apart, "TF_WORKSPACE=default"); err != nil {
 		return nil, nil, err
 	}
 	if err := dir.Init(ctx); err != nil {

@@ -26,6 +26,10 @@ use the built-in `terraform_data` resource and need no network:
 TFBRAID_TEST_ENGINE=tofu go test ./internal/engine ./internal/tx ./cmd/tfbraid
 ```
 
+The tests of `plan -isolate` need Linux and user namespaces. Where a machine
+does not allow them, `go test ./...` skips these tests, and a run with an engine
+fails. [docs/usage.md](docs/usage.md#running-the-engine-apart) says what to set.
+
 The S3 coordinator against a real server, such as RustFS, and the whole flow
 with the AWS provider against an emulator, such as moto:
 
