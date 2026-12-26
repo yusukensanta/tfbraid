@@ -323,6 +323,7 @@ func TestTextOfAStoreIsOnlyData(t *testing.T) {
 		for what, opt := range map[string]LandOptions{"": {}, " -unmerged -unfinished": {Unmerged: true, Unfinished: true}, " -base pr": {Base: "pr"}} {
 			opt.Dir, opt.Engine, opt.TxID, opt.SkipOutputs, opt.Now, opt.Log = repo, "no-such-engine", id, true, now, discard{}
 			commands["land"+what+" "+id] = func(c coord.Coordinator) (report.Report, error) {
+				opt := opt // the fields run side by side
 				opt.Coordinator = c
 				return Land(ctx, opt)
 			}
