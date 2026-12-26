@@ -347,9 +347,9 @@ func TestForecastOfARetry(t *testing.T) {
 		}
 	}
 
-	// The retry asks for the footprint of the first attempt again, so what
-	// waits for a part of it, and may no longer be overtaken, is in its way
-	// although the new plan does not write there (13.2, "Fairness").
+	// Who waits for a part of what the first attempt holds is not in the way
+	// of the retry, also when others may no longer overtake it: it cannot start
+	// before the retry has ended (13.2, "Fairness").
 	at := t0
 	for ; at.Sub(t0) <= ropt.OvertakeTime; at = at.Add(time.Minute) {
 		next, d, err := registry.Reserve(reg, change("WAITS", "o/r#5", "t.a"), true, at, ropt)
@@ -358,8 +358,11 @@ func TestForecastOfARetry(t *testing.T) {
 		}
 		reg = next
 	}
-	if got, findings := asked(at, "o/r#1", "t.b"); got != registry.Blocked || len(findings) != 1 || !strings.Contains(findings[0], "| WAITS |") {
-		t.Errorf("the retry overtakes who waits for what it holds: %s %q", got, findings)
+	if got, findings := asked(at, "o/r#1", "t.b"); got != registry.Granted {
+		t.Errorf("the retry waits for who waits for it: %s %q", got, findings)
+	}
+	if got, findings := asked(at, "o/r#2", "t.a"); got != registry.Blocked || !strings.Contains(strings.Join(findings, "; "), "WAITS") {
+		t.Errorf("another change overtakes: %s %q", got, findings)
 	}
 	if got, findings := asked(at, "o/r#2", "t.b"); got != registry.Granted {
 		t.Errorf("a change that holds nothing of it is blocked: %s %q", got, findings)

@@ -938,6 +938,14 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			"Where the real resources and the state are known to agree, \"tfbraid recover -release %s\" ends the transaction and looks at neither",
 			tx.ID, tx.Status, err, tx.ID)
 	}
+	baseLock, err := lockAt(ctx, repo, tx.BaseSHA, rootDir)
+	if err != nil {
+		return rep, err
+	}
+	used, err := sharedSelection(opt.Dir)
+	if err != nil {
+		return rep, err
+	}
 
 	// Who takes it over is on record before anyone is shut out.
 	if err := opt.recordActor(ctx, tx.ID, coord.EventRecoverRun); err != nil {
@@ -981,7 +989,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 		rebuild = nil
 	}
-	head, err := private(ctx, opt.Engine, root, workspace, snapshot)
+	head, _, err := private(ctx, opt.Engine, root, workspace, snapshot, selections{side: "head", others: []selection{{"the lock file of base", baseLock}, used}, logf: logf})
 	if err != nil {
 		return rep, err
 	}
