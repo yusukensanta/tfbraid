@@ -353,6 +353,21 @@ of a virtual machine or of another volume claim what they are made in or from.
 An OpenZFS volume claims its parent in mode `w`: under the type of its own row
 an entry is a domain, so two new volumes under one parent wait.
 
+RDS, DocumentDB, and Neptune have one set of names for their clusters. The
+Amazon DocumentDB Developer Guide says so on the page [Creating an Amazon
+DocumentDB cluster](https://docs.aws.amazon.com/documentdb/latest/devguide/db-cluster-create.html):
+"Must be unique for all clusters across Amazon RDS, Neptune, and Amazon
+DocumentDB per AWS account, per Region". That text was seen in the result of a
+search in December 2026; the page itself was not read. So the three types are
+one kind here, and two creations of one identifier wait for each other whatever
+the engine.
+
+For `aws_elasticsearch_domain` and `aws_opensearch_domain` the same is
+**inferred**, and AWS does not state it: the APIs of both have one endpoint,
+each says that a domain name is unique across the domains of an account in a
+Region, and `CreateDomain` makes domains with Elasticsearch as well. If that is
+wrong, two creations of one name wait for no reason.
+
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
 | `aws_dynamodb_table` |  | `name` | stores data |
@@ -360,15 +375,15 @@ an entry is a domain, so two new volumes under one parent wait.
 | `aws_rds_cluster` |  | `cluster_identifier` | stores data; one-way: `allocated_storage`, `engine_version` |
 | `aws_db_snapshot` | `aws_db_instance` c by `db_instance_identifier` | `db_snapshot_identifier` | stores data |
 | `aws_db_cluster_snapshot` | `aws_rds_cluster` c by `db_cluster_identifier` | `db_cluster_snapshot_identifier` | stores data |
-| `aws_docdb_cluster` |  | `cluster_identifier` | stores data |
-| `aws_neptune_cluster` |  | `cluster_identifier` | stores data |
+| `aws_docdb_cluster` | same as `aws_rds_cluster` | `cluster_identifier` | stores data |
+| `aws_neptune_cluster` | same as `aws_rds_cluster` | `cluster_identifier` | stores data |
 | `aws_redshift_cluster` |  | `cluster_identifier` | stores data |
 | `aws_elasticache_replication_group` |  | `replication_group_id` | stores data; one-way: `engine_version` |
 | `aws_elasticache_cluster` |  | `cluster_id` | stores data; one-way: `engine_version` |
 | `aws_elasticache_serverless_cache` |  | `name` | stores data |
 | `aws_memorydb_cluster` |  | `name` | stores data |
 | `aws_opensearch_domain` |  | `domain_name` | stores data; one-way: `engine_version` |
-| `aws_elasticsearch_domain` |  | `domain_name` | stores data; one-way: `elasticsearch_version` |
+| `aws_elasticsearch_domain` | same as `aws_opensearch_domain` | `domain_name` | stores data; one-way: `elasticsearch_version` |
 | `aws_ebs_volume` |  |  | stores data; one-way: `size` |
 | `aws_ebs_snapshot` |  |  | stores data |
 | `aws_efs_file_system` |  | `creation_token` | stores data |
@@ -408,7 +423,13 @@ address stays used.
 An instance of an Aurora cluster is a DB instance: `CreateDBInstance` makes "an
 RDS DB instance" or "a DB instance in an Aurora DB cluster", and refuses an
 identifier that a DB instance of the account has already. So
-`aws_rds_cluster_instance` is the same as `aws_db_instance` here.
+`aws_rds_cluster_instance` is the same as `aws_db_instance` here. The instances
+of DocumentDB and Neptune share these names: their identifier must be unique
+for all instances across Amazon RDS, Neptune, and Amazon DocumentDB per AWS
+account and Region ([Adding an Amazon DocumentDB instance to a
+cluster](https://docs.aws.amazon.com/documentdb/latest/devguide/db-instance-add.html),
+seen in the result of a search in December 2026, and not on the page). They
+claim their cluster as those of Aurora do.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
@@ -423,6 +444,8 @@ identifier that a DB instance of the account has already. So
 | `aws_sns_topic` |  | `name` |  |
 | `aws_ssm_parameter` |  | `name` |  |
 | `aws_rds_cluster_instance` | same as `aws_db_instance`; `aws_rds_cluster` c by `cluster_identifier` | `identifier` |  |
+| `aws_docdb_cluster_instance` | same as `aws_db_instance`; `aws_rds_cluster` c by `cluster_identifier` | `identifier` |  |
+| `aws_neptune_cluster_instance` | same as `aws_db_instance`; `aws_rds_cluster` c by `cluster_identifier` | `identifier` |  |
 | `aws_db_subnet_group` |  | `name` |  |
 | `aws_db_parameter_group` |  | `name` |  |
 | `aws_db_option_group` |  | `name` |  |
@@ -662,6 +685,8 @@ What an import ID changes beside that:
 | `aws_sns_topic` | none | imported by its ARN, which holds the account ID |
 | `aws_ssm_parameter` | `{name}@{region}` |  |
 | `aws_rds_cluster_instance` | `{identifier}@{region}` |  |
+| `aws_docdb_cluster_instance` | `{identifier}@{region}` |  |
+| `aws_neptune_cluster_instance` | `{identifier}@{region}` |  |
 | `aws_db_subnet_group` | `{name}@{region}` |  |
 | `aws_db_parameter_group` | `{name}@{region}` |  |
 | `aws_db_option_group` | `{name}@{region}` |  |
@@ -724,6 +749,8 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   the types under [One object, two forms](#one-object-two-forms), and for no
   other: the `bucket` of an `aws_s3_object` can be the ARN of an access point,
   which does not name the bucket, and does not meet a change of it.
+- **Other names that DocumentDB, Neptune, and RDS may share.** Their snapshots,
+  subnet groups, and parameter groups have no common rule.
 - **Group memberships as pairs.** `aws_iam_user_group_membership` adds a user
   to several groups; the format has no domain of one value and each element of
   a list.

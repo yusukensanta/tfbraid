@@ -2221,6 +2221,15 @@ does not meet a change under the other. With it the kind has one name:
 Like `import_id`, the field is optional and leaves the version at 1: an older
 tfbraid refuses a file that has it. A file without it means what it meant.
 
+A type that gets the field later has its keys under another name from then on.
+A transaction that was reserved before does not meet the new keys. The address
+still protects the object, and so do `id` and `arn` where the other
+transaction is of an older version, too. What is not found is one object at two
+addresses, one of them reserved before the upgrade. For that time only, and for
+`aws_docdb_cluster`, `aws_neptune_cluster`, and `aws_elasticsearch_domain`,
+which got the field after v0.3.3, this is accepted: land what is open before
+the upgrade where one such object is managed at two addresses.
+
 **One object, two forms.** Some APIs take the name of an object or its ARN: a
 Lambda function, a KMS key, an ECS cluster, a secret. Two changes that name one
 function in two forms would have two keys. So the rule of the type that is

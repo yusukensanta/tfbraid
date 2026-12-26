@@ -394,6 +394,41 @@ func TestMergeARNName(t *testing.T) {
 	}
 }
 
+// The types that make one kind of object share its names (issue 158).
+func TestBuiltinAWSSharedNames(t *testing.T) {
+	policy := builtinPolicy(t)
+	for attribute, types := range map[string][]string{
+		"cluster_identifier": {"aws_rds_cluster", "aws_docdb_cluster", "aws_neptune_cluster"},
+		"identifier":         {"aws_db_instance", "aws_rds_cluster_instance", "aws_docdb_cluster_instance", "aws_neptune_cluster_instance"},
+		"domain_name":        {"aws_opensearch_domain", "aws_elasticsearch_domain"},
+	} {
+		create := func(typ, name string) Change {
+			after := object{attribute: name}
+			if strings.HasSuffix(typ, "_cluster_instance") {
+				after["cluster_identifier"] = "in-" + typ
+			}
+			return newChild(typ, after)
+		}
+		for _, a := range types {
+			for _, b := range types {
+				if !meet(t, policy, create(a, "x"), create(b, "x")) {
+					t.Errorf("two creates of one %s, as %s and as %s, do not collide", attribute, a, b)
+				}
+				if meet(t, policy, create(a, "x"), create(b, "y")) {
+					t.Errorf("creates of two %s, as %s and as %s, wait for each other", attribute, a, b)
+				}
+			}
+		}
+	}
+	for _, typ := range []string{"aws_docdb_cluster", "aws_neptune_cluster"} {
+		member := newChild(typ+"_instance", object{"identifier": "i", "cluster_identifier": "x"})
+		cluster := object{"id": "x", "cluster_identifier": "x"}
+		if !meet(t, policy, member, Change{Address: typ + ".x", Type: typ, Provider: awsProvider, Before: cluster, After: cluster}) {
+			t.Errorf("a new instance and a change of its %s do not meet", typ)
+		}
+	}
+}
+
 // A transaction that v0.3.3 or older reserved has the values as they stood. A
 // change that names the object in another form meets it where the new keys
 // have that form.

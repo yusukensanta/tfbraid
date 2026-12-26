@@ -661,6 +661,14 @@ rules:
     import_id: "{name}@{region}"
     stores_data: true
   #
+  # RDS, DocumentDB, and Neptune have one set of names for their clusters, and
+  # one for their instances: "Must be unique for all clusters across Amazon
+  # RDS, Neptune, and Amazon DocumentDB per AWS account, per Region", and the
+  # same of instances (Amazon DocumentDB Developer Guide, "Creating an Amazon
+  # DocumentDB cluster" and "Adding an Amazon DocumentDB instance to a
+  # cluster"; December 2026, the text as a search engine showed it, the pages
+  # themselves were not read). So their types are one kind here.
+  #
   # The `id` of a DB instance is one that AWS makes. What refers to the
   # instance has its identifier, which only the ARN tells.
   - type: aws_db_instance
@@ -687,10 +695,12 @@ rules:
     touches:
       - { attribute: db_cluster_identifier, as: aws_rds_cluster, mode: c }
   - type: aws_docdb_cluster
+    same_as: aws_rds_cluster
     natural_key: [cluster_identifier]
     import_id: "{cluster_identifier}@{region}"
     stores_data: true
   - type: aws_neptune_cluster
+    same_as: aws_rds_cluster
     natural_key: [cluster_identifier]
     import_id: "{cluster_identifier}@{region}"
     stores_data: true
@@ -719,12 +729,19 @@ rules:
     natural_key: [name]
     import_id: "{name}@{region}"
     stores_data: true
+  # Inferred, and not stated by AWS: that a domain of the older type and one of
+  # the newer cannot have one name. It is inferred from three things in the
+  # service models of AWS: both APIs have the endpoint "es", both say that
+  # domain names "are unique across the domains owned by an account within" a
+  # Region, and CreateDomain also makes domains with Elasticsearch
+  # ("Elasticsearch_7.9"). If it is wrong, two creations wait for no reason.
   - type: aws_opensearch_domain
     natural_key: [domain_name]
     import_id: "{domain_name}@{region}"
     stores_data: true
     one_way: [engine_version]
   - type: aws_elasticsearch_domain
+    same_as: aws_opensearch_domain
     natural_key: [domain_name]
     import_id: "{domain_name}@{region}"
     stores_data: true
@@ -877,6 +894,18 @@ rules:
   # Another name: CreateDBInstance makes it, with the cluster that it joins,
   # and AWS keeps one name for all DB instances.
   - type: aws_rds_cluster_instance
+    same_as: aws_db_instance
+    natural_key: [identifier]
+    import_id: "{identifier}@{region}"
+    touches:
+      - { attribute: cluster_identifier, as: aws_rds_cluster, mode: c }
+  - type: aws_docdb_cluster_instance
+    same_as: aws_db_instance
+    natural_key: [identifier]
+    import_id: "{identifier}@{region}"
+    touches:
+      - { attribute: cluster_identifier, as: aws_rds_cluster, mode: c }
+  - type: aws_neptune_cluster_instance
     same_as: aws_db_instance
     natural_key: [identifier]
     import_id: "{identifier}@{region}"

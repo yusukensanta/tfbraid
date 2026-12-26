@@ -53,7 +53,17 @@ kind aws_s3_bucket aws_s3_directory_bucket
 kind aws_s3_object aws_s3_object_copy aws_s3_bucket_object
 # CreateDBInstance: "The new DB instance can be an RDS DB instance, or it can be
 # a DB instance in an Aurora DB cluster."
-kind aws_db_instance aws_rds_cluster_instance
+# DocumentDB and Neptune: an identifier "must be unique for all
+# clusters across Amazon RDS, Neptune, and Amazon DocumentDB per AWS account,
+# per Region", and the same of instances (Amazon DocumentDB Developer Guide, as
+# a search engine showed it; the pages were not read). DescribeDBClusters and
+# DescribeDBInstances of RDS "can also return information for Amazon Neptune DB
+# instances and Amazon DocumentDB instances".
+kind aws_db_instance aws_rds_cluster_instance aws_docdb_cluster_instance aws_neptune_cluster_instance
+kind aws_rds_cluster aws_docdb_cluster aws_neptune_cluster
+# Inferred: both APIs have the endpoint "es", and in both a domain name is
+# unique "across the domains owned by an account" in a Region.
+kind aws_opensearch_domain aws_elasticsearch_domain
 # The API has one kind of KMS key. CreateKey makes one with Origin EXTERNAL,
 # and ReplicateKey makes a replica; every other action takes any of them.
 kind aws_kms_key aws_kms_external_key aws_kms_replica_key aws_kms_replica_external_key
@@ -547,18 +557,28 @@ service DocDB
 AddTagsToResource RemoveTagsFromResource
   on * w ResourceName
 CreateDBCluster
-  name aws_docdb_cluster DBClusterIdentifier
+  name aws_rds_cluster DBClusterIdentifier
 ModifyDBCluster DeleteDBCluster
-  on aws_docdb_cluster w DBClusterIdentifier
+  on aws_rds_cluster w DBClusterIdentifier
+CreateDBInstance
+  name aws_db_instance DBInstanceIdentifier
+  on aws_rds_cluster c DBClusterIdentifier
+ModifyDBInstance DeleteDBInstance
+  on aws_db_instance w DBInstanceIdentifier
 
 service Neptune
 
 AddTagsToResource RemoveTagsFromResource
   on * w ResourceName
 CreateDBCluster
-  name aws_neptune_cluster DBClusterIdentifier
+  name aws_rds_cluster DBClusterIdentifier
 ModifyDBCluster DeleteDBCluster
-  on aws_neptune_cluster w DBClusterIdentifier
+  on aws_rds_cluster w DBClusterIdentifier
+CreateDBInstance
+  name aws_db_instance DBInstanceIdentifier
+  on aws_rds_cluster c DBClusterIdentifier
+ModifyDBInstance DeleteDBInstance
+  on aws_db_instance w DBInstanceIdentifier
 
 service Redshift
 
@@ -591,13 +611,13 @@ AddTags RemoveTags
 service Elasticsearch Service
 
 CreateElasticsearchDomain
-  name aws_elasticsearch_domain DomainName
+  name aws_opensearch_domain DomainName
 UpdateElasticsearchDomainConfig
   path /2015-01-01/es/domain/{DomainName}/config
-  on aws_elasticsearch_domain w DomainName
+  on aws_opensearch_domain w DomainName
 DeleteElasticsearchDomain
   path /2015-01-01/es/domain/{DomainName}
-  on aws_elasticsearch_domain w DomainName
+  on aws_opensearch_domain w DomainName
 AddTags RemoveTags
   on * w ARN
 

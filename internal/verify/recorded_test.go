@@ -65,6 +65,14 @@ func (r recorded) change() Change {
 	return c
 }
 
+// renamed are the types that got a `same_as` after v0.3.3: their keys are made
+// under the other type since. Everything else is only ever added to.
+var renamed = strings.NewReplacer(
+	"/aws_docdb_cluster/", "/aws_rds_cluster/",
+	"/aws_neptune_cluster/", "/aws_rds_cluster/",
+	"/aws_elasticsearch_domain/", "/aws_opensearch_domain/",
+)
+
 // Every key that v0.3.3 made for the changes of e2e/predicted is still made,
 // in the same mode, whatever the type. A key that is gone is a conflict that
 // nobody finds, now or with a transaction that an older version reserved.
@@ -85,9 +93,9 @@ func TestKeysOfV033(t *testing.T) {
 		}
 		var before []string
 		for _, key := range r.Keys {
-			before = append(before, key)
-			if !slices.Contains(now, key) {
-				t.Errorf("%s, %s: the key %s is no longer made: %q", r.Step, r.Address, key, now)
+			before = append(before, renamed.Replace(key))
+			if !slices.Contains(now, renamed.Replace(key)) {
+				t.Errorf("%s, %s: the key %s is no longer made: %q", r.Step, r.Address, renamed.Replace(key), now)
 			}
 		}
 		for _, key := range now {
@@ -116,8 +124,9 @@ func TestKeysOfV033(t *testing.T) {
 	}
 }
 
-// notRecorded are the types with a rule of which v0.3.3 had no plan: one that the emulator refuses to plan.
-var notRecorded = []string{"aws_sfn_state_machine"}
+// notRecorded are the types with a rule of which v0.3.3 had no plan: the two
+// that have their rule since, and one that the emulator refuses to plan.
+var notRecorded = []string{"aws_docdb_cluster_instance", "aws_neptune_cluster_instance", "aws_sfn_state_machine"}
 
 // waitSince are the pairs of resources in e2e/predicted of which some changes
 // wait for each other and did not with the keys of v0.3.3, with the number of
@@ -129,6 +138,8 @@ var waitSince = map[string]int{
 	"ecs: aws_ecs_cluster_capacity_providers.a and ecs: aws_ecs_service.a": 9,
 	// A snapshot is taken of the instance.
 	"rds: aws_db_instance.a and rds: aws_db_snapshot.a": 6,
+	// Two attempts that create domains of one name, under two types.
+	"aws_elasticsearch_domain: aws_elasticsearch_domain.a and aws_opensearch_domain: aws_opensearch_domain.a": 1,
 }
 
 // What the keys that came since v0.3.3 cost: every two changes of
