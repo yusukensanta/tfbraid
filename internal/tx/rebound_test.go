@@ -241,6 +241,8 @@ func TestAnotherProviderBlocks(t *testing.T) {
 	reads := func(rest string) map[string]string {
 		return map[string]string{"r.tf": "resource \"terraform_data\" \"r\" { input = " + rest + " }\n"}
 	}
+	overridden := map[string]string{"p.tf": moduleM("  v = \"v1\"\n"), "a_override.tf": "module \"m\" { v = \"w1\" }\n",
+		"m/m.tf": "variable \"v\" {}\nresource \"terraform_data\" \"x\" { input = var.v }\n"}
 	object := map[string]string{"p.tf": stubObject("p", inUS)}
 	intoEU := map[string]string{"p.tf": moduleM("  providers = { stub = stub.eu }\n")}
 	for _, tt := range []struct {
@@ -258,6 +260,8 @@ func TestAnotherProviderBlocks(t *testing.T) {
 		{"the first key of the module above a call", none, map[string]string{"m/m.tf": inner("", "  providers = { stub = stub.eu }\n")}, keyed(`["b"]`), false},
 		{"the first key of the module around a resource", none, map[string]string{"m/m.tf": inner(inEU, "")}, keyed(`["b"]`), false},
 		{"a reader of the ID, where a value changes too", object, map[string]string{"p.tf": strings.Replace(stubObject("p", inEU), `= "p"`, `= "p2"`, 1)}, reads("stub_object.p.id"), true},
+		{"what an override file replaces, and the file goes", overridden, map[string]string{"a_override.tf": ""}, map[string]string{"p.tf": moduleM("  v = \"zz\"\n")}, false},
+		{"what an override file replaces, before the file goes", overridden, map[string]string{"a_override.tf": ""}, map[string]string{"p.tf": moduleM("  v = \"zz\"\n")}, true},
 		{"a resource added to the module before", module, intoEU, map[string]string{"m/z.tf": stubObject("z", "")}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -635,6 +639,26 @@ func TestNoOtherProvider(t *testing.T) {
 		f.branch("other", map[string]string{"m/m.tf": pluginTF + stubObject("in", ""), "p.tf": moduleM("") + "moved {\n  from = stub_object.in\n  to   = module.m.stub_object.in\n}\n"})
 		quiet(t, f, must(Plan(ctx, f.options("other").PlanOptions)))
 	})
+	t.Run("all of it in JSON, and an object deleted outside", func(t *testing.T) {
+		object := func(input string) string {
+			return `{"module": {"m": {"source": "./m"}}, "locals": {"own": "` + input + `"}, "resource": {"terraform_data": {"j": {"input": "${local.own}"}}}}`
+		}
+		f, p := newAliasFixture(t, map[string]string{"p.tf.json": object("1"), "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": stubObject("in", "")})
+		f.branch("other", map[string]string{"p.tf.json": object("2")})
+		if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("in")[0])); err != nil {
+			t.Fatal(err)
+		}
+		rep := must(Plan(ctx, f.options("other").PlanOptions))
+		quiet(t, f, rep)
+		for _, w := range rep.Writes {
+			if w.Address == "module.m.module.n.stub_object.in" && (w.Origin != "drift" || w.RollbackClass != "reversible") {
+				t.Errorf("%+v", w)
+			}
+		}
+		if len(rep.Writes) != 2 {
+			t.Errorf("%+v", rep.Writes)
+		}
+	})
 	t.Run("the repair of one instance leaves the other", func(t *testing.T) {
 		f, _ := newAliasFixture(t, map[string]string{"p.tf": fmt.Sprintf(stubY, inUS)})
 		f.commit(map[string]string{"p.tf": strings.Replace(fmt.Sprintf(stubY, inEU), "each.key\n", "each.key == \"a\" ? \"a2\" : each.key\n", 1)})
@@ -722,7 +746,7 @@ func TestRollbackThatCreatesAnObject(t *testing.T) {
 	opt := f.rollbackOptions(id)
 	opt.AcceptLoss = []string{"stub_object.p"}
 	rep = f.rollback(opt)
-	if rep.Result != report.OK || len(p.objects("p")) != 2 || rep.Rollback.Compared || !slices.Equal(finding(rep, "NOT_RESTORED").Addresses, []string{"stub_object.p"}) {
+	if rep.Result != report.OK || len(p.objects("p")) != 2 || rep.Rollback.Compared || rep.Rollback.Differing != 1 || !slices.Equal(finding(rep, "NOT_RESTORED").Addresses, []string{"stub_object.p"}) {
 		t.Errorf("%+v %+v %+v", rep, rep.Findings, rep.Rollback)
 	}
 }

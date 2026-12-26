@@ -150,3 +150,67 @@ func TestOverrideFilesComeLast(t *testing.T) {
 		t.Errorf("%q, %v", got, err)
 	}
 }
+
+// What an override file replaces has its effect again when the file goes, which
+// another change can do: an edit of it is claimed, in each kind of definition.
+func TestOverriddenDefinitionsCount(t *testing.T) {
+	for name, tt := range map[string]struct {
+		file, over, with string // with stands for VALUE in file
+		want             string
+	}{
+		"providers of a call":    {"module \"m\" {\n source = \"./m\"\n providers = { t = t.eVALUE }\n}", "module \"m\" { providers = { t = t.us } }", "3", "w addr:module.m"},
+		"provider of a resource": {"module \"m\" { source = \"./m\" }\nresource \"t\" \"new\" { provider = t.eVALUE }", "resource \"t\" \"new\" { provider = t.us }", "3", "w addr:t.new"},
+		"argument":               {"module \"m\" {\n source = \"./m\"\n v = VALUE\n}", "module \"m\" { v = 9 }", "3", "w cfg:module.m.var.v"},
+		"what an argument reads": {"module \"m\" {\n source = \"./m\"\n v = file(VALUE)\n}", "module \"m\" { v = 9 }", "\"x.txt\"", "w cfg:module.m.var.v"},
+		"call":                   {"module \"m\" {\n source = \"./m\"\n v = 1\n count = VALUE\n}", "module \"m\" { count = 9 }", "3", "w cfg:module.m"},
+		"local":                  {"module \"m\" { source = \"./m\" }\nlocals { l = VALUE }", "locals { l = 9 }", "3", "w cfg:local.l"},
+		"variable":               {"module \"m\" { source = \"./m\" }\nvariable \"w\" { default = VALUE }", "variable \"w\" { default = 9 }", "3", "w cfg:var.w"},
+		"output":                 {"module \"m\" { source = \"./m\" }\noutput \"o\" { value = VALUE }", "output \"o\" { value = 9 }", "3", "w cfg:output.o"},
+		"resource":               {"module \"m\" { source = \"./m\" }\nresource \"t\" \"x\" { input = VALUE }", "resource \"t\" \"x\" { input = 9 }", "3", "w addr:t.x"},
+	} {
+		for _, override := range []string{"a_override.tf", "z_override.tf"} {
+			cfg := func(value string) Config {
+				return config(t, "main.tf", strings.Replace(tt.file, "VALUE", value, 1), override, tt.over, "m/main.tf", "variable \"v\" { default = 0 }",
+					manifestAt, `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"}]}`)
+			}
+			p := plan(noop("t.x"))
+			res, err := Footprint(Input{Base: p, Head: p, BaseConfig: cfg("2"), HeadConfig: cfg(tt.with)})
+			if err != nil || !slices.Contains(keys(res.Claims), tt.want) {
+				t.Errorf("%s in %s: %q, %v; want %s", name, override, keys(res.Claims), err, tt.want)
+			}
+		}
+	}
+}
+
+// What of a file in JSON syntax chooses a provider, and what does not.
+func TestProvidersDifferInJSON(t *testing.T) {
+	const file = `{"terraform": {"required_providers": {"t": {"source": "x/t"}}}, "provider": {"t": [{"alias": "a", "region": "r"}, {"alias": "b"}]},
+		"module": {"m": {"source": "./m", "v": 1, "providers": {"t": "t.a"}}}, "resource": {"t": {"x": {"provider": "t.a", "input": "i"}}}, "locals": {"l": 1}}`
+	cfg := func(old, new string) Config {
+		return config(t, "main.tf.json", strings.Replace(file, old, new, 1))
+	}
+	for change, want := range map[[2]string]bool{
+		{`"l": 1`, `"l": 2`}: false, {`"input": "i"`, `"input": "j"`}: false, {`"v": 1`, `"v": 2`}: false, {`"region": "r"`, `"region": "s"`}: false,
+		{`"locals"`, `"resource": {"t": {"y": {"input": "k"}}}, "locals"`}: false, {`{"t": "t.a"}`, "{\n\"t\": \"t.a\"\n}"}: false,
+		{`"provider": "t.a"`, `"provider": "t.b"`}: true, {`{"t": "t.a"}`, `{"t": "t.b"}`}: true, {`"x/t"`, `"y/t"`}: true,
+		{`"alias": "b"`, `"alias": "c"`}: true, {`{"alias": "b"}`, `{"alias": "b", "for_each": ["k"]}`}: true, {`, "providers": {"t": "t.a"}`, ``}: true,
+	} {
+		in := Input{BaseConfig: cfg("", ""), HeadConfig: cfg(change[0], change[1]), ChangedFiles: []string{"main.tf.json"}}
+		if got := ProvidersDiffer(in); got != want {
+			t.Errorf("%s to %s: %t", change[0], change[1], got)
+		}
+	}
+}
+
+// So does what the replaced one reads, as for every other definition.
+func TestOverriddenArgumentIsRead(t *testing.T) {
+	cfg := config(t, "main.tf", "module \"m\" {\n source = \"./m\"\n v = \"${local.a}${file(\"a.txt\")}\"\n}", "a_override.tf", "module \"m\" { v = \"${local.b}${file(\"b.txt\")}\" }")
+	arg := cfg[""].Symbols["module.m"].Args["v"]
+	var refs []string
+	for _, r := range arg.Refs {
+		refs = append(refs, r.Root+"."+strings.Join(r.Path, "."))
+	}
+	if !slices.Equal(refs, []string{"local.a", "local.b"}) || !slices.Equal(arg.Files, []string{"a.txt", "b.txt"}) {
+		t.Errorf("%q, %q", refs, arg.Files)
+	}
+}

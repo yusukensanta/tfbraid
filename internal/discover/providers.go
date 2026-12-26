@@ -2,7 +2,7 @@ package discover
 
 import (
 	"maps"
-	"path"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -106,20 +106,15 @@ func (cfg Config) climb(path, source, alias string, tofu bool) (Provider, bool) 
 
 // ProvidersDiffer reports whether base and head can choose another provider for
 // a resource in any place: a "provider" or a map of "providers", a provider
-// block or required_providers, or a file in JSON syntax, which is not read. It
-// is asked where Config.Provider has no answer.
+// block or required_providers, in files in JSON syntax, too. It is asked where
+// Config.Provider has no answer.
 func ProvidersDiffer(in Input) bool {
-	for _, file := range in.ChangedFiles {
-		if IsConfigFile(path.Base(file)) && strings.HasSuffix(file, ".json") {
-			return true
-		}
-	}
 	for at, head := range in.HeadConfig {
 		base := in.BaseConfig[at]
 		if base == nil {
 			continue // a new module: what is in it has no provider yet
 		}
-		if !maps.Equal(base.Required, head.Required) || !maps.Equal(base.Blocks, head.Blocks) {
+		if !maps.Equal(base.Required, head.Required) || !maps.Equal(base.Blocks, head.Blocks) || !slices.Equal(base.JSONProviders, head.JSONProviders) {
 			return true
 		}
 		for name, h := range head.Symbols {

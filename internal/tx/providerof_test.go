@@ -51,6 +51,8 @@ func TestProviderIsThatOfTheEngine(t *testing.T) {
 			"override.tf": "module \"m\" {\n  providers = { stub = stub.us }\n}\n"}},
 		{"an override file for a source", "stub_object.p", map[string]string{"r.tf": hashicorp + stubRegion + stubby, "override.tf": pluginTF}},
 		{"an override file of something else", "stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + stubObject("p", inEU), "a_override.tf": "resource \"stub_object\" \"p\" {\n  name = \"q\"\n}\n"}},
+		{"an override file with an empty map", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + stubUS + call("m", inUS), "m/m.tf": pluginTF + stubby,
+			"override.tf": "module \"m\" {\n  providers = {}\n}\n"}},
 		{"a quoted key", "stub_object.p", map[string]string{"r.tf": strings.Replace(pluginTF, "{ source =", "{ \"source\" =", 1) + stubRegion + stubby}},
 		{"a quoted name in a call", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubUS + call("m", "  providers = { \"stub\" = stub.us }\n"), "m/m.tf": pluginTF + stubby}},
 		{"two sources passed", "module.m.stub_object.p", map[string]string{"r.tf": strings.Replace(pluginTF, "    stub =", "    a = { source = \"hashicorp/stub\" }\n    stub =", 1) + stubUS + "provider \"a\" {\n  alias  = \"eu\"\n  region = \"eu\"\n}\n" +

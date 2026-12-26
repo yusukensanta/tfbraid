@@ -44,8 +44,8 @@ type Symbol struct {
 	// the other arguments that concern the call itself.
 	Args map[string]*Symbol
 	// Providers is a digest of what chooses a provider here: the argument
-	// "providers" of a module call, or "provider" of a resource. Empty without
-	// it. Passes is that map of a call: the name in the called module, and the
+	// "providers" of a module call, or "provider" of a resource, with what an
+	// override file replaces. Empty without it. Passes is that map of a call: the name in the called module, and the
 	// one here, each with its alias as in "stub.eu". Provider is the one that a
 	// resource names, in the same form.
 	Providers string
@@ -78,7 +78,9 @@ type Module struct {
 	// when the removed resource is destroyed.
 	RemovedProvisioner bool
 	// JSON reports files in JSON syntax, which are not analysed.
-	JSON bool
+	// JSONProviders is what they say about the choice of providers.
+	JSON          bool
+	JSONProviders []string
 	// Unsupported names a feature in use that tfbraid cannot work with.
 	Unsupported string
 }
@@ -192,11 +194,18 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 	for _, name := range names {
 		if strings.HasSuffix(name, ".json") {
 			m.JSON = true
-			continue
 		}
 		src, err := os.ReadFile(filepath.Join(abs, name))
 		if err != nil {
 			return nil, err
+		}
+		if strings.HasSuffix(name, ".json") {
+			if file, diags := parseFile(src, name); diags.HasErrors() {
+				m.JSONProviders = append(m.JSONProviders, string(src))
+			} else {
+				m.JSONProviders = append(m.JSONProviders, jsonProviders(file, src)...)
+			}
+			continue
 		}
 		file, diags := hclsyntax.ParseConfig(src, path.Join(dir, name), hcl.InitialPos)
 		if diags.HasErrors() {
@@ -382,7 +391,7 @@ func (l *loader) block(b *hclsyntax.Block) {
 				under(name, attr.Expr)
 			}
 			if name == "provider" {
-				sym.Providers, sym.Provider = l.digest(attr.SrcRange), providerRef(attr.Expr)
+				sym.Providers, sym.Provider = hash(sym.Providers, l.digest(attr.SrcRange)), providerRef(attr.Expr)
 			}
 		}
 		for _, nested := range b.Body.Blocks {
@@ -414,7 +423,11 @@ func (l *loader) block(b *hclsyntax.Block) {
 			if slices.Contains(callArgs, name) {
 				call.Digest = hash(call.Digest, l.digest(attr.SrcRange))
 				if name == "providers" {
-					call.Providers, call.Passes = l.digest(attr.SrcRange), passes(attr.Expr)
+					call.Providers = hash(call.Providers, l.digest(attr.SrcRange))
+					// The engines leave an empty map of an override file out.
+					if p := passes(attr.Expr); len(p) > 0 {
+						call.Passes = p
+					}
 				}
 				if name != "depends_on" {
 					call.collect(l, attr.Expr)
@@ -423,6 +436,12 @@ func (l *loader) block(b *hclsyntax.Block) {
 			}
 			arg := &Symbol{Digest: l.digest(attr.SrcRange)}
 			arg.collect(l, attr.Expr)
+			// An override file replaces the argument, and only as long as it is
+			// there: another change can take it away. So both count.
+			if before := call.Args[name]; before != nil {
+				arg.Digest = hash(before.Digest, arg.Digest)
+				arg.Refs, arg.Files = append(before.Refs, arg.Refs...), append(before.Files, arg.Files...)
+			}
 			call.Args[name] = arg
 		}
 	default:

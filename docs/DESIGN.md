@@ -1146,14 +1146,16 @@ region or account, where the object need not be. So tfbraid looks itself.
   of the module itself and not the block. What this gives is compared with what
   four engines write into the state (`TestProviderIsThatOfTheEngine`).
   Override files are read last, and what they say replaces what stands before,
-  as in the engines. The check for providers without settings (13.7) asks both
+  as in the engines. For the definitions that a footprint compares, both count:
+  another change can take the override file away, and what it replaced has its
+  effect again. The check for providers without settings (13.7) asks both
   the configuration and the plan, and either is enough to refuse.
 - *Where the configuration does not say it*: a file in JSON syntax is not read,
   and two local names of a module for one source can stand for two providers.
   The plan can miss a change of the alias there. So every resource of which
   that is so counts, whatever the plan says, if the change touches a `provider`
-  or `providers` in any place, a provider block, `required_providers`, or a
-  file in JSON syntax. It is read once more, and the state gets the name that
+  or `providers` in any place, the alias or `for_each` of a provider block, or
+  `required_providers`, in files in JSON syntax, too. It is read once more, and the state gets the name that
   the engine writes, also where only the base branch had chosen another.
 - *A difference that the base has already* is not of this change and is left
   alone, as where such a change was merged without an apply. The name follows

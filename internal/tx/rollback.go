@@ -657,8 +657,9 @@ func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coo
 		}
 	}
 	rep.Rollback.Compared = len(records) > 0
-	rep.Rollback.Restored, rep.Rollback.Differing = len(written)-len(differing), len(differing)
+	rep.Rollback.Restored = len(written) - len(differing)
 	differing = union(differing, again)
+	rep.Rollback.Differing = len(differing)
 	if len(differing) > 0 {
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "NOT_RESTORED", Addresses: differing,
