@@ -1549,6 +1549,11 @@ What to know when you read the numbers:
 - An apply counts when it asks for its reservation or is refused for its
   digest. One whose plan fails or changes nothing does not count. A retried job
   counts each time, and one that was killed is missing.
+- An apply whose attempt the coordinator did not take is missing, too, and the
+  export cannot know of it. The apply itself is not affected. Its log has a
+  line that begins with `tfbraid: warning: this run is missing in the
+  measurements` and names the kind and the outcome of the run: look for it in
+  the logs of your jobs if the numbers seem too small.
 - Applies are counted from the version of tfbraid on that records them.
 - The drift repair rate says nothing without `tfbraid reconcile` on a schedule.
   `not_reconciled` is how many of the landed transactions no run has looked at
