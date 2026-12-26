@@ -1396,6 +1396,10 @@ func noContent(id string, err error) error {
 	lfs := func() bool {
 		return errors.As(err, &pointer) && (pointer.what == pointerLeft || pointer.what == pointerRead) || errors.As(err, &failed) && failed.lfs
 	}
+	if errors.As(err, &pointer) {
+		pointer.fix = "" // is for a plan: the ways on from here follow
+		err = pointer
+	}
 	if errors.As(err, &failed) {
 		ways = " Make the filter work here, and run recover again."
 	}

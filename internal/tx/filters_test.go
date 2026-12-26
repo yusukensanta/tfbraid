@@ -637,8 +637,9 @@ func TestRecoverNeedsTheContent(t *testing.T) {
 					t.Errorf("the error does not say %q: %v", part, err)
 				}
 			}
-			if strings.Contains(err.Error(), "a.mp4") || !strings.Contains(log.String(), `"media/a.mp4"`) {
-				t.Errorf("the file belongs into the log and not into the error: %v\n%s", err, log.String())
+			// The command writes the whole error to the log.
+			if strings.Contains(errtext.Public(err), "a.mp4") || !strings.Contains(err.Error(), `"media/a.mp4"`) || strings.Contains(err.Error(), "There are two ways out") {
+				t.Errorf("the file belongs into the log alone, and one advice: %v\n%s", err, log.String())
 			}
 			after, _, err := f.c.Load(ctx)
 			if err != nil || !reflect.DeepEqual(after, before) {
@@ -1172,7 +1173,7 @@ func TestConfigurationThatAFilterMade(t *testing.T) {
 			if after, _ := f.c.Events(ctx, id); (len(after) != len(before)) != (branch == "module") {
 				t.Errorf("%s: the journal went from %d to %d events", branch, len(before), len(after))
 			}
-			if err == nil || !strings.Contains(err.Error(), convertedConfig) || strings.Contains(err.Error(), "x.tf") {
+			if err == nil || !strings.Contains(err.Error(), convertedConfig) || !strings.Contains(err.Error(), "x.tf") || strings.Contains(errtext.Public(err), "x.tf") {
 				t.Errorf("%s: %v", branch, err)
 			}
 			if f.state() != state || f.status(id) != registry.Quarantined {
