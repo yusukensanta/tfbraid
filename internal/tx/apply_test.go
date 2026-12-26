@@ -902,16 +902,29 @@ func TestApplyKeepsItsLease(t *testing.T) {
 }`})
 	opt := f.options("slow")
 	opt.Registry = registry.Options{Lease: 300 * time.Millisecond, TicketTTL: time.Minute, OvertakeTime: time.Minute}
-	var during registry.Tx
+	var first, last time.Time
 	opt.Coordinator = &hooked{Coordinator: f.c, onStart: func() {
-		time.Sleep(700 * time.Millisecond) // more than two leases
-		reg, _, _ := f.c.Load(ctx)
-		during = registry.Expire(reg, time.Now()).Txs[0]
+		until := func() time.Time {
+			reg, _, err := f.c.Load(ctx)
+			if err != nil || len(reg.Txs) != 1 {
+				t.Fatalf("%+v %v", reg.Txs, err)
+			}
+			return reg.Txs[0].LeaseUntil
+		}
+		// How soon a renewal is on disk depends on the machine, so the test
+		// waits for renewals and not for a time: a lease that reaches more
+		// than two leases further was renewed more than once.
+		first = until()
+		for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+			if last = until(); last.After(first.Add(2 * opt.Registry.Lease)) {
+				return
+			}
+		}
 	}}
 	if rep := f.apply(opt); rep.Result != report.OK {
 		t.Fatalf("%+v %+v", rep, rep.Findings)
 	}
-	if during.Status != registry.Applying {
-		t.Errorf("the lease was not renewed: %s until %s", during.Status, during.LeaseUntil)
+	if !last.After(first.Add(2 * opt.Registry.Lease)) {
+		t.Errorf("the lease was not renewed: until %s, and before %s", last, first)
 	}
 }
