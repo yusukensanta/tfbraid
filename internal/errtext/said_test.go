@@ -267,6 +267,7 @@ var said = []group{
 		`internal/tx.lossOf: id`,
 		`internal/tx.noContent: id`,
 		`internal/tx.readKept: id`,
+		`internal/tx.reboundBy: id`,
 		`internal/tx: last.Head`,
 		`internal/tx: opt.TxID`,
 		`internal/tx: reverted.ID`,
