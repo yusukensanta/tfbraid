@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -109,8 +110,147 @@ func TestMergeOf(t *testing.T) {
 	s.script("git commit -q --allow-empty -m newer")
 	tx := s.tx("A")
 	tx.BaseSHA = s.git("rev-parse main")
-	if answer, why, err := (LandOptions{Dir: s.repo}).mergeOf(ctx, tx, s.base); answer != mergeAbsent || err != nil {
+	if answer, why, err := (LandOptions{Dir: s.repo}).mergeOf(ctx, tx, s.base); answer != mergeOlder || err != nil {
 		t.Errorf("an old checkout: %d, %s, %v", answer, why, err)
+	}
+}
+
+// A change that only removes something has no effect on a commit from before
+// the thing existed: that is no proof of a merge.
+func TestMergeOfInACheckoutFromBeforeTheApply(t *testing.T) {
+	s := newLandScene(t)
+	s.script("echo n > n; git add -A; git commit -q -m thing; git checkout -q -b removal; git rm -q n; git commit -q -m removal; git checkout -q main")
+	tx := registry.Tx{ID: "R", BaseSHA: s.git("rev-parse main"), HeadSHA: s.git("rev-parse removal")}
+	mergeOf := func(commit string) mergeAnswer {
+		t.Helper()
+		answer, _, err := (LandOptions{Dir: s.repo}).mergeOf(ctx, tx, commit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer
+	}
+	if got := mergeOf(s.base); got != mergeOlder {
+		t.Errorf("before the thing existed: %d", got)
+	}
+	if got := mergeOf(tx.BaseSHA); got != mergeAbsent {
+		t.Errorf("at the base of the apply: %d", got)
+	}
+	s.script("git merge -q --squash removal; git commit -q -m squashed")
+	if got := mergeOf(s.git("rev-parse main")); got != mergeFound {
+		t.Errorf("merged: %d", got)
+	}
+	// The head can be older than the base of the apply.
+	tx = registry.Tx{ID: "R", BaseSHA: s.git("rev-parse main"), HeadSHA: s.base}
+	if got := mergeOf(s.git("rev-parse main~1")); got != mergeFound {
+		t.Errorf("a commit from before the base that contains the head: %d", got)
+	}
+}
+
+// The base branch contains the head that was applied, and never had what it
+// changed: a later commit of the pull request took it out before the merge.
+// Only the first-parent history counts, or the head itself would.
+func TestMergeOfAChangeThatWasDropped(t *testing.T) {
+	s := newLandScene(t)
+	s.script("git checkout -q pr; echo a0 > a; echo b0 > b; git commit -q -a -m 'taken out'; git checkout -q main; " + mergeScripts["merge commit"])
+	main := s.git("rev-parse main")
+	if answer, _, err := (LandOptions{Dir: s.repo}).mergeOf(ctx, s.tx("A"), main); answer != mergeDropped || err != nil {
+		t.Errorf("%d, %v", answer, err)
+	}
+	commits, whole, err := sinceApply(ctx, s.repo, s.base, main)
+	if err != nil || !whole || !reflect.DeepEqual(commits, []string{main, s.base}) {
+		t.Errorf("the first-parent history: %v, %t, %v", commits, whole, err)
+	}
+	c := logOf(t)
+	applied(t, c, s.tx("A"))
+	if f := landedNote(t, c, LandOptions{Dir: s.repo, TxID: "A", SkipOutputs: true}, "NOT_MERGED"); !strings.Contains(f.Message, `"tfbraid reconcile"`) ||
+		strings.Contains(f.Message, "could not be checked") {
+		t.Errorf("%s", f.Message)
+	}
+}
+
+// The base commit of the apply may have the change, as after a retry. It says
+// nothing about a commit that does not contain it.
+func TestMergeOfDoesNotCountABaseThatIsElsewhere(t *testing.T) {
+	s := newLandScene(t)
+	s.script("git checkout -q -b release; git commit -q --allow-empty -m release; git checkout -q main; " + mergeScripts["squash"])
+	tx := s.tx("A")
+	tx.BaseSHA = s.git("rev-parse main")
+	if answer, _, err := (LandOptions{Dir: s.repo}).mergeOf(ctx, tx, s.git("rev-parse release")); answer != mergeAbsent || err != nil {
+		t.Errorf("%d, %v", answer, err)
+	}
+}
+
+// Where git cannot compare a commit with the change, as with a head that has
+// no commit in common with the base branch in this clone, the answer is that
+// it is not known, and never that the change is not merged.
+func TestMergeOfThatGitCannotAnswer(t *testing.T) {
+	s, c := newLandScene(t), logOf(t)
+	s.script("git checkout -q --orphan alone; git commit -q -m alone; git checkout -q main")
+	tx := s.tx("A")
+	tx.HeadSHA = s.git("rev-parse alone")
+	var log strings.Builder
+	answer, why, err := (LandOptions{Dir: s.repo, Log: &log}).mergeOf(ctx, tx, s.git("rev-parse main"))
+	if answer != mergeUnknown || err != nil || !strings.Contains(why, "could not compare") || !strings.Contains(log.String(), "could not compare commit") {
+		t.Errorf("%d, %s, %v; log %s", answer, why, err, log.String())
+	}
+	applied(t, c, tx)
+	landedNote(t, c, LandOptions{Dir: s.repo, TxID: "A", SkipOutputs: true}, "NOT_MERGED")
+}
+
+// Which change a rollback takes out: that of the last attempt, or of the one
+// before it that has a change, if the last applied the base branch after the
+// merge.
+func TestChangeOf(t *testing.T) {
+	s, c := newLandScene(t), logOf(t)
+	s.script(`git checkout -q -b fixed pr; echo a2 > a; git commit -q -a -m fix
+git checkout -q -b rewritten main; echo a7 > a; git commit -q -a -m other; git checkout -q main
+` + mergeScripts["squash"])
+	main, fixed, rewritten := s.git("rev-parse main"), s.git("rev-parse fixed"), s.git("rev-parse rewritten")
+	type commits struct{ base, head string }
+	for name, tt := range map[string]struct {
+		tx       commits
+		attempts []commits
+		want     commits
+		refused  string
+	}{
+		"its own":                     {commits{s.base, s.head}, []commits{{s.base, fixed}, {s.base, s.head}}, commits{s.base, s.head}, ""},
+		"retried from the base":       {commits{main, main}, []commits{{s.base, s.head}, {main, main}}, commits{s.base, s.head}, ""},
+		"retried twice":               {commits{main, main}, []commits{{s.base, s.head}, {main, main}, {main, main}}, commits{s.base, s.head}, ""},
+		"retried with the head":       {commits{main, s.head}, []commits{{s.base, s.head}, {main, s.head}}, commits{s.base, s.head}, ""},
+		"a fix on top":                {commits{main, main}, []commits{{s.base, s.head}, {s.base, fixed}, {main, main}}, commits{s.base, fixed}, ""},
+		"a history rewritten":         {commits{main, main}, []commits{{s.base, s.head}, {s.base, rewritten}, {main, main}}, commits{}, "do not follow each other"},
+		"no journal":                  {commits{main, main}, nil, commits{}, "no change of its own"},
+		"no commits in the journal":   {commits{main, main}, []commits{{"--help", "main"}}, commits{}, "no change of its own"},
+		"only ever the base as it is": {commits{main, main}, []commits{{main, main}}, commits{}, "no change of its own"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := strings.ToUpper(strings.ReplaceAll(name, " ", ""))
+			tx := registry.Tx{ID: id, BaseSHA: tt.tx.base, HeadSHA: tt.tx.head}
+			logTx(t, c, tx, toPartial...)
+			for i, a := range tt.attempts {
+				value := fmt.Sprintf(`{"epoch": %d, "base": %q, "head": %q}`, i+1, a.base, a.head)
+				if err := c.AppendEvent(ctx, id, coord.Event{Type: eventApprovalChecked, IDKey: "approval", IDValue: value}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := changeOf(ctx, c, s.repo, tx)
+			f := (LandOptions{Dir: s.repo, Coordinator: c}).unfinished(ctx, tx)
+			if offered := strings.Contains(f.Message, "tfbraid rollback"); offered != (tt.refused == "") {
+				t.Errorf("land offers a rollback: %t: %s", offered, f.Message)
+			}
+			if n := (LandOptions{Dir: s.repo, Coordinator: c}).notMerged(ctx, tx, s.base, false); strings.Contains(n.Message, "tfbraid rollback") != (tt.refused == "") {
+				t.Errorf("land offers a rollback: %s", n.Message)
+			}
+			if tt.refused != "" {
+				if !errors.Is(err, errNoChange) || !strings.Contains(err.Error(), tt.refused) {
+					t.Errorf("%v", err)
+				}
+				return
+			}
+			if err != nil || (commits{got.BaseSHA, got.HeadSHA}) != tt.want {
+				t.Errorf("%s to %s, %v; want %v", got.BaseSHA, got.HeadSHA, err, tt.want)
+			}
+		})
 	}
 }
 
@@ -238,7 +378,7 @@ func TestLandRefusesWhatIsNotMerged(t *testing.T) {
 	applied(t, c, s.tx("A"))
 	opt := LandOptions{Dir: s.repo, TxID: "A", Engine: noEngine}
 	f := refusedLanding(t, c, opt, "NOT_MERGED")
-	for _, text := range []string{"transaction A", s.base[:12], s.head[:12], `"tfbraid rollback A"`, "-unmerged", "fetch the base branch"} {
+	for _, text := range []string{"transaction A", s.base[:12], s.head[:12], `"tfbraid rollback A"`, "-unmerged", "fetch the base branch", "a later commit of it, or whoever merged it", "neighbouring lines", "mostly harmless"} {
 		if !strings.Contains(f.Message, text) {
 			t.Errorf("the message lacks %q: %s", text, f.Message)
 		}
@@ -359,6 +499,12 @@ func TestLandOfARollback(t *testing.T) {
 	}
 	applied(t, c, registry.Tx{ID: "ASIS", Kind: "rollback", Reverts: "Y", BaseSHA: merged, HeadSHA: merged})
 	opt.TxID = "ASIS"
+	// Beside the base branch there is no commit to push: it is the base branch.
+	s.script("git checkout -q -b beside " + s.base + "; git commit -q --allow-empty -m beside")
+	if f := refusedLanding(t, c, opt, "NOT_MERGED"); len(f.NextActions) != 2 || f.NextActions[1].Action != "ask_human" {
+		t.Errorf("next actions %+v", f.NextActions)
+	}
+	s.git("checkout -q main")
 	if rep, err := Land(ctx, opt); err != nil || rep.Result != report.OK || len(rep.Findings) != 0 {
 		t.Errorf("a rollback that applied the base branch as it was: %+v, %v", rep, err)
 	}
@@ -391,6 +537,12 @@ func TestLandAgainKeepsTheRecordWhereTheChangeIsNot(t *testing.T) {
 	}
 	if got := land(LandOptions{Base: "other"}); got != other {
 		t.Errorf("landed again with -base: %s, want %s", got, other)
+	}
+	if got := land(LandOptions{Base: "main"}); got != merged {
+		t.Errorf("landed again with -base: %s, want %s", got, merged)
+	}
+	if got := land(LandOptions{Unmerged: true}); got != other {
+		t.Errorf("landed again with -unmerged: %s, want %s", got, other)
 	}
 }
 
@@ -543,6 +695,95 @@ func TestLandOfAPartialTransactionAfterTheMerge(t *testing.T) {
 		land.Unfinished = true
 		landedNote(t, f.c, land, "PARTIAL_APPLY")
 	})
+}
+
+// A transaction that was finished from the base branch after the merge can be
+// rolled back like any other, before it lands and after. While the retry has
+// failed again, the refusal of land offers that rollback, and it is one.
+func TestRollbackOfATransactionThatWasFinishedAfterTheMerge(t *testing.T) {
+	engineBinary(t)
+	for _, when := range []string{"while it is PARTIAL", "before it lands", "after it landed"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			// A failure without a provisioner, whose effect nothing can undo:
+			// p is created, its postcondition fails, and q is not begun. The
+			// retry gets as far as r, which fails the same way.
+			flag, second := filepath.Join(t.TempDir(), "fail"), filepath.Join(t.TempDir(), "fail")
+			for _, file := range []string{flag, second} {
+				if err := os.WriteFile(file, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sc := mergedCase()
+			sc.a["p.tf"] = failingWhile(filepath.ToSlash(flag))
+			sc.a["r.tf"] = strings.NewReplacer(`"q"`, `"s"`, `"p"`, `"r"`, "terraform_data.p", "terraform_data.r", `input = "p0"`, "input = terraform_data.q.output").
+				Replace(failingWhile(filepath.ToSlash(second)))
+			f := newStaleFixture(t, sc)
+			first := f.apply(f.options("pr-a"))
+			if first.Transaction == nil || first.Transaction.Status != "PARTIAL" {
+				t.Fatalf("%s", observed(first, f.state()))
+			}
+			id := first.Transaction.ID
+			f.mergeA(mergeKinds[squash].merge, false)
+			job := strings.TrimSpace(f.dev.run(f.dev.repo, "git", "rev-parse", "main"))
+			// The base branch moves on before the retry.
+			f.dev.commit(map[string]string{"notes.md": "more\n"})
+			f.dev.run(f.dev.repo, "git", "push", "-q", "origin", "main")
+			f.ci.run(f.ci.repo, "git", "fetch", "-q", "origin")
+			if err := os.Remove(flag); err != nil {
+				t.Fatal(err)
+			}
+			if when != "while it is PARTIAL" {
+				if err := os.Remove(second); err != nil {
+					t.Fatal(err)
+				}
+			}
+			retry := f.options("pr-a")
+			retry.Head = "origin/main"
+			again := f.apply(retry)
+			land := LandOptions{Dir: f.dev.root, Engine: f.dev.bin, TxID: id}
+			switch when {
+			case "while it is PARTIAL":
+				if again.Transaction.Status != "PARTIAL" {
+					t.Fatalf("%s", observed(again, f.state()))
+				}
+				if fd := refusedLanding(t, f.c, land, "PARTIAL_APPLY"); !strings.Contains(fd.Message, "tfbraid rollback "+id) {
+					t.Errorf("no rollback is offered: %s", fd.Message)
+				}
+				if err := os.Remove(second); err != nil { // the plan of the rollback reads r again
+					t.Fatal(err)
+				}
+			case "after it landed":
+				// The job that failed is run again, on the commit of its first
+				// run: that is older than what was applied.
+				f.dev.run(f.dev.repo, "git", "checkout", "-q", "--detach", job)
+				fd := refusedLanding(t, f.c, land, "NOT_MERGED")
+				if len(fd.NextActions) != 2 || fd.NextActions[0].Action != "fetch" || fd.NextActions[1].Action != "retry" ||
+					!strings.Contains(fd.Message, "older than") || !strings.Contains(fd.Message, "tfbraid land -base origin/main "+id) {
+					t.Errorf("%+v", fd)
+				}
+				f.dev.run(f.dev.repo, "git", "fetch", "-q", "origin")
+				land.Base, land.Coordinator = "origin/main", f.c // as the finding says
+				if rep, err := Land(ctx, land); err != nil || rep.Result != report.OK || len(rep.Findings) != 0 {
+					t.Fatalf("%+v, %v", rep, err)
+				}
+			}
+			rep, err := Rollback(ctx, RollbackOptions{
+				Dir: f.ci.root, Base: "origin/main", Engine: f.ci.bin, Coordinator: f.c, TxID: id, AutoApprove: true,
+				Actor: registry.Actor{Kind: "agent", Name: "test"},
+			})
+			if err != nil || rep.Result != report.OK || rep.Transaction == nil || rep.Transaction.Status != "COMMITTED" || rep.Rollback.RevertCommit == "" {
+				t.Fatalf("%s, %v", observed(rep, f.state()), err)
+			}
+			if got := f.state(); got != notApplied {
+				t.Errorf("after the rollback the state has [%s], want [%s]", got, notApplied)
+			}
+			// The commit that it names takes the change out and nothing else.
+			if files := f.ci.run(f.ci.repo, "git", "diff", "--name-only", "origin/main", rep.Rollback.RevertCommit); files != "a.tf\np.tf\nr.tf\n" {
+				t.Errorf("the revert commit changes %q", files)
+			}
+		})
+	}
 }
 
 // A rollback of a merged change, with an engine: it lands when the commit that

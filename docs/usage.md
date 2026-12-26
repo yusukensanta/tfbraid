@@ -612,7 +612,7 @@ provider.
 | 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed, or split off the addresses that the finding lists; it also names the key |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 3, `STALE_BASE`, next action `fetch` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
-| 3, `STALE_BASE`, next action `ask_human` | the base commit and the commit that a landing recorded have gone apart: a fetch does not help | find out which of the two is not the base branch; land the transaction again where it should have landed, or as the last way out `tfbraid recover -forget-base`. See [below](#a-base-branch-that-is-behind) |
+| 3, `STALE_BASE`, next action `ask_human` | the base commit and the commit that a landing recorded have gone apart: a fetch does not help | find out which of the two is not the base branch; land the transaction again with `-base` and the base branch, or as the last way out `tfbraid recover -forget-base`. See [below](#a-base-branch-that-is-behind) |
 | 3, `MERGED_NOT_APPLIED`, next action `apply_base` | the pull request is in the base branch already, no transaction of it applied this commit, and the state lacks what the base branch says at the resources that the finding lists | `tfbraid reconcile` compares them with the real resources, and `tfbraid reconcile -apply` applies the base branch. See [below](#a-pull-request-that-was-merged-before-it-was-applied) |
 | 3, `MERGED_NOT_APPLIED`, next action `wait` or `recover` | the same, and a transaction of the pull request that has not ended holds those resources | wait until it has committed and run the command again; if it is QUARANTINED, `tfbraid recover <tx>` first |
 | 3, `NOT_MERGED` or `PARTIAL_APPLY`, from `land` | the change that was applied is not in the base branch, or its apply did not finish; nothing was landed | merge or fetch, or finish the apply, then land. See [below](#a-landing-that-is-refused) |
@@ -679,8 +679,7 @@ person looks at the two commits that the message names:
 2. *The landing recorded the wrong commit*: `land` ran in a checkout that was
    not the base branch, such as the branch of a pull request that was then
    merged by squashing, or the merge commit that CI tests a pull request on.
-   Run `land` for that transaction again, in a checkout of the base branch,
-   or with `-base`:
+   Run `land` for that transaction again with `-base`:
 
    ```bash
    git fetch origin main
@@ -774,6 +773,17 @@ that the log has no completed write for. Apply again, as
 change that was applied, and neither has the history of the base branch since
 the apply. What to do depends on why:
 
+- It is merged, and a later commit of the pull request, or whoever merged it,
+  touched the same or neighbouring lines: a comment beside them, a block added
+  to the same new file, a file renamed or formatted, a conflict resolved. This
+  is the most common case and mostly harmless: git cannot tell it from a
+  change that is missing. Land with `-unmerged`, and let `tfbraid reconcile`
+  show what is left to apply, if anything is.
+- The checkout is older than what was applied, which the message then says: a
+  landing job that is run again checks out the commit of its first run. Land
+  the base branch of now: `git fetch origin main` and
+  `tfbraid land -base origin/main <tx>`. The action does this by itself in a
+  job for a push, if it can fetch.
 - The pull request is merged, and this checkout is older: `git fetch`, check
   out the base branch, and land again. With `-base origin/main`, fetch first.
 - It is not merged: merge it, then land.
@@ -781,16 +791,16 @@ the apply. What to do depends on why:
   and ends the transaction. See [rolling back](#rolling-back).
 - It is a rollback, and its commit is not on the base branch yet: the next
   action is the push that makes a branch of it.
-- It was merged with other content than was applied: somebody edited it while
-  merging, or it got more commits after its apply. Land with `-unmerged`, and
-  let `tfbraid reconcile` show what is left to apply.
 
 `-unmerged` and `-unfinished` are the word of a person about one transaction.
 They land it as it is, and the report has the finding as a note. Do not put
 them into a workflow that runs by itself: that switches the checks off.
 
-**`NOT_MERGED` as a note**, with the result `ok`: the transaction has landed,
-and the clone could not tell whether the change is merged. The note and the
+**`NOT_MERGED` as a note**, with the result `ok`: the transaction has landed.
+Either the base branch contains the commit that was applied and not what it
+changed, because a later commit of the pull request took it out again before
+the merge: `tfbraid reconcile` shows the difference. Or
+the clone could not tell whether the change is merged. The note and the
 log say what is missing. Mostly it is the commit that was applied, when the
 pull request was squashed and its branch deleted. To have the check made, fetch
 that commit before you land (`git fetch origin <commit>`, or on GitHub
@@ -868,6 +878,31 @@ plan lists both:
   but the result would be another: it is applied with the values of the pull
   request.
 
+### A pull request that changed after its apply
+
+The apply succeeded, the pull request got another commit that changes the same
+resource, and the apply of that commit is blocked by the transaction of the
+first, with the next action `ask_human`. Waiting does not help: the
+transaction ends when the pull request is merged. There are two ways out:
+
+- *The new commit keeps what was applied* and changes it further, which is the
+  usual case. Release the first transaction and apply the new commit right
+  after it:
+
+  ```bash
+  tfbraid land -unmerged <tx>
+  tfbraid apply -base origin/main -head <commit> -pr owner/repo#12 -digest sha256:...
+  ```
+
+  No resource is touched by the first command. Between the two nothing holds
+  what the first commit wrote, and an apply of anyone else can undo it, so do
+  not leave the pull request there. What the first commit created and the new
+  one no longer has stays: remove it with `tfbraid reconcile -apply` after the
+  merge.
+- *The new commit goes another way*: `tfbraid rollback <tx>` undoes the first,
+  `tfbraid land <rollback>` ends that, and the new commit is applied from the
+  start. Its plan shows what is lost, as with a resource that stores data.
+
 ### After a failed apply
 
 `PARTIAL_APPLY` leaves the transaction with what it did. The finding lists the
@@ -896,7 +931,10 @@ tfbraid apply -base origin/main -head <commit> -pr owner/repo#12 -digest sha256:
 
 The commit and the digest are those that the plan shows. If the plan has
 nothing left to do, or what is left is to stay undone, end the transaction
-with `tfbraid land -unfinished`.
+with `tfbraid land -unfinished`. A transaction that was finished this way can
+be rolled back like any other: tfbraid takes the change from the attempt
+before. It refuses where the attempts were of commits that do not follow each
+other, as after a force-push.
 
 ### Resources that were changed outside tfbraid
 
@@ -1825,7 +1863,8 @@ the credentials that `actions/checkout` left in the clone; with
 prints a warning and goes on, and tfbraid decides. A base that is a commit or
 a local branch is not fetched. Before `land`, the action also fetches the head
 of the pull request, for the check that it is merged; if that fails, nothing is
-said and tfbraid lands with a note. An apply with `wait` that waited for another
+said and tfbraid lands with a note. It does not land from the checkout of a
+pull request that is not merged, unless `base` names the base branch. An apply with `wait` that waited for another
 pull request ends with `STALE_BASE` once that one has merged and landed: start
 the job again.
 
@@ -2369,8 +2408,48 @@ jobs:
           pr: ${{ github.repository }}#${{ steps.pr.outputs.number }}
 ```
 
-The checkout is the commit of the push, which is the base branch with the
-merge, and that is the commit that the landing records. The job looks at the
+To land by hand, for one pull request, and to give the word of a person where
+a landing is refused, a second workflow in the same environment:
+
+```yaml
+name: tfbraid land by hand
+on:
+  workflow_dispatch:
+    inputs:
+      pr: { description: "Number of the pull request", required: true }
+      unmerged: { description: "The base branch does not have it as it was applied, and I know why", type: boolean, default: false }
+      unfinished: { description: "Its apply did not finish, and the rest is to stay undone", type: boolean, default: false }
+permissions: {}
+jobs:
+  land:
+    runs-on: ubuntu-latest
+    environment: tfbraid-base   # the default branch only, as above
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+    steps:
+      - env:
+          NUMBER: ${{ inputs.pr }}
+        run: '[[ $NUMBER =~ ^[0-9]+$ ]] || { echo "not the number of a pull request"; exit 1; }'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      # ... credentials, setup-terraform ...
+      - run: terraform init
+      - uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: land
+          pr: ${{ github.repository }}#${{ inputs.pr }}
+          unmerged: ${{ inputs.unmerged }}
+          unfinished: ${{ inputs.unfinished }}
+```
+
+Start it on the default branch: the environment refuses any other.
+
+In the first workflow, the checkout is the commit of the push, which is the base branch with the
+merge, and that is the commit that the landing records. A job that is run
+again records the branch as it is by then, if it can fetch it. The job looks at the
 last commit of a push only: where one push brings several pull requests, as a
 merge queue can, land the others by hand (`tfbraid land -pr`), or let the
 step loop over the commits of the push. A pull request that was merged

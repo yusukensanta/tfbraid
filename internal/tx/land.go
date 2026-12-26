@@ -221,7 +221,7 @@ func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx re
 			return nil
 		}
 	}
-	if opt.Base == "" && !opt.Unmerged && tx.Kind != "repair" {
+	if opt.Base == "" && !opt.Unmerged {
 		// The transaction has ended, so nothing is refused. But a commit that
 		// certainly lacks the change is no better record than the one that is
 		// there, or none.
@@ -229,7 +229,7 @@ func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx re
 		if err != nil {
 			return err
 		}
-		if answer == mergeAbsent {
+		if answer == mergeAbsent || answer == mergeOlder {
 			logf("transaction %s has landed, and its record stays as it is: this checkout is at %s, which does not have its change. "+
 				"To record that commit all the same, name it with -base", tx.ID, commit)
 			return nil

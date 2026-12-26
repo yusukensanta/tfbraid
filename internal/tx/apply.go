@@ -278,7 +278,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			// A retry goes on under the ID of the transaction that it continues.
 			rep.Transaction.ID = tx.ID
 			rep.Result, rep.Transaction.Status = report.Blocked, opt.gaveUp(tx.ID, reserved)
-			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+			rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes)...)
 			return rep, false, err
 		}
 	}
@@ -290,7 +290,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			return rep, true, nil
 		}
 		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+		rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes)...)
 		return rep, false, nil
 	}
 

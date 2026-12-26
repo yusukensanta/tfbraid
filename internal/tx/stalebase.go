@@ -129,8 +129,8 @@ var forgetBaseCommand = []string{"tfbraid", "recover", "-forget-base"}
 
 // correctTheRecord says what a person does about a recorded commit that the
 // base branch will not get. It names no transaction: the finding lists them.
-const correctTheRecord = "run \"tfbraid land\" for the transaction again, in a checkout of the base branch or with -base and a commit of it: " +
-	"that records the commit in place of this one. For a transaction that the registry has forgotten, or to drop every record at once, " +
+const correctTheRecord = "fetch the base branch and run \"tfbraid land\" for the transaction again with -base, such as -base origin/main: " +
+	"that records the commit that is named in place of this one. For a transaction that the registry has forgotten, or to drop every record at once, " +
 	"a person runs \"tfbraid recover -forget-base\"; until the next landing, nothing then checks the base commit."
 
 // checkBase checks that the commit base, which was read after the registry

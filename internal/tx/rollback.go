@@ -3,6 +3,7 @@ package tx
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -213,7 +214,15 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		return rep, false, err
 	}
 	asIs := earlier != nil && earlier.BaseSHA == earlier.HeadSHA // as its first attempt applied
-	target, err := revertTarget(ctx, repo, opt.Base, x, asIs)
+	change, err := changeOf(ctx, c, repo, x)
+	if err != nil {
+		return rep, false, err
+	}
+	if change.HeadSHA != x.HeadSHA || change.BaseSHA != x.BaseSHA {
+		logf("the last attempt of transaction %s applied the base branch, which had its change already: what is taken out is the change of the attempt before, "+
+			"of commit %s on %s", x.ID, change.HeadSHA, change.BaseSHA)
+	}
+	target, err := revertTarget(ctx, repo, opt.Base, change, asIs)
 	if err != nil {
 		return rep, false, err
 	}
@@ -868,6 +877,81 @@ type target struct {
 	// conflicts are the files in which the change cannot be taken out.
 	// Nothing else is set then.
 	conflicts []string
+}
+
+// errNoChange is why a transaction cannot be rolled back that has no change
+// to take out of the base branch, or none that can be told.
+var errNoChange = errors.New("nothing to take out of the base branch")
+
+// changeOf returns x with the commits that its change is taken from, for
+// revertTarget: mostly those that it records, which are of its last attempt.
+//
+// An apply that failed part way can be finished after the merge of the pull
+// request, and is then applied from the base branch, which has the change
+// (DESIGN.md 13.7, "Landing"). What that attempt adds to its base commit is
+// nothing. The change is that of the last attempt before that adds something,
+// which the journal has (approval_checked, 13.3).
+//
+// Attempts with different heads may each have written something. The last head
+// stands for all if it contains the others, as after a fix that was pushed on
+// top: an attempt goes on with every address that one before it wrote (13.7,
+// "Retry"), so what an earlier head wrote and the last one no longer has was
+// brought back by the attempts since. After a history that was rewritten
+// nothing says how the two fit together, and taking both out in turn could
+// take out twice what they share: the transaction is refused.
+//
+// The status of what comes from the journal is LANDED, whatever x has: the
+// base branch had that change when the last attempt ran. A conflict then says
+// that it cannot be taken out, and not that it was never merged.
+func changeOf(ctx context.Context, c coord.Coordinator, repo string, x registry.Tx) (registry.Tx, error) {
+	none := func(base, head string) (bool, error) {
+		if base == head {
+			return true, nil
+		}
+		applied, err := mergedTree(ctx, repo, base, head)
+		if err != nil {
+			return false, err
+		}
+		before, err := git(ctx, repo, "rev-parse", "--verify", base+"^{tree}")
+		return err == nil && applied == before, err
+	}
+	if empty, err := none(x.BaseSHA, x.HeadSHA); err != nil || !empty {
+		return x, ctx.Err() // what is wrong with the commits is for revertTarget to say
+	}
+	events, err := c.Events(ctx, x.ID)
+	if err != nil {
+		return x, fmt.Errorf("read the journal of transaction %s: %w", x.ID, err)
+	}
+	var attempts []approval
+	for _, e := range events {
+		var a approval
+		if e.Type != eventApprovalChecked || json.Unmarshal([]byte(e.IDValue), &a) != nil || !fullSHA(a.Base) || !fullSHA(a.Head) {
+			continue
+		}
+		empty, err := none(a.Base, a.Head)
+		if err != nil {
+			return x, fmt.Errorf("the commits of an earlier attempt of transaction %s are needed, %s and %s (for a pull request: git fetch origin pull/N/head): %w", x.ID, a.Base, a.Head, err)
+		}
+		if !empty {
+			attempts = append(attempts, a)
+		}
+	}
+	if len(attempts) == 0 {
+		return x, fmt.Errorf("transaction %s applied its base commit as it was and has no change of its own that could be taken out: %w. "+
+			"If it is the rollback of another transaction, apply the change of that one again", x.ID, errNoChange)
+	}
+	last := attempts[len(attempts)-1]
+	for _, a := range attempts {
+		if code, err := gitStatus(ctx, repo, "merge-base", "--is-ancestor", a.Head, last.Head); err != nil {
+			return x, err
+		} else if code != 0 {
+			return x, fmt.Errorf("transaction %s was applied in attempts of commits that do not follow each other, %s and %s, and then from the base branch: "+
+				"which change it stands for cannot be told: %w. Write the change that undoes it as a pull request, and apply that like any change",
+				x.ID, a.Head, last.Head, errNoChange)
+		}
+	}
+	x.BaseSHA, x.HeadSHA, x.Status = last.Base, last.Head, registry.Landed
+	return x, nil
 }
 
 // revertTarget builds the configuration that rolls x back on the base commit

@@ -20,6 +20,15 @@ const (
 	// never read as "not merged".
 	mergeUnknown mergeAnswer = iota
 	mergeFound
+	// mergeDropped: the commit contains the head commit that was applied, and
+	// no commit of the base branch since the apply has what it changed: the
+	// pull request took it out again before it was merged.
+	mergeDropped
+	// mergeOlder: the commit is from before the base commit of the apply, and
+	// does not contain the head. That merging the head changes nothing there
+	// would prove nothing: a change that only removes something is without
+	// effect where the thing does not exist yet.
+	mergeOlder
 	// mergeAbsent: the clone has all that the question needs, and no commit
 	// that was looked at has the change.
 	mergeAbsent
@@ -57,8 +66,16 @@ func (opt LandOptions) check(ctx context.Context, rep *report.Report, tx registr
 			Code: "NOT_MERGED", Message: "Whether the base branch has the change of transaction " + tx.ID + " could not be checked: " + why +
 				" The landing is not refused for this: that the change is merged is for the caller to know.",
 		})
-	case mergeAbsent:
-		rep.Findings = append(rep.Findings, opt.notMerged(ctx, tx, commit))
+	case mergeDropped:
+		opt.plan().logf("the base branch contains commit %s, which transaction %s applied, and none of its commits since has what that changed", tx.HeadSHA, tx.ID)
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "NOT_MERGED", Message: fmt.Sprintf("The base branch contains commit %.12s, which transaction %s applied, but not what that commit changed: "+
+				"later commits of the pull request took it out or changed it before the merge. The landing is not refused for this. "+
+				"The resources are as they were applied, and the base branch wants them otherwise: \"tfbraid reconcile\", in a checkout of it, shows the difference.",
+				tx.HeadSHA, tx.ID),
+		})
+	case mergeAbsent, mergeOlder:
+		rep.Findings = append(rep.Findings, opt.notMerged(ctx, tx, commit, answer == mergeOlder))
 	}
 	for _, f := range rep.Findings {
 		refused = refused || f.Blocking
@@ -98,19 +115,27 @@ func (opt LandOptions) unfinished(ctx context.Context, tx registry.Tx) report.Fi
 	} else {
 		f.NextActions = []report.Action{{Action: "retry", Command: []string{"tfbraid", "apply", "-tx", tx.ID}}}
 		f.Message += "Apply it again with -tx, then land it. That works after the merge as well: fetch the base branch, and name it for both -base and -head, " +
-			"since it has the change. To give the change up instead, use \"tfbraid rollback " + tx.ID + "\". "
+			"since it has the change. "
+		if opt.canRollBack(ctx, tx) {
+			f.Message += "To give the change up instead, use \"tfbraid rollback " + tx.ID + "\". "
+		}
 	}
 	f.Message += "If another run finds nothing left to do, or what is left is to stay undone, land with -unfinished."
 	return f
 }
 
 // notMerged is the finding for a commit that does not have the change of the
-// transaction, which is certain.
-func (opt LandOptions) notMerged(ctx context.Context, tx registry.Tx, commit string) report.Finding {
+// transaction, which is certain, or that is older than what the transaction
+// was applied on.
+func (opt LandOptions) notMerged(ctx context.Context, tx registry.Tx, commit string, older bool) report.Finding {
 	f := report.Finding{Code: "NOT_MERGED", Blocking: !opt.Unmerged}
 	f.Message = fmt.Sprintf("The base branch does not have the change of transaction %s: commit %.12s, which this landing would record, "+
 		"does not contain the commit %.12s that was applied, and no commit of its history since the base commit of the apply makes the same change. ",
 		tx.ID, commit, tx.HeadSHA)
+	if older {
+		f.Message = fmt.Sprintf("This landing would record commit %.12s of the base branch, which is older than commit %.12s, the base that transaction %s was applied on: "+
+			"the checkout is from before the apply, as when a job is run again. ", commit, tx.BaseSHA, tx.ID)
+	}
 	if opt.Unmerged {
 		opt.plan().logf("landing transaction %s although commit %s does not have its change: -unmerged", tx.ID, commit)
 		f.Message += "It is landed all the same, because -unmerged was given: nothing holds what it wrote any more, " +
@@ -122,6 +147,12 @@ func (opt LandOptions) notMerged(ctx context.Context, tx registry.Tx, commit str
 	if remote, branch := trackedBranch(ctx, opt.Dir, opt.Base); opt.Base != "" && remote != "" {
 		fetch.Command = fetchCommand(remote, branch)
 	}
+	if older {
+		f.NextActions = []report.Action{fetch, {Action: "retry"}}
+		f.Message += "Fetch the base branch, and land in a checkout of it as it is now, or name it with -base, " +
+			"as in \"tfbraid land -base origin/main " + tx.ID + "\"."
+		return f
+	}
 	f.NextActions = []report.Action{fetch, {Action: "ask_human"}}
 	if tx.Kind == "rollback" {
 		if tx.HeadSHA != tx.BaseSHA {
@@ -130,11 +161,28 @@ func (opt LandOptions) notMerged(ctx context.Context, tx registry.Tx, commit str
 		f.Message += "It is a rollback, and that commit is the base branch as the rollback applied it. If it is on the base branch by now, " +
 			"fetch and land in a checkout that has it. If not, put it there first, with a pull request or a push. "
 	} else {
-		f.Message += "If the pull request is merged, fetch the base branch and land in a checkout that has the merge. If it is not, merge it first. " +
-			"If the change is given up, \"tfbraid rollback " + tx.ID + "\" undoes it and ends this transaction. "
+		// The harmless case first: it is the most common one, and nothing is
+		// wrong in it.
+		f.Message += "If the pull request is merged, and this checkout has the merge, a later commit of it, or whoever merged it, " +
+			"has touched the same or neighbouring lines: a comment beside them, a block added to the same new file, a file renamed or formatted, a conflict resolved. " +
+			"Git then cannot tell that the change is there. That is mostly harmless, and -unmerged is the way: land with it, " +
+			"and \"tfbraid reconcile\" shows what is left to apply, if anything is. " +
+			"If this checkout does not have the merge, fetch the base branch and land in one that does. If the pull request is not merged, merge it first. "
+		if opt.canRollBack(ctx, tx) {
+			f.Message += "If the change is given up, \"tfbraid rollback " + tx.ID + "\" undoes it and ends this transaction. "
+		}
+		f.Message = strings.TrimSpace(f.Message)
+		return f
 	}
 	f.Message += "If it was merged with other content than was applied, land with -unmerged; \"tfbraid reconcile\" then shows what is left to apply."
 	return f
+}
+
+// canRollBack reports whether "tfbraid rollback" has a change of the
+// transaction to take out, so that a message can offer it (changeOf).
+func (opt LandOptions) canRollBack(ctx context.Context, tx registry.Tx) bool {
+	_, err := changeOf(ctx, opt.Coordinator, opt.Dir, tx)
+	return !errors.Is(err, errNoChange)
 }
 
 // mergeOf asks git whether the base branch at commit has the change of a
@@ -150,7 +198,8 @@ func (opt LandOptions) notMerged(ctx context.Context, tx registry.Tx, commit str
 //
 // The earlier commits are those of the first-parent history from the base
 // commit of the apply on. That commit counts, too: a retry after the merge has
-// one with the change in it.
+// one with the change in it. A commit from before that base is asked for the
+// head commit alone (mergeOlder).
 //
 // For mergeUnknown, why says what the clone lacks and what would bring it, in
 // full sentences without a name from the repository.
@@ -174,8 +223,22 @@ func (opt LandOptions) mergeOf(ctx context.Context, tx registry.Tx, commit strin
 		}
 		return mergeUnknown, why, nil
 	}
-	if code, err := gitStatus(ctx, repo, "merge-base", "--is-ancestor", head, commit); err != nil || code == 0 {
-		return mergeFound, "", err
+	if code, err := gitStatus(ctx, repo, "merge-base", "--is-ancestor", head, commit); err != nil {
+		return mergeUnknown, "", err
+	} else if code == 0 {
+		if dropped, err := opt.dropped(ctx, tx, commit); err != nil || !dropped {
+			return mergeFound, "", err
+		}
+		return mergeDropped, "", nil
+	}
+	if fullSHA(tx.BaseSHA) && commit != tx.BaseSHA {
+		// Another status than 0 is no answer that it is older, as where the
+		// clone does not have the base commit.
+		if code, err := gitStatus(ctx, repo, "merge-base", "--is-ancestor", commit, tx.BaseSHA); err != nil {
+			return mergeUnknown, "", err
+		} else if code == 0 {
+			return mergeOlder, "", nil
+		}
 	}
 	commits, whole, err := sinceApply(ctx, repo, tx.BaseSHA, commit)
 	if err != nil {
@@ -209,6 +272,50 @@ func (opt LandOptions) mergeOf(ctx context.Context, tx registry.Tx, commit strin
 		return mergeUnknown, "git could not compare every commit of the base branch with the change. The log of this run says why.", nil
 	}
 	return mergeAbsent, "", nil
+}
+
+// dropped reports whether a base branch that contains the head commit of a
+// transaction never had what it changed: neither the commit nor any since the
+// apply does. The merge of the head says nothing here, because git takes all
+// that it contains for merged. So the change itself is what is merged, from
+// the base commit of the apply to what was applied. It only makes a note, and
+// where something is in doubt there is none.
+func (opt LandOptions) dropped(ctx context.Context, tx registry.Tx, commit string) (bool, error) {
+	repo := opt.Dir
+	if shallow, _ := git(ctx, repo, "rev-parse", "--is-shallow-repository"); shallow != "false" || !fullSHA(tx.BaseSHA) {
+		return false, nil
+	}
+	if code, err := gitStatus(ctx, repo, "merge-base", "--is-ancestor", tx.BaseSHA, commit); err != nil || code != 0 {
+		return false, err
+	}
+	commits, whole, err := sinceApply(ctx, repo, tx.BaseSHA, commit)
+	if err != nil || !whole {
+		return false, err
+	}
+	applied, err := mergedTree(ctx, repo, tx.BaseSHA, tx.HeadSHA)
+	if err == nil {
+		applied, err = objects{repo: repo, date: "@0 +0000"}.commit(ctx, applied, "tfbraid: the configuration that transaction "+tx.ID+" applied", tx.BaseSHA)
+	}
+	for _, c := range commits {
+		var tree, merged string
+		var conflicts []string
+		if err == nil {
+			merged, conflicts, err = mergeOnto(ctx, repo, c, tx.BaseSHA, applied)
+		}
+		if err == nil {
+			tree, err = git(ctx, repo, "rev-parse", "--verify", c+"^{tree}")
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				opt.plan().logf("could not compare what was applied with the base branch: %v", err)
+			}
+			return false, ctx.Err()
+		}
+		if len(conflicts) == 0 && merged == tree {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // sinceApply lists the commits that can have the change of an apply on the
