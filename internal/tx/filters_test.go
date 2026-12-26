@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/config"
+	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
@@ -623,7 +624,8 @@ func TestRecoverNeedsTheContent(t *testing.T) {
 			state := f.state()
 			var log strings.Builder
 			_, err = Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Base: base, Log: &log,
-				Now: func() time.Time { return time.Now().Add(10 * time.Minute) }})
+				Actor: registry.Actor{Kind: "human", Name: "t"},
+				Now:   func() time.Time { return time.Now().Add(10 * time.Minute) }})
 			if err == nil {
 				t.Fatal("recover went on with a pointer")
 			}
@@ -705,13 +707,19 @@ func TestRecoverNeedsTheContent(t *testing.T) {
 		f.retarget(id, f.sha("reads"))
 		f.commit(map[string]string{config.Path: leave})
 		state := f.state()
+		before, _ := f.c.Events(ctx, id)
 		_, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Base: "main",
-			Now: func() time.Time { return time.Now().Add(10 * time.Minute) }})
+			Actor: registry.Actor{Kind: "human", Name: "t"},
+			Now:   func() time.Time { return time.Now().Add(10 * time.Minute) }})
 		if err == nil || !strings.Contains(err.Error(), "a module of the change reads") || strings.Contains(err.Error(), "a.mp4") {
 			t.Errorf("%v", err)
 		}
 		if got := f.state(); got != state || f.status(id) != registry.Quarantined {
 			t.Errorf("the state went from %s to %s, and the transaction is %s", state, got, f.status(id))
+		}
+		// Who took it over is on record, and nothing more.
+		if after, _ := f.c.Events(ctx, id); len(after) != len(before)+1 || after[len(before)].Type != coord.EventRecoverRun {
+			t.Errorf("the journal went from %d events to %+v", len(before), after)
 		}
 	})
 }
@@ -1098,7 +1106,13 @@ func TestConfigurationThatAFilterMade(t *testing.T) {
 			f.branch(branch, files)
 			tx := f.retarget(id, f.sha(branch))
 			state := f.state()
-			if _, err := f.recover(id, 10*time.Minute); err == nil || !strings.Contains(err.Error(), convertedConfig) || strings.Contains(err.Error(), "x.tf") {
+			before, _ := f.c.Events(ctx, id)
+			_, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Actor: registry.Actor{Kind: "human", Name: "t"},
+				Now: func() time.Time { return time.Now().Add(10 * time.Minute) }})
+			if after, _ := f.c.Events(ctx, id); (len(after) != len(before)) != (branch == "module") {
+				t.Errorf("%s: the journal went from %d to %d events", branch, len(before), len(after))
+			}
+			if err == nil || !strings.Contains(err.Error(), convertedConfig) || strings.Contains(err.Error(), "x.tf") {
 				t.Errorf("%s: %v", branch, err)
 			}
 			if f.state() != state || f.status(id) != registry.Quarantined {

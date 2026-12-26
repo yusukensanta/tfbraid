@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -537,9 +538,40 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 func status(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := newCommand("status", `status [options]
 
-Lists the transactions that hold a reservation or wait for one.`, stdout, stderr)
+Lists the transactions that hold a reservation or wait for one.
+
+With -actor or -pr it lists the transactions of one actor or of one pull
+request instead, those that have ended since -since among them. An actor is
+found in the transactions that it started, and in those for which it ran
+recover or recover -release. It is whatever the job said with -actor, which is
+no proof of who ran it: what an approval bound is in "tfbraid show".`, stdout, stderr)
 	dir := c.flags.String("dir", ".", "root module `directory`: without -coordinator, its repository and backend say where the coordinator is")
+	actorOf := c.flags.String("actor", "", "list the transactions of this actor, as `kind:name`, compared as it is")
+	pr := c.flags.String("pr", "", "list the transactions of this pull request, such as owner/repo#12")
+	since := span(28 * day)
+	c.flags.Var(&since, "since", "with -actor or -pr: how far back to list what has ended, as a `time` up to now such as 28d or 72h")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
+		query := *actorOf != "" || *pr != ""
+		given, empty := false, ""
+		c.flags.Visit(func(f *flag.Flag) {
+			given = given || f.Name == "since"
+			// An empty value, as of a variable that is not set, asks for
+			// nobody; it must not be answered with everybody's list.
+			if (f.Name == "actor" || f.Name == "pr") && f.Value.String() == "" {
+				empty = f.Name
+			}
+		})
+		if empty != "" {
+			return report.Report{}, fmt.Errorf("-%s is empty: give a value, or leave the option out", empty)
+		}
+		if given && !query {
+			return report.Report{}, errors.New("-since goes with -actor or -pr: without them status lists what holds or waits, however old")
+		}
+		if *actorOf != "" {
+			if kind, who, _ := strings.Cut(*actorOf, ":"); who == "" || !slices.Contains(coord.ActorKinds, kind) {
+				return report.Report{}, fmt.Errorf("-actor %q: want kind:name with kind human, agent, or system", *actorOf)
+			}
+		}
 		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {
 			return report.Report{}, err
 		}
@@ -548,7 +580,11 @@ Lists the transactions that hold a reservation or wait for one.`, stdout, stderr
 			return report.Report{}, err
 		}
 		defer store.Close()
-		return tx.Status(ctx, store, time.Now())
+		now := time.Now()
+		if query {
+			return tx.List(ctx, tx.ListOptions{Coordinator: store, Actor: *actorOf, PRRef: *pr, Since: now.Add(-time.Duration(since)), Now: now, Log: c.stderr})
+		}
+		return tx.Status(ctx, store, now)
 	})
 }
 
@@ -584,6 +620,8 @@ next landing, a base commit that is older than what has landed is not noticed.`,
 	c.flags.StringVar(&opt.Base, "base", "", "the `commit` of the base branch, such as origin/main after a fetch: needed if the state was moved to another backend since the transaction was applied. "+
 		"The work tree must have its backend configuration, and "+config.Path+" is read from it (default: HEAD, for the file alone). "+
 		"Of the file, \"lfs: leave\" counts only as this commit and the base commit of the transaction have it, and never from HEAD")
+	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
+	actor := c.flags.String("actor", "human:"+name, "who runs this, as `kind:name` with kind human, agent, or system, for the record of the transaction")
 	forgetBase := c.flags.Bool("forget-base", false, "remove every commit of the base branch that a landing recorded, and recover no transaction; for a person, only when STALE_BASE cannot be mended otherwise")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if *forgetBase {
@@ -605,6 +643,11 @@ next landing, a base commit that is older than what has landed is not noticed.`,
 			return report.Report{}, errors.New("name the transaction")
 		}
 		opt.TxID = rest[0]
+		kind, who, _ := strings.Cut(*actor, ":")
+		if who == "" || !slices.Contains(coord.ActorKinds, kind) {
+			return report.Report{}, fmt.Errorf("-actor %q: want kind:name, such as agent:claude", *actor)
+		}
+		opt.Actor = registry.Actor{Kind: kind, Name: who}
 		if err := c.configure(ctx, opt.Dir, cmp.Or(opt.Base, "HEAD"), &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}

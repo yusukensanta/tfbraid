@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/logline"
 )
 
 // Results of a command, with their exit codes (DESIGN.md 13.11).
@@ -38,6 +40,8 @@ type Report struct {
 	Findings     []Finding `json:"findings,omitempty"`
 	// Transactions is the answer of the status command.
 	Transactions []TxInfo `json:"transactions,omitempty"`
+	// Query is what status was asked to list, with -actor or -pr.
+	Query *Query `json:"query,omitempty"`
 	// Reconciliation is the summary of the reconcile command.
 	Reconciliation *Reconciliation `json:"reconciliation,omitempty"`
 	// Rollback is the summary of the rollback command.
@@ -119,6 +123,24 @@ type TxInfo struct {
 	Actor  string    `json:"actor,omitempty"`
 	Since  time.Time `json:"since"`
 	Writes []string  `json:"writes,omitempty"`
+	// These are in the list of a query: the commit of the change, when the
+	// status changed last, and in which roles the actor that was asked for
+	// has to do with the transaction.
+	HeadSHA string     `json:"head_sha,omitempty"`
+	Updated *time.Time `json:"updated,omitempty"`
+	Roles   []string   `json:"roles,omitempty"`
+}
+
+// Query is what a list of transactions was asked for.
+type Query struct {
+	Actor string `json:"actor,omitempty"`
+	PRRef string `json:"pr_ref,omitempty"`
+	// Since: transactions that hold nothing are listed if their status
+	// changed at this time or later.
+	Since time.Time `json:"since"`
+	// Incomplete says that records of the history or journals could not be
+	// read, so the list may lack transactions or roles.
+	Incomplete bool `json:"incomplete,omitempty"`
 }
 
 // New returns an empty report of a command.
@@ -273,6 +295,38 @@ func fenced(s string) string {
 	return marks + "\n" + strings.TrimRight(strings.ReplaceAll(s, "\r", ""), "\n") + "\n" + marks + "\n"
 }
 
+// queried writes the list of a query. Its names came from outside, so beside
+// what code does for Markdown, nothing in them that is not printable gets to a
+// terminal (logline).
+func (r Report) queried(b *strings.Builder) {
+	name := func(s string) string { return code(logline.OneLine(s)) }
+	var of []string
+	if r.Query.Actor != "" {
+		of = append(of, "actor "+name(r.Query.Actor))
+	}
+	if r.Query.PRRef != "" {
+		of = append(of, "pull request "+name(r.Query.PRRef))
+	}
+	fmt.Fprintf(b, "Transactions of %s: those that hold or wait for a reservation, and those whose status changed since %s. "+
+		"An actor is what the job said with -actor, which proves nothing.\n\n", strings.Join(of, " and "), r.Query.Since.UTC().Format("2006-01-02 15:04Z"))
+	if r.Query.Incomplete {
+		b.WriteString("**Stored records could not be read, so this list may be incomplete.**\n\n")
+	}
+	if len(r.Transactions) == 0 {
+		b.WriteString("None found.\n")
+		return
+	}
+	b.WriteString("| Transaction | Status | Pull request | By | Commit | Created | Last change | Role |\n|---|---|---|---|---|---|---|---|\n")
+	for _, t := range r.Transactions {
+		updated := ""
+		if t.Updated != nil {
+			updated = t.Updated.UTC().Format("2006-01-02 15:04Z")
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", name(t.ID), t.Status, name(t.PRRef), name(t.Actor), name(t.HeadSHA),
+			t.Since.UTC().Format("2006-01-02 15:04Z"), updated, strings.Join(t.Roles, ", "))
+	}
+}
+
 // Markdown renders the report as a comment for a pull request.
 func (r Report) Markdown() string {
 	var b strings.Builder
@@ -417,7 +471,9 @@ func (r Report) Markdown() string {
 			fmt.Fprintf(&b, "\nWhat can be done: %s.\n", strings.Join(next, ", or "))
 		}
 	}
-	if r.Command == "status" && r.Error == "" {
+	if r.Query != nil && r.Error == "" {
+		r.queried(&b)
+	} else if r.Command == "status" && r.Error == "" {
 		if len(r.Transactions) == 0 {
 			b.WriteString("No transaction holds or waits for a reservation.\n")
 		} else {

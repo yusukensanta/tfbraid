@@ -266,6 +266,8 @@ func TestWhatIsMissing(t *testing.T) {
 		"reserved":                 {tx: held(registry.Reserved, "change")},
 		"aborted":                  {tx: held(registry.Aborted, "change")},
 		"a repair that read again": {tx: held(registry.Landed, "repair")},
+		"a repair released":        {tx: held(registry.Landed, "repair"), journal: events(coord.EventReleaseRun)},
+		"only who ran recover":     {tx: held(registry.Committed, "change"), journal: events(coord.EventRecoverRun), writes: writes, notes: 1, says: "No journal"},
 		"a repair that applied":    {tx: held(registry.Landed, "repair"), journal: events("journal_begun"), notes: 1, says: "No record of writes"},
 	} {
 		r := of(t, stub{regs: []registry.Registry{registryOf(c.tx)}, journal: c.journal, writes: c.writes}, Options{})
@@ -435,6 +437,20 @@ func TestTwoOfOneTime(t *testing.T) {
 		must(t, err)
 		if d.Transactions[0].ID != newer.ID || d.Transactions[1].ID != older.ID {
 			t.Fatalf("%s before %s", d.Transactions[0].ID, d.Transactions[1].ID)
+		}
+	}
+}
+
+// Who ran recover or recover -release is printed: it is what tfbraid wrote,
+// and no ID of an object.
+func TestWhoRanRecoverIsShown(t *testing.T) {
+	journal := events(coord.EventRecoverRun, coord.EventReleaseRun)
+	for i := range journal {
+		journal[i].IDKey, journal[i].IDValue = coord.EventActor, "human:operator"
+	}
+	for _, e := range of(t, stub{journal: journal}, Options{}).Events {
+		if e.IDValue != "human:operator" || e.IDWithheld {
+			t.Errorf("%s: %q, withheld %t", e.Type, e.IDValue, e.IDWithheld)
 		}
 	}
 }

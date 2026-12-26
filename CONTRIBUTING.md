@@ -138,6 +138,11 @@ there is one, and are made from the pull requests otherwise. Write the file
 before the tag: what the release does, what it was tried with, and what it does
 not do yet.
 
+Where the file changes on `main` after the release, the workflow `notes`,
+started on `main` with the version, shows how the page of the release differs
+from it, and with `publish` replaces the text of the page
+([release/notes.sh](release/notes.sh)). It changes nothing else.
+
 ### Before a release
 
 Tests show that the code does what its author meant. Two more checks, each by a
