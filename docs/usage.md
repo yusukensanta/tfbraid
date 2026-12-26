@@ -2721,8 +2721,9 @@ and where the job can become root anyway, that changes little. On a machine that
 keep, weigh it, or give tfbraid alone a profile of AppArmor. The action never
 runs this line by itself.
 
-Run tfbraid as an ordinary user. As root it works, but what the engine can see
-of the system it then reads as root.
+Run tfbraid as an ordinary user. As root it works, and the log says that an
+ordinary user is safer: what the engine can see of the system it then reads as
+root.
 
 ## GitHub Actions
 

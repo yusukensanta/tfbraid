@@ -320,6 +320,9 @@ func (opt PlanOptions) isolation(tmp string) (*isolate.Settings, error) {
 	if err := os.Mkdir(apart.Mount, 0o700); err != nil {
 		return nil, err
 	}
+	if os.Getuid() == 0 {
+		opt.logf("-isolate: tfbraid runs as root, and so does the engine that is kept apart: an ordinary user is safer")
+	}
 	env := os.Environ()
 	_, left := apart.Variables(env, isolate.Run)
 	_, never := apart.Variables(env, isolate.Init)

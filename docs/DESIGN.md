@@ -5766,7 +5766,8 @@ does not allow it, both before the coordinator is read or an engine is run.
 | Privileges | no capabilities in any set, `no_new_privs`, no further namespaces |
 | Files to write | the checkout of its own side, the one plan file, a `/tmp` and a home directory in memory; the plugin cache (`TF_PLUGIN_CACHE_DIR`) during init, which starts nothing of the change |
 | Files to read | `/usr` and the libraries, a few names of `/etc` (certificates, names of hosts and users), the engine, the plugin cache, and what `-isolate-file` names. During init also the CLI configuration, because it can say which providers may be installed. Not the other side, the repository, or the directory of the user |
-| `/proc`, `/dev`, `/sys` | a `/proc` of its own processes that can only be read, since root can change settings of the machine there without a capability; five devices without state; no `/sys` |
+| `/proc`, `/dev`, `/sys` | a `/proc` of its own processes that can only be read, since root can change settings of the machine there without a capability; five devices without state, also only to be read as files, since root owns those of the machine and could change their mode; no `/sys` |
+| Open files | its input is that `/dev/null`, its output two pipes. Nothing that was opened outside stays, because a file can be changed through its descriptor whatever the mounts inside say; another output is an error |
 | Variables | a list: `PATH`, `HOME`, language, proxies, certificates, `TF_*`, and the prefixes of AWS, Google, and Azure, and what `-isolate-env` names. `TF_TOKEN_*` and `TF_CLI_CONFIG_FILE` for init only. The log names those that are left out, and never a value |
 | Network | that of the job |
 

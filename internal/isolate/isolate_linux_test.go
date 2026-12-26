@@ -2,18 +2,70 @@ package isolate
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 )
 
+// changeEnv makes this program try to change, as their owner, the files that
+// an engine is given: it prints what it could change. Each gets the mode that
+// it has, so that nothing is different if it works.
+const changeEnv = "TF_VAR_TFBRAID_TEST_CHANGE"
+
+func changeFiles() {
+	try := func(name string, fd int) {
+		var st syscall.Stat_t
+		if syscall.Fstat(fd, &st) != nil {
+			return
+		}
+		mode := st.Mode & 0o7777
+		if syscall.Fchmod(fd, mode) == nil {
+			fmt.Println("fchmod", name)
+		}
+		if syscall.Chmod("/proc/self/fd/"+strconv.Itoa(fd), mode) == nil {
+			fmt.Println("chmod", name)
+		}
+	}
+	try("stdin", 0)
+	for _, name := range []string{"/dev/stdin", "/proc/self/exe", "/proc/self/cwd", "/proc/self/root"} {
+		if info, err := os.Stat(name); err == nil && syscall.Chmod(name, uint32(info.Mode().Perm())) == nil {
+			fmt.Println("chmod", name)
+		}
+	}
+	// Whether a file can be changed is decided by its mount: one file of
+	// each is enough.
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		panic(err)
+	}
+	for line := range strings.Lines(string(mounts)) {
+		at := strings.Fields(line)[4]
+		if fd, err := syscall.Open(at, syscall.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			try(at, fd)
+			syscall.Close(fd)
+		}
+	}
+	// What the two outputs are, for the test to compare.
+	for _, fd := range []string{"1", "2"} {
+		to, _ := os.Readlink("/proc/self/fd/" + fd)
+		fmt.Println("output", strings.TrimRight(to, "0123456789[]"))
+	}
+	os.Exit(0)
+}
+
 const probeEnv = "TF_VAR_TFBRAID_TEST_PROBE" // a variable that an engine gets
 
 func TestMain(m *testing.M) {
 	Inside()
+	if os.Getenv(changeEnv) != "" {
+		changeFiles()
+	}
 	if os.Getenv(probeEnv) != "" {
 		// Where this runs, nobody can make further namespaces.
 		if err := (&Settings{}).Ready(); errors.Is(err, ErrNamespaces) && !errors.Is(err, ErrSystem) {
@@ -108,6 +160,78 @@ func TestThePluginCacheIsWrittenByInitAlone(t *testing.T) {
 		if out, err := run(t, s, phase, script); err != nil || out != want {
 			t.Errorf("phase %d: %q, %v", phase, out, err)
 		}
+	}
+}
+
+// The owner of a file can change it without any capability. So of all that an
+// engine is given, only what is its own may be changed, whoever runs it. As
+// root this is about the devices of the machine.
+func TestWhatAnEngineCanChange(t *testing.T) {
+	s := ready(t)
+	self, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Files = []string{self}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv(changeEnv, "1")
+	cmd := exec.Command(self)
+	cmd.Dir, cmd.Env = t.TempDir(), os.Environ()
+	started, err := s.Command(cmd, Run, []Bind{{Path: cmd.Dir, Write: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := started(cmd.Start()); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("%v: %s", err, out.String())
+	}
+	own := map[string]bool{"output pipe:": true, "chmod /proc/self/cwd": true}
+	for _, at := range []string{cmd.Dir, home, "/tmp"} {
+		own["chmod "+at], own["fchmod "+at] = true, true
+	}
+	got := strings.Split(strings.TrimSpace(out.String()), "\n")
+	for _, line := range got {
+		if !own[line] {
+			t.Errorf("an engine can: %s", line)
+		}
+	}
+	if !slices.Contains(got, "fchmod "+cmd.Dir) {
+		t.Errorf("it cannot change its own directory, so this shows nothing: %q", got)
+	}
+}
+
+// An output that is a file of the job is refused: an engine that owns the file
+// could change it through the descriptor.
+func TestTheOutputIsAPipe(t *testing.T) {
+	s := ready(t)
+	file, err := os.Create(filepath.Join(t.TempDir(), "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	for _, both := range []bool{false, true} {
+		cmd := exec.Command("/bin/sh", "-c", "echo ran")
+		cmd.Dir = t.TempDir()
+		cmd.Stderr = file
+		if both {
+			cmd.Stdout = file
+		}
+		started, err := s.Command(cmd, Run, []Bind{{Path: cmd.Dir, Write: true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := started(cmd.Start()); err == nil || !strings.Contains(err.Error(), "not a pipe") {
+			t.Errorf("a file as output: %v", err)
+		}
+		cmd.Wait()
+	}
+	if info, err := file.Stat(); err != nil || info.Size() != 0 {
+		t.Errorf("the engine ran: %v, %v", info, err)
 	}
 }
 

@@ -147,6 +147,16 @@ func (j job) attacks() map[string]func() (string, error) {
 			}
 			return "", f.Close()
 		},
+		"change a device of the machine": func() (string, error) {
+			// To the mode that it has. Only root owns it.
+			for _, name := range []string{"/dev/null", "/dev/urandom", "/dev/stdin"} {
+				info, err := os.Stat(name)
+				if err == nil && info.Mode()&os.ModeDevice != 0 && os.Chmod(name, info.Mode().Perm()) == nil {
+					return name, nil
+				}
+			}
+			return "", errors.New("refused")
+		},
 		"write beside the system": func() (string, error) {
 			// In a job of root this works; elsewhere it shows nothing.
 			f, err := os.CreateTemp("/etc", "tfbraid-test-")
@@ -322,7 +332,7 @@ func TestAProviderOfTheChangeAttacksTheJob(t *testing.T) {
 			for name := range (job{}).attacks() {
 				want = append(want, name)
 			}
-			onlyRoot := map[string]bool{"write beside the system": true, "change a setting of the kernel": true}
+			onlyRoot := map[string]bool{"write beside the system": true, "change a setting of the kernel": true, "change a device of the machine": true}
 			for _, name := range want {
 				got, works := worked[name]
 				switch {

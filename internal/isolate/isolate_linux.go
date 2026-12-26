@@ -355,7 +355,12 @@ func (p *plan) enter() (failed *step) {
 	for _, name := range []string{"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"} {
 		must("make /dev", makePlace(name, false))
 		must("show "+name, syscall.Mount(old+name, name, "", syscall.MS_BIND, ""))
+		// These are the files of the machine. Whoever owns one, as root does,
+		// can change its mode without a capability; what is read from the
+		// device and written to it passes a mount that is read-only.
+		must("protect "+name, setAttributes(name, attrRdonly|attrNosuid))
 	}
+	must("take the input and the output of the engine", standardFiles())
 	for name, to := range map[string]string{"fd": "/proc/self/fd", "stdin": "/proc/self/fd/0", "stdout": "/proc/self/fd/1", "stderr": "/proc/self/fd/2"} {
 		must("make /dev", os.Symlink(to, "/dev/"+name))
 	}
@@ -398,6 +403,38 @@ func (p *plan) enter() (failed *step) {
 		must(giveUp, e)
 	}
 	must(giveUp, prctl(prSetNoNewPrivs, 1, 0))
+	return nil
+}
+
+// standardFiles leaves the engine no file that was opened outside, through a
+// mount that can be written to. Its input becomes the new /dev/null. Its output
+// has to be a pipe without a name, or nowhere, which becomes /dev/null as well.
+func standardFiles() error {
+	const pipefs = 0x50495045
+	null, err := syscall.Open("/dev/null", syscall.O_RDWR|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(null)
+	var there syscall.Stat_t
+	if err := syscall.Fstat(null, &there); err != nil {
+		return err
+	}
+	for fd := range 3 {
+		var is syscall.Stat_t
+		var on syscall.Statfs_t
+		if err := errors.Join(syscall.Fstat(fd, &is), syscall.Fstatfs(fd, &on)); err != nil {
+			return err
+		}
+		switch {
+		case fd == 0, is.Mode&syscall.S_IFMT == syscall.S_IFCHR && is.Rdev == there.Rdev:
+			if err := syscall.Dup3(null, fd, 0); err != nil {
+				return err
+			}
+		case on.Type != pipefs:
+			return errors.New("the output of the engine is a file of the job, and not a pipe")
+		}
+	}
 	return nil
 }
 
