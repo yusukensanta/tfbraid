@@ -1988,9 +1988,10 @@ difference, and at least 100 landed, the run of reconcile that finds this
 switches strict mode on. It ends with exit code 4 and the finding
 `STRICT_MODE`, once. Without reconcile on a schedule nothing switches.
 
-At fault is a change that left the state other than the resource, that did not
-finish its write, or that was landed without being merged. A change is not at
-fault because another pull request was merged on top of it and never applied,
+At fault is a change that wrote the resource and left the state other than it,
+did not finish the write, or was landed without being merged. A change is not at
+fault because it only read a resource that somebody changed in the console, nor
+because another pull request was merged on top of it and never applied,
 although the report of reconcile still names it as the likely cause: it came
 last. Where the clone lacks the commits to tell, as a shallow one does, the
 change does not count: run reconcile in a clone with the whole history
@@ -2008,7 +2009,11 @@ In strict mode two things that otherwise run together run one at a time:
   type whose ID is a secret.
 
 Everything else is as before. What was applied before the switch can be
-retried, rolled back, recovered, and landed. Every plan, apply, and rollback has
+retried, rolled back, recovered, and landed. One case needs you: two changes
+that both failed part way before the switch, and that were both amended to
+touch what the other one holds, such as one security group each. Each is then
+blocked by the other. Roll one of them back, take what is new out of one, or
+switch strict mode off. Every plan, apply, and rollback has
 a note while strict mode is on.
 
 ```bash

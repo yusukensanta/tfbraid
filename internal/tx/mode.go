@@ -25,7 +25,7 @@ const typeMessage = "Both transactions write resources of a type that has no rul
 	"A rule for the type in .tfbraid/policy.yaml of the base branch ends that, also one that has only the type."
 
 // switchBack is the command of the person who has looked at the causes.
-var switchBack = report.Action{Action: "ask_human", Command: []string{"tfbraid", "mode", "aggressive", "-reason", "<why>"}}
+var switchBack = report.Action{Action: "ask_human", Command: []string{"tfbraid", "mode", "aggressive", "-actor", "human:<name>", "-reason", "<why>"}}
 
 // noteMode says in a report which mode reg has, and in strict mode adds a note,
 // unless the report says that this run switched it on. A command that waits
@@ -283,8 +283,10 @@ func EffectiveMode(ctx context.Context, c coord.Coordinator, configured bool) (s
 
 // atFault says at which addresses the transaction that a difference is put down
 // to has done something wrong, which is what counts for the drift repair rate
-// (DESIGN.md 13.9). A state that is not as the object really is always counts.
-// A configuration that differs counts if the transaction did not finish its
+// (DESIGN.md 13.9). That takes a write of its own that the log has there: one
+// that only read the address, or whose claim merely contains it, came last and
+// changed nothing. A state that is not as the object really is then counts,
+// unless the write was never begun. A configuration that differs counts if the transaction did not finish its
 // write there, or if base, the commit that was compared, certainly never had
 // what it applied. Where the base branch had it, something else was merged on
 // top of it and not applied: the transaction only came last. Where git cannot
@@ -299,8 +301,15 @@ func (opt ReconcileOptions) atFault(ctx context.Context, repo, base string, caus
 			continue
 		}
 		by := candidates[i]
-		w, _ := by.wrote(address)
-		if slices.Contains(drifted, address) || slices.Contains([]string{"failed", "not_started", "in_doubt"}, w.Outcome) {
+		w, wrote := by.wrote(address)
+		if !wrote {
+			continue
+		}
+		if slices.Contains(drifted, address) {
+			out[address] = w.Outcome != "not_started"
+			continue
+		}
+		if slices.Contains([]string{"failed", "not_started", "in_doubt"}, w.Outcome) {
 			out[address] = true
 			continue
 		}

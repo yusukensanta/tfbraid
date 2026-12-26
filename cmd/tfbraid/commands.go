@@ -746,7 +746,7 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 
 func mode(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := newCommand("mode", `mode [options]
-  tfbraid mode aggressive -reason <why> [options]
+  tfbraid mode aggressive -actor human:<name> -reason <why> [options]
 
 Shows whether reservations are made in strict mode, who or what switched it,
 and the drift repair rate that the next switch is decided by. It only reads.

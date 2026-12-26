@@ -1158,3 +1158,35 @@ func TestReadOnlyWhileALogIsMade(t *testing.T) {
 		}
 	}
 }
+
+// One row that cannot be decoded is said, and does not take the others along.
+func TestDamagedTransactionIsLeftOut(t *testing.T) {
+	c := open(t, filepath.Join(t.TempDir(), "log.db"))
+	for _, id := range []string{"A", "B", "C"} {
+		if out, err := coordtest.Reserve(ctx, c, coordtest.Tx(id, "t."+id), time.Now()); err != nil || out != registry.Granted {
+			t.Fatal(out, err)
+		}
+	}
+	db := c.(*store).db
+	for _, damage := range []string{"created_at = 'yesterday'", "epoch = 'one'"} {
+		if _, err := db.Exec("UPDATE transactions SET " + damage + " WHERE id = 'B'"); err != nil {
+			t.Fatal(err)
+		}
+		txs, err := c.Transactions(ctx, time.Time{})
+		if !errors.Is(err, coord.ErrDamaged) || !strings.Contains(err.Error(), "transaction B") || len(txs) != 2 || txs[0].ID != "A" || txs[1].ID != "C" {
+			t.Errorf("%s: %+v, %v", damage, txs, err)
+		}
+	}
+	if _, err := c.Transaction(ctx, "B"); !errors.Is(err, coord.ErrDamaged) || errors.Is(err, registry.ErrNotFound) {
+		t.Errorf("err = %v", err)
+	}
+	if tx, err := c.Transaction(ctx, "A"); err != nil || tx.ID != "A" {
+		t.Errorf("%+v, %v", tx, err)
+	}
+	// Another error is no damage, and gives no list that looks whole.
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if txs, err := c.Transactions(gone, time.Time{}); err == nil || errors.Is(err, coord.ErrDamaged) || txs != nil {
+		t.Errorf("%+v, %v", txs, err)
+	}
+}

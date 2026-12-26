@@ -141,7 +141,7 @@ func TestReconcileSwitchesToStrictMode(t *testing.T) {
 			}
 			rep, err = s.judge(ReconcileOptions{})
 			f := s.want(rep, err, "strict", report.NeedsAttention, true)
-			if rep.ExitCode() != 4 || !strings.Contains(f.Message, "Of the 100 changes") || f.NextActions[0].Command[1] != "mode" {
+			if rep.ExitCode() != 4 || !strings.Contains(f.Message, "Of the 100 changes") || !slices.Equal(f.NextActions[0].Command, []string{"tfbraid", "mode", "aggressive", "-actor", "human:<name>", "-reason", "<why>"}) {
 				t.Errorf("%+v", f)
 			}
 			last := rep.Mode.LastChange
@@ -194,6 +194,9 @@ func TestDryRunSaysThatItWouldSwitch(t *testing.T) {
 	if err != nil || rep.Result != report.OK || f.Blocking || !strings.Contains(f.Message, "A run without -dry-run switches") || rep.Mode.Effective != "aggressive" ||
 		s.reg().Version == registry.ModeVersion {
 		t.Errorf("%v, %+v, %+v", err, rep.Mode, rep.Findings)
+	}
+	if d := rep.Mode.Current; d == nil || d.Landed != 100 || d.Drifted != 1 {
+		t.Errorf("the numbers: %+v", d)
 	}
 }
 
@@ -399,9 +402,14 @@ git checkout -q -b squashed without && echo 1 > d && git commit -q -a -m squash 
 		return strings.TrimSpace(gitScript(t, repo, "git rev-parse "+rev+"^{commit}"))
 	}
 	for _, tt := range []struct {
-		name, base, head, outcome string
+		name, base, head, outcome string // no outcome: no write is recorded there
 		drifted, want             bool
 	}{
+		{"a reader of what changed outside", "merged", sha("x"), "", true, false},
+		{"a reader of what the configuration changed, never merged", "without", sha("x"), "", false, false},
+		{"merged, and the write in doubt", "merged", sha("x"), "in_doubt", false, true},
+		{"the write failed, and the state is not as the object", "merged", sha("x"), "failed", true, true},
+		{"the write not begun, and the object changed", "merged", sha("x"), "not_started", true, false},
 		{"merged, and another change on top", "merged", sha("x"), "applied", false, false},
 		{"squashed, and another change on top", "squashed", sha("x"), "applied", false, false},
 		{"never merged", "without", sha("x"), "applied", false, true},
@@ -410,7 +418,10 @@ git checkout -q -b squashed without && echo 1 > d && git commit -q -a -m squash 
 		{"merged, and the state is not as the object", "merged", sha("x"), "applied", true, true},
 		{"a commit that the clone lacks", "without", strings.Repeat("0", 40), "applied", false, false},
 	} {
-		x := candidate{tx: registry.Tx{ID: "X", Kind: "change", BaseSHA: sha("old"), HeadSHA: tt.head}, writes: []coord.Write{{Address: "t.d", Outcome: tt.outcome}}}
+		x := candidate{tx: registry.Tx{ID: "X", Kind: "change", BaseSHA: sha("old"), HeadSHA: tt.head}, writes: []coord.Write{{Address: "t.other", Outcome: "applied"}}}
+		if tt.outcome != "" {
+			x.writes = append(x.writes, coord.Write{Address: "t.d", Outcome: tt.outcome})
+		}
 		var drifted []string
 		if tt.drifted {
 			drifted = []string{"t.d"}
@@ -442,6 +453,29 @@ func TestMergedAndNeverAppliedDoesNotSwitch(t *testing.T) {
 	}
 	if d := rep.Mode.Current; d == nil || d.Landed != 100 || d.Drifted != 0 {
 		t.Errorf("%+v", d)
+	}
+}
+
+// From the claims on: a transaction that read an object, or held the whole
+// state or a module, is the likely cause of a change that somebody made
+// outside, and is not at fault for it.
+func TestLikelyCauseWithoutAWriteIsNotAtFault(t *testing.T) {
+	for by, claims := range map[string][]footprint.Claim{
+		"read":      {claim("w", "addr:t.child"), claim("r", "addr:t.vpc#id")},
+		"footprint": {claim("w", string(footprint.All))},
+	} {
+		fp, err := footprint.New(claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := candidate{tx: registry.Tx{ID: "X", Kind: "change"}, fp: fp, writes: []coord.Write{{Address: "t.child", Outcome: "applied"}}}
+		causes := attributeAll([]string{"t.vpc"}, []candidate{x}, false, func(string) *stateAt { return &stateAt{digest: "d", drift: true} })
+		if c := causes["t.vpc"]; c.Tx != "X" || c.By != by {
+			t.Errorf("%s: the likely cause is %+v", by, c)
+		}
+		if got := (ReconcileOptions{}).atFault(ctx, t.TempDir(), "", causes, []string{"t.vpc"}, []candidate{x}); got["t.vpc"] {
+			t.Errorf("%s: at fault", by)
+		}
 	}
 }
 

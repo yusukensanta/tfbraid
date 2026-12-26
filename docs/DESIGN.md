@@ -16,8 +16,8 @@ This document describes the design, and not all of it is built. As of December
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
 | Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. Tested with the built-in resource only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. Not built: dependents by real object, undoing side effects, the action |
-| Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`. Not built: opening a repair pull request, strict mode |
-| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus |
+| Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`. Strict mode is built: `reconcile` switches it on when the drift repair rate passes the threshold, and a person switches it off with `tfbraid mode aggressive`. Not built: opening a repair pull request |
+| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, `mode`, and `allow_untested_engine`, read from the base commit. `apply_on: merge` and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus |
 | Log tables `tx_writes`, `tx_api_calls`, `verifications`, `attempts` | 13.3 | Both coordinators store all but `tx_api_calls`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`, with what the drift repair rate is computed from. Every apply and rollback leaves one row in `attempts` when it ends (SQLite schema version 5). `tx_api_calls` needs the proxy. Transactions leave the registry a day after they end, and the history keeps them |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
@@ -1155,6 +1155,11 @@ base branch asks for strict mode. The claim is stored as `w`.
   new to the transaction becomes `w`. A rollback of a transaction that has
   landed takes nothing over, holds nothing while it waits, and gets `w`.
   Recover reserves nothing, so no mode stands in its way.
+- That does not help two PARTIAL transactions from before the switch which were
+  both amended since, each to touch what the other holds as `c`. Aggressive mode
+  grants both; in strict mode each waits for the other. The rule stays, since
+  the key is new to each. A person ends it: roll one of the two back, take
+  what is new out of one, or switch back.
 - The footprint of a report has the modes that the change needs, so `c`; the
   keys of a conflict and `tfbraid show` have what is reserved.
 
@@ -4997,7 +5002,7 @@ what is stored: a merge would then undo a switch without a word about it.
   changes after a long pause would pass for 100. If the store cannot be read at
   all, the run ends with an error, with its own work done and recorded, and the
   next one asks again.
-- *Switching back.* `tfbraid mode aggressive -reason <why>` is for a person who
+- *Switching back.* `tfbraid mode aggressive -actor human:<name> -reason <why>` is for a person who
   has looked at the transactions that the record names. The reason is one line
   of at most 200 printable characters. An actor of another kind than `human`
   is refused; that is a statement and no proof, and what protects the mode is
@@ -5043,8 +5048,12 @@ transaction that came last at an address. That is no fault of its own where its
 pull request was merged, and another one was merged on top of it and never
 applied: the object is as the transaction left it, and the configuration has
 moved on. For the record of step 7, and so for the rate and for strict mode, a
-transaction that a difference is put down to is at fault if
-- the state was not as the real object is (`STATE_DRIFT`); or
+transaction that a difference is put down to is at fault only where the log has
+a write of its own at the address: one that read the address, or whose
+footprint merely contains it, as with the whole state, changed nothing there.
+With such a write it is at fault if
+- the state was not as the real object is (`STATE_DRIFT`), unless the write was
+  never started; or
 - the configuration differs, and the log has its write at the address as
   failed, not started, or in doubt, as after `land -unfinished`; or
 - the configuration differs, and the commit that was compared certainly never
@@ -5130,7 +5139,7 @@ Limits of the rates:
 | `tfbraid status` | Active reservations and queue |
 | `tfbraid show <tx>` | Everything that the coordinator has about one transaction, or with `-pr` about each one of a pull request |
 | `tfbraid export` | The rates of 13.9, as JSON or for Prometheus |
-| `tfbraid mode [aggressive -reason <why>]` | Whether strict mode is on, its last switches, and the numbers that the next one is decided by; or switch it off, for a person (13.9) |
+| `tfbraid mode [aggressive -actor human:<name> -reason <why>]` | Whether strict mode is on, its last switches, and the numbers that the next one is decided by; or switch it off, for a person (13.9) |
 
 `tfbraid plan` plans the commit `-head` merged into `-base`, in the root module
 `-dir`, which must be initialized because the state is read through its backend.
