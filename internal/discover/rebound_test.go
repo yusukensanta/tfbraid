@@ -49,7 +49,7 @@ func TestReboundInstances(t *testing.T) {
 	cfg := config(t, "main.tf", `resource "t" "x" { input = "x" }`)
 	p := plan(noop("t.x", "t.y"), one(change("t.w", attrs{"input": "1"}, attrs{"input": "2"})))
 	in := Input{Base: plan(noop("t.x", "t.y")), Head: p, Final: p, BaseConfig: cfg, HeadConfig: cfg, Rebound: []string{"t.w", "t.x"}}
-	for exclusive, want := range map[string][]string{"": {"w addr:t.w input", "w addr:t.x"}, "why": {"w *", "w addr:t.w input", "w addr:t.x"}} {
+	for exclusive, want := range map[string][]string{"": {"w addr:t.w input", "w addr:t.x", "c real:test/t/*"}, "why": {"w *", "w addr:t.w input", "w addr:t.x"}} {
 		in.Delta = Delta{Targets: []string{"t.w", "t.x"}, Exclusive: exclusive}
 		res, err := Footprint(in)
 		if err != nil {
