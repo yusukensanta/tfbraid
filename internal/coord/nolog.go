@@ -25,6 +25,7 @@ func (NoLog) Heartbeat(context.Context, string, int64, time.Time) error {
 func (NoLog) DigestKey(context.Context) ([]byte, error)             { return nil, ErrReadOnly }
 func (NoLog) AppendEvent(context.Context, string, Event) error      { return ErrReadOnly }
 func (NoLog) Events(context.Context, string) ([]Event, error)       { return nil, nil }
+func (NoLog) Journal(context.Context, string) ([]Numbered, error)   { return nil, nil }
 func (NoLog) Writes(context.Context, string) ([]Write, error)       { return nil, nil }
 func (NoLog) Verifications(context.Context) ([]Verification, error) { return nil, nil }
 func (NoLog) RecordWrites(context.Context, string, int64, []Write) error {

@@ -237,8 +237,8 @@ coordinator would be empty in every job. Apply, land, recover, rollback, and
 reconcile refuse it there; the commands that only read (below) warn. If one job runs every tfbraid command, set
 `TFBRAID_ALLOW_LOCAL_COORDINATOR=1`.
 
-**Commands that only read.** Plan, status, export, `reconcile -dry-run`, and
-`recover -show` reserve nothing and record nothing, and leave the coordinator
+**Commands that only read.** Plan, status, export, show, `reconcile -dry-run`,
+and `recover -show` reserve nothing and record nothing, and leave the coordinator
 as it is. With S3, read access is enough. With SQLite, the file is opened
 read-only: they do not bring a file of an older tfbraid to the form of their
 own version, so looking at it locks nobody out.
@@ -249,8 +249,8 @@ own version, so looking at it locks nobody out.
   not there, with the key and no transaction, and says so on standard error:
   `there was no log at sqlite:...: this plan made one`. If you see that where
   changes were applied before, the path is wrong.
-- **Where nothing was ever written**, `status`, `export`, and `recover -show`
-  end with exit code 1 and name the place, instead of an empty list or rates of
+- **Where nothing was ever written**, `status`, `export`, `show`, and
+  `recover -show` end with exit code 1 and name the place, instead of an empty list or rates of
   nothing. Check the path or the prefix; for a new place, the first apply
   creates the log. Plan and `reconcile -dry-run` go on and say it on standard
   error.
@@ -1578,6 +1578,20 @@ Where to look when you want to know, afterwards, what was applied, why, and
 on whose approval. Every refusal and every apply leaves something in each of
 these places that can be checked against the commit.
 
+Start with the transaction. Its ID is in the report and in the comment of
+the apply, and in the log of the job (`applying as transaction ...`).
+`tfbraid show` prints what the coordinator recorded about it:
+
+```bash
+tfbraid show 01MAQBVGRQEW8DYRZNT5H5C3KE     # in the root module, or with -coordinator
+tfbraid show -pr owner/repo#12              # every transaction of the pull request, the newest first
+tfbraid show 01MAQBVGRQEW8DYRZNT5H5C3KE -json
+```
+
+It only reads, and needs no engine. What it prints and how to read it is
+under "The coordinator" below; the other places have what the coordinator
+does not.
+
 **The log of the job** (standard error of tfbraid). It is the only place
 that has what the engine itself printed: the output of a plan or an apply,
 its error messages, the output of a provisioner. tfbraid keeps that text out
@@ -1678,12 +1692,111 @@ The list that tfbraid decides on forgets a transaction a day after it ended
 (see [what can be deleted](#what-can-be-deleted)). Its record stays: in
 SQLite in the tables, in S3 as `tx/<id>/record.json`.
 
+`tfbraid show <transaction>` prints all of that for one transaction. Here
+is one whose apply failed in part:
+
+```
+transaction "01MAR9VH9ZSJPZCSK1TXN7P2W2"
+  from the registry: kind change, status PARTIAL, epoch 1
+    actor agent "claude"
+    pull request "acme/infra#12"
+    base commit "02b658c7beb7f7d1e053c29e4e04553c7dee8864"
+    head commit "91860de1b5746fb5cb2e801f786c131f274a58f5"
+    plan digest "sha256:5c78...57d7"
+    engine "opentofu 1.13.11"
+    state lineage "c205bc72-d177-1759-9e8e-8ab14761f8cf", serial 5 when it was read; log position 0 before that
+    created 2026-12-26T04:30:59.751704821Z, last changed 2026-12-26T04:30:59.862082841Z
+    footprint: 4 keys
+      w "addr:terraform_data.a", changed "input", "output", reason "diff: update"
+      w "addr:terraform_data.bad[\"x\"]", reason "diff: create"
+      w "real:opaque", reason "terraform_data.bad[\"x\"] has a provisioner"
+      w "real:terraform/terraform_data/7a96...a46a", reason "id of terraform_data.a"
+  journal: 9 events
+    1  2026-12-26T04:30:59.755140824Z  "journal_begun"  id_key="epoch"  id_value="1"
+    2  2026-12-26T04:30:59.756265941Z  "approval_checked"  id_key="approval"  id_value="{\"epoch\":1,\"by\":\"auto-approve\", ...}"
+      approved by "auto-approve" for attempt 1: base commit "02b6...8864", head commit "9186...58f5", tree "966b...923b"
+      plan digest "sha256:5c78...57d7", what init fetched: nothing
+    3  2026-12-26T04:30:59.757061448Z  "write_planned"  address="terraform_data.a"  action="update"  id_key="before@1"  id_value="hmac-sha256:b17c...e003"
+    4  2026-12-26T04:30:59.757781342Z  "write_planned"  address="terraform_data.bad[\"x\"]"  action="create"  id_key="before@1"
+    5  2026-12-26T04:30:59.792420171Z  "apply_start"  address="terraform_data.a"  action="update"  id_key="id"  id_value="7a96...a46a"
+    6  2026-12-26T04:30:59.79360202Z  "apply_complete"  address="terraform_data.a"  action="update"  id_key="id"  id_value="7a96...a46a"
+    7  2026-12-26T04:30:59.7942026Z  "apply_start"  address="terraform_data.bad[\"x\"]"  action="create"
+    8  2026-12-26T04:30:59.795805009Z  "apply_errored"  address="terraform_data.bad[\"x\"]"  action="create"
+    9  2026-12-26T04:30:59.799095934Z  "journal_complete"  id_key="epoch"  id_value="1"
+  writes: 2 addresses
+    "terraform_data.a"  update  applied  rollback reversible
+      changed paths: "input", "output"
+      keyed digest before "hmac-sha256:b17c...e003", after "hmac-sha256:ec74...0e93"
+    "terraform_data.bad[\"x\"]"  create  failed  rollback irreversible
+      keyed digest before none (no object), after "hmac-sha256:f727...0b5c"
+  attempts: 1 run
+    01MAR9VHRQZ632Y1B509H086XS  change by agent  ended partial: began 2026-12-26T04:30:59.390786989Z, ended 2026-12-26T04:30:59.863660835Z
+      queued 0s, planned 359.346291ms with 0 plans made again, applied 39.556075ms; footprint of 4, plan of 2
+  reconcile put a difference down to it: none
+```
+
+(Digests, commits, and IDs of objects are shortened here; the command prints them whole.)
+
+How to read it:
+
+- The parts follow each other as they came to be: what was reserved, the
+  journal, what was written and how each write ended, the runs, and what
+  `reconcile` found afterwards. The journal is in the order of its numbers,
+  which are the numbers of the events in the store. A retry adds another
+  `journal_begun` with the next epoch and its events below it.
+- The failed write is the one with `apply_errored` in the journal and
+  `failed` under the writes. Why it failed is not here: the error of the
+  engine is in the log of the job.
+- An event is printed as it is stored, whatever its type. For
+  `approval_checked` the line below it says the same again, decoded.
+- A write without an outcome (`no outcome recorded`) is of an apply that has
+  not ended, or whose process was killed: see
+  [a job that died](#a-job-that-died).
+- A line that begins with `note` says what is not there. `FORGOTTEN`: the
+  registry forgot the transaction, a day after it ended; the lines of the
+  transaction then begin with `from the history`, and the journal and the
+  writes are shown as before. `NO_RECORD`: somebody removed the record of the
+  transaction, and what is left under its ID is shown. `NEVER_RESERVED`: no
+  transaction ever had this ID; a run that was blocked or refused reported it,
+  and nothing was applied under it. `WAITING`: a run waits in the queue under
+  it. `LEASE_OVER`: the process of the transaction fell silent, and the status
+  is still the one that it stored last; `tfbraid status` shows what becomes of
+  it.
+- Names that the change chose, such as an address with its instance key, the
+  pull request, or the name of the actor, are in quotes, with a line break or
+  a control character written as an escape such as `\n`. So a line of this
+  output was not written by a name, as in the log of the job.
+- No value of an attribute is printed, because the coordinator has none. A
+  digest is keyed: it tells whether two objects are the same, and nothing
+  about what they are. The IDs of objects that were created are there, and
+  the paths of the attributes that changed.
+
+`-json` prints the same as one JSON object
+([schema](spec/transaction.schema.json),
+[example](spec/examples/transaction.json)), with the notes under `notes`
+and where the transaction comes from as `source`. The exit code is 0 if the
+coordinator has anything under the ID, and 1 with a message if it has
+nothing: check the ID, and that the command reads the coordinator that the
+apply used, which `-coordinator` names or the root module `-dir` leads to. It
+needs read access only: with S3, `s3:GetObject` and `s3:ListBucket` on the
+prefix. A SQLite log is opened read-only and stays as it is; one that no
+command of v0.2.0 or later has written to is an error that says what to do.
+
+With `-pr`, a run that was blocked or refused before it reserved anything is
+not listed: the record of such a run has no pull request. Its ID is in the
+report of that run.
+
+Not in it: what the engine printed, who ran `tfbraid recover` for a
+transaction or released it, and a list by actor.
+
 `tfbraid status` shows the transactions that hold or wait for something,
 `tfbraid recover -show <tx>` what the journal of one says about its
-creations, and `tfbraid export` the rates. A command that prints the whole
-record of one transaction is planned (issue 42). Until then, read the store
-itself. With SQLite, which is `.terraform/tfbraid.db` in the root module
-unless you named another file:
+creations, and `tfbraid export` the rates.
+
+**Without tfbraid** the same can be read from the store itself, for
+instance on a machine that has no tfbraid of the version that wrote it. With
+SQLite, which is `.terraform/tfbraid.db` in the root module unless you named
+another file:
 
 ```bash
 sqlite3 -header .terraform/tfbraid.db "

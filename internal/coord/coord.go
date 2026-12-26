@@ -46,6 +46,12 @@ type Event struct {
 	IDValue string    `json:"id_value,omitempty"`
 }
 
+// Numbered is an event with the number that the journal has it under.
+type Numbered struct {
+	N int64 `json:"n"`
+	Event
+}
+
 // Lease is a renewal by Heartbeat, stored apart from the registry.
 type Lease struct {
 	Epoch int64     `json:"epoch"`
@@ -187,6 +193,12 @@ type Coordinator interface {
 	DigestKey(ctx context.Context) ([]byte, error)
 	// Events returns the journal of a transaction in order.
 	Events(ctx context.Context, txID string) ([]Event, error)
+	// Journal returns what Events returns, each event with the number that
+	// the store has it under: n of tx_events, or the name of its object. A
+	// person finds the event in the store by it. The numbers grow, and a
+	// store may leave some out; nothing is decided by them. A transaction
+	// that is not known has no events, which is no error.
+	Journal(ctx context.Context, txID string) ([]Numbered, error)
 	// RecordWrites replaces what is recorded as written by a transaction. The
 	// holder calls it before the apply, with before-digests, and again after
 	// it, with after-digests and outcomes; recover calls it for a transaction
