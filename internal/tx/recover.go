@@ -1176,15 +1176,13 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := look.set(less); err != nil {
-			return nil, err
+		defer look.write(all)
+		look.write(less)
+		if look.broken != nil {
+			return nil, look.broken
 		}
 		plans++
-		plan, err := planAndShow(ctx, head, filepath.Join(tmp, fmt.Sprintf("without%d.plan", plans)), engine.PlanOptions{Targets: []string{address}})
-		if err := look.set(all); err != nil {
-			look.broken = err
-		}
-		return plan, err
+		return planAndShow(ctx, head, filepath.Join(tmp, fmt.Sprintf("without%d.plan", plans)), engine.PlanOptions{Targets: []string{address}})
 	}
 	look.untouched = func(address string) bool {
 		was, ok := origins[address]
@@ -2130,10 +2128,15 @@ func (l *lookup) creation(address string) (*tfjson.Change, error) {
 // the import. Left there, it would count as an object at the address, and the
 // shared state would keep the entry of an object that is gone (heldBack).
 func (l *lookup) undo(before []byte) {
-	if l.set == nil {
-		return
+	if l.set != nil {
+		l.write(before)
 	}
-	if err := l.set(before); err != nil {
+}
+
+// write writes the private state. The first failure stays: the file can be cut
+// off after it, whatever is written later.
+func (l *lookup) write(data []byte) {
+	if err := l.set(data); err != nil && l.broken == nil {
 		l.broken = err
 	}
 }

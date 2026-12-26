@@ -296,3 +296,20 @@ func TestWhatToDo(t *testing.T) {
 		}
 	}
 }
+
+// After a write of the private state that failed, nothing may be committed.
+func TestLookupRemembersAFailedWrite(t *testing.T) {
+	fails := true
+	l := &lookup{set: func([]byte) error {
+		if fails {
+			return errors.New("no space")
+		}
+		return nil
+	}}
+	l.undo([]byte("{}"))
+	fails = false
+	l.undo([]byte("{}"))
+	if l.broken == nil {
+		t.Error("the failure is forgotten")
+	}
+}
