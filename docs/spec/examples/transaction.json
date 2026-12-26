@@ -57,7 +57,7 @@
           "at": "2026-12-24T03:00:01Z",
           "type": "approval_checked",
           "id_key": "approval",
-          "id_value": "{\"epoch\":1,\"by\":\"digest\",\"base\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tree\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"plan_digest\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"fetched\":\"hmac-sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}",
+          "id_value": "{\"epoch\":1,\"by\":\"digest\",\"base\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tree\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"plan_digest\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"fetched\":\"hmac-sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"inputs\":[\"terraform.tfvars\"]}",
           "approval": {
             "epoch": 1,
             "by": "digest",
@@ -65,7 +65,10 @@
             "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "tree": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
             "plan_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "fetched": "hmac-sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            "fetched": "hmac-sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "inputs": [
+              "terraform.tfvars"
+            ]
           }
         },
         {

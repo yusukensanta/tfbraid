@@ -3,6 +3,7 @@ package tx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -64,8 +65,9 @@ type applications struct {
 // transaction its base commit and what it applied, and for a rollback the same
 // of the transaction that it takes back, which the state has the objects of.
 // The one that the transaction applied last is left out: it is what the others
-// are compared with. all is false if there may be more, or if the transaction
-// that is taken back had other inputs, or is known from the history alone.
+// are compared with. all is false if there may be more, or if one of the
+// attempts is known to have had other inputs. An event from before attempts said
+// their inputs does not count as one that had others.
 func (from applications) trees(ctx context.Context) (trees []string, all bool, err error) {
 	all = true
 	add := func(tree string, err error) {
@@ -76,7 +78,7 @@ func (from applications) trees(ctx context.Context) (trees []string, all bool, e
 			trees = append(trees, tree)
 		}
 	}
-	of := func(tx registry.Tx, events []coord.Event) {
+	of := func(tx registry.Tx, events []coord.Event, ended bool) {
 		attempts, begun := []approval{{Base: tx.BaseSHA, Head: tx.HeadSHA}}, 0
 		for _, e := range events {
 			if e.Type == eventJournalBegun {
@@ -87,30 +89,48 @@ func (from applications) trees(ctx context.Context) (trees []string, all bool, e
 				attempts = append(attempts, a)
 			}
 		}
-		if tx.Dirty && len(attempts) <= max(1, begun) {
+		if (tx.Dirty || ended) && len(attempts) <= max(1, begun) {
 			all = false // an attempt is from before the journal had its commits
 		}
 		for _, a := range attempts {
+			if a.Inputs != nil && !slices.Equal(a.Inputs, from.tx.Inputs) {
+				all = false // nothing here has what was in the others
+			}
 			add(git(ctx, from.repo, "rev-parse", "--verify", a.Base+"^{tree}"))
 			add(mergedTree(ctx, from.repo, a.Base, a.Head))
 		}
 	}
-	of(from.tx, from.events)
+	of(from.tx, from.events, false)
 	if from.tx.Reverts != "" {
 		reg, _, err := from.c.Load(ctx)
 		if err != nil {
 			return nil, false, fmt.Errorf("read the coordinator: %w", err)
 		}
-		// The history does not say with which inputs a transaction was applied.
-		x, there := reg.Find(from.tx.Reverts)
-		if !there || !slices.Equal(x.Inputs, from.tx.Inputs) {
+		x, held := reg.Find(from.tx.Reverts)
+		if held && !slices.Equal(x.Inputs, from.tx.Inputs) {
 			return nil, false, nil
+		}
+		if !held {
+			if x, err = findAnywhere(ctx, from.c, reg, from.tx.Reverts); errors.Is(err, registry.ErrNotFound) {
+				return nil, false, nil
+			} else if err != nil {
+				return nil, false, err
+			}
 		}
 		events, err := from.c.Events(ctx, x.ID)
 		if err != nil {
 			return nil, false, err
 		}
-		of(x, attemptEvents(events))
+		events = attemptEvents(events)
+		// The history does not have the inputs of a transaction, nor whether it
+		// was retried. Its journal says both, if each attempt says its inputs.
+		if !held && slices.ContainsFunc(events, func(e coord.Event) bool {
+			var a approval
+			return e.Type == eventApprovalChecked && (json.Unmarshal([]byte(e.IDValue), &a) != nil || a.Inputs == nil)
+		}) {
+			return nil, false, nil
+		}
+		of(x, events, !held)
 	}
 	return trees, all, ctx.Err()
 }

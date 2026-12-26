@@ -30,7 +30,7 @@ func full(name func(string) string) Document {
 			{Numbered: coord.Numbered{N: 1, Event: coord.Event{At: at, Type: name("apply_complete"), Address: name("t.a"), Action: name("create"),
 				IDKey: name("id"), IDValue: name("i-1")}}},
 			{Numbered: coord.Numbered{N: 2, Event: coord.Event{At: at, Type: "approval_checked", IDKey: "approval", IDValue: name("{}")}},
-				Approval: &Approval{Epoch: 1, By: name("digest"), Base: name("b"), Head: name("h"), Tree: name("t"), PlanDigest: name("d"), Fetched: name("f")}},
+				Approval: &Approval{Epoch: 1, By: name("digest"), Base: name("b"), Head: name("h"), Tree: name("t"), PlanDigest: name("d"), Fetched: name("f"), Inputs: []string{name("i")}}},
 		},
 		Writes: []coord.Write{{Address: name("t.a"), Action: name("update"), BeforeDigest: name("hmac-sha256:1"), AfterDigest: name("hmac-sha256:2"),
 			ChangedPaths: []string{name("tags")}, RollbackClass: name("lossy"), Outcome: name("applied")}},

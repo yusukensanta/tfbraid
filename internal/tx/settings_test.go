@@ -3,6 +3,7 @@
 package tx
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -279,7 +280,7 @@ func TestEarlierConfigurations(t *testing.T) {
 	f := newApplyFixture(t)
 	begun := coord.Event{Type: eventJournalBegun, IDKey: epochKey, IDValue: "1"}
 	approved := func(branch string) coord.Event {
-		value, err := json.Marshal(approval{Base: f.sha("main"), Head: f.sha(branch)})
+		value, err := json.Marshal(approval{Base: f.sha("main"), Head: f.sha(branch), Inputs: []string{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -287,6 +288,10 @@ func TestEarlierConfigurations(t *testing.T) {
 	}
 	tree := func(branch string) string {
 		return strings.TrimSpace(f.run(f.repo, "git", "rev-parse", branch+"^{tree}"))
+	}
+	with := func(e coord.Event, inputs string) coord.Event { // null: from before the field
+		e.IDValue = strings.Replace(e.IDValue, `"inputs":[]`, `"inputs":`+inputs, 1)
+		return e
 	}
 	first := registry.Tx{BaseSHA: f.sha("main"), HeadSHA: f.sha("a")}
 	retry := first
@@ -305,6 +310,8 @@ func TestEarlierConfigurations(t *testing.T) {
 		{"a first attempt", first, []coord.Event{begun, approved("a")}, ".", []string{tree("main")}, true},
 		{"a retry", retry, []coord.Event{begun, approved("b"), begun, approved("a")}, ".", []string{tree("main"), tree("b")}, true},
 		{"a retry that died before it began", retry, []coord.Event{begun, approved("b")}, ".", []string{tree("main"), tree("b")}, true},
+		{"a retry with other inputs", retry, []coord.Event{begun, with(approved("b"), `["x"]`), begun, approved("a")}, ".", nil, false},
+		{"a retry of an older version", retry, []coord.Event{begun, with(approved("b"), "null"), begun, approved("a")}, ".", []string{tree("main"), tree("b")}, true},
 		{"an attempt that did not say its commits", retry, []coord.Event{begun, begun, approved("a")}, ".", nil, false},
 		{"a journal without attempts", retry, nil, ".", nil, false},
 		{"the rollback of what the log has forgotten", rollback, nil, ".", nil, false},
@@ -550,5 +557,81 @@ func TestPlanWithTheSameValue(t *testing.T) {
 	rep := must(Plan(ctx, f.options("other").PlanOptions))
 	if fd := finding(rep, "DRIFT_IN_RANGE"); !strings.Contains(fd.Message, "were changed outside tfbraid") || len(rep.Writes) != 1 || rep.Writes[0].RollbackClass == "lossy" {
 		t.Errorf("%+v %+v", rep.Writes, rep.Findings)
+	}
+}
+
+// The first attempt had a file of values that gave the provider another region,
+// and the last one another file.
+func TestRecoverOfARetryWithOtherInputs(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUSWith("var.r"), map[string]string{"l.tf": "variable \"r\" { default = \"us\" }\n", "q.tf": stubObject("q", "")})
+	f.branch("other", map[string]string{"p.tf": renamed(stubObject("p", inUS), "p", "p2"), "q.tf": renamed(stubObject("q", ""), "q", "q2")})
+	apply := func(name, region string) ApplyOptions {
+		if err := os.WriteFile(filepath.Join(f.root, name), []byte("r = \""+region+"\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opt := f.options("other")
+		opt.Inputs = []string{name}
+		return opt
+	}
+	p.will("far", "empty")
+	p.will("q2", "fails")
+	id := f.apply(apply("x.auto.tfvars", "far")).Transaction.ID
+	if f.status(id) != registry.Partial || len(p.objects("p2")) != 1 {
+		t.Fatalf("%s, %v", f.status(id), p.objects("p2"))
+	}
+	if got := f.approvalsOf(id); !slices.Equal(got[0].Inputs, []string{"x.auto.tfvars"}) {
+		t.Errorf("the journal: %+v", got)
+	}
+	p.wont("q2", "fails")
+	before := f.raw()
+	if again := f.diesBefore(apply("y.auto.tfvars", "us")); again != id {
+		t.Fatalf("another transaction: %s", again)
+	}
+	p.will("us", "empty")
+	rep, err := f.recover(id, 24*time.Hour)
+	if err != nil || f.raw() != before || !slices.Equal(finding(rep, "DRIFT_IN_RANGE").Addresses, []string{"stub_object.p"}) {
+		t.Errorf("%v: %+v; %s", err, rep.Findings, f.raw())
+	}
+}
+
+// olderJournal is a coordinator whose attempts do not say their inputs.
+type olderJournal struct{ coord.Coordinator }
+
+func (c olderJournal) Events(ctx context.Context, id string) ([]coord.Event, error) {
+	events, err := c.Coordinator.Events(ctx, id)
+	for i, e := range events {
+		events[i].IDValue = strings.Replace(e.IDValue, `,"inputs":[]`, "", 1)
+	}
+	return events, err
+}
+
+// The registry has forgotten the transaction that a rollback takes back. The
+// history does not say with which inputs it was applied, and its journal does.
+func TestRecoverOfARollbackOfAForgottenTransaction(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUS, nil)
+	f.branch("other", map[string]string{"r.tf": stubObject("r", inUS)})
+	x := f.ok(f.apply(f.options("other")), "create stub_object.r").Transaction.ID
+	id := f.rollbackDies(x)
+	if _, err := coord.Update(ctx, f.c, func(reg registry.Registry) (registry.Registry, error) {
+		reg.Txs = slices.DeleteFunc(slices.Clone(reg.Txs), func(tx registry.Tx) bool { return tx.ID == x })
+		return reg, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("r")[0])); err != nil {
+		t.Fatal(err)
+	}
+	tx := f.txs()[0]
+	for _, tt := range []struct {
+		c   coord.Coordinator
+		all bool
+	}{{f.c, true}, {olderJournal{f.c}, false}} {
+		from := applications{c: tt.c, repo: f.repo, tx: tx, applied: "none"}
+		if _, all, err := from.trees(ctx); err != nil || all != tt.all {
+			t.Errorf("%T: %t, %v", tt.c, all, err)
+		}
+	}
+	if rep, err := f.recover(id, 24*time.Hour); err != nil || strings.Contains(f.raw(), `"r"`) || finding(rep, "DRIFT_IN_RANGE").Code != "" {
+		t.Errorf("%v: %+v; %s", err, rep.Findings, f.raw())
 	}
 }

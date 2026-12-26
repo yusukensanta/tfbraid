@@ -1647,7 +1647,10 @@ normative schema. Its principles:
     `head`, `tree` (the tree of the head commit), `plan_digest`, and
     `fetched`, the keyed digest of what init fetched, as the plan digest
     covers it, absent if init fetched nothing, and `rebound`, the addresses
-    that the attempt gives another provider (13.1), absent without any. An
+    that the attempt gives another provider (13.1), absent without any, and
+    `inputs`, the paths of the files outside git that the attempt ran with
+    (`-input`), never their content: an empty list without any, and absent in an
+    event of a version from before the field, which passes it over. An
     apply, a rollback, and a repair of reconcile write it. Recover passes it over: it reads the
     journal by the types of its events, and this one is no event of the
     engine and no part of what an attempt says that it is about to write. It
@@ -4257,9 +4260,11 @@ branch as it is.
   the engine then reads objects again without it; a file in JSON syntax in a module on the way; two local names of a module for one source;
   an earlier configuration of which the log does not have the commits, or that
   cannot be checked out or initialized; a run of recover with other inputs
-  than the transaction recorded; and a rollback of a transaction that recorded
-  other inputs than the rollback, or that the registry has forgotten, for the
-  history does not have the inputs.
+  than the transaction recorded; an attempt, of the transaction or of the one
+  that a rollback takes back, that had other inputs than the last one (`inputs`
+  in `approval_checked`, 13.3); and a rollback of a transaction that the registry
+  has forgotten and whose attempts do not say their inputs, for the history does
+  not have them.
 - *What follows.* The entry stays, as for another provider. An entry too many is
   read again by the next plan or by reconcile. One that is taken out while its
   object is alive is missed by nobody. An object that recover finds and imports
@@ -4277,8 +4282,11 @@ branch as it is.
   - A file of the checkout that a provider reads by itself counts only if one
     constant text is its whole path. A path that is put together from a variable
     (`"${var.env}/kubeconfig"`), and a directory, are not seen.
-  - The log has the inputs of the last attempt only. An attempt before it that had
-    others is not told apart.
+  - An attempt of a version from before `inputs` does not say what it had. As
+    long as the registry has the transaction, that alone counts for nothing, or
+    every transaction of an older version would keep its entries: the attempt is
+    taken to have had the inputs that the registry has. One that had others is not
+    told apart.
   - A difference that is not of the transaction is not seen: settings that the
     base branch had already at its base commit. That needs no mistake. A change of
     a local that the block reads can be applied and landed without a word about a

@@ -2419,8 +2419,9 @@ nothing is applied if it cannot be stored. Its value is JSON: `by` is
 `digest` or `auto-approve`, `head` and `base` are the commits, `tree` is the
 tree of the head commit, `plan_digest` the digest of the plan that was
 applied, `fetched` a keyed digest of what `init` fetched (the same value that
-the plan digest covers), and `epoch` the attempt. One is written for each
-attempt, so a retry adds another.
+the plan digest covers), `inputs` the paths of the files outside git that the
+attempt ran with (`-input`), never their content, and `epoch` the attempt. One is
+written for each attempt, so a retry adds another.
 
 The list that tfbraid decides on forgets a transaction a day after it ended
 (see [what can be deleted](#what-can-be-deleted)). Its record stays: in

@@ -196,6 +196,9 @@ func (e Event) text(p printer) {
 			fetched = "with the keyed digest " + strconv.Quote(a.Fetched)
 		}
 		p.line(3, "plan digest %q, what init fetched: %s", a.PlanDigest, fetched)
+		if len(a.Inputs) > 0 {
+			p.line(3, "inputs outside git: %s", quoted(a.Inputs))
+		}
 	}
 }
 
