@@ -64,6 +64,34 @@ func TestReboundInstances(t *testing.T) {
 	}
 }
 
+// What gets another provider in a module without a word of its own block, as
+// through a local that the call reads, holds the module, and all of it where
+// another key can bring one more.
+func TestReboundInAModule(t *testing.T) {
+	cfg := func(provider string) Config {
+		return config(t, "main.tf", "module \"m\" { source = \"./m\" }", "m/main.tf", "resource \"t\" \"x\" {\n input = \"x\"\n"+provider+"\n}",
+			manifestAt, `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"}]}`)
+	}
+	for _, tt := range []struct {
+		address string
+		head    Config
+		want    []string
+	}{
+		{"module.m.t.x", cfg(""), []string{"w addr:module.m", "w addr:module.m.t.x"}},
+		{`module.m["a"].t.x`, cfg(""), []string{"w addr:module.m", `w addr:module.m["a"].t.x`}},
+		{"module.m.t.x", cfg("provider = t.eu"), []string{"w addr:module.m.t.x"}},
+	} {
+		p := plan(noop(tt.address))
+		res, err := Footprint(Input{Base: p, Head: p, Final: p, BaseConfig: cfg(""), HeadConfig: tt.head, Rebound: []string{tt.address}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := keys(res.Claims); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %q, want %q", tt.address, got, tt.want)
+		}
+	}
+}
+
 // Which instance of a provider with for_each it is, is in no plan.
 func TestProviderKeys(t *testing.T) {
 	cfg := func(locals, provider, call string) Config {
