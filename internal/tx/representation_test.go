@@ -510,12 +510,6 @@ func TestReconcileOfRepresentationAloneFindsNoDrift(t *testing.T) {
 	}
 }
 
-// noRecords is a coordinator that has lost what transactions wrote, so that
-// the position decides the cause of a difference (DESIGN.md 13.9, step 6).
-type noRecords struct{ coord.Coordinator }
-
-func (noRecords) Writes(context.Context, string) ([]coord.Write, error) { return nil, nil }
-
 // causes returns the findings of a report with their causes.
 func causes(rep report.Report) string {
 	var out []string
@@ -529,11 +523,23 @@ func causes(rep report.Report) string {
 	return strings.Join(out, "; ")
 }
 
+// unended is a coordinator that does not know how a write ended.
+type unended struct{ coord.Coordinator }
+
+func (u unended) Writes(ctx context.Context, id string) ([]coord.Write, error) {
+	writes, err := u.Coordinator.Writes(ctx, id)
+	for i := range writes {
+		writes[i].Outcome, writes[i].AfterDigest = "", ""
+	}
+	return writes, err
+}
+
 // The drift repair rate is made from the transactions that a run names as the
-// cause of a difference. Two changes have landed: one created q, and one
+// at fault for a difference. Two changes have landed: one created q, and one
 // changed e. q reads back in another form than its creation left in the state,
 // and e was really not as the state had it. By position, each would be put
 // down to its transaction: only the real one is, and only it enters the rate.
+// The log has the writes of both without how they ended, so no digest decides.
 func TestRepresentationIsNoCauseForTheDriftRepairRate(t *testing.T) {
 	f := newApplyFixture(t)
 	f.branch("q", map[string]string{"q.tf": `resource "terraform_data" "q" {}`})
@@ -547,7 +553,7 @@ func TestRepresentationIsNoCauseForTheDriftRepairRate(t *testing.T) {
 		Empty:   map[string][]string{"terraform_data.q": {"output"}},
 		Objects: map[string]map[string]string{"terraform_data.e": {"output": "moved"}},
 	})
-	c := noRecords{f.c}
+	c := unended{f.c}
 	run := func(opt ReconcileOptions) report.Report {
 		t.Helper()
 		opt.Dir, opt.Base, opt.Engine, opt.Coordinator = f.root, "main", f.bin, c
@@ -557,7 +563,7 @@ func TestRepresentationIsNoCauseForTheDriftRepairRate(t *testing.T) {
 		}
 		return rep
 	}
-	want := "STATE_DRIFT e transaction " + ids["e"] + " footprint"
+	want := "STATE_DRIFT e transaction " + ids["e"] + " writes"
 	dry := run(ReconcileOptions{DryRun: true})
 	if got := causes(dry); got != want || dry.Reconciliation.RepresentationOnly != 1 || dry.Reconciliation.Drifted != 1 {
 		t.Fatalf("dry run: %s, want %s; %+v", got, want, dry.Reconciliation)
