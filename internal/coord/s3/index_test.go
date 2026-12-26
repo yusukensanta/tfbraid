@@ -20,7 +20,7 @@ import (
 
 const day = 24 * time.Hour
 
-// oldEnvelope is registry.json as tfbraid v0.2.2 to v0.2.5 read and wrote it:
+// oldEnvelope is registry.json as tfbraid v0.2.2 to v0.2.7 read and wrote it:
 // they do not know the field for the index, and leave it out when they write.
 type oldEnvelope struct {
 	Writes   []string          `json:"writes"`
@@ -164,7 +164,7 @@ func TestTransactionsListsNoEvents(t *testing.T) {
 	}
 }
 
-// A coordinator that tfbraid v0.2.2 to v0.2.5 wrote has no index. It is read
+// A coordinator that tfbraid v0.2.2 to v0.2.7 wrote has no index. It is read
 // completely, the slow way, and the first process that may write builds the
 // index from it.
 func TestHistoryOfOlderVersionsIsReadAndIndexed(t *testing.T) {
@@ -454,7 +454,8 @@ func TestEntriesOfSwapsThatFailed(t *testing.T) {
 	}
 	// A swap that would have forgotten B stored both and lost: the registry
 	// has B, and it is there once.
-	if err := c.forget(ctx, reg.Txs[1]); err != nil {
+	b := reg.Txs[1]
+	if err := errors.Join(c.replace(ctx, indexEntry(b.ID, b), indexed{b.ID}), c.replace(ctx, recordKey(b.ID), b)); err != nil {
 		t.Fatal(err)
 	}
 	if got, asked := history(t, f, ro, time.Time{}); got != "A B " || asked.gets != 2 {
@@ -575,31 +576,40 @@ func TestIndexKeys(t *testing.T) {
 	}
 }
 
-// Nothing was forgotten in a new coordinator, nor in one of an older version
-// whose registry has everything: the index is complete from the start, and no
-// process ever lists tx/ for it.
-func TestIndexIsCompleteWhereNothingWasForgotten(t *testing.T) {
+// The index of a new coordinator is complete from the start, and no process
+// ever lists tx/ for it. A swap of an older version takes the word back, and
+// no swap gives it again: only a process that has listed the records knows.
+func TestIndexOfANewCoordinator(t *testing.T) {
 	f, client := newFake(t)
 	c := open(t, client)
 	if said, _ := indexOf(t, f); said != indexComplete {
 		t.Errorf("the index of a new coordinator is %q", said)
 	}
-	end(t, c, "A", t0)
-	oldUpdate(t, c, func(reg registry.Registry) registry.Registry { reg.Seq++; return reg })
-	if said, _ := indexOf(t, f); said != "" {
-		t.Fatalf("the index is %q: this tests nothing", said)
+	forget := func(at time.Time) {
+		update(t, c, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(at)(reg), nil })
 	}
-	update(t, c, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(t0.Add(day))(reg), nil })
-	if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 1 {
+	end(t, c, "A", t0)
+	end(t, c, "B", t0.Add(2*day))
+	forget(t0.Add(day))
+	if got, asked := history(t, f, c, time.Time{}); got != "A B " || underTx(f) != 0 {
+		t.Errorf("%s: %s", got, asked)
+	}
+	oldUpdate(t, c, func(reg registry.Registry) registry.Registry { reg.Seq++; return reg })
+	forget(t0.Add(3 * day))
+	if said, entries := indexOf(t, f); said != "" || len(entries) != 2 {
 		t.Errorf("the index is %q with %v", said, entries)
 	}
-	if got, asked := history(t, f, c, time.Time{}); got != "A " || underTx(f) != 0 {
-		t.Errorf("%s: %s", got, asked)
+	if got, _ := history(t, f, c, time.Time{}); got != "A B " {
+		t.Errorf("%s", got)
+	}
+	if said, _ := indexOf(t, f); said != indexComplete {
+		t.Errorf("the index is %q", said)
 	}
 }
 
 // A record that does not decode does not keep the index from being completed,
-// and is reported as before, whatever time is asked for.
+// and is reported as before. Where the store does not say when it was written,
+// that is whatever time is asked for.
 func TestDamagedRecordInTheIndex(t *testing.T) {
 	f, client := newFake(t)
 	c := open(t, client)
@@ -623,5 +633,195 @@ func TestDamagedRecordInTheIndex(t *testing.T) {
 	}
 	if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 2 {
 		t.Errorf("the index is %q with %v", said, entries)
+	}
+}
+
+// A damaged record is reported for the times for which it was read before
+// there was an index: an old one does not stop a command that asks for lately.
+func TestOldDamagedRecordInTheIndex(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	end(t, c, "A", t0)
+	end(t, c, "B", t0.Add(400*day))
+	oldUpdate(t, c, forgetAt(t0.Add(401*day)))
+	written := t0.Add(2 * day)
+	f.mu.Lock()
+	f.objects[prefix+"/tx/A/record.json"] = []byte(`{"id":"A",`)
+	f.modified = map[string]time.Time{prefix + "/tx/A/record.json": written}
+	f.mu.Unlock()
+	ro := readOnly(t, f)
+	ask := func(when string) {
+		for since, damaged := range map[time.Time]bool{{}: true, written.Add(maxSkew): true, written.Add(maxSkew + 1): false, t0.Add(400 * day): false} {
+			txs, err := ro.Transactions(ctx, since)
+			if errors.Is(err, coord.ErrDamaged) != damaged || !damaged && err != nil || len(txs) != 1 || txs[0].ID != "B" {
+				t.Errorf("%s, since %s: %v, %v", when, since, txs, err)
+			}
+		}
+	}
+	ask("without the index")
+	if got, _ := history(t, f, c, t0.Add(400*day)); got != "B " {
+		t.Errorf("%s", got)
+	}
+	if said, _ := indexOf(t, f); said != indexComplete {
+		t.Fatalf("the index is %q", said)
+	}
+	ask("with the index")
+}
+
+// A coordinator that lost registry.json and was started empty again still has
+// the records from before. They have no entries if an older version wrote
+// them, so a new registry does not say that the index is complete.
+func TestStartedEmptyBesideOldRecords(t *testing.T) {
+	for name, older := range map[string]bool{"by this version": false, "by an older version": true} {
+		t.Run(name, func(t *testing.T) {
+			f, client := newFake(t)
+			c := open(t, client)
+			end(t, c, "A", t0)
+			oldUpdate(t, c, forgetAt(t0.Add(day)))
+			f.mu.Lock()
+			delete(f.objects, prefix+"/registry.json")
+			delete(f.objects, prefix+"/probe.json")
+			f.mu.Unlock()
+			c = open(t, client)
+			if older {
+				oldUpdate(t, c, func(reg registry.Registry) registry.Registry { return reg })
+			}
+			if said, _ := indexOf(t, f); said != "" {
+				t.Errorf("the index is %q", said)
+			}
+			end(t, c, "B", t0.Add(3*day))
+			update(t, c, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(t0.Add(4 * day))(reg), nil })
+			for _, r := range []coord.Coordinator{readOnly(t, f), c, c} {
+				if got, _ := history(t, f, r, time.Time{}); got != "A B " {
+					t.Errorf("%s", got)
+				}
+			}
+			if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 2 {
+				t.Errorf("the index is %q with %v", said, entries)
+			}
+		})
+	}
+}
+
+// A role that may do what a tfbraid without the index needs, and not more,
+// works as before: with a line in the log, and the history costs what it did.
+func TestRoleWithoutTheIndex(t *testing.T) {
+	f, client := newFake(t)
+	var log []string
+	s, err := Open(ctx, client, "bucket", prefix, Log(func(format string, args ...any) { log = append(log, fmt.Sprintf(format, args...)) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := s.(*store)
+	forget := func(at time.Time) {
+		t.Helper()
+		update(t, c, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(at)(reg), nil })
+	}
+	said := func(want string) {
+		t.Helper()
+		if len(log) != 1 || !strings.Contains(log[0], want) {
+			t.Errorf("the log has not one line with %q: %q", want, log)
+		}
+		log = nil
+	}
+	end(t, c, "A", t0)
+	end(t, c, "B", t0.Add(5*day))
+
+	f.denyPut = prefix + "/records/"
+	forget(t0.Add(day))
+	said("could not be written")
+	if word, entries := indexOf(t, f); word != "" || len(entries) != 0 {
+		t.Errorf("the index is %q with %v", word, entries)
+	}
+	for range 2 {
+		if got, _ := history(t, f, c, time.Time{}); got != "A B " {
+			t.Errorf("%s", got)
+		}
+		said("is not complete")
+	}
+	if word, _ := indexOf(t, f); word == indexComplete {
+		t.Error("the index is said to be complete, and has no entry")
+	}
+
+	f.denyPut = "" // a job with another role makes it
+	history(t, f, c, time.Time{})
+	if word, _ := indexOf(t, f); word != indexComplete || len(log) != 0 {
+		t.Errorf("the index is %q; %q", word, log)
+	}
+	f.denyList = prefix + "/records/"
+	if got, _ := history(t, f, c, time.Time{}); got != "A B " {
+		t.Errorf("%s", got)
+	}
+	said("may not be read")
+	if word, _ := indexOf(t, f); word != indexComplete {
+		t.Errorf("a role that may not read the index changed it to %q", word)
+	}
+}
+
+// A record that cannot be read now has an unknown time. The index is not said
+// to be complete without it.
+func TestUnreadableRecordKeepsTheIndexOpen(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	end(t, c, "A", t0)
+	end(t, c, "B", t0.Add(400*day))
+	oldUpdate(t, c, forgetAt(t0.Add(401*day)))
+	f.modified = map[string]time.Time{prefix + "/tx/A/record.json": t0.Add(day)}
+	f.failGet = func(key string) int {
+		if key == prefix+"/tx/A/record.json" {
+			return 403
+		}
+		return 0
+	}
+	if got, _ := history(t, f, c, t0.Add(399*day)); got != "B " {
+		t.Errorf("%s", got)
+	}
+	if said, _ := indexOf(t, f); said == indexComplete || said == "" {
+		t.Errorf("the index is %q", said)
+	}
+	f.failGet = nil
+	for range 2 {
+		if got, _ := history(t, f, c, time.Time{}); got != "A B " {
+			t.Errorf("%s", got)
+		}
+	}
+	if said, _ := indexOf(t, f); said != indexComplete {
+		t.Errorf("the index is %q", said)
+	}
+}
+
+// An older version forgets a transaction between the last look at the token
+// and the write that would replace it. That write is refused, and it is not
+// repeated: the token is gone, and the index lacks an entry.
+func TestOlderVersionSwapsBeforeTheLastWrite(t *testing.T) {
+	f, client := newFake(t)
+	c := open(t, client)
+	end(t, c, "A", t0)
+	end(t, c, "B", t0.Add(day/2))
+	oldUpdate(t, c, forgetAt(t0.Add(day/4)))
+	writes := 0
+	f.mu.Lock()
+	f.beforePut = func(key string) {
+		if key != prefix+"/registry.json" {
+			return
+		}
+		if writes++; writes == 2 { // the first one stored the token
+			oldUpdate(t, c, forgetAt(t0.Add(day)))
+		}
+	}
+	f.mu.Unlock()
+	if got, _ := history(t, f, c, time.Time{}); got != "A B " {
+		t.Errorf("%s", got)
+	}
+	if said, entries := indexOf(t, f); writes < 3 || said != "" || len(entries) != 1 {
+		t.Errorf("after %d swaps the index is %q with %v", writes, said, entries)
+	}
+	for range 2 {
+		if got, _ := history(t, f, c, time.Time{}); got != "A B " {
+			t.Errorf("%s", got)
+		}
+	}
+	if said, _ := indexOf(t, f); said != indexComplete {
+		t.Errorf("the index is %q", said)
 	}
 }

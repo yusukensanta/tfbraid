@@ -22,7 +22,7 @@ const (
 )
 
 // oldHistory fills the fake with the objects that n applies, one an hour up
-// to now, leave when tfbraid v0.2.2 to v0.2.5 wrote all of them: the registry
+// to now, leave when tfbraid v0.2.2 to v0.2.7 wrote all of them: the registry
 // has the last ones, and has forgotten the others. It returns the IDs.
 func oldHistory(t *testing.T, f *fake, n int, now time.Time) []string {
 	t.Helper()

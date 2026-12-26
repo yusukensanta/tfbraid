@@ -41,6 +41,7 @@ type fake struct {
 	afterPut                       func(key string)                    // called without the lock after each stored PUT, may be nil
 	ignoreIfMatch, ignoreNoneMatch bool
 	denyWrites                     bool                 // answer every PUT with 403
+	denyPut, denyList              string               // answer a PUT or a listing below this prefix with 403, if set
 	failGet                        func(key string) int // the status to answer a GET with, or 0; may be nil
 	beforeGet                      func(key string)     // called without the lock when a GET arrives, may be nil
 	pageSize                       int
@@ -73,6 +74,8 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "InvalidArgument") // as RustFS does
 	case r.Method == http.MethodPut:
 		f.put(w, r, key, body)
+	case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" && f.denyList != "" && strings.HasPrefix(r.URL.Query().Get("prefix"), f.denyList):
+		fail(w, 403, "AccessDenied")
 	case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2":
 		f.list(w, r)
 	case r.Method == http.MethodGet && f.failGet != nil && f.failGet(key) != 0:
@@ -113,7 +116,7 @@ func (f *fake) put(w http.ResponseWriter, r *http.Request, key string, body []by
 	match := r.Header.Get("If-Match")
 	code, name := 200, ""
 	switch {
-	case f.denyWrites:
+	case f.denyWrites || f.denyPut != "" && strings.HasPrefix(key, f.denyPut):
 		code, name = 403, "AccessDenied"
 	case what == conflict:
 		code, name = 409, "ConditionalRequestConflict"

@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -68,8 +69,25 @@ type store struct {
 	// was opened to be read: a registry that is missing reads as empty then.
 	unwritten bool
 
+	logf func(format string, args ...any)
+
 	mu       sync.Mutex
 	journals map[string]int // number of the last event, for transactions known to exist
+}
+
+// Option is a setting of a coordinator.
+type Option func(*store)
+
+// Log makes the coordinator say what costs time and does not change an answer.
+func Log(logf func(format string, args ...any)) Option {
+	return func(s *store) { s.logf = logf }
+}
+
+func (s *store) set(options []Option) {
+	s.logf = func(string, ...any) {}
+	for _, o := range options {
+		o(s)
+	}
 }
 
 var _ coord.Coordinator = (*store)(nil)
@@ -101,11 +119,12 @@ type entry struct {
 
 // Open opens the coordinator whose objects start with prefix, and creates it if
 // needed. It fails if the store does not honor conditional writes.
-func Open(ctx context.Context, client *s3.Client, bucket, prefix string) (coord.Coordinator, error) {
+func Open(ctx context.Context, client *s3.Client, bucket, prefix string, options ...Option) (coord.Coordinator, error) {
 	s := &store{
 		client: client, bucket: bucket, prefix: strings.Trim(prefix, "/") + "/",
 		journals: map[string]int{},
 	}
+	s.set(options)
 	if s.prefix == "/" {
 		return nil, errors.New("open S3 coordinator: empty prefix")
 	}
@@ -130,8 +149,9 @@ func Open(ctx context.Context, client *s3.Client, bucket, prefix string) (coord.
 // The coordinator is returned with that error all the same, for a command
 // that goes on without a log: it reads as empty until a command that writes
 // has created the registry.
-func OpenReadOnly(ctx context.Context, client *s3.Client, bucket, prefix string) (coord.Coordinator, error) {
+func OpenReadOnly(ctx context.Context, client *s3.Client, bucket, prefix string, options ...Option) (coord.Coordinator, error) {
 	s := &store{client: client, bucket: bucket, prefix: strings.Trim(prefix, "/") + "/", readOnly: true}
+	s.set(options)
 	if s.prefix == "/" {
 		return nil, errors.New("open S3 coordinator: empty prefix")
 	}
@@ -150,8 +170,8 @@ func OpenReadOnly(ctx context.Context, client *s3.Client, bucket, prefix string)
 // (DESIGN.md 13.6): DigestKey creates the key for digests if there is none and
 // the role may, because without it there is nothing to approve before
 // something was applied.
-func OpenForPlan(ctx context.Context, client *s3.Client, bucket, prefix string) (coord.Coordinator, error) {
-	c, err := OpenReadOnly(ctx, client, bucket, prefix)
+func OpenForPlan(ctx context.Context, client *s3.Client, bucket, prefix string, options ...Option) (coord.Coordinator, error) {
+	c, err := OpenReadOnly(ctx, client, bucket, prefix, options...)
 	if s, ok := c.(*store); ok {
 		s.makesKey = true
 	}
@@ -191,8 +211,15 @@ func (s *store) init(ctx context.Context) error {
 	if err := s.look(ctx); !errors.Is(err, coord.ErrNoLog) {
 		return err
 	}
-	// Nothing was forgotten yet, so the index of the records is complete.
-	err := s.put(ctx, "registry.json", envelope{Writes: []string{rand.Text()}, Index: indexComplete, Registry: registry.New()}, "")
+	// Without a transaction there is no record, and the index of the records
+	// is complete. But a registry that was lost and started empty again
+	// (errDeleted) leaves its records behind, and they may have no entry.
+	index := ""
+	out, err := s.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: &s.bucket, Prefix: aws.String(s.prefix + "tx/"), MaxKeys: aws.Int32(1)})
+	if err == nil && len(out.Contents) == 0 {
+		index = indexComplete
+	}
+	err = s.put(ctx, "registry.json", envelope{Writes: []string{rand.Text()}, Index: index, Registry: registry.New()}, "")
 	if errors.Is(err, errCondition) {
 		return nil // another process created it
 	}
@@ -396,32 +423,29 @@ func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registr
 	// one at the same time store the same.
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(parallel)
+	var unnamed atomic.Pointer[error] // why an entry could not be written
 	for _, tx := range env.Registry.Txs {
 		if _, kept := next.Find(tx.ID); !kept {
-			g.Go(func() error { return s.forget(gctx, tx) })
+			g.Go(func() error {
+				if err := s.replace(gctx, indexEntry(tx.ID, tx), indexed{ID: tx.ID}); err != nil {
+					unnamed.Store(&err)
+				}
+				return s.replace(gctx, recordKey(tx.ID), tx)
+			})
 		}
 	}
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("store final records: %w", err)
 	}
-	// Each of them has its entry now, so what was said of the index stays
-	// true. A floor of 0 says that nothing was forgotten before, and then
-	// these are all.
+	// If each of them has its entry, what was said of the index stays true. If
+	// not, nothing is said, as an older version does it: no reservation waits
+	// for the index.
 	index := env.Index
-	if env.Registry.Floor == 0 {
-		index = indexComplete
+	if why := unnamed.Load(); why != nil && index != "" {
+		index = ""
+		s.logf("the index of the history under %s could not be written, so reading the history takes longer: %v", indexKey, *why)
 	}
 	return s.replaceRegistry(ctx, env, etag, next, index)
-}
-
-// forget stores the final record of a transaction that is about to leave the
-// registry, where every version of tfbraid looks for it, and before that its
-// entry in the index: a record that this version wrote always has one.
-func (s *store) forget(ctx context.Context, tx registry.Tx) error {
-	if err := s.replace(ctx, indexEntry(tx.ID, tx), indexed{ID: tx.ID}); err != nil {
-		return err
-	}
-	return s.replace(ctx, recordKey(tx.ID), tx)
 }
 
 // replaceRegistry stores next and index in place of env, which was read with
@@ -895,8 +919,15 @@ func stamp(t time.Time) (string, bool) {
 // record: a transaction that has ended no longer changes it, and one that has
 // not is found whatever time is asked for.
 func indexEntry(id string, tx registry.Tx) string {
-	at, ok := stamp(tx.UpdatedAt)
-	if !ok || tx.Status.Holds() {
+	if tx.Status.Holds() {
+		return indexKey + stampAlways + "-" + id + ".json"
+	}
+	return entryAt(id, tx.UpdatedAt)
+}
+
+func entryAt(id string, t time.Time) string {
+	at, ok := stamp(t)
+	if !ok {
 		at = stampAlways
 	}
 	return indexKey + at + "-" + id + ".json"
@@ -931,9 +962,15 @@ func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.T
 	// log, so a floor of 0 says that none was forgotten.
 	if env.Registry.Floor > 0 {
 		var records []registry.Tx
-		if env.Index == indexComplete {
+		indexed := env.Index == indexComplete
+		if indexed {
 			records, err = s.fromIndex(ctx, env.Registry, since)
-		} else {
+			if status(err) == 403 && !errors.Is(err, coord.ErrDamaged) {
+				s.logf("the index of the history may not be read, so this takes longer: %v", err)
+				indexed = false
+			}
+		}
+		if !indexed {
 			records, err = s.fromEverything(ctx, env, etag, since)
 		}
 		if errors.Is(err, coord.ErrDamaged) {
@@ -987,16 +1024,17 @@ func (s *store) fromIndex(ctx context.Context, reg registry.Registry, since time
 // this again.
 func (s *store) fromEverything(ctx context.Context, env envelope, etag string, since time.Time) ([]registry.Tx, error) {
 	token := ""
-	if !s.readOnly {
+	if !s.readOnly && env.Index != indexComplete {
 		token = s.beginIndex(ctx, env, etag)
 	}
-	var all, wanted []string
+	var all []record
+	var wanted []string
 	err := s.each(ctx, "tx/", "", func(key string, o types.Object) {
 		id, ok := strings.CutSuffix(strings.TrimPrefix(key, "tx/"), "/record.json")
 		if !ok {
 			return
 		}
-		all = append(all, id)
+		all = append(all, record{id, o.LastModified})
 		if _, known := env.Registry.Find(id); known {
 			return // the registry is the record as long as it has it
 		}
@@ -1012,13 +1050,25 @@ func (s *store) fromEverything(ctx context.Context, env envelope, etag string, s
 	if token != "" {
 		// The answer does not depend on the index. If this fails, the next
 		// process that reads the history tries again.
-		_ = s.completeIndex(ctx, token, all)
+		if err := s.completeIndex(ctx, token, all); err != nil {
+			s.logf("the index of the history under %s is not complete, so reading the history takes longer: %v", indexKey, err)
+		}
 	}
 	return readAll[registry.Tx](ctx, s, wanted)
 }
 
+// record is a final record that a listing has shown.
+type record struct {
+	id       string
+	modified *time.Time
+}
+
 // casTries is how often a change of Index is attempted while others swap.
 const casTries = 5
+
+// manyRecords is from how many on it is worth a line that the index is made:
+// each costs a read and a write, about 3 ms in all where one takes 20.
+const manyRecords = 500
 
 // setIndex changes Index from one value to another, and nothing else. It
 // reports whether it did; it did not if Index was no longer the first value.
@@ -1057,10 +1107,10 @@ func (s *store) beginIndex(ctx context.Context, env envelope, etag string) strin
 	return token
 }
 
-// completeIndex writes the entries that are missing for the transactions ids,
-// which are all that have a record, and then says in the registry that the
-// index is complete, if the token is still there.
-func (s *store) completeIndex(ctx context.Context, token string, ids []string) error {
+// completeIndex writes the entries that are missing for records, which are all
+// that there are, and then says in the registry that the index is complete, if
+// the token is still there.
+func (s *store) completeIndex(ctx context.Context, token string, records []record) error {
 	has := map[string]bool{}
 	err := s.each(ctx, indexKey, "", func(key string, _ types.Object) {
 		if id, ok := indexedID(key); ok {
@@ -1070,12 +1120,14 @@ func (s *store) completeIndex(ctx context.Context, token string, ids []string) e
 	if err != nil {
 		return err
 	}
+	records = slices.DeleteFunc(records, func(r record) bool { return has[r.id] })
+	if len(records) >= manyRecords {
+		s.logf("making the index of the history, once, for %d transactions", len(records))
+	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(parallel)
-	for _, id := range ids {
-		if has[id] {
-			continue
-		}
+	for _, r := range records {
+		id := r.id
 		g.Go(func() error {
 			// The time of the entry comes from the record itself, not from a
 			// clock of the store.
@@ -1087,12 +1139,18 @@ func (s *store) completeIndex(ctx context.Context, token string, ids []string) e
 				return err
 			}
 			var tx registry.Tx
-			key := indexKey + stampAlways + "-" + id + ".json"
-			if json.Unmarshal(body, &tx) == nil {
+			var key string
+			switch damaged := json.Unmarshal(body, &tx) != nil; {
+			case !damaged:
 				key = indexEntry(id, tx)
+			case r.modified != nil:
+				// It is reported for the times for which it is read without
+				// the index (fromEverything), and no others: an old one must
+				// not get into the way of every command.
+				key = entryAt(id, r.modified.Add(maxSkew))
+			default:
+				key = indexKey + stampAlways + "-" + id + ".json"
 			}
-			// One that does not decode has no time, and is found and reported
-			// as damaged whatever time is asked for.
 			return s.replace(gctx, key, indexed{ID: id})
 		})
 	}
