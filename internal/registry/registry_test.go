@@ -359,6 +359,26 @@ func TestPruneIsBounded(t *testing.T) {
 	reserve(t, skewed, newTx("B", skewed.Floor-1, write("b")), t0, Stale)
 }
 
+// Reserve takes a transaction of every kind and of every kind of actor that
+// the lists have, and of no other: it checks against the lists and has no
+// list of its own. The words of the lists are those that the log and the
+// schemas allow (DESIGN.md 13.3, "The lists of words").
+func TestReserveGoesByTheLists(t *testing.T) {
+	if len(Kinds) == 0 || len(ActorKinds) == 0 {
+		t.Fatal("a list is empty")
+	}
+	for _, kind := range append(slices.Clone(Kinds), "other") {
+		for _, actor := range append(slices.Clone(ActorKinds), "other") {
+			tx := newTx("A", 0, write("a"))
+			tx.Kind, tx.Actor.Kind = kind, actor
+			_, d, err := Reserve(New(), tx, true, t0, opt)
+			if listed := kind != "other" && actor != "other"; listed != (err == nil && d.Outcome == Granted) {
+				t.Errorf("a %s of a %s: %+v, %v", kind, actor, d, err)
+			}
+		}
+	}
+}
+
 func TestReserveRejectsInvalidInput(t *testing.T) {
 	valid := newTx("A", 0, write("a"))
 	for name, change := range map[string]func(*Tx){
