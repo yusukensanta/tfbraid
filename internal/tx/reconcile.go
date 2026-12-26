@@ -148,7 +148,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	repo, rootDir := at.Repo, at.Dir
-	if rep.BaseSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Base+"^{commit}"); err != nil {
+	if rep.BaseSHA, err = config.ResolveCommit(ctx, repo, opt.Base); err != nil {
 		return rep, err
 	}
 	// On a commit from before a landing, what that transaction applied would

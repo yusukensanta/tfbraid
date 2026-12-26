@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	tfjson "github.com/hashicorp/terraform-json"
@@ -179,9 +178,9 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 // recorded.
 func (opt LandOptions) landedCommit(ctx context.Context, tx registry.Tx) (string, error) {
 	if opt.Base != "" {
-		commit, err := "", errors.New("it begins like an option")
-		if !strings.HasPrefix(opt.Base, "-") {
-			commit, err = git(ctx, opt.Dir, "rev-parse", "--verify", "--quiet", opt.Base+"^{commit}")
+		commit, err := config.ResolveCommit(ctx, opt.Dir, opt.Base)
+		if errors.Is(err, config.ErrAmbiguous) {
+			return "", err
 		}
 		if err != nil || !fullSHA(commit) {
 			return "", fmt.Errorf("-base %q names no commit in the repository of %s: the landing records the commit of the base branch "+

@@ -327,10 +327,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, err
 	}
 	repo, rootDir := at.Repo, at.Dir
-	if rep.BaseSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Base+"^{commit}"); err != nil {
+	if rep.BaseSHA, err = config.ResolveCommit(ctx, repo, opt.Base); err != nil {
 		return p, err
 	}
-	if rep.HeadSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Head+"^{commit}"); err != nil {
+	if rep.HeadSHA, err = config.ResolveCommit(ctx, repo, opt.Head); err != nil {
 		return p, err
 	}
 	if opt.exactHead && rep.HeadSHA != opt.Head {

@@ -35,7 +35,7 @@ func GitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 //
 // If the user names the repository with GIT_DIR, git looks for none, and that
 // one counts. A relative GIT_DIR is refused: git takes it from the directory
-// that it runs in.
+// that it runs in. So is one without a GIT_WORK_TREE.
 //
 // dir has no links in it (follow). Without a repository, the error is
 // ErrNoRepository.
@@ -43,6 +43,11 @@ func OwnRepository(ctx context.Context, dir string) (string, error) {
 	named := os.Getenv("GIT_DIR")
 	if named != "" && !filepath.IsAbs(named) {
 		return "", errors.New("GIT_DIR is set to a relative path, which is another place for every directory that git runs in: set it to an absolute path, or unset it")
+	}
+	if named != "" && !filepath.IsAbs(os.Getenv("GIT_WORK_TREE")) {
+		// Git then takes the directory that it runs in for the top, and the
+		// root module of a commit would be its top directory.
+		return "", errors.New("GIT_DIR is set, and GIT_WORK_TREE is not set to an absolute path, so nothing says where in the repository the root module is: set both, or unset GIT_DIR")
 	}
 	top := ""
 	if named == "" {
@@ -77,6 +82,31 @@ func OwnRepository(ctx context.Context, dir string) (string, error) {
 		return "", notItsOwn(dir)
 	}
 	return answer, nil
+}
+
+// inSubmodule reports whether the work tree with the top is a submodule of a
+// repository around it, by the index of that one. The answer of git itself
+// (--show-superproject-working-tree) is empty also where git could not tell.
+func inSubmodule(ctx context.Context, top string) (bool, error) {
+	above := filepath.Dir(top)
+	if above == top {
+		return false, nil
+	}
+	around := repositoryAround(above)
+	if around == "" {
+		return false, nil
+	}
+	out, err := git(ctx, around, "ls-files", "--stage", "-z")
+	if err != nil {
+		return false, err
+	}
+	for entry := range strings.SplitSeq(out, "\x00") {
+		// <mode> SP <object> SP <stage> TAB <path>
+		if _, name, _ := strings.Cut(entry, "\t"); strings.HasPrefix(entry, "160000 ") && sameFile(filepath.Join(around, filepath.FromSlash(name)), top) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func notItsOwn(dir string) error {

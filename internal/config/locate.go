@@ -59,7 +59,13 @@ func Locate(ctx context.Context, dir string) (Location, error) {
 	if err != nil {
 		return Location{}, err
 	}
-	if around != "" {
+	inside := around != ""
+	if !inside && os.Getenv("GIT_DIR") == "" {
+		if inside, err = inSubmodule(ctx, top); err != nil {
+			return Location{}, err
+		}
+	}
+	if inside {
 		return Location{}, errors.New("the root module is in a submodule of another repository. " +
 			"Which commit of it is checked out is the choice of the repository around it, and tfbraid compares the commits of one repository. " +
 			"Run tfbraid in a clone of the repository of the root module itself")

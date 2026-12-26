@@ -73,7 +73,7 @@ func bareCommand(name, usage string, stdout, stderr io.Writer) *command {
 func (c *command) change(opt *tx.PlanOptions) {
 	base := ""
 	if ref := os.Getenv("GITHUB_BASE_REF"); ref != "" {
-		base = "origin/" + ref
+		base = "refs/remotes/origin/" + ref // the whole name, which no other ref has
 	}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.flags.StringVar(&opt.Base, "base", base, "`commit` of the base branch, as this clone has it: fetch first (default in GitHub Actions: the base of the pull request)")
@@ -514,7 +514,7 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 		if opt.TxID == "" && opt.PRRef == "" {
 			return report.Report{}, errors.New("name the transaction, or its pull request with -pr")
 		}
-		if err := c.configure(ctx, opt.Dir, "HEAD", &opt.Engine, nil); err != nil {
+		if err := c.configure(ctx, opt.Dir, cmp.Or(opt.Base, "HEAD"), &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}
 		store, err := c.coordinator(ctx, true)

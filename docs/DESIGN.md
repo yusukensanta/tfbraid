@@ -2640,8 +2640,11 @@ commit decides where both lead.
   - The same is asked of a submodule before its files are read (below).
   - `GIT_DIR` in the environment names the repository, and git looks for none:
     it is taken as the choice of whoever set it. A relative one is refused,
-    because git reads it from the directory that it runs in. `GIT_WORK_TREE`
-    alone has to name the same top.
+    because git reads it from the directory that it runs in. So is one
+    without an absolute `GIT_WORK_TREE`: git then takes the directory that it
+    runs in for the top, the root module would be the top directory of the
+    commit, and a base without any of its resources is a plan to delete them.
+    `GIT_WORK_TREE` alone has to name the same top.
 - These checks come before any setting, commit, or tracked file is read, in
   every command. The script of the action fetches the base branch before it
   starts tfbraid, and makes the same checks before that, links and submodules
@@ -2717,9 +2720,9 @@ What each command compares its work tree with:
 | `plan`, `apply` | the base commit | error, nothing is read or reserved |
 | `rollback` | the base commit of its plan. That is the base branch, or the base branch with the change if the change was never merged; by the first comparison both sides of the plan have the same | error, the same. A rollback of a change that brought its own backend is `unsupported` |
 | `reconcile`, `-dry-run` and `-apply` too | the commit `-base` | error, the same |
-| `land` | the commit `-base`, else `HEAD` | error before the outputs are settled; the transaction keeps its reservation. `-skip-outputs` lands without the comparison, since it touches no state |
+| `land` | the commit `-base`, else `HEAD`; looked at only where the files that are checked out are those of that commit | error before the outputs are settled; the transaction keeps its reservation. Where the files are others, it lands with the note NOT_SETTLED and touches no state. `-skip-outputs` lands without the comparison, since it touches no state |
 | `recover`, `-state` too | the commits of the transaction, or see below | error; nothing is taken over, no resource is read, and nothing is written |
-| `recover -show`, `recover -release`, `status`, `export` | nothing: they touch no state | |
+| `recover -show`, `recover -release`, `status`, `show`, `export` | nothing: they touch no state | |
 
 - *Land* does not ask the commits of the transaction. The clone of a job that
   lands often does not have them, and the state can have been moved to
@@ -3410,7 +3413,10 @@ What `land` does with the transaction that it is given:
     branch can be another one, or the clone old. With `-unmerged` such a
     landing is refused, also if no default branch is tracked: the option says
     that the base branch does not have the change, and the checkout has the
-    very commit. Recorded, that commit would have every plan refused.
+    very commit. Recorded, that commit would have every plan refused. The
+    same goes with `-unmerged` for a checkout that lacks the head, as that of
+    a pull request which got other commits since: it is refused if the default
+    branch is tracked and lacks it, and has a warning if none is tracked.
   - A commit that neither contains the base commit of the apply nor comes
     before it, as on a release branch, is asked by its own content and by the
     first-parent history that it does not share. A change that was
@@ -5138,11 +5144,13 @@ merge`, `mode: strict`, and `proxy: observe` or `enforce` are refused as not
 built yet, for the same reason. A link in place of the file is refused.
 
 **Which commit.** The file is read from a commit with git, never from the work
-tree (13.10). For `plan`, `apply`, and `reconcile` the commit is `-base`. A change to the file
-therefore applies from its merge on, and not to the pull request that makes it.
-`land`, `status`, `export`, `show`, and `recover` have no base and read `HEAD` of the repository
-that `-dir` is in: run them in a checkout of the base branch, as `land` needs
-anyway. In a checkout of a pull request they read the file of that pull request.
+tree (13.10). For `plan`, `apply`, `rollback`, and `reconcile` the commit is
+`-base`. A change to the file therefore applies from its merge on, and not to
+the pull request that makes it. `land` and `recover` read it from `-base` too
+where that is given, else from `HEAD` of the repository that `-dir` is in.
+`status`, `export`, and `show` have no base and read `HEAD`: run them in a
+checkout of the base branch, as `land` and `recover` without `-base`. In a
+checkout of a pull request they read the file of that pull request.
 A pull request that changes `coordinator` is still applied with the old one, and
 lands with the new one after its merge, where its transaction is not: land it
 with `-coordinator` and the old value. Outside a git repository there is no

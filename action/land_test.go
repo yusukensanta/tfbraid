@@ -180,3 +180,41 @@ func TestRunSaysWhyALandingIsBlocked(t *testing.T) {
 		}
 	}
 }
+
+// A branch of origin is passed on by its whole name, as it is fetched. The
+// branch can have moved
+// a submodule to where it cannot be fetched from: the commit is all it needs.
+func TestRunNamesTheBaseBranchInFull(t *testing.T) {
+	remote := t.TempDir()
+	sh(t, remote, `git init -q -b main . && git commit -q --allow-empty -m one && git branch release/1 && git tag origin/main && mkdir "$PWD-sub"
+git -C "$PWD-sub" init -q -b main && git -C "$PWD-sub" commit -q --allow-empty -m sub
+git -c protocol.file.allow=always submodule --quiet add "$PWD-sub" sub && git commit -qm sub`)
+	for name, tt := range map[string]struct{ command, input, event, want string }{
+		"plan, from the event":     {"plan", "", "main", "refs/remotes/origin/main"},
+		"plan, a branch":           {"plan", "origin/main", "", "refs/remotes/origin/main"},
+		"apply, a branch":          {"apply", "origin/release/1", "main", "refs/remotes/origin/release/1"},
+		"land, a branch":           {"land", "origin/main", "", "refs/remotes/origin/main"},
+		"reconcile, a branch":      {"reconcile", "origin/main", "", "refs/remotes/origin/main"},
+		"plan, a commit before it": {"plan", "origin/main~1", "", "origin/main~1"},
+		"plan, a whole name":       {"plan", "refs/remotes/origin/main", "", "refs/remotes/origin/main"},
+		"plan, another name":       {"plan", "main", "", "main"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAction(t, tt.command)
+			dir := t.TempDir()
+			sh(t, dir, "git clone -q file://"+remote+" . && git -c protocol.file.allow=always submodule --quiet update --init && git config protocol.file.allow always && git -C sub config protocol.file.allow always")
+			sh(t, remote, `git -C "$PWD-sub" commit -q --allow-empty -m 'for `+name+`' && git -C sub fetch -q && git -C sub checkout -q origin/main && git commit -qam 'move the submodule' && git -C "$PWD-sub" reset -q --hard HEAD~1`)
+			for k, v := range map[string]string{"INPUT_WORKING_DIRECTORY": dir, "INPUT_BASE": tt.input, "GITHUB_BASE_REF": tt.event} {
+				a.env[k] = v
+			}
+			out, code := a.run()
+			if args := a.read("args") + " "; code != 0 || !strings.Contains(strings.ReplaceAll(args, "\n", " "), " -base "+tt.want+" ") || strings.Contains(out, "could not fetch") {
+				t.Errorf("exit %d, arguments %q\n%s", code, args, out)
+			}
+			if tt.want == "refs/remotes/origin/main" && tt.command != "reconcile" && tt.input != tt.want &&
+				sh(t, dir, "git rev-parse refs/remotes/origin/main") != sh(t, remote, "git rev-parse refs/heads/main") {
+				t.Errorf("the branch was not fetched\n%s", out)
+			}
+		})
+	}
+}

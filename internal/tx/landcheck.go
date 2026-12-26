@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -60,6 +61,15 @@ func (opt LandOptions) check(ctx context.Context, rep *report.Report, tx registr
 	if err != nil {
 		return false, fmt.Errorf("look for the change of transaction %s in the base branch: %w", tx.ID, err)
 	}
+	if answer == mergeFound || answer == mergeDropped || opt.Unmerged {
+		// Before what else is said, since that is about a landing that goes on.
+		if f, err := opt.elsewhere(ctx, tx, commit); err != nil {
+			return false, err
+		} else if f != nil {
+			rep.Findings = append(rep.Findings, *f)
+			return true, nil
+		}
+	}
 	switch answer {
 	case mergeUnknown:
 		opt.plan().logf("could not check that the change of transaction %s is merged: %s", tx.ID, why)
@@ -79,13 +89,6 @@ func (opt LandOptions) check(ctx context.Context, rep *report.Report, tx registr
 	case mergeAbsent, mergeOlder:
 		rep.Findings = append(rep.Findings, opt.notMerged(ctx, tx, commit, answer == mergeOlder))
 	}
-	if answer == mergeFound || answer == mergeDropped {
-		if f, err := opt.elsewhere(ctx, tx, commit); err != nil {
-			return false, err
-		} else if f != nil {
-			rep.Findings = append(rep.Findings, *f)
-		}
-	}
 	for _, f := range rep.Findings {
 		refused = refused || f.Blocking
 	}
@@ -101,19 +104,31 @@ func (opt LandOptions) check(ctx context.Context, rep *report.Report, tx registr
 //
 // With Unmerged it is refused. Who gives that says that the base branch does
 // not have the change, and the checkout has the very commit: it is not the
-// base branch, or the option is not needed.
+// base branch, or the option is not needed. The same goes for a checkout that
+// is not in the default branch and lacks the commit: that of a pull request
+// which got other commits since the apply.
 func (opt LandOptions) elsewhere(ctx context.Context, tx registry.Tx, commit string) (*report.Finding, error) {
-	if opt.Base != "" || tx.HeadSHA == tx.BaseSHA {
+	if opt.Base != "" || commit == "" || tx.HeadSHA == tx.BaseSHA {
 		return nil, nil
 	}
-	if code, err := gitStatus(ctx, opt.Dir, "merge-base", "--is-ancestor", tx.HeadSHA, commit); err != nil || code != 0 {
+	code, err := gitStatus(ctx, opt.Dir, "merge-base", "--is-ancestor", tx.HeadSHA, commit)
+	if err != nil {
 		return nil, err
 	}
-	tracked, _ := git(ctx, opt.Dir, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}")
+	contains := code == 0 // a commit that the clone lacks is in no history
+	if !contains && !opt.Unmerged {
+		return nil, nil
+	}
+	tracked, _ := config.ResolveCommit(ctx, opt.Dir, "refs/remotes/origin/HEAD")
 	if tracked != "" {
 		if code, err := gitStatus(ctx, opt.Dir, "merge-base", "--is-ancestor", commit, tracked); err != nil || code == 0 {
 			return nil, err
 		}
+	}
+	if !contains && tracked == "" {
+		opt.plan().logf("warning: -unmerged records the commit that is checked out, %s, as one of the base branch, and nothing in this clone says whether it is. "+
+			"If it is not, every plan will be refused: land again with -base, such as -base origin/main after a fetch", commit)
+		return nil, nil
 	}
 	if !opt.Unmerged {
 		if tracked != "" {
@@ -122,12 +137,24 @@ func (opt LandOptions) elsewhere(ctx context.Context, tx registry.Tx, commit str
 		}
 		return nil, nil
 	}
+	why := fmt.Sprintf("contains the commit %.12s that was applied", tx.HeadSHA)
+	if !contains {
+		why = "is not in the default branch of origin as this clone has it"
+	}
+	command := []string{"tfbraid", "land", "-unmerged"}
+	if opt.Unfinished {
+		command = append(command, "-unfinished")
+	}
+	if opt.SkipOutputs {
+		command = append(command, "-skip-outputs")
+	}
+	command = append(command, "-base", "origin/main", tx.ID)
 	return &report.Finding{
-		Code: "NOT_MERGED", Blocking: true, NextActions: []report.Action{{Action: "fetch"}, {Action: "retry"}},
+		Code: "NOT_MERGED", Blocking: true, NextActions: []report.Action{{Action: "fetch"}, {Action: "retry", Command: command}},
 		Message: fmt.Sprintf("-unmerged says that the base branch does not have the change of transaction %s, and commit %.12s, which is checked out, "+
-			"contains the commit %.12s that was applied: this looks like the checkout of the pull request. Recorded as the commit of the base branch, it would "+
-			"have every later plan refused. Nothing was landed. Fetch the base branch and name it, as in \"tfbraid land -unmerged -base origin/main %s\".",
-			tx.ID, commit, tx.HeadSHA, tx.ID),
+			"%s: this looks like the checkout of the pull request. Recorded as the commit of the base branch, it would "+
+			"have every later plan refused. Nothing was landed. Fetch the base branch and name it, as in \"%s\".",
+			tx.ID, commit, why, strings.Join(command, " ")),
 	}, nil
 }
 

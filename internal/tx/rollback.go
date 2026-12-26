@@ -985,7 +985,7 @@ func changeOf(ctx context.Context, c coord.Coordinator, repo string, x registry.
 // every plan does for its merge. Nothing else in the repository changes. The
 // commits are the same for the same input, whoever makes them.
 func revertTarget(ctx context.Context, repo, base string, x registry.Tx, asIs bool) (target, error) {
-	baseSHA, err := git(ctx, repo, "rev-parse", "--verify", base+"^{commit}")
+	baseSHA, err := config.ResolveCommit(ctx, repo, base)
 	if err != nil {
 		return target{}, err
 	}

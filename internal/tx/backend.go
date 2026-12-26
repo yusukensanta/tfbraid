@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
@@ -177,7 +178,11 @@ func (w workTree) hasCommit(ctx context.Context, commit, dir string, recorded []
 func (w workTree) hasStateOf(ctx context.Context, tx registry.Tx, applied []discover.Backend, base string, shared *engine.Dir, inputs []string, tmp string) error {
 	want, what := applied, "the commit that transaction "+tx.ID+" applied"
 	if base != "" {
-		here, err := w.backendAt(ctx, base, shared.Path, inputs, filepath.Join(tmp, "named-base"))
+		id, err := config.ResolveCommit(ctx, w.repo, base)
+		if err != nil {
+			return fmt.Errorf("-base: %w", err)
+		}
+		here, err := w.backendAt(ctx, id, shared.Path, inputs, filepath.Join(tmp, "named-base"))
 		if err != nil {
 			return fmt.Errorf("read the backend configuration of the base commit: %w", err)
 		}

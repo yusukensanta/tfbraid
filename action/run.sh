@@ -79,9 +79,13 @@ own_repository() {
   done
   if [ -n "${GIT_DIR:-}" ]; then
     case $GIT_DIR in
-      /* | [A-Za-z]:*) return 0 ;; # the user names the repository
+      /* | [A-Za-z]:*) ;; # the user names the repository
+      *) fail "GIT_DIR is set to a relative path, which is another place for every directory that git runs in: set it to an absolute path, or unset it" ;;
     esac
-    fail "GIT_DIR is set to a relative path, which is another place for every directory that git runs in: set it to an absolute path, or unset it"
+    case ${GIT_WORK_TREE:-} in
+      /* | [A-Za-z]:*) return 0 ;;
+    esac
+    fail "GIT_DIR is set, and GIT_WORK_TREE is not set to an absolute path, so nothing says where in the repository the root module is: set both, or unset GIT_DIR"
   fi
   real=$(cd "$dir" && pwd -P)
   top=$(repository_around "$real")
@@ -102,8 +106,18 @@ own_repository() {
   here=$(git_in_dir rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
   there=$(git -c safe.bareRepository=explicit -C "$top" rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
   [ "$(cd "$here" && pwd -P)" = "$(cd "$there" && pwd -P)" ] || fail "$own"
+  local inside="working-directory is in a submodule of another repository: run tfbraid in a clone of the repository of the root module itself"
   around=$(git_in_dir rev-parse --show-superproject-working-tree) || fail "git cannot read the repository of working-directory: see its message above"
-  [ -z "$around" ] || fail "working-directory is in a submodule of another repository: run tfbraid in a clone of the repository of the root module itself"
+  [ -z "$around" ] || fail "$inside"
+  # The answer is empty also where git could not tell. So the index of the
+  # repository around this one is read, too.
+  around=$(repository_around "$(dirname "$top")")
+  [ -n "$around" ] && [ "$around" != "$top" ] || return 0
+  # Asked twice: the exit code of the second one is lost.
+  git -c safe.bareRepository=explicit -C "$around" ls-files --stage >/dev/null || fail "git cannot read the repository around the one of working-directory: see its message above"
+  while IFS= read -r -d '' part; do
+    if [[ $part == 160000\ * ]] && [ "$around/${part#*$'\t'}" -ef "$top" ]; then fail "$inside"; fi
+  done < <(git -c safe.bareRepository=explicit -C "$around" ls-files --stage -z)
 }
 own_repository
 
@@ -178,7 +192,7 @@ fetch_base() {
     origin/?*)
       branch=${1#origin/}
       if git check-ref-format "refs/heads/$branch" &&
-        ! fetched=$(git_in_dir fetch --quiet --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
+        ! fetched=$(git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
         printf '%s\n' "$fetched" | sed 's/^/  git: /'
         # A landing records the commit that it is given. One from before the
         # merge would be recorded as the commit that has the change.
@@ -186,6 +200,14 @@ fetch_base() {
         echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
       fi
       ;;
+  esac
+}
+
+# The ref that fetch_base fetches, by its whole name, which no other ref has.
+in_full() {
+  case $1 in
+    origin/?*) if git check-ref-format "refs/heads/${1#origin/}"; then printf 'refs/remotes/%s\n' "$1"; else printf '%s\n' "$1"; fi ;;
+    *) printf '%s\n' "$1" ;;
   esac
 }
 
@@ -198,7 +220,7 @@ fetch_base() {
 fetch_head() {
   [ -n "$PR_NUMBER" ] || return 0
   [ "$(git_in_dir rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
-  git_in_dir fetch --quiet --no-tags origin "refs/pull/$PR_NUMBER/head" >/dev/null 2>&1 || true
+  git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head" >/dev/null 2>&1 || true
 }
 
 # A job that is run again checks out the commit of its first run. If the
@@ -214,7 +236,7 @@ newer_base() {
   branch=${branch#refs/heads/}
   git check-ref-format "refs/heads/$branch" || return 0
   [ "$(git_in_dir rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
-  git_in_dir fetch --quiet --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 || return 0
+  git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 || return 0
   git_in_dir merge-base --is-ancestor HEAD "refs/remotes/origin/$branch" 2>/dev/null ||
     fail "the job is run again, and the branch that was pushed no longer has the commit that is checked out: its history was rewritten since. A landing would record a commit that the base branch lacks. Land by hand, with base set to the base branch"
   echo "tfbraid: the job is run again: the landing records the base branch as it is now"
@@ -243,7 +265,7 @@ case $cmd in
     else
       head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
     fi
-    args+=(-dir "$dir" -base "$base" -head "$head")
+    args+=(-dir "$dir" -base "$(in_full "$base")" -head "$head")
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -z "$pr" ] || args+=(-pr "$pr")
     add_inputs
@@ -276,7 +298,7 @@ case $cmd in
     # checkout is not the base branch.
     if [ -n "$INPUT_BASE" ]; then
       fetch_base "$INPUT_BASE" must
-      args+=(-base "$INPUT_BASE")
+      args+=(-base "$(in_full "$INPUT_BASE")")
     fi
     if [ -z "$INPUT_BASE" ]; then newer_base; fi
     fetch_head
@@ -289,7 +311,7 @@ case $cmd in
     # The commit that is compared is HEAD, unless base names another: run it
     # in a checkout of the base branch.
     args+=(-dir "$dir")
-    [ -z "$INPUT_BASE" ] || args+=(-base "$INPUT_BASE")
+    [ -z "$INPUT_BASE" ] || args+=(-base "$(in_full "$INPUT_BASE")")
     [ -z "$engine" ] || args+=(-engine "$engine")
     add_inputs
     if [ "${INPUT_APPLY_BASE:-false}" = true ]; then

@@ -619,8 +619,9 @@ func TestLandInTheCheckoutOfThePullRequest(t *testing.T) {
 		applied(t, c, s.tx(id))
 	}
 	opt := LandOptions{Dir: s.repo, TxID: "A", SkipOutputs: true, Unmerged: true}
-	if f := refusedLanding(t, c, opt, "NOT_MERGED"); !strings.Contains(f.Message, `"tfbraid land -unmerged -base origin/main A"`) {
-		t.Errorf("%s", f.Message)
+	const command = "tfbraid land -unmerged -skip-outputs -base origin/main A"
+	if f := refusedLanding(t, c, opt, "NOT_MERGED"); !strings.Contains(f.Message, `"`+command+`"`) || len(f.NextActions) != 2 || strings.Join(f.NextActions[1].Command, " ") != command {
+		t.Errorf("%+v", f)
 	}
 	s.script("git update-ref refs/remotes/origin/main main; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main")
 	refusedLanding(t, c, opt, "NOT_MERGED")
@@ -646,6 +647,31 @@ func TestLandInTheCheckoutOfThePullRequest(t *testing.T) {
 	if log := land(LandOptions{TxID: "C", Unmerged: true}); log != "" {
 		t.Errorf("a warning on the default branch: %q", log)
 	}
+}
+
+// The pull request got other commits since the apply, so its checkout lacks the
+// one that was applied. Where the clone knows the default branch, -unmerged is
+// refused as well; where it does not, the log says what to look at.
+func TestLandInTheCheckoutOfAnAmendedPullRequest(t *testing.T) {
+	s, c := newLandScene(t), logOf(t)
+	for _, id := range []string{"A", "B"} {
+		applied(t, c, s.tx(id))
+	}
+	s.script("git checkout -q -b amended main; git commit -q --allow-empty -m amended")
+	opt := LandOptions{Dir: s.repo, TxID: "A", SkipOutputs: true, Unmerged: true}
+	var log strings.Builder
+	opt.Log = &log
+	landedNote(t, c, opt, "NOT_MERGED")
+	if !strings.Contains(log.String(), "nothing in this clone says whether it is") {
+		t.Errorf("no warning: %q", log.String())
+	}
+	s.script("git update-ref refs/remotes/origin/main main; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main")
+	opt.TxID = "B"
+	if f := refusedLanding(t, c, opt, "NOT_MERGED"); !strings.Contains(f.Message, "is not in the default branch of origin") || strings.Contains(f.Message, "landed all the same") {
+		t.Errorf("%s", f.Message)
+	}
+	s.git("checkout -q main") // the base branch, which does not have the change
+	landedNote(t, c, opt, "NOT_MERGED")
 }
 
 // Outputs are not settled with other files than those of the commit that is

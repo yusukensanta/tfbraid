@@ -67,6 +67,39 @@ func TestDirectoryWithTheFilesOfARepository(t *testing.T) {
 	}
 }
 
+// A submodule is one whatever files are beside it or above it, and wherever in
+// it the root module is. A clone inside of another repository is none.
+func TestSubmoduleBelowOtherFiles(t *testing.T) {
+	const want = "in a submodule of another repository"
+	for name, files := range map[string]string{
+		"nothing":                     "true",
+		"the files of a repository":   `mkdir -p env/objects env/refs && touch env/objects/x env/refs/x && echo 'ref: refs/heads/x' > env/HEAD && printf '[core]\n repositoryformatversion = 0\n' > env/config`,
+		"files that git cannot read":  `mkdir -p env/objects env/refs && touch env/objects/x env/refs/x && echo 'ref: refs/heads/x' > env/HEAD && echo '[' > env/config`,
+		"a name with a line break in": `echo x > "$(printf 'env/a\nb')"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			outer, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			script(t, outer, `git init -q -b main sub && (cd sub && mkdir deep && echo x > deep/x && git add -A && git commit -qm sub)
+git init -q -b main repo && cd repo && echo x > x && git add -A && git commit -qm base
+git -c protocol.file.allow=always submodule --quiet add "$PWD/../sub" env/prod
+`+files+`
+git add -A && git commit -qm change && git clone -q ../sub env/clone`)
+			for _, dir := range []string{"env/prod", "env/prod/deep"} {
+				if at, err := Locate(context.Background(), filepath.Join(outer, "repo", dir)); err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: %+v, %v", dir, at, err)
+				}
+			}
+			clone := filepath.Join(outer, "repo", "env", "clone")
+			if at, err := Locate(context.Background(), clone); err != nil || at.Repo != clone {
+				t.Errorf("a clone inside of the repository: %+v, %v", at, err)
+			}
+		})
+	}
+}
+
 // The option alone, on a git that knows it: no command works with such a
 // directory.
 func TestGitCommandTakesNoFilesForARepository(t *testing.T) {
@@ -124,6 +157,11 @@ git clone -q . ../moved && mkdir ../moved/w && git -C ../moved config core.workt
 	t.Setenv("GIT_DIR", filepath.Join(outer, "repo", ".git"))
 	t.Setenv("GIT_WORK_TREE", filepath.Join(outer, "repo"))
 	locate("GIT_DIR", "repo/env/prod", "")
+	for _, tree := range []string{"", ".", "repo"} {
+		t.Setenv("GIT_WORK_TREE", tree)
+		locate("GIT_DIR alone", "repo/env/prod", "GIT_WORK_TREE is not set to an absolute path")
+	}
+	t.Setenv("GIT_WORK_TREE", filepath.Join(outer, "repo"))
 	t.Setenv("GIT_DIR", ".git")
 	locate("a relative GIT_DIR", "repo/env/prod", "GIT_DIR is set to a relative path")
 	t.Setenv("GIT_DIR", "")

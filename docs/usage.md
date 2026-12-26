@@ -725,7 +725,8 @@ provider.
   directory, or clone the repository of the submodule by itself. It also stops if git takes
   the directory, or one above it in the checkout, for a repository of its own,
   because it has files such as `HEAD` with `objects` or `refs`: tfbraid uses
-  the repository that the checkout belongs to. The GitHub Action checks the
+  the repository that the checkout belongs to. If you set `GIT_DIR`, set
+  `GIT_WORK_TREE` as well, both to absolute paths. The GitHub Action checks the
   same before it fetches. Links outside
   of the repository, as in the path of a home directory, are fine. In a
   workflow step, give the directory with `-dir` and not with the
@@ -734,7 +735,9 @@ provider.
   and writes the state through the backend that you initialized in the work
   tree. If the block there is not that of the commit `-base` (for `land`
   without `-base`: of the commit that is checked out), it ends with an error
-  before it reads the state. If your job writes the backend into a file that
+  before it reads the state. `land -base` in a checkout with other files than
+  those of that commit does not read the state: it lands, and says in a note
+  that the outputs were not settled. If your job writes the backend into a file that
   git does not track, name that file with `-input` or in `inputs`; `land`
   takes it from what the transaction recorded. If your job fills a placeholder
   into a file that git does track, that does not work, because the block is
