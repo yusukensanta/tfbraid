@@ -7,7 +7,7 @@ This document describes the design, and not all of it is built. As of December
 
 | Part | Sections | Status |
 |---|---|---|
-| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. A null value that reads back as an empty collection repeats the plan and is not called drift (seen with the AWS provider, on an emulator and on a real account). Not built: the cache of the base plan. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. Not followed: the `depends_on` of a module call |
+| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. A null value that reads back as an empty collection repeats the plan and is not called drift (seen with the AWS provider, on an emulator and on a real account). The base plan is not cached, on purpose. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. Not followed: the `depends_on` of a module call |
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. The digest covers what the plan writes, the tree of the head commit, what the filters of git made of its files, and what init fetched for it; an apply with a digest takes the head only as the full ID of a commit. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. `land` asks git whether that commit has the change, and refuses if it certainly has not. Not built: a fetch inside tfbraid. A plan or apply of a head that the base has already asks the log and then the plan of the base, and answers `MERGED_NOT_APPLIED` where the state lacks what the base branch says (13.1). Strict mode needs format 4 of the registry |
 | Coordinator | 13.6 | SQLite and S3 are built. A coordinator is for one state: the lineage is compared. Commands that only read leave it as it is. S3 keeps an index of the history. GCS, Azure Blob, and Postgres are not |
 | Private workspace, journal, commit, landing | 3.4, 13.7 | Built. An object that a plan moves, by a `moved` block or by `count` or `for_each` put on or taken off, is committed under both addresses, a move alone too; a landing whose outputs read a resource with a pending move stops with an error of the engine (`-skip-outputs`). A checkout is refused before init for a name that a private workspace makes itself, for an override file that sets a backend, for a root module behind a link or in a submodule, for one that git takes for a repository of its own, and for a change of the backend block; the backend is checked after init. `land` asks git whether the base branch has the change, and refuses a transaction that is PARTIAL. Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Providers that only the state needs are installed for a plan, and a change is refused that would destroy with a provider whose settings are gone. The filters of git are applied, Git LFS among them; a pointer whose content is not there is refused, but for what `lfs.leave` of the base branch names, and outputs are not settled in a work tree that has one |
@@ -846,8 +846,9 @@ merged and in no resource.
   as before the merge, unless the base is refused for a landing (above).
 
 **Writes.**
-1. In a private workspace, plan base and head with `-refresh=false`. The base
-   plan is cached by commit and log position and shared by all PRs.
+1. In a private workspace, plan base and head with `-refresh=false`, side by
+   side. The base plan is made anew each time. Below: "No cache of the base
+   plan".
 2. Δ = head changes that differ from the base plan's change at that address,
    and those that both plans show alike but whose result this change can
    alter. Below: "Alike in both plans".
@@ -865,6 +866,24 @@ merged and in no resource.
    downstream resource may now change too. Below: "The repeat of step 5".
 6. A resource whose block changed but whose plan is a no-op also joins W. Its
    definition differs, so another transaction's view of it is out of date.
+
+**No cache of the base plan.** An earlier version of this design had the base
+plan cached by commit and log position and shared by all pull requests. It is
+not built, for two reasons.
+- *It saves little.* Base and head are planned side by side and end at nearly
+  the same time, and the plan of step 3, which refreshes, cannot be cached.
+  Without the calls for the base a plan took 1 to 2 seconds less of about 20 on
+  four processors, and 3 to 8 of 22 to 32 on two
+  (docs/validation/2026-12-assumptions.md, "A cache of the base plan").
+- *No key is complete.* Beside the commit and the state, a plan depends on what
+  is not known before it is made: data sources, external programs, files
+  outside git, the account and region of the provider, and version ranges of
+  modules. A hit would be a guess, and a wrong base plan changes Δ.
+
+It would also be a store of plans, which have the values of every attribute,
+that jobs of pull requests read and must not be able to fill (13.2, 13.10).
+What does help is a cache of the providers and more processors
+(docs/usage.md).
 
 **Alike in both plans.** Two changes of one address are the same when their
 actions, planned values, the marks of what is not known yet, the paths that
