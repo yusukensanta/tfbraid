@@ -2844,19 +2844,64 @@ the engine runs, with an error that names the variable and the option.
 - `-backend-config` for an `init` and `-state` for an `import` make the engine
   keep the state of a private workspace in another file than the one that
   tfbraid filled with the snapshot and reads afterwards (13.7).
-- The value is split at white space. Quotes and a backslash in front of an
-  option do not hide it: the engines split the value as a shell does and
-  remove them. A word that is not an option is not checked. It is the value of
+- For this check, the value is split at white space. Quotes and a backslash in
+  front of an option do not hide it: the engines split the value as a shell does
+  and remove them. A word that is not an option is not checked. It is the value of
   the option before it; if it is not, the engine refuses it, or ignores it for
-  a command that only reads.
+  a command that only reads. A dash after white space inside quotes counts as an
+  option, too, and is refused, on the safe side. The error names an option only
+  if it is one of those that the engines have. Any other word can be a part of a
+  value.
 - On Windows the name of a variable is found in any case, so the names are
   compared without regard to case everywhere.
 - The engines take an option only for the commands that have it. `version`,
   which is the first command of every run, has none of the allowed ones but
   `-no-color` and, from Terraform 1.17 and OpenTofu 1.12, `-compact-warnings`.
   So `-var-file` in `TF_CLI_ARGS` fails there, with the message of the engine;
-  it belongs in `TF_CLI_ARGS_plan` and the like. tfbraid does not look at which
+  it belongs in `TF_CLI_ARGS_plan`. tfbraid does not look at which
   command has which option: that differs between versions.
+
+*The values of a plan are the values of every reading.* An engine adds
+`TF_CLI_ARGS_plan` to a plan and to nothing else. But tfbraid reads real objects
+with two more commands, `apply -refresh-only` and `import`: in a plan that is
+repeated, in recover, and in reconcile. If the region of a provider comes from a
+variable, and these take its default, they look in another place, find nothing,
+and a live object leaves the state. So tfbraid passes `-var` and `-var-file` of
+`TF_CLI_ARGS_plan` on to these two, and nothing else of it.
+- *Never to the apply of a saved plan*, which has its values in the plan.
+  Terraform 1.6.6 and OpenTofu 1.6.3 refuse the options there; Terraform 1.17.3
+  and OpenTofu 1.13.11 take them.
+- *How.* In `TF_CLI_ARGS_apply` or `TF_CLI_ARGS_import` of that one process, in
+  front of what the user has there. Not as arguments: a value can be a secret, and
+  every user of a machine can list the arguments of its processes. tfbraid writes no
+  value into a log line, an error, a report, or the coordinator.
+- *The order is kept*, since the later of two options counts. An option that is
+  there twice, word for word, is passed once, in its last place.
+- *Paths* are passed as they are written. The engine takes a relative one from the
+  directory that it runs in, which is the root module of the private workspace, for
+  a plan as for the others. So the file is that of the commit that is planned or
+  recovered, or an input (`-input`), and never one that lies in the work tree only.
+  An absolute path is the same file for all. Only what settles outputs (13.7) plans in
+  the directory of the user, and reads nothing real.
+- *Options that contradict each other* are refused, before the first command of the
+  engine and so before anything is reserved: where `TF_CLI_ARGS_apply` or
+  `TF_CLI_ARGS_import` has `-var` or `-var-file` and not the same as
+  `TF_CLI_ARGS_plan`, in the same order. Nothing would say then with which values an
+  object is to be read. That holds if the plan has none, too. The options are
+  compared as text: `./a.tfvars` is not `a.tfvars`. The same options in all of them
+  are fine, and are not passed twice.
+- *Quotes.* The value is taken apart as the engines do it, with single and double
+  quotes and backslashes, and nothing expanded; what is passed on is written in
+  single quotes. The library of the engines for that (`go-shellwords`) is not the
+  same in all of them: `\n` outside of single quotes is an `n` for Terraform 1.6.6
+  and a line break for OpenTofu 1.13.11, some drop an empty word, and all of them
+  leave out, without a word, what follows a semicolon that is not in quotes. Where one
+  of the three variables has `-var` or `-var-file`, a value of any of them that they do
+  not all read alike is refused, with an error that says how to write it.
+- *Limits.* `init` gets none of these values, although OpenTofu can use a variable in
+  the source of a module: it then fails with a message of its own. And the values
+  are those of the run: a recover in an environment with others than the apply had
+  reads with those of its own.
 
 ### 13.7 Workspace, commit, and landing
 
@@ -4247,8 +4292,8 @@ branch as it is.
   (`credentials = "key.json"`). Where a variable of the root module is read, its
   value in the files of values that the engine reads, the last one that has it:
   `terraform.tfvars`, `*.auto.tfvars`, their JSON forms, and those that
-  `-var-file` names in `TF_CLI_ARGS_plan`, `TF_CLI_ARGS_apply`, and
-  `TF_CLI_ARGS_import`. A text in the value, in a list or an object as well, can
+  `-var-file` names in `TF_CLI_ARGS_plan`, which every reading gets (13.6,
+  "Options from the environment"). A text in the value, in a list or an object as well, can
   name a file like any other. The rest of such a file does not count,
   unless it cannot be parsed.
 - *What counts as other settings.* Any difference in that. Which argument says
@@ -4262,10 +4307,9 @@ branch as it is.
   and its like outside the path of a function that reads a file; the function of a
   provider; a file that is not a regular one, is larger than 4 MiB, or is reached
   by a link out of the checkout, none of which is read; a `-var-file` with an
-  absolute path or in quotes, and files that a plan, an apply, and an import are
-  not all given alike, since each of them reads objects
-  ([#155](https://github.com/yusukensanta/tfbraid/issues/155)); a value given with
-  `-var`, where a variable of the root module is read; a file in JSON syntax in a
+  absolute path, or with one that leaves the checkout; a variable of the root module
+  that gets its value with `-var`, whatever the files say, because that value is of
+  this run and the log does not have the one of an earlier run; a file in JSON syntax in a
   module on the way; two local names of a module for one source;
   an earlier configuration of which the log does not have the commits, or that
   cannot be checked out or initialized; a run of recover with other inputs
@@ -4286,7 +4330,8 @@ branch as it is.
   it differs: the credentials and the environment of the job (`AWS_PROFILE`,
   `AWS_REGION`, `TF_VAR_...`), a file outside the repository that a provider
   reads by itself, the content of an input (`-input`), of which the log has the
-  path alone, and a file that a template reads in turn. A recover with the
+  path alone, that an earlier run was given another `-var-file`, of which the log
+  has nothing, and a file that a template reads in turn. A recover with the
   credentials of another account takes out what that account does not have.
   - A file of the checkout that a provider reads by itself counts only if one
     constant text is its whole path. A path that is put together from a variable

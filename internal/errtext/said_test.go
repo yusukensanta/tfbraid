@@ -205,6 +205,8 @@ var said = []group{
 		`cmd/tfbraid: rest[maxArgs]`,
 		`internal/engine.checkArgs: name`,
 		`internal/engine.checkArgs: option`,
+		`internal/engine.planValues: name`,
+		`internal/engine.planValues: planArgs`,
 		`internal/engine.Open: found`,
 		`internal/tx.lossOf: a`,
 		`internal/tx.readKept: file`,

@@ -92,7 +92,8 @@ func (d *Dir) Warning(warn func(string)) *Dir {
 // version managers choose the version by directory. Variables in env, written
 // as NAME=value, are added to the environment of every command. Open fails, as
 // every command after it would, if the environment gives the engine options
-// that tfbraid does not allow: see checkArgs.
+// that tfbraid does not allow, or that contradict each other: see checkArgs and
+// planValues.
 func Open(ctx context.Context, binary, path string, env ...string) (*Dir, error) {
 	found, err := Find(binary)
 	if err != nil {
@@ -315,7 +316,8 @@ func (d *Dir) Apply(ctx context.Context, plan string, event func(ApplyEvent)) er
 }
 
 // Refresh reads the real objects at the given addresses and writes what it
-// finds to the state. It changes no real object.
+// finds to the state. It changes no real object. It gets the values of variables
+// that the environment gives a plan (planValues).
 func (d *Dir) Refresh(ctx context.Context, targets []string) error {
 	if len(targets) == 0 {
 		return errors.New("refresh: empty list of targets")
@@ -324,7 +326,7 @@ func (d *Dir) Refresh(ctx context.Context, targets []string) error {
 	for _, t := range targets {
 		args = append(args, "-target="+t)
 	}
-	_, err := d.run(ctx, "apply", args...)
+	_, err := d.reading("apply").run(ctx, "apply", args...)
 	return err
 }
 
@@ -335,9 +337,10 @@ var ErrNoObject = errors.New("no real object has this ID")
 // Import adds the real object with the given ID to the state, at an address
 // that the configuration has and the state has not. It changes no real
 // object. If the provider reports that there is no such object, the error is
-// ErrNoObject; any other failure says nothing about whether one exists.
+// ErrNoObject; any other failure says nothing about whether one exists. Like
+// Refresh, it gets the values that a plan gets.
 func (d *Dir) Import(ctx context.Context, address, id string) error {
-	_, err := d.run(ctx, "import", "-input=false", "-no-color", lockTimeout, address, id)
+	_, err := d.reading("import").run(ctx, "import", "-input=false", "-no-color", lockTimeout, address, id)
 	if saysNoObject(err) {
 		return fmt.Errorf("%w: %w", ErrNoObject, err)
 	}
@@ -421,6 +424,9 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 	// Here, and not once in Open: no command may run with options that nobody
 	// looked at, whatever was added to the environment since.
 	if err := checkArgs(cmd.Env); err != nil {
+		return nil, err
+	}
+	if _, err := planValues(cmd.Env); err != nil {
 		return nil, err
 	}
 	var own *group
@@ -606,6 +612,16 @@ var allowedArgs = []string{
 	"compact-warnings", "input", "lock-timeout", "no-color", "parallelism", "var", "var-file",
 }
 
+// knownArgs are options of the engines that are not allowed, by which an error
+// may call them. Any other word can be a part of a secret, as in
+// -var 'password=a -b', and an error does not repeat it.
+var knownArgs = []string{
+	"allow-deferral", "auto-approve", "backend", "backend-config", "backup", "chdir", "config", "consolidate-errors", "consolidate-warnings",
+	"destroy", "detailed-exitcode", "exclude", "exclude-file", "force", "force-copy", "from-module", "generate-config-out", "get",
+	"ignore-remote-version", "json", "json-into", "lock", "lockfile", "migrate-state", "out", "plugin-dir", "reconfigure", "refresh",
+	"refresh-only", "replace", "show-sensitive", "state", "state-out", "target", "target-file", "test-directory", "upgrade",
+}
+
 // checkArgs refuses an environment in which TF_CLI_ARGS, or a variable whose
 // name starts with TF_CLI_ARGS_, holds an option that is not in allowedArgs.
 // The engines add the first to every command and TF_CLI_ARGS_<command> to
@@ -625,9 +641,16 @@ func checkArgs(env []string) error {
 			continue
 		}
 		for _, word := range strings.Fields(value) {
-			if option, isOption := optionOf(word); isOption && !slices.Contains(allowedArgs, option) {
+			option, isOption := optionOf(word)
+			switch {
+			case !isOption || slices.Contains(allowedArgs, option):
+			case slices.Contains(knownArgs, option):
 				return fmt.Errorf("%s contains -%s, which tfbraid does not allow: the environment may only add -%s to the commands of the engine",
 					name, option, strings.Join(allowedArgs, ", -"))
+			default:
+				return fmt.Errorf("%s contains a word with a dash in front that is none of the options that tfbraid allows. It is not shown, because it can be a part of a value: "+
+					"the environment may only add -%s to the commands of the engine, and a value with white space and a dash after it belongs in a file or in TF_VAR_<name>",
+					name, strings.Join(allowedArgs, ", -"))
 			}
 		}
 	}

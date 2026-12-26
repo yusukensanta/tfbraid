@@ -747,19 +747,31 @@ provider.
   an error of its own at any other. `TF_CLI_ARGS` goes to every command, and
   the first one that tfbraid runs is `version`: of the options above, it has
   `-no-color` in every supported version and no other. So an option such as
-  `-var-file` belongs in the variable of each command that it is for, such as
-  `TF_CLI_ARGS_plan`, and not in `TF_CLI_ARGS`.
+  `-var-file` belongs in `TF_CLI_ARGS_plan`, and not in `TF_CLI_ARGS`.
 
-  **Do not give values to `plan` alone.** When tfbraid reads resources again, as
-  `recover` does and a plan that is made twice, the engine runs that as an
-  `apply`, and does not see `TF_CLI_ARGS_plan`. If a region or an account comes
-  from such a file, it then looks with the default of the variable, or stops
-  because there is none. Values that every command reads are safe: `TF_VAR_...`,
-  or a file `*.auto.tfvars`, in the repository or as an `-input`. If you do use
-  `-var-file`, give the same to `apply` (`TF_CLI_ARGS_apply`) and `import`, if
-  your version takes it there: Terraform 1.17.3 and OpenTofu 1.13.11 do, and
-  Terraform 1.6.6 and OpenTofu 1.6.3 refuse it beside a saved plan, so that no
-  apply gets through ([#155](https://github.com/yusukensanta/tfbraid/issues/155)).
+  **Give `-var` and `-var-file` to `plan`, and to nothing else:**
+
+  ```bash
+  export TF_CLI_ARGS_plan='-var-file=envs/prod.tfvars'
+  ```
+
+  tfbraid passes these two on wherever it reads resources again, as `recover` and
+  `reconcile` do and a plan that is made twice, so that it looks in the same region
+  and account. An apply has the values in its plan.
+  - A path is relative to the root module. The file is that of the commit, so it
+    must be in the repository or an `-input`. A file that is only in your work tree
+    is not found, unless you name it with an absolute path.
+  - Take both out of `TF_CLI_ARGS_apply` and `TF_CLI_ARGS_import`. The same options
+    there, in the same order, do no harm to the reading, but Terraform 1.6.6 and
+    OpenTofu 1.6.3 refuse them beside a saved plan, so that no apply gets through.
+    Others than for `plan` are refused by tfbraid before it reserves anything.
+  - Put an option with a space or another special character into single quotes, as
+    in `'-var=name=a b'`. tfbraid refuses a value that the versions of the engines
+    read in different ways, such as one with a `;` outside of quotes, and one with a
+    dash after a space, also in quotes.
+  - Run `recover` and `reconcile` with the same `TF_CLI_ARGS_plan` as the apply. A
+    secret is better in `TF_VAR_<name>`, which every command of the engine reads by
+    itself.
 - **Check out submodules, with their history.** A module in a submodule is
   planned at the commits that the base branch and the pull request record.
   tfbraid reads both from the checkout of the submodule, so run

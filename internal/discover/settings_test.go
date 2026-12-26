@@ -121,7 +121,16 @@ func TestSettingsOfVarFiles(t *testing.T) {
 			}
 		}
 	}
-	if b.UnreadVars = true; true {
+	// A value that is given by itself, whatever the files say. That of another
+	// variable is nothing to the provider.
+	for given, want := range map[string]bool{"r": false, "other": true} {
+		if b.GivenVars = []string{given}; true {
+			if _, all := told(b); all != want {
+				t.Errorf("with a value for %s: %t", given, all)
+			}
+		}
+	}
+	if b.GivenVars, b.UnreadVars = nil, true; true {
 		if _, all := told(b); all {
 			t.Error("a file that nobody can name is told")
 		}
