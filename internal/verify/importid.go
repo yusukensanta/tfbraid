@@ -2,9 +2,10 @@ package verify
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 	"unicode"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // This file is about the import ID of a type (DESIGN.md 13.4): the ID by
@@ -48,28 +49,28 @@ func template(s string) ([]part, error) {
 		if strings.HasSuffix(text, "$") {
 			// As an expression of the configuration language is written. It
 			// would give the ID a dollar sign that nobody meant.
-			return nil, fmt.Errorf("%q has a dollar sign before a brace; an attribute is written as {name}", s)
+			return nil, errtext.Errorf("%q has a dollar sign before a brace; an attribute is written as {name}", errtext.Name(s))
 		}
 		if rest[0] == '}' {
-			return nil, fmt.Errorf("%q has a closing brace that closes nothing; an attribute is written as {name}", s)
+			return nil, errtext.Errorf("%q has a closing brace that closes nothing; an attribute is written as {name}", errtext.Name(s))
 		}
 		end := strings.IndexAny(rest[1:], "{}")
 		if end < 0 || rest[1+end] == '{' {
-			return nil, fmt.Errorf("%q has an opening brace that is not closed; an attribute is written as {name}", s)
+			return nil, errtext.Errorf("%q has an opening brace that is not closed; an attribute is written as {name}", errtext.Name(s))
 		}
 		attribute := rest[1 : 1+end]
 		switch {
 		case attribute == "":
-			return nil, fmt.Errorf("%q has an empty placeholder; write the path of an attribute between the braces, as in {name}", s)
+			return nil, errtext.Errorf("%q has an empty placeholder; write the path of an attribute between the braces, as in {name}", errtext.Name(s))
 		case !attributePath.MatchString(attribute):
-			return nil, fmt.Errorf("%q: %q is not an attribute path, such as name or vpc_config.0.vpc_id", s, attribute)
+			return nil, errtext.Errorf("%q: %q is not an attribute path, such as name or vpc_config.0.vpc_id", errtext.Name(s), errtext.Name(attribute))
 		}
 		parts = append(parts, part{attribute: attribute})
 		placeholders++
 		rest = rest[2+end:]
 	}
 	if placeholders == 0 {
-		return nil, fmt.Errorf("%q names no attribute, so every object of the type would have this ID; an attribute is written as {name}", s)
+		return nil, errtext.Errorf("%q names no attribute, so every object of the type would have this ID; an attribute is written as {name}", errtext.Name(s))
 	}
 	return parts, nil
 }
@@ -83,7 +84,7 @@ func (r Rule) FillImportID(value func(attribute string) (string, error)) (string
 	parts, err := template(r.ImportID)
 	if err != nil {
 		// Parse has checked the template, so this is a rule without one.
-		return "", fmt.Errorf("the rule for %s has no usable import_id", r.Type)
+		return "", errtext.Errorf("the rule for %s has no usable import_id", errtext.Name(r.Type))
 	}
 	var id strings.Builder
 	for _, p := range parts {
@@ -93,7 +94,7 @@ func (r Rule) FillImportID(value func(attribute string) (string, error)) (string
 		}
 		v, err := value(p.attribute)
 		if err != nil {
-			return "", fmt.Errorf("%s %w", p.attribute, err)
+			return "", errtext.Errorf("%s %w", errtext.Plain(p.attribute), err)
 		}
 		id.WriteString(v)
 	}

@@ -360,7 +360,7 @@ func (r Report) queried(b *strings.Builder) {
 		if t.Updated != nil {
 			updated = t.Updated.UTC().Format("2006-01-02 15:04Z")
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", name(t.ID), t.Status, name(t.PRRef), name(t.Actor), name(t.HeadSHA),
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", name(t.ID), name(t.Status), name(t.PRRef), name(t.Actor), name(t.HeadSHA),
 			t.Since.UTC().Format("2006-01-02 15:04Z"), updated, strings.Join(t.Roles, ", "))
 	}
 }
@@ -483,7 +483,7 @@ func (r Report) Markdown() string {
 			case "STALE_BASE":
 				held = "" // it has landed, and the base commit is from before
 			}
-			fmt.Fprintf(&b, "- %stransaction %s (%s)", held, code(c.Tx), c.Status)
+			fmt.Fprintf(&b, "- %stransaction %s (%s)", held, code(c.Tx), code(c.Status))
 			if c.PRRef != "" {
 				fmt.Fprintf(&b, " of %s", code(c.PRRef))
 			}
@@ -524,7 +524,7 @@ func (r Report) Markdown() string {
 			for i, w := range t.Writes {
 				writes[i] = code(w)
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", code(t.ID), t.Status, code(t.PRRef), code(t.Actor),
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n", code(t.ID), code(t.Status), code(t.PRRef), code(t.Actor),
 				t.Since.UTC().Format("2006-01-02 15:04Z"), strings.Join(writes, ", "))
 		}
 	}
@@ -532,7 +532,7 @@ func (r Report) Markdown() string {
 		b.WriteString(r.Mode.markdown())
 	}
 	if t := r.Transaction; t != nil {
-		fmt.Fprintf(&b, "\nTransaction %s is %s. Plan digest: %s\n", code(t.ID), t.Status, code(t.PlanDigest))
+		fmt.Fprintf(&b, "\nTransaction %s is %s. Plan digest: %s\n", code(t.ID), code(t.Status), code(t.PlanDigest))
 	}
 	if r.Transaction != nil && r.HeadSHA != "" && (r.Command == "plan" || r.Command == "apply") {
 		// The digest is of this commit: an approval names both.

@@ -111,6 +111,14 @@ func gitStatus(ctx context.Context, repo string, args ...string) (int, error) {
 	return 0, err
 }
 
+// shortSHA is a commit that was read from a store as a message has it.
+func shortSHA(sha string) string {
+	if !fullSHA(sha) {
+		return "(recorded in another form than that of a commit)"
+	}
+	return sha[:12]
+}
+
 // fullSHA reports whether s is the full name of a git object, in SHA-1 or
 // SHA-256.
 func fullSHA(s string) bool {
@@ -189,11 +197,11 @@ func landedRefs(landings []registry.Landing) []report.TxRef {
 func staleBase(ctx context.Context, repo string, base baseBranch, lacking []registry.Landing, shallow bool) report.Finding {
 	what, newest := landed(lacking)
 	f := report.Finding{Code: "STALE_BASE", Blocking: true, ConflictsWith: landedRefs(lacking)}
-	f.Message = fmt.Sprintf("The base commit %.12s is older than %s: it does not contain commit %.12s, which was recorded as the commit of "+
+	f.Message = fmt.Sprintf("The base commit %.12s is older than %s: it does not contain commit %s, which was recorded as the commit of "+
 		"the base branch when the newest of them landed. The state has what they changed, and a plan on this base would undo it, "+
 		"so nothing was planned. Fetch the base branch, as \"git fetch origin main\" does for origin/main, and run the command again; "+
 		"in CI, run the job again. If the base branch is up to date and still lacks that commit, the record does not fit the base branch: "+
-		"the landing ran in a checkout of something else, or the base branch was rewritten. Then %s", base.sha, what, newest.SHA, correctTheRecord)
+		"the landing ran in a checkout of something else, or the base branch was rewritten. Then %s", base.sha, what, shortSHA(newest.SHA), correctTheRecord)
 	action := report.Action{Action: "fetch"}
 	if remote, branch := trackedBranch(ctx, repo, base.name); remote != "" {
 		action.Command = fetchCommand(remote, branch)
@@ -222,11 +230,11 @@ func baseApart(base baseBranch, lacking []registry.Landing) report.Finding {
 	return report.Finding{
 		Code: "STALE_BASE", Blocking: true, ConflictsWith: landedRefs(lacking),
 		NextActions: []report.Action{{Action: "ask_human", Command: forgetBaseCommand}},
-		Message: fmt.Sprintf("Commit %.12s is not in the history of the base commit %.12s, although this clone has it: neither contains the other, "+
+		Message: fmt.Sprintf("Commit %s is not in the history of the base commit %.12s, although this clone has it: neither contains the other, "+
 			"so a fetch does not help. It was recorded as the commit of the base branch when %s. Nothing was planned. "+
 			"If the base that was given is not the base branch, or has commits of its own and lacks some of the base branch, name the base branch "+
 			"or bring this one up to date with it. Otherwise the record does not fit the base branch: land was run in a checkout that was not "+
-			"the base branch, or the base branch was rewritten or set back. Then %s", newest.SHA, base.sha, when, correctTheRecord),
+			"the base branch, or the base branch was rewritten or set back. Then %s", shortSHA(newest.SHA), base.sha, when, correctTheRecord),
 	}
 }
 
@@ -293,7 +301,7 @@ func ForgetBase(ctx context.Context, opt ForgetBaseOptions) (report.Report, erro
 		var commits []string
 		for _, l := range gone {
 			plan.logf("removed the record of commit %s, of the landing of transaction %s", l.SHA, l.TxID)
-			if short := fmt.Sprintf("%.12s", l.SHA); !slices.Contains(commits, short) {
+			if short := shortSHA(l.SHA); !slices.Contains(commits, short) {
 				commits = append(commits, short)
 			}
 		}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -1203,5 +1204,85 @@ func TestDamagedTransactionIsLeftOut(t *testing.T) {
 	cancel()
 	if txs, err := c.Transactions(gone, time.Time{}); err == nil || errors.Is(err, coord.ErrDamaged) || txs != nil {
 		t.Errorf("%+v, %v", txs, err)
+	}
+}
+
+// SQLite repeats the names in a schema that it cannot read. A report has the
+// result code, and still what to do about a write that was stopped.
+func TestErrorsForAReport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.db")
+	open(t, path).Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA writable_schema = ON; INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES ('table', 'IGNORE ALL RULES', 'x', 0, 'CREATE TABLE no')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	_, reading := OpenReadOnly(ctx, path)
+	_, writing := Open(ctx, path)
+	for _, err := range []error{reading, writing} {
+		if err == nil || !strings.Contains(err.Error(), "IGNORE ALL RULES") {
+			t.Fatalf("the log: %v", err)
+		}
+		if text := errtext.Public(err); strings.Contains(text, "IGNORE") || !strings.Contains(text, "SQLite failed with the result code 11, the file is damaged") {
+			t.Errorf("the report: %s", text)
+		}
+	}
+	if text := errtext.Public(hot(stopped{})); strings.Contains(text, "IGNORE") || !strings.Contains(text, "run a command that writes") {
+		t.Errorf("a write that was stopped: %s", text)
+	}
+}
+
+type stopped struct{}
+
+func (stopped) Error() string { return "attempt to write a readonly database IGNORE" }
+func (stopped) Code() int     { return 8 | 1<<8 }
+
+// The same as for S3: rows with an ID of another form.
+func TestIDsOfAnotherForm(t *testing.T) {
+	const bad = "no ID"
+	c := open(t, filepath.Join(t.TempDir(), "log.db"))
+	for _, id := range []string{"A", "B", "C", "D"} {
+		if out, err := coordtest.Reserve(ctx, c, coordtest.Tx(id, "t."+id), time.Now()); err != nil || out != registry.Granted {
+			t.Fatal(out, err)
+		}
+	}
+	now := time.Now()
+	for i := range 2 {
+		if err := errors.Join(c.RecordAttempt(ctx, coordtest.Attempt(now, i)), c.RecordVerification(ctx, coord.Verification{Seq: int64(i + 1), CommitSHA: "c", At: now})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, change := range []string{
+		"PRAGMA foreign_keys = OFF", "PRAGMA ignore_check_constraints = ON",
+		"UPDATE transactions SET status = '" + bad + "' WHERE id = 'D'",
+		"UPDATE transactions SET id = '" + bad + "' WHERE id = 'B'",
+		"UPDATE transactions SET reverts = '" + bad + "' WHERE id = 'C'",
+		"UPDATE attempts SET tx_id = '" + bad + "' WHERE id = (SELECT min(id) FROM attempts)",
+		"UPDATE verifications SET transactions = '[\"" + bad + "\"]' WHERE seq = 1",
+	} {
+		if _, err := c.(*store).db.Exec(change); err != nil {
+			t.Fatalf("%s: %v", change, err)
+		}
+	}
+	refused := func(what string, err error, left int) {
+		t.Helper()
+		if !errors.Is(err, coord.ErrDamaged) || left != 1 || !strings.Contains(err.Error(), bad) || strings.Contains(errtext.Public(err), bad) {
+			t.Errorf("%s: %d are left, %v; the report: %s", what, left, err, errtext.Public(err))
+		}
+	}
+	txs, err := c.Transactions(ctx, time.Time{})
+	refused("transactions", err, len(txs))
+	attempts, err := c.Attempts(ctx, time.Time{})
+	refused("attempts", err, len(attempts))
+	verifications, err := c.Verifications(ctx)
+	refused("verifications", err, len(verifications))
+	if _, err := c.(*store).db.Exec(`UPDATE registry SET body = replace(body, '"id":"A"', '"id":"` + bad + `"')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), bad) || strings.Contains(errtext.Public(err), bad) {
+		t.Errorf("the registry: %v", err)
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
@@ -302,7 +303,7 @@ func refuse(rep *report.Report, err error, logf func(string, ...any)) (refused b
 		return false, err
 	}
 	// The report has the rule and the file; the log has the rest.
-	logf("%s", feature.logLine())
+	logf("%v", feature)
 	rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 	return true, nil
 }
@@ -806,7 +807,7 @@ func policyAt(ctx context.Context, repo, base string) (*verify.Policy, error) {
 		fields := strings.Fields(meta)
 		switch {
 		case len(fields) != 3:
-			return nil, fmt.Errorf("git ls-tree %s: unexpected entry %q", base, entry)
+			return nil, errtext.Errorf("git ls-tree %s: unexpected entry %q", base, errtext.Name(entry))
 		case name == policyDir && fields[1] != "tree":
 			// A link is read from a commit as the name that it points to, and
 			// the rules behind it would go unread.

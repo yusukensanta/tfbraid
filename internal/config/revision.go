@@ -29,6 +29,10 @@ func ResolveCommit(ctx context.Context, dir, rev string) (string, error) {
 		return "", err
 	}
 	id, err := git(ctx, dir, "rev-parse", "--verify", rev+"^{commit}")
+	if err != nil && !errors.Is(err, ErrNoRepository) {
+		return "", fmt.Errorf("git cannot take %q for one commit of this clone: it is not there, it is no commit, or a short ID fits more than one object. "+
+			"Name the commit by its whole ID, and fetch it if the clone may lack it: %w", rev, err)
+	}
 	return strings.TrimSuffix(id, "\n"), err
 }
 

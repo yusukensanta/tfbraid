@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"path"
 	"strings"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // ErrNoRepository says that a directory is in no git repository, or in one
@@ -88,7 +90,7 @@ func (c *Commit) files(ctx context.Context, at string, want func(name string) bo
 		// A link would be read from the commit as the name it points to, and
 		// by the engine as the content at that name.
 		if mode := fields[0]; mode != "100644" && mode != "100755" {
-			return nil, fmt.Errorf("%s is not a regular file", name)
+			return nil, errtext.Errorf("%s is not a regular file", errtext.Name(name))
 		}
 		content, err := git(ctx, c.dir, "cat-file", "blob", fields[2])
 		if err != nil {
@@ -110,7 +112,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	case err != nil && strings.Contains(msg, "not a git repository"):
 		return "", ErrNoRepository
 	case err != nil:
-		return "", fmt.Errorf("git %s: %w: %s", args[0], err, msg)
+		return "", errtext.Errorf("git %s: %w: %s", args[0], err, errtext.Printed(msg))
 	}
 	return string(out), nil
 }

@@ -11,6 +11,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/json"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 var (
@@ -59,16 +61,16 @@ func Derive(files map[string][]byte, dir, workspace string) (string, error) {
 			file, diags = hclsyntax.ParseConfig(files[name], name, hcl.InitialPos)
 		}
 		if diags.HasErrors() {
-			return "", fmt.Errorf("%s does not parse: %s", name, diags[0].Summary)
+			return "", errtext.Errorf("%s does not parse: %s", errtext.Name(name), diags[0].Summary)
 		}
 		root, _, diags := file.Body.PartialContent(rootSchema)
 		if diags.HasErrors() {
-			return "", fmt.Errorf("%s: %s", name, diags[0].Summary)
+			return "", errtext.Errorf("%s: %s", errtext.Name(name), diags[0].Summary)
 		}
 		for _, terraform := range root.Blocks {
 			content, _, diags := terraform.Body.PartialContent(terraformSchema)
 			if diags.HasErrors() {
-				return "", fmt.Errorf("%s: %s", name, diags[0].Summary)
+				return "", errtext.Errorf("%s: %s", errtext.Name(name), diags[0].Summary)
 			}
 			for _, b := range content.Blocks {
 				if b.Type == "cloud" {
@@ -82,15 +84,15 @@ func Derive(files map[string][]byte, dir, workspace string) (string, error) {
 	case len(backends) > 1:
 		// The engines take one, or let an override file replace it. Which one
 		// wins also depends on the engine: OpenTofu prefers a .tofu file.
-		return "", fmt.Errorf("the root module has more than one backend block (%s and %s)",
-			backends[0].DefRange.Filename, backends[1].DefRange.Filename)
+		return "", errtext.Errorf("the root module has more than one backend block (%s and %s)",
+			errtext.Name(backends[0].DefRange.Filename), errtext.Name(backends[1].DefRange.Filename))
 	case len(backends) == 0:
 		return local(dir, workspace)
 	}
 	b := backends[0]
 	attrs, _, diags := b.Body.PartialContent(backendSchema)
 	if diags.HasErrors() {
-		return "", fmt.Errorf("%s: %s", b.DefRange.Filename, diags[0].Summary)
+		return "", errtext.Errorf("%s: %s", errtext.Name(b.DefRange.Filename), diags[0].Summary)
 	}
 	switch kind := b.Labels[0]; kind {
 	case "local":
@@ -124,7 +126,7 @@ func Derive(files map[string][]byte, dir, workspace string) (string, error) {
 		}
 		return "s3://" + bucket + "/tfbraid/v1/" + key + "/workspaces/" + workspace, nil
 	default:
-		return "", fmt.Errorf("tfbraid has no coordinator for the backend %q", kind)
+		return "", errtext.Errorf("tfbraid has no coordinator for the backend %q", errtext.Name(kind))
 	}
 }
 

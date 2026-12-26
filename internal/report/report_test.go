@@ -381,7 +381,7 @@ func TestMarkdown(t *testing.T) {
 		"| update | `aws_sqs_queue.jobs` | `tags` | this change | reversible |",
 		"| delete | `aws_x.y[\"a¦b' <!-- x -->\"]` |  | the real resource differs from the state | lossy |",
 		"**Blocked: WRITE_WRITE.** Another transaction changes the same resource.",
-		"- held by transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (APPLYING) of `o/r#41`",
+		"- held by transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (`APPLYING`) of `o/r#41`",
 		"What can be done: split, or wait.",
 	} {
 		if !strings.Contains(got, want) {
@@ -417,7 +417,7 @@ func TestMarkdown(t *testing.T) {
 		t.Error(got)
 	}
 	st.Transactions = []TxInfo{{ID: "T1", Status: "COMMITTED", PRRef: "o/r#1", Actor: "agent:x", Since: now, Writes: []string{"a.b"}}}
-	if got := st.Markdown(); !strings.Contains(got, "| `T1` | COMMITTED | `o/r#1` | `agent:x` | 2026-12-22 18:00Z | `a.b` |") {
+	if got := st.Markdown(); !strings.Contains(got, "| `T1` | `COMMITTED` | `o/r#1` | `agent:x` | 2026-12-22 18:00Z | `a.b` |") {
 		t.Error(got)
 	}
 	doc, _ := json.Marshal(st)
@@ -431,8 +431,8 @@ func TestMarkdown(t *testing.T) {
 		"**Difference: CONFIG_DRIFT.** They differ.\n- `aws_sqs_queue.jobs`\n- likely cause: transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` of `o/r#41`\n",
 		"- likely cause: a change that no transaction made\n\nWhat can be done: repair config, or apply base.",
 		"**Note: STATE_DRIFT.** Repaired.\n- `aws_x.y`\n- cause not known\n",
-		"- held by transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (COMMITTED)\n",
-		"Transaction `01KD4N0A7T2M9Q4R6S8V0W1X3Y` is LANDED.",
+		"- held by transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (`COMMITTED`)\n",
+		"Transaction `01KD4N0A7T2M9Q4R6S8V0W1X3Y` is `LANDED`.",
 	} {
 		if !strings.Contains(rec, want) {
 			t.Errorf("missing %q in:\n%s", want, rec)
@@ -457,7 +457,7 @@ func TestMarkdown(t *testing.T) {
 		"**Difference: CONFIG_DRIFT.** They differ.",
 		"**Note: CONFIG_DRIFT.** Applied.",
 		"**Blocked: PLAN_CHANGED.** Planned.\n\nWhat can be done: reapprove.",
-		"Transaction `01KD4N7C3W5X8Y0Z2A4B6D8F9G` is PLANNED.",
+		"Transaction `01KD4N7C3W5X8Y0Z2A4B6D8F9G` is `PLANNED`.",
 	} {
 		if !strings.Contains(fixed, want) {
 			t.Errorf("missing %q in:\n%s", want, fixed)
@@ -471,7 +471,7 @@ func TestMarkdown(t *testing.T) {
 		"The base branch without its change is commit `0b7d3e1f5a9c8b2d4e6f7a8b9c0d1e2f3a4b5c6d`.",
 		"**Note: NOT_RESTORED.** Not as before.\n- `aws_sns_topic.alerts`\n",
 		"**Note: CONFIG_DRIFT.** The base branch needs the commit.\n- `aws_sns_topic.alerts`\n\nWhat can be done: repair config.",
-		"Transaction `01KD4N7C3W5X8Y0Z2A4B6D8F9G` is COMMITTED.",
+		"Transaction `01KD4N7C3W5X8Y0Z2A4B6D8F9G` is `COMMITTED`.",
 	} {
 		if !strings.Contains(back, want) {
 			t.Errorf("missing %q in:\n%s", want, back)
@@ -483,7 +483,7 @@ func TestMarkdown(t *testing.T) {
 	refused := refusedRollback().Markdown()
 	for _, want := range []string{
 		"### tfbraid rollback: blocked\n\n\nRollback of transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S`.\n",
-		"**Blocked: DEPENDENT_TX.** Later transactions depend on it.\n- `aws_sqs_queue.jobs`\n- transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (LANDED) of `o/r#42`\n\nWhat can be done: rollback.",
+		"**Blocked: DEPENDENT_TX.** Later transactions depend on it.\n- `aws_sqs_queue.jobs`\n- transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (`LANDED`) of `o/r#42`\n\nWhat can be done: rollback.",
 		"**Blocked: NOT_REVERSIBLE.** It loses something.\n- `aws_x.y`\n\nWhat can be done: ask human.",
 		// The files of a conflict are data, and cannot act as Markdown.
 		"**Blocked: MERGE_CONFLICT.** It cannot be taken out.\n- `env/prod/a¦b'.tf`\n",
@@ -499,20 +499,20 @@ func TestMarkdown(t *testing.T) {
 	// anything, and nothing was planned.
 	stale := staleBase().Markdown()
 	if want := "### tfbraid apply: blocked\n\n\n**Blocked: STALE_BASE.** The base commit is older.\n" +
-		"- transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (LANDED) of `o/r#41`\n- transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (LANDED)\n\nWhat can be done: fetch.\n"; !strings.Contains(stale, want) {
+		"- transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (`LANDED`) of `o/r#41`\n- transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (`LANDED`)\n\nWhat can be done: fetch.\n"; !strings.Contains(stale, want) {
 		t.Errorf("missing %q in:\n%s", want, stale)
 	}
 	// A record that does not fit the base is for a person, and the message
 	// says what the person does.
 	if want := "\n**Blocked: STALE_BASE.** The record does not fit: land again, or \"tfbraid recover -forget-base\".\n" +
-		"- transaction `01KD4N0A7T2M9Q4R6S8V0W1X3Y` (LANDED) of `o/r#43`\n\nWhat can be done: ask human.\n"; !strings.HasSuffix(stale, want) {
+		"- transaction `01KD4N0A7T2M9Q4R6S8V0W1X3Y` (`LANDED`) of `o/r#43`\n\nWhat can be done: ask human.\n"; !strings.HasSuffix(stale, want) {
 		t.Errorf("missing %q in:\n%s", want, stale)
 	}
 	if strings.Contains(stale, "held by") || strings.Contains(stale, "No changes to apply") {
 		t.Error(stale)
 	}
 	// What recover -forget-base removed is a note.
-	if got, want := forgotBase().Markdown(), "### tfbraid recover: ok\n\n\n**Note: STALE_BASE.** The records were removed.\n- transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (LANDED) of `o/r#41`\n"; !strings.HasSuffix(got, want) {
+	if got, want := forgotBase().Markdown(), "### tfbraid recover: ok\n\n\n**Note: STALE_BASE.** The records were removed.\n- transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (`LANDED`) of `o/r#41`\n"; !strings.HasSuffix(got, want) {
 		t.Errorf("missing %q in:\n%s", want, got)
 	}
 	// A pull request that is merged and not known to be applied: the apply
@@ -526,8 +526,8 @@ func TestMarkdown(t *testing.T) {
 	}
 	// And while a transaction of the pull request holds what is missing.
 	if got, want := mergedInFlight().Markdown(), "**Blocked: MERGED_NOT_APPLIED.** Its transaction has not committed.\n- `aws_sqs_queue.jobs`\n"+
-		"- held by transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (APPLYING) of `o/r#41`\n\nWhat can be done: wait.\n"; !strings.Contains(got, want) ||
-		!strings.HasSuffix(got, "- held by transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (QUARANTINED) of `o/r#41`\n\nWhat can be done: recover.\n") {
+		"- held by transaction `01KD4M2Y1F5G8H0J3K6M9P2R4S` (`APPLYING`) of `o/r#41`\n\nWhat can be done: wait.\n"; !strings.Contains(got, want) ||
+		!strings.HasSuffix(got, "- held by transaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` (`QUARANTINED`) of `o/r#41`\n\nWhat can be done: recover.\n") {
 		t.Errorf("missing %q in:\n%s", want, got)
 	}
 	took := New("rollback", now)
@@ -619,7 +619,7 @@ func TestMarkdownOfAPlanToApprove(t *testing.T) {
 		t.Errorf("%v\n%s", err, doc)
 	}
 	md := r.Markdown()
-	want := "\nTransaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` is PLANNED. Plan digest: `" + r.Transaction.PlanDigest + "`\n" +
+	want := "\nTransaction `01KD4M5Z8Q0V6T3N2B7C9XHJRW` is `PLANNED`. Plan digest: `" + r.Transaction.PlanDigest + "`\n" +
 		"\nCommit of the change: `c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70`\n" +
 		"\nAn approval is of this plan and this commit together. With the other options of the plan, such as `-base` and `-pr`, this applies them and nothing else:\n" +
 		"\n```\ntfbraid apply -head c4e6a8b0d2f41638507a9c1e3f5b7d9f1a3c5e70 -digest " + r.Transaction.PlanDigest + "\n```\n"

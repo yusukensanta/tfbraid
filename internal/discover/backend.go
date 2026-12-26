@@ -17,6 +17,8 @@ import (
 	hcljson "github.com/hashicorp/hcl/v2/json"
 	"github.com/zclconf/go-cty/cty"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // The blocks that say where the state of a root module is kept.
@@ -66,6 +68,11 @@ type UnreadableBackend struct{ File, Detail string }
 
 func (u *UnreadableBackend) Error() string {
 	return fmt.Sprintf("where the state is kept cannot be read from %q: %s", u.File, u.Detail)
+}
+
+// Brief is the text for a report.
+func (u *UnreadableBackend) Brief() string {
+	return "where the state is kept cannot be read from a file " + errtext.Named
 }
 
 // Backends returns the backend, cloud, and state_store blocks of the root

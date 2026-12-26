@@ -136,12 +136,12 @@ mkdir .tfbraid && echo 'no: such field' > .tfbraid/config.yaml
 		}
 	})
 	t.Run("a link in place of the file", func(t *testing.T) {
-		if _, _, err := Load(ctx, repo, "linked"); err == nil || !strings.Contains(err.Error(), "config.yaml is not a regular file") {
+		if _, _, err := Load(ctx, repo, "linked"); err == nil || !strings.Contains(err.Error(), `"config.yaml" is not a regular file`) {
 			t.Errorf("Load: %v", err)
 		}
 	})
 	t.Run("a directory in place of the file", func(t *testing.T) {
-		if _, _, err := Load(ctx, repo, "directory"); err == nil || !strings.Contains(err.Error(), "config.yaml is not a regular file") {
+		if _, _, err := Load(ctx, repo, "directory"); err == nil || !strings.Contains(err.Error(), `"config.yaml" is not a regular file`) {
 			t.Errorf("Load: %v", err)
 		}
 	})
@@ -153,7 +153,7 @@ git add -A && git commit -q -m links`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := commit.Coordinator(ctx, DefaultWorkspace); err == nil || !strings.Contains(err.Error(), "linked.tf is not a regular file") {
+		if got, err := commit.Coordinator(ctx, DefaultWorkspace); err == nil || !strings.Contains(err.Error(), `"linked.tf" is not a regular file`) {
 			t.Errorf("Coordinator = %q, %v", got, err)
 		}
 	})

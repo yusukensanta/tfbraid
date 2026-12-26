@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 )
 
@@ -73,7 +74,7 @@ func (reg Registry) Mode() (Mode, error) {
 	}
 	for _, c := range reg.ModeChanges {
 		if c.To != Aggressive && c.To != Strict {
-			return "", fmt.Errorf("the stored mode cannot be read: %q is not one of %s, %s", c.To, Aggressive, Strict)
+			return "", errtext.Errorf("the stored mode cannot be read: %q is not one of %s, %s", errtext.Name(c.To), Aggressive, Strict)
 		}
 	}
 	if n == 0 {
@@ -101,7 +102,7 @@ func SwitchMode(reg Registry, change ModeChange) (Registry, error) {
 	case err != nil:
 		return reg, err
 	case change.To != Aggressive && change.To != Strict:
-		return reg, fmt.Errorf("unknown mode %q", change.To)
+		return reg, errtext.Errorf("unknown mode %q", errtext.Name(change.To))
 	case change.To == now:
 		return reg, fmt.Errorf("the mode is %s already", now)
 	case !slices.Contains(ActorKinds, change.Actor.Kind) || change.Actor.Name == "":
