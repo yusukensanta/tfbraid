@@ -3,6 +3,7 @@
 package tx
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,5 +71,73 @@ func TestTheStateOfAPlanIsReadInItsOwnPlace(t *testing.T) {
 	}
 	if data, err := readState(root, statePath(root, workspace)); err == nil {
 		t.Errorf("read %q through a directory that is a link", data)
+	}
+}
+
+// Recover writes the private state again after an engine ran there. A link
+// that was left under the name goes, and what it leads to stays as it is.
+func TestTheStateOfARecoverIsWrittenInItsOwnPlace(t *testing.T) {
+	for _, workspace := range []string{"default", "w"} {
+		for name, data := range map[string][]byte{"a state": []byte("{}"), "none": nil} {
+			root, elsewhere := t.TempDir(), filepath.Join(t.TempDir(), "of the job")
+			at := statePath(root, workspace)
+			if err := errors.Join(os.WriteFile(elsewhere, []byte("mine"), 0o600), os.MkdirAll(filepath.Dir(at), 0o700), os.Symlink(elsewhere, at)); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if data == nil {
+				err = removeState(root, workspace)
+			} else {
+				err = replaceState(root, workspace, data)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if have, err := os.ReadFile(elsewhere); err != nil || string(have) != "mine" {
+				t.Errorf("%s, %s: the file of the job has %q, %v", workspace, name, have, err)
+			}
+			info, err := os.Lstat(at)
+			if data == nil && !errors.Is(err, os.ErrNotExist) || data != nil && (err != nil || !info.Mode().IsRegular()) {
+				t.Errorf("%s, %s: under the name is %v, %v", workspace, name, info, err)
+			}
+		}
+	}
+}
+
+// The same from end to end: after each import, the state is a link to a file
+// of the job that holds what the engine wrote. Recover does not take the
+// object, wants to write the state from before, and must neither write through
+// the link nor take a state that it cannot read for an empty one.
+func TestRecoverWritesThroughNoLink(t *testing.T) {
+	for name, swap := range map[string]string{
+		"a link":  `mv terraform.tfstate "$ELSEWHERE"; ln -s "$ELSEWHERE" terraform.tfstate`,
+		"no file": `mv terraform.tfstate "$ELSEWHERE"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newSettingsFixture(t, stubUS, map[string]string{policyFile: importsChecked + "[name]\n"})
+			f.branch("other", map[string]string{"q.tf": stubObject("q", inUS)})
+			f.c = &lossy{Coordinator: f.c, lost: []string{"stub_object.q"}}
+			id := f.dies(f.options("other"))
+			p.will("us", "named")
+			elsewhere := filepath.Join(t.TempDir(), "state")
+			script := "#!/bin/sh\nELSEWHERE='" + elsewhere + "'\n'" + f.bin + "' \"$@\" || exit\nif [ \"$1\" = import ]; then\n  " + swap + "\n  cp \"$ELSEWHERE\" \"$ELSEWHERE.was\"\nfi\n"
+			f.bin = filepath.Join(t.TempDir(), "engine")
+			if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			before := f.raw()
+			_, err := f.recover(id, 24*time.Hour)
+			if err == nil || !strings.Contains(err.Error(), "read the private state") {
+				t.Errorf("recover: %v", err)
+			}
+			if f.raw() != before {
+				t.Errorf("the shared state was written: %s", f.raw())
+			}
+			now, err1 := os.ReadFile(elsewhere)
+			was, err2 := os.ReadFile(elsewhere + ".was")
+			if err := errors.Join(err1, err2); err != nil || string(now) != string(was) {
+				t.Errorf("the file of the job was written: %v\n%s", err, now)
+			}
+		})
 	}
 }

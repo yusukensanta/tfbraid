@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1023,8 +1024,16 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, convertedChange("the transaction is taken over, and a module of the change cannot be used. "+soFar, tx.ID, err)
 	}
 	stateFile := statePath(root, workspace)
+	// unread is the first reason why the private state could not be read. It
+	// is not there if the shared state is empty and nothing was made. Anything
+	// else must not pass for a state without objects, which would take their
+	// entries out of the shared one.
+	var unread error
 	ours := func() []byte {
-		data, _ := readState(root, stateFile)
+		data, err := readState(root, stateFile)
+		if err != nil && unread == nil && (len(snapshot) > 0 || !errors.Is(err, fs.ErrNotExist)) {
+			unread = err
+		}
 		return data
 	}
 
@@ -1165,9 +1174,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	})
 	look.set = func(data []byte) error {
 		if len(data) == 0 {
-			return os.Remove(stateFile)
+			return removeState(root, workspace)
 		}
-		return os.WriteFile(stateFile, data, 0o600)
+		return replaceState(root, workspace, data)
 	}
 	plans := 0
 	look.without = func(address string) (*tfjson.Plan, error) {
@@ -1325,7 +1334,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 
 	// 3. Commit what is known now, as an apply does. What is in doubt and has
 	// an object in the state stays as the state has it.
-	after, err := state.Addresses(ours())
+	private := ours()
+	if unread != nil {
+		return rep, fmt.Errorf("read the private state: %w", unread)
+	}
+	after, err := state.Addresses(private)
 	if err != nil {
 		return rep, err
 	}
@@ -1348,13 +1361,13 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	}
 	touched = slices.DeleteFunc(touched, func(a string) bool { _, held := asFound[a]; return held || slices.Contains(cameFrom, a) })
 	if len(touched) > 0 {
-		if err := commit(ctx, shared, tmp, snapshot, ours(), touched); err != nil {
+		if err := commit(ctx, shared, tmp, snapshot, private, touched); err != nil {
 			rep.Findings = append(rep.Findings, foreignWrite(err, report.Action{Action: "ask_human", Command: []string{"tfbraid", "recover", "-show", tx.ID}})...)
 			return rep, fmt.Errorf("commit the recovered state: %w", err)
 		}
 	}
 	crash("recover:committed")
-	committed := ours()
+	committed := private
 
 	// 4. What is left of the change? The plan of its own writes says so.
 	check, planErr := planAndShow(ctx, head, filepath.Join(tmp, "check.plan"), engine.PlanOptions{Targets: written})
