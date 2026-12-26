@@ -339,7 +339,8 @@ func TestApplyLeavesAnAttempt(t *testing.T) {
 	if rep := f.apply(opt); rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" || !strings.Contains(f.state(), "e=e1") {
 		t.Errorf("%+v %+v", rep, rep.Findings)
 	}
-	if !strings.Contains(log.all.String(), "warning: this run is missing in the measurements: not reachable") {
+	if !strings.Contains(log.all.String(), "tfbraid: warning: this run is missing in the measurements. Its attempt, of kind change with the outcome committed, could not be recorded: "+
+		"tfbraid export counts one attempt less than there was, and its block rate and conflict rate are computed without this run: not reachable\n") {
 		t.Errorf("no warning: %s", log.all.String())
 	}
 	none("no attempt can be stored")
