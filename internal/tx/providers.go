@@ -303,6 +303,24 @@ func configured(module *tfjson.ConfigModule, address string) (*tfjson.ConfigReso
 	return nil, nil
 }
 
+// otherProvider reports whether the configuration of a plan may have another
+// provider for a resource than the state names (made). A module that takes its
+// provider from above can have an entry of its own without settings, which does
+// not say from where: that counts as another. A resource that the
+// configuration does not have is asked with the provider of the state.
+func otherProvider(plan *tfjson.Plan, address string, made state.Provider, tofu bool) (bool, error) {
+	resource, err := configured(plan.Config.RootModule, address)
+	if err != nil || resource == nil {
+		return false, err
+	}
+	c := plan.Config.ProviderConfigs[resource.ProviderConfigKey]
+	if c == nil || c.ModuleAddress != "" && !hasSettings(c) {
+		return !builtIn(made.Source), nil
+	}
+	source := inRegistry(made.Source, tofu, func(name string) bool { return c.FullName == name })
+	return c.FullName != source || c.Alias != made.Alias || c.ModuleAddress != made.Module, nil
+}
+
 func hasSettings(c *tfjson.ProviderConfig) bool { return c != nil && len(c.Expressions) > 0 }
 
 // settingless returns those of the addresses at which the head plan destroys

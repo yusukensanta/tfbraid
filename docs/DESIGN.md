@@ -4088,8 +4088,13 @@ change moves and that the state still has under its old address (above,
 "Moves"); imports each object whose creation ended; and commits
 the result like an apply, except at an address that it leaves in doubt while
 the object that the state has there still exists: there it writes nothing
-("The state decides first", below). A creation without a recorded end that
-recover
+("The state decides first", below). Nor does it write where reading again
+finds no object, the last attempt had not begun, and the change gives the
+resource another provider than the state names, such as another alias: that one
+can look in another region, and the entry is all that is known of an object
+that may be alive. It stays, and a note `DRIFT_IN_RANGE` names the address. A
+provider that a module takes from above without the plan saying from where
+counts as another. A creation without a recorded end that recover
 cannot settle, a planned creation without any event in a journal that is not
 known to be complete, or an import that the provider refuses, is IN_DOUBT: the
 transaction stays QUARANTINED and a person decides. Otherwise it becomes
