@@ -624,12 +624,18 @@ func TestAnotherProviderBesideADeposedObject(t *testing.T) {
 // The settings of the provider that a call passes go with the resource, below a
 // module that does not name the provider. Those of the default are not its own.
 func TestAnotherProviderThatLosesItsSettingsBelowASilentModule(t *testing.T) {
+	deep := func(input string) string {
+		return pluginTF + "resource \"terraform_data\" \"t\" { input = " + input + " }\n" + stubObject("deep", "  lifecycle { replace_triggered_by = [terraform_data.t] }\n")
+	}
 	f, p := newAliasFixture(t, map[string]string{"p.tf": moduleM("  providers = { stub = stub.us }\n"), "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n",
-		"m/n/n.tf": "module \"o\" { source = \"./o\" }\n", "m/n/o/o.tf": pluginTF + stubObject("deep", "")})
-	f.branch("both", map[string]string{"m/n/o/o.tf": pluginTF, "a_stub.tf": stubRegion + stubEU + "provider \"stub\" { alias = \"us\" }\n"})
-	rep := f.apply(f.options("both"))
-	if fd := finding(rep, "UNSUPPORTED"); rep.Result != report.Unsupported || len(fd.Addresses) != 1 || len(p.objects("deep")) != 1 {
-		t.Errorf("%+v %+v", rep, rep.Findings)
+		"m/n/n.tf": "module \"o\" { source = \"./o\" }\n", "m/n/o/o.tf": deep("1")})
+	const without = stubRegion + stubEU + "provider \"stub\" { alias = \"us\" }\n"
+	for name, inner := range map[string]string{"destroyed": pluginTF, "replaced": deep("2")} {
+		f.branch(name, map[string]string{"m/n/o/o.tf": inner, "a_stub.tf": without})
+		rep := f.apply(f.options(name))
+		if fd := finding(rep, "UNSUPPORTED"); rep.Result != report.Unsupported || len(fd.Addresses) != 1 || len(p.objects("deep")) != 1 {
+			t.Errorf("%s: %+v %+v", name, rep, rep.Findings)
+		}
 	}
 }
 
