@@ -79,7 +79,7 @@ times but no name, address, or ID.`, stdout, stderr)
 		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {
 			return "", err
 		}
-		store, err := c.coordinator(ctx, true, true)
+		store, err := c.coordinator(ctx, true)
 		if err != nil {
 			return "", err
 		}

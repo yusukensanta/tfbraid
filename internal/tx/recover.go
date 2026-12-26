@@ -363,12 +363,24 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	}
 	var tx registry.Tx
 	// A dead process is only noticed when its lease is looked at.
-	_, err = coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+	expire := func(reg registry.Registry) (registry.Registry, error) {
 		reg = registry.Expire(reg, now)
 		var err error
 		tx, err = find(reg, opt.TxID, "")
 		return reg, err
-	})
+	}
+	if opt.Show {
+		// Showing only reads (DESIGN.md 13.6): a lease that has run out is
+		// told as the next command that writes will record it.
+		var reg registry.Registry
+		if reg, _, err = c.Load(ctx); err == nil {
+			_, err = expire(reg)
+		} else {
+			err = fmt.Errorf("load registry: %w", err)
+		}
+	} else {
+		_, err = coord.Update(ctx, c, expire)
+	}
 	if errors.Is(err, registry.ErrNotFound) {
 		// The registry forgets only what has ended: say that it has.
 		tx, err = findAnywhere(ctx, c, registry.Registry{}, opt.TxID)

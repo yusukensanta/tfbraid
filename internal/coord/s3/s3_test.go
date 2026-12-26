@@ -571,9 +571,11 @@ func TestDeletedRegistryIsAnError(t *testing.T) {
 
 func TestReadOnly(t *testing.T) {
 	f, client := newFake(t)
-	ro, err := OpenReadOnly(client, "bucket", prefix)
-	if err != nil {
-		t.Fatal(err)
+	// Nothing was ever written: the opening says so, and returns a
+	// coordinator that reads as empty, for a plan.
+	ro, err := OpenForPlan(ctx, client, "bucket", prefix)
+	if !errors.Is(err, coord.ErrNoLog) || ro == nil || !strings.Contains(err.Error(), "s3://bucket/"+prefix) {
+		t.Fatalf("a place without a log: %v, %v", ro, err)
 	}
 	reg, v, err := ro.Load(ctx)
 	if err != nil || len(reg.Txs) != 0 || reg.Version != registry.FormatVersion {
@@ -591,6 +593,15 @@ func TestReadOnly(t *testing.T) {
 		t.Errorf("DigestKey without the right to write: %v", err)
 	}
 	f.denyWrites = false
+	// Only a plan creates the key: another command that reads does not try.
+	other, err := OpenReadOnly(ctx, client, "bucket", prefix)
+	if !errors.Is(err, coord.ErrNoLog) {
+		t.Fatal(err)
+	}
+	asked := f.count("")
+	if _, err := other.DigestKey(ctx); !errors.Is(err, coord.ErrReadOnly) || f.count("") != asked {
+		t.Errorf("DigestKey for a command that is no plan: %v, %d writes", err, f.count("")-asked)
+	}
 	// One that may creates the key, so that the first plan has a digest.
 	key, err := ro.DigestKey(ctx)
 	if err != nil || len(key) != 32 {
@@ -654,6 +665,72 @@ func TestReadOnly(t *testing.T) {
 	if got, err := ro.Transactions(ctx, t0); err != nil || len(got) != 1 {
 		t.Errorf("Transactions: %+v, %v", got, err)
 	}
+}
+
+// A command that only reads tells a place where nothing was ever written
+// from one that lost its registry, by what the store has, and sends no write
+// to find out.
+func TestReadOnlyTellsWhatIsMissing(t *testing.T) {
+	f, client := newFake(t)
+	// writer does what a command that writes does. Between two of them, the
+	// store is asked for no write, and would refuse one.
+	puts := 0
+	writer := func(do func()) {
+		t.Helper()
+		if got := f.count(""); got != puts {
+			t.Errorf("reading sent %d writes", got-puts)
+		}
+		f.denyWrites = false
+		do()
+		f.denyWrites, puts = true, f.count("")
+	}
+	writer(func() {})
+	if c, err := OpenReadOnly(ctx, client, "bucket", prefix); !errors.Is(err, coord.ErrNoLog) || c == nil {
+		t.Errorf("never written: %v, %v", c, err)
+	}
+	// A place that only has the digest key of an earlier plan has no log.
+	f.objects[prefix+"/digest-key.json"] = []byte(`{"Key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`)
+	if _, err := OpenReadOnly(ctx, client, "bucket", prefix); !errors.Is(err, coord.ErrNoLog) {
+		t.Errorf("only a digest key: %v", err)
+	}
+	writer(func() { reserve(t, open(t, client), "A") })
+	ro, err := OpenReadOnly(ctx, client, "bucket", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg, _, err := ro.Load(ctx); err != nil || len(reg.Txs) != 1 {
+		t.Errorf("Load: %+v, %v", reg, err)
+	}
+	// The registry is gone and the probe says that it was there: the
+	// reservations went with it, and reading that as empty would say that
+	// nothing is in the way.
+	delete(f.objects, prefix+"/registry.json")
+	if c, err := OpenReadOnly(ctx, client, "bucket", prefix); err == nil || c != nil || errors.Is(err, coord.ErrNoLog) || !strings.Contains(err.Error(), "registry.json was deleted") {
+		t.Errorf("deleted registry: %v, %v", c, err)
+	}
+	// Also for a coordinator that was opened while it was there.
+	if _, _, err := ro.Load(ctx); err == nil || !strings.Contains(err.Error(), "registry.json was deleted") {
+		t.Errorf("Load after the registry was deleted: %v", err)
+	}
+	if _, err := ro.Transactions(ctx, time.Time{}); err == nil {
+		t.Error("Transactions after the registry was deleted succeeded")
+	}
+	// A registry that is there without the probe is a log: the probe is
+	// written after it.
+	delete(f.objects, prefix+"/probe.json")
+	writer(func() { reserve(t, open(t, client), "B") })
+	delete(f.objects, prefix+"/probe.json")
+	if _, err := OpenReadOnly(ctx, client, "bucket", prefix); err != nil {
+		t.Errorf("a registry without a probe: %v", err)
+	}
+	// What cannot be told is an error, not a place without a log.
+	if c, err := OpenReadOnly(ctx, client, "missing", prefix); err == nil || c != nil || errors.Is(err, coord.ErrNoLog) || !strings.Contains(err.Error(), "NoSuchBucket") {
+		t.Errorf("missing bucket: %v, %v", c, err)
+	}
+	if _, err := OpenReadOnly(ctx, client, "bucket", "/"); err == nil || errors.Is(err, coord.ErrNoLog) {
+		t.Errorf("empty prefix: %v", err)
+	}
+	writer(func() {})
 }
 
 func TestOpenErrors(t *testing.T) {
