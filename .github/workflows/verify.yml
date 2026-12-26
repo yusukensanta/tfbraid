@@ -312,7 +312,7 @@ jobs:
           git commit -q -a -m change
           go version > "$RUNNER_TEMP/go-before"
       - id: plan
-        uses: yusukensanta/tfbraid@70d362c8ca4896f38433af83c2746f4b50b03aa2 # v0.2.6
+        uses: yusukensanta/tfbraid@2d019f89529fd8916810cb781adb5bfd9ccd4272 # v0.2.7
         with:
           command: plan
           working-directory: ${{ runner.temp }}/demo
@@ -325,7 +325,7 @@ jobs:
         run: |
           set -x
           test "$PLAN" = "ok 0"
-          test "$("$RUNNER_TEMP/tfbraid-bin/tfbraid" version)" = "tfbraid v0.2.6"
+          test "$("$RUNNER_TEMP/tfbraid-bin/tfbraid" version)" = "tfbraid v0.2.7"
           test "$(go version)" = "$(cat "$RUNNER_TEMP/go-before")"
 
   # The Terraform behaviours the design relies on: 1.6 and the three newest

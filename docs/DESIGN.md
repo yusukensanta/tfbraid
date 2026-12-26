@@ -2009,7 +2009,7 @@ a rule, the type of a `same_as`, or the `as` of an entry of `touches`. Such an
 ID is that of a cloud object, and a person needs it to act. For every other
 type the key reads `real:<scope>/<type>/hmac:<16 hexadecimal digits>`: a
 digest of the whole key, keyed with the digest key of the coordinator (13.10),
-so that nobody can test a guess, and the same for the same object in every
+so that nobody who only reads reports can test a guess, and the same for the same object in every
 report of that coordinator, so that a conflict can be matched. Where there is
 no key, as without a coordinator or with a role that may not create one, it
 reads `real:<scope>/<type>/(withheld)`. Keys of other forms hold no value and
@@ -2018,7 +2018,14 @@ that every report has, a `cfg:` key names a symbol or a file. A reason of a
 claim has addresses and names of attributes. One function does it
 (`verify.Shown`), called where the keys get into a report. A repository that
 wants the IDs of a further type in reports names the type in
-`.tfbraid/policy.yaml` of the base branch.
+`.tfbraid/policy.yaml` of the base branch; a rule for another purpose, such as
+a rollback class, does the same. The log of `recover` follows the same rule:
+where it has to tell a person which object it could not settle, it has the ID
+of a type that a rule names, and for any other the command that prints it
+(`tfbraid show -object-ids`). Left: whoever can have a change planned against
+the state can test a guess, with an `import` block for the guessed ID whose key
+is compared with that of another report. A short ID can be searched for that
+way; code that is planned can mostly read the state in any case.
 
 **Layer 1, predict (required).** For each write, `real:` keys (13.2) are made
 from the planned values and the rule of the type (13.4). The policy is the
@@ -2670,6 +2677,19 @@ commit decides where both lead.
     runs in for the top, the root module would be the top directory of the
     commit, and a base without any of its resources is a plan to delete them.
     `GIT_WORK_TREE` alone has to name the same top.
+- Whether the root module is in a submodule is not left to the answer of git
+  alone (`--show-superproject-working-tree`). Git runs a command in the
+  directory above the submodule for it. If that fails, as where a commit put
+  the files of a repository there, it says that there is nothing around. It
+  says the same of a submodule that an earlier checkout left: git does not
+  remove its work tree, writes the files of the next commit beside its `.git`,
+  and `git clean -ffdx` keeps it if files are tracked there. So every
+  repository above is looked at, and not only the nearest, which can itself
+  be one that was left. The root module is refused if the git directory of
+  its repository is in the `modules` of one of them, or if one of them tracks
+  anything at the top of that repository or below. A clone in a directory of
+  another repository that has nothing there, and a linked work tree, are
+  fine. If a repository above cannot be read, that is an error.
 - These checks come before any setting, commit, or tracked file is read, in
   every command. The script of the action fetches the base branch before it
   starts tfbraid, and makes the same checks before that, links and submodules
@@ -2678,6 +2698,16 @@ commit decides where both lead.
 - The way on is the directory of the root module itself, or a clone of its own
   for a repository that is a submodule elsewhere. Submodules below the root
   module's repository, for modules, are not concerned.
+
+**Which commit a name stands for.** Every name of a commit goes through one
+function (`config.ResolveCommit`). Git takes a short name for a tag before a
+branch, and for both before a remote-tracking branch, and only warns: with a
+tag `origin/main` in the clone, `origin/main` is the tag, and whoever may push
+a tag would choose the base commit and the settings. So a name that fits refs
+on different commits is refused, as is one that can only be another ref than it
+says: `origin/x` where the clone has the remote `origin`, no such branch of it,
+and a tag of that name. The error says how to name the ref in full. The action
+passes a branch of `origin` on as `refs/remotes/origin/...`, which it fetched.
 
 **The backend of a change and of the work tree.** The shared state is read and
 written through the backend that was initialized in the work tree, and the
@@ -4798,7 +4828,7 @@ Limits of the rates:
 | A change points the shared state at another backend: in a checkout of the change that is initialized there, tfbraid would plan against and write a state that the coordinator does not belong to | A change whose root module has another `backend`, `cloud`, or `state_store` block than its base is refused before a state is read, by content, with what OpenTofu makes an argument of; and the work tree must have the blocks of the commit that the command works with (13.7, "The backend of a change and of the work tree"). Whatever a path or a block says, the state must have the lineage that the transactions of the coordinator have (13.7, "One state for one coordinator"), and the root module must be the directory that was named (13.7, "Which root module"). Left: `-backend-config` and variables that the job gives to init, which are in no block, above all from a file of the checkout; a change that adds the root module, which has no base; a coordinator without a transaction that has a lineage, as before the second apply, and a copy of the state, which has the same lineage: there the comparison of the blocks stands alone; a landing or a recover without `-base` in a checkout of another branch or of an old commit; code of the change that rewrites the work tree and its `.terraform` while it is planned |
 | A change makes tfbraid or the engine write outside the private workspace: a link under the name of the state leaves a copy of the state where it points | The names that a private workspace makes itself are refused in a commit, as file, directory, or link; the root module must not be reached through a link; tfbraid creates its files as new ones through a handle that cannot leave the root module (13.7). Left: code of a commit that runs can write wherever the user of the job can; names that a file system folds otherwise than by case |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
-| Secrets in log or reports | No attributes stored; paths and keyed digests only. The IDs of objects are stored, and for some types the ID is itself a secret value: whoever reads the coordinator reads it. What leaves for people writes an ID of a `real:` key as it is only for a type that a rule of the policy names, and a keyed digest otherwise (13.5); `tfbraid show` prints the others only with `-object-ids`. What an engine printed is in no report, neither in a message of a finding nor in `error` nor in the comment: an engine prints the output of a provisioner that failed, with whatever it was given, and a comment on a pull request is masked by nobody. A finding says that the apply, the rollback, or a plan of recover failed and at which addresses the engine reported it, and the text of the engine goes to standard error, where the job log is; of an error that ends a command, the report has the command of the engine and how it ended. The IDs and names in `real:` keys of types that a rule names are the exception, and a value that the plan marks sensitive never becomes part of any key (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
+| Secrets in log or reports | No attributes stored; paths and keyed digests only. The IDs of objects are stored, and for some types the ID is itself a secret value: whoever reads the coordinator reads it. What leaves for people writes an ID of a `real:` key as it is only for a type that a rule of the policy names, and a keyed digest otherwise (13.5); `tfbraid show` prints the others only with `-object-ids`. The log of `recover` names an object by the same rule. What an engine printed is in no report, neither in a message of a finding nor in `error` nor in the comment: an engine prints the output of a provisioner that failed, with whatever it was given, and a comment on a pull request is masked by nobody. A finding says that the apply, the rollback, or a plan of recover failed and at which addresses the engine reported it, and the text of the engine goes to standard error, where the job log is; of an error that ends a command, the report has the command of the engine and how it ended. The IDs and names in `real:` keys of types that a rule names are the exception, and a value that the plan marks sensitive never becomes part of any key (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. A private workspace that cannot be deleted is a warning that names it. A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
 | Secrets in a state that is kept when the shared state cannot be written (13.7) | By default no copy is made. One is made only in a directory that the user names, with `-keep-state` or `keep_state`: the place is the user's choice. The file is the whole private state, not encrypted, mode 0600, in a directory made with mode 0700 if it is missing; an encrypted volume is the way to protect it. tfbraid does not encrypt it and uploads it nowhere. `recover -state` removes it when the transaction has ended; a file that is not used that way stays until the user deletes it. The log has keyed digests of it, never its path or content. A place in the work tree, as a relative path is one, must not be reached through a link of the checkout: `apply` and `rollback` refuse it before they plan, and the file is written through a handle that stays in the work tree (13.7). Left: a directory outside the work tree is taken as the user named it |
 | Prompt injection through reports | Agents branch on `code`. Names from the PR (addresses with their instance keys, files, pull requests, actors) and the IDs of objects appear only in data fields, never in a message, and in a `command` only as one argument of an argv; a message is tfbraid's own wording with IDs of transactions and commits. Where recover gives a reason for each address in doubt, the reasons are numbered in the order of the addresses. In the comment every such name is a code span without a backtick in it, and the text of an error is a code block whose fence is longer than any run of backticks in the text: neither can be ended from inside, so nothing of it is markup, a mention, or an image. Left: `reason` of a footprint key and `error` are prose for people that can hold such names. `error` is in the JSON and in the code block. A reason is in the JSON, and the comment has one of them: for a plan that writes no resource and holds the whole state, the reason of `*`, which for a plan that moves objects names the first of them with both of its addresses (13.1), as one code span like every name |
