@@ -40,6 +40,8 @@ type LandOptions struct {
 	Base string
 	// SkipOutputs releases without bringing outputs up to date.
 	SkipOutputs bool
+	// LeaveLFS is PlanOptions.LeaveLFS, for the files of the work tree.
+	LeaveLFS []string
 	// Unfinished lands a PARTIAL transaction as it is, and Unmerged one whose
 	// change the base branch does not have. Each is the word of a person who
 	// knows it: without, the landing is refused (check).
@@ -135,6 +137,11 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		apart, err := opt.apart(ctx, commit)
 		if err == nil && !apart {
 			err = opt.settle(ctx, tx)
+		}
+		var pointer unsupported
+		if errors.As(err, &pointer) && pointer.what == pointerInTree {
+			opt.plan().logf("outputs are left as they are: %s", pointer.logLine())
+			rep.Findings, err = append(rep.Findings, outputsLeft()), nil
 		}
 		if err != nil {
 			return rep, fmt.Errorf("settle outputs (-skip-outputs lands without): %w", err)
@@ -391,6 +398,9 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	if err != nil || len(targets) == 0 {
 		return err
 	}
+	if err := wholeWorkTree(ctx, at.Repo, cfg, opt.LeaveLFS); err != nil {
+		return err
+	}
 	tmp, err := os.MkdirTemp("", "tfbraid-")
 	if err != nil {
 		return err
@@ -418,6 +428,16 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	}
 	logf("bringing outputs up to date")
 	return shared.Apply(ctx, file, nil)
+}
+
+// outputsLeft is the note that outputs were not settled because of a pointer
+// (wholeWorkTree). The log names the file.
+func outputsLeft() report.Finding {
+	return report.Finding{
+		Code: "NOT_SETTLED",
+		Message: "The outputs were not brought up to date: a file of Git LFS is only a pointer in the work tree, " +
+			"and an output could get a value of that. The log of this run names the file. " + pointerInTreeFix,
+	}
 }
 
 // Status lists the transactions that hold or wait for a footprint.

@@ -421,10 +421,11 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	summary.Applied = len(applied)
 	left := filter(differing, func(a string) bool { return !slices.Contains(applied, a) })
 
+	var outputs []report.Finding
 	// Outputs follow, as at a landing: after a repair, and whenever the plan
 	// showed one that is not as the state has it.
 	if !opt.DryRun && (len(repaired)+len(same) > 0 || ended(repair) || outputsDiffer(full)) {
-		opt.settleOutputs(ctx, plan, rep.BaseSHA, compared)
+		outputs = opt.settleOutputs(ctx, plan, rep.BaseSHA, compared)
 	}
 
 	// Who caused what is left, and what was repaired.
@@ -488,7 +489,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	if len(skipped) > 0 {
 		rep.Findings = append(rep.Findings, notSettled(skipped))
 	}
-	rep.Findings = append(rep.Findings, repair.Findings...)
+	rep.Findings = slices.Concat(rep.Findings, outputs, repair.Findings)
 	if len(left) > 0 || opt.DryRun && len(drifted) > 0 {
 		rep.Result = report.NeedsAttention
 	}
@@ -577,19 +578,27 @@ func outputsDiffer(plan *tfjson.Plan) bool {
 //
 // The plan is made in the work tree, as a landing makes it. If that is not at
 // the commit that was compared, nothing is done. A failure is a warning: the
-// run has done what it is for, and the next one sees the outputs again.
-func (opt ReconcileOptions) settleOutputs(ctx context.Context, plan PlanOptions, base string, compared []string) {
+// run has done what it is for, and the next one sees the outputs again. A
+// work tree with a pointer of Git LFS does not pass by itself, so there is a
+// note in the report for it.
+func (opt ReconcileOptions) settleOutputs(ctx context.Context, plan PlanOptions, base string, compared []string) []report.Finding {
 	head, err := git(ctx, opt.Dir, "rev-parse", "--verify", "HEAD^{commit}")
 	if err == nil && head != base {
 		plan.logf("outputs are left as they are: the work tree is not at the commit that was compared (%s)", base)
-		return
+		return nil
 	}
 	if err == nil {
-		err = LandOptions{Dir: opt.Dir, Engine: opt.Engine, Now: opt.Now, Log: opt.Log}.settleOutputs(ctx, compared)
+		err = LandOptions{Dir: opt.Dir, Engine: opt.Engine, LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log}.settleOutputs(ctx, compared)
+	}
+	var pointer unsupported
+	if errors.As(err, &pointer) && pointer.what == pointerInTree {
+		plan.logf("outputs are left as they are: %s", pointer.logLine())
+		return []report.Finding{outputsLeft()}
 	}
 	if err != nil {
 		plan.logf("warning: outputs could not be brought up to date. A plan shows them as changes, and the next run tries again: %v", err)
 	}
+	return nil
 }
 
 // applyBase applies the configuration of the base commit to the addresses

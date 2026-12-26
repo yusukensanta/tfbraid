@@ -1404,7 +1404,10 @@ jobs.
 - **Digests of older versions.** Up to v0.2.4 a digest covered the writes
   alone. Such a digest of a change matches no plan any more: the apply
   answers PLAN_CHANGED and shows the digest to approve. The digest of a repair
-  or a rollback that fetches nothing is the one that those versions made.
+  or a rollback that fetches nothing is the one that those versions made. Up to
+  v0.2.8 a digest did not cover what the filters of git made: where a filter
+  changes a file, or the git configuration writes CR LF, it matches no plan any
+  more.
 - **Limits.**
   - The files that a driver made are those of the checkout, which is the head
     merged into the base. So a change of such a file on the base branch makes
@@ -3260,6 +3263,16 @@ it. Three ways were compared:
 - *A landing, and recover for the backend,* read the backend configuration of a
   commit only (above). There every pointer stays, and nothing is fetched. A backend that is made of the content of such a file differs from that
   of the work tree then, and is refused.
+- *Outputs are settled in the work tree* of the user, by a landing and by
+  reconcile, with its files as they are there. Git calls a work tree clean that
+  has the pointers of Git LFS, because no filter ran when it was made, and an
+  output that reads such a file would get a value of the pointer. So nothing is
+  settled there while a tracked file is a pointer that `lfs.leave` does not
+  name, or the configuration reads one: the outputs are left, with the note
+  `NOT_SETTLED`, and the log names the file. As for a plan, it does not matter
+  whether the configuration reads the file, since a path can be one that only
+  the engine can tell. What another filter would have made is not checked: git
+  has no mark on such a file.
 - *A change of `.gitattributes`* changes files that the difference of the two
   commits does not name. Where one is among the changed files, the checkouts of
   base and head are compared, and each file whose content differs counts as a
@@ -5035,7 +5048,9 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    there, its plan is empty and no transaction lands for it, and the next run
    finds the output behind and brings it up to date. The work tree must be at
    the commit `-base`; if it is not, the outputs are left, with a line in the
-   log. A failure here is a warning, and the next run tries again.
+   log. They are left with the note `NOT_SETTLED` if a file of Git LFS is only
+   a pointer there (13.7, "Filters"). A failure here is a warning, and the
+   next run tries again.
 6. **Attribution**: for each instance with a difference, the likely cause.
    The candidates are the transactions that landed after the last verified
    position and up to S; those that the registry has forgotten (13.2) come from
@@ -5681,7 +5696,8 @@ of the commit that the base branch needs stands in place of the second. With
 the merge: the clone could not tell, `-unmerged` was given, or the base branch
 contains the commit and never had its change in that form. `NOT_SETTLED` from
 `land` is a note, too: the outputs were left, because another commit than the
-recorded one is checked out. `land` also has
+recorded one is checked out, or because a file of Git LFS is only a pointer in
+the work tree; `reconcile` has that second note, too. `land` also has
 `PARTIAL_APPLY`, blocking for a PARTIAL transaction, and as a note with
 `-unfinished`. A report can have both, so that one run says all that is in the
 way.

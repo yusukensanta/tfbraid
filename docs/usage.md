@@ -49,7 +49,8 @@ branch ──plan──▶ review ──apply──▶ merge ──land
 
    The digest is of that commit: it covers what the plan writes, the content
    of the commit, and what `init` fetched for it (the versions of the
-   providers, and the modules that were downloaded). A plan cannot show what
+   providers, and the modules that were downloaded), and what the filters of
+   git made of its files. A plan cannot show what
    a provisioner, an `external` data source, or an action of a provider runs,
    so the content is what an approval is of. Where a change runs such code,
    the plan says so in the note `OPAQUE_EFFECT`, with the resources: read
@@ -114,10 +115,12 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    refused as well. `-auto-approve`, which approves no plan, takes any name.
 
    tfbraid plans again and applies only if the digest is the same. If the
-   pull request, a provider version, or a downloaded module changed since the
-   approval, it is not: the answer is `PLAN_CHANGED`, nothing is applied, and
-   the report shows the plan, the commit, and the digest to approve now. A
-   base branch that moved on does not change the digest. It reserves
+   pull request, a provider version, a downloaded module, or what a filter of
+   git made of a file changed since the approval, it is not: the answer is
+   `PLAN_CHANGED`, nothing is applied, and the report shows the plan, the commit, and the digest to approve now. A
+   base branch that moved on does not change the digest, unless it changed a
+   file that a filter of git makes, such as an encrypted one: see
+   [Rules to keep](#rules-to-keep). It reserves
    what the change writes and reads, applies in a private copy, and merges only
    what it wrote into the shared state, with what its plan read again of data
    sources. `-wait` queues instead of giving up. An apply that is still
@@ -150,8 +153,9 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    checkout has to be the base branch and nothing else. Where it cannot be,
    name the commit with `-base`, after a fetch:
    `tfbraid land -base origin/main -pr owner/repo#12`. If the files that are
-   checked out are not those of that commit, the outputs are not brought up to
-   date: a note `NOT_SETTLED` says so, and `tfbraid reconcile` does it. A
+   checked out are not those of that commit, or a file of Git LFS is only a
+   pointer there, the outputs are not brought up to date: a note `NOT_SETTLED`
+   says so, and `tfbraid reconcile` does it, in a checkout that has the files. A
    landing that recorded
    the wrong commit is put right by running `land` for the transaction again:
    see [a base branch that is behind](#a-base-branch-that-is-behind).
@@ -455,6 +459,18 @@ log says so. If you ever put an older `registry.json` back, take the field
 and the history then lacks transactions without a word. The next command that
 reads the history and may write puts it right. An older `registry.json` also
 has the older mode: look at `tfbraid mode` afterwards.
+
+Upgrading from v0.2.8 or older, if the repository uses Git LFS or another
+filter of git: files are now planned as a `git checkout` gives them. A
+repository with a file in Git LFS needs `git lfs install` and credentials for
+the LFS server in every job that plans, applies, rolls back, recovers, or
+reconciles, or `lfs: leave` for the files that Terraform never needs. Without,
+these commands answer `UNSUPPORTED`, also where an older version did not mind.
+Merge `lfs: leave` only when all jobs have this version: an older one refuses
+the setting. A digest that an older version made of files that a filter
+changes, or with a git configuration that writes CR LF, matches no more: the
+apply answers `PLAN_CHANGED` and shows the digest to approve. See
+[Rules to keep](#rules-to-keep).
 
 Upgrading from v0.2.8 or older, if you use `-keep-state`: `recover` now writes
 in the journal who ran it, and `recover -state` of an older version then refuses
@@ -772,7 +788,14 @@ provider.
   - "The content of a file of Git LFS is not what its pointer in the commit
     says": the copy in the clone was damaged or replaced. `git lfs fsck` finds
     it; a fresh clone has it right.
-  - `land` fetches nothing.
+  - `land` and `reconcile` bring outputs up to date in your work tree, with its
+    files as they are there. If a file of Git LFS is only a pointer in it, and
+    `lfs: leave` does not name it, they leave the outputs as they are, because
+    one could get a value made from the pointer. A note `NOT_SETTLED` says so,
+    and the log names the file. Clone with the content for these two:
+    `lfs: true` for `actions/checkout`, or `git lfs pull` before the command.
+    What another filter makes is not checked there, so a file that is encrypted
+    in git has to be decrypted in the work tree of these jobs, too.
 - **Give a job only what the pull request may have.** Planning runs code
   from the pull request, and so does applying. Whatever the job holds, that
   code can take: the cloud credentials, a token, the files of the runner. So
@@ -2788,7 +2811,11 @@ longer keeps a copy of what the comment said for that time (see
 With `persist-credentials: false` the checkout leaves no token in the clone.
 On a private repository the action then cannot fetch the base branch: it
 prints a warning and goes on, and tfbraid answers `STALE_BASE` if the base is
-behind; run the job again. Without that line the token of the checkout stays
+behind; run the job again. Files in Git LFS cannot be fetched either, and the
+plan of a repository that has some ends with an error: leave the line out, or
+name them in `lfs: leave` if Terraform never needs them. (`lfs: true` of the
+checkout is not enough: a plan also needs the files as the base branch has
+them.) Without that line the token of the checkout stays
 in the clone, where the code of the pull request can read it; with
 `contents: read` it can read the repository and no more.
 
@@ -3101,7 +3128,7 @@ jobs:
         run: '[[ $NUMBER =~ ^[0-9]+$ ]] || { echo "not the number of a pull request"; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # With its credentials: the action fetches the base branch.
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0 } # with files in Git LFS, also lfs: true
       # ... credentials, setup-terraform ...
       - run: terraform init
       - uses: yusukensanta/tfbraid@<full commit SHA>
@@ -3163,7 +3190,7 @@ jobs:
       # difference: in a shallow clone it cannot tell, and strict mode may not
       # come when it should.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0 } # with files in Git LFS, also lfs: true
       # ... credentials that may read the resources and write the state and
       # the coordinator; setup-terraform ...
       - run: terraform init
