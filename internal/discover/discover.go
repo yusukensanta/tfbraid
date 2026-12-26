@@ -596,6 +596,14 @@ func Footprint(in Input) (Result, error) {
 		slices.Sort(res.Opaque)
 		res.Opaque = slices.Compact(res.Opaque)
 	}
+	// A change of .gitattributes above a changed file changes what a checkout
+	// has there, and neither change names the files of the other. A change that
+	// claims nothing has nothing that another one could spoil.
+	if len(claims) > 0 {
+		for _, c := range attributes(in.ChangedFiles) {
+			claims[claimID{c.Key, c.Mode}] = c
+		}
+	}
 	res.Claims = claims.sorted()
 	return res, nil
 }
@@ -677,6 +685,31 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 	}
 	for _, file := range files {
 		add(footprint.File(file), "file changed")
+	}
+	return out
+}
+
+// attributes returns the claims of a change on .gitattributes files: it writes
+// those that are among its files, and it reads the one in each directory above
+// each file, there or not. If that is very many, it reads all.
+func attributes(files []string) []footprint.Claim {
+	above := map[string]bool{}
+	var out []footprint.Claim
+	for _, file := range files {
+		dir := strings.TrimSuffix(strings.TrimSuffix(file, path.Base(file)), "/")
+		if path.Base(file) == ".gitattributes" {
+			out = append(out, footprint.Claim{Key: footprint.Attributes(dir), Mode: footprint.Write, Reason: "attributes changed"})
+		}
+		for above[dir] = true; dir != ""; above[dir] = true {
+			dir = strings.TrimPrefix(path.Dir("/"+dir), "/")
+		}
+	}
+	const reason = "attributes of a changed file"
+	if len(above) > maxFiles {
+		return append(out, footprint.Claim{Key: footprint.AllAttributes, Mode: footprint.Read, Reason: reason})
+	}
+	for _, dir := range slices.Sorted(maps.Keys(above)) {
+		out = append(out, footprint.Claim{Key: footprint.Attributes(dir), Mode: footprint.Read, Reason: reason})
 	}
 	return out
 }

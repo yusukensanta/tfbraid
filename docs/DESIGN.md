@@ -1048,6 +1048,18 @@ configuration writes every file. A submodule that moves to another commit is
 one changed file, its path, and the key of a path contains every file below it;
 the definitions in the submodule are compared like all others, because both
 checkouts have its files (13.7).
+A change of `.gitattributes` also writes each file whose content in the
+checkouts of base and head differs by it (13.7, "Filters"). And a change that
+claims anything reads the attributes of every directory above each file that it
+changes, there or not (`cfg:attributes["docs/img"]`, and `cfg:attributes` for
+all of them if they are more than 200): another change can put a new file under
+other attributes, and neither would name a file of the other. A change that
+writes a `.gitattributes` writes that key for its directory, one by one also if
+it changes more than 200 files, besides the key of the file. Reads do not
+conflict with each other, so changes that leave the attributes alone go on as
+before. While a release without this key runs beside this one, a conflict of a
+change of the attributes with a change that the older one plans or applies is
+not seen if neither names a file of the other.
 
 **Whole-state changes.** These get the exclusive key `*`:
 `moved` blocks (while one is pending, unrelated targeted plans fail **[A9]**),
@@ -1103,7 +1115,7 @@ A footprint is a set of (key, mode) pairs:
 | Key | Names | Example |
 |---|---|---|
 | `addr:` | instance, optionally `#attribute` for reads | `addr:module.net.aws_subnet.a["x"]#id` |
-| `cfg:` | configuration symbol, with module path | `cfg:local.tags`, `cfg:file:templates/app.tpl` |
+| `cfg:` | configuration symbol, with module path; a file; the `.gitattributes` of a directory, as an index, so that any path is a key that every release can read | `cfg:local.tags`, `cfg:file:templates/app.tpl`, `cfg:attributes["docs/img"]` |
 | `real:` | real object: provider scope, type, ID | `real:aws/aws_security_group/sg-0abc` |
 | `real:opaque` | everything that an apply does and no plan shows (13.4); one fixed key | |
 | `*` | the whole state | |
@@ -1249,7 +1261,7 @@ holds is never taken out.
   schema version is not changed by them.
 
 **Approval.** An approval is of a plan and of the commit that the plan was
-made of. It binds to the plan digest, a SHA-256 over four things:
+made of. It binds to the plan digest, a SHA-256 over five things:
 - **The writes:** sorted addresses, actions, changed paths, and keyed digests
   of planned values.
 - **The moves:** the two addresses of every object that the plan moves
@@ -1263,6 +1275,29 @@ made of. It binds to the plan digest, a SHA-256 over four things:
   what is approved is the content, whatever its history and its messages. And
   it is the tree of the head as it is, not of its merge into the base: the
   base branch is trusted, and an apply is not stopped because it moved on.
+- **What the filters of git made of the files** (13.7, "Filters"). The tree
+  has a pointer where the workspace has a script from Git LFS, and what a
+  filter gives can change while the commit stays the same: by another command
+  in the git configuration, for example. So the digest has the path and the
+  SHA-256 of the content of every file of the checkout, submodules included,
+  that is not as the commit has it and whose content the commit does not fix:
+  what a driver gives, `ident`, `working-tree-encoding`, and a file of Git LFS
+  whose pointer has an extension. This part is keyed, since a filter can
+  decrypt. Two kinds are left out, so that an apply is not stopped when the
+  base branch changes such a file:
+  - a file that differs from its blob in line endings only, LF against CR LF; a
+    CR anywhere else is a difference. A line ending can change what a script
+    does: after a backslash, CR LF does not continue a line. So the digest has
+    the setting in place of the files: which of `core.autocrlf` and `core.eol`
+    of the git configuration makes a checkout write CR LF, for the repository
+    and for its submodules, by the rule of git, and nothing where none does;
+  - a file whose blob is a pointer of Git LFS without extensions, if what was
+    written has the hash and the size of the pointer. tfbraid computes both
+    itself. Content that does not have them ends every command that makes a
+    checkout with an error (13.7, "Filters").
+
+  Where nothing is left there is nothing to add, and the digest is the one
+  that it was before.
 - **What init fetched** for the private workspace of the head (13.7), and no
   commit pins: the address and the version of each provider, as the lock file
   has them after init, and each module that init downloaded, with what the
@@ -1332,6 +1367,20 @@ jobs.
   answers PLAN_CHANGED and shows the digest to approve. The digest of a repair
   or a rollback that fetches nothing is the one that those versions made.
 - **Limits.**
+  - The files that a driver made are those of the checkout, which is the head
+    merged into the base. So a change of such a file on the base branch makes
+    the plan another one, although the base branch is trusted; the log of the
+    apply says so and names the files. A change of a file of Git LFS or of line
+    endings there does not.
+  - A line ending can change what a script does, and two ways to change one are
+    not in the digest: a file of attributes outside of the repository
+    (`core.attributesFile`, `info/attributes`), and `eol=crlf` in a
+    `.gitattributes` that the base branch brings. The log names each file whose
+    line endings were converted.
+  - Repair and rollback bind no files and no setting, as they bind no tree. A
+    file of Git LFS that was replaced in the clone is an error for them as for
+    every command; one whose pointer has an extension cannot be checked, and
+    they do not notice.
   - What init fetched runs for the plan before the digests are compared. If a
     provider has a newer version, or the branch of a module moved, since the
     approval, that provider is started and an `external` program of that
@@ -3018,9 +3067,9 @@ and head, of a retry, a rollback, a repair, recover, and reconcile.
   in the log only.
 
 **Checkout.** The files come from the objects of git, never from the work tree:
-tfbraid reads the tree (`git ls-tree`) and its files (`git cat-file --batch`)
-and writes them itself, so that the private workspace has what an ordinary
-checkout has.
+tfbraid reads the tree (`git ls-tree`), has git give the content of its files
+(`git cat-file --batch --filters`), and writes them itself, so that the private
+workspace has what an ordinary checkout has.
 - Every file of the tree is written, also one marked `export-ignore`, which
   `git archive` would leave out. The executable bit is kept, and a symbolic link
   stays a link.
@@ -3032,15 +3081,155 @@ checkout has.
   and head can record different commits: the work tree needs both.
 - No entry of a tree can be written outside the checkout, whatever its path is
   and whatever links the tree has.
-- The files are as git stores them. The filters of git are not applied: line
-  endings are not converted, and a file kept in Git LFS is its pointer file.
-  Most such files do not matter to a plan. If the configuration reads one, with
-  `file`, `templatefile`, `fileset`, or the like, the plan would be made from
-  the pointer, so the change is refused as unsupported. A path that cannot be
-  told without evaluating the configuration is not checked, and neither is a
-  file that only a provider reads.
+- The filters of git are applied: line endings, `working-tree-encoding`,
+  `ident`, and the filter drivers of the git configuration, with Git LFS as one
+  of them. So a file that Git LFS keeps has its content ("Filters", below).
 - Uncommitted changes of tracked files are not part of a plan. A warning says
   so.
+
+**Filters.** A commit chooses by `.gitattributes` which files are converted and
+by which driver, as in a `git checkout`. What a driver runs is in the git
+configuration of the user or the machine, and a commit must not be able to say
+it. Three ways were compared:
+
+| Way | What it allows |
+|---|---|
+| `git lfs smudge` for each pointer | Git LFS only: attributes, line endings, and other drivers would have to be done again beside git, and would differ from it |
+| A checkout by git into the private directory | Everything, but git then decides where each file lands, by checks for links and for names that differ by version, and it writes while filters run |
+| `git cat-file --filters`, written by tfbraid | Everything, and no file is written by git: the handle that cannot leave the checkout stays the only way to it. **Taken** |
+
+- *An own work tree.* For each repository git runs with the git directory of
+  that repository (`GIT_DIR`) and with a new directory as its work tree
+  (`GIT_WORK_TREE`), which has only the `.gitattributes` files of the tree and
+  an empty `.lfsconfig`, and which is deleted afterwards. This gives three
+  things:
+  - The attributes are those of the tree, whatever is checked out or staged.
+    `GIT_ATTR_SOURCE` names the tree as well; a git older than 2.41 does not
+    know it and reads the files. `info/attributes` of the clone and the file of
+    `core.attributesFile` count as in a checkout.
+  - A driver runs at the top of the work tree. A command that the git
+    configuration gives as a relative path would be a file of the commit in an
+    ordinary checkout. Here it is not found, and the command ends with an error.
+  - `.lfsconfig` of a commit is never read. It can name a server
+    (`lfs.url`, `remote.<name>.lfsurl`), to which Git LFS would send a request
+    from inside the network of the job, with the credentials that the git
+    configuration has for that host, and it can leave files out
+    (`lfs.fetchexclude`). Git LFS reads it from the work tree, else from the
+    index, else from `HEAD`; the empty file stands before all three. No use of
+    it is safe for a commit under review, and that of the base branch is not
+    used either: a repository whose server is only in `.lfsconfig` needs
+    `lfs.url` in the git configuration of the job. Without it, Git LFS asks the
+    server that belongs to the URL of the remote; if that does not have the
+    content, the command ends with an error that says so.
+- *A filter must succeed.* Git goes on with the unconverted file if a driver
+  fails that is not `required`. In one of base and head only, an unchanged file
+  would then look changed. So tfbraid makes every driver required that has a
+  command (`smudge` or `process`). A driver that the commit names and the git
+  configuration does not have converts nothing, as in a checkout. A driver whose
+  command is empty is one that the user turned off. A driver has to give the
+  same content each time: base and head are converted one by one.
+- *No pointer is left unsaid.* A file that is still a pointer of Git LFS after
+  the filters is refused as `unsupported`, with the file as key, whether the
+  configuration reads it or not: tfbraid cannot see what a provider opens. That
+  is so where Git LFS is not installed, where a setting of the machine skips
+  the content (`GIT_LFS_SKIP_SMUDGE`, `--skip`, `lfs.fetchexclude`), and where
+  `.gitattributes` does not name the file.
+- *Files that nobody reads.* `lfs.leave` in `.tfbraid/config.yaml` (13.11) lists
+  files and directories of which the base branch says that neither the configuration nor
+  a provider reads them, such as those with the videos of a large repository.
+  - A pointer below one of them is written as git stores it, in base and head
+    alike, with Git LFS and without. No filter sees it and nothing is fetched.
+    Every other file there is converted as usual. The log has the number. What
+    is a pointer is told by the start of the file, as Git LFS does, and not by
+    its size.
+  - An entry is the path of a file or of a directory, from the top of the
+    repository, and is matched by whole names. The paths reach into submodules: a file there counts by its path in the
+    whole checkout, which is the path that a report has.
+  - The setting is read from the base commit, so a change cannot declare
+    anything for itself. What is left to trust: a change can add a resource
+    whose provider opens a file of such a directory, and tfbraid does not see
+    that.
+  - If the configuration reads a pointer by a path that can be told, the change
+    is refused as `unsupported` all the same. That holds for an input that was
+    copied as a pointer as well.
+- *A fetch that fails* ends the command with an error, and nothing is planned.
+  The error says how git ended. Which file it was, and what git, a filter, or a
+  server printed, is in the log only (13.10): the author of a commit chooses the
+  name of a file and can make its fetch fail, by a pointer to an object that
+  does not exist.
+- *Reading needs read credentials.* A plan fetches from the server of Git LFS
+  with what the git configuration has, which is a download and no more.
+  Nothing is fetched where no file is a pointer, or where the clone has the
+  content already. What is fetched is kept in the clone, as by a checkout.
+  Git LFS checks a download against the hash in the pointer, and does not
+  check what is in the clone already. So tfbraid hashes what it writes, and
+  content that does not have the hash and the size of a pointer without
+  extensions is an error: it was damaged or replaced. The log has the path.
+- *Configuration is what the commit shows.* A file that the engine reads as
+  configuration (`.tf`, `.tofu`, and their `.json` forms) in the root module or
+  in a local module that it calls, and the lock file, is refused as
+  `unsupported` if a filter changes it in more than its line endings, also
+  through a link: whoever reviews the commit would read something else, such as
+  a comment that `ident` turns into an argument. The root module is looked at
+  before init, the other modules after it, when they are known, and before
+  anything is planned. Other files may be converted, such as variable files
+  that a filter decrypts. The log names each, and a plan that runs what no plan
+  shows says in its note OPAQUE_EFFECT that the commit does not show them.
+- *An encoding that fails.* Where git cannot make the encoding that
+  `working-tree-encoding` names, it prints an error, gives the file as it is,
+  and ends well. So the files with that attribute are converted once by
+  themselves, with every driver off, and anything that git prints then is an
+  error of the command, in whichever language it is, but for what git prints
+  about the attributes alone. One process does it for all; if it prints
+  something, halves of the files are tried until the one that fails is found.
+- *Ending together.* Git and what it starts run in a process group of their own,
+  as the engine of an apply does (13.6). When the command is cancelled, or ends
+  because a file was refused, a download of Git LFS ends with it. On Windows git
+  alone is killed. A filter cannot ask at the terminal for a password this way:
+  credentials come from the git configuration.
+- *Names that are refused:* a directory `.lfsconfig` at the top of a repository,
+  and a symbolic link `.gitattributes`. Git ignores such a link in a work tree
+  and would read the name in it as attributes when it reads them from a tree.
+- *Where the end of a file is.* `git cat-file --batch` reports the size from
+  before the filters. After each file tfbraid asks for an object with a random
+  name, and the answer that it is missing marks the end. The name is made for
+  each run, so no commit can have it.
+- *Links* are not converted. Submodules are treated in the same way, each with
+  its own git directory, attributes, and configuration.
+- *A landing, and recover for the backend,* read the backend configuration of a
+  commit only (above). There every pointer stays, and nothing is fetched. A backend that is made of the content of such a file differs from that
+  of the work tree then, and is refused.
+- *A change of `.gitattributes`* changes files that the difference of the two
+  commits does not name. Where one is among the changed files, the checkouts of
+  base and head are compared, and each file whose content differs counts as a
+  changed file (13.1).
+- *Transactions of older versions* were planned from the files as git stores
+  them. Where a filter alters what a plan reads, a retry of such a transaction
+  can answer PLAN_CHANGED, and recover works with the converted files.
+- *Recover needs the content.* If it cannot have it, or a pointer is left that is
+  not declared, it ends with an error before it takes the transaction over: the
+  registry, the state, and the journal are as they were. It does not go on with
+  the pointers, for three reasons. The plan that says whether the change is done
+  can find nothing to do where the state has the hash of the pointer, and a
+  write that never happened would count as done. An object whose name comes from
+  the content would be looked for under another name, not be found, and be
+  created a second time. A data source that reads the file would put a value
+  made from the pointer into the shared state.
+  - The way out is one of two: Git LFS reaches its server again, or the base
+    branch declares the directory. The second has to work for a transaction
+    that was planned before. So recover takes `lfs.leave`, and nothing else in
+    this way, from two commits together: the base commit that the transaction
+    recorded, and the commit that the operator names with `-base`. It never
+    takes it from `HEAD`, which can be a checkout of the change. A file of
+    either commit that cannot be read counts as one without the setting, and
+    the log says so.
+  - A rollback reads the setting from its `-base`, which is the base branch as
+    it is now, like every setting.
+  - A pointer that the configuration reads stops recover, too. The root module
+    is looked at before the transaction is taken over. Which other modules
+    there are is known after init, so for them it is after that, and after a
+    kept state was committed, but before a resource is read; the error says so.
+    The transaction stays QUARANTINED, and recover can be run again.
 
 **Inputs outside git.** A plan can need files that git does not track, such as
 an ignored `terraform.tfvars` or an artifact that a build made. `plan`, `apply`,
@@ -4987,10 +5176,11 @@ Limits of the rates:
 |---|---|
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval. An apply plans as well, with its own credentials: with `-digest` it plans the commit that was approved and no other, because the head is given as the full ID of that commit and a name that can move is refused before an engine starts (13.2). Left: what init fetches for that commit can be newer than at the approval, and runs once for the plan before the digest says so; a lock file in the commit, and modules named by a commit or an exact version, close it. With `-auto-approve` whatever the head stands for is planned and applied |
 | The state names a provider that no configuration names, and tfbraid installs and starts it (13.7, "Providers of the state") | Whoever can write the state can name any source address there. That is no new way in: `init` in the directory of the user fetches the same provider for the same state, by the same rules (`provider_installation`, signatures, the hashes of a lock file), and who can write the state can already have real objects changed or destroyed. tfbraid fetches it with `init` of the engine and in no other way, names it in the log, and has its version in the digest and in the record of what an apply ran with. Limit: a plan job starts it before anyone approved anything. A mirror or `include` and `exclude` in the CLI configuration of the engine limit which providers can be installed at all |
-| Unreviewed apply | Apply needs approval bound to the plan digest; separate role. The digest covers the writes, the tree of the head commit, and what init fetched for it (the versions of the providers, the downloaded modules), so what a provisioner, an external program, or an action runs cannot change after the approval and keep the digest (13.2). A plan that runs such code says so in a note. Left: of a provider the version is bound and not the content, unless the commit has the lock file; `.git` of a downloaded module, a module outside the repository, the inputs outside git, and what code fetches while it runs are not bound; the tree ID is SHA-1 unless the repository uses SHA-256. A digest of v0.2.4 or older matches no plan of a change |
+| Unreviewed apply | Apply needs approval bound to the plan digest; separate role. The digest covers the writes, the tree of the head commit, and what init fetched for it (the versions of the providers, the downloaded modules), and what the filters of git, such as Git LFS, made of its files, so what a provisioner, an external program, or an action runs cannot change after the approval and keep the digest (13.2). Configuration that a filter changes in more than its line endings is refused, and the note of a plan that runs such code says if filters changed other files. A plan that runs such code says so in a note. Left: of a provider the version is bound and not the content, unless the commit has the lock file; `.git` of a downloaded module, a module outside the repository, the inputs outside git, and what code fetches while it runs are not bound; the tree ID is SHA-1 unless the repository uses SHA-256. A digest of v0.2.4 or older matches no plan of a change |
 | A change points the private workspace at the real backend, and its apply writes the shared state outside the commit protocol | An override file with a `backend`, `cloud`, or `state_store` block, in any form that an engine reads, is refused before init, and so is any entry under a name that begins with `tfbraid_override.`; after init the recorded backend must be the local one of tfbraid, or nothing is planned (13.7). The options of `TF_CLI_ARGS` that choose a backend are refused (13.6). Left: a way to choose a backend that a later engine adds and that neither check knows |
 | A change points the shared state at another backend: in a checkout of the change that is initialized there, tfbraid would plan against and write a state that the coordinator does not belong to | A change whose root module has another `backend`, `cloud`, or `state_store` block than its base is refused before a state is read, by content, with what OpenTofu makes an argument of; and the work tree must have the blocks of the commit that the command works with (13.7, "The backend of a change and of the work tree"). Whatever a path or a block says, the state must have the lineage that the transactions of the coordinator have (13.7, "One state for one coordinator"), and the root module must be the directory that was named (13.7, "Which root module"). Left: `-backend-config` and variables that the job gives to init, which are in no block, above all from a file of the checkout; a change that adds the root module, which has no base; a coordinator without a transaction that has a lineage, as before the second apply, and a copy of the state, which has the same lineage: there the comparison of the blocks stands alone; a landing or a recover without `-base` in a checkout of another branch or of an old commit; code of the change that rewrites the work tree and its `.terraform` while it is planned |
 | A change makes tfbraid or the engine write outside the private workspace: a link under the name of the state leaves a copy of the state where it points | The names that a private workspace makes itself are refused in a commit, as file, directory, or link; the root module must not be reached through a link; tfbraid creates its files as new ones through a handle that cannot leave the root module (13.7). Left: code of a commit that runs can write wherever the user of the job can; names that a file system folds otherwise than by case |
+| A change makes the filters of git run its code, send credentials to a server of its choice, or write elsewhere (13.7, "Filters") | A commit chooses among the drivers of the git configuration by `.gitattributes` and defines none. Git runs with a work tree of tfbraid's own that has only the attributes and an empty `.lfsconfig`: a relative command finds no file of the commit, and the server and the settings of Git LFS come from the git configuration alone. In a submodule that configuration has the URL of the submodule, which `git submodule` took from `.gitmodules` when it was checked out: so a commit that was checked out with its submodules can name a host there, and Git LFS asks it with the credentials that git has for that host, as the checkout of the submodule did before. The URLs in what a filter printed are logged without user, password, and query. tfbraid writes the files, through a handle that cannot leave the checkout. A driver that fails, and a pointer without its content that the base branch has not declared (`lfs.leave`), stop the command; what they printed is in the log and in no report, and neither is the name of a file for which a filter failed. Left: the commit chooses which file goes through which driver, and by the hash in a pointer which object of the configured server is fetched, as in any checkout, so a driver that decrypts, or a server with objects that others may not read, gives the change what the credentials of the job can read; a git configuration that includes a file of the work tree (`include.path`), or a driver that looks for programs there by an absolute path, lets the checked-out commit define what runs, for tfbraid as for git |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
 | Secrets in log or reports | No attributes stored; paths and keyed digests only. The IDs of objects are stored, and for some types the ID is itself a secret value: whoever reads the coordinator reads it. What leaves for people writes an ID of a `real:` key as it is only for a type that a rule of the policy names, and a keyed digest otherwise (13.5); `tfbraid show` prints the others only with `-object-ids`. The log of `recover` names an object by the same rule. What an engine printed is in no report, neither in a message of a finding nor in `error` nor in the comment: an engine prints the output of a provisioner that failed, with whatever it was given, and a comment on a pull request is masked by nobody. A finding says that the apply, the rollback, or a plan of recover failed and at which addresses the engine reported it, and the text of the engine goes to standard error, where the job log is; of an error that ends a command, the report has the command of the engine and how it ended. The IDs and names in `real:` keys of types that a rule names are the exception, and a value that the plan marks sensitive never becomes part of any key (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. A private workspace that cannot be deleted is a warning that names it. A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
@@ -5407,6 +5597,8 @@ proxy: off                   # off | observe | enforce
 allow_untested_engine: false
 inputs: []                   # paths relative to the root module, as -input
 keep_state: /mnt/encrypted   # a directory, as -keep-state; not set: nothing is kept
+lfs:
+  leave: []                  # files and directories: what is in Git LFS there stays a pointer (13.7)
 ```
 
 **The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
@@ -5420,6 +5612,7 @@ tree (13.10). For `plan`, `apply`, `rollback`, and `reconcile` the commit is
 `-base`. A change to the file therefore applies from its merge on, and not to
 the pull request that makes it. `land` and `recover` read it from `-base` too
 where that is given, else from `HEAD` of the repository that `-dir` is in.
+Of `lfs.leave`, recover takes nothing from `HEAD` (13.7, "Filters").
 `status`, `export`, and `show` have no base and read `HEAD`: run them in a
 checkout of the base branch, as `land` and `recover` without `-base`. In a
 checkout of a pull request they read the file of that pull request.

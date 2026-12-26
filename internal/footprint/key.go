@@ -14,6 +14,7 @@ import (
 //     addr:module.net.aws_subnet.a["x"]#id   an instance, or one attribute of it
 //     cfg:module.net.local.tags              a configuration symbol
 //     cfg:file:templates/app.tpl             a file or directory that the configuration reads
+//     cfg:attributes["docs/img"]             the .gitattributes of a directory
 //     real:aws/aws_vpc/vpc-1                 a real object
 //     real:opaque                            what no plan shows (Opaque)
 type Key string
@@ -47,6 +48,19 @@ func Symbol(module, symbol string) Key {
 // and everything below it. The path is relative to the repository and uses
 // slashes. The empty path stands for every file.
 func File(path string) Key { return Key("cfg:file:" + path) }
+
+// AllAttributes is the key of the .gitattributes of every directory.
+const AllAttributes Key = "cfg:attributes"
+
+// Attributes is the key of the .gitattributes file of a directory, which says
+// how a checkout converts the files below it. The path is relative to the
+// repository, and the top is the empty path. The file has a key of its own
+// because a change of very many files claims all files and need not touch any
+// attributes. The path is an index, which every release can read, whatever is
+// in it: one that cannot read a key of another transaction stops.
+func Attributes(dir string) Key {
+	return AllAttributes + Key("["+InstanceKey(dir)+"]")
+}
 
 // SplitAddress splits an address such as `module.m["a.b"].aws_x.y[0]` into
 // names and index tokens. An index token keeps its brackets.

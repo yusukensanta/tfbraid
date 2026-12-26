@@ -19,6 +19,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
@@ -901,8 +902,13 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// of the private workspace or an override file with a backend, cannot be
 	// recovered by an engine in a checkout of that commit.
 	checkout := filepath.Join(tmp, "head")
-	if err := extract(ctx, repo, tree, checkout); err != nil {
-		return rep, err
+	// What need not be there is said by the base branch, as it was when the
+	// change was planned and as the operator names it now. HEAD can be a
+	// checkout of the change, which must not say it for itself.
+	plan.LeaveLFS = leftByBase(ctx, opt.Dir, logf, tx.BaseSHA, opt.Base)
+	files, err := plan.extract(ctx, repo, tree, checkout, "the change")
+	if err != nil {
+		return rep, noContent(tx.ID, err, logf)
 	}
 	root := filepath.Join(checkout, rootDir)
 	refuse := func(why error) error {
@@ -927,6 +933,13 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	tofu := shared.Kind == engine.OpenTofu
 	if err := supported(checkout, rootDir, tofu); err != nil {
 		return rep, refuse(err)
+	}
+	// Before init only the root module is known; the others follow below.
+	if _, err := readsPointer(checkout, rootDir, tofu); err != nil {
+		return rep, noContent(tx.ID, err, logf)
+	}
+	if err := files.configuration(checkout, rootDir); err != nil {
+		return rep, notShown("recover has done nothing", tx.ID, err, logf)
 	}
 	// And the state of this work tree is the one that it was applied to.
 	applied, err := backendOf(checkout, rootDir, tofu)
@@ -992,6 +1005,19 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	head, _, err := private(ctx, opt.Engine, root, workspace, snapshot, selections{side: "head", others: []selection{{"the lock file of base", baseLock}, used}, logf: logf})
 	if err != nil {
 		return rep, err
+	}
+	soFar := "No resource was read again, and the state was not written"
+	if kept != nil {
+		soFar = "No resource was read again. The state that the apply kept is committed, and its file stays"
+	}
+	cfg, err := readsPointer(checkout, rootDir, tofu)
+	if err != nil {
+		logf("%s", err)
+		return rep, fmt.Errorf("transaction %s is taken over and has not ended: a module of the change reads %s. %s. "+
+			"Correct lfs.leave of %s on the base branch, and run recover again", tx.ID, pointerLeft, soFar, config.Path)
+	}
+	if err := files.configuration(checkout, modules(cfg)...); err != nil {
+		return rep, notShown("the transaction is taken over, and a module of the change cannot be used. "+soFar, tx.ID, err, logf)
 	}
 	stateFile := statePath(root, workspace)
 	ours := func() []byte {
@@ -1323,6 +1349,58 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// readsPointer refuses a configuration that reads a pointer of Git LFS in the
+// checkout. Modules count once init has recorded them.
+func readsPointer(checkout, rootDir string, tofu bool) (discover.Config, error) {
+	cfg, err := discover.Load(checkout, rootDir, tofu)
+	if err != nil {
+		return nil, err
+	}
+	if file := lfsPointerRead(checkout, cfg); file != "" {
+		return nil, unsupported{file: file, what: pointerRead}
+	}
+	return cfg, nil
+}
+
+// notShown is the error of a recover whose change has configuration that a
+// filter made (conversions.configuration). far says how far recover got.
+func notShown(far, id string, err error, logf func(string, ...any)) error {
+	var why unsupported
+	if errors.As(err, &why) {
+		logf("%s", why.logLine())
+		err = unsupported{what: why.what}
+	}
+	return fmt.Errorf("%s. Transaction %s has not ended: %w. The log of this run names the file. "+
+		"Compare its resources with the state yourself (tfbraid recover -show %s), put the state right, and end it with \"tfbraid recover -release %s\"", far, id, err, id, id)
+}
+
+// noContent is the error of a recover that has no checkout of the change. A
+// file is named in the log and not in the error: its name is one that the
+// author of the change chose, and the error goes into the report.
+//
+// Recover does not go on with a pointer in place of the content. It would
+// believe a plan that was made from it (DESIGN.md 13.7, "Filters").
+func noContent(id string, err error, logf func(string, ...any)) error {
+	ways := ""
+	pointer, failed := unsupported{}, (*filterError)(nil)
+	lfs := func() bool {
+		return errors.As(err, &pointer) && (pointer.what == pointerLeft || pointer.what == pointerRead) || errors.As(err, &failed) && failed.lfs
+	}
+	if errors.As(err, &pointer) {
+		logf("%s", pointer.logLine())
+		err = unsupported{what: pointer.what}
+	}
+	if errors.As(err, &failed) {
+		ways = " Make the filter work here, and run recover again."
+	}
+	if lfs() {
+		ways = fmt.Sprintf(" There are two ways on. Make Git LFS reach its server from here, and run recover again. "+
+			"Or, if neither the configuration nor a provider reads the file, name it or its directory in lfs.leave of %s, merge that, "+
+			"and run recover again with -base and the base branch, such as origin/main after a fetch.", config.Path)
+	}
+	return fmt.Errorf("recover has done nothing, and transaction %s is as it was: the files of its change cannot be had.%s The reason: %w", id, ways, err)
 }
 
 // settle says in the journal that a run of recover went through its first n
