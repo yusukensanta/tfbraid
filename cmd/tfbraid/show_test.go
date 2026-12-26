@@ -308,6 +308,20 @@ func TestShowCommand(t *testing.T) {
 	}
 }
 
+// show, like status and export, needs git for nothing but the configuration
+// file, so it goes on where git is not installed and the coordinator is named.
+func TestShowWithoutGit(t *testing.T) {
+	path, _ := shownLog(t, time.Now().UTC().Truncate(time.Second))
+	plainEnvironment(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"show", shownOld, "-coordinator", "sqlite:" + path}, &stdout, &stderr); code != exitOK ||
+		!strings.Contains(stdout.String(), shownOld) {
+		t.Errorf("exit code %d, %q %q", code, stdout.String(), stderr.String())
+	}
+}
+
 // A coordinator that has no log has nothing of any transaction.
 func TestShowWithoutALog(t *testing.T) {
 	for name, where := range map[string]func(t *testing.T) string{

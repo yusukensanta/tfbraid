@@ -120,7 +120,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	switch {
 	case errors.Is(err, config.ErrNoRepository):
 		// Nothing to read. A command that needs the repository says so itself.
-	case (c.name == "status" || c.name == "export") && errors.Is(err, exec.ErrNotFound):
+	case (c.name == "status" || c.name == "export" || c.name == "show") && errors.Is(err, exec.ErrNotFound):
 		// These need git for nothing else.
 	case err != nil:
 		return err
