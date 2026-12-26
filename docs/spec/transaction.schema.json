@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/yusukensanta/tfbraid/blob/main/docs/spec/transaction.schema.json",
   "title": "tfbraid show",
-  "description": "Output of tfbraid show -json: everything that a coordinator has about one transaction, or about each transaction of a pull request. It is no report: it has no result and no findings, and what it holds is what is stored, as it is stored. It holds no value of an attribute of a resource, because the coordinator has none (DESIGN.md 13.3); it does hold names that a change chose, such as addresses, keys, paths, pull requests, and actors. Consumers must ignore unknown properties.",
+  "description": "Output of tfbraid show -json: everything that a coordinator has about one transaction, or about each transaction of a pull request. It is no report: it has no result and no findings, and what it holds is what is stored, as it is stored. The coordinator holds no attribute as such (DESIGN.md 13.3), but it holds the IDs of objects, and for some types, such as random_string, the ID is the value: they are withheld unless -object-ids is given. It does hold names that a change chose, such as addresses, keys, paths, pull requests, and actors. Consumers must ignore unknown properties.",
   "type": "object",
   "required": ["schema_version", "transactions"],
   "properties": {
@@ -72,8 +72,8 @@
             "required": ["code", "message"],
             "properties": {
               "code": {
-                "enum": ["FORGOTTEN", "NO_RECORD", "NEVER_RESERVED", "WAITING", "LEASE_OVER"],
-                "description": "FORGOTTEN: the registry no longer has the transaction; the history, the journal, and the writes are what is left. NO_RECORD: neither registry nor history has a record, and what is left under the ID is shown. NEVER_RESERVED: only attempts name the ID; nothing was reserved or applied under it. WAITING: a run waits in the queue under the ID and holds nothing. LEASE_OVER: the lease of the transaction has run out, and the status is shown as it is stored."
+                "enum": ["FORGOTTEN", "NO_RECORD", "NEVER_RESERVED", "WAITING", "TICKET_EXPIRED", "LEASE_OVER", "INCOMPLETE", "UNREADABLE", "INVALID_UTF8"],
+                "description": "FORGOTTEN: the registry no longer has the transaction; the history, the journal, and the writes are what is left. NO_RECORD: it was reserved or applied, neither registry nor history has a record, and what is left under the ID is shown. NEVER_RESERVED: only runs name the ID and none of those listed applied anything. WAITING: a run waits in the queue under the ID and holds nothing. TICKET_EXPIRED: the time of that place in the queue is over. LEASE_OVER: the lease of the transaction has run out, and the status is shown as it is stored. INCOMPLETE: a journal or a record of writes that the status calls for is not there, or numbers of the journal are left out. UNREADABLE: stored records could not be read or are not in a form that can be shown. INVALID_UTF8: a text has bytes that are no UTF-8, written as U+FFFD."
               },
               "message": { "type": "string" }
             }
@@ -141,7 +141,8 @@
           "key": { "type": "string" },
           "mode": { "type": "string", "description": "r, c, or w." },
           "changed": { "type": "array", "items": { "type": "string" }, "description": "Paths of attributes. No values." },
-          "reason": { "type": "string" }
+          "reason": { "type": "string" },
+          "id_withheld": { "type": "boolean", "description": "The key is on a real object, and the ID in it is replaced by (withheld)." }
         }
       }
     },
@@ -149,6 +150,8 @@
       "type": "object",
       "description": "An event of the journal as it is stored. A type that this version of tfbraid does not know is printed like any other.",
       "required": ["n", "at", "type"],
+      "if": { "required": ["id_withheld"], "properties": { "id_withheld": { "const": true } } },
+      "then": { "not": { "required": ["id_value"] } },
       "properties": {
         "n": {
           "type": "integer",
@@ -160,7 +163,8 @@
         "address": { "type": "string" },
         "action": { "type": "string" },
         "id_key": { "type": "string" },
-        "id_value": { "type": "string" },
+        "id_value": { "type": "string", "description": "Printed for the events whose value tfbraid made: an epoch, a count, an approval, a keyed digest. For every other type it can be the ID of an object, and is absent without -object-ids." },
+        "id_withheld": { "type": "boolean", "description": "An id_value is recorded and is not printed." },
         "approval": {
           "type": "object",
           "description": "Only for approval_checked whose id_value is the JSON that tfbraid writes there: that value, decoded. What the attempt was approved for and ran with.",

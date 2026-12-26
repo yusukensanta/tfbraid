@@ -3,6 +3,7 @@ package txrecord
 import (
 	"io"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,13 +21,28 @@ import (
 // line in the log (DESIGN.md 13.10): a name is an argument, never part of a
 // format, and one that a change chose is written with %q, so that it also
 // shows where it ends.
-func (d Document) Text(w io.Writer) {
+func (d Document) Text(out io.Writer) error {
+	w := &sticky{w: out}
 	for i, r := range d.Transactions {
 		if i > 0 {
 			io.WriteString(w, "\n")
 		}
 		r.text(printer{w})
 	}
+	return w.err
+}
+
+// sticky remembers the first error of a writer and writes nothing after it.
+type sticky struct {
+	w   io.Writer
+	err error
+}
+
+func (s *sticky) Write(p []byte) (int, error) {
+	if s.err == nil {
+		_, s.err = s.w.Write(p)
+	}
+	return len(p), s.err
 }
 
 type printer struct{ w io.Writer }
@@ -57,6 +73,9 @@ func (r Record) text(p printer) {
 	p.line(0, "transaction %q", r.ID)
 	for _, n := range r.Notes {
 		p.line(1, "note %s: %s", n.Code, n.Message)
+	}
+	if r.hasWithheld() {
+		p.line(1, "IDs of objects are withheld, as they can be secrets: -object-ids prints them")
 	}
 	if t := r.Transaction; t != nil {
 		t.text(p, r.Source)
@@ -166,6 +185,9 @@ func (e Event) text(p printer) {
 			fields += "  " + f.name + "=" + strconv.Quote(f.value)
 		}
 	}
+	if e.IDWithheld {
+		fields += "  id_value=" + Withheld // without quotes: no stored value
+	}
 	p.line(2, "%d  %s  %q%s", e.N, stamp(e.At), e.Type, fields)
 	if a := e.Approval; a != nil {
 		p.line(3, "approved by %q for attempt %d: base commit %q, head commit %q, tree %q", a.By, a.Epoch, a.Base, a.Head, a.Tree)
@@ -194,4 +216,12 @@ func orNone(digest string) string {
 		return "none (no object)"
 	}
 	return strconv.Quote(digest)
+}
+
+func (r Record) hasWithheld() bool {
+	held := func(claims []Claim) bool {
+		return slices.ContainsFunc(claims, func(c Claim) bool { return c.IDWithheld })
+	}
+	return slices.ContainsFunc(r.Events, func(e Event) bool { return e.IDWithheld }) ||
+		r.Transaction != nil && held(r.Transaction.Footprint) || r.Ticket != nil && held(r.Ticket.Footprint)
 }

@@ -30,6 +30,10 @@ var (
 	// ErrReadOnly means that the coordinator was opened without the right to
 	// write, and the call would have to write.
 	ErrReadOnly = errors.New("coordinator is read-only")
+	// ErrDamaged means that stored records could not be decoded. A list that
+	// fails with it returns the others with it: a command that must have all
+	// of them fails as for any error, and `tfbraid show` goes on and says so.
+	ErrDamaged = errors.New("stored records are damaged")
 	// ErrNoLog means that a coordinator that was opened only to read has
 	// nothing to read: nothing was ever recorded at its place, which may also
 	// be another place than the one that was meant.

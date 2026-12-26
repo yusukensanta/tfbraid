@@ -2,10 +2,13 @@
 // transaction and writes it as JSON and as text: what `tfbraid show` prints
 // (DESIGN.md 13.11). It only reads, and decides nothing.
 //
-// A coordinator holds no value of an attribute (13.3), so none can get out
-// here. It does hold names that a change chose: addresses with their instance
-// keys, pull requests, actors, paths. The text form writes every line through
-// package logline, so that no name can end its line or begin another.
+// A coordinator holds no attribute as such (13.3), but it holds the IDs of
+// objects, in the journal and in the keys on real objects, and for some types
+// the ID is the value: that of a random_string is the string. They are
+// withheld unless they are asked for (withhold.go). It also holds names that a
+// change chose: addresses with their instance keys, pull requests, actors,
+// paths. The text form writes every line through package logline, so that no
+// name can end its line or begin another.
 package txrecord
 
 import (
@@ -14,6 +17,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"regexp"
 	"slices"
 	"time"
 
@@ -33,6 +38,9 @@ var ErrNotFound = errors.New("not found")
 // Document is what `tfbraid show -json` prints.
 type Document struct {
 	SchemaVersion string `json:"schema_version"`
+	// Damaged are the errors of the records that could not be read. A record
+	// with such a gap has a note; these are for standard error.
+	Damaged []error `json:"-"`
 	// Transactions has one record for a transaction that was asked for by its
 	// ID, and those of a pull request with the newest first.
 	Transactions []Record `json:"transactions"`
@@ -62,8 +70,16 @@ type Record struct {
 	Writes        []coord.Write        `json:"writes"`
 	Attempts      []coord.Attempt      `json:"attempts"`
 	Verifications []coord.Verification `json:"verifications"`
-	// Notes say what is not there, and why.
+	// Notes say what is not there, or not as it looks, and why.
 	Notes []Note `json:"notes"`
+}
+
+// Options say how to read a record.
+type Options struct {
+	// Now is the time that leases and tickets are held against.
+	Now time.Time
+	// ObjectIDs keeps the IDs of objects, which can be secrets.
+	ObjectIDs bool
 }
 
 // Transaction is what the registry has of a transaction, or what the history
@@ -86,7 +102,7 @@ type Transaction struct {
 	ReleasedSeq  int64          `json:"released_seq,omitempty"`
 	CreatedAt    time.Time      `json:"created_at"`
 	UpdatedAt    time.Time      `json:"updated_at"`
-	// These four are in the registry only: the history does not keep them.
+	// These four come from the registry only: the history does not give them.
 	LeaseUntil *time.Time `json:"lease_until,omitempty"`
 	Dirty      bool       `json:"dirty,omitempty"`
 	LandedSHA  string     `json:"landed_sha,omitempty"`
@@ -100,6 +116,8 @@ type Claim struct {
 	Mode    string   `json:"mode"` // r, c, or w
 	Changed []string `json:"changed,omitempty"`
 	Reason  string   `json:"reason,omitempty"`
+	// IDWithheld: the ID in a key on a real object is not printed.
+	IDWithheld bool `json:"id_withheld,omitempty"`
 }
 
 // Ticket is a place in the queue.
@@ -116,6 +134,8 @@ type Event struct {
 	// Approval is the value of an approval_checked event, decoded. The value
 	// itself stays in id_value as it is stored.
 	Approval *Approval `json:"approval,omitempty"`
+	// IDWithheld: an ID value is recorded and is not printed.
+	IDWithheld bool `json:"id_withheld,omitempty"`
 }
 
 // Approval is what an attempt was approved for (DESIGN.md 13.3): the JSON
@@ -143,12 +163,21 @@ const (
 	NoteForgotten = "FORGOTTEN"
 	// NoteNoRecord: neither the registry nor the history has a record.
 	NoteNoRecord = "NO_RECORD"
-	// NoteNeverReserved: only attempts name the ID.
+	// NoteNeverReserved: only runs name the ID, and none of them applied.
 	NoteNeverReserved = "NEVER_RESERVED"
 	// NoteWaiting: a run waits under the ID and holds nothing.
 	NoteWaiting = "WAITING"
+	// NoteTicketExpired: the time of a place in the queue is over.
+	NoteTicketExpired = "TICKET_EXPIRED"
 	// NoteLeaseOver: the lease of the transaction has run out.
 	NoteLeaseOver = "LEASE_OVER"
+	// NoteIncomplete: something that the transaction should have is not there.
+	NoteIncomplete = "INCOMPLETE"
+	// NoteUnreadable: a stored record could not be read, or is not in a form
+	// that can be shown.
+	NoteUnreadable = "UNREADABLE"
+	// NoteInvalidUTF8: a text has bytes that are no UTF-8.
+	NoteInvalidUTF8 = "INVALID_UTF8"
 )
 
 const eventApprovalChecked = "approval_checked"
@@ -159,23 +188,47 @@ type log struct {
 	reg           registry.Registry
 	attempts      []coord.Attempt
 	verifications []coord.Verification
-	now           time.Time
+	opt           Options
+	// damaged are the errors of lists that could be read in part only.
+	damaged []error
 }
 
-func load(ctx context.Context, c coord.Coordinator, now time.Time) (*log, error) {
-	l := &log{c: c, now: now}
-	var err error
-	if l.reg, _, err = c.Load(ctx); err != nil {
-		return nil, fmt.Errorf("read the coordinator: %w", err)
+// partly takes the error of a list: one that was read in part is used as far
+// as it goes, and remembered. Any other error ends the command.
+func (l *log) partly(err error, what string) error {
+	if errors.Is(err, coord.ErrDamaged) {
+		l.damaged = append(l.damaged, fmt.Errorf("read the %s: %w", what, err))
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the %s: %w", what, err)
+	}
+	return nil
+}
+
+func (l *log) reload(ctx context.Context) (err error) {
+	if l.reg, _, err = l.c.Load(ctx); err != nil {
+		return fmt.Errorf("read the coordinator: %w", err)
+	}
+	return nil
+}
+
+func load(ctx context.Context, c coord.Coordinator, opt Options) (*log, error) {
+	l := &log{c: c, opt: opt}
+	if err := l.reload(ctx); err != nil {
+		return nil, err
 	}
 	// Both lists are short records without a way to ask for one transaction,
 	// so all are read: an attempt can have ended at any time after the
 	// transaction began.
-	if l.attempts, err = c.Attempts(ctx, time.Time{}); err != nil {
-		return nil, fmt.Errorf("read the attempts: %w", err)
+	var err error
+	l.attempts, err = c.Attempts(ctx, time.Time{})
+	if err = l.partly(err, "attempts"); err != nil {
+		return nil, err
 	}
-	if l.verifications, err = c.Verifications(ctx); err != nil {
-		return nil, fmt.Errorf("read the verifications: %w", err)
+	l.verifications, err = c.Verifications(ctx)
+	if err = l.partly(err, "verifications"); err != nil {
+		return nil, err
 	}
 	return l, nil
 }
@@ -184,11 +237,11 @@ func load(ctx context.Context, c coord.Coordinator, now time.Time) (*log, error)
 // ErrNotFound if the coordinator has nothing under it: no transaction in the
 // registry or the history, no event, no write, and no attempt or verification
 // that names it.
-func Read(ctx context.Context, c coord.Coordinator, id string, now time.Time) (Document, error) {
+func Read(ctx context.Context, c coord.Coordinator, id string, opt Options) (Document, error) {
 	if id == "" {
 		return Document{}, errors.New("the ID of the transaction is empty")
 	}
-	l, err := load(ctx, c, now)
+	l, err := load(ctx, c, opt)
 	if err != nil {
 		return Document{}, err
 	}
@@ -198,25 +251,31 @@ func Read(ctx context.Context, c coord.Coordinator, id string, now time.Time) (D
 	}
 	if !found {
 		return Document{}, fmt.Errorf("this coordinator has nothing of a transaction %q: no transaction that holds something or has ended, "+
-			"no event, no write, and no attempt. Check the ID, and that -coordinator or -dir names the coordinator that the apply used: %w", id, ErrNotFound)
+			"no event, no write, and no attempt.%s Check the ID, and that -coordinator or -dir names the coordinator that the apply used: %w", id, l.but(), ErrNotFound)
 	}
-	return Document{SchemaVersion: SchemaVersion, Transactions: []Record{r}}, nil
+	return Document{SchemaVersion: SchemaVersion, Transactions: []Record{r}, Damaged: l.damaged}, nil
 }
 
 // ReadPR returns the records of every transaction of a pull request that the
 // coordinator knows, in the registry or in the history, the newest first.
-func ReadPR(ctx context.Context, c coord.Coordinator, pr string, now time.Time) (Document, error) {
+func ReadPR(ctx context.Context, c coord.Coordinator, pr string, opt Options) (Document, error) {
 	if pr == "" {
 		return Document{}, errors.New("the pull request is empty")
 	}
-	l, err := load(ctx, c, now)
+	l, err := load(ctx, c, opt)
 	if err != nil {
 		return Document{}, err
 	}
 	// All of the history: a pull request can have been applied at any time.
 	past, err := c.Transactions(ctx, time.Time{})
-	if err != nil {
-		return Document{}, fmt.Errorf("read the history of the coordinator: %w", err)
+	if err = l.partly(err, "history of the coordinator"); err != nil {
+		return Document{}, err
+	}
+	// The registry is read again after the history: a transaction that was
+	// reserved in between is in the history and was not in what was read
+	// first, and would pass for one that the registry has forgotten.
+	if err := l.reload(ctx); err != nil {
+		return Document{}, err
 	}
 	began := map[string]time.Time{}
 	kept := map[string]*registry.Tx{}
@@ -236,10 +295,10 @@ func ReadPR(ctx context.Context, c coord.Coordinator, pr string, now time.Time) 
 		}
 	}
 	if len(began) == 0 {
-		return Document{}, fmt.Errorf("this coordinator knows no transaction of the pull request %q. Check how it is written, as -pr of the apply had it, "+
-			"and that -coordinator or -dir names the coordinator that the apply used: %w", pr, ErrNotFound)
+		return Document{}, fmt.Errorf("this coordinator knows no transaction of the pull request %q.%s Check how it is written, as -pr of the apply had it, "+
+			"and that -coordinator or -dir names the coordinator that the apply used: %w", pr, l.but(), ErrNotFound)
 	}
-	doc := Document{SchemaVersion: SchemaVersion}
+	doc := Document{SchemaVersion: SchemaVersion, Damaged: l.damaged}
 	for id := range began {
 		r, _, err := l.record(ctx, id, kept[id])
 		if err != nil {
@@ -266,11 +325,17 @@ func (l *log) record(ctx context.Context, id string, kept *registry.Tx) (Record,
 			switch {
 			case err == nil:
 				kept = &tx
+				// Reserved since the registry was read? See ReadPR.
+				if err := l.reload(ctx); err != nil {
+					return r, false, err
+				}
 			case !errors.Is(err, registry.ErrNotFound):
 				return r, false, fmt.Errorf("read the history of the coordinator: %w", err)
 			}
 		}
-		if kept != nil {
+		if tx, ok := l.reg.Find(id); ok {
+			r.Source, r.Transaction = FromRegistry, transactionOf(tx)
+		} else if kept != nil {
 			r.Source, r.Transaction = FromHistory, transactionOf(*kept)
 		}
 	}
@@ -290,19 +355,45 @@ func (l *log) record(ctx context.Context, id string, kept *registry.Tx) (Record,
 	if err != nil {
 		return r, false, fmt.Errorf("read the writes of transaction %s: %w", id, err)
 	}
-	r.Writes = append(r.Writes, writes...)
-	for _, a := range l.attempts {
-		if a.TxID == id {
-			r.Attempts = append(r.Attempts, a)
+	unshown := 0
+	for _, w := range writes {
+		// Only a keyed digest may stand for a value (13.10). Something else
+		// in its place was not written by tfbraid, and is not printed.
+		if coord.CheckWrites([]coord.Write{{Address: "a", Action: "update", RollbackClass: "lossy", BeforeDigest: w.BeforeDigest, AfterDigest: w.AfterDigest}}) != nil {
+			unshown++
+			continue
 		}
+		r.Writes = append(r.Writes, w)
+	}
+	for _, a := range l.attempts {
+		if a.TxID != id {
+			continue
+		}
+		if a.Queued < 0 || a.Planning < 0 || a.Applying < 0 || min(a.Replans, a.Claims, a.Writes) < 0 {
+			unshown++
+			continue
+		}
+		r.Attempts = append(r.Attempts, a)
 	}
 	for _, v := range l.verifications {
-		if slices.Contains(v.Transactions, id) {
-			r.Verifications = append(r.Verifications, v)
+		if !slices.Contains(v.Transactions, id) {
+			continue
 		}
+		if v.Seq < 0 || min(v.Checked, v.Drifted, v.Repaired, v.ConfigDifferences, v.Skipped, v.ByTransaction, v.ByOutside, v.ByUnknown) < 0 {
+			unshown++
+			continue
+		}
+		r.Verifications = append(r.Verifications, v)
 	}
-	r.Notes = l.notes(r)
-	found := r.Transaction != nil || r.Ticket != nil || len(r.Events)+len(r.Writes)+len(r.Attempts)+len(r.Verifications) > 0
+	r.Notes = l.notes(r, len(writes), unshown)
+	found := r.Transaction != nil || r.Ticket != nil || len(r.Events)+len(writes)+len(r.Attempts)+len(r.Verifications)+unshown > 0
+	if !l.opt.ObjectIDs {
+		r.withhold()
+	}
+	if !validText(reflect.ValueOf(r)) {
+		r.Notes = append(r.Notes, Note{NoteInvalidUTF8, "A text of this record has bytes that are no UTF-8. In JSON each is written as U+FFFD; " +
+			"the text form shows the bytes, as \\x and two digits."})
+	}
 	return r, found, nil
 }
 
@@ -328,44 +419,115 @@ func claimsOf(claims []footprint.Claim) []Claim {
 	return out
 }
 
+// The forms that the parts of an approval have.
+var (
+	commitForm = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+	planForm   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	keyedForm  = regexp.MustCompile(`^(hmac-sha256:[0-9a-f]{64})?$`)
+)
+
 // eventOf decodes what is known to be more than a text. An event of a type
-// that this version does not know, and a value that is not what it expects,
-// stay as they are stored.
+// that this version does not know, and a value that is not an approval with
+// every field in its form, stay as they are stored.
 func eventOf(e coord.Numbered) Event {
 	out := Event{Numbered: e}
-	if e.Type == eventApprovalChecked {
-		var a Approval
-		if json.Unmarshal([]byte(e.IDValue), &a) == nil && a.By != "" {
-			out.Approval = &a
-		}
+	var a Approval
+	if e.Type == eventApprovalChecked && json.Unmarshal([]byte(e.IDValue), &a) == nil &&
+		a.Epoch >= 1 && (a.By == "digest" || a.By == "auto-approve") &&
+		commitForm.MatchString(a.Base) && commitForm.MatchString(a.Head) && commitForm.MatchString(a.Tree) &&
+		planForm.MatchString(a.PlanDigest) && keyedForm.MatchString(a.Fetched) {
+		out.Approval = &a
 	}
 	return out
 }
 
-// notes says what a record lacks. The registry forgets a transaction that
-// holds nothing a day after it ended (DESIGN.md 13.2, "Forgetting"); the
-// history keeps its last record, and nothing deletes events or writes.
-func (l *log) notes(r Record) []Note {
+// but says, after "nothing was found", that not everything could be read.
+func (l *log) but() string {
+	if len(l.damaged) == 0 {
+		return ""
+	}
+	return " Some stored records could not be read, so this is not certain: " + errors.Join(l.damaged...).Error() + "."
+}
+
+// changedSomething reports whether a run says that it changed something.
+func changedSomething(a coord.Attempt) bool {
+	return a.Outcome == coord.AttemptCommitted || a.Outcome == coord.AttemptPartial || a.Outcome == coord.AttemptNeedsAttention
+}
+
+// gap reports whether the numbers of a journal leave one out. tfbraid counts
+// them from 1 without a gap (13.3).
+func gap(events []Event) bool {
+	var next int64 = 1
+	for _, e := range events {
+		if e.N == 0 {
+			continue // an object that tfbraid did not name
+		}
+		if e.N != next {
+			return true
+		}
+		next++
+	}
+	return false
+}
+
+// notes says what a record lacks. written is how many writes are stored,
+// unshown how many stored records of this ID are not in a form to be shown.
+func (l *log) notes(r Record, written, unshown int) []Note {
 	notes := []Note{}
 	note := func(code, message string) { notes = append(notes, Note{Code: code, Message: message}) }
+	ran := slices.ContainsFunc(r.Attempts, changedSomething)
 	switch {
 	case r.Source == FromHistory:
 		note(NoteForgotten, "The registry no longer has this transaction: it forgets a transaction that holds nothing a day after it ended. "+
-			"What is left is shown: the last record of the transaction in the history, its journal, and its writes. "+
-			"The history does not keep the inputs, the lease, and the commit that a landing recorded.")
-	case r.Source == FromNothing && len(r.Events)+len(r.Writes)+len(r.Verifications) > 0:
-		note(NoteNoRecord, "Neither the registry nor the history has a record of this transaction, which tfbraid never deletes: somebody removed it. "+
-			"What is left under its ID is shown. A coordinator in object storage shows no writes then: the record says which list of them counts.")
+			"The last record of the history is shown, with what is left of the journal and the writes. That record is read without the lease, "+
+			"the inputs, the mark of an earlier attempt, and the commit that the landing recorded: SQLite does not keep these, and object storage "+
+			"has them in the object tx/<id>/record.json.")
+	case r.Source == FromNothing && (len(r.Events)+written+len(r.Verifications) > 0 || ran):
+		note(NoteNoRecord, "Neither the registry nor the history has a record of this transaction, which was reserved or applied: tfbraid never deletes "+
+			"a record, so it was removed, as a lifecycle rule on tx/ does. What is left under the ID is shown. A coordinator in object storage "+
+			"shows no writes then: the record says which list of them counts.")
 	case r.Source == FromNothing && r.Ticket == nil && len(r.Attempts) > 0:
-		note(NoteNeverReserved, "No transaction was ever reserved under this ID: the runs that are listed asked for a reservation and got none, "+
-			"or were refused before they asked. Nothing was applied under it.")
+		note(NoteNeverReserved, "Only runs name this ID, and none of the runs listed applied anything. That is what a run leaves that got no "+
+			"reservation: the registry never knew its ID. Records that were removed from the store are not listed.")
 	}
-	if r.Ticket != nil && r.Source != FromRegistry {
-		note(NoteWaiting, "A run waits in the queue under this ID. It holds nothing and has applied nothing.")
+	if t := r.Ticket; t != nil {
+		switch {
+		case l.opt.Now.After(t.Until):
+			note(NoteTicketExpired, "The time of this place in the queue is over: the run stopped renewing it, and the next reservation drops it. Nothing waits under it.")
+		case r.Source != FromRegistry:
+			note(NoteWaiting, "A run waits in the queue under this ID. It holds nothing and has applied nothing.")
+		}
 	}
-	if tx, ok := l.reg.Find(r.ID); ok && !tx.LeaseUntil.IsZero() && l.now.After(tx.LeaseUntil) {
-		note(NoteLeaseOver, "The lease of this transaction has run out: its process fell silent. The status is as it is stored. "+
-			"The next command that reserves takes a transaction that is RESERVED as given up, and any other as QUARANTINED, which \"tfbraid recover\" resolves.")
+	if tx, ok := l.reg.Find(r.ID); ok && !tx.LeaseUntil.IsZero() && l.opt.Now.After(tx.LeaseUntil) {
+		next := "The next command that reserves takes it as QUARANTINED, which keeps its footprint and which \"tfbraid recover\" resolves."
+		switch {
+		case tx.Status == registry.Reserved && tx.Dirty:
+			next = "The next command that reserves takes this retry as given up: the transaction is PARTIAL again and keeps its footprint."
+		case tx.Status == registry.Reserved:
+			next = "The next command that reserves takes it as given up: ABORTED, and its footprint is free. Nothing was applied."
+		}
+		note(NoteLeaseOver, "The lease of this transaction has run out: its process fell silent. The status is as it is stored. "+next)
+	}
+	// A transaction stores its writes and opens its journal before it is
+	// APPLYING. A repair of reconcile that only read resources again has
+	// neither, so nothing is expected of a repair that has neither.
+	if t := r.Transaction; t != nil && t.Status != string(registry.Reserved) && t.Status != string(registry.Aborted) &&
+		(t.Kind != "repair" || len(r.Events) > 0 || written > 0) {
+		if len(r.Events) == 0 {
+			note(NoteIncomplete, "No journal is under this ID, which a transaction with this status has as a rule: it may have been removed from the store.")
+		}
+		if written == 0 {
+			note(NoteIncomplete, "No record of writes is under this ID, which a transaction with this status has as a rule: it may have been removed from the store.")
+		}
+	}
+	if gap(r.Events) {
+		note(NoteIncomplete, "The numbers of the journal leave some out: events were removed from the store.")
+	}
+	if unshown > 0 {
+		note(NoteUnreadable, "Some stored writes, attempts, or verifications of this ID are not in the form that tfbraid writes, and are not shown: look at them in the store.")
+	}
+	if len(l.damaged) > 0 {
+		note(NoteUnreadable, "Some stored records could not be read. A list here may lack an entry, also one of this transaction; standard error names them.")
 	}
 	return notes
 }

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +35,7 @@ func TestShowUsage(t *testing.T) {
 		{"help names show", []string{"help"}, exitOK, "show       Print everything that the coordinator has about one transaction", ""},
 		{"show help", []string{"show", "-help"}, exitOK, "", "show [options] <transaction>"},
 		{"show help has the pull request", []string{"show", "-help"}, exitOK, "", "-pr string"},
+		{"show help says what an ID can be", []string{"show", "-help"}, exitOK, "", "a secret, as of a random_string"},
 		{"show help has the JSON", []string{"show", "-help"}, exitOK, "", "docs/spec/transaction.schema.json"},
 		{"show help has the directory", []string{"show", "-help"}, exitOK, "", "-dir directory"},
 		{"show of nothing", []string{"show"}, exitError, "", "tfbraid show: name the transaction, or its pull request with -pr"},
@@ -255,7 +258,7 @@ func TestShowCommand(t *testing.T) {
 			}
 
 			// The second one, from the registry, with its approval decoded.
-			doc, _ = show(exitOK, "-json", shownNew)
+			doc, _ = show(exitOK, "-json", "-object-ids", shownNew)
 			printed[name] += doc
 			r = follows(t, doc).Transactions[0]
 			if r.Source != txrecord.FromRegistry || len(r.Notes) != 0 || r.Transaction.Status != "COMMITTED" || len(r.Events) != 5 || len(r.Attempts) != 1 ||
@@ -263,9 +266,17 @@ func TestShowCommand(t *testing.T) {
 				r.Events[3].IDValue != hostile || r.Writes[0].Address != `terraform_data.new["`+hostile+`"]` || len(r.Verifications) != 0 {
 				t.Errorf("the committed one: %s", doc)
 			}
+			// Without -object-ids the ID of the object is not there.
+			held, _ := show(exitOK, "-json", shownNew)
+			if e := follows(t, held).Transactions[0].Events[3]; e.IDValue != "" || !e.IDWithheld || strings.Contains(held, `"id_value": "x`) {
+				t.Errorf("the ID is printed: %+v\n%s", e, held)
+			}
+			if text, _ := show(exitOK, shownNew); !strings.Contains(text, `"apply_complete"  address=`) || !strings.Contains(text, "  id_value=(withheld)\n") {
+				t.Errorf("as text:\n%s", text)
+			}
 			// Its address and the ID of its object break lines and clear
 			// them. In the text each stays on the line that names it.
-			text, _ = show(exitOK, shownNew)
+			text, _ = show(exitOK, "-object-ids", shownNew)
 			printed[name] += text
 			if strings.ContainsAny(text, "\r\x1b") || strings.Count(text, "\ntransaction ") != 0 || strings.Count(text, "\n  from the registry") != 1 ||
 				strings.Count(text, "\n") != 28 {
@@ -423,12 +434,19 @@ git checkout -q main`)
 	}
 	shown := func(id string) (txrecord.Record, string) {
 		t.Helper()
-		doc := tfbraid(exitOK, "show", id, "-json")
+		doc := tfbraid(exitOK, "show", id, "-object-ids", "-json")
 		d := follows(t, doc)
 		if len(d.Transactions) != 1 || d.Transactions[0].ID != id {
 			t.Fatalf("%s", doc)
 		}
-		text := tfbraid(exitOK, "show", id)
+		text := tfbraid(exitOK, "show", id, "-object-ids")
+		// The ID of an object is printed only where it is asked for.
+		held := tfbraid(exitOK, "show", id, "-json") + tfbraid(exitOK, "show", id)
+		for _, e := range d.Transactions[0].Events {
+			if strings.HasPrefix(e.Type, "apply_") && e.IDValue != "" && strings.Contains(held, e.IDValue) {
+				t.Errorf("the ID of %s is printed without -object-ids:\n%s", e.Address, held)
+			}
+		}
 		// What an engine or a provisioner printed is in the log of the job
 		// and nowhere else (DESIGN.md 13.10); and the value of an attribute
 		// is not in the coordinator, though its path is.
@@ -558,5 +576,46 @@ func TestShowOnAHostedRunner(t *testing.T) {
 	}
 	if !strings.HasPrefix(stderr.String(), "tfbraid show: warning: a SQLite coordinator") {
 		t.Errorf("no warning: %s", stderr.String())
+	}
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("the disk is full") }
+
+// A record that could not be written is an error, as text and as JSON.
+func TestShowWhereTheOutputCannotBeWritten(t *testing.T) {
+	path, _ := shownLog(t, time.Now().UTC())
+	plainEnvironment(t)
+	t.Chdir(t.TempDir())
+	for _, extra := range [][]string{nil, {"-json"}} {
+		var stderr bytes.Buffer
+		code := run(t.Context(), append([]string{"show", "-coordinator", "sqlite:" + path, shownNew}, extra...), fullDisk{}, &stderr)
+		if code != exitError || !strings.Contains(stderr.String(), "tfbraid show: write the record: the disk is full") {
+			t.Errorf("%v: exit code %d, %s", extra, code, stderr.String())
+		}
+	}
+}
+
+// The torn record of one run does not hide every other record, and export,
+// which counts them, still refuses.
+func TestShowBesideADamagedRecord(t *testing.T) {
+	_, objects := shownLog(t, time.Now().UTC())
+	objects["attempts/"+coord.IDTime(time.Now())+"0000000000000009.json"] = "torn"
+	plainEnvironment(t)
+	t.Chdir(t.TempDir())
+	readOnlyStore(t, "/log/team/scope/", objects)
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"show", "-coordinator", "s3://log/team/scope", "-json", shownNew}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit code %d: %s", code, stderr.String())
+	}
+	r := follows(t, stdout.String()).Transactions[0]
+	if len(r.Attempts) != 1 || !slices.ContainsFunc(r.Notes, func(n txrecord.Note) bool { return n.Code == txrecord.NoteUnreadable }) ||
+		!strings.Contains(stderr.String(), "tfbraid show: warning: read the attempts: stored records are damaged: decode attempts/") {
+		t.Errorf("%s\n%s", stdout.String(), stderr.String())
+	}
+	stderr.Reset()
+	if code := run(t.Context(), []string{"export", "-coordinator", "s3://log/team/scope"}, io.Discard, &stderr); code != exitError {
+		t.Errorf("export: exit code %d: %s", code, stderr.String())
 	}
 }

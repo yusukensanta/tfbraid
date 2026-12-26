@@ -91,7 +91,7 @@
           "address": "aws_instance.web[\"a\"]",
           "action": "update",
           "id_key": "id",
-          "id_value": "i-0abc"
+          "id_withheld": true
         },
         {
           "n": 6,

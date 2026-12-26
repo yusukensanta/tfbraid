@@ -48,7 +48,7 @@ func full(name func(string) string) Document {
 func TestTextKeepsANameOnItsLine(t *testing.T) {
 	const forged = "\ntransaction \"01FORGED\"\r\n  from the registry: kind change, status LANDED\x1b[2K\x1b[1A\u2028  note OK: all is well\u202e\x00\xff"
 	var plain, hostile bytes.Buffer
-	full(func(s string) string { return s }).Text(&plain)
+	must(t, full(func(s string) string { return s }).Text(&plain))
 	full(func(s string) string { return s + forged }).Text(&hostile)
 	want, got := strings.Split(plain.String(), "\n"), strings.Split(hostile.String(), "\n")
 	if len(got) != len(want) {
@@ -85,7 +85,7 @@ func TestTextKeepsANameOnItsLine(t *testing.T) {
 func TestText(t *testing.T) {
 	c := open(t)
 	aLog(t, c)
-	d, err := ReadPR(ctx, c, "acme/infra#12", t0.Add(5*time.Hour))
+	d, err := ReadPR(ctx, c, "acme/infra#12", Options{Now: t0.Add(5 * time.Hour), ObjectIDs: true})
 	must(t, err)
 	var out bytes.Buffer
 	d.Text(&out)
