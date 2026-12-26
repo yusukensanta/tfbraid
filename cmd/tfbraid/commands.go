@@ -125,7 +125,7 @@ func (c *command) keep(dir *string) {
 func (c *command) isolate() func() (*isolate.Settings, error) {
 	var set isolate.Settings
 	on := c.flags.Bool("isolate", false, "run the engine, and the code of the change that it starts, apart from the job: without its processes, files, and variables. "+
-		"Linux only; an error where it cannot be done. It does not protect what the engine itself is given, which are the state and the credentials of the cloud, "+
+		"Linux only; an error where it cannot be done. For a plan only: an apply that misses a file would stop half way. It does not protect what the engine itself is given, which are the state and the credentials of the cloud, "+
 		"nor the network, and it does not make a plan true: code of the change can still falsify what this command reports about it")
 	c.flags.Func("isolate-env", "with -isolate: also give the engine the variable of this `name`, may be given more than once. "+
 		"It has PATH, HOME, those of proxies and certificates, and TF_*, AWS_*, GOOGLE_*, CLOUDSDK_*, ARM_*, and AZURE_*; the log names the others", func(name string) error {

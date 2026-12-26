@@ -2660,7 +2660,20 @@ other processes of the job, its files, and its variables. On Linux,
 tfbraid plan -base origin/main -isolate
 ```
 
-It is off by default, new, and not there for `apply` and the other commands yet.
+It is off by default, new, and for `plan` only. That is a decision: a provisioner
+that misses a file in a plan costs a second run, but in an apply it leaves the
+change half done, and the code of an apply has credentials that can write in any
+case.
+
+For an apply, what protects you is what its job holds and whose code it runs:
+
+- apply only commits that someone read and approved, through an environment with
+  required reviewers ([Apply](#apply));
+- let it be a job of its own, on a runner that no plan used
+  ([whom a workflow can trust](#whom-a-workflow-can-trust));
+- give it credentials that end soon after the job, from a role that trusts that
+  environment alone, and no other secret or token
+  ([GitHub Actions](#github-actions), "What a job is given").
 
 **What it does.** The code of the change cannot see the processes of the job or
 their variables, its files, the checkout, the coordinator's file, or the report;
