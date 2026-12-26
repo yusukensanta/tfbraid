@@ -1,4 +1,9 @@
-# tfbraid
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" alt="tfbraid" width="341" height="90">
+  </picture>
+</h1>
 
 Parallel plan and apply for Terraform and OpenTofu against one state, built for
 many pull requests from AI agents. Changes that neither touch nor depend on the
