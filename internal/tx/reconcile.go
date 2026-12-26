@@ -175,25 +175,6 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	if err != nil {
 		return rep, err
 	}
-	snapshot, err := pullState(ctx, shared)
-	if err != nil {
-		return rep, fmt.Errorf("read the state (is the directory initialized?): %w", err)
-	}
-	var header struct {
-		Version int
-		Serial  int64
-		Lineage string
-	}
-	if len(snapshot) > 0 {
-		if err := json.Unmarshal(snapshot, &header); err != nil {
-			return rep, fmt.Errorf("decode the state: %w", err)
-		}
-		if header.Version != 4 {
-			return notSupported(rep, fmt.Sprintf("State format version %d is not supported.", header.Version)), nil
-		}
-	}
-	summary.Serial = header.Serial
-
 	// The state holds secrets: keep it in a directory of our own and delete it.
 	tmp, err := os.MkdirTemp("", "tfbraid-")
 	if err != nil {
@@ -225,6 +206,34 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	} else if err != nil {
 		return rep, err
 	}
+	// Before the state is read, as for a plan: the work tree has the backend
+	// of the commit that is compared.
+	backend, err := backendOf(checkout, rootDir, tofu)
+	if refused, err := refuse(&rep, err, logf); refused || err != nil {
+		return rep, err
+	}
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(backend, "the commit to compare"); err != nil {
+		return rep, err
+	}
+	snapshot, err := pullState(ctx, shared)
+	if err != nil {
+		return rep, fmt.Errorf("read the state (is the directory initialized?): %w", err)
+	}
+	var header struct {
+		Version int
+		Serial  int64
+		Lineage string
+	}
+	if len(snapshot) > 0 {
+		if err := json.Unmarshal(snapshot, &header); err != nil {
+			return rep, fmt.Errorf("decode the state: %w", err)
+		}
+		if header.Version != 4 {
+			return notSupported(rep, fmt.Sprintf("State format version %d is not supported.", header.Version)), nil
+		}
+	}
+	summary.Serial = header.Serial
+
 	priv, err := private(ctx, opt.Engine, root, workspace, snapshot)
 	if err != nil {
 		return rep, err

@@ -1,0 +1,444 @@
+package tx
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
+)
+
+// localBackend is a file with a backend block that keeps the state at path.
+func localBackend(path string) string {
+	return "terraform {\n  backend \"local\" {\n    path = \"" + path + "\"\n  }\n}\n"
+}
+
+// otherState is where the state is by the backend of the branch "other". Git
+// ignores it.
+const otherState = "terraform.tfstate.other"
+
+// newBackendFixture is the fixture of the applies with a backend block, which
+// names the place where the state is without one. The branch "other" has
+// another block and nothing else.
+func newBackendFixture(t *testing.T, more map[string]string) *applyFixture {
+	t.Helper()
+	files := base("a0", "b0", "d0", "e0")
+	files["out.tf"] = `output "both" { value = "${terraform_data.d.output}+${terraform_data.e.output}" }`
+	files["backend.tf"] = localBackend("terraform.tfstate")
+	maps.Copy(files, more)
+	f := newFixture(t, ".", "", files)
+	db := filepath.Join(t.TempDir(), "log.db")
+	c, err := sqlite.Open(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	f.branch("d", map[string]string{"d.tf": changeOfD})
+	f.branch("other", map[string]string{"backend.tf": localBackend(otherState)})
+	// Recover finds a creation again, by its ID; the built-in resource is
+	// no real object, so an update that never got to the state is left to do.
+	f.branch("creates", map[string]string{"new.tf": `resource "terraform_data" "ok" { input = "ok1" }`})
+	return &applyFixture{f, c, db}
+}
+
+// at checks out a commit and initializes the work tree there, as a job does.
+func (f *applyFixture) at(ref string) {
+	f.t.Helper()
+	f.run(f.repo, "git", "checkout", "-q", ref)
+	f.reinit()
+}
+
+// reinit initializes the work tree with the backend that it has now, without
+// moving a state. The state of the base is at the default place, where an
+// init that finds it asks whether to copy it: it is put aside for the while.
+func (f *applyFixture) reinit() {
+	f.t.Helper()
+	at := filepath.Join(f.root, "terraform.tfstate")
+	aside := os.Rename(at, at+".aside")
+	f.run(f.root, f.bin, "init", "-reconfigure")
+	if aside == nil {
+		if err := os.Rename(at+".aside", at); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// noOther checks that nothing was written through the backend of "other".
+func (f *applyFixture) noOther() {
+	f.t.Helper()
+	if _, err := os.Stat(filepath.Join(f.root, otherState)); !os.IsNotExist(err) {
+		f.t.Errorf("the state of another backend was written (%v)", err)
+	}
+}
+
+// refusedWorkTree checks that err says that the work tree is on another
+// backend and what to do, with nothing of either configuration in it.
+func refusedWorkTree(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("the command went on in a work tree with another backend")
+	}
+	for _, want := range []string{"the work tree in which tfbraid runs has another backend configuration", "run init there again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error does not say %q: %v", want, err)
+		}
+	}
+	for _, name := range []string{"terraform.tfstate", "backend.tf"} {
+		if strings.Contains(err.Error(), name) {
+			t.Errorf("the error has %q of a configuration: %v", name, err)
+		}
+	}
+}
+
+// A change of the backend configuration is refused by plan and apply, in the
+// work tree of the base branch as in one that is a checkout of the change
+// and was initialized there, whose backend tfbraid would read and write.
+func TestChangeOfTheBackendIsRefused(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	for name, tt := range map[string]struct {
+		files map[string]string
+		key   string
+	}{
+		"another path":          {map[string]string{"backend.tf": localBackend(otherState)}, "backend.tf"},
+		"removed":               {map[string]string{"backend.tf": ""}, "backend.tf"},
+		"another path, in JSON": {map[string]string{"backend.tf": "", "x.tf.json": `{"terraform": {"backend": {"local": {"path": "` + otherState + `"}}}}`}, "x.tf.json"},
+	} {
+		f.in(t, name, func(t *testing.T) {
+			branch := strings.NewReplacer(" ", "-", ",", "").Replace(name)
+			tt.files["d.tf"] = changeOfD
+			f.branch(branch, tt.files)
+			f.refused(branch, tt.key)
+			f.at(branch)
+			f.refused(branch, tt.key)
+			f.noOther()
+			f.at("main")
+		})
+	}
+	var log strings.Builder
+	if _, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "another-path", Engine: f.bin, Log: &log}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "a backend block at line 2: the change has it") || strings.Contains(log.String(), otherState) {
+		t.Errorf("the log has not the block, or has a value of it:\n%s", log.String())
+	}
+}
+
+// A base without a backend block has the default place, and a change that
+// adds a block is refused as well.
+func TestBackendThatTheChangeAddsIsRefused(t *testing.T) {
+	f := newApplyFixture(t)
+	for name, src := range map[string]string{
+		"backend.tf":      localBackend(otherState),
+		"backend.tf.json": `{"terraform": {"backend": {"local": {"path": "` + otherState + `"}}}}`,
+	} {
+		f.in(t, name, func(t *testing.T) {
+			f.branch("adds-"+name, map[string]string{name: src, "d.tf": changeOfD})
+			f.refused("adds-"+name, name)
+			f.noOther()
+		})
+	}
+}
+
+// The block may move and be written in another way, also in JSON syntax: a
+// change that does so is applied, in a work tree of either side.
+func TestBackendThatStaysIsApplied(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"moved and reformatted": {"backend.tf": "", "z.tf": "# where the state is\nterraform {\n  required_version = \">= 1.6\"\n  backend \"local\" { path=\"terraform.tfstate\" }\n}\n"},
+		"in JSON":               {"backend.tf": "", "z.tf.json": `{"terraform": {"backend": {"local": {"path": "terraform.tfstate"}}}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newBackendFixture(t, nil)
+			files["d.tf"] = changeOfD
+			f.branch("stays", files)
+			if rep := f.plan("stays", f.c); rep.Result != report.OK {
+				t.Fatalf("plan: %+v", rep)
+			}
+			f.at("stays")
+			rep := f.apply(f.options("stays"))
+			if rep.Result != report.OK || rep.Transaction == nil || rep.Transaction.Status != "COMMITTED" {
+				t.Fatalf("apply: %+v", rep)
+			}
+			if got := f.state(); !strings.Contains(got, "d=d1") {
+				t.Errorf("state: %s", got)
+			}
+		})
+	}
+}
+
+// OpenTofu takes the arguments of a backend from variables too: a change of
+// the definition changes the state with the block as it was.
+func TestBackendFromAVariable(t *testing.T) {
+	f := newFixtureOfTofu(t, map[string]string{
+		"backend.tf": "variable \"place\" { default = \"terraform.tfstate\" }\nlocals { place = var.place }\nterraform {\n  backend \"local\" { path = local.place }\n}\n",
+	})
+	if rep := f.plan("d", f.c); rep.Result != report.OK {
+		t.Errorf("a change beside it: %+v", rep)
+	}
+	f.branch("given", map[string]string{"x.auto.tfvars": `place = "` + otherState + `"`})
+	f.refused("given", "backend.tf")
+	f.at("given")
+	f.refused("given", "backend.tf")
+	f.noOther()
+}
+
+func newFixtureOfTofu(t *testing.T, more map[string]string) *applyFixture {
+	t.Helper()
+	probe := &fixture{t: t, bin: engineBinary(t)}
+	if !strings.Contains(probe.run(t.TempDir(), probe.bin, "version"), "OpenTofu v1.13") {
+		t.Skip("needs an OpenTofu that takes variables in a backend block")
+	}
+	return newBackendFixture(t, more)
+}
+
+// The work tree must have the backend of the base commit: every command that
+// reads or writes the shared state through it ends before it does either.
+func TestWorkTreeOnAnotherBackend(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	f.branch("e", map[string]string{"e.tf": `resource "terraform_data" "e" { input = "e1" }`})
+	landed := f.appliedAndLanded("d")
+	applied := f.apply(f.options("e")).Transaction.ID
+	state := f.state()
+
+	f.at("other")
+	f.in(t, "plan and apply", func(t *testing.T) {
+		_, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "e", Engine: f.bin, Coordinator: f.c})
+		refusedWorkTree(t, err)
+		opt := f.options("e")
+		var log strings.Builder
+		opt.Log = &log
+		_, err = Apply(ctx, opt)
+		refusedWorkTree(t, err)
+		if !strings.Contains(log.String(), `a backend block in "backend.tf", line 2: the work tree has it`) || strings.Contains(log.String(), otherState) {
+			t.Errorf("the log has not the block, or has a value of it:\n%s", log.String())
+		}
+	})
+	f.in(t, "reconcile", func(t *testing.T) {
+		for _, dry := range []bool{true, false} {
+			_, err := Reconcile(ctx, ReconcileOptions{Dir: f.root, Base: "main", Engine: f.bin, Coordinator: f.c, DryRun: dry})
+			refusedWorkTree(t, err)
+		}
+		if v := f.verifications(); len(v) != 0 {
+			t.Errorf("recorded: %+v", v)
+		}
+	})
+	f.in(t, "rollback", func(t *testing.T) {
+		_, err := Rollback(ctx, f.rollbackOptions(landed))
+		refusedWorkTree(t, err)
+	})
+	f.in(t, "land", func(t *testing.T) {
+		opt := LandOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: applied, Base: "main"}
+		_, err := Land(ctx, opt)
+		refusedWorkTree(t, err)
+		if !strings.Contains(err.Error(), "-skip-outputs") || f.status(applied) != registry.Committed {
+			t.Errorf("%v; the transaction is %s", err, f.status(applied))
+		}
+	})
+	f.noOther()
+	if got := f.state(); got != state {
+		t.Errorf("the state changed from %s to %s", state, got)
+	}
+	// The way out for the landing, and the other commands where they belong.
+	opt := LandOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: applied, Base: "main", SkipOutputs: true}
+	if _, err := Land(ctx, opt); err != nil || f.status(applied) != registry.Landed {
+		t.Errorf("land -skip-outputs: %v; the transaction is %s", err, f.status(applied))
+	}
+	f.at("main")
+	if rep := f.rollback(f.rollbackOptions(landed)); rep.Result != report.OK || !strings.Contains(f.state(), "d=d0") {
+		t.Errorf("rollback in the base branch: %+v; state %s", rep, f.state())
+	}
+}
+
+// A landing without -base compares the work tree with what is checked out:
+// a block that is changed there and not committed is another backend.
+func TestLandWithAnUncommittedBackend(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	id := f.apply(f.options("d")).Transaction.ID
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "d")
+	f.write(map[string]string{"backend.tf": localBackend(otherState)})
+	f.reinit()
+	_, err := Land(ctx, LandOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id})
+	refusedWorkTree(t, err)
+	f.noOther()
+	f.run(f.repo, "git", "checkout", "-q", "--", "backend.tf")
+	f.reinit()
+	f.land(LandOptions{TxID: id})
+	if got := f.state(); !strings.Contains(got, "both=d1+e0") {
+		t.Errorf("state: %s", got)
+	}
+}
+
+// A job can write the backend itself, in a file that git does not track. As
+// an input it belongs to both sides of a plan, and a landing takes it from
+// what the transaction recorded.
+func TestBackendInAnInput(t *testing.T) {
+	f := newBackendFixture(t, map[string]string{"backend.tf": ""})
+	f.write(map[string]string{"job.tf": localBackend("terraform.tfstate")})
+	f.reinit()
+	_, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "d", Engine: f.bin})
+	refusedWorkTree(t, err)
+	opt := f.options("d")
+	opt.Inputs = []string{"job.tf"}
+	rep := f.apply(opt)
+	if rep.Result != report.OK || rep.Transaction == nil {
+		t.Fatalf("apply: %+v", rep)
+	}
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "d")
+	f.land(LandOptions{TxID: rep.Transaction.ID})
+	if got := f.state(); !strings.Contains(got, "both=d1+e0") {
+		t.Errorf("state: %s", got)
+	}
+}
+
+// Recover works on the state that the transaction was applied to. In a work
+// tree on another one it does nothing.
+func TestRecoverOnAnotherBackend(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	id := f.dies(f.options("creates"))
+	untouched := func(t *testing.T, err error) {
+		t.Helper()
+		refusedWorkTree(t, err)
+		if !strings.Contains(err.Error(), "recover has done nothing") || !strings.Contains(err.Error(), "recover -release "+id) {
+			t.Errorf("the error does not say that nothing was done, and the way out: %v", err)
+		}
+		if tx := f.txOf(id); tx.Status != registry.Quarantined || tx.Epoch != 1 {
+			t.Errorf("the transaction is %s at epoch %d", tx.Status, tx.Epoch)
+		}
+	}
+	f.at("other")
+	f.in(t, "no state there", func(t *testing.T) {
+		_, err := f.recover(id, 10*time.Minute)
+		untouched(t, err)
+		f.noOther()
+	})
+	f.in(t, "the state of something else", func(t *testing.T) {
+		f.run(f.root, f.bin, "apply", "-auto-approve")
+		before, _ := os.ReadFile(filepath.Join(f.root, otherState))
+		_, err := f.recover(id, 10*time.Minute)
+		untouched(t, err)
+		if after, _ := os.ReadFile(filepath.Join(f.root, otherState)); string(after) != string(before) {
+			t.Error("the other state was written")
+		}
+	})
+	f.in(t, "a block that is not committed", func(t *testing.T) {
+		f.at("main")
+		defer f.run(f.repo, "git", "checkout", "-q", "-f", "main")
+		f.write(map[string]string{"backend.tf": localBackend("terraform.tfstate.third")})
+		f.run(f.root, f.bin, "init", "-migrate-state", "-force-copy")
+		_, err := f.recover(id, 10*time.Minute)
+		untouched(t, err)
+	})
+	f.in(t, "back on the base branch", func(t *testing.T) {
+		f.at("main")
+		if rep, err := f.recover(id, 10*time.Minute); err != nil || rep.Transaction.Status != "PARTIAL" || f.attribute("ok", "id") != createdID(t, f.c, id, "terraform_data.ok") {
+			t.Errorf("%+v, %v", rep, err)
+		}
+	})
+}
+
+// The state was moved to another backend while a transaction waited for
+// recover: its commits have the old block, and the state is in the new
+// place. It is recovered there, and lands there.
+func TestRecoverAfterTheStateMoved(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	id := f.dies(f.options("creates"))
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "other")
+	f.run(f.root, f.bin, "init", "-migrate-state", "-force-copy")
+	old := f.raw()
+	// A block that is in no commit is no such move, though the state that it
+	// leads to is a copy as well.
+	f.write(map[string]string{"backend.tf": localBackend("terraform.tfstate.third")})
+	f.run(f.root, f.bin, "init", "-migrate-state", "-force-copy")
+	_, err := f.recover(id, 10*time.Minute)
+	refusedWorkTree(t, err)
+	f.run(f.repo, "git", "checkout", "-q", "--", "backend.tf")
+	f.reinit()
+	rep, log := f.recoverLogged(id)
+	if rep.Transaction == nil || rep.Transaction.Status != "PARTIAL" || !strings.Contains(log, "taken for that state, moved here") {
+		t.Fatalf("%+v\n%s", rep, log)
+	}
+	moved, err := os.ReadFile(filepath.Join(f.root, otherState))
+	if err != nil || !strings.Contains(string(moved), createdID(t, f.c, id, "terraform_data.ok")) {
+		t.Errorf("the state in the new place has not the new object (%v)", err)
+	}
+	if f.raw() != old {
+		t.Error("the state in the old place changed")
+	}
+	f.land(LandOptions{TxID: id})
+	if f.status(id) != registry.Landed {
+		t.Errorf("the transaction is %s", f.status(id))
+	}
+}
+
+// A transaction of a version that did not check, whose change has another
+// backend: it is recovered in a checkout of that change, whose state it was
+// applied to, and released anywhere.
+func TestRecoverAChangeOfTheBackend(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	id := f.dies(f.options("creates"))
+	f.onBranchFrom("old", "creates", func(dir string) {
+		if err := os.WriteFile(filepath.Join(dir, "backend.tf"), []byte(localBackend(otherState)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	f.retarget(id, f.sha("old"))
+	// Not in the state of the base, though that has the same lineage.
+	before := f.raw()
+	if _, err := f.recover(id, 10*time.Minute); err == nil || !strings.Contains(err.Error(), "brought a backend of its own") ||
+		f.raw() != before || f.txOf(id).Epoch != 1 {
+		t.Errorf("recover on the backend of the base: %v", err)
+	}
+	// The state of the change, as it was: a copy of the one of the base.
+	f.run(f.repo, "git", "checkout", "-q", "old")
+	f.run(f.root, f.bin, "init", "-migrate-state", "-force-copy")
+	if rep, err := f.recover(id, 10*time.Minute); err != nil || rep.Transaction.Status != "PARTIAL" {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	f.at("main")
+	if _, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Release: true}); err != nil || f.status(id) != registry.Landed {
+		t.Errorf("recover -release: %v; the transaction is %s", err, f.status(id))
+	}
+}
+
+// The rollback of such a transaction would write the state of the base branch
+// for what is in another one.
+func TestRollbackOfAChangeOfTheBackendIsRefused(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	id := f.apply(f.options("d")).Transaction.ID
+	f.onBranchFrom("old", "d", func(dir string) {
+		if err := os.WriteFile(filepath.Join(dir, "backend.tf"), []byte(localBackend(otherState)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	f.retarget(id, f.sha("old"))
+	before := f.raw()
+	rep := f.rollback(f.rollbackOptions(id))
+	if fd := finding(rep, "UNSUPPORTED"); rep.Result != report.Unsupported || len(fd.Keys) != 1 || fd.Keys[0].Key != "cfg:file:backend.tf" {
+		t.Errorf("%+v", rep)
+	}
+	if f.raw() != before || len(f.txs()) != 1 {
+		t.Error("the refused rollback wrote something")
+	}
+}
+
+// A change that adds the root module has no base to compare with. The work
+// tree must have the backend of the change then.
+func TestBackendOfANewRootModule(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	f.branch("new", map[string]string{"env/main.tf": changeOfD, "env/backend.tf": localBackend("terraform.tfstate")})
+	f.run(f.repo, "git", "checkout", "-q", "new")
+	f.root = filepath.Join(f.repo, "env")
+	f.run(f.root, f.bin, "init")
+	if rep := f.plan("new", f.c); rep.Result != report.OK || writes(rep) != "d create diff" {
+		t.Errorf("%+v", rep)
+	}
+	f.write(map[string]string{"env/backend.tf": localBackend(otherState)})
+	f.reinit()
+	_, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "new", Engine: f.bin})
+	refusedWorkTree(t, err)
+}

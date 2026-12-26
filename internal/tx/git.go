@@ -88,6 +88,13 @@ func changedFiles(ctx context.Context, repo, from, to string) ([]string, error) 
 // has the files of the commit that the tree records. repo is the work tree:
 // the repositories of the submodules are found in it.
 func extract(ctx context.Context, repo, tree, dest string) error {
+	return extractTree(ctx, repo, tree, dest, true)
+}
+
+// extractTree is extract, or without submodules the files of the repository
+// itself: what is asked of a commit in a job that need not have checked them
+// out.
+func extractTree(ctx context.Context, repo, tree, dest string, submodules bool) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
 	}
@@ -97,7 +104,7 @@ func extract(ctx context.Context, repo, tree, dest string) error {
 		return err
 	}
 	defer root.Close()
-	return checkout(ctx, repo, tree, root, "")
+	return checkout(ctx, repo, tree, root, "", submodules)
 }
 
 // treeEntry is a file, a link, or a submodule in a tree.
@@ -130,8 +137,8 @@ func listTree(ctx context.Context, repo, tree string) ([]treeEntry, error) {
 }
 
 // checkout writes a tree of the repository in the directory repo below prefix
-// in root, and the trees of its submodules below that.
-func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix string) error {
+// in root, and the trees of its submodules below that if they are wanted.
+func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix string, withSubmodules bool) error {
 	entries, err := listTree(ctx, repo, tree)
 	if err != nil {
 		return err
@@ -154,7 +161,7 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || !withSubmodules {
 		return err
 	}
 	for _, e := range submodules {
@@ -170,7 +177,7 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 		if _, err := git(ctx, dir, "cat-file", "-e", e.object+"^{commit}"); err != nil {
 			return fmt.Errorf("submodule %s lacks commit %s: %s, or fetch the commit in the submodule", name, e.object, fix)
 		}
-		if err := checkout(ctx, dir, e.object, root, name); err != nil {
+		if err := checkout(ctx, dir, e.object, root, name, true); err != nil {
 			return err
 		}
 	}

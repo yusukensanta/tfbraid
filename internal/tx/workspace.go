@@ -83,6 +83,31 @@ func (u unsupported) finding() report.Finding {
 // A root module that the commit does not have is an error that is
 // fs.ErrNotExist.
 func stagedRoot(checkout, rootDir string) error {
+	if err := linkedRoot(checkout, rootDir); err != nil {
+		return err
+	}
+	dir := filepath.Join(checkout, rootDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		file := path.Join(filepath.ToSlash(rootDir), e.Name())
+		switch {
+		case config.ReservedName(e.Name()):
+			return unsupported{file: file, detail: entryKind(dir, e), what: "a name in the root module that a private workspace needs for itself " +
+				"(the state with its backup, lock, and directory of workspaces, .terraform, and the override file of tfbraid): " +
+				"a commit must not have a file, a directory, or a link there"}
+		case strings.EqualFold(e.Name(), lockFile) && !e.Type().IsRegular():
+			return unsupported{file: file, detail: entryKind(dir, e), what: "a lock file of the providers that is not a regular file: init writes to it"}
+		}
+	}
+	return nil
+}
+
+// linkedRoot refuses a root module that is a symbolic link in the checkout,
+// or that is reached through one.
+func linkedRoot(checkout, rootDir string) error {
 	dir := checkout
 	for part := range strings.SplitSeq(filepath.ToSlash(filepath.Clean(rootDir)), "/") {
 		if part == "." {
@@ -102,21 +127,6 @@ func stagedRoot(checkout, rootDir string) error {
 			}
 		case !info.IsDir():
 			return fmt.Errorf("%s is not a directory in the commit", rootDir)
-		}
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		file := path.Join(filepath.ToSlash(rootDir), e.Name())
-		switch {
-		case config.ReservedName(e.Name()):
-			return unsupported{file: file, detail: entryKind(dir, e), what: "a name in the root module that a private workspace needs for itself " +
-				"(the state with its backup, lock, and directory of workspaces, .terraform, and the override file of tfbraid): " +
-				"a commit must not have a file, a directory, or a link there"}
-		case strings.EqualFold(e.Name(), lockFile) && !e.Type().IsRegular():
-			return unsupported{file: file, detail: entryKind(dir, e), what: "a lock file of the providers that is not a regular file: init writes to it"}
 		}
 	}
 	return nil

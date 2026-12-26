@@ -226,6 +226,60 @@ With one for all, changes to different workspaces block each other where their
 addresses are the same, and `-pr` can pick the transaction of another
 workspace.
 
+### Changing the backend
+
+tfbraid refuses a pull request that changes where the state is kept
+(`unsupported`): the state and the coordinator of a root module belong
+together, and an apply would write a state that nobody else looks at. You
+change the backend by hand, on the base branch, while nothing is in flight:
+
+1. **Stop every job that runs tfbraid** for this root module: plan, apply,
+   land, reconcile, and rollback, until step 6. After the merge of step 4, a
+   job with a new checkout initializes the new backend, whose state is still
+   empty.
+2. **End what is in flight**, in every workspace. `tfbraid status` must list
+   nothing: land what is merged, roll back or merge and land what is applied
+   and not merged, recover what is QUARANTINED.
+3. **Keep the old backend initialized.** In a checkout of the base branch from
+   before the change, run `terraform init`. If tfbraid derives the
+   coordinator, note its place: the tables above give it for the old block.
+4. **Merge a pull request that changes the block and nothing else.** It is
+   merged without a plan or an apply by tfbraid, whose plan of it is
+   `unsupported`; review it like any change.
+5. **Move the state.** In the same checkout, pull the base branch and run
+   `terraform init -migrate-state`. The engine asks whether to copy the state
+   to the new backend, for workspaces as well: read what it asks, since not
+   every backend has workspaces. Then `terraform plan` must show what it
+   showed before, in every workspace; a plan that creates everything reads an
+   empty state. The old state stays where it was: keep it as a backup under
+   another name, or make it unwritable, so that no old checkout uses it.
+6. **Take care of the coordinator**, before the jobs start again:
+   - If you name it (`-coordinator`, `TFBRAID_COORDINATOR`, or `coordinator`
+     in the file), it stays the same and nothing is to do.
+   - If it is derived, the new block gives another place, or none (a backend
+     other than `s3` and `local`, a `path`, a key that is not written out).
+     The easy way is to keep the old one: set `coordinator` in
+     `.tfbraid/config.yaml` to the old place, in the pull request of step 4.
+     With workspaces, the file has one coordinator for all: use
+     `TFBRAID_COORDINATOR` in the jobs, with one for each.
+   - To move it from one S3 place to another, copy every object below the old
+     prefix to the new one before anything uses the new one
+     (`aws s3 cp --recursive`); the workspaces are below the prefix of
+     `default`. The objects do not name their place. A SQLite file is copied
+     as a file while no command runs. There is no way from SQLite to S3.
+   - A new, empty one works, too, since nothing is in flight. What is lost:
+     rollback and `land` of transactions from before, the causes that
+     reconcile names, the rates, the check that a base is as new as the last
+     landing, and every digest that was approved and not applied.
+7. **Start the jobs again.** Open pull requests need nothing if the job checks
+   out the merge with the base branch. In a job that checks out the branch of
+   the pull request, the work tree still has the old block, and tfbraid ends
+   with the error that the work tree has another backend configuration: bring
+   the branch up to date.
+
+To take a root module away altogether, first apply a pull request that deletes
+its resources and keeps the backend block.
+
 Upgrading: earlier versions derived one coordinator for all workspaces of a
 root module. Before you upgrade, land or recover the transactions of every
 workspace but `default` (`tfbraid status` lists them). One that is left is not
@@ -578,8 +632,28 @@ provider.
   `override.tf` or a file ending in `_override.tf` (or `.tofu`, `.tf.json`,
   `.tofu.json`) with a `backend`, `cloud`, or `state_store` block is refused
   as `unsupported`: tfbraid gives the private workspace its backend with an
-  override file of its own, and yours would take it away. A backend block in
-  an ordinary file is fine. The finding has the file as a key.
+  override file of its own, and yours would take it away. A backend block
+  belongs in an ordinary file. The finding has the file as a key.
+- **No change of the backend in a pull request.** A change that adds, removes,
+  or changes a `backend`, `cloud`, or `state_store` block of the root module is
+  refused as `unsupported`, with the file as a key. With OpenTofu that goes
+  for the variables, locals, and files that such a block is made of. Moving the
+  block to another file or formatting it is fine. How to change it:
+  [Changing the backend](#changing-the-backend).
+- **Run tfbraid where the backend is that of the base branch.** tfbraid reads
+  and writes the state through the backend that you initialized in the work
+  tree. If the block there is not that of the commit `-base` (for `land`
+  without `-base`: of the commit that is checked out), it ends with an error
+  before it reads the state. If your job writes the backend into a file that
+  git does not track, name that file with `-input` or in `inputs`; `land`
+  takes it from what the transaction recorded.
+- **Keep the arguments of init out of the pull request.** tfbraid does not see
+  what `init -backend-config=...` was given, nor a variable of the backend
+  that a job gives to OpenTofu. A job that gives values from its workflow
+  chooses the state itself. A job that takes them from a file of the checkout
+  lets the pull request choose: in a job for pull requests, take that file
+  from the base branch (`git show origin/main:prod.s3.tfbackend`), or write the values
+  into the workflow or the backend block.
 - Set `TF_PLUGIN_CACHE_DIR`. tfbraid initializes two private copies for each
   plan, and without the cache each one downloads the providers. Make the
   cache anew in every job, as the example below does. A cache that jobs share
@@ -607,6 +681,8 @@ provider.
 | 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the IDs of the objects that it knows, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 | 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine was killed, or its output was not read to its end, while tfbraid itself lived: a change has no known end, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
+| 5, `UNSUPPORTED`, "another backend configuration than its base" | the change adds, removes, or changes where the state is kept. Nothing was read or planned; the log says which block | take it out of the pull request; to change the backend, see [Changing the backend](#changing-the-backend) |
+| 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name a file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
@@ -978,6 +1054,14 @@ such a transaction. Compare its resources with the state yourself
 right with `terraform import` and `terraform state rm`, and then end it with
 `tfbraid recover -release <tx>`, which frees what it reserved and looks at
 nothing.
+
+Run recover where the backend is the one that the transaction was applied
+with. In another work tree it ends with an error and has done nothing. If the
+state was moved to another backend since, run it in a checkout of the base
+branch with the new block, initialized there: recover goes on if the state
+there has the lineage of the one that the transaction was applied to. A
+transaction of v0.2.6 or older whose own change brought another backend was
+applied to the state of that backend: recover it in a checkout of that change.
 
 The same holds when only the engine dies and tfbraid lives: the kernel kills
 the engine for its memory, or something that the engine started keeps its
@@ -1615,7 +1699,7 @@ days unless it was changed.
 ([schema](spec/report.schema.json)) has the result, the findings with their
 codes and keys, the commits, the digest, and the transaction. A finding
 `UNSUPPORTED` for content of a commit has the file as a key,
-`cfg:file:<path>`: an override file that names a backend, a name that a
+`cfg:file:<path>`: a changed backend block, an override file that names a backend, a name that a
 private workspace needs for itself, a link on the way to the root module or
 to the directory for a kept state. In the workflows below both files are
 uploaded as an artifact of the run, and `retention-days` says how long that

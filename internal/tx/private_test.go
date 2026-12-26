@@ -69,32 +69,6 @@ func TestOverrideFileOfTheChangeIsRefused(t *testing.T) {
 	}
 }
 
-// A backend block in an ordinary file is what the override file of tfbraid
-// is there to replace: such a change is planned and applied as before, in
-// the private workspace, and its backend is never used.
-func TestBackendOfTheChangeIsReplaced(t *testing.T) {
-	elsewhere := filepath.Join(t.TempDir(), "elsewhere.tfstate")
-	for name, src := range map[string]string{
-		"backend.tf":      fmt.Sprintf("terraform {\n  backend \"local\" {\n    path = %q\n  }\n}\n", elsewhere),
-		"backend.tf.json": fmt.Sprintf(`{"terraform": {"backend": {"local": {"path": %q}}}}`, elsewhere),
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newApplyFixture(t)
-			f.branch("backend", map[string]string{name: src, "d.tf": changeOfD})
-			rep := f.apply(f.options("backend"))
-			if rep.Result != report.OK || rep.Transaction == nil || rep.Transaction.Status != "COMMITTED" {
-				t.Fatalf("%+v", rep)
-			}
-			if got := f.state(); !strings.Contains(got, "d=d1") {
-				t.Errorf("state: %s", got)
-			}
-			if _, err := os.Stat(elsewhere); !os.IsNotExist(err) {
-				t.Errorf("the backend of the change was used: %v", err)
-			}
-		})
-	}
-}
-
 // The second line: whatever makes the engine choose another backend than the
 // one that tfbraid wrote is found after init, before a state is put into the
 // workspace and before anything is planned. Here private is called with a

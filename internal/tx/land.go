@@ -261,8 +261,33 @@ func (opt LandOptions) forgotten(ctx context.Context, reg registry.Registry, not
 // settle applies a plan that changes outputs only. Two transactions that ran
 // in parallel each left the outputs as they were; whoever lands when all
 // inputs of an output are applied writes it.
+//
+// It writes the shared state through the backend of the work tree, which has
+// to be that of the commit to land with: Base, or what is checked out. The
+// commits of the transaction do not count. A clone that lands need not have
+// them, and the state can have been moved since they were applied.
 func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
-	return opt.settleOutputs(ctx, writtenAddresses(tx))
+	written := writtenAddresses(tx)
+	if len(written) == 0 {
+		return nil
+	}
+	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
+	if err != nil {
+		return err
+	}
+	shared, err := engine.Open(ctx, opt.Engine, opt.Dir)
+	if err != nil {
+		return err
+	}
+	tree := workTree{repo: repo, rootDir: filepath.Clean(rootDir), tofu: shared.Kind == engine.OpenTofu, logf: opt.plan().logf}
+	if err := tree.hasCommit(ctx, cmpOr(opt.Base, "HEAD"), opt.Dir, tx.Inputs); err != nil {
+		return err
+	}
+	return opt.settleOutputs(ctx, written)
 }
 
 // settleOutputs brings the outputs that read the written addresses up to

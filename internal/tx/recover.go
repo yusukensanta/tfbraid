@@ -873,8 +873,19 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err := copyInputs(opt.Dir, root, inputs); err != nil {
 		return rep, err
 	}
-	if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
+	tofu := shared.Kind == engine.OpenTofu
+	if err := supported(checkout, rootDir, tofu); err != nil {
 		return rep, refuse(err)
+	}
+	// And the state of this work tree is the one that it was applied to.
+	applied, err := backendOf(checkout, rootDir, tofu)
+	if err != nil {
+		return rep, refuse(err)
+	}
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).hasStateOf(ctx, tx, applied, shared, inputs, tmp); err != nil {
+		return rep, fmt.Errorf("recover has done nothing, and transaction %s stays %s: %w. "+
+			"Where the real resources and the state are known to agree, \"tfbraid recover -release %s\" ends the transaction and looks at neither",
+			tx.ID, tx.Status, err, tx.ID)
 	}
 
 	// Shut out the process that held it, should it still run.
