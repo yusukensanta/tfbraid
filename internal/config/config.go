@@ -20,6 +20,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // Path is where the file is, from the top of the repository.
@@ -66,7 +68,7 @@ func Parse(data []byte) (File, error) {
 	if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
 		return f, nil
 	} else if err != nil {
-		return f, err
+		return f, errtext.Errorf("not YAML: %s", errtext.Reason(err)) // it can quote the file
 	}
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
 		return f, errors.New("want one YAML document")
@@ -90,7 +92,7 @@ func Parse(data []byte) (File, error) {
 
 func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
 	if seen[name] {
-		return fmt.Errorf("field %q is set twice", name)
+		return errtext.Errorf("field %q is set twice", errtext.Name(name))
 	}
 	seen[name] = true
 	if name == "inputs" {
@@ -111,7 +113,7 @@ func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
 	switch name {
 	case "version":
 		if v != "1" {
-			return fmt.Errorf("version: %q is not supported: this tfbraid reads version 1", v)
+			return errtext.Errorf("version: %q is not supported: this tfbraid reads version 1", errtext.Name(v))
 		}
 	case "engine":
 		if err := oneOf(name, v, "terraform", "tofu", Auto); err != nil {
@@ -134,16 +136,16 @@ func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
 	case "allow_untested_engine":
 		// Only the two words: YAML libraries disagree about "yes" and "on".
 		if value.Tag != "!!bool" || (v != "true" && v != "false") {
-			return fmt.Errorf("allow_untested_engine: %q is not true or false", v)
+			return errtext.Errorf("allow_untested_engine: %q is not true or false", errtext.Name(v))
 		}
 		f.AllowUntestedEngine = v == "true"
 	case "keep_state":
 		// No value for "nothing is kept": that is leaving the field out.
 		if value.Tag != "!!str" || v == "" {
-			return fmt.Errorf("keep_state: %q is not the path of a directory", v)
+			return errtext.Errorf("keep_state: %q is not the path of a directory", errtext.Name(v))
 		}
 		if strings.HasPrefix(v, "~") {
-			return fmt.Errorf("keep_state: %q: no home directory is put in for ~. Write the path out, or one relative to the root module", v)
+			return errtext.Errorf("keep_state: %q: no home directory is put in for ~. Write the path out, or one relative to the root module", errtext.Name(v))
 		}
 		f.KeepState = v
 	default:
@@ -177,7 +179,7 @@ func (f *File) setLFS(value *yaml.Node) error {
 		return errors.New("lfs: " + want)
 	}
 	if name := value.Content[0].Value; name != "leave" {
-		return fmt.Errorf("lfs: unknown field %q: the field is leave", name)
+		return errtext.Errorf("lfs: unknown field %q: the field is leave", errtext.Name(name))
 	}
 	if len(value.Content) > 2 {
 		return fmt.Errorf("lfs: line %d: only the field leave, once", value.Content[2].Line)
@@ -205,9 +207,9 @@ func checkLeave(given string) error {
 	switch {
 	case given == "" || path.IsAbs(given) || filepath.IsAbs(given) || path.Clean(given) == "." ||
 		slices.Contains(strings.Split(given, "/"), ".."):
-		return fmt.Errorf("%q: want a file or directory below the top of the repository, relative to it and without \"..\"", given)
+		return errtext.Errorf("%q: want a file or directory below the top of the repository, relative to it and without \"..\"", errtext.Name(given))
 	case strings.ContainsAny(given, `*?\`):
-		return fmt.Errorf("%q: want the name of a file or directory, with / between its parts; patterns are not known", given)
+		return errtext.Errorf("%q: want the name of a file or directory, with / between its parts; patterns are not known", errtext.Name(given))
 	}
 	return nil
 }
@@ -215,12 +217,12 @@ func checkLeave(given string) error {
 var fields = []string{"version", "engine", "coordinator", "apply_on", "mode", "proxy", "allow_untested_engine", "inputs", "keep_state", "lfs"}
 
 func unknown(name string) error {
-	return fmt.Errorf("unknown field %q: the fields are %s", name, strings.Join(fields, ", "))
+	return errtext.Errorf("unknown field %q: the fields are %s", errtext.Name(name), strings.Join(fields, ", "))
 }
 
 func oneOf(name, v string, values ...string) error {
 	if !slices.Contains(values, v) {
-		return fmt.Errorf("%s: %q is not one of %s", name, v, strings.Join(values, ", "))
+		return errtext.Errorf("%s: %q is not one of %s", name, errtext.Name(v), strings.Join(values, ", "))
 	}
 	return nil
 }
@@ -233,7 +235,7 @@ func built(name, v string, values ...string) error {
 		return err
 	}
 	if v != values[0] {
-		return fmt.Errorf("%s: %q is not built yet: this tfbraid has only %q", name, v, values[0])
+		return errtext.Errorf("%s: %q is not built yet: this tfbraid has only %q", name, errtext.Name(v), values[0])
 	}
 	return nil
 }
@@ -245,7 +247,7 @@ func CheckCoordinator(where string) error {
 	if (scheme == "sqlite" && rest != "") || (scheme == "s3" && strings.HasPrefix(rest, "//") && bucket != "") {
 		return nil
 	}
-	return fmt.Errorf("%q: want s3://bucket/prefix or sqlite:path", where)
+	return errtext.Errorf("%q: want s3://bucket/prefix or sqlite:path", errtext.Name(where))
 }
 
 // ReservedName reports whether a private workspace makes an entry of this
@@ -275,9 +277,9 @@ func CheckInput(given string) error {
 	first, _, _ := strings.Cut(filepath.ToSlash(filepath.Clean(given)), "/")
 	switch {
 	case !filepath.IsLocal(given) || first == ".":
-		return fmt.Errorf("input %q: want the path of a file or directory inside the root module, relative to it", given)
+		return errtext.Errorf("input %q: want the path of a file or directory inside the root module, relative to it", errtext.Name(given))
 	case ReservedName(first):
-		return fmt.Errorf("input %q: tfbraid makes %s itself in a private workspace", given, first)
+		return errtext.Errorf("input %q: tfbraid makes %s itself in a private workspace", errtext.Name(given), errtext.Name(first))
 	}
 	return nil
 }

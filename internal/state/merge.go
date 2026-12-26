@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 )
 
@@ -24,6 +25,11 @@ type ForeignWriteError struct{ Addresses []string }
 
 func (e *ForeignWriteError) Error() string {
 	return "changed by someone else since the snapshot: " + strings.Join(e.Addresses, ", ")
+}
+
+// Brief is the text for a report, which has the addresses in a finding.
+func (e *ForeignWriteError) Brief() string {
+	return "resources were changed by someone else since the snapshot " + errtext.Named
 }
 
 // file is a state file. Fields that are not listed pass through unchanged.
@@ -94,7 +100,7 @@ func parse(data []byte) (*file, error) {
 				IndexKey json.RawMessage `json:"index_key"`
 			}
 			if err := json.Unmarshal(raw, &key); err != nil {
-				return nil, fmt.Errorf("decode state: instance of %s: %w", block, err)
+				return nil, errtext.Errorf("decode state: instance of %s: %w", errtext.Name(block), err)
 			}
 			address := block
 			if k := bytes.TrimSpace(key.IndexKey); len(k) > 0 && string(k) != "null" {
@@ -174,7 +180,7 @@ func Providers(data []byte) (of map[string]Provider, sources []string, err error
 		for _, i := range r.instances {
 			var fields struct{ Provider json.RawMessage }
 			if err := json.Unmarshal(i.raw, &fields); err != nil {
-				return nil, nil, fmt.Errorf("decode state: instance of %s: %w", r.id, err)
+				return nil, nil, errtext.Errorf("decode state: instance of %s: %w", errtext.Name(r.id), err)
 			}
 			p, ok := parseProvider(fields.Provider)
 			if ok {
@@ -296,7 +302,7 @@ func digests(data, key []byte, addresses []string, keyless bool) (map[string]str
 		for _, raw := range objects {
 			canonical, err := canonical(raw, keyless)
 			if err != nil {
-				return nil, fmt.Errorf("decode state: instance of %s: %w", address, err)
+				return nil, errtext.Errorf("decode state: instance of %s: %w", errtext.Name(address), err)
 			}
 			// The canonical form has no line break, so this keeps objects apart.
 			sum.Write(append(canonical, '\n'))
@@ -376,11 +382,11 @@ func Changed(before, after []byte, addresses []string, alike func(a, b any) bool
 	for _, address := range addresses {
 		was, err := objects(x.at(address))
 		if err != nil {
-			return nil, fmt.Errorf("decode state: instance of %s: %w", address, err)
+			return nil, errtext.Errorf("decode state: instance of %s: %w", errtext.Name(address), err)
 		}
 		is, err := objects(y.at(address))
 		if err != nil {
-			return nil, fmt.Errorf("decode state: instance of %s: %w", address, err)
+			return nil, errtext.Errorf("decode state: instance of %s: %w", errtext.Name(address), err)
 		}
 		if was == nil || is == nil || len(was) != len(is) {
 			out = append(out, address)
@@ -509,7 +515,7 @@ func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 		return nil, fmt.Errorf("private state: %w", err)
 	}
 	if snap.Lineage != "" && t.Lineage != snap.Lineage {
-		return nil, fmt.Errorf("the shared state was replaced: lineage %q, was %q", t.Lineage, snap.Lineage)
+		return nil, errtext.Errorf("the shared state was replaced: lineage %q, was %q", errtext.Name(t.Lineage), errtext.Name(snap.Lineage))
 	}
 	var foreign []string
 	for _, address := range written {

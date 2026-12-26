@@ -23,6 +23,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
@@ -286,7 +287,7 @@ func fetchedBy(root string) (set fetchedSet, err error) {
 			return nil
 		})
 		if err != nil {
-			return set, fmt.Errorf("read the module that init downloaded to %s: %w", pkg, err)
+			return set, errtext.Errorf("read the module that init downloaded to %s: %w", errtext.Name(pkg), err)
 		}
 	}
 	if items > 0 {

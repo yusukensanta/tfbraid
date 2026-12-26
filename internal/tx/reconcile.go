@@ -188,7 +188,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	var feature unsupported
 	// Before anything but the commit is written there.
 	if err := stagedRoot(checkout, rootDir); errors.As(err, &feature) {
-		logf("%s", feature.logLine())
+		logf("%v", feature)
 		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 		return rep, nil
 	} else if err != nil {
@@ -199,7 +199,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	}
 	tofu := shared.Kind == engine.OpenTofu
 	if err := supported(checkout, rootDir, tofu); errors.As(err, &feature) {
-		logf("%s", feature.logLine())
+		logf("%v", feature)
 		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 		return rep, nil
 	} else if err != nil {
@@ -361,6 +361,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			summary.StateRepairTx = tx.ID
 		}
 		if err != nil {
+			rep.Findings = append(rep.Findings, foreignWrite(err)...)
 			return rep, err
 		}
 		for a, refs := range refused {

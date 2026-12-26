@@ -22,6 +22,7 @@ import (
 	_ "modernc.org/sqlite" // pure Go, so the binary stays static
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -117,7 +118,7 @@ func openToWrite(ctx context.Context, path string, migrate bool) (*store, error)
 	}
 	s := &store{db: db, version: schemaVersion}
 	if err := s.init(ctx, migrate); err != nil {
-		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+		return nil, errors.Join(errtext.Errorf("open %s: %w", errtext.Name(path), err), db.Close())
 	}
 	return s, nil
 }
@@ -159,7 +160,7 @@ func OpenReadOnly(ctx context.Context, path string) (coord.Coordinator, error) {
 func openToRead(ctx context.Context, path string) (*store, error) {
 	_, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("open %s: %w", path, coord.ErrNoLog)
+		return nil, errtext.Errorf("open %s: %w", errtext.Name(path), coord.ErrNoLog)
 	}
 	if err != nil {
 		return nil, err
@@ -177,14 +178,14 @@ func openToRead(ctx context.Context, path string) (*store, error) {
 	}
 	s := &store{db: db, readOnly: true}
 	if err := s.look(ctx); err != nil {
-		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+		return nil, errors.Join(errtext.Errorf("open %s: %w", errtext.Name(path), err), db.Close())
 	}
 	used, err := s.used(ctx)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+		return nil, errors.Join(errtext.Errorf("open %s: %w", errtext.Name(path), err), db.Close())
 	}
 	if !used {
-		return s, fmt.Errorf("open %s: %w", path, coord.ErrNoLog)
+		return s, errtext.Errorf("open %s: %w", errtext.Name(path), coord.ErrNoLog)
 	}
 	return s, nil
 }
@@ -657,7 +658,7 @@ func (s *store) Writes(ctx context.Context, txID string) ([]coord.Write, error) 
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(paths), &w.ChangedPaths); err != nil {
-			return nil, fmt.Errorf("decode the changed paths of %s: %w", w.Address, err)
+			return nil, errtext.Errorf("decode the changed paths of %s: %w", errtext.Name(w.Address), err)
 		}
 		if len(w.ChangedPaths) == 0 {
 			w.ChangedPaths = nil

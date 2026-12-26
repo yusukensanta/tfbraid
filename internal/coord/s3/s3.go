@@ -39,6 +39,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -133,7 +134,7 @@ func Open(ctx context.Context, client *s3.Client, bucket, prefix string, options
 		err = s.probe(ctx)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open s3://%s/%s: %w", bucket, s.prefix, err)
+		return nil, s.opening(err)
 	}
 	return s, nil
 }
@@ -158,12 +159,22 @@ func OpenReadOnly(ctx context.Context, client *s3.Client, bucket, prefix string,
 	err := s.look(ctx)
 	if errors.Is(err, coord.ErrNoLog) {
 		s.unwritten = true
-		return s, fmt.Errorf("open s3://%s/%s: %w", bucket, s.prefix, err)
+		return s, s.opening(err)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open s3://%s/%s: %w", bucket, s.prefix, err)
+		return nil, s.opening(err)
 	}
 	return s, nil
+}
+
+// opening is the error of a coordinator that cannot be opened. Its place can
+// follow from the backend of a commit, and a client that refuses the name of
+// a bucket repeats it.
+func (s *store) opening(err error) error {
+	if text := errtext.Public(err); strings.Contains(text, s.bucket) || strings.Contains(text, s.prefix) {
+		err = errtext.Hide(err)
+	}
+	return errtext.Errorf("open %s: %w", errtext.Name("s3://"+s.bucket+"/"+s.prefix), err)
 }
 
 // OpenForPlan is OpenReadOnly with the one write that a plan is allowed

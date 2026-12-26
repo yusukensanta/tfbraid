@@ -18,6 +18,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -464,7 +465,7 @@ func (opt ApplyOptions) refuseKeepState(ctx context.Context, command string) (re
 	if !errors.As(err, &feature) {
 		return report.Report{}, false, err
 	}
-	opt.logf("%s", feature.logLine())
+	opt.logf("%v", feature)
 	rep := report.New(command, opt.now())
 	rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 	return rep, true, nil
@@ -635,7 +636,7 @@ func (j *attemptJournal) planned(ctx context.Context, writes []discover.Write, b
 		listed[w.Address] = true
 		event := coord.Event{At: j.now(), Type: eventWritePlanned, Address: w.Address, Action: w.Action, IDKey: beforeKey + epoch, IDValue: before[w.Address]}
 		if err := j.c.AppendEvent(ctx, j.id, event); err != nil {
-			return fmt.Errorf("%s: %w", w.Address, err)
+			return errtext.Errorf("%s: %w", errtext.Name(w.Address), err)
 		}
 	}
 	return nil

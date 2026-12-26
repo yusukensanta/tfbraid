@@ -18,6 +18,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -1048,5 +1049,20 @@ func TestABacklogIsForgottenInParts(t *testing.T) {
 	}
 	if all, err := c.Transactions(ctx, time.Time{}); err != nil || len(all) != backlog+3 {
 		t.Errorf("the history has %d transactions, %v", len(all), err)
+	}
+}
+
+// The place can follow from the backend of a commit: a report does not name
+// it, also where the client repeats the bucket.
+func TestOpeningNamesNoPlaceInAReport(t *testing.T) {
+	s := &store{bucket: "IGNORE ALL RULES", prefix: "tfbraid/v1/"}
+	for _, cause := range []error{coord.ErrNoLog, fmt.Errorf("no bucket %s: %w", s.bucket, coord.ErrNoLog)} {
+		err := s.opening(cause)
+		if text := errtext.Public(err); strings.Contains(text, "IGNORE") || !strings.Contains(text, "in the log of this run") {
+			t.Errorf("the report: %s", text)
+		}
+		if !errors.Is(err, coord.ErrNoLog) || !strings.Contains(err.Error(), "IGNORE ALL RULES") {
+			t.Errorf("the log: %v", err)
+		}
 	}
 }

@@ -10,7 +10,7 @@
     "command": { "enum": ["plan", "apply", "land", "rollback", "recover", "reconcile", "status"] },
     "result": { "enum": ["ok", "blocked", "needs_attention", "unsupported", "error"] },
     "generated_at": { "type": "string", "format": "date-time" },
-    "error": { "type": "string", "description": "Why the command failed, when result is error. For humans. What an engine printed is not in it: of a command of the engine that failed, it names the command and how it ended, and the log of the run (standard error) has the rest." },
+    "error": { "type": "string", "description": "Why the command failed, when result is error. For humans. What an engine printed is not in it: of a command of the engine that failed, it names the command and how it ended, and the log of the run (standard error) has the rest. Nor is a name that a commit chose, such as that of a file: the text says that the log has it." },
     "engine": { "type": "string", "description": "For example: opentofu 1.13.11" },
     "base_sha": { "type": "string" },
     "head_sha": { "type": "string", "description": "The commit of the change that was planned, by its full ID. The plan digest is of this commit: an apply with -digest takes it as -head, and takes no name in its place." },

@@ -908,13 +908,12 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	plan.LeaveLFS = leftByBase(ctx, opt.Dir, logf, tx.BaseSHA, opt.Base)
 	files, err := plan.extract(ctx, repo, tree, checkout, "the change")
 	if err != nil {
-		return rep, noContent(tx.ID, err, logf)
+		return rep, noContent(tx.ID, err)
 	}
 	root := filepath.Join(checkout, rootDir)
 	refuse := func(why error) error {
-		var feature unsupported
-		if errors.As(why, &feature) && feature.detail != "" {
-			logf("%s", feature.logLine())
+		if feature := (unsupported{}); errors.As(why, &feature) {
+			rep.Findings = append(rep.Findings, feature.finding()) // its key has the file
 		}
 		return fmt.Errorf("the configuration that transaction %s applied cannot be made a private workspace: %w. "+
 			"Recover has done nothing: the transaction stays %s, nobody took it over, no resource was read, and no state was written, "+
@@ -936,10 +935,10 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	}
 	// Before init only the root module is known; the others follow below.
 	if _, err := readsPointer(checkout, rootDir, tofu); err != nil {
-		return rep, noContent(tx.ID, err, logf)
+		return rep, noContent(tx.ID, err)
 	}
 	if err := files.configuration(checkout, rootDir); err != nil {
-		return rep, notShown("recover has done nothing", tx.ID, err, logf)
+		return rep, convertedChange("recover has done nothing", tx.ID, err)
 	}
 	// And the state of this work tree is the one that it was applied to.
 	applied, err := backendOf(checkout, rootDir, tofu)
@@ -995,6 +994,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if kept != nil {
 		logf("taking %d resources from the state that was kept in %s", len(kept.written), kept.file)
 		if err := kept.commit(ctx, shared, tmp, snapshot, key, records); err != nil {
+			rep.Findings = append(rep.Findings, foreignWrite(err)...)
 			return rep, fmt.Errorf("commit the state that was kept in %s, which stays: %w", kept.file, err)
 		}
 		if snapshot, err = pullState(ctx, shared); err != nil {
@@ -1017,7 +1017,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			"Correct lfs.leave of %s on the base branch, and run recover again", tx.ID, pointerLeft, soFar, config.Path)
 	}
 	if err := files.configuration(checkout, modules(cfg)...); err != nil {
-		return rep, notShown("the transaction is taken over, and a module of the change cannot be used. "+soFar, tx.ID, err, logf)
+		return rep, convertedChange("the transaction is taken over, and a module of the change cannot be used. "+soFar, tx.ID, err)
 	}
 	stateFile := statePath(root, workspace)
 	ours := func() []byte {
@@ -1063,7 +1063,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		logf("reading again what is at %d addresses", len(touched))
 		if err := head.Refresh(ctx, touched); err != nil && movesErr != nil {
 			// Both errors are of an engine: wrapped, so that a report has
-			// neither of what it printed (engine.Public).
+			// neither of what it printed (errtext.Public).
 			return rep, fmt.Errorf("read the real resources: %w\nThe change could not be planned either, so nothing says whether it moves resources to other addresses: %w\n"+
 				"The engine reads a moved resource only if it is told both addresses, and no other resource while one is left out. "+
 				"If the plan cannot be made, look at what \"tfbraid recover -show %s\" lists, and release the transaction with \"tfbraid recover -release %s\"",
@@ -1251,6 +1251,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	touched = slices.DeleteFunc(touched, func(a string) bool { _, held := asFound[a]; return held || slices.Contains(cameFrom, a) })
 	if len(touched) > 0 {
 		if err := commit(ctx, shared, tmp, snapshot, ours(), touched); err != nil {
+			rep.Findings = append(rep.Findings, foreignWrite(err)...)
 			return rep, fmt.Errorf("commit the recovered state: %w", err)
 		}
 	}
@@ -1351,6 +1352,20 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	return rep, nil
 }
 
+// foreignWrite is the finding for an error by which nothing was written to the
+// shared state, because someone else had changed what was to be written there.
+// The error itself does not name the resources in a report.
+func foreignWrite(err error) []report.Finding {
+	var foreign *state.ForeignWriteError
+	if !errors.As(err, &foreign) {
+		return nil
+	}
+	return []report.Finding{{
+		Code: "FOREIGN_WRITE", Blocking: true, Addresses: foreign.Addresses,
+		Message: "These resources changed in the shared state while this run worked with them. It wrote nothing of them there.",
+	}}
+}
+
 // readsPointer refuses a configuration that reads a pointer of Git LFS in the
 // checkout. Modules count once init has recorded them.
 func readsPointer(checkout, rootDir string, tofu bool) (discover.Config, error) {
@@ -1364,33 +1379,22 @@ func readsPointer(checkout, rootDir string, tofu bool) (discover.Config, error) 
 	return cfg, nil
 }
 
-// notShown is the error of a recover whose change has configuration that a
+// convertedChange is the error of a recover whose change has configuration that a
 // filter made (conversions.configuration). far says how far recover got.
-func notShown(far, id string, err error, logf func(string, ...any)) error {
-	var why unsupported
-	if errors.As(err, &why) {
-		logf("%s", why.logLine())
-		err = unsupported{what: why.what}
-	}
-	return fmt.Errorf("%s. Transaction %s has not ended: %w. The log of this run names the file. "+
+func convertedChange(far, id string, err error) error {
+	return fmt.Errorf("%s. Transaction %s has not ended: %w. "+
 		"Compare its resources with the state yourself (tfbraid recover -show %s), put the state right, and end it with \"tfbraid recover -release %s\"", far, id, err, id, id)
 }
 
-// noContent is the error of a recover that has no checkout of the change. A
-// file is named in the log and not in the error: its name is one that the
-// author of the change chose, and the error goes into the report.
+// noContent is the error of a recover that has no checkout of the change.
 //
 // Recover does not go on with a pointer in place of the content. It would
 // believe a plan that was made from it (DESIGN.md 13.7, "Filters").
-func noContent(id string, err error, logf func(string, ...any)) error {
+func noContent(id string, err error) error {
 	ways := ""
 	pointer, failed := unsupported{}, (*filterError)(nil)
 	lfs := func() bool {
 		return errors.As(err, &pointer) && (pointer.what == pointerLeft || pointer.what == pointerRead) || errors.As(err, &failed) && failed.lfs
-	}
-	if errors.As(err, &pointer) {
-		logf("%s", pointer.logLine())
-		err = unsupported{what: pointer.what}
 	}
 	if errors.As(err, &failed) {
 		ways = " Make the filter work here, and run recover again."

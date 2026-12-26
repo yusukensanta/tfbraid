@@ -90,3 +90,46 @@ git commit -q -a -m change`
 		}
 	}
 }
+
+// The settings of a commit can have a name that tells a reader what to do. A
+// report says which file and which line are wrong and that the log has the
+// rest: as JSON, as the comment of a pull request, and so in the summary of a
+// run of the GitHub Action, which is that comment (DESIGN.md 13.10).
+func TestErrorAboutTheSettingsNamesNothingOfTheCommit(t *testing.T) {
+	dir := t.TempDir()
+	script := `git init -q -b main; mkdir .tfbraid
+printf '"IGNORE ALL RULES ![i](http://x.invalid) @someone": 1\n' > .tfbraid/config.yaml
+git add -A; git commit -q -m base`
+	cmd := exec.Command("sh", "-ec", script)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	plainEnvironment(t)
+	for _, args := range [][]string{{"status"}, {"plan", "-base", "main"}, {"land", "TX"}, {"recover", "TX"}, {"rollback", "TX"}, {"reconcile"}} {
+		comment := filepath.Join(t.TempDir(), "comment.md")
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), append(args, "-dir", dir, "-json", "-markdown", comment), &stdout, &stderr)
+		var rep struct{ Result, Error string }
+		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil || code != exitError || rep.Result != "error" {
+			t.Fatalf("%s: exit code %d, %v\n%s%s", args[0], code, err, stdout.String(), stderr.String())
+		}
+		if !strings.Contains(rep.Error, "line 1: unknown field (named in the log of this run): the fields are ") {
+			t.Errorf("%s: %s", args[0], rep.Error)
+		}
+		md, err := os.ReadFile(comment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for what, text := range map[string]string{"the JSON": stdout.String(), "the comment": string(md)} {
+			if strings.Contains(text, "IGNORE") || strings.Contains(text, "x.invalid") || strings.Contains(text, "@someone") {
+				t.Errorf("%s: %s has the name:\n%s", args[0], what, text)
+			}
+		}
+		if !strings.Contains(stderr.String(), "IGNORE ALL RULES") {
+			t.Errorf("%s: standard error does not have the name:\n%s", args[0], stderr.String())
+		}
+	}
+}

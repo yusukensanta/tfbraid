@@ -189,16 +189,16 @@ git checkout -q main`)
 			}
 		}
 	}
-	fails("no submodule", "main", "submodule modules/sub is not checked out")
+	fails("no submodule", "main", `submodule "modules/sub" is not checked out`)
 	gitScript(t, clone, "g submodule -q update --init")
-	fails("no nested submodule", "main", "submodule modules/sub/deep is not checked out")
+	fails("no nested submodule", "main", `submodule "modules/sub/deep" is not checked out`)
 	gitScript(t, clone, "g submodule -q update --init --recursive")
 	if err := extract(ctx, clone, "main", filepath.Join(t.TempDir(), "checkout")); err != nil {
 		t.Errorf("after the update: %v", err)
 	}
 	unknown := strings.Repeat("1", 40)
 	gitScript(t, clone, "git update-index --cacheinfo 160000,"+unknown+",modules/sub; git commit -q -m unknown")
-	fails("unknown commit", "HEAD", "submodule modules/sub lacks commit "+unknown)
+	fails("unknown commit", "HEAD", `submodule "modules/sub" lacks commit `+unknown)
 }
 
 // A root module uses a module from a submodule, and a pull request moves the

@@ -17,6 +17,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -578,7 +579,11 @@ func TestRecoverWithAKeptStateStopsAtAForeignWrite(t *testing.T) {
 	f.run(f.root, f.bin, "taint", "terraform_data.d")
 	before := f.state()
 
-	_, log, err := f.recoverKept(id, file)
+	failed, log, err := f.recoverKept(id, file)
+	if len(failed.Findings) != 1 || failed.Findings[0].Code != "FOREIGN_WRITE" || strings.Join(failed.Findings[0].Addresses, " ") != "terraform_data.d" ||
+		strings.Contains(errtext.Public(err), "terraform_data.d") {
+		t.Errorf("the report: %+v, %s", failed.Findings, errtext.Public(err))
+	}
 	if err == nil || !strings.Contains(err.Error(), "commit the state that was kept in "+file+", which stays") ||
 		!strings.Contains(err.Error(), "changed by someone else since the snapshot: terraform_data.d") || strings.Contains(err.Error(), "terraform_data.e") {
 		t.Fatalf("err = %v\n%s", err, log)

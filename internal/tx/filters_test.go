@@ -26,7 +26,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/discover"
-	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -227,7 +227,7 @@ echo '*.txt filter=a=b' > .gitattributes; echo a > '`+file+`'; git add -A; git c
 				if !strings.Contains(err.Error(), "s3cr3t of the filter") {
 					t.Errorf("the log does not say why: %v", err)
 				}
-				public := engine.Public(err)
+				public := errtext.Public(err)
 				if strings.Contains(public, "s3cr3t") || strings.Contains(public, "f.txt") || !strings.Contains(err.Error(), "f.txt") || !strings.HasPrefix(public, "head: git could not make a file") {
 					t.Errorf("the error of a report: %s", public)
 				}
@@ -373,13 +373,13 @@ func TestNameOfAFileIsNotInTheError(t *testing.T) {
 			}
 			var log strings.Builder
 			logf := PlanOptions{Log: &log}.logf
-			ofRecover := noContent("tx", err, logf)
-			reports := []string{engine.Public(ofRecover)}
+			ofRecover := noContent("tx", err)
+			reports := []string{errtext.Public(ofRecover)}
 			var pointer unsupported
 			if errors.As(err, &pointer) {
 				reports = append(reports, pointer.finding().Message)
 			} else {
-				reports = append(reports, engine.Public(err))
+				reports = append(reports, errtext.Public(err))
 			}
 			for _, text := range reports {
 				for _, part := range []string{"admin", "x.invalid", "approved", "s3cr3t"} {
@@ -437,7 +437,7 @@ func TestLFSContentThatIsNotThere(t *testing.T) {
 	})
 	t.Run("not on the server", func(t *testing.T) {
 		err := extract(ctx, gitRepo(t, setup+commit(pointerTo("x"))), "main", dest())
-		if failed := new(filterError); !errors.As(err, &failed) || strings.Contains(engine.Public(err), "s3cr3t") {
+		if failed := new(filterError); !errors.As(err, &failed) || strings.Contains(errtext.Public(err), "s3cr3t") {
 			t.Errorf("%v", err)
 		}
 	})
@@ -977,8 +977,8 @@ git update-index --add --cacheinfo "100644,$(printf '`+pointerTo("x")+`' | git h
 func TestAdviceOfRecover(t *testing.T) {
 	noGitConfig(t)
 	repo := gitRepo(t, "git config filter.other.smudge false\necho 'a filter=other' > .gitattributes; echo a > a; git add -A; git commit -q -m base")
-	err := noContent("tx", extract(ctx, repo, "main", filepath.Join(t.TempDir(), "x")), t.Logf)
-	if text := engine.Public(err); strings.Contains(text, "LFS") || strings.Contains(text, "lfs.leave") || !strings.Contains(text, "Make the filter work") {
+	err := noContent("tx", extract(ctx, repo, "main", filepath.Join(t.TempDir(), "x")))
+	if text := errtext.Public(err); strings.Contains(text, "LFS") || strings.Contains(text, "lfs.leave") || !strings.Contains(text, "Make the filter work") {
 		t.Errorf("%s", text)
 	}
 }
@@ -1241,7 +1241,7 @@ func TestContentThatIsNotAsPointed(t *testing.T) {
 		if !errors.Is(err, want) {
 			t.Errorf("%q: %v, want %v", content, err, want)
 		}
-		if err != nil && (strings.Contains(engine.Public(err), "a.zip") || !strings.Contains(err.Error(), `"a.zip"`)) {
+		if err != nil && (strings.Contains(errtext.Public(err), "a.zip") || !strings.Contains(err.Error(), `"a.zip"`)) {
 			t.Errorf("the file belongs into the log alone: %v", err)
 		}
 		if err == nil && (len(c) != 1 || c.digest() != "" || len(c.unlike()) != 1) {

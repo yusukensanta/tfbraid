@@ -11,6 +11,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
@@ -208,7 +209,7 @@ func action(rc *tfjson.ResourceChange) (string, error) {
 	case a.NoOp(), a.Read():
 		return "", nil
 	default:
-		return "", fmt.Errorf("%s: unsupported actions %v", rc.Address, a)
+		return "", errtext.Errorf("%s: unsupported actions %v", errtext.Name(rc.Address), a)
 	}
 }
 

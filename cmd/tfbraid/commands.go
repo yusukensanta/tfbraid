@@ -23,6 +23,7 @@ import (
 	s3coord "github.com/yusukensanta/tfbraid/internal/coord/s3"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -288,7 +289,7 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 		// printed. The report, which becomes a comment on a pull request and
 		// goes wherever its JSON is sent, gets it without (DESIGN.md 13.10).
 		c.logf("%v", err)
-		public := errors.New(engine.Public(err))
+		public := errors.New(errtext.Public(err))
 		if rep.Result == "" || rep.Result == report.OK {
 			failed := report.Failed(c.name, time.Now(), public)
 			failed.Transaction, failed.Writes, failed.Findings = rep.Transaction, rep.Writes, rep.Findings
@@ -357,7 +358,7 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 		store, err := s3coord.OpenReadOnly(ctx, client, bucket, prefix, s3coord.Log(c.logf))
 		return c.withoutLog(store, false, err)
 	}
-	return nil, fmt.Errorf("coordinator %q: want s3://bucket/prefix or sqlite:path", where)
+	return nil, errtext.Errorf("coordinator %q: want s3://bucket/prefix or sqlite:path", errtext.Name(where))
 }
 
 // withoutLog settles what a command that only reads does at a place where
@@ -390,7 +391,7 @@ func (c *command) withoutLog(store coord.Coordinator, made bool, err error) (coo
 		return store, nil
 	}
 	store.Close() // it was only read
-	return nil, fmt.Errorf("nothing was ever recorded at the coordinator %s, so there is nothing to read. %s. The first apply records there", *c.where, check)
+	return nil, errtext.Errorf("nothing was ever recorded at the coordinator %s, so there is nothing to read. %s. The first apply records there", errtext.Plain(*c.where), check)
 }
 
 func checkChange(opt *tx.PlanOptions) error {

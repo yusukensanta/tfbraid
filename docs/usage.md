@@ -2129,7 +2129,10 @@ objects, so give the audit role to people and jobs that may see those.
 **The log of the job** (standard error of tfbraid). It is the only place
 that has what the engine itself printed: the output of a plan or an apply,
 its error messages, the output of a provisioner. tfbraid keeps that text out
-of every report, because it can hold secrets and text of the change.
+of every report, because it can hold secrets and text of the change. The same
+goes for names in the `error` of a report: where a file, a submodule, a module,
+or a value of a settings file is what is wrong, the report says what to do and
+"(named in the log of this run)", and the log has the name.
 
 How to read it: a line that begins with `tfbraid:` or `tfbraid <command>:`
 is tfbraid's own, and is one message. Text that tfbraid passes on, which is

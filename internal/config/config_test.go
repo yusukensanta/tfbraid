@@ -92,8 +92,8 @@ func TestParse(t *testing.T) {
 		{"an input that leaves and comes back", "inputs: [build/../../x]", File{}, `input "build/../../x": want the path`},
 		{"an input by an absolute path", "inputs: [/etc/terraform.tfvars]", File{}, `input "/etc/terraform.tfvars": want the path`},
 		{"the root module as an input", "inputs: [.]", File{}, `input ".": want the path`},
-		{"an input of the private workspace", "inputs: [.terraform/modules]", File{}, `input ".terraform/modules": tfbraid makes .terraform itself`},
-		{"the state as an input", "inputs: [./terraform.tfstate]", File{}, `input "./terraform.tfstate": tfbraid makes terraform.tfstate itself`},
+		{"an input of the private workspace", "inputs: [.terraform/modules]", File{}, `input ".terraform/modules": tfbraid makes ".terraform" itself`},
+		{"the state as an input", "inputs: [./terraform.tfstate]", File{}, `input "./terraform.tfstate": tfbraid makes "terraform.tfstate" itself`},
 		{"inputs twice", "inputs: [a]\ninputs: [b]", File{}, `line 2: field "inputs" is set twice`},
 		{"a list", "- engine: tofu", File{}, "want fields"},
 		{"text", "tofu", File{}, "want fields"},
@@ -303,9 +303,9 @@ resource "terraform_data" "a" {}`), "s3://my-state/tfbraid/v1/prod/network/terra
 		{"two backend blocks", map[string][]byte{
 			"backend.tf":          []byte(backend("s3")),
 			"backend_override.tf": []byte(backend("local")),
-		}, "", "more than one backend block (backend.tf and backend_override.tf)"},
-		{"a file that does not parse", tf(`terraform { backend "s3" {`), "", "main.tf does not parse"},
-		{"a backend without a type", tf("terraform {\n  backend {\n  }\n}\n"), "", "main.tf:"},
+		}, "", `more than one backend block ("backend.tf" and "backend_override.tf")`},
+		{"a file that does not parse", tf(`terraform { backend "s3" {`), "", `"main.tf" does not parse`},
+		{"a backend without a type", tf("terraform {\n  backend {\n  }\n}\n"), "", `"main.tf":`},
 		{"no configuration", nil, "", "no configuration at that commit"},
 	}
 	for _, tt := range tests {

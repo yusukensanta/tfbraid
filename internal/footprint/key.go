@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // Key names something a transaction can depend on or change. The grammar is in
@@ -70,7 +72,7 @@ func SplitAddress(address string) ([]string, error) {
 		err = errors.New("unexpected attribute")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("invalid address %q: %w", address, err)
+		return nil, errtext.Errorf("invalid address %q: %w", errtext.Name(address), err)
 	}
 	return path, nil
 }
@@ -122,7 +124,7 @@ func (k Key) parse() (parsedKey, error) {
 	}
 	ns, rest, ok := strings.Cut(string(k), ":")
 	if !ok || rest == "" {
-		return parsedKey{}, fmt.Errorf("invalid key %q", k)
+		return parsedKey{}, errtext.Errorf("invalid key %q", errtext.Name(k))
 	}
 	switch {
 	case ns == "real":
@@ -140,14 +142,14 @@ func (k Key) parse() (parsedKey, error) {
 	case ns == "cfg", ns == "addr":
 		path, attr, err := tokenize(rest)
 		if err != nil {
-			return parsedKey{}, fmt.Errorf("invalid key %q: %w", k, err)
+			return parsedKey{}, errtext.Errorf("invalid key %q: %w", errtext.Name(k), err)
 		}
 		if ns == "cfg" && attr != nil {
-			return parsedKey{}, fmt.Errorf("invalid key %q: a symbol has no attributes", k)
+			return parsedKey{}, errtext.Errorf("invalid key %q: a symbol has no attributes", errtext.Name(k))
 		}
 		return parsedKey{path: append([]string{ns}, path...), attr: attr}, nil
 	default:
-		return parsedKey{}, fmt.Errorf("invalid key %q: unknown namespace", k)
+		return parsedKey{}, errtext.Errorf("invalid key %q: unknown namespace", errtext.Name(k))
 	}
 }
 
