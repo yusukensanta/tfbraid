@@ -5,7 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -206,4 +209,70 @@ func TestStateCreatedAnew(t *testing.T) {
 	if rep := f.apply(f.options("e")); rep.Transaction == nil || rep.Transaction.Status != "COMMITTED" {
 		t.Errorf("with a new coordinator: %+v", rep)
 	}
+}
+
+// onLine is a log that does something once when a line has the text.
+type onLine struct {
+	text string
+	do   func()
+}
+
+func (l *onLine) Write(p []byte) (int, error) {
+	if l.do != nil && strings.Contains(string(p), l.text) {
+		do := l.do
+		l.do = nil
+		do()
+	}
+	return len(p), nil
+}
+
+// A transaction of another state can register while a plan is made. The
+// reservation sees it, and nothing is reserved.
+func TestReservingAsksForTheLineageAgain(t *testing.T) {
+	run := func(t *testing.T, prepare func(f *applyFixture) (id string), text string, command func(f *applyFixture, id string, log *onLine) error) {
+		f := newApplyFixture(t)
+		id := prepare(f)
+		n := len(f.txs())
+		log := &onLine{text: text, do: func() {
+			_, err := coord.Update(ctx, f.c, func(reg registry.Registry) (registry.Registry, error) {
+				reg, _, err := registry.Reserve(reg, registry.Tx{ID: "OTHER", Kind: "change", Lineage: "another", Actor: reconcileActor,
+					Claims: []footprint.Claim{{Key: footprint.Addr("terraform_data.z"), Mode: footprint.Write}}, SnapshotSeq: reg.Seq}, false, time.Now(), registry.DefaultOptions())
+				return reg, err
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		}}
+		before := f.raw()
+		if err := command(f, id, log); err == nil || !strings.Contains(err.Error(), byLineage) || !strings.Contains(err.Error(), "OTHER") {
+			t.Errorf("err = %v", err)
+		}
+		if len(f.txs()) != n+1 || f.raw() != before {
+			t.Errorf("%d transactions, were %d; the state changed: %t", len(f.txs()), n, f.raw() != before)
+		}
+	}
+	none := func(*applyFixture) string { return "" }
+	t.Run("apply", func(t *testing.T) {
+		run(t, none, "planning head", func(f *applyFixture, _ string, log *onLine) error {
+			opt := f.options("d")
+			opt.Log = log
+			_, err := Apply(ctx, opt)
+			return err
+		})
+	})
+	t.Run("rollback", func(t *testing.T) {
+		run(t, func(f *applyFixture) string { return f.appliedAndLanded("d") }, "planning head", func(f *applyFixture, id string, log *onLine) error {
+			opt := f.rollbackOptions(id)
+			opt.Log = log
+			_, err := Rollback(ctx, opt)
+			return err
+		})
+	})
+	t.Run("reconcile", func(t *testing.T) {
+		run(t, none, "planning the base branch with refresh", func(f *applyFixture, _ string, log *onLine) error {
+			_, err := Reconcile(ctx, ReconcileOptions{Dir: f.root, Base: "main", Engine: f.bin, Coordinator: f.c, Log: log,
+				fake: &fakeReality{drifted: []string{"terraform_data.d"}}})
+			return err
+		})
+	})
 }
