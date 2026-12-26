@@ -540,9 +540,12 @@ func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) err
 		if err != nil {
 			return err
 		}
-		if len(keys) > 0 {
-			if _, err := fmt.Sscanf(keys[len(keys)-1], eventsKey(txID)+"%d.json", &last); err != nil {
-				return fmt.Errorf("unexpected object %s: %w", keys[len(keys)-1], err)
+		// The last name that tfbraid gave. An object under another name is
+		// no event of a number, and is passed over, as reading does.
+		for _, key := range slices.Backward(keys) {
+			if n, ok := eventNumber(txID, key); ok {
+				last = int(n)
+				break
 			}
 		}
 	}
@@ -651,24 +654,44 @@ func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) 
 
 // Journal gives each event the number in the name of its object. An object
 // under another name is read like the others, as Events always did, and has
-// the number 0: tfbraid wrote no such name.
+// the number 0: tfbraid wrote no such name. Those come first. A mark of
+// recover counts events from the start of the journal (13.7), so an event that
+// is appended later must go behind every event that was counted: after a name
+// that sorts last it would not.
 func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, error) {
 	keys, err := s.list(ctx, eventsKey(txID))
 	if err != nil || len(keys) == 0 {
 		return nil, err
 	}
+	slices.SortStableFunc(keys, func(a, b string) int {
+		_, ours := eventNumber(txID, a)
+		_, theirs := eventNumber(txID, b)
+		switch {
+		case ours == theirs:
+			return 0
+		case ours:
+			return 1
+		}
+		return -1
+	})
 	events := make([]coord.Numbered, len(keys))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(parallel)
 	for i, key := range keys {
 		g.Go(func() error {
+			body, _, err := s.get(gctx, key)
+			if err != nil {
+				return err
+			}
 			var e entry
-			_, err := s.getJSON(gctx, key, &e)
+			if err := json.Unmarshal(body, &e); err != nil {
+				return fmt.Errorf("%w: decode %s: %w", coord.ErrDamaged, key, err)
+			}
 			events[i].Event = e.Event
 			if n, ok := eventNumber(txID, key); ok {
 				events[i].N = n
 			}
-			return err
+			return nil
 		})
 	}
 	return events, g.Wait()

@@ -1,0 +1,34 @@
+{
+  "schema_version": "1",
+  "command": "status",
+  "result": "ok",
+  "generated_at": "2026-12-24T12:00:00Z",
+  "transactions": [
+    {
+      "id": "01KD4N7Q2W8E4R6T0Y1V3J5K7P",
+      "kind": "change",
+      "status": "COMMITTED",
+      "pr_ref": "acme/infra#14",
+      "actor": "agent:claude",
+      "since": "2026-12-23T09:12:04Z",
+      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "updated": "2026-12-23T09:13:40Z",
+      "roles": ["started"]
+    },
+    {
+      "id": "01KD4M2Y1F5G8H0J3K6M9P2R4S",
+      "kind": "change",
+      "status": "LANDED",
+      "pr_ref": "acme/infra#12",
+      "actor": "agent:codex",
+      "since": "2026-12-20T15:02:11Z",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "updated": "2026-12-21T08:30:00Z",
+      "roles": ["ran_recover"]
+    }
+  ],
+  "query": {
+    "actor": "agent:claude",
+    "since": "2026-11-26T12:00:00Z"
+  }
+}

@@ -2081,11 +2081,13 @@ func TestRecoverLooksForWhatWasBeingCreated(t *testing.T) {
 			t.Errorf("%s: recorded %+v, the state has %q", name, w, f.digest(name))
 		}
 	}
-	// The journal keeps what it has, and says after it that recover has
-	// settled those events. An import ID is in no log, report, or message.
+	// The journal keeps what it has, and says after it who ran recover and
+	// that recover has settled the events that it read. An import ID is in no
+	// log, report, or message.
 	after, err := f.c.Events(ctx, id)
-	if n := len(events); err != nil || len(after) != n+1 || !reflect.DeepEqual(after[:n], events) || settledEvents(after) != n ||
-		after[n].Type != "journal_settled" || after[n].IDKey != "events" || after[n].IDValue != strconv.Itoa(n) || after[n].Address != "" {
+	if n := len(events); err != nil || len(after) != n+2 || !reflect.DeepEqual(after[:n], events) || settledEvents(after) != n ||
+		after[n].Type != coord.EventRecoverRun || after[n+1].Type != "journal_settled" || after[n+1].IDKey != "events" ||
+		after[n+1].IDValue != strconv.Itoa(n) || after[n+1].Address != "" {
 		t.Errorf("the journal changed: %+v, %v", after, err)
 	}
 	registered, history := f.logged(id)

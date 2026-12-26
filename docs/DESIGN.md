@@ -492,7 +492,8 @@ differentiate rather than re-implement the same product.
 4. **AI-agent-first workflow.** Designed for many concurrent AI-generated PRs:
    diff-derived impact ranges with no declaration burden, machine-readable
    block/conflict reports that agents can act on (rebase, split, retry), and
-   per-agent audit trails in the transaction log.
+   per-agent audit trails in the transaction log. Built as `status -actor`
+   (13.11); the names are what each job said, and prove nothing (13.10).
 5. **Eventual consistency with reconciliation as a stated guarantee.**
    Partial applies are accepted optimistically; periodic full-plan
    reconciliation attributes drift to a transaction or external change and
@@ -1404,7 +1405,7 @@ normative schema. Its principles:
   journal has, and does not read its silence as "not begun": a create that
   has no event in it counts as not begun only if the journal is known to be
   complete (13.7).
-  Seven kinds of event describe no action.
+  Nine kinds of event describe no action.
   - `journal_begun` and `journal_complete` are what the journal says about
     itself. An attempt is one run of the engine under one reservation, and it
     is named by the epoch at which it holds the transaction (13.2). Before
@@ -1461,6 +1462,27 @@ normative schema. Its principles:
   - `state_base` and `state_kept` tie a state that was kept after a refused
     push to its transaction (13.7). They are written after the file, and
     their value is a keyed digest, in the column of the ID.
+  - `recover_run` and `release_run` say who ran `tfbraid recover` and
+    `tfbraid recover -release` for the transaction: no address, `actor` in the
+    column of the ID key, and `kind:name`, as `-actor` said, in the column of
+    the ID. The command appends it before it takes the transaction over or
+    releases it, and if the log does not take it, it does neither. So the event
+    says that somebody ran the command, not that it got through: what came of
+    it is the status and the writes. That holds where the swap after it is lost
+    and where the process is killed in between. Whatever
+    concludes something from the journal reads it without them
+    (`attemptEvents`), because some of that goes by where an event is: that
+    `state_kept` was stored last, and that the `state_base` events stand right
+    before it (13.7). A count in a `journal_settled` mark is translated with
+    them; the mark itself counts the events as they are stored, so every
+    version reads the same journal. A recovery by an older tfbraid left none of
+    these events. Older versions pass over the two types by name: the releases
+    v0.2.2 and v0.2.7 were run against a journal that has them, in recover
+    without `-state`, land, rollback, reconcile, and export, with the same
+    results as without them. **One thing they cannot do:** `recover -state` of
+    v0.2.2 to v0.2.8 wants `state_kept` to be the last event, and refuses a
+    kept file as "older" once a recover of this version has run for the
+    transaction. Use this version, or a newer one, for `recover -state`.
 
   The type of an event is free text in both coordinators, so these kinds
   needed no new schema version. A journal that an older tfbraid wrote has
@@ -1475,7 +1497,9 @@ normative schema. Its principles:
   gives the journal with them (`Journal`, 13.6) to `tfbraid show` (13.11), so
   that a person finds in the store what the command printed. An object in the
   directory of the events whose name is no number of tfbraid is read as an
-  event all the same, as before, and has the number 0.
+  event all the same, as before, has the number 0, and comes before the
+  numbered ones: a mark of recover counts events from the start of a journal
+  (13.7), so what is appended later has to come after all that was counted.
 - `released_seq` orders transactions; state serials do not. A push can advance
   the serial by more than one, and outside writers advance it too.
 
@@ -4975,9 +4999,10 @@ Limits of the rates:
 | The code of a change takes what its job holds: the token of the GitHub Action, credentials, the files of the runner | The model: a job that runs the code of a change is given as little as it can be, and the job that speaks for the workflow runs none of that code. The action has no token unless the user gives one (the input is empty by default), so a job that plans or applies with it holds no token that can write to a pull request; the one use of the token of the job by the action itself is to read the attestation of a release while it installs, before any code of a change runs. Such a job is given `contents: read`, a role that can only read for a plan, and for an apply the credentials that the approved commit is meant to run with. The comment is written by a job that checks nothing out and runs neither an engine nor tfbraid (`command: comment`, below). A token that the user does give to plan, apply, or land is the less safe convenience, for repositories where only trusted people can open pull requests: the script of the action takes it out of its environment and gives it to the calls of `gh` alone, so tfbraid, the engine, and the code of a change do not inherit it, and the step is given it only when a comment is asked for; that stops inheritance and nothing more, since a process of the same user can read what the script was started with (`/proc/<pid>/environ`), and code of the change can write `$GITHUB_ENV` and `$GITHUB_PATH` or leave a process behind for a later step. A variable that the job itself sets stays, since a provider may need it. Left: whatever the job of a plan or an apply does hold, the code of the change can take, the cloud credentials above all. Not built: running the engine as another user, or in a sandbox of its own, so that the code of a change could not reach the processes and files of the job |
 | A pull request changes the workflow that handles it; someone who may push a branch runs a workflow of their own | Not closable by tfbraid: these are properties of GitHub Actions, and the measures are settings outside of the repository's files, which docs/usage.md names ("Whom a workflow can trust"). On `pull_request`, for a branch of the same repository, the workflow file is the one of the pull request, with the permissions that it asks for. So (1) the workflow of a plan is taken as untrusted as a whole and may hold nothing beyond reading: `contents: read` and a role that can only read. (2) A cloud role that can write the state, the coordinator, or resources never trusts the subject of pull requests, which any workflow of any pull request presents, nor a pattern over branches; it trusts exactly the subject of an environment whose rules admit only the default branch, and for applies require reviewers. Landing and reconciling write as well, and run on a push to the default branch or a schedule, through such an environment; not on an event of the pull request. (3) The comment of a plan is posted by a workflow on `workflow_run`, which runs the file of the default branch, takes the commit from its event and the files of the plan as an artifact, as text. (4) The default branch is protected, since its workflow files and its code are what (2) and (3) run. Left: anyone who may push a branch can run a workflow with the token of the repository and post a comment that looks like tfbraid's, first paragraph included; the comment is sound against the code of a change and against pull requests from forks, not against someone who can change workflow files. What decides an apply is therefore not the comment but the reviewers of the environment and the trust of the role. The example workflows were written and not run on GitHub |
 | What a job reports about a pull request whose code it ran | A plan is made by running code of the change: its providers, its `external` programs, its modules. Such code, or a process that it leaves behind, can rewrite the report and the comment file after tfbraid wrote them. So the job that speaks for the workflow runs none of that code: `command: comment` of the action takes the two files as text, never runs or sources them and passes nothing of them to a shell or to a command of the runner, reads each up to a bound, and refuses a path with a symbolic link in it, as the file or as a directory on the way, so that a link in what was downloaded cannot make it post a file of the runner. It takes the commit from the workflow (the event of the run of the plan, or the input of an apply), never from the files. It posts only a report of tfbraid for the command that the workflow names whose `head_sha` is exactly that commit, and fails, with both commits in its log, otherwise; a report without a commit is posted with a note that it names none. It writes the first paragraph of the comment itself: the commit, that everything below the line comes from a job that ran the code of that commit, and what to read before approving. The paragraph comes first, has no bracket or HTML that later text could give a meaning to, and a rule that the job writes ends it, so the files can neither remove nor alter it. Its outputs `digest` and `commit` come from a report that passed the check, and its output `report` is the report as it read it, written out again: a file that gives a key twice reads differently in another reader, and no later step is to see another commit than the one that was compared. Only a comment that the token of the job wrote is replaced (`comment-author`, by default `github-actions[bot]`): the marker of a comment is predictable, and in a comment of anyone else the paragraph of the workflow would stand where its author can edit it; the script that comments from the job of a plan follows the same rule. What remains is the approver's reading of the commit: the content of the comment below the line, a second paragraph that imitates the first included, and a provider of the change that lies in its plan, are only as true as the code of that commit lets them be. So whoever approves reads the commit that the first paragraph names, and above all whether the change adds or alters anything that runs at plan time: an `external` data source, a provider, a module. What holds without that: the digest and the commit bind what is applied to what tfbraid plans for that commit in the job of the apply, and a forged digest or commit in a comment makes that apply answer PLAN_CHANGED or apply exactly what the named commit plans to. Where one job plans and comments with a token of its own, the whole comment is from the job that ran the code; the action then reads both files once, right after tfbraid ends, which narrows the moment and does not remove it |
-| Finding out afterwards what was applied and why | Each place has what can be checked against the commit, and none has the attributes of a resource; the coordinator has the IDs of objects, which for some types are values (13.3). The log of the job has what the engine printed, which is nowhere else, and, before the engine applies anything, what an apply, a rollback, or a repair runs with: the head commit and its tree, the base commit, the digest given and the digest of the plan, the engine and its version, the providers that init selected and the modules that it downloaded; of a module source the user information of its address, its fragment, and its query are left out, but for `ref` where it has the form of a branch, a tag, or a commit. The journal of the transaction has the event `approval_checked` (13.3) for each attempt, stored before anything is applied or nothing is applied: whether a digest was approved or `-auto-approve` was given, the commits, the tree, the plan digest, and the keyed digest of what init fetched. A refusal for content of a commit names the rule and the file in the report (`cfg:file:` key: an override file, a reserved name, a link on the way to the root module or to the directory of a kept state), and the log has the detail (which block, where a link points); a head that is not the ID of a commit is said in the log as it was given, and in the report only as a rule. The comment command logs the commit that it was given and the one that the report names when it refuses. The record of a transaction is never deleted by tfbraid (13.6). `tfbraid show` prints the whole record of one transaction, or of each transaction of a pull request (13.11): what the registry or the history has of it, the journal event by event, the writes, the attempts, and the verifications that name it. It prints what is stored, but for the IDs of objects, which it withholds unless `-object-ids` asks for them, and a name of the change stays on its line as in the log; docs/usage.md, "Finding out what happened", says how to read it, and how to read the store without tfbraid. Left: who took a transaction over or released it is not recorded, and nothing lists the transactions of one actor (issue 42); a log of the job lives as long as the CI keeps it. And the limit of all of it: the job that applies writes the journal with its own credentials, and the code of the approved commit runs in that job with the same credentials, as the same user. So the journal and the log are evidence against mistakes and against a job that only plans, whose role cannot write the coordinator; they are not evidence against the approved commit itself, nor against whoever holds the role of the applies |
+| Finding out afterwards what was applied and why | Each place has what can be checked against the commit, and none has the attributes of a resource; the coordinator has the IDs of objects, which for some types are values (13.3). The log of the job has what the engine printed, which is nowhere else, and, before the engine applies anything, what an apply, a rollback, or a repair runs with: the head commit and its tree, the base commit, the digest given and the digest of the plan, the engine and its version, the providers that init selected and the modules that it downloaded; of a module source the user information of its address, its fragment, and its query are left out, but for `ref` where it has the form of a branch, a tag, or a commit. The journal of the transaction has the event `approval_checked` (13.3) for each attempt, stored before anything is applied or nothing is applied: whether a digest was approved or `-auto-approve` was given, the commits, the tree, the plan digest, and the keyed digest of what init fetched. A refusal for content of a commit names the rule and the file in the report (`cfg:file:` key: an override file, a reserved name, a link on the way to the root module or to the directory of a kept state), and the log has the detail (which block, where a link points); a head that is not the ID of a commit is said in the log as it was given, and in the report only as a rule. The comment command logs the commit that it was given and the one that the report names when it refuses. The record of a transaction is never deleted by tfbraid (13.6). `tfbraid show` prints the whole record of one transaction, or of each transaction of a pull request (13.11): what the registry or the history has of it, the journal event by event, the writes, the attempts, and the verifications that name it. It prints what is stored, but for the IDs of objects, which it withholds unless `-object-ids` asks for them, and a name of the change stays on its line as in the log; docs/usage.md, "Finding out what happened", says how to read it, and how to read the store without tfbraid. `tfbraid status -actor` and `-pr` list the transactions of one actor or pull request, and `recover` records who ran it. Left: an actor is only what a job said; a log of the job lives as long as the CI keeps it. And the limit of all of it: the job that applies writes the journal with its own credentials, and the code of the approved commit runs in that job with the same credentials, as the same user. So the journal and the log are evidence against mistakes and against a job that only plans, whose role cannot write the coordinator; they are not evidence against the approved commit itself, nor against whoever holds the role of the applies |
 | Text of a change passes for a line of tfbraid in the log | Every message of the log is written by one function (`internal/logline`). A message of tfbraid is one line that begins with `tfbraid:` or `tfbraid <command>:`. tfbraid reads all output of an engine through pipes and prints none of it as it comes: what an engine, a program that it started, or git printed reaches the log only inside an error, and every line of an error after the first is written behind a mark of its own, two spaces and a bar, which no message begins with. A name that a change chose (a file, an address, a module and its source, a provider) is an argument of a message and stays on its line: every character that is not printable is written as an escape, which covers line breaks, carriage returns, the escape sequences of a terminal, the line and paragraph separators and the next-line character of Unicode, and the controls of the direction of text; the names of files, modules, sources, and providers are quoted as well, so that it shows where they end. Left: this holds for what goes through tfbraid. Code of the change that runs in the job is a process of the same user and can write to the output of the job by itself |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
+| A name that is not who it says | The actor of a transaction, and of a recovery, is what `-actor` or the environment of the job said. It is a record for people, and nothing is allowed or refused by it. Who may do what is decided by the roles of the store and of the backend; what was approved is in `approval_checked`. Left: tfbraid authenticates nobody |
 | Forged reservations | Coordinator prefix writable only by the apply role |
 
 ### 13.11 Interface
@@ -4990,7 +5015,7 @@ Limits of the rates:
 | `tfbraid rollback <tx>` | 13.8 |
 | `tfbraid recover <tx>` | Resolve QUARANTINED |
 | `tfbraid reconcile [-apply]` | Compare configuration, state, and reality; repair the state; with `-apply`, apply the base branch where it differs (13.9) |
-| `tfbraid status` | Active reservations and queue |
+| `tfbraid status` | Active reservations and queue; with `-actor` or `-pr`, the transactions of an actor or a pull request, ended ones included |
 | `tfbraid show <tx>` | Everything that the coordinator has about one transaction, or with `-pr` about each one of a pull request |
 | `tfbraid export` | The rates of 13.9, as JSON or for Prometheus |
 
@@ -5134,7 +5159,8 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
   can itself be a secret value.
   - In the journal the value of the ID is printed only for the types whose
     value tfbraid made: `journal_begun`, `journal_complete`, and
-    `journal_settled` (an epoch or a count), `approval_checked`, and the keyed
+    `journal_settled` (an epoch or a count), `approval_checked`, `recover_run`
+    and `release_run` (who ran the command), and the keyed
     digests of `write_planned`, `state_base`, and `state_kept`. For every other
     type, those of the engine and any that this version does not know, the
     value is left out: in JSON `id_value` is absent and `id_withheld` is true,
@@ -5217,8 +5243,57 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
   fine for a command that a person runs now and then, and is not for a
   schedule.
 - **Not there.** What the engine printed, which is in the log of the job and
-  nowhere else (13.10). Who took a transaction over or released it, and a
-  list by actor: the rest of issue 42.
+  nowhere else (13.10). The list of the transactions of one actor is
+  `status -actor`, below.
+
+`tfbraid status -actor kind:name` and `status -pr owner/repo#n` list the
+transactions of one actor or of one pull request, or with both those that are
+both, ended ones included. It is an option of `status` and not of the others:
+`status` is the list of transactions already, with the report and its comment;
+`show` is the whole record of each, which is what to ask for after the list;
+and `export` holds counts only and no name, which a list would end.
+- **What is listed.** Every transaction of the query that holds its footprint,
+  however old, and those that hold nothing whose status changed since `-since`,
+  28 days by default, up to now; the runs that wait in the queue, for `-pr`.
+  The report says in `query` what was asked, the time included, and the text
+  says it in its first line. A time is asked for because the history of object
+  storage is read through its index since a time, and reading it all lists
+  everything (13.6). Each transaction has its ID, kind, status, pull request,
+  actor, head commit, when it was created and when its status changed last, and
+  no address. The newest first, by creation.
+- **Who is found.** An actor is compared as `kind:name`, exactly. The roles
+  say how: `started` for the actor of the transaction, which is that of its
+  last reservation; `ran_recover` and `ran_release` from the events of 13.3.
+  These two say which command was run, not that it took the transaction over or
+  released it: that is in the status and the epoch.
+  The journal is read for those only for a transaction that recover can have
+  touched: one of an epoch above 1, or one that was never committed. An earlier
+  attempt of a retried transaction has no actor on record (13.3, "Attempts",
+  holds the kind only), and neither has a run that waits or was refused before
+  it reserved; `land` records nobody. A recover that lost its swap to the very
+  process it meant to take over, which then committed at epoch 1, is on record
+  in the journal and is not listed: nothing but the journal tells such a
+  transaction from any other that was committed, and reading every journal is
+  what the rule above avoids. `show` of the transaction has the event. A rollback is a transaction of its own
+  and is found under who asked for it.
+- **No proof of identity.** An actor is what the job said with `-actor`, or
+  what its environment names (`GITHUB_ACTOR`, `USER`). Whoever can write the
+  coordinator can write any name. What says more is the approval: the event
+  `approval_checked` names the commit and the digest that were approved, which
+  can be held against the reviews of the pull request (13.10).
+- **A journal that does not decode** leaves the rest of the list: the roles that
+  can be told are given, `query.incomplete` is true, and standard error names
+  it. A store that cannot be reached is an error. `-actor` or `-pr` given with
+  an empty value is refused, and not answered with everybody's list.
+- **A SQLite log of schema 2** has no action of an event, which came with
+  schema 3, so `status -actor` ends with an error there where a transaction
+  that it has to list was never committed: its journal is read for the roles.
+- **It only reads**, as `status` does, so the role that plans is enough. A
+  record of the history that cannot be read is left out, `query.incomplete` is
+  true, and standard error names it.
+- **Names** are data fields. No finding and no message of tfbraid has them,
+  and in the text every character that is not printable is written as its
+  escape.
 
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 (PARTIAL, QUARANTINED, or a difference that `reconcile` found and does not
@@ -5312,7 +5387,8 @@ Every command but `export` and `show`, whose output is no report, takes
 [a refused landing](spec/examples/land-refused.json),
 [reconcile](spec/examples/reconcile.json),
 [reconcile -apply](spec/examples/reconcile-apply.json),
-[rollback](spec/examples/rollback.json)). A blocked report names the
+[rollback](spec/examples/rollback.json),
+[status by actor](spec/examples/status-by-actor.json)). A blocked report names the
 conflicting keys, the transaction holding them, and ordered next actions. For
 `split` it lists the addresses to move out, so that an agent can ship the rest
 now. A message is tfbraid's own wording: what an engine printed, and the

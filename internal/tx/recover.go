@@ -46,8 +46,12 @@ type RecoverOptions struct {
 	// the real resources. The log then says of every write whose end nobody
 	// recorded that it is in doubt.
 	Release bool
-	Now     func() time.Time
-	Log     io.Writer
+	// Actor is who runs this, for the journal: with Show nothing is written.
+	// The zero value, which the command never gives, is recorded as
+	// system:unknown.
+	Actor registry.Actor
+	Now   func() time.Time
+	Log   io.Writer
 	// Inputs are the inputs outside git to plan with (PlanOptions.Inputs).
 	// Without any, and with DefaultInputs (PlanOptions.DefaultInputs), those
 	// that the transaction recorded are used.
@@ -200,6 +204,36 @@ func planOfLast(events []coord.Event) lastPlan {
 		}
 	}
 	return plan
+}
+
+// attemptEvents returns the journal as the attempts and recover wrote it:
+// without the events that say who ran a command (coord.Asked). Whatever
+// concludes something from a journal reads it through this, because some of
+// that goes by where an event is: what was kept last, which events are next to
+// each other. A mark of recover counts the events that it had read, those
+// among them, so its count is translated with them.
+func attemptEvents(all []coord.Event) []coord.Event {
+	if !slices.ContainsFunc(all, func(e coord.Event) bool { return coord.Asked(e.Type) }) {
+		return all
+	}
+	var out []coord.Event
+	// kept[n] is how many of the first n events are not left out.
+	kept := make([]int, len(all)+1)
+	for i, e := range all {
+		kept[i] = len(out)
+		if coord.Asked(e.Type) {
+			continue
+		}
+		if e.Type == eventJournalSettled && e.IDKey == eventsKey {
+			// A count of more events than precede the mark counts for
+			// nothing, before and after.
+			if n, err := strconv.Atoi(e.IDValue); err == nil && n >= 0 && n <= i {
+				e.IDValue = strconv.Itoa(kept[n])
+			}
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // settledEvents returns how many events at the beginning of a journal a run of
@@ -791,10 +825,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			"One that stops being renewed becomes QUARANTINED when its lease runs out, at %s",
 			tx.ID, tx.Status, tx.LeaseUntil.Format(time.RFC3339))
 	}
-	events, err := c.Events(ctx, tx.ID)
+	all, err := c.Events(ctx, tx.ID)
 	if err != nil {
 		return rep, err
 	}
+	events := attemptEvents(all)
 	known := journal(unsettled(events))
 	// A retried transaction holds the claims of every attempt, so an address
 	// that two attempts wrote is there twice.
@@ -810,6 +845,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, nil
 	}
 	if opt.Release {
+		if err := opt.recordActor(ctx, tx.ID, coord.EventReleaseRun); err != nil {
+			return rep, fmt.Errorf("record who releases transaction %s; it is not released: %w", tx.ID, err)
+		}
 		if tx.Epoch, err = opt.recordReleased(ctx, tx); err != nil {
 			return rep, fmt.Errorf("record how the writes of transaction %s went; it is not released: %w", tx.ID, err)
 		}
@@ -907,6 +945,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	used, err := sharedSelection(opt.Dir)
 	if err != nil {
 		return rep, err
+	}
+
+	// Who takes it over is on record before anyone is shut out.
+	if err := opt.recordActor(ctx, tx.ID, coord.EventRecoverRun); err != nil {
+		return rep, fmt.Errorf("record who recovers transaction %s; it is not taken over: %w", tx.ID, err)
 	}
 
 	// Shut out the process that held it, should it still run.
@@ -1239,7 +1282,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// up to here is settled. With the state that the apply kept, nothing of
 	// the journal was looked at, and nothing is said about it.
 	if kept == nil {
-		settle(ctx, c, tx.ID, len(events), now, logf)
+		settle(ctx, c, tx.ID, len(all), now, logf)
 	}
 	crash("recover:settled")
 
@@ -1746,6 +1789,23 @@ func (opt RecoverOptions) recordReleased(ctx context.Context, tx registry.Tx) (e
 		epoch = taken
 	}
 	return epoch, c.RecordWrites(ctx, tx.ID, epoch, records)
+}
+
+// recordActor adds to the journal of a transaction that the actor of this run
+// ran the command that typ names. What cannot be recorded is not done: the
+// answer to "who released this" must not depend on luck.
+func (opt RecoverOptions) recordActor(ctx context.Context, id, typ string) error {
+	who := opt.Actor
+	if who == (registry.Actor{}) {
+		// The command always names somebody. A caller that does not is on
+		// record all the same, so that every run leaves the same journal.
+		who = registry.Actor{Kind: "system", Name: "unknown"}
+	}
+	err := opt.Coordinator.AppendEvent(ctx, id, coord.Event{
+		At: PlanOptions{Now: opt.Now}.now(), Type: typ, IDKey: coord.EventActor, IDValue: who.Kind + ":" + who.Name,
+	})
+	crash("recover:asked")
+	return err
 }
 
 // pendingChanges returns the addresses among targets that a plan without

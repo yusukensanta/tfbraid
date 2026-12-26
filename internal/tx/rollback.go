@@ -928,7 +928,7 @@ func changeOf(ctx context.Context, c coord.Coordinator, repo string, x registry.
 		return x, fmt.Errorf("read the journal of transaction %s: %w", x.ID, err)
 	}
 	var attempts []approval
-	for _, e := range events {
+	for _, e := range attemptEvents(events) {
 		var a approval
 		if e.Type != eventApprovalChecked || json.Unmarshal([]byte(e.IDValue), &a) != nil || !fullSHA(a.Base) || !fullSHA(a.Head) {
 			continue
