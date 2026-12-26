@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite" // pure Go, so the binary stays static
@@ -67,6 +68,7 @@ type store struct {
 	db       *sql.DB
 	readOnly bool
 	version  int
+	made     bool // this process made the log
 }
 
 var _ coord.Coordinator = (*store)(nil)
@@ -74,13 +76,17 @@ var _ coord.Coordinator = (*store)(nil)
 // Open opens the log at path and creates it if needed. The file must be on a
 // local disk: SQLite locking is not reliable on network file systems.
 func Open(ctx context.Context, path string) (coord.Coordinator, error) {
-	return openToWrite(ctx, path, true)
+	s, err := openToWrite(ctx, path, true)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // openToWrite opens the log at path, creates it if needed, and makes sure
 // that it has the key for digests. An older log is brought to the newest
 // schema only with migrate; without, it must not be used for anything else.
-func openToWrite(ctx context.Context, path string, migrate bool) (coord.Coordinator, error) {
+func openToWrite(ctx context.Context, path string, migrate bool) (*store, error) {
 	// Create the file here to restrict its mode and to get a clear error.
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -127,16 +133,33 @@ const oldestRead = 2
 // OpenReadOnly opens the log at path for a command that only reads (DESIGN.md
 // 13.6). Nothing is written, by this package or by SQLite: no file is made,
 // the log keeps the schema that it has, and every call that would write
-// returns coord.ErrReadOnly. Where there is no log, the error is
-// coord.ErrNoLog, and what is returned with it reads as empty, for a command
-// that goes on all the same.
+// returns coord.ErrReadOnly.
+//
+// Where nothing was ever recorded, because there is no file or because a plan
+// made one only to hold the key for its digest, the error is coord.ErrNoLog.
+// The coordinator is returned with that error all the same, for a command
+// that goes on without a log. It reads as empty until another process
+// records something, and has that from then on.
 //
 // A log of an older schema is read as it is. What that schema does not have
 // is an error of the call that asks for it (needs).
 func OpenReadOnly(ctx context.Context, path string) (coord.Coordinator, error) {
+	s, err := openToRead(ctx, path)
+	switch {
+	case s != nil:
+		return s, err
+	case errors.Is(err, coord.ErrNoLog):
+		return &unwritten{path: path}, err
+	}
+	return nil, err
+}
+
+// openToRead returns the log at path, with coord.ErrNoLog if nothing was ever
+// recorded in it. Without a log to read, the store is nil.
+func openToRead(ctx context.Context, path string) (*store, error) {
 	_, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return coord.NoLog{}, fmt.Errorf("open %s: %w", path, coord.ErrNoLog)
+		return nil, fmt.Errorf("open %s: %w", path, coord.ErrNoLog)
 	}
 	if err != nil {
 		return nil, err
@@ -154,58 +177,87 @@ func OpenReadOnly(ctx context.Context, path string) (coord.Coordinator, error) {
 	}
 	s := &store{db: db, readOnly: true}
 	if err := s.look(ctx); err != nil {
-		err = errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
-		if errors.Is(err, coord.ErrNoLog) {
-			return coord.NoLog{}, err
-		}
-		return nil, err
+		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+	}
+	used, err := s.used(ctx)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+	}
+	if !used {
+		return s, fmt.Errorf("open %s: %w", path, coord.ErrNoLog)
 	}
 	return s, nil
 }
+
+// used reports whether anything was ever recorded in the log. A new log has
+// version 1 of the registry, in every schema, and every swap adds one. A run
+// that was refused, and a reconciliation that found nothing to repair, record
+// a row without a swap. None of these goes back, so where all are as in a
+// new log, nothing was recorded when the first of them was read.
+func (s *store) used(ctx context.Context) (bool, error) {
+	queries := []string{
+		"SELECT coalesce(max(version), 1) <> 1 FROM registry",
+		"SELECT EXISTS (SELECT 1 FROM verifications)",
+	}
+	if s.version >= 5 { // an older tfbraid recorded no attempts
+		queries = append(queries, "SELECT EXISTS (SELECT 1 FROM attempts)")
+	}
+	for _, q := range queries {
+		var yes bool
+		if err := s.db.QueryRowContext(ctx, q).Scan(&yes); err != nil || yes {
+			return yes, err
+		}
+	}
+	return false, nil
+}
+
+// openForKey is openToWrite; a test puts a file system in its place that
+// cannot be written.
+var openForKey = openToWrite
 
 // OpenForPlan is OpenReadOnly with the one write that a plan is allowed
 // (DESIGN.md 13.6): the key for digests, without which there is nothing to
 // approve before something was applied. A log that has none gets it, whatever
 // its schema, which stays. Where there is no log, one is made to hold the key,
-// and made is true. If the log may not be written, the plan goes on without
-// a key.
+// and made says that this call made it. If the plan may not write, it goes on
+// with what OpenReadOnly returns, and DigestKey says that there is no key.
 func OpenForPlan(ctx context.Context, path string) (c coord.Coordinator, made bool, err error) {
 	c, err = OpenReadOnly(ctx, path)
-	made = errors.Is(err, coord.ErrNoLog)
-	if err == nil {
-		if _, err = c.DigestKey(ctx); !errors.Is(err, coord.ErrReadOnly) {
-			if err != nil {
-				err = errors.Join(err, c.Close())
-				return nil, false, err
-			}
-			return c, false, nil
-		}
-	} else if !made {
+	if err != nil && !errors.Is(err, coord.ErrNoLog) {
 		return nil, false, err
 	}
-	w, err := openToWrite(ctx, path, false)
-	if err == nil {
-		err = w.Close()
+	_, keyErr := c.DigestKey(ctx)
+	if keyErr == nil {
+		return c, false, err
 	}
-	if err == nil && made {
-		c, err = OpenReadOnly(ctx, path)
+	if !errors.Is(keyErr, coord.ErrReadOnly) {
+		return nil, false, errors.Join(keyErr, c.Close())
 	}
-	if !made && (errors.Is(err, fs.ErrPermission) || readOnlyFile(err)) {
-		return c, false, nil // DigestKey says that there is none
-	}
-	if err != nil {
-		if c != nil {
-			err = errors.Join(err, c.Close())
+	w, writeErr := openForKey(ctx, path, false)
+	if writeErr != nil {
+		if MayNotWrite(writeErr) {
+			return c, false, err
 		}
+		return nil, false, errors.Join(writeErr, c.Close())
+	}
+	if err := errors.Join(w.Close(), c.Close()); err != nil {
 		return nil, false, err
 	}
-	return c, made, nil
+	// Look again: another process may have recorded something meanwhile.
+	c, err = OpenReadOnly(ctx, path)
+	return c, w.made, err
 }
 
-// look finds out which schema a log has that is only read.
+// MayNotWrite reports whether a file could not be written, or not be made,
+// because this process may not: for want of a permission, or on a file system
+// that is read-only. A directory that is not there is another matter.
+func MayNotWrite(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) || readOnlyFile(err)
+}
+
+// look finds out which schema a log has that is only read. Without a log,
+// the error is coord.ErrNoLog.
 func (s *store) look(ctx context.Context) error {
-	// One statement, so that both are from before or from after the write of a
-	// process that is making the log just now.
 	var tables int
 	err := s.db.QueryRowContext(ctx, "SELECT user_version, (SELECT count(*) FROM sqlite_master) FROM pragma_user_version").Scan(&s.version, &tables)
 	if err != nil {
@@ -296,6 +348,7 @@ func (s *store) init(ctx context.Context, migrate bool) error {
 		if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 			return err
 		}
+		s.made = true
 		return ensureDigestKey(ctx, tx)
 	})
 }

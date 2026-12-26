@@ -247,13 +247,15 @@ own version, so looking at it locks nobody out.
   is none and it may: without it a plan has no digest to approve. With S3 that
   is the object `digest-key.json`. With SQLite, a plan makes the file if it is
   not there, with the key and no transaction, and says so on standard error:
-  `there was no log at sqlite:...: this plan made one`. If you see that where
-  changes were applied before, the path is wrong.
-- **Where nothing was ever written**, `status`, `export`, and `recover -show`
-  end with exit code 1 and name the place, instead of an empty list or rates of
-  nothing. Check the path or the prefix; for a new place, the first apply
-  creates the log. Plan and `reconcile -dry-run` go on and say it on standard
-  error.
+  `there was no log at sqlite:..., and this plan made one`. A plan that may not
+  write goes on without a digest.
+- **Where nothing was ever recorded**, also where only a plan ever was,
+  `status`, `export`, and `recover -show` end with exit code 1 and name the
+  place, instead of an empty list or rates of nothing. Plan and
+  `reconcile -dry-run` go on and say it on standard error: `nothing was ever
+  recorded at the coordinator ...`. If you see that where changes were applied
+  before, the path or the prefix is wrong. For a new place, the first apply
+  ends it.
 - **`registry.json was deleted`** (S3): the list of transactions is gone and
   `probe.json` shows that there was one. Every command stops, a plan too,
   because it could not see a conflict. Restore the object.

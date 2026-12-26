@@ -31,9 +31,9 @@ var (
 	// write, and the call would have to write.
 	ErrReadOnly = errors.New("coordinator is read-only")
 	// ErrNoLog means that a coordinator that was opened only to read has
-	// nothing to read: no command that writes ever ran at its place, which
-	// may also be another place than the one that was meant.
-	ErrNoLog = errors.New("nothing was ever written there")
+	// nothing to read: nothing was ever recorded at its place, which may also
+	// be another place than the one that was meant.
+	ErrNoLog = errors.New("nothing was ever recorded there")
 )
 
 // Event is an entry in a transaction's journal.

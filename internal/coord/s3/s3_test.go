@@ -733,6 +733,60 @@ func TestReadOnlyTellsWhatIsMissing(t *testing.T) {
 	writer(func() {})
 }
 
+// Only the answer that an object does not exist says that. A role without
+// s3:ListBucket gets 403 for a missing object: taking that, or any other
+// failure, for "nothing was ever recorded" would let a plan go on where
+// reservations may be.
+func TestReadOnlyDoesNotTakeAFailureForNothing(t *testing.T) {
+	open := map[string]func(context.Context, *s3.Client, string, string) (coord.Coordinator, error){
+		"OpenReadOnly": OpenReadOnly, "OpenForPlan": OpenForPlan, "Open": Open,
+	}
+	for _, code := range []int{403, 400} {
+		for what, matches := range map[string]func(key string) bool{
+			"every object": func(string) bool { return true },
+			"the probe":    func(key string) bool { return strings.HasSuffix(key, "/probe.json") },
+			"the registry": func(key string) bool { return strings.HasSuffix(key, "/registry.json") },
+		} {
+			for name, open := range open {
+				f, client := newFake(t)
+				f.failGet = func(key string) int {
+					if matches(key) {
+						return code
+					}
+					return 0
+				}
+				c, err := open(ctx, client, "bucket", prefix)
+				if err == nil || c != nil || errors.Is(err, coord.ErrNoLog) || status(err) != code {
+					t.Errorf("%s with %d for %s: %v, %v", name, code, what, c, err)
+				}
+				if f.count("") != 0 {
+					t.Errorf("%s with %d for %s wrote", name, code, what)
+				}
+			}
+		}
+	}
+}
+
+// Another process can create the registry and then the probe between the
+// looks at the two. That is no registry that was deleted.
+func TestReadOnlyWhileALogIsMade(t *testing.T) {
+	f, client := newFake(t)
+	made := false
+	f.beforeGet = func(key string) {
+		if strings.HasSuffix(key, "/probe.json") && !made {
+			made = true
+			reserve(t, open(t, client), "A")
+		}
+	}
+	c, err := OpenReadOnly(ctx, client, "bucket", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reg, _, err := c.Load(ctx); err != nil || len(reg.Txs) != 1 {
+		t.Errorf("%+v, %v", reg, err)
+	}
+}
+
 func TestOpenErrors(t *testing.T) {
 	_, client := newFake(t)
 	if _, err := Open(ctx, client, "missing", prefix); err == nil || !strings.Contains(err.Error(), "NoSuchBucket") {

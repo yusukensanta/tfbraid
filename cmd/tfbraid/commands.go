@@ -38,6 +38,9 @@ type command struct {
 	markdown       *string
 	// underived says why no coordinator follows from the backend.
 	underived error
+	// mayNotWrite says that there is no directory for a SQLite log and that
+	// none can be made, so that a plan does not try to make a log.
+	mayNotWrite bool
 	// inputPaths is the option -input of a command that has it, and
 	// inputsByDefault where the command wants to know that nobody gave it.
 	inputPaths      *[]string
@@ -166,7 +169,10 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 		// The file is in .terraform, which an engine only makes when it has
 		// something of its own to put there. A command that makes no file
 		// makes no directory for one.
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		if c.makesKey() && sqlite.MayNotWrite(err) {
+			c.mayNotWrite = true // a plan goes on without a key (13.6)
+		} else if err != nil {
 			return err
 		}
 	}
@@ -214,7 +220,7 @@ func (c *command) onlyReads() bool {
 
 // makesKey reports whether the command, which only reads, may still create
 // the key for digests: only a plan, whose digest is what gets approved.
-func (c *command) makesKey() bool { return c.name == "plan" }
+func (c *command) makesKey() bool { return c.name == "plan" && !c.mayNotWrite }
 
 func defaultEngine(binary string) string {
 	if binary != "" {
@@ -319,14 +325,10 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 			return sqlite.Open(ctx, rest)
 		case c.makesKey():
 			store, made, err := sqlite.OpenForPlan(ctx, rest)
-			if made && err == nil {
-				c.logf("warning: there was no log at %s: this plan made one, to hold the key for its digest. "+
-					"Nothing was ever reserved there, so no conflicts are forecast: check that it is the place that was meant", where)
-			}
-			return store, err
+			return c.withoutLog(store, made, err)
 		}
 		store, err := sqlite.OpenReadOnly(ctx, rest)
-		return c.withoutLog(store, err)
+		return c.withoutLog(store, false, err)
 	case scheme == "s3" && strings.HasPrefix(rest, "//"):
 		bucket, prefix, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
 		cfg, err := awsconfig.LoadDefaultConfig(ctx)
@@ -342,35 +344,45 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 			return s3coord.Open(ctx, client, bucket, prefix)
 		case c.makesKey():
 			store, err := s3coord.OpenForPlan(ctx, client, bucket, prefix)
-			return c.withoutLog(store, err)
+			return c.withoutLog(store, false, err)
 		}
 		store, err := s3coord.OpenReadOnly(ctx, client, bucket, prefix)
-		return c.withoutLog(store, err)
+		return c.withoutLog(store, false, err)
 	}
 	return nil, fmt.Errorf("coordinator %q: want s3://bucket/prefix or sqlite:path", where)
 }
 
 // withoutLog settles what a command that only reads does at a place where
-// nothing was ever written, the same for every store. One whose answer is
+// nothing was ever recorded, the same for every store. One whose answer is
 // what the log holds ends with an error that names the place: an empty answer
 // would say "nothing happened" for a place that was mistyped as much as for a
 // new one. A plan and a dry run of reconcile have an answer without a log,
 // and may come before anything was applied: they go on, and say so in one
-// line. store is what the opening returned with the error; it reads as empty.
-func (c *command) withoutLog(store coord.Coordinator, err error) (coord.Coordinator, error) {
-	if !errors.Is(err, coord.ErrNoLog) {
+// line. store is what the opening returned with the error; it reads as empty
+// until something is recorded. made says that this plan made the log, to hold
+// the key for its digest.
+func (c *command) withoutLog(store coord.Coordinator, made bool, err error) (coord.Coordinator, error) {
+	note := ""
+	if made {
+		note = fmt.Sprintf("there was no log at %s, and this plan made one, to hold the key for its digest. ", *c.where)
+	}
+	const check = "Check that it is the place that was meant"
+	switch {
+	case !errors.Is(err, coord.ErrNoLog):
+		if made && err == nil {
+			// Another process has recorded something there since.
+			c.logf("%s%s", note, check)
+		}
 		return store, err
-	}
-	const check = "Check that it is the place that was meant; the first command that writes there, such as an apply, creates the log"
-	switch c.name {
-	case "plan":
-		c.logf("warning: the coordinator %s has no log: nothing was ever written there, so no conflicts are forecast. %s", *c.where, check)
+	case c.name == "plan":
+		c.logf("warning: %snothing was ever recorded at the coordinator %s, so there was nothing that the change could conflict with. %s", note, *c.where, check)
 		return store, nil
-	case "reconcile":
-		c.logf("warning: the coordinator %s has no log: nothing was ever written there, so no difference can be put down to a transaction. %s", *c.where, check)
+	case c.name == "reconcile":
+		c.logf("warning: nothing was ever recorded at the coordinator %s, so there was no transaction that a difference could be put down to. %s", *c.where, check)
 		return store, nil
 	}
-	return nil, fmt.Errorf("the coordinator %s has no log: nothing was ever written there, so there is nothing to read. %s", *c.where, check)
+	store.Close() // it was only read
+	return nil, fmt.Errorf("nothing was ever recorded at the coordinator %s, so there is nothing to read. %s. The first apply records there", *c.where, check)
 }
 
 func checkChange(opt *tx.PlanOptions) error {

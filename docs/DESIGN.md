@@ -2246,10 +2246,12 @@ both stores:
 - *Nothing is written* to the coordinator, with one exception. A SQLite log is
   opened read-only: no file and no directory is made, no journal appears beside
   the file, and its content and the time of its last change stay. It can be
-  read while another process holds it for writing. In object storage no object
-  is written, and the two writes that test the conditions are not sent, so
-  nothing shows whether the store honors them: a command that writes finds that
-  out. `recover -show` tells a lease that has run out as QUARANTINED, and
+  read while another process holds it for writing. The limit is a log that
+  somebody switched to WAL, which tfbraid never does: SQLite then makes the
+  files `-shm` and `-wal` beside it for a reader, too. In object storage no
+  object is written, and the two writes that test the conditions are not sent,
+  so nothing shows whether the store honors them: a command that writes finds
+  that out. `recover -show` tells a lease that has run out as QUARANTINED, and
   leaves it to the next command that writes to record that.
 - *The exception is the digest key, for `plan` alone.* An approval needs a
   digest before anything was ever applied, and a digest needs the key;
@@ -2258,22 +2260,29 @@ both stores:
   storage that is `digest-key.json`. In SQLite it is a row that a log of any
   supported schema can take without a migration; where there is no log, the
   plan makes one, at the schema of its version, with the key and the empty
-  registry that every log has, and says so in one line on standard error, so
-  that a mistyped path is seen. If the plan may not write, it has no digest to
-  approve and says so. `reconcile -dry-run` does not create the key: without
-  one it names causes by position alone (13.9). A command that opens a SQLite
-  log to write makes sure that it has the key, so that plans which may only
-  read find it.
-- *No log.* A place is without a log where the SQLite file is missing or
-  empty, or where the prefix has neither `registry.json` nor `probe.json`; a
-  digest key alone is no log. Nothing was ever written there, or it is not the
-  place that was meant. `status`, `export`, and `recover -show` end with exit
-  code 1 and an error that names the place: an empty list, or rates of nothing,
-  would tell a job that watches them that nothing happened, for ever. `plan`
-  and `reconcile -dry-run` have an answer without a log and go on, with one
-  line on standard error. In SQLite a log that a plan made counts as a log from
-  then on, and reads as empty; in object storage a plan makes no registry, so
-  the place stays without a log.
+  registry that every log has, and says so. If the plan may not write, for want
+  of a permission or on a read-only file system, it goes on: it has no digest
+  to approve and says so. A directory that is not there is an error.
+  `reconcile -dry-run` does not create the key: without one it names causes by
+  position alone (13.9). A command that opens a SQLite log to write makes sure
+  that it has the key, so that plans which may only read find it.
+- *No log.* A place counts as without a log where nothing was ever recorded. In
+  object storage that is a prefix with neither `registry.json` nor
+  `probe.json`; a digest key alone is no log. In SQLite it is a file that is
+  missing or empty, or one in which the registry has version 1 and there is
+  neither an attempt nor a verification, as after a plan. A new log has version
+  1 and every swap adds one, in every schema; a run that was refused, and a
+  reconciliation without a repair, record a row without a swap, so the version
+  alone would not tell. None of these ever goes back. A command that writes and
+  records nothing, such as `recover -forget-base` at a new place, leaves such
+  a file as well.
+  Either nothing happened yet, or it is not the place that was meant. `status`,
+  `export`, and `recover -show` end with exit code 1 and an error that names
+  the place: an empty list, or rates of nothing, would tell a job that watches
+  them that nothing happened, for ever. `plan` and `reconcile -dry-run` have an
+  answer without a log and go on, with one line on standard error, each time.
+  They read the coordinator more than once, and every read looks again: what
+  another process reserves meanwhile is seen.
 - *A deleted registry.* Where `probe.json` is there and `registry.json` is not,
   the reservations are gone, and every one of these commands ends with an
   error, as a command that writes does. A plan must not say "no conflict" then.
@@ -4245,8 +4254,8 @@ commit `-base`, by default `HEAD`: run it in a checkout of the base branch. It
 takes `-dir`, `-engine`, `-coordinator`, `-input` like a plan, `-json`,
 `-markdown`, and `-dry-run`, which only reports. It needs the right to write
 the state and the coordinator, and read access to the resources; a dry run
-opens the coordinator as a plan does (13.6). `-apply` applies the base branch where a
-resource is not as it wants it, and takes `-digest` or `-auto-approve`,
+only reads the coordinator, and unlike a plan does not even create the digest
+key (13.6). `-apply` applies the base branch where a resource is not as it wants it, and takes `-digest` or `-auto-approve`,
 `-actor`, and `-allow-untested-engine` like an apply; it needs the right to
 change resources, and excludes `-dry-run`. `-digest` and `-auto-approve`
 without `-apply` are an error.

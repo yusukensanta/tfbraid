@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -479,6 +480,7 @@ func TestOpenReadOnly(t *testing.T) {
 func TestReadOnlyDigestKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log.db")
 	rw := open(t, path)
+	reserveA(t, rw)
 	// As a log that was made before the key came with it.
 	if _, err := rw.(*store).db.Exec("DELETE FROM secrets"); err != nil {
 		t.Fatal(err)
@@ -606,6 +608,7 @@ func TestOpenReadOnlyOlderSchema(t *testing.T) {
 func TestReadOnlyBesideAWriter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log.db")
 	rw := open(t, path)
+	reserveA(t, rw)
 	_, version, err := rw.Load(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -740,7 +743,7 @@ func dump(t *testing.T, path string) map[string]string {
 func TestOpenForPlanMakesALogForTheKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log.db")
 	c, made, err := OpenForPlan(ctx, path)
-	if err != nil || !made {
+	if !errors.Is(err, coord.ErrNoLog) || !made {
 		t.Fatalf("made %t, %v", made, err)
 	}
 	key, err := c.DigestKey(ctx)
@@ -755,13 +758,19 @@ func TestOpenForPlanMakesALogForTheKey(t *testing.T) {
 	if len(got) != 4 || got["schema version"] != fmt.Sprint(schemaVersion) || !strings.HasPrefix(got["secrets"], "digest_key ") || strings.Contains(got["secrets"], "\n") {
 		t.Errorf("the new log has more than the key: %v", got)
 	}
-	if reg, _, err := openReadOnly(t, path).Load(ctx); err != nil || !reflect.DeepEqual(reg, registry.New()) {
+	ro, err := OpenReadOnly(ctx, path)
+	if !errors.Is(err, coord.ErrNoLog) {
+		t.Fatalf("a log that only has the key: %v", err)
+	}
+	if reg, _, err := ro.Load(ctx); err != nil || !reflect.DeepEqual(reg, registry.New()) {
 		t.Errorf("registry: %+v, %v", reg, err)
 	}
-	// The next plan finds it, and changes nothing.
+	ro.Close()
+	// The next plan finds it, says again that nothing was recorded, and
+	// changes nothing.
 	before := snapshot(t, filepath.Dir(path))
 	c, made, err = OpenForPlan(ctx, path)
-	if err != nil || made {
+	if !errors.Is(err, coord.ErrNoLog) || made {
 		t.Fatalf("made %t, %v", made, err)
 	}
 	if again, err := c.DigestKey(ctx); err != nil || !reflect.DeepEqual(again, key) {
@@ -839,6 +848,7 @@ func TestOpenForPlanWithoutTheRightToWrite(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "log.db")
 	rw := open(t, path)
+	reserveA(t, rw)
 	if _, err := rw.(*store).db.Exec("DELETE FROM secrets"); err != nil {
 		t.Fatal(err)
 	}
@@ -856,5 +866,276 @@ func TestOpenForPlanWithoutTheRightToWrite(t *testing.T) {
 	}
 	if _, _, err := c.Load(ctx); err != nil {
 		t.Errorf("Load: %v", err)
+	}
+}
+
+// reserveA records something, so that the place counts as one with a log.
+func reserveA(t *testing.T, c coord.Coordinator) {
+	t.Helper()
+	if out, err := coordtest.Reserve(ctx, c, coordtest.Tx("A", "t.a"), time.Now()); err != nil || out != registry.Granted {
+		t.Fatal(out, err)
+	}
+}
+
+// Whatever a command records makes a log of the place, in every schema: a
+// swap of the registry, and a row that is recorded without one.
+func TestWhatCountsAsALog(t *testing.T) {
+	at := time.Now()
+	for name, tt := range map[string]struct {
+		since int
+		do    func(c coord.Coordinator) error
+	}{
+		"a reservation": {oldestRead, func(c coord.Coordinator) error {
+			_, err := coordtest.Reserve(ctx, c, coordtest.Tx("A", "t.a"), at)
+			return err
+		}},
+		"a verification": {oldestRead, func(c coord.Coordinator) error {
+			return c.RecordVerification(ctx, coord.Verification{Seq: 0, CommitSHA: "c", At: at})
+		}},
+		"a run that was refused": {5, func(c coord.Coordinator) error { return c.RecordAttempt(ctx, coordtest.Attempt(at, 1)) }},
+	} {
+		for version := tt.since; version <= schemaVersion; version++ {
+			path := filepath.Join(t.TempDir(), "log.db")
+			open(t, path).Close()
+			downgrade(t, path, version)
+			c, err := OpenReadOnly(ctx, path)
+			if !errors.Is(err, coord.ErrNoLog) {
+				t.Errorf("version %d, before %s: %v", version, name, err)
+			}
+			c.Close()
+			path = filepath.Join(t.TempDir(), "log.db")
+			rw := open(t, path)
+			if err := tt.do(rw); err != nil {
+				t.Fatal(name, err)
+			}
+			rw.Close()
+			downgrade(t, path, version)
+			c, err = OpenReadOnly(ctx, path)
+			if err != nil {
+				t.Errorf("version %d, after %s: %v", version, name, err)
+				continue
+			}
+			c.Close()
+		}
+	}
+}
+
+// A command that goes on at a place without a log sees what another process
+// records there meanwhile: a second look at the registry must find what is
+// in flight. That holds without a file and for one that only has a key.
+func TestALogThatAppears(t *testing.T) {
+	for name, prepare := range map[string]func(path string){
+		"no file":           func(string) {},
+		"only a key so far": func(path string) { open(t, path).Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "log.db")
+			prepare(path)
+			ro, err := OpenReadOnly(ctx, path)
+			if !errors.Is(err, coord.ErrNoLog) {
+				t.Fatal(err)
+			}
+			defer ro.Close()
+			if reg, _, err := ro.Load(ctx); err != nil || !reflect.DeepEqual(reg, registry.New()) {
+				t.Errorf("before: %+v, %v", reg, err)
+			}
+			if _, err := ro.Transaction(ctx, "A"); !errors.Is(err, registry.ErrNotFound) {
+				t.Errorf("before: %v", err)
+			}
+			at := time.Now()
+			rw := open(t, path)
+			reserveA(t, rw)
+			for what, err := range map[string]error{
+				"AppendEvent":        rw.AppendEvent(ctx, "A", coord.Event{At: at, Type: "apply_start"}),
+				"RecordWrites":       rw.RecordWrites(ctx, "A", 1, []coord.Write{{Address: "t.a", Action: "update", RollbackClass: "reversible"}}),
+				"RecordVerification": rw.RecordVerification(ctx, coord.Verification{Seq: 1, CommitSHA: "c", At: at}),
+				"RecordAttempt":      rw.RecordAttempt(ctx, coordtest.Attempt(at, 1)),
+			} {
+				if err != nil {
+					t.Fatal(what, err)
+				}
+			}
+			reg, _, err := ro.Load(ctx)
+			events, err2 := ro.Events(ctx, "A")
+			writes, err3 := ro.Writes(ctx, "A")
+			verifications, err4 := ro.Verifications(ctx)
+			attempts, err5 := ro.Attempts(ctx, time.Time{})
+			txs, err6 := ro.Transactions(ctx, time.Time{})
+			tx, err7 := ro.Transaction(ctx, "A")
+			key, err8 := ro.DigestKey(ctx)
+			if err := errors.Join(err, err2, err3, err4, err5, err6, err7, err8); err != nil {
+				t.Fatal(err)
+			}
+			if got := []int{len(reg.Txs), len(events), len(writes), len(verifications), len(attempts), len(txs), len(tx.ID), len(key)}; !reflect.DeepEqual(got, []int{1, 1, 1, 1, 1, 1, 1, 32}) {
+				t.Errorf("after: %v", got)
+			}
+			// It still only reads.
+			for what, err := range map[string]error{
+				"Swap":               ro.Swap(ctx, "1", registry.New()),
+				"Heartbeat":          ro.Heartbeat(ctx, "A", 1, at.Add(time.Hour)),
+				"AppendEvent":        ro.AppendEvent(ctx, "A", coord.Event{At: at, Type: "x"}),
+				"RecordWrites":       ro.RecordWrites(ctx, "A", 1, nil),
+				"RecordVerification": ro.RecordVerification(ctx, coord.Verification{Seq: 2, CommitSHA: "c", At: at}),
+				"RecordAttempt":      ro.RecordAttempt(ctx, coordtest.Attempt(at, 2)),
+			} {
+				if !errors.Is(err, coord.ErrReadOnly) {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+		})
+	}
+}
+
+// What appears and cannot be read is an error, and never an empty log.
+func TestWhatAppearsAndIsNoLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.db")
+	ro, err := OpenReadOnly(ctx, path)
+	if !errors.Is(err, coord.ErrNoLog) {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Repeat("not a database ", 100)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ro.Load(ctx); err == nil {
+		t.Error("a file that is no log reads as empty")
+	}
+}
+
+// A plan that may not write goes on without a key: with a log that has none,
+// and where there is no log. Any other failure stops it.
+func TestOpenForPlanThatMayNotWrite(t *testing.T) {
+	// What SQLite answers on a connection that only reads.
+	path := filepath.Join(t.TempDir(), "log.db")
+	rw := open(t, path)
+	reserveA(t, rw)
+	if _, err := rw.(*store).db.Exec("DELETE FROM secrets"); err != nil {
+		t.Fatal(err)
+	}
+	rw.Close()
+	_, refused := openReadOnly(t, path).(*store).db.Exec("DELETE FROM secrets")
+	if refused == nil {
+		t.Fatal("a write was not refused")
+	}
+	t.Cleanup(func() { openForKey = openToWrite })
+	for name, tt := range map[string]struct {
+		err  error
+		goes bool
+	}{
+		"SQLite":               {fmt.Errorf("open: %w", refused), true},
+		"a permission":         {&os.PathError{Op: "open", Path: path, Err: syscall.EACCES}, true},
+		"a read-only system":   {&os.PathError{Op: "open", Path: path, Err: syscall.EROFS}, true},
+		"a missing directory":  {&os.PathError{Op: "open", Path: path, Err: syscall.ENOENT}, false},
+		"anything that is not": {errors.New("disk full"), false},
+	} {
+		openForKey = func(context.Context, string, bool) (*store, error) { return nil, tt.err }
+		for place, at := range map[string]string{"a log without a key": path, "no log": filepath.Join(t.TempDir(), "x.db")} {
+			c, made, err := OpenForPlan(ctx, at)
+			if made {
+				t.Errorf("%s, %s: made a log", name, place)
+			}
+			if !tt.goes {
+				if c != nil || !errors.Is(err, tt.err) {
+					t.Errorf("%s, %s: %v, %v", name, place, c, err)
+				}
+				continue
+			}
+			if c == nil || errors.Is(err, coord.ErrNoLog) != (at != path) || at == path && err != nil {
+				t.Errorf("%s, %s: %v, %v", name, place, c, err)
+				continue
+			}
+			if _, err := c.DigestKey(ctx); !errors.Is(err, coord.ErrReadOnly) {
+				t.Errorf("%s, %s: DigestKey: %v", name, place, err)
+			}
+			if _, _, err := c.Load(ctx); err != nil {
+				t.Errorf("%s, %s: Load: %v", name, place, err)
+			}
+			c.Close()
+		}
+	}
+}
+
+// Between the two looks of a plan, another process can make the log, and
+// reserve something. The plan then neither says that it made the log nor
+// that nothing was recorded.
+func TestOpenForPlanBesideAnApply(t *testing.T) {
+	t.Cleanup(func() { openForKey = openToWrite })
+	for _, reserves := range []bool{false, true} {
+		path := filepath.Join(t.TempDir(), "log.db")
+		openForKey = func(ctx context.Context, path string, migrate bool) (*store, error) {
+			other := open(t, path)
+			if reserves {
+				reserveA(t, other)
+			}
+			other.Close()
+			return openToWrite(ctx, path, migrate)
+		}
+		c, made, err := OpenForPlan(ctx, path)
+		if made || errors.Is(err, coord.ErrNoLog) == reserves || reserves && err != nil {
+			t.Fatalf("reserves %t: made %t, %v", reserves, made, err)
+		}
+		if reg, _, err := c.Load(ctx); err != nil || (len(reg.Txs) == 1) != reserves {
+			t.Errorf("reserves %t: %+v, %v", reserves, reg, err)
+		}
+		c.Close()
+	}
+}
+
+// In its commit a writer locks readers out for a moment: they wait.
+func TestReadOnlyWaitsForACommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.db")
+	rw := open(t, path)
+	reserveA(t, rw)
+	conn, err := rw.(*store).db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_, err := conn.ExecContext(ctx, "COMMIT")
+		done <- err
+	}()
+	c, err := OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Errorf("beside a commit: %v", err)
+	} else {
+		c.Close()
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// While another process makes the log, a reader sees none or a whole one.
+func TestReadOnlyWhileALogIsMade(t *testing.T) {
+	for range 60 {
+		path := filepath.Join(t.TempDir(), "log.db")
+		done := make(chan error, 1)
+		go func() {
+			c, err := Open(ctx, path)
+			if err == nil {
+				err = c.Close()
+			}
+			done <- err
+		}()
+		for making := true; making; {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+				making = false
+			default:
+			}
+			c, err := OpenReadOnly(ctx, path)
+			if err != nil && !errors.Is(err, coord.ErrNoLog) {
+				t.Fatalf("while a log is made: %v", err)
+			}
+			c.Close()
+		}
 	}
 }
