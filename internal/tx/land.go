@@ -421,13 +421,16 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 }
 
 // Status lists the transactions that hold or wait for a footprint.
-func Status(ctx context.Context, c coord.Coordinator, now time.Time) (report.Report, error) {
+func Status(ctx context.Context, c coord.Coordinator, strict bool, now time.Time) (report.Report, error) {
 	rep := report.New("status", now)
 	reg, _, err := c.Load(ctx)
 	if err != nil {
 		return rep, fmt.Errorf("read the coordinator: %w", err)
 	}
 	reg = registry.Expire(reg, now) // as the next reservation would see it
+	if err := noteMode(&rep, reg, strict); err != nil {
+		return rep, err
+	}
 	rep.Transactions = []report.TxInfo{}
 	for _, tx := range reg.Txs {
 		if tx.Status.Holds() {

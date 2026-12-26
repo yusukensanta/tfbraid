@@ -433,6 +433,17 @@ func TestPrometheus(t *testing.T) {
 		t.Error("a median of no durations")
 	}
 
+	// The mode, where the export has it.
+	if _, ok := samples["tfbraid_strict_mode{}"]; ok {
+		t.Error("a mode that nobody asked for")
+	}
+	for mode, want := range map[string]float64{"aggressive": 0, "strict": 1} {
+		samples, _, err := parseProm(Export{Mode: mode}.Prometheus())
+		if got, ok := samples["tfbraid_strict_mode{}"]; err != nil || !ok || got != want {
+			t.Errorf("%s: %v (there: %t), %v", mode, got, ok, err)
+		}
+	}
+
 	// Without anything, the counts are there and no rate is.
 	text = Compute(from, to, nil, nil, nil).Prometheus()
 	samples, types, err = parseProm(text)

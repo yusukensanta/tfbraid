@@ -13,6 +13,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/metrics"
+	"github.com/yusukensanta/tfbraid/internal/tx"
 )
 
 // span is a duration that can also be given in days, as in 28d or 1d12h: Go
@@ -99,6 +100,9 @@ times but no name, address, or ID.`, stdout, stderr)
 			return "", fmt.Errorf("read the verifications: %w", err)
 		}
 		e := metrics.Compute(from, now, attempts, txs, verifications)
+		if e.Mode, err = tx.EffectiveMode(ctx, store, c.strict); err != nil {
+			return "", err
+		}
 		if *format == "prometheus" {
 			return e.Prometheus(), nil
 		}

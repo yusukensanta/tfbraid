@@ -838,3 +838,25 @@ func TestIdentified(t *testing.T) {
 		}
 	}
 }
+
+// Every write of a type without a rule claims the type, and a rule with
+// nothing but the type ends that.
+func TestTypeKey(t *testing.T) {
+	policy, err := Parse([]byte("version: 1\nrules:\n  - type: known\n  - type: variant\n    same_as: other\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for typ, want := range map[string]string{"known": "", "unknown": "real:test/unknown/*", "variant": "real:test/other/*", "other": "real:test/other/*"} {
+		c, ok := policy.TypeKey(Change{Address: typ + ".a", Type: typ, Provider: "example.com/x/test"})
+		if string(c.Key) != want || ok != (want != "") || ok && (c.Mode != footprint.Change || !slices.Equal(c.Addresses, []string{typ + ".a"})) {
+			t.Errorf("%s: %+v, %t", typ, c, ok)
+		}
+	}
+	// It holds no ID, so it is shown as it is; the ID of an object is not.
+	if got := (Shown{Policy: policy}).Key("real:test/unknown/*"); got != "real:test/unknown/*" {
+		t.Error(got)
+	}
+	if got := (Shown{Policy: policy}).Key("real:test/unknown/secret"); got != "real:test/unknown/(withheld)" {
+		t.Error(got)
+	}
+}

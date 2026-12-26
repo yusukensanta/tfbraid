@@ -58,6 +58,21 @@ type past struct {
 	floor int64
 }
 
+// missing returns how many positions of the log after the given one, and up to
+// the Floor of the view, are the commit or the release of no transaction in it.
+func missing(view registry.Registry, after int64) (n int) {
+	seen := map[int64]bool{}
+	for _, tx := range view.Txs {
+		seen[tx.CommittedSeq], seen[tx.ReleasedSeq] = true, true
+	}
+	for seq := after + 1; seq <= view.Floor; seq++ {
+		if !seen[seq] {
+			n++
+		}
+	}
+	return n
+}
+
 // with returns reg with the transactions that it has forgotten and that
 // released their footprint after the position, in the order in which they
 // ended; those that still hold follow. It reads the history only if there
@@ -86,14 +101,7 @@ func (p *past) with(ctx context.Context, reg registry.Registry) (view registry.R
 			view.Txs = append(view.Txs, tx)
 		}
 	}
-	seen := map[int64]bool{}
-	for _, tx := range view.Txs {
-		seen[tx.CommittedSeq], seen[tx.ReleasedSeq] = true, true
-	}
-	whole = true
-	for seq := p.after + 1; whole && seq <= reg.Floor; seq++ {
-		whole = seen[seq]
-	}
+	whole = missing(view, p.after) == 0
 	ended := func(tx registry.Tx) int64 {
 		if tx.Status.Holds() {
 			return math.MaxInt64

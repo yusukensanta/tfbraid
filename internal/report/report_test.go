@@ -156,6 +156,7 @@ func TestReportsFollowTheSchema(t *testing.T) {
 		"empty": New("plan", now), "blocked": blocked(), "failed": Failed("plan", now, errors.New("boom")), "note": note,
 		"reconciled": reconciled(), "dry run that found nothing": dry, "repair planned": repaired(),
 		"rolled back": rolledBack(), "rollback refused": refusedRollback(), "stale base": staleBase(), "base forgotten": forgotBase(),
+		"mode": modeReport("aggressive"), "switched": switched(),
 		"merged, apply": mergedNotApplied("apply"), "merged, plan": mergedNotApplied("plan"), "merged, in flight": mergedInFlight(),
 	} {
 		if docs[name], err = json.Marshal(r); err != nil {
@@ -169,6 +170,46 @@ func TestReportsFollowTheSchema(t *testing.T) {
 	}
 	if !strings.Contains(string(docs["note"]), `"next_actions":[]`) {
 		t.Errorf("a finding without next actions: %s", docs["note"])
+	}
+}
+
+// modeReport is the answer of the mode command after a switch in both ways.
+func modeReport(stored string) Report {
+	r := New("mode", now)
+	toStrict := ModeChange{To: "strict", At: now, Seq: 412, Actor: "system:tfbraid reconcile", Drift: &DriftCount{
+		From: now.Add(-672 * time.Hour), To: now, Landed: 180, Drifted: 2, Causes: []string{"01KD4M2Y1F5G8H0J3K6M9P2R4S", "01KD4M5Z8Q0V6T3N2B7C9XHJRW"},
+	}}
+	back := ModeChange{To: "aggressive", At: now, Seq: 430, Actor: "human:alice", Reason: "both ran a script"}
+	r.Mode = &Mode{
+		Effective: stored, Stored: stored, Configured: "aggressive", LastChange: &back, Changes: []ModeChange{toStrict, back},
+		Current: &DriftCount{From: now.Add(-672 * time.Hour), To: now, Landed: 12, Drifted: 1, Missing: 3},
+	}
+	return r
+}
+
+// switched is the report of a reconcile run that switched strict mode on.
+func switched() Report {
+	r := reconciled()
+	r.Mode = modeReport("strict").Mode
+	r.Mode.Changes, r.Mode.LastChange = nil, &r.Mode.Changes[0]
+	r.Findings = append(r.Findings, Finding{Code: "STRICT_MODE", Blocking: true, Message: "Switched.", NextActions: []Action{{Action: "ask_human"}}})
+	return r
+}
+
+func TestMarkdownOfTheMode(t *testing.T) {
+	md := modeReport("aggressive").Markdown()
+	for _, want := range []string{
+		"The mode is aggressive: aggressive in the coordinator, aggressive in the file",
+		"Of the 12 changes that landed since 2026-11-24 18:00Z and count for the next switch, 1 were found to have caused drift. The history has lost 3 positions",
+		"| strict | 2026-12-22 18:00Z | `system:tfbraid reconcile` | 2 of 180 changes caused drift: `01KD4M2Y1F5G8H0J3K6M9P2R4S`, `01KD4M5Z8Q0V6T3N2B7C9XHJRW` |",
+		"| aggressive | 2026-12-22 18:00Z | `human:alice` | `both ran a script` |",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q in:\n%s", want, md)
+		}
+	}
+	if md := switched().Markdown(); !strings.Contains(md, "**Attention: STRICT_MODE.** Switched.") {
+		t.Error(md)
 	}
 }
 
@@ -623,7 +664,9 @@ func TestMarkdownHasNoMarkupOfOthers(t *testing.T) {
 	r.Error = evil + "\n````\n" + evil
 	status := New("status", now)
 	status.Transactions = []TxInfo{{ID: evil, Status: "COMMITTED", PRRef: evil, Actor: "agent:" + evil, Since: now, Writes: []string{evil}}}
-	for name, md := range map[string]string{"a plan": r.Markdown(), "status": status.Markdown()} {
+	mode := modeReport("aggressive")
+	mode.Mode.Changes[1].Reason, mode.Mode.Changes[1].Actor = evil, "human:"+evil
+	for name, md := range map[string]string{"a plan": r.Markdown(), "status": status.Markdown(), "mode": mode.Markdown()} {
 		if !strings.Contains(md, "someone") {
 			t.Fatalf("%s: the comment does not show the names at all:\n%s", name, md)
 		}

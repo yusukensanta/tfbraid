@@ -41,7 +41,7 @@ const digestLength = 16
 func (s Shown) Key(key footprint.Key) string {
 	text := string(key)
 	rest, real := strings.CutPrefix(text, "real:")
-	if !real || key == footprint.Opaque {
+	if !real || key == footprint.Opaque || key.OfType() { // no ID in it
 		return text
 	}
 	// The scope and the type have no slash in them; the ID keeps its own.

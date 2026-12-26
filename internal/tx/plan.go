@@ -64,6 +64,9 @@ type PlanOptions struct {
 	Now         func() time.Time
 	// Log receives progress messages and warnings.
 	Log io.Writer
+	// Strict says that the configuration of the base branch asks for strict
+	// mode, whatever mode the coordinator has stored (DESIGN.md 13.9).
+	Strict bool
 
 	// retry is the ID of the PARTIAL transaction that an apply was told to
 	// continue. Without it, the PARTIAL transaction of PRRef is the one.
@@ -124,6 +127,9 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 		return rep, fmt.Errorf("read the coordinator: %w", err)
 	}
 	decision, err := opt.wouldReserve(reg, tx, p.continues)
+	if err == nil {
+		err = noteMode(&rep, reg, opt.Strict)
+	}
 	if err != nil {
 		return rep, err
 	}
@@ -264,6 +270,7 @@ func (p *prepared) tx(opt PlanOptions, id string) registry.Tx {
 		ID: id, Kind: kind, Actor: registry.Actor{Kind: "system", Name: "tfbraid plan"}, PRRef: opt.PRRef,
 		BaseSHA: p.rep.BaseSHA, HeadSHA: p.rep.HeadSHA, Lineage: p.lineage, BaseSerial: p.serial,
 		SnapshotSeq: p.seq, Engine: p.shared.String(), Claims: p.found.Claims, Inputs: inputPaths(opt.Inputs),
+		Strict: opt.Strict,
 	}
 }
 
@@ -962,8 +969,14 @@ func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []
 			Message: "Too much has landed since the state was read.",
 		}}
 	}
-	byCode := map[footprint.Code]*report.Finding{}
-	var codes []footprint.Code
+	// A conflict on a type as a whole has the code of one on a real object,
+	// and a finding of its own: another step ends it.
+	type kind struct {
+		code   footprint.Code
+		ofType bool
+	}
+	byCode := map[kind]*report.Finding{}
+	var codes []kind
 	for _, b := range d.Blockers {
 		status := string(b.Status)
 		if status == "" {
@@ -980,10 +993,14 @@ func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []
 			if c.Code == footprint.RealResource && coveredBy(c.Mine.Addresses, both) {
 				continue
 			}
-			f := byCode[c.Code]
+			k := kind{c.Code, c.Mine.Key.OfType()}
+			f := byCode[k]
 			if f == nil {
 				f = &report.Finding{Code: string(c.Code), Blocking: true, Message: messages[c.Code]}
-				byCode[c.Code], codes = f, append(codes, c.Code)
+				if k.ofType {
+					f.Message = typeMessage
+				}
+				byCode[k], codes = f, append(codes, k)
 			}
 			if key := (report.Key{Key: shown.Key(c.Mine.Key), Mode: string(c.Mine.Mode)}); !slices.Contains(f.Keys, key) {
 				f.Keys = append(f.Keys, key)

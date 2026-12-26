@@ -40,6 +40,7 @@ func readingCommands(repo string) map[string][]string {
 		"status -json":       {"status", "-dir", repo, "-json"},
 		"export":             {"export", "-dir", repo},
 		"export prometheus":  {"export", "-dir", repo, "-format", "prometheus"},
+		"mode":               {"mode", "-dir", repo},
 		"reconcile -dry-run": {"reconcile", "-dir", repo, "-dry-run"},
 		"recover -show":      {"recover", "-dir", repo, "-show", applying},
 	}
@@ -252,6 +253,11 @@ func TestReadingCommandsLeaveTheLogAsItWas(t *testing.T) {
 					if code != exitOK || !strings.Contains(stdout, "tfbraid_attempts") && !strings.Contains(stdout, `"attempts"`) || stderr != "" {
 						t.Errorf("exit code %d\n%s%s", code, stdout, stderr)
 					}
+				case args[0] == "mode":
+					// Whatever the schema: the registry has the mode.
+					if code != exitOK || !strings.Contains(stdout, "The mode is aggressive") || stderr != "" {
+						t.Errorf("exit code %d\n%s%s", code, stdout, stderr)
+					}
 				default:
 					// A dry run of reconcile gets to the engine, too.
 					if code != exitError || refused || strings.Contains(stderr, "nothing was ever recorded") {
@@ -448,7 +454,7 @@ func TestReadingCommandsWhereOnlyAPlanWas(t *testing.T) {
 // in both stores: without it the first plan has nothing to approve, and any
 // other command that reads would write.
 func TestOnlyAPlanMakesTheKey(t *testing.T) {
-	commands := map[string]string{"plan": "", "status": "", "export": "", "reconcile": "dry-run", "recover": "show"}
+	commands := map[string]string{"plan": "", "status": "", "export": "", "mode": "", "reconcile": "dry-run", "recover": "show"}
 	open := func(t *testing.T, name, option, where string) coord.Coordinator {
 		t.Helper()
 		c := newCommand(name, name, io.Discard, io.Discard)
@@ -516,7 +522,7 @@ func TestOnlyAPlanMakesTheKey(t *testing.T) {
 	}
 }
 
-// Without git, a list and an export go on, as they need it for nothing but
+// Without git, a list, an export, and the mode go on, as they need it for nothing but
 // the configuration. The other commands that read need the repository, and
 // must not go on as if it had no configuration.
 func TestReadingCommandsWithoutGit(t *testing.T) {
@@ -525,7 +531,7 @@ func TestReadingCommandsWithoutGit(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for name, args := range readingCommands(repo) {
 		code, stdout, stderr := runCommand(t, append(args, "-coordinator", where)...)
-		if args[0] == "status" || args[0] == "export" {
+		if args[0] == "status" || args[0] == "export" || args[0] == "mode" {
 			if code != exitOK {
 				t.Errorf("%s: exit code %d\n%s", name, code, stderr)
 			}

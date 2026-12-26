@@ -38,6 +38,13 @@ func (e Export) Prometheus() string {
 	}
 
 	family("tfbraid_window_seconds", "Length of the time that all tfbraid metrics cover, up to now.", sample(&e.Window.Seconds)...)
+	if e.Mode != "" {
+		strict := 0.0
+		if e.Mode == "strict" {
+			strict = 1
+		}
+		family("tfbraid_strict_mode", "1 if reservations are made in strict mode, else 0.", sample(&strict)...)
+	}
 	family("tfbraid_block_ratio", "Attempts that waited for another transaction or were refused for one / attempts.",
 		one(func(k Kind) *float64 { return k.Rates.Block.Rate })...)
 	family("tfbraid_conflict_ratio", "Attempts whose plan was invalidated after it was made / attempts.",

@@ -194,6 +194,28 @@ func TestSwapWithLostResponse(t *testing.T) {
 		}
 	})
 
+	t.Run("a switch of the mode whose request or response is lost", func(t *testing.T) {
+		for name, tt := range map[string]struct {
+			faults []fault
+			stored bool
+		}{"response": {[]fault{loseResponse}, true}, "requests": {[]fault{loseRequest, loseRequest, loseRequest}, false}} {
+			f, client := newFake(t)
+			c := open(t, client)
+			f.next("registry.json", tt.faults...)
+			_, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+				return registry.SwitchMode(reg, registry.ModeChange{To: registry.Strict, Actor: registry.Actor{Kind: "system", Name: "s"}})
+			})
+			if (err == nil) != tt.stored {
+				t.Errorf("%s: %v", name, err)
+			}
+			reg, _, err := c.Load(ctx)
+			mode, modeErr := reg.Mode()
+			if err != nil || modeErr != nil || (mode == registry.Strict) != tt.stored || (reg.Version == registry.ModeVersion) != tt.stored || (len(reg.ModeChanges) == 1) != tt.stored {
+				t.Errorf("%s: %q, format %d, %v, %v", name, mode, reg.Version, err, modeErr)
+			}
+		}
+	})
+
 	t.Run("409 is repeated", func(t *testing.T) {
 		f, client := newFake(t)
 		c := open(t, client)
@@ -871,8 +893,8 @@ func TestOpenErrors(t *testing.T) {
 func TestLoadRefusesNewerRegistryFormat(t *testing.T) {
 	f, client := newFake(t)
 	c := open(t, client)
-	f.objects[prefix+"/registry.json"] = []byte(`{"registry": {"version": 4}}`)
-	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), "format 4") {
+	f.objects[prefix+"/registry.json"] = []byte(`{"registry": {"version": 5}}`)
+	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), "format 5") {
 		t.Errorf("err = %v", err)
 	}
 }

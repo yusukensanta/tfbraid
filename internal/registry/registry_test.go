@@ -289,7 +289,7 @@ func TestPrune(t *testing.T) {
 		t.Error("A was not forgotten")
 	}
 	// An older tfbraid must not take this registry for a complete one.
-	if reg.Version != PrunedVersion || !Supported(reg.Version) || Supported(LandedVersion+1) || Supported(0) {
+	if reg.Version != PrunedVersion || !Supported(reg.Version) || Supported(ModeVersion+1) || Supported(0) {
 		t.Errorf("version %d, want %d", reg.Version, PrunedVersion)
 	}
 	// A landing that recorded no commit leaves none behind.

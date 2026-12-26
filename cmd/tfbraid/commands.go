@@ -47,6 +47,10 @@ type command struct {
 	inputsByDefault *bool
 	// keepState is the option -keep-state of a command that has it.
 	keepState *string
+	// strict is "mode: strict" of the base branch: configure sets it.
+	strict bool
+	// switches says that a mode command writes, and does not only show.
+	switches bool
 }
 
 func newCommand(name, usage string, stdout, stderr io.Writer) *command {
@@ -123,7 +127,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	switch {
 	case errors.Is(err, config.ErrNoRepository):
 		// Nothing to read. A command that needs the repository says so itself.
-	case (c.name == "status" || c.name == "export" || c.name == "show") && errors.Is(err, exec.ErrNotFound):
+	case (c.name == "status" || c.name == "export" || c.name == "show" || c.name == "mode") && errors.Is(err, exec.ErrNotFound):
 		// These need git for nothing else.
 	case err != nil:
 		return err
@@ -177,6 +181,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 		}
 	}
 	*c.where = set.Coordinator
+	c.strict = set.Strict
 	if engine != nil {
 		*engine = defaultEngine(set.Engine)
 		c.sayWrapped(*engine)
@@ -197,8 +202,8 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 }
 
 // onlyReads reports whether the command, with the options that it was given,
-// does nothing but read the coordinator: plan, status, export, show,
-// reconcile -dry-run, and recover -show (DESIGN.md 13.6, "Commands that only read").
+// does nothing but read the coordinator: plan, status, export, show, mode
+// without a mode to switch to, reconcile -dry-run, and recover -show (DESIGN.md 13.6, "Commands that only read").
 // It is the one answer for everything that depends on it: how the coordinator
 // is opened, and whether a SQLite log on a hosted runner is refused. Ask
 // after the options are parsed.
@@ -210,6 +215,8 @@ func (c *command) onlyReads() bool {
 	switch c.name {
 	case "plan", "status", "export", "show":
 		return true
+	case "mode":
+		return !c.switches
 	case "reconcile":
 		return given("dry-run")
 	case "recover":
@@ -417,6 +424,7 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 			defer store.Close()
 			opt.Coordinator = store
 		}
+		opt.Strict = c.strict
 		return tx.Plan(ctx, opt)
 	})
 }
@@ -478,6 +486,7 @@ is refused, because it can stand for another commit by now.`, stdout, stderr)
 		}
 		defer store.Close()
 		opt.Coordinator = store
+		opt.Strict = c.strict
 		return tx.Apply(ctx, opt)
 	})
 }
@@ -541,7 +550,7 @@ Lists the transactions that hold a reservation or wait for one.`, stdout, stderr
 			return report.Report{}, err
 		}
 		defer store.Close()
-		return tx.Status(ctx, store, time.Now())
+		return tx.Status(ctx, store, c.strict, time.Now())
 	})
 }
 
@@ -668,6 +677,7 @@ in the repository.`, stdout, stderr)
 		}
 		defer store.Close()
 		opt.Coordinator = store
+		opt.Strict = c.strict
 		return tx.Rollback(ctx, opt)
 	})
 }
@@ -729,6 +739,53 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 		}
 		defer store.Close()
 		opt.Coordinator = store
+		opt.Strict = c.strict
 		return tx.Reconcile(ctx, opt)
+	})
+}
+
+func mode(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	c := newCommand("mode", `mode [options]
+  tfbraid mode aggressive -reason <why> [options]
+
+Shows whether reservations are made in strict mode, who or what switched it,
+and the drift repair rate that the next switch is decided by. It only reads.
+
+Reconcile switches strict mode on when 1% or more of the changes that landed
+in 28 days, and at least 100 did, were found to have caused drift. It stays on
+until a person has looked at them and switches back with "mode aggressive". From
+then on only changes that land later count. "mode: strict" in `+config.Path+`
+of the base branch keeps strict mode on, whatever this command says.`, stdout, stderr)
+	dir := c.flags.String("dir", ".", "root module `directory`: without -coordinator, its repository and backend say where the coordinator is")
+	opt := tx.ModeOptions{Log: stderr}
+	c.flags.StringVar(&opt.Reason, "reason", "", "with aggressive: `why` strict mode can end, in one line. It is kept in the coordinator, and reports show it")
+	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
+	actor := c.flags.String("actor", "human:"+name, "with aggressive: who switches, as `human:name`")
+	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
+		c.switches = len(rest) == 1
+		switch {
+		case c.switches && rest[0] != "aggressive":
+			return report.Report{}, fmt.Errorf("mode %q: only \"aggressive\" can be switched to. To have strict mode, put \"mode: strict\" into %s of the base branch", rest[0], config.Path)
+		case !c.switches && opt.Reason != "":
+			return report.Report{}, errors.New("-reason is why strict mode ends: give it with \"tfbraid mode aggressive\"")
+		}
+		kind, who, _ := strings.Cut(*actor, ":")
+		if who == "" {
+			return report.Report{}, fmt.Errorf("-actor %q: want human:name", *actor)
+		}
+		opt.Actor = registry.Actor{Kind: kind, Name: who}
+		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {
+			return report.Report{}, err
+		}
+		store, err := c.coordinator(ctx, true)
+		if err != nil {
+			return report.Report{}, err
+		}
+		defer store.Close()
+		opt.Coordinator, opt.Strict = store, c.strict
+		if c.switches {
+			return tx.SwitchBack(ctx, opt)
+		}
+		return tx.ShowMode(ctx, opt)
 	})
 }

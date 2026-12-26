@@ -424,7 +424,7 @@ func TestFootprintReadsOfReaders(t *testing.T) {
 		Final: plan(one(update)), Delta: Delta{Targets: []string{"t.a"}}, BaseConfig: base, HeadConfig: head,
 	}
 	// The write also claims its real object, by the ID that the plan has.
-	check(t, in, "t.a update diff", "w addr:t.a input,output", "r addr:t.a#output", "r addr:t.b#output", "w real:test/t/1")
+	check(t, in, "t.a update diff", "w addr:t.a input,output", "r addr:t.a#output", "r addr:t.b#output", "w real:test/t/1", "c real:test/t/*")
 }
 
 func TestFootprintSymbols(t *testing.T) {
@@ -435,7 +435,7 @@ func TestFootprintSymbols(t *testing.T) {
 		check(t, Input{
 			Base: plan(noop("t.g")), Head: plan(noop("t.g"), one(create)), Final: plan(one(create)),
 			Delta: Delta{Targets: []string{"t.n"}}, BaseConfig: base, HeadConfig: head,
-		}, "t.n create diff", "w addr:t.n", "r cfg:local.l")
+		}, "t.n create diff", "w addr:t.n", "r cfg:local.l", "c real:test/t/*")
 	})
 	t.Run("changed local", func(t *testing.T) {
 		head := config(t, "main.tf", strings.Replace(skew, `"v"`, `"w"`, 1))
@@ -443,7 +443,7 @@ func TestFootprintSymbols(t *testing.T) {
 		check(t, Input{
 			Base: plan(noop("t.g")), Head: plan(one(update)), Final: plan(one(update)),
 			Delta: Delta{Targets: []string{"t.g"}}, BaseConfig: base, HeadConfig: head,
-		}, "t.g update diff", "w addr:t.g input", "w cfg:local.l", "r cfg:local.l")
+		}, "t.g update diff", "w addr:t.g input", "w cfg:local.l", "r cfg:local.l", "c real:test/t/*")
 	})
 	t.Run("changed definition without a planned change", func(t *testing.T) {
 		head := config(t, "main.tf", strings.Replace(skew, `input = local.l`, `input = lower(local.l)`, 1))
@@ -606,7 +606,7 @@ output "unused" { value = t.other.id }`
 			Base: plan(all), Head: plan(one(update), rest), Final: plan(one(update)),
 			Delta: Delta{Targets: []string{`module.m["k"].t.r`}}, BaseConfig: base, HeadConfig: head,
 		}, `module.m["k"].t.r update diff`,
-			`w addr:module.m["k"].t.r input`, "w cfg:module.m.var.v", "r cfg:module.m.var.v", "r addr:t.src#output")
+			`w addr:module.m["k"].t.r input`, "w cfg:module.m.var.v", "r cfg:module.m.var.v", "r addr:t.src#output", "c real:test/t/*")
 	})
 	t.Run("for_each of the call", func(t *testing.T) {
 		head := replace(`toset(["k", "j"])`, `toset(["k", "j", "i"])`)
@@ -864,7 +864,7 @@ removed {
 		in.Head.ResourceChanges = append(in.Head.ResourceChanges[1:], update("t.prov"), update("t.act"))
 		in.Final = plan(one(update("t.prov")), one(update("t.act")))
 		in.Delta.Targets = []string{"t.act", "t.prov"}
-		check(t, in, "t.act update diff; t.prov update diff", "w addr:t.act input,output", "w addr:t.prov input,output", "w real:opaque")
+		check(t, in, "t.act update diff; t.prov update diff", "w addr:t.act input,output", "w addr:t.prov input,output", "w real:opaque", "c real:test/t/*")
 	})
 	t.Run("a provisioner that is added to a resource that stays as it is", func(t *testing.T) {
 		// Nothing is applied, so nothing runs. The definition is claimed.
@@ -894,7 +894,7 @@ func TestFootprintFiles(t *testing.T) {
 	check(t, Input{
 		Base: plan(), Head: plan(one(create)), Final: plan(one(create)), Delta: Delta{Targets: []string{"t.f"}},
 		BaseConfig: base, HeadConfig: head, ChangedFiles: []string{"main.tf", "tpl/a.txt", "README.md"},
-	}, "t.f create diff", "w addr:t.f", "r cfg:file:tpl/a.txt", "w cfg:file:tpl/a.txt", "w cfg:file:README.md")
+	}, "t.f create diff", "w addr:t.f", "r cfg:file:tpl/a.txt", "w cfg:file:tpl/a.txt", "w cfg:file:README.md", "c real:test/t/*")
 
 	var many []string
 	for i := range maxFiles + 1 {

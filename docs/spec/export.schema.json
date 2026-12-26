@@ -17,6 +17,7 @@
         "seconds": { "type": "number", "exclusiveMinimum": 0 }
       }
     },
+    "mode": { "enum": ["aggressive", "strict"], "description": "The mode that reservations are made in now: strict if the coordinator or the base branch says so. Absent in exports of versions without strict mode." },
     "rates": { "$ref": "#/$defs/rates", "description": "The rates of 13.9: over transactions of kind change." },
     "kinds": {
       "type": "object",

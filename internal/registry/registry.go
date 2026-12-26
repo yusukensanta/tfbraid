@@ -37,7 +37,7 @@ const (
 )
 
 // Supported reports whether this package can work with a serialized version.
-func Supported(version int) bool { return version >= FormatVersion && version <= LandedVersion }
+func Supported(version int) bool { return version >= FormatVersion && version <= ModeVersion }
 
 // Status is the state of a transaction. DESIGN.md 8.1 has the diagram. PLANNED
 // and WAITING are absent because such transactions hold nothing; a waiting one
@@ -126,6 +126,13 @@ type Tx struct {
 	// the epoch of that attempt, as the planner saw it before it read the
 	// state. Zero says that the plan is no retry of any attempt.
 	Continues int64 `json:"-"`
+	// Strict is said to Reserve and never stored: the configuration of the
+	// base branch asks for strict mode, whatever mode is stored.
+	Strict bool `json:"-"`
+	// TakesOver is said to Reserve and never stored: what the transaction
+	// that this one rolls back holds until this one starts. It is reserved
+	// as well, as it is held.
+	TakesOver []footprint.Claim `json:"-"`
 }
 
 // Ticket is a waiting transaction's place in the queue.
@@ -158,9 +165,12 @@ type Registry struct {
 	// among those that Prune has forgotten; the zero value if there is none.
 	// It is one commit and stands for all of them only where each landing
 	// recorded a commit that contains those of the landings before it.
-	ForgottenBase Landing  `json:"forgotten_base,omitzero"`
-	Txs           []Tx     `json:"txs"`
-	Tickets       []Ticket `json:"tickets"`
+	ForgottenBase Landing `json:"forgotten_base,omitzero"`
+	// ModeChanges are the latest switches between aggressive and strict mode,
+	// the newest last: that one says which mode is stored. Use Mode.
+	ModeChanges []ModeChange `json:"mode_changes,omitempty"`
+	Txs         []Tx         `json:"txs"`
+	Tickets     []Ticket     `json:"tickets"`
 }
 
 // New returns an empty registry.
@@ -225,6 +235,10 @@ type Decision struct {
 // may reserve again to retry; it then keeps its old claims as well, because its
 // first attempt may already have changed what they name.
 //
+// In strict mode, stored or asked for by the caller, a shared change is reserved
+// as an exclusive write, unless the transaction holds the key as a shared one
+// already. The mode is read from the same value that the decision is made on.
+//
 // With queue set, a blocked transaction gets or renews a ticket. It must keep
 // calling Reserve to keep its place.
 func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Registry, Decision, error) {
@@ -243,6 +257,10 @@ func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Regis
 	if tx.SnapshotSeq > reg.Seq {
 		return reg, Decision{}, fmt.Errorf("snapshot position %d is ahead of the log at %d", tx.SnapshotSeq, reg.Seq)
 	}
+	mode, err := reg.Mode()
+	if err != nil {
+		return reg, Decision{}, err
+	}
 	reg = Expire(reg, now)
 
 	prev := reg.index(tx.ID)
@@ -251,8 +269,8 @@ func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Regis
 	// and nothing else makes the plan stale, because a transaction is never
 	// in its own way.
 	outdated := false
-	continues := tx.Continues
-	tx.Continues = 0
+	continues, strict, held := tx.Continues, tx.Strict || mode == Strict, tx.TakesOver
+	tx.Continues, tx.Strict, tx.TakesOver = 0, false, nil
 	tx.Epoch, tx.CreatedAt, tx.Dirty = 1, now, false
 	if prev >= 0 {
 		old := reg.Txs[prev]
@@ -261,8 +279,12 @@ func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Regis
 		}
 		outdated = continues != old.Epoch
 		tx.Epoch, tx.CreatedAt, tx.Dirty = old.Epoch+1, old.CreatedAt, true
-		tx.Claims = slices.Concat(tx.Claims, old.Claims)
+		held = slices.Concat(held, old.Claims)
 	}
+	if strict {
+		tx.Claims = exclusive(tx.Claims, held)
+	}
+	tx.Claims = slices.Concat(tx.Claims, held)
 	mine, err := footprint.New(tx.Claims)
 	if err != nil {
 		return reg, Decision{}, err

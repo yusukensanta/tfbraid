@@ -49,7 +49,8 @@ func TestParse(t *testing.T) {
 		{"a sqlite coordinator without a path", "coordinator: 'sqlite:'", File{}, "want s3://bucket/prefix"},
 		{"apply_on merge", "apply_on: merge", File{}, `apply_on: "merge" is not built yet`},
 		{"apply_on unknown", "apply_on: push", File{}, `apply_on: "push" is not one of pr, merge`},
-		{"mode strict", "mode: strict", File{}, `mode: "strict" is not built yet`},
+		{"mode strict", "mode: strict", func() File { f := Defaults(); f.Mode = "strict"; return f }(), ""},
+		{"mode aggressive", "mode: aggressive", Defaults(), ""},
 		{"mode unknown", "mode: careful", File{}, `mode: "careful" is not one of aggressive, strict`},
 		{"proxy observe", "proxy: observe", File{}, `proxy: "observe" is not built yet`},
 		{"proxy enforce", "proxy: enforce", File{}, `proxy: "enforce" is not built yet`},
@@ -94,6 +95,18 @@ func TestParse(t *testing.T) {
 				t.Errorf("Parse: error %v, want one with %q", err, tt.err)
 			}
 		})
+	}
+}
+
+func TestStrictComesFromTheFileAlone(t *testing.T) {
+	anything := func(string) string { return "strict" }
+	if Resolve(Defaults(), Options{}, "", anything).Strict {
+		t.Error("strict without the file")
+	}
+	f := Defaults()
+	f.Mode = "strict"
+	if !Resolve(f, Options{}, "", func(string) string { return "" }).Strict {
+		t.Error("the file does not count")
 	}
 }
 
