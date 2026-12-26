@@ -160,7 +160,9 @@ func TestExportCommand(t *testing.T) {
 	}
 }
 
-// An export finds the coordinator as status does, and goes on where a list may.
+// An export finds the coordinator as status does, and goes on where a list
+// may. Where nothing was ever written it has nothing to count, and says so
+// instead of printing rates of nothing (DESIGN.md 13.6).
 func TestExportFindsTheCoordinator(t *testing.T) {
 	plainEnvironment(t)
 	repo := gitRepository(t, `
@@ -168,17 +170,31 @@ printf 'terraform {\n  backend "local" {}\n}\n' > main.tf
 echo .terraform > .gitignore && git add -A && git commit -q -m base`)
 	t.Setenv("GITHUB_ACTIONS", "true")
 	t.Setenv("RUNNER_ENVIRONMENT", "github-hosted")
+	db := filepath.Join(repo, ".terraform", "tfbraid.db")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"export", "-dir", repo}, &stdout, &stderr); code != exitOK || !json.Valid(stdout.Bytes()) {
+	if code := run(t.Context(), []string{"export", "-dir", repo}, &stdout, &stderr); code != exitError || stdout.Len() != 0 {
 		t.Fatalf("exit code %d: %s%s", code, stdout.String(), stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "tfbraid export: warning: a SQLite coordinator") {
 		t.Errorf("no warning: %s", stderr.String())
 	}
-	if !exists(filepath.Join(repo, ".terraform", "tfbraid.db")) {
-		t.Error("the coordinator beside the state was not asked")
+	if !strings.Contains(stderr.String(), "tfbraid export: the coordinator sqlite:"+db+" has no log") || exists(filepath.Dir(db)) {
+		t.Errorf("the coordinator beside the state was not asked, or it was made: %s", stderr.String())
 	}
-	// A log of nothing has no rates, and says so.
+	// Once a command has written there: a log of nothing has no rates, and
+	// says so.
+	if err := os.Mkdir(filepath.Dir(db), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c, err := sqlite.Open(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"export", "-dir", repo}, &stdout, &stderr); code != exitOK || !json.Valid(stdout.Bytes()) {
+		t.Fatalf("exit code %d: %s%s", code, stdout.String(), stderr.String())
+	}
 	if !strings.Contains(stdout.String(), `"rate": null`) {
 		t.Errorf("%s", stdout.String())
 	}
