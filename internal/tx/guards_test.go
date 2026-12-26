@@ -12,6 +12,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -153,12 +154,17 @@ func TestRecoverChecksTheCheckoutBeforeItTakesOver(t *testing.T) {
 		outside := t.TempDir()
 		f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": changeOfD})
 		id := f.dies(f.options("pr"))
-		for branch := range f.unusable(outside) {
+		for branch, file := range f.unusable(outside) {
 			tx := f.retarget(id, f.sha(branch))
 			events, _ := f.c.Events(ctx, id)
 			state := f.state()
-			_, err := f.recover(id, 10*time.Minute)
+			rep, err := f.recover(id, 10*time.Minute)
 			refusedBy(t, err, id)
+			// The error of a report does not name the file: the key does.
+			if len(rep.Findings) != 1 || len(rep.Findings[0].Keys) != 1 || rep.Findings[0].Keys[0].Key != "cfg:file:"+file ||
+				strings.Contains(errtext.Public(err), file) || !strings.Contains(err.Error(), file) {
+				t.Errorf("%s: %+v, %v", branch, rep.Findings, err)
+			}
 			if now := f.txOf(id); now.Epoch != tx.Epoch || now.Status != registry.Quarantined {
 				t.Errorf("%s: the transaction was taken over: epoch %d, was %d; %s", branch, now.Epoch, tx.Epoch, now.Status)
 			}

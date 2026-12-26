@@ -140,7 +140,7 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		}
 		var pointer unsupported
 		if errors.As(err, &pointer) && pointer.what == pointerInTree {
-			opt.plan().logf("outputs are left as they are: %s", pointer.logLine())
+			opt.plan().logf("outputs are left as they are: %v", pointer)
 			rep.Findings, err = append(rep.Findings, outputsLeft()), nil
 		}
 		if err != nil {

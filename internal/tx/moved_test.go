@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
@@ -317,7 +317,7 @@ func TestRecoverThatCannotPlanTheMoves(t *testing.T) {
 	if err == nil || f.status(id) != registry.Quarantined || instancesOf(t, f.sharedState()) != before {
 		t.Fatalf("recover: %v; transaction %s; state %s\n%s", err, f.status(id), instancesOf(t, f.sharedState()), log.String())
 	}
-	public := engine.Public(err)
+	public := errtext.Public(err)
 	for _, part := range []string{"tfbraid recover -show " + id, "tfbraid recover -release " + id, "nothing says whether it moves resources"} {
 		if !strings.Contains(public, part) {
 			t.Errorf("the error lacks %q: %s", part, public)
@@ -686,7 +686,7 @@ func TestLandWithAPendingMove(t *testing.T) {
 		t.Fatalf("the landing: %v; transaction %s", err, f.status(id))
 	}
 	// What the engine said is for the log; a report has the way on.
-	if public := engine.Public(err); !strings.Contains(public, "-skip-outputs lands without") || strings.Contains(public, "Moved resource instances") {
+	if public := errtext.Public(err); !strings.Contains(public, "-skip-outputs lands without") || strings.Contains(public, "Moved resource instances") {
 		t.Errorf("the error of a report: %s", public)
 	}
 	if landed := f.land(LandOptions{PRRef: "o/r#change", SkipOutputs: true}); landed.Transaction.Status != "LANDED" {

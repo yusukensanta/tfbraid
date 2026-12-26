@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/yusukensanta/tfbraid/internal/config"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -53,17 +54,17 @@ func findInputs(ctx context.Context, dir string, paths []string) ([]string, erro
 		}
 		inGit := strings.Split(tracked, "\x00")
 		if slices.Contains(inGit, name) {
-			return nil, fmt.Errorf("input %q is tracked by git: the plan takes it from the commits", given)
+			return nil, errtext.Errorf("input %q is tracked by git: the plan takes it from the commits", errtext.Name(given))
 		}
 		// Under the name of a link, a path could lead to a tracked file or
 		// out of the root module.
 		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
 			if info, err := src.Lstat(parent); err == nil && info.Mode()&fs.ModeSymlink != 0 {
-				return nil, fmt.Errorf("input %q: %s is a symbolic link. Name the path that it leads to", given, parent)
+				return nil, errtext.Errorf("input %q: %s is a symbolic link. Name the path that it leads to", errtext.Name(given), errtext.Name(parent))
 			}
 		}
 		if info, err := src.Lstat(name); err != nil {
-			return nil, fmt.Errorf("input %q: %w", given, err)
+			return nil, errtext.Errorf("input %q: %w", errtext.Name(given), err)
 		} else if info.Mode()&fs.ModeSymlink != 0 {
 			files = append(files, name)
 			continue
@@ -74,14 +75,14 @@ func findInputs(ctx context.Context, dir string, paths []string) ([]string, erro
 				return err
 			case d.IsDir():
 			case !d.Type().IsRegular() && d.Type() != fs.ModeSymlink:
-				return fmt.Errorf("%s is not a file", file)
+				return errtext.Errorf("%s is not a file", errtext.Name(file))
 			case !slices.Contains(inGit, file):
 				files = append(files, file)
 			}
 			return nil
 		})
 		if err != nil {
-			return nil, fmt.Errorf("input %q: %w", given, err)
+			return nil, errtext.Errorf("input %q: %w", errtext.Name(given), err)
 		}
 	}
 	slices.Sort(files)
@@ -108,9 +109,9 @@ func copyInputs(from, to string, files []string) error {
 	defer dst.Close()
 	for _, file := range files {
 		if err := copyInput(src, dst, file); errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("input %s: a commit of the plan has a file of that name. An input must be a file that git does not track", file)
+			return errtext.Errorf("input %s: a commit of the plan has a file of that name. An input must be a file that git does not track", errtext.Name(file))
 		} else if err != nil {
-			return fmt.Errorf("input %s: %w", file, err)
+			return errtext.Errorf("input %s: %w", errtext.Name(file), err)
 		}
 	}
 	return nil

@@ -80,11 +80,11 @@ func (opt LandOptions) check(ctx context.Context, rep *report.Report, tx registr
 	case mergeDropped:
 		opt.plan().logf("the base branch contains commit %s, which transaction %s applied, and none of its commits since has that change as it was applied", tx.HeadSHA, tx.ID)
 		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "NOT_MERGED", Message: fmt.Sprintf("The base branch contains commit %.12s, which transaction %s applied, but never had its change in that form. "+
+			Code: "NOT_MERGED", Message: fmt.Sprintf("The base branch contains commit %s, which transaction %s applied, but never had its change in that form. "+
 				"Mostly a later commit of the pull request, or the merge, touched the same or neighbouring lines, as with a comment beside them or a conflict resolved, and nothing is wrong. "+
 				"Or it took the change out again: then the resources are not as the base branch wants them. Git cannot tell the two apart. The landing is not refused for this. "+
 				"\"tfbraid reconcile\", in a checkout of the base branch, shows a difference if there is one.",
-				tx.HeadSHA, tx.ID),
+				shortSHA(tx.HeadSHA), tx.ID),
 		})
 	case mergeAbsent, mergeOlder:
 		rep.Findings = append(rep.Findings, opt.notMerged(ctx, tx, commit, answer == mergeOlder))
@@ -137,7 +137,7 @@ func (opt LandOptions) elsewhere(ctx context.Context, tx registry.Tx, commit str
 		}
 		return nil, nil
 	}
-	why := fmt.Sprintf("contains the commit %.12s that was applied", tx.HeadSHA)
+	why := fmt.Sprintf("contains the commit %s that was applied", shortSHA(tx.HeadSHA))
 	if !contains {
 		why = "is not in the default branch of origin as this clone has it"
 	}
@@ -200,11 +200,11 @@ func (opt LandOptions) unfinished(ctx context.Context, tx registry.Tx) report.Fi
 func (opt LandOptions) notMerged(ctx context.Context, tx registry.Tx, commit string, older bool) report.Finding {
 	f := report.Finding{Code: "NOT_MERGED", Blocking: !opt.Unmerged}
 	f.Message = fmt.Sprintf("The base branch does not have the change of transaction %s: commit %.12s, which this landing would record, "+
-		"does not contain the commit %.12s that was applied, and no commit of its history since the base commit of the apply makes the same change. ",
-		tx.ID, commit, tx.HeadSHA)
+		"does not contain the commit %s that was applied, and no commit of its history since the base commit of the apply makes the same change. ",
+		tx.ID, commit, shortSHA(tx.HeadSHA))
 	if older {
-		f.Message = fmt.Sprintf("This landing would record commit %.12s of the base branch, which is older than commit %.12s, the base that transaction %s was applied on: "+
-			"the checkout is from before the apply, as when a job is run again. ", commit, tx.BaseSHA, tx.ID)
+		f.Message = fmt.Sprintf("This landing would record commit %.12s of the base branch, which is older than commit %s, the base that transaction %s was applied on: "+
+			"the checkout is from before the apply, as when a job is run again. ", commit, shortSHA(tx.BaseSHA), tx.ID)
 	}
 	if opt.Unmerged {
 		opt.plan().logf("landing transaction %s although commit %s does not have its change: -unmerged", tx.ID, commit)

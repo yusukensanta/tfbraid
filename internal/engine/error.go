@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	tfjson "github.com/hashicorp/terraform-json"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // Error is a command that failed.
@@ -190,69 +192,16 @@ func newError(command string, err error, stdout, stderr []byte) *Error {
 // InTheLog is where a report sends its reader for what an engine printed.
 const InTheLog = "what the engine printed is in the log of this run, on standard error, and not in this report"
 
-// Public returns the text of err for a report: without what an engine
-// printed. What an engine prints can hold the value of a secret, such as the
-// output of a provisioner that failed, and text of the pull request, such as
-// the command of one; a report is published more widely than the log of a
-// job, and is not masked (DESIGN.md 13.10). Of an Error in err, the command
-// and how it ended are left, and of any other error with the output of a
-// program what its method Brief says, such as that of a filter of git. The
-// whole text is for standard error.
-func Public(err error) string {
-	if err == nil {
-		return ""
-	}
-	text := err.Error()
-	var failed []withOutput
-	var walk func(error)
-	walk = func(err error) {
-		if e, ok := err.(withOutput); ok {
-			failed = append(failed, e)
-			return
-		}
-		switch x := err.(type) {
-		case interface{ Unwrap() error }:
-			if inner := x.Unwrap(); inner != nil {
-				walk(inner)
-			}
-		case interface{ Unwrap() []error }:
-			for _, inner := range x.Unwrap() {
-				walk(inner)
-			}
-		}
-	}
-	walk(err)
-	if len(failed) == 0 {
-		return text
-	}
-	var briefs []string
-	whole := true
-	for _, e := range failed {
-		brief := e.Brief()
-		briefs = append(briefs, brief)
-		if full := e.Error(); strings.Contains(text, full) {
-			text = strings.ReplaceAll(text, full, brief)
-		} else {
-			whole = false
-		}
-	}
-	if !whole {
-		// Something took the text of the engine apart, so what is left of
-		// it cannot be told from the words around it: those go as well.
-		return strings.Join(briefs, "; ")
-	}
-	return text
-}
-
-// withOutput is an error whose text has what a program printed.
-type withOutput interface {
-	error
-	// Brief is the text without that.
-	Brief() string
-}
-
 // Brief says which command failed and how it ended, in words of tfbraid and
-// of the operating system only.
+// of the operating system only: it is the text for a report (errtext.Public).
+// What an engine prints can hold the value of a secret, such as the output of
+// a provisioner that failed, and text of the pull request, such as the command
+// of one; a report is published more widely than the log of a job, and is not
+// masked (DESIGN.md 13.10).
 func (e *Error) Brief() string {
-	return fmt.Sprintf("%s: %s (%s)", e.Command, strings.Join(strings.Fields(fmt.Sprint(e.Err)), " "), InTheLog)
+	ended := "<nil>"
+	if e.Err != nil {
+		ended = errtext.Public(e.Err)
+	}
+	return fmt.Sprintf("%s: %s (%s)", e.Command, strings.Join(strings.Fields(ended), " "), InTheLog)
 }

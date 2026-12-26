@@ -11,6 +11,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 )
 
@@ -28,7 +29,7 @@ func Parse(data []byte) (*Policy, error) {
 	case errors.Is(err, io.EOF):
 		return nil, errors.New(`the file is empty: it must say "version: 1"`)
 	case err != nil:
-		return nil, fmt.Errorf("not YAML: %s", strings.TrimPrefix(err.Error(), "yaml: "))
+		return nil, errtext.Errorf("not YAML: %s", errtext.Reason(err))
 	}
 	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
 		return nil, errors.New("the file holds more than one YAML document, or something unreadable after the first")
@@ -36,13 +37,13 @@ func Parse(data []byte) (*Policy, error) {
 	// The tree is walked as written. An alias would need to be followed, and a
 	// file of nested aliases can stand for far more than its size.
 	if n := anchored(&doc); n != nil {
-		return nil, fail(n, "", "anchors and aliases are not supported")
+		return nil, fail(n, errtext.Text{}, "anchors and aliases are not supported")
 	}
 	if len(doc.Content) != 1 {
 		return nil, errors.New(`the file is empty: it must say "version: 1"`)
 	}
 	root := doc.Content[0]
-	top, err := fields(root, "", "field", "version", "rules")
+	top, err := fields(root, errtext.Text{}, "field", "version", "rules")
 	if err != nil {
 		return nil, err
 	}
@@ -53,12 +54,12 @@ func Parse(data []byte) (*Policy, error) {
 	if top["rules"] == nil {
 		return p, nil
 	}
-	items, err := list(top["rules"], "rules")
+	items, err := list(top["rules"], errtext.Own("rules"))
 	if err != nil {
 		return nil, err
 	}
 	lines := map[string]int{}
-	labels := map[string]string{}
+	labels := map[string]errtext.Text{}
 	for i, n := range items {
 		at := ruleLabel(n, i)
 		r, err := parseRule(n, at)
@@ -77,8 +78,8 @@ func Parse(data []byte) (*Policy, error) {
 	for _, typ := range p.Types() {
 		r := p.rules[typ]
 		if other, ok := p.rules[r.SameAs]; ok && other.SameAs != "" {
-			return nil, fmt.Errorf("line %d: %s: same_as: %s has same_as itself, on line %d; name the type that it names, %s",
-				lines[typ], labels[typ], r.SameAs, lines[r.SameAs], other.SameAs)
+			return nil, errtext.Errorf("line %d: %s: same_as: %s has same_as itself, on line %d; name the type that it names, %s",
+				lines[typ], labels[typ], shown(r.SameAs), lines[r.SameAs], shown(other.SameAs))
 		}
 	}
 	return p, nil
@@ -86,14 +87,14 @@ func Parse(data []byte) (*Policy, error) {
 
 func checkVersion(root, n *yaml.Node) error {
 	if n == nil {
-		return fail(root, "version", `missing; the file must say "version: %d"`, Version)
+		return fail(root, errtext.Own("version"), `missing; the file must say "version: %d"`, Version)
 	}
 	var v int
 	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!int" || n.Decode(&v) != nil {
-		return fail(n, "version", "must be the number %d", Version)
+		return fail(n, errtext.Own("version"), "must be the number %d", Version)
 	}
 	if v != Version {
-		return fail(n, "version", "this tfbraid reads version %d of the policy format only, found %d", Version, v)
+		return fail(n, errtext.Own("version"), "this tfbraid reads version %d of the policy format only, found %d", Version, v)
 	}
 	return nil
 }
@@ -107,27 +108,28 @@ var (
 
 // ruleLabel names a rule in an error by its position and, where it can be
 // read, its type, so that the message helps even if the rule is malformed.
-func ruleLabel(n *yaml.Node, i int) string {
+func ruleLabel(n *yaml.Node, i int) errtext.Text {
+	rule := errtext.Own(fmt.Sprintf("rule %d", i+1))
 	if n.Kind == yaml.MappingNode {
 		for k := 0; k+1 < len(n.Content); k += 2 {
 			if v := n.Content[k+1]; n.Content[k].Value == "type" && v.Kind == yaml.ScalarNode && v.Value != "" {
-				return fmt.Sprintf("rule %d (%s)", i+1, quoteIfNeeded(v.Value))
+				return rule.Then(errtext.Aside(shown(v.Value)))
 			}
 		}
 	}
-	return fmt.Sprintf("rule %d", i+1)
+	return rule
 }
 
-// quoteIfNeeded keeps a well-formed name readable and makes anything else,
-// such as a name with a line break, harmless in a message.
-func quoteIfNeeded(s string) string {
-	if typeName.MatchString(s) {
-		return s
+// shown is the name of a type in an error. The log has a well-formed one as it
+// is, and quotes anything else, such as a name with a line break.
+func shown(name string) errtext.Text {
+	if typeName.MatchString(name) {
+		return errtext.Plain(name)
 	}
-	return fmt.Sprintf("%q", s)
+	return errtext.Name(name)
 }
 
-func parseRule(n *yaml.Node, at string) (Rule, error) {
+func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 	var r Rule
 	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as")
 	if err != nil {
@@ -136,24 +138,24 @@ func parseRule(n *yaml.Node, at string) (Rule, error) {
 	if f["type"] == nil {
 		return r, fail(n, at, "type: missing; a rule is for one resource type")
 	}
-	if r.Type, err = name(f["type"], at+": type"); err != nil {
+	if r.Type, err = name(f["type"], at.Then(errtext.Own(": type"))); err != nil {
 		return r, err
 	}
 	if v := f["same_as"]; v != nil {
-		if r.SameAs, err = name(v, at+": same_as"); err != nil {
+		if r.SameAs, err = name(v, at.Then(errtext.Own(": same_as"))); err != nil {
 			return r, err
 		}
 		if r.SameAs == r.Type {
-			return r, fail(v, at+": same_as", "names the type of the rule itself; it is for a type that is another name for the objects of a second type")
+			return r, fail(v, at.Then(errtext.Own(": same_as")), "names the type of the rule itself; it is for a type that is another name for the objects of a second type")
 		}
 	}
 	if v := f["touches"]; v != nil {
-		items, err := list(v, at+": touches")
+		items, err := list(v, at.Then(errtext.Own(": touches")))
 		if err != nil {
 			return r, err
 		}
 		for i, item := range items {
-			t, err := parseTouch(item, fmt.Sprintf("%s: touches, entry %d", at, i+1))
+			t, err := parseTouch(item, at.Then(errtext.Own(fmt.Sprintf(": touches, entry %d", i+1))))
 			if err != nil {
 				return r, err
 			}
@@ -161,37 +163,37 @@ func parseRule(n *yaml.Node, at string) (Rule, error) {
 		}
 	}
 	if v := f["natural_key"]; v != nil {
-		if r.NaturalKey, err = paths(v, at+": natural_key"); err != nil {
+		if r.NaturalKey, err = paths(v, at.Then(errtext.Own(": natural_key"))); err != nil {
 			return r, err
 		}
 	}
 	if v := f["one_way"]; v != nil {
-		if r.OneWay, err = paths(v, at+": one_way"); err != nil {
+		if r.OneWay, err = paths(v, at.Then(errtext.Own(": one_way"))); err != nil {
 			return r, err
 		}
 	}
 	if v := f["rollback"]; v != nil {
-		if r.Rollback, err = parseRollback(v, at+": rollback"); err != nil {
+		if r.Rollback, err = parseRollback(v, at.Then(errtext.Own(": rollback"))); err != nil {
 			return r, err
 		}
 	}
 	if v := f["stores_data"]; v != nil {
 		if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!bool" || v.Decode(&r.StoresData) != nil {
-			return r, fail(v, at+": stores_data", "must be true or false")
+			return r, fail(v, at.Then(errtext.Own(": stores_data")), "must be true or false")
 		}
 	}
 	if v := f["import_id"]; v != nil {
-		if r.ImportID, err = str(v, at+": import_id"); err != nil {
+		if r.ImportID, err = str(v, at.Then(errtext.Own(": import_id"))); err != nil {
 			return r, err
 		}
 		if _, err := template(r.ImportID); err != nil {
-			return r, fail(v, at+": import_id", "%v", err)
+			return r, fail(v, at.Then(errtext.Own(": import_id")), "%w", err)
 		}
 	}
 	return r, nil
 }
 
-func parseTouch(n *yaml.Node, at string) (Touch, error) {
+func parseTouch(n *yaml.Node, at errtext.Text) (Touch, error) {
 	var t Touch
 	f, err := fields(n, at, "field", "attribute", "attributes", "as", "mode")
 	if err != nil {
@@ -202,17 +204,17 @@ func parseTouch(n *yaml.Node, at string) (Touch, error) {
 	case one != nil && several != nil:
 		return t, fail(n, at, "has both attribute and attributes; write one of them")
 	case one != nil:
-		p, err := path(one, at+": attribute")
+		p, err := path(one, at.Then(errtext.Own(": attribute")))
 		if err != nil {
 			return t, err
 		}
 		t.Attributes = []string{p}
 	case several != nil:
-		if t.Attributes, err = paths(several, at+": attributes"); err != nil {
+		if t.Attributes, err = paths(several, at.Then(errtext.Own(": attributes"))); err != nil {
 			return t, err
 		}
 		if len(t.Attributes) == 0 {
-			return t, fail(several, at+": attributes", "must name at least one attribute")
+			return t, fail(several, at.Then(errtext.Own(": attributes")), "must name at least one attribute")
 		}
 	default:
 		return t, fail(n, at, "has neither attribute nor attributes; one of them must say which object is touched")
@@ -220,36 +222,36 @@ func parseTouch(n *yaml.Node, at string) (Touch, error) {
 	if f["as"] == nil {
 		return t, fail(n, at, "as: missing; it is the type of the object touched, such as aws_security_group")
 	}
-	if t.As, err = name(f["as"], at+": as"); err != nil {
+	if t.As, err = name(f["as"], at.Then(errtext.Own(": as"))); err != nil {
 		return t, err
 	}
 	if f["mode"] == nil {
 		return t, fail(n, at, "mode: missing; write r, c, or w")
 	}
-	mode, err := str(f["mode"], at+": mode")
+	mode, err := str(f["mode"], at.Then(errtext.Own(": mode")))
 	if err != nil {
 		return t, err
 	}
 	t.Mode = footprint.Mode(mode)
 	if !slices.Contains([]footprint.Mode{footprint.Read, footprint.Change, footprint.Write}, t.Mode) {
-		return t, fail(f["mode"], at+": mode", "unknown mode %q; write r (read), c (shared change), or w (exclusive write)", mode)
+		return t, fail(f["mode"], at.Then(errtext.Own(": mode")), "unknown mode %q; write r (read), c (shared change), or w (exclusive write)", errtext.Name(mode))
 	}
 	return t, nil
 }
 
-func parseRollback(n *yaml.Node, at string) (map[string]Class, error) {
+func parseRollback(n *yaml.Node, at errtext.Text) (map[string]Class, error) {
 	f, err := fields(n, at, "action", rollbackActions...)
 	if err != nil {
 		return nil, err
 	}
 	var out map[string]Class // nil if nothing is set, as in a rule without the field
 	for action, v := range f {
-		class, err := str(v, at+": "+action)
+		class, err := str(v, at.Then(errtext.Own(": "+action)))
 		if err != nil {
 			return nil, err
 		}
 		if c := Class(class); c != Reversible && c != Lossy && c != Irreversible {
-			return nil, fail(v, at+": "+action, "unknown class %q; write %s, %s, or %s", class, Reversible, Lossy, Irreversible)
+			return nil, fail(v, at.Then(errtext.Own(": "+action)), "unknown class %q; write %s, %s, or %s", errtext.Name(class), Reversible, Lossy, Irreversible)
 		}
 		if out == nil {
 			out = map[string]Class{}
@@ -262,7 +264,7 @@ func parseRollback(n *yaml.Node, at string) (map[string]Class, error) {
 // fields returns the values of a mapping by key. It refuses a key that is not
 // known and a key that is written twice, which YAML libraries tend to resolve
 // in silence. what is the word for a key in messages.
-func fields(n *yaml.Node, at, what string, known ...string) (map[string]*yaml.Node, error) {
+func fields(n *yaml.Node, at errtext.Text, what string, known ...string) (map[string]*yaml.Node, error) {
 	if n.Kind != yaml.MappingNode {
 		return nil, fail(n, at, "must be a mapping with the %ss %s", what, strings.Join(known, ", "))
 	}
@@ -273,17 +275,17 @@ func fields(n *yaml.Node, at, what string, known ...string) (map[string]*yaml.No
 			return nil, fail(k, at, "a list or mapping stands where the name of a %s must be; known are %s", what, strings.Join(known, ", "))
 		}
 		if !slices.Contains(known, k.Value) {
-			return nil, fail(k, at, "unknown %s %q; known are %s", what, k.Value, strings.Join(known, ", "))
+			return nil, fail(k, at, "unknown %s %q; known are %s", what, errtext.Name(k.Value), strings.Join(known, ", "))
 		}
 		if _, twice := out[k.Value]; twice {
-			return nil, fail(k, at, "%s %q is written twice", what, k.Value)
+			return nil, fail(k, at, "%s %q is written twice", what, errtext.Name(k.Value))
 		}
 		out[k.Value] = v
 	}
 	return out, nil
 }
 
-func list(n *yaml.Node, at string) ([]*yaml.Node, error) {
+func list(n *yaml.Node, at errtext.Text) ([]*yaml.Node, error) {
 	if n.Kind != yaml.SequenceNode {
 		return nil, fail(n, at, "must be a list; write [] for none")
 	}
@@ -292,37 +294,37 @@ func list(n *yaml.Node, at string) ([]*yaml.Node, error) {
 
 // str reads a string. A number or a boolean is not taken for one: `type: 1`
 // is more likely a mistake than a name.
-func str(n *yaml.Node, at string) (string, error) {
+func str(n *yaml.Node, at errtext.Text) (string, error) {
 	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
 		return "", fail(n, at, "must be a string")
 	}
 	return n.Value, nil
 }
 
-func name(n *yaml.Node, at string) (string, error) {
+func name(n *yaml.Node, at errtext.Text) (string, error) {
 	s, err := str(n, at)
 	if err != nil {
 		return "", err
 	}
 	if !typeName.MatchString(s) {
-		return "", fail(n, at, "%q is not the name of a resource type, such as aws_security_group", s)
+		return "", fail(n, at, "%q is not the name of a resource type, such as aws_security_group", errtext.Name(s))
 	}
 	return s, nil
 }
 
-func path(n *yaml.Node, at string) (string, error) {
+func path(n *yaml.Node, at errtext.Text) (string, error) {
 	s, err := str(n, at)
 	if err != nil {
 		return "", err
 	}
 	if !attributePath.MatchString(s) {
-		return "", fail(n, at, "%q is not an attribute path, such as vpc_id or vpc_config.0.vpc_id", s)
+		return "", fail(n, at, "%q is not an attribute path, such as vpc_id or vpc_config.0.vpc_id", errtext.Name(s))
 	}
 	return s, nil
 }
 
 // paths reads a list of attribute paths without repeats.
-func paths(n *yaml.Node, at string) ([]string, error) {
+func paths(n *yaml.Node, at errtext.Text) ([]string, error) {
 	items, err := list(n, at)
 	if err != nil {
 		return nil, err
@@ -334,7 +336,7 @@ func paths(n *yaml.Node, at string) ([]string, error) {
 			return nil, err
 		}
 		if slices.Contains(out, p) {
-			return nil, fail(item, at, "%q is listed twice", p)
+			return nil, fail(item, at, "%q is listed twice", errtext.Name(p))
 		}
 		out = append(out, p)
 	}
@@ -354,11 +356,12 @@ func anchored(n *yaml.Node) *yaml.Node {
 	return nil
 }
 
-func fail(n *yaml.Node, at, format string, args ...any) error {
-	msg := fmt.Sprintf(format, args...)
-	if at != "" {
+// fail is the error about a node. A value of the file among args is an
+// errtext.Name: a report has the line and the rule, and not what stands there.
+func fail(n *yaml.Node, at errtext.Text, format string, args ...any) error {
+	if at != (errtext.Text{}) {
 		// A message that starts with a field name reads "rule 1: type: missing".
-		msg = at + ": " + msg
+		format, args = "%s: "+format, append([]any{at}, args...)
 	}
-	return fmt.Errorf("line %d: %s", n.Line, msg)
+	return errtext.Errorf("line %d: "+format, append([]any{n.Line}, args...)...)
 }

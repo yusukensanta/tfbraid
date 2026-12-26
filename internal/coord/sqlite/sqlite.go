@@ -22,6 +22,7 @@ import (
 	_ "modernc.org/sqlite" // pure Go, so the binary stays static
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -117,7 +118,7 @@ func openToWrite(ctx context.Context, path string, migrate bool) (*store, error)
 	}
 	s := &store{db: db, version: schemaVersion}
 	if err := s.init(ctx, migrate); err != nil {
-		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+		return nil, errors.Join(errtext.Errorf("open %s: %w", errtext.Name(path), err), db.Close())
 	}
 	return s, nil
 }
@@ -159,7 +160,7 @@ func OpenReadOnly(ctx context.Context, path string) (coord.Coordinator, error) {
 func openToRead(ctx context.Context, path string) (*store, error) {
 	_, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("open %s: %w", path, coord.ErrNoLog)
+		return nil, errtext.Errorf("open %s: %w", errtext.Name(path), coord.ErrNoLog)
 	}
 	if err != nil {
 		return nil, err
@@ -177,14 +178,14 @@ func openToRead(ctx context.Context, path string) (*store, error) {
 	}
 	s := &store{db: db, readOnly: true}
 	if err := s.look(ctx); err != nil {
-		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+		return nil, errors.Join(errtext.Errorf("open %s: %w", errtext.Name(path), err), db.Close())
 	}
 	used, err := s.used(ctx)
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+		return nil, errors.Join(errtext.Errorf("open %s: %w", errtext.Name(path), err), db.Close())
 	}
 	if !used {
-		return s, fmt.Errorf("open %s: %w", path, coord.ErrNoLog)
+		return s, errtext.Errorf("open %s: %w", errtext.Name(path), coord.ErrNoLog)
 	}
 	return s, nil
 }
@@ -204,7 +205,7 @@ func (s *store) used(ctx context.Context) (bool, error) {
 	}
 	for _, q := range queries {
 		var yes bool
-		if err := s.db.QueryRowContext(ctx, q).Scan(&yes); err != nil || yes {
+		if err := scanned(s.db.QueryRowContext(ctx, q).Scan(&yes)); err != nil || yes {
 			return yes, err
 		}
 	}
@@ -259,7 +260,7 @@ func MayNotWrite(err error) bool {
 // the error is coord.ErrNoLog.
 func (s *store) look(ctx context.Context) error {
 	var tables int
-	err := s.db.QueryRowContext(ctx, "SELECT user_version, (SELECT count(*) FROM sqlite_master) FROM pragma_user_version").Scan(&s.version, &tables)
+	err := scanned(s.db.QueryRowContext(ctx, "SELECT user_version, (SELECT count(*) FROM sqlite_master) FROM pragma_user_version").Scan(&s.version, &tables))
 	if err != nil {
 		return hot(err)
 	}
@@ -310,10 +311,10 @@ func (s *store) needs(version int, what string) error {
 func (s *store) init(ctx context.Context, migrate bool) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var version, tables int
-		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		if err := scanned(tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)); err != nil {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&tables); err != nil {
+		if err := scanned(tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&tables)); err != nil {
 			return err
 		}
 		if !migrate && version >= oldestRead && version < schemaVersion {
@@ -388,6 +389,9 @@ func decode(body string) (registry.Registry, error) {
 	if !registry.Supported(reg.Version) {
 		return reg, fmt.Errorf("registry format %d is not supported by this tfbraid", reg.Version)
 	}
+	if err := reg.CheckForm(); err != nil {
+		return reg, fmt.Errorf("the registry is damaged: %w", err)
+	}
 	return reg, nil
 }
 
@@ -397,11 +401,11 @@ func (s *store) Load(ctx context.Context) (registry.Registry, coord.Version, err
 	// each that ever renewed: they are not read.
 	var version int64
 	var body, leasesJSON string
-	err := s.db.QueryRowContext(ctx, `
+	err := scanned(s.db.QueryRowContext(ctx, `
 		SELECT version, body, (
 			SELECT json_group_object(tx_id, json_object('epoch', epoch, 'until', until)) FROM leases
 			WHERE tx_id IN (SELECT id FROM transactions WHERE released_seq IS NULL)
-		) FROM registry`).Scan(&version, &body, &leasesJSON)
+		) FROM registry`).Scan(&version, &body, &leasesJSON))
 	if err != nil {
 		return registry.Registry{}, "", err
 	}
@@ -424,6 +428,9 @@ func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registr
 	if err != nil {
 		return fmt.Errorf("invalid version %q", v)
 	}
+	if err := next.CheckForm(); err != nil {
+		return err
+	}
 	body, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -431,7 +438,7 @@ func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registr
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var current int64
 		var oldBody string
-		if err := tx.QueryRowContext(ctx, "SELECT version, body FROM registry").Scan(&current, &oldBody); err != nil {
+		if err := scanned(tx.QueryRowContext(ctx, "SELECT version, body FROM registry").Scan(&current, &oldBody)); err != nil {
 			return err
 		}
 		if current != version {
@@ -502,10 +509,10 @@ func record(ctx context.Context, tx *sql.Tx, t registry.Tx, claims bool) error {
 func (s *store) Heartbeat(ctx context.Context, txID string, epoch int64, until time.Time) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var previous sql.NullString
-		err := tx.QueryRowContext(ctx, `
+		err := scanned(tx.QueryRowContext(ctx, `
 			SELECT l.until FROM transactions t LEFT JOIN leases l ON l.tx_id = t.id AND l.epoch = t.epoch
 			WHERE t.id = ? AND t.epoch = ? AND t.status IN ('RESERVED','APPLYING','APPLIED')`,
-			txID, epoch).Scan(&previous)
+			txID, epoch).Scan(&previous))
 		if errors.Is(err, sql.ErrNoRows) {
 			return coord.ErrStaleEpoch
 		}
@@ -533,7 +540,7 @@ func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 	var key []byte
 	if s.readOnly {
 		// A log has no key if older versions only listed or landed with it.
-		err := s.db.QueryRowContext(ctx, digestKey).Scan(&key)
+		err := scanned(s.db.QueryRowContext(ctx, digestKey).Scan(&key))
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("create the digest key: %w", coord.ErrReadOnly)
 		}
@@ -543,7 +550,7 @@ func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 		if err := ensureDigestKey(ctx, tx); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, digestKey).Scan(&key)
+		return scanned(tx.QueryRowContext(ctx, digestKey).Scan(&key))
 	})
 	return key, err
 }
@@ -551,6 +558,9 @@ func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 const digestKey = "SELECT value FROM secrets WHERE name = 'digest_key'"
 
 func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) error {
+	if err := registry.CheckIDs(txID); err != nil {
+		return err
+	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO tx_events (tx_id, n, at, type, address, action, id_key, id_value)
@@ -576,6 +586,9 @@ func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, err
 	if err := s.needs(3, "the action of an event in the journal"); err != nil {
 		return nil, err
 	}
+	if !registry.ValidID(txID) {
+		return nil, nil // nothing was recorded for what is no ID
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT n, at, type, coalesce(address, ''), coalesce(action, ''), coalesce(id_key, ''), coalesce(id_value, '')
 		FROM tx_events WHERE tx_id = ? ORDER BY n`, txID)
@@ -587,7 +600,7 @@ func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, err
 	for rows.Next() {
 		var e coord.Numbered
 		var at string
-		if err := rows.Scan(&e.N, &at, &e.Type, &e.Address, &e.Action, &e.IDKey, &e.IDValue); err != nil {
+		if err := scanned(rows.Scan(&e.N, &at, &e.Type, &e.Address, &e.Action, &e.IDKey, &e.IDValue)); err != nil {
 			return nil, err
 		}
 		if e.At, err = time.Parse(time.RFC3339Nano, at); err != nil {
@@ -602,12 +615,15 @@ func (s *store) RecordWrites(ctx context.Context, txID string, epoch int64, writ
 	if err := coord.CheckWrites(writes); err != nil {
 		return fmt.Errorf("record the writes of transaction %s: %w", txID, err)
 	}
+	if err := registry.CheckIDs(txID); err != nil {
+		return err
+	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		// The epoch is compared in the transaction that writes, so a take-over
 		// cannot get in between. The row outlives the registry's memory of the
 		// transaction, and keeps its last epoch.
 		var current int64
-		err := tx.QueryRowContext(ctx, "SELECT epoch FROM transactions WHERE id = ?", txID).Scan(&current)
+		err := scanned(tx.QueryRowContext(ctx, "SELECT epoch FROM transactions WHERE id = ?", txID).Scan(&current))
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("transaction %s is not known", txID)
 		}
@@ -642,6 +658,9 @@ func (s *store) RecordWrites(ctx context.Context, txID string, epoch int64, writ
 }
 
 func (s *store) Writes(ctx context.Context, txID string) ([]coord.Write, error) {
+	if !registry.ValidID(txID) {
+		return nil, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT address, action, coalesce(before_digest, ''), coalesce(after_digest, ''), changed_paths, rollback_class, coalesce(outcome, '')
 		FROM tx_writes WHERE tx_id = ? ORDER BY address`, txID)
@@ -653,11 +672,11 @@ func (s *store) Writes(ctx context.Context, txID string) ([]coord.Write, error) 
 	for rows.Next() {
 		var w coord.Write
 		var paths string
-		if err := rows.Scan(&w.Address, &w.Action, &w.BeforeDigest, &w.AfterDigest, &paths, &w.RollbackClass, &w.Outcome); err != nil {
+		if err := scanned(rows.Scan(&w.Address, &w.Action, &w.BeforeDigest, &w.AfterDigest, &paths, &w.RollbackClass, &w.Outcome)); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(paths), &w.ChangedPaths); err != nil {
-			return nil, fmt.Errorf("decode the changed paths of %s: %w", w.Address, err)
+			return nil, errtext.Errorf("decode the changed paths of %s: %w", errtext.Name(w.Address), err)
 		}
 		if len(w.ChangedPaths) == 0 {
 			w.ChangedPaths = nil
@@ -720,26 +739,36 @@ func (s *store) Verifications(ctx context.Context) ([]coord.Verification, error)
 func scanVerifications(rows *sql.Rows) ([]coord.Verification, error) {
 	defer rows.Close()
 	var out []coord.Verification
+	var damaged error // the first one: the others are returned with it
 	for rows.Next() {
 		var v coord.Verification
 		var at, ids string
-		err := rows.Scan(&v.Seq, &v.Serial, &v.CommitSHA, &v.Drifted, &v.Repaired, &at,
-			&v.Checked, &v.ConfigDifferences, &v.Skipped, &v.ByTransaction, &v.ByOutside, &v.ByUnknown, &ids)
+		err := scanned(rows.Scan(&v.Seq, &v.Serial, &v.CommitSHA, &v.Drifted, &v.Repaired, &at,
+			&v.Checked, &v.ConfigDifferences, &v.Skipped, &v.ByTransaction, &v.ByOutside, &v.ByUnknown, &ids))
 		if err == nil {
 			v.At, err = time.Parse(time.RFC3339Nano, at)
 		}
 		if err == nil {
 			err = json.Unmarshal([]byte(ids), &v.Transactions)
 		}
+		if err == nil {
+			err = registry.CheckIDs(v.Transactions...)
+		}
 		if err != nil {
-			return nil, fmt.Errorf("decode the verification of position %d: %w", v.Seq, err)
+			if damaged == nil {
+				damaged = fmt.Errorf("%w: decode the verification of position %d: %w", coord.ErrDamaged, v.Seq, err)
+			}
+			continue
 		}
 		if len(v.Transactions) == 0 {
 			v.Transactions = nil
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, damaged
 }
 
 const attempts = `SELECT id, tx_id, kind, actor_kind, began_at, ended_at, outcome,
@@ -791,23 +820,33 @@ func (s *store) Attempts(ctx context.Context, since time.Time) ([]coord.Attempt,
 func scanAttempts(rows *sql.Rows) ([]coord.Attempt, error) {
 	defer rows.Close()
 	var out []coord.Attempt
+	var damaged error
 	for rows.Next() {
 		var a coord.Attempt
 		var began, ended string
-		err := rows.Scan(&a.ID, &a.TxID, &a.Kind, &a.ActorKind, &began, &ended, &a.Outcome,
-			&a.Queued, &a.Replans, &a.Planning, &a.Applying, &a.Claims, &a.Writes)
+		err := scanned(rows.Scan(&a.ID, &a.TxID, &a.Kind, &a.ActorKind, &began, &ended, &a.Outcome,
+			&a.Queued, &a.Replans, &a.Planning, &a.Applying, &a.Claims, &a.Writes))
 		if err == nil {
 			a.BeganAt, err = time.Parse(time.RFC3339Nano, began)
 		}
 		if err == nil {
 			a.EndedAt, err = time.Parse(time.RFC3339Nano, ended)
 		}
+		if err == nil {
+			err = registry.CheckIDs(a.ID, a.TxID)
+		}
 		if err != nil {
-			return nil, fmt.Errorf("decode the attempt %s: %w", a.ID, err)
+			if damaged == nil {
+				damaged = errtext.Errorf("%w: decode the attempt %s: %w", coord.ErrDamaged, idText(a.ID), err)
+			}
+			continue
 		}
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, damaged
 }
 
 // transactions selects from the history tables: they have every transaction,
@@ -833,6 +872,9 @@ func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.T
 }
 
 func (s *store) Transaction(ctx context.Context, txID string) (registry.Tx, error) {
+	if !registry.ValidID(txID) {
+		return registry.Tx{}, fmt.Errorf("transaction %q: %w", txID, registry.ErrNotFound)
+	}
 	rows, err := s.db.QueryContext(ctx, transactions+" WHERE id = ?", txID)
 	if err != nil {
 		return registry.Tx{}, err
@@ -856,9 +898,9 @@ func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 	for rows.Next() {
 		var t registry.Tx
 		var created, updated, claims string
-		err := rows.Scan(&t.ID, &t.Kind, &t.Status, &t.Epoch, &t.Actor.Kind, &t.Actor.Name, &t.PRRef, &t.BaseSHA, &t.HeadSHA, &t.Lineage,
+		err := scanned(rows.Scan(&t.ID, &t.Kind, &t.Status, &t.Epoch, &t.Actor.Kind, &t.Actor.Name, &t.PRRef, &t.BaseSHA, &t.HeadSHA, &t.Lineage,
 			&t.BaseSerial, &t.SnapshotSeq, &t.CommittedSeq, &t.ReleasedSeq, &t.PlanDigest, &t.Engine,
-			&t.Reverts, &created, &updated, &claims)
+			&t.Reverts, &created, &updated, &claims))
 		if err == nil {
 			t.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
 		}
@@ -868,9 +910,12 @@ func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 		if err == nil {
 			err = json.Unmarshal([]byte(claims), &t.Claims)
 		}
+		if err == nil {
+			err = t.CheckForm()
+		}
 		if err != nil {
 			if damaged == nil {
-				damaged = fmt.Errorf("%w: decode transaction %s: %w", coord.ErrDamaged, t.ID, err)
+				damaged = errtext.Errorf("%w: decode transaction %s: %w", coord.ErrDamaged, idText(t.ID), err)
 			}
 			continue
 		}
@@ -885,6 +930,24 @@ func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 		return nil, err // the list is not whole for another reason
 	}
 	return out, damaged
+}
+
+// scanned is the error of reading a row. That of a value which does not fit
+// into its column has the value.
+func scanned(err error) error {
+	var code interface{ Code() int }
+	if err == nil || errors.As(err, &code) || errors.Is(err, sql.ErrNoRows) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return errtext.Hide("a row of the log has a value of another type than its column", err)
+}
+
+// idText is an ID in an error: one that has not the form is for the log.
+func idText(id string) errtext.Text {
+	if registry.ValidID(id) {
+		return errtext.Own(id)
+	}
+	return errtext.Name(id)
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }

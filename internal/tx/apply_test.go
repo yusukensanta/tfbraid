@@ -688,7 +688,7 @@ func TestApplyBeginsItsJournalFirst(t *testing.T) {
 	unlisted := f.options("d")
 	unlisted.Coordinator = &dropping{Coordinator: f.c, typ: "write_planned", address: "terraform_data.d"}
 	rep, err = Apply(ctx, unlisted)
-	if err == nil || !strings.Contains(err.Error(), "say in the journal what the transaction is about to write: terraform_data.d: ") ||
+	if err == nil || !strings.Contains(err.Error(), `say in the journal what the transaction is about to write: "terraform_data.d": `) ||
 		rep.Transaction.Status != "ABORTED" || f.state() != before {
 		t.Fatalf("an apply whose journal does not take its plan: %+v, %v; state %s", rep, err, f.state())
 	}

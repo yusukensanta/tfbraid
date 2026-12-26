@@ -275,14 +275,14 @@ git commit -q -a -m change`)
 	if _, err := os.Stat(fresh); !os.IsNotExist(err) {
 		t.Errorf("the coordinator was opened for an apply that was refused for its head: %v", err)
 	}
-	if got := tfbraid(exitOK, append(planned.ApplyCommand[1:], "-dir", dir, "-base", "main", "-pr", "o/r#1", "-actor", "agent:test")...); !strings.Contains(got, "is COMMITTED") {
+	if got := tfbraid(exitOK, append(planned.ApplyCommand[1:], "-dir", dir, "-base", "main", "-pr", "o/r#1", "-actor", "agent:test")...); !strings.Contains(got, "is `COMMITTED`") {
 		t.Errorf("apply: %s", got)
 	}
-	if got := tfbraid(exitOK, "status"); !strings.Contains(got, "| COMMITTED | `o/r#1` | `agent:test` |") {
+	if got := tfbraid(exitOK, "status"); !strings.Contains(got, "| `COMMITTED` | `o/r#1` | `agent:test` |") {
 		t.Errorf("status: %s", got)
 	}
 	sh("git checkout -q main && git merge -q pr")
-	if got := tfbraid(exitOK, "land", "-dir", dir, "-pr", "o/r#1"); !strings.Contains(got, "is LANDED") {
+	if got := tfbraid(exitOK, "land", "-dir", dir, "-pr", "o/r#1"); !strings.Contains(got, "is `LANDED`") {
 		t.Errorf("land: %s", got)
 	}
 	if got := tfbraid(exitOK, "status"); !strings.Contains(got, "No transaction holds") {
@@ -349,7 +349,7 @@ git commit -q -a -m change`)
 		len(repair.Writes) != 1 || repair.Writes[0].Address != "terraform_data.a" {
 		t.Fatalf("reconcile -apply: %v\n%s", err, stdout.String())
 	}
-	if got := tfbraid(exitOK, "reconcile", "-dir", dir, "-apply", "-digest", repair.Transaction.PlanDigest, "-actor", "agent:test"); !strings.Contains(got, "is LANDED") ||
+	if got := tfbraid(exitOK, "reconcile", "-dir", dir, "-apply", "-digest", repair.Transaction.PlanDigest, "-actor", "agent:test"); !strings.Contains(got, "is `LANDED`") ||
 		!strings.Contains(got, "**Note: CONFIG_DRIFT.**") || !strings.Contains(got, "| update | `terraform_data.a` |") {
 		t.Errorf("reconcile -apply -digest: %s", got)
 	}
@@ -544,14 +544,14 @@ echo 'engine: `+other+`' > .tfbraid/config.yaml`)
 	}
 
 	plan := digest(tfbraid(exitOK, "plan", "-dir", dir, "-base", "main", "-json"))
-	if got := tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-head", approved, "-digest", plan, "-pr", "o/r#1"); !strings.Contains(got, "is COMMITTED") {
+	if got := tfbraid(exitOK, "apply", "-dir", dir, "-base", "main", "-head", approved, "-digest", plan, "-pr", "o/r#1"); !strings.Contains(got, "is `COMMITTED`") {
 		t.Errorf("apply: %s", got)
 	}
-	if got := tfbraid(exitOK, "status", "-dir", dir); !strings.Contains(got, "| COMMITTED | `o/r#1` |") {
+	if got := tfbraid(exitOK, "status", "-dir", dir); !strings.Contains(got, "| `COMMITTED` | `o/r#1` |") {
 		t.Errorf("status: %s", got)
 	}
 	gitScript(t, dir, "git checkout -q -f main && git merge -q pr")
-	if got := tfbraid(exitOK, "land", "-dir", dir, "-pr", "o/r#1"); !strings.Contains(got, "is LANDED") {
+	if got := tfbraid(exitOK, "land", "-dir", dir, "-pr", "o/r#1"); !strings.Contains(got, "is `LANDED`") {
 		t.Errorf("land: %s", got)
 	}
 	if got := tfbraid(exitOK, "status", "-dir", dir); !strings.Contains(got, "No transaction holds") {
@@ -1214,7 +1214,7 @@ git commit -q -a -m change`)
 		t.Errorf("status in prod: %s", got)
 	}
 	selected("", "stage")
-	if got := tfbraid(exitOK, "status", "-dir", dir); !strings.Contains(got, "| COMMITTED | `o/r#1` |") {
+	if got := tfbraid(exitOK, "status", "-dir", dir); !strings.Contains(got, "| `COMMITTED` | `o/r#1` |") {
 		t.Errorf("status in stage: %s", got)
 	}
 	if got := transaction(tfbraid(exitOK, "land", "-dir", dir, "-pr", "o/r#1", "-json")); got != strings.Replace(stage, "COMMITTED", "LANDED", 1) {
@@ -1266,7 +1266,7 @@ func TestRecoverForgetBase(t *testing.T) {
 	if code := run(ctx, args, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit code %d\n%s%s", code, stdout.String(), stderr.String())
 	}
-	for _, want := range []string{"### tfbraid recover: ok", "**Note: STALE_BASE.**", commit[:12], "- transaction `TX1` (LANDED) of `o/r#1`", "nothing checks"} {
+	for _, want := range []string{"### tfbraid recover: ok", "**Note: STALE_BASE.**", commit[:12], "- transaction `TX1` (`LANDED`) of `o/r#1`", "nothing checks"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, stdout.String())
 		}

@@ -70,7 +70,7 @@ mkfifo pipe.tfvars`)
 		t.Error("a tracked file was copied")
 	}
 	// A file of the commit is not replaced.
-	if err := copyInputs(dir, dest, []string{"terraform.tfvars"}); err == nil || !strings.Contains(err.Error(), "input terraform.tfvars: a commit of the plan has a file of that name") {
+	if err := copyInputs(dir, dest, []string{"terraform.tfvars"}); err == nil || !strings.Contains(err.Error(), `input "terraform.tfvars": a commit of the plan has a file of that name`) {
 		t.Errorf("copying over a file: %v", err)
 	}
 	if files, err := findInputs(ctx, dir, nil); files != nil || err != nil {

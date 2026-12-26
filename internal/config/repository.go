@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // namedOnly is a variable for the test of OwnRepository without it.
@@ -107,7 +109,7 @@ func inSubmodule(ctx context.Context, top string) (bool, error) {
 func hasAt(ctx context.Context, around, top string) (bool, error) {
 	// Not ErrNoRepository, which would read as: there are no settings.
 	unread := func(err error) error {
-		return fmt.Errorf("the repository around the one of the root module, %s, cannot be read: %v", around, err)
+		return errtext.Errorf("the repository around the one of the root module, %s, cannot be read: %v", around, errtext.Reason(err))
 	}
 	// Git keeps the repository of a submodule in that of the one around it.
 	own, err := git(ctx, top, "rev-parse", "--absolute-git-dir")
@@ -157,10 +159,11 @@ func hasAt(ctx context.Context, around, top string) (bool, error) {
 	return false, nil
 }
 
+// notItsOwn is about the root module or a submodule, whose path a commit chose.
 func notItsOwn(dir string) error {
-	return fmt.Errorf("git takes %q, or a directory above it in the checkout, for a repository of its own, and tfbraid uses the repository that the checkout belongs to. "+
+	return errtext.Errorf("git takes %q, or a directory above it in the checkout, for a repository of its own, and tfbraid uses the repository that the checkout belongs to. "+
 		"Take the files that a repository consists of (HEAD with config, objects, or refs) out of that directory. "+
-		"If the repository keeps its work tree elsewhere (core.worktree), run tfbraid in an ordinary clone", dir)
+		"If the repository keeps its work tree elsewhere (core.worktree), run tfbraid in an ordinary clone", errtext.Name(dir))
 }
 
 // repositoryAround returns the nearest directory with a .git entry, from dir

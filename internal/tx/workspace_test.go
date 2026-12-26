@@ -85,13 +85,13 @@ func TestStagedRoot(t *testing.T) {
 	refused(t, stage(t, nil, map[string]string{"env/prod": outside}), "env/prod", "env/prod")
 	var behind unsupported
 	if err := stagedRoot(stage(t, nil, map[string]string{"env/prod": outside}), "env/prod"); !errors.As(err, &behind) ||
-		!strings.Contains(behind.logLine(), "the link points to "+strconv.Quote(outside)) || strings.Contains(behind.finding().Message, outside) {
-		t.Errorf("the log line %q, the finding %+v", behind.logLine(), behind.finding())
+		!strings.Contains(behind.Error(), "the link points to "+strconv.Quote(outside)) || strings.Contains(behind.finding().Message, outside) {
+		t.Errorf("the log line %q, the finding %+v", behind.Error(), behind.finding())
 	}
 	var taken unsupported
 	if err := stagedRoot(stage(t, map[string]string{"main.tf": ""}, map[string]string{"terraform.tfstate": outside}), "."); !errors.As(err, &taken) ||
-		!strings.Contains(taken.logLine(), "a symbolic link to "+strconv.Quote(outside)) || strings.Contains(taken.finding().Message, outside) {
-		t.Errorf("the log line %q, the finding %+v", taken.logLine(), taken.finding())
+		!strings.Contains(taken.Error(), "a symbolic link to "+strconv.Quote(outside)) || strings.Contains(taken.finding().Message, outside) {
+		t.Errorf("the log line %q, the finding %+v", taken.Error(), taken.finding())
 	}
 }
 

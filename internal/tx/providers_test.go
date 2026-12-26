@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
@@ -159,7 +160,7 @@ func TestProviderThatNeedsSettings(t *testing.T) {
 	if err == nil {
 		t.Fatal("the plan went on")
 	}
-	public := engine.Public(err)
+	public := errtext.Public(err)
 	if !strings.Contains(public, "had to work without a provider block") || strings.Contains(public, "region\"") || strings.Contains(public, "stub") ||
 		strings.Contains(public, "the provider needs a region") {
 		t.Errorf("for the report: %s", public)
@@ -177,7 +178,7 @@ func TestProviderThatCannotBeInstalled(t *testing.T) {
 	if err == nil {
 		t.Fatal("the plan went on")
 	}
-	if public := engine.Public(err); !strings.Contains(public, "init could not install it") || strings.Contains(public, "stub") {
+	if public := errtext.Public(err); !strings.Contains(public, "init could not install it") || strings.Contains(public, "stub") {
 		t.Errorf("for the report: %s", public)
 	}
 }
@@ -579,7 +580,7 @@ func TestLandWhereTheProviderIsNotInstalled(t *testing.T) {
 	if err == nil {
 		t.Fatal("the landing went on without the provider")
 	}
-	if public := engine.Public(err); !strings.Contains(public, "Run init there again") || strings.Contains(public, "stub") {
+	if public := errtext.Public(err); !strings.Contains(public, "Run init there again") || strings.Contains(public, "stub") {
 		t.Errorf("for the report: %s", public)
 	}
 	f.run(f.root, f.bin, "init")

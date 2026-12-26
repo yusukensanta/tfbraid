@@ -102,7 +102,7 @@ git add -A && git commit -q -m change`)
 		t.Fatalf("%s", stdout.String())
 	}
 	md, err := os.ReadFile(comment)
-	if got := string(md); err != nil || !strings.Contains(got, "### tfbraid rollback: ok") || !strings.Contains(got, "is COMMITTED") ||
+	if got := string(md); err != nil || !strings.Contains(got, "### tfbraid rollback: ok") || !strings.Contains(got, "is `COMMITTED`") ||
 		!strings.Contains(got, "| delete | `terraform_data.n` |") ||
 		!strings.Contains(got, "Rollback of transaction `"+change+"` of `o/r#1`. Of the 2 resources that it wrote, 2 are in the state as they were before it") ||
 		!strings.Contains(got, "**Note: CONFIG_DRIFT.**") || !strings.Contains(got, "What can be done: repair config.") {
@@ -111,14 +111,14 @@ git add -A && git commit -q -m change`)
 	if !strings.Contains(stderr.String(), "the base branch without the change of transaction "+change+" is commit "+planned.Rollback.RevertCommit) {
 		t.Errorf("stderr = %s", stderr.String())
 	}
-	if held := tfbraid(exitOK, "status"); !strings.Contains(held, "| `"+rolledBack.Transaction.ID+"` | COMMITTED |") || !strings.Contains(held, "`agent:test`") {
+	if held := tfbraid(exitOK, "status"); !strings.Contains(held, "| `"+rolledBack.Transaction.ID+"` | `COMMITTED` |") || !strings.Contains(held, "`agent:test`") {
 		t.Errorf("status: %s", held)
 	}
 
 	// The base branch gets the commit that the report named, and the rollback
 	// lands like an apply.
 	sh("git merge -q --ff-only " + planned.Rollback.RevertCommit)
-	if got := tfbraid(exitOK, "land", rolledBack.Transaction.ID); !strings.Contains(got, "is LANDED") {
+	if got := tfbraid(exitOK, "land", rolledBack.Transaction.ID); !strings.Contains(got, "is `LANDED`") {
 		t.Errorf("land: %s", got)
 	}
 	sh(`"$TF" plan -detailed-exitcode >/dev/null; test ! -e n.tf`)

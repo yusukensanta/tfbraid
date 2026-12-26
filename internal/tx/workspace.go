@@ -14,6 +14,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -44,9 +45,13 @@ const (
 // fix is what a person can do about it, in whole sentences of tfbraid's own.
 type unsupported struct{ what, file, detail, fix string }
 
-// logLine is what the log of the run says of the refusal.
-func (u unsupported) logLine() string {
-	line := u.Error()
+// Error is what the log of the run says of the refusal. The name of the file
+// is quoted: a commit chose it.
+func (u unsupported) Error() string {
+	line := "not supported: " + u.what
+	if u.file != "" {
+		line += ": " + strconv.Quote(u.file)
+	}
 	if u.detail != "" {
 		line += " (" + u.detail + ")"
 	}
@@ -56,12 +61,16 @@ func (u unsupported) logLine() string {
 	return line
 }
 
-func (u unsupported) Error() string {
+// Brief is the text for a report, where an error has the refusal in it.
+func (u unsupported) Brief() string {
+	text := "not supported: " + u.what
 	if u.file != "" {
-		// Quoted: the name is one that a commit chose.
-		return "not supported: " + u.what + ": " + strconv.Quote(u.file)
+		text += " " + errtext.Named
 	}
-	return "not supported: " + u.what
+	if u.fix != "" {
+		text += ". " + u.fix
+	}
+	return text
 }
 
 // finding is the finding of a command that refuses the configuration.

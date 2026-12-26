@@ -713,6 +713,14 @@ func TestDamagedRecordInTheIndex(t *testing.T) {
 // A damaged record is reported for the times for which it was read before
 // there was an index: an old one does not stop a command that asks for lately.
 func TestOldDamagedRecordInTheIndex(t *testing.T) {
+	for what, record := range map[string]string{
+		"cut off": `{"id":"A",`, "another form": `{"id":"A","status":"no status","updated_at":"2030-01-01T00:00:00Z"}`,
+	} {
+		t.Run(what, func(t *testing.T) { oldDamagedRecord(t, record) })
+	}
+}
+
+func oldDamagedRecord(t *testing.T, record string) {
 	f, client := newFake(t)
 	c := open(t, client)
 	end(t, c, "A", t0)
@@ -720,7 +728,7 @@ func TestOldDamagedRecordInTheIndex(t *testing.T) {
 	oldUpdate(t, c, forgetAt(t0.Add(401*day)))
 	written := t0.Add(2 * day)
 	f.mu.Lock()
-	f.objects[prefix+"/tx/A/record.json"] = []byte(`{"id":"A",`)
+	f.objects[prefix+"/tx/A/record.json"] = []byte(record)
 	f.modified = map[string]time.Time{prefix + "/tx/A/record.json": written}
 	f.mu.Unlock()
 	ro := readOnly(t, f)

@@ -22,6 +22,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // filters gives the regular files of one tree as a checkout by git has them:
@@ -533,7 +534,7 @@ func (r *untilMark) Read(p []byte) (int, error) {
 // the filter printed can hold anything, the address of a server with its
 // credentials included, and the name of the file is one that the author of a
 // commit chose, who can also make the fetch fail: both are for the log. Brief
-// is for a report (engine.Public) and has words of tfbraid only.
+// is for a report (errtext.Public) and has words of tfbraid only.
 type filterError struct {
 	file   string
 	lfs    bool  // it is a file of Git LFS
@@ -578,7 +579,7 @@ func (e *filterError) Brief() string {
 			"Which file it is, is in the log of this run, on standard error, and not in this report"
 	}
 	return fmt.Sprintf("git could not make a file of the commit as a checkout has it: %s (git cat-file: %v). "+
-		"Which file it is, and what git printed, is in the log of this run, on standard error, and not in this report", why, e.err)
+		"Which file it is, and what git printed, is in the log of this run, on standard error, and not in this report", why, errtext.Public(e.err))
 }
 
 // address finds the URLs in a text.

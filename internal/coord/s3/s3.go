@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +40,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -133,7 +135,7 @@ func Open(ctx context.Context, client *s3.Client, bucket, prefix string, options
 		err = s.probe(ctx)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open s3://%s/%s: %w", bucket, s.prefix, err)
+		return nil, s.opening(err)
 	}
 	return s, nil
 }
@@ -158,12 +160,18 @@ func OpenReadOnly(ctx context.Context, client *s3.Client, bucket, prefix string,
 	err := s.look(ctx)
 	if errors.Is(err, coord.ErrNoLog) {
 		s.unwritten = true
-		return s, fmt.Errorf("open s3://%s/%s: %w", bucket, s.prefix, err)
+		return s, s.opening(err)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("open s3://%s/%s: %w", bucket, s.prefix, err)
+		return nil, s.opening(err)
 	}
 	return s, nil
+}
+
+// opening is the error of a coordinator that cannot be opened. Its place can
+// follow from the backend of a commit.
+func (s *store) opening(err error) error {
+	return errtext.Errorf("open %s: %w", errtext.Name("s3://"+s.bucket+"/"+s.prefix), err)
 }
 
 // OpenForPlan is OpenReadOnly with the one write that a plan is allowed
@@ -256,7 +264,7 @@ func (s *store) Close() error { return nil }
 func (s *store) get(ctx context.Context, key string) ([]byte, string, error) {
 	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.bucket, Key: aws.String(s.prefix + key)})
 	if status(err) == 404 && !isNoSuchBucket(err) {
-		return nil, "", fmt.Errorf("%s: %w", key, errMissing)
+		return nil, "", errtext.Errorf("%s: %w", keyText(key), errMissing)
 	}
 	if err != nil {
 		return nil, "", err
@@ -264,10 +272,10 @@ func (s *store) get(ctx context.Context, key string) ([]byte, string, error) {
 	defer out.Body.Close()
 	body, err := io.ReadAll(out.Body)
 	if err != nil {
-		return nil, "", fmt.Errorf("read %s: %w", key, err)
+		return nil, "", errtext.Errorf("read %s: %w", keyText(key), err)
 	}
 	if aws.ToString(out.ETag) == "" {
-		return nil, "", fmt.Errorf("%s has no ETag", key)
+		return nil, "", errtext.Errorf("%s has no ETag", keyText(key))
 	}
 	return body, *out.ETag, nil
 }
@@ -278,7 +286,7 @@ func (s *store) getJSON(ctx context.Context, key string, v any) (etag string, er
 		return "", err
 	}
 	if err := json.Unmarshal(body, v); err != nil {
-		return "", fmt.Errorf("decode %s: %w", key, err)
+		return "", errtext.Errorf("decode %s: %w", keyText(key), err)
 	}
 	return etag, nil
 }
@@ -309,7 +317,7 @@ func (s *store) patiently(ctx context.Context, key string, v any, in *s3.PutObje
 		err := s.send(ctx, key, v, in)
 		switch code := status(err); {
 		case code == 412:
-			return fmt.Errorf("%s: %w", key, errCondition)
+			return errtext.Errorf("%s: %w", keyText(key), errCondition)
 		case code != 409 || try == maxBusy:
 			return err
 		}
@@ -371,6 +379,9 @@ func (s *store) registry(ctx context.Context) (envelope, string, error) {
 	if v := env.Registry.Version; !registry.Supported(v) {
 		return env, "", fmt.Errorf("registry format %d is not supported by this tfbraid", v)
 	}
+	if err := env.Registry.CheckForm(); err != nil {
+		return env, "", fmt.Errorf("the registry is damaged: %w", err)
+	}
 	return env, etag, nil
 }
 
@@ -409,6 +420,9 @@ func (s *store) Load(ctx context.Context) (registry.Registry, coord.Version, err
 }
 
 func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registry) error {
+	if err := next.CheckForm(); err != nil {
+		return err
+	}
 	env, etag, err := s.registry(ctx)
 	if err != nil {
 		return err
@@ -592,22 +606,34 @@ func (s *store) transaction(ctx context.Context, txID string) (registry.Tx, erro
 	if tx, ok := env.Registry.Find(txID); ok {
 		return tx, nil
 	}
-	if !isID(txID) {
+	if !registry.ValidID(txID) {
 		return registry.Tx{}, fmt.Errorf("transaction %q: %w", txID, registry.ErrNotFound)
 	}
 	var tx registry.Tx
 	if _, err := s.getJSON(ctx, recordKey(txID), &tx); err != nil {
 		return registry.Tx{}, fmt.Errorf("transaction %s: %w", txID, err)
 	}
+	if err := checkTx(tx); err != nil {
+		return registry.Tx{}, fmt.Errorf("%w: transaction %s: %w", coord.ErrDamaged, txID, err)
+	}
 	return tx, nil
 }
 
-// isID reports whether a text has the form of an ID: letters and digits.
-func isID(id string) bool {
-	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {
-		return (r < '0' || r > '9') && (r < 'A' || r > 'Z') && (r < 'a' || r > 'z')
-	})
+// checkTx checks the IDs of a final record.
+func checkTx(tx registry.Tx) error { return tx.CheckForm() }
+
+// keyText is the key of an object in an error: one of another form than those
+// that tfbraid makes is for the log.
+func keyText(key string) errtext.Text {
+	if ownKey.MatchString(key) {
+		return errtext.Own(key)
+	}
+	return errtext.Name(key)
 }
+
+// ownKey is the form of the keys of tfbraid, with IDs as registry.ValidID has them.
+var ownKey = regexp.MustCompile(`^(registry|probe|digest-key)\.json$|^(verifications|attempts)/[0-9A-Za-z]{1,40}\.json$|` +
+	`^tx/[0-9A-Za-z]{1,40}/(record|lease|writes(-[0-9]{20})?|events/[0-9]{8,10})\.json$`)
 
 // list returns the keys that start with prefix, in order and without s.prefix.
 func (s *store) list(ctx context.Context, prefix string) ([]string, error) {
@@ -659,6 +685,9 @@ func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) 
 // is appended later must go behind every event that was counted: after a name
 // that sorts last it would not.
 func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, error) {
+	if !registry.ValidID(txID) {
+		return nil, nil // nothing was recorded for what is no ID
+	}
 	keys, err := s.list(ctx, eventsKey(txID))
 	if err != nil || len(keys) == 0 {
 		return nil, err
@@ -685,7 +714,7 @@ func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, err
 			}
 			var e entry
 			if err := json.Unmarshal(body, &e); err != nil {
-				return fmt.Errorf("%w: decode %s: %w", coord.ErrDamaged, key, err)
+				return errtext.Errorf("%w: decode %s: %w", coord.ErrDamaged, keyText(key), err)
 			}
 			events[i].Event = e.Event
 			if n, ok := eventNumber(txID, key); ok {
@@ -816,7 +845,7 @@ func (s *store) Verifications(ctx context.Context) ([]coord.Verification, error)
 	if err != nil {
 		return nil, err
 	}
-	out, err := readAll[coord.Verification](ctx, s, keys)
+	out, err := readAll(ctx, s, keys, func(v coord.Verification) error { return registry.CheckIDs(v.Transactions...) })
 	slices.SortFunc(out, func(a, b coord.Verification) int { return cmp.Compare(a.Seq, b.Seq) })
 	return out, err
 }
@@ -862,14 +891,14 @@ func (s *store) Attempts(ctx context.Context, since time.Time) ([]coord.Attempt,
 		return nil, err
 	}
 	slices.Sort(keys)
-	return readAll[coord.Attempt](ctx, s, keys)
+	return readAll(ctx, s, keys, func(a coord.Attempt) error { return registry.CheckIDs(a.ID, a.TxID) })
 }
 
 // readAll returns the content of the objects, in the order of the keys. An
-// object that does not decode is left out, and the error, which is
+// object that does not decode, or that check refuses, is left out, and the error, which is
 // coord.ErrDamaged then, comes with the others. One that is gone since it was
 // listed is left out without a word.
-func readAll[T any](ctx context.Context, s *store, keys []string) ([]T, error) {
+func readAll[T any](ctx context.Context, s *store, keys []string, check func(T) error) ([]T, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -886,8 +915,12 @@ func readAll[T any](ctx context.Context, s *store, keys []string) ([]T, error) {
 				return err
 			}
 			value := new(T)
-			if err := json.Unmarshal(body, value); err != nil {
-				broken[i] = fmt.Errorf("decode %s: %w", key, err)
+			err = json.Unmarshal(body, value)
+			if err == nil {
+				err = check(*value)
+			}
+			if err != nil {
+				broken[i] = errtext.Errorf("decode %s: %w", keyText(key), err)
 				return nil
 			}
 			read[i] = value
@@ -1037,7 +1070,7 @@ func (s *store) fromIndex(ctx context.Context, reg registry.Registry, since time
 	}
 	// An entry is written before its record, and outlives it where a rule of
 	// the bucket deletes old objects. readAll passes over what is not there.
-	return readAll[registry.Tx](ctx, s, keys)
+	return readAll(ctx, s, keys, checkTx)
 }
 
 // fromEverything finds the records without the index, by listing tx/ as a
@@ -1077,7 +1110,7 @@ func (s *store) fromEverything(ctx context.Context, env envelope, etag string, s
 			s.logf("the index of the history under %s is not complete, so reading the history takes longer: %v", indexKey, err)
 		}
 	}
-	return readAll[registry.Tx](ctx, s, wanted)
+	return readAll(ctx, s, wanted, checkTx)
 }
 
 // record is a final record that a listing has shown.
@@ -1179,7 +1212,7 @@ func (s *store) completeIndex(ctx context.Context, token string, records []recor
 			}
 			var tx registry.Tx
 			var key string
-			switch damaged := json.Unmarshal(body, &tx) != nil; {
+			switch damaged := json.Unmarshal(body, &tx) != nil || checkTx(tx) != nil; {
 			case !damaged:
 				key = indexEntry(id, tx)
 			case r.modified != nil:

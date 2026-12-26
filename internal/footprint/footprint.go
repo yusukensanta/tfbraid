@@ -6,8 +6,9 @@
 package footprint
 
 import (
-	"fmt"
 	"strings"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // Mode is how a transaction uses a key.
@@ -93,7 +94,7 @@ func New(claims []Claim) (*Footprint, error) {
 
 func parseClaim(c Claim) (parsedClaim, error) {
 	if !c.Mode.valid() {
-		return parsedClaim{}, fmt.Errorf("key %q: invalid mode %q", c.Key, c.Mode)
+		return parsedClaim{}, errtext.Errorf("key %q: invalid mode %q", errtext.Name(c.Key), errtext.Name(c.Mode))
 	}
 	key, err := c.Key.parse()
 	if err != nil {
@@ -102,15 +103,15 @@ func parseClaim(c Claim) (parsedClaim, error) {
 	p := parsedClaim{Claim: c, key: key}
 	if len(key.attr) > 0 && c.Mode != Read {
 		// Providers send whole objects, so writes are never per attribute.
-		return parsedClaim{}, fmt.Errorf("key %q: only reads can name an attribute", c.Key)
+		return parsedClaim{}, errtext.Errorf("key %q: only reads can name an attribute", errtext.Name(c.Key))
 	}
 	if len(c.Changed) > 0 && (c.Mode != Write || !strings.HasPrefix(string(c.Key), "addr:")) {
-		return parsedClaim{}, fmt.Errorf("key %q: changed attributes need a write on an address", c.Key)
+		return parsedClaim{}, errtext.Errorf("key %q: changed attributes need a write on an address", errtext.Name(c.Key))
 	}
 	for _, path := range c.Changed {
 		tokens, attr, err := tokenize(path)
 		if err != nil || attr != nil {
-			return parsedClaim{}, fmt.Errorf("key %q: invalid attribute path %q", c.Key, path)
+			return parsedClaim{}, errtext.Errorf("key %q: invalid attribute path %q", errtext.Name(c.Key), errtext.Name(path))
 		}
 		p.changed = append(p.changed, tokens)
 	}

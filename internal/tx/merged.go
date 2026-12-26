@@ -323,7 +323,7 @@ func appliedBy(txs []registry.Tx, mine func(registry.Tx) bool, head string) (app
 		case tx.Status == registry.Landed && tx.CommittedSeq == 0:
 			why = fmt.Sprintf("transaction %s of the pull request landed without having been committed: its apply failed part way (PARTIAL), or a person released it", tx.ID)
 		case tx.HeadSHA != head:
-			why = fmt.Sprintf("transaction %s of the pull request applied another commit of it, %.12s, and what the pull request got since is not covered by it", tx.ID, tx.HeadSHA)
+			why = fmt.Sprintf("transaction %s of the pull request applied another commit of it, %s, and what the pull request got since is not covered by it", tx.ID, shortSHA(tx.HeadSHA))
 		case undo != "":
 			why = fmt.Sprintf("transaction %s of the pull request applied it, and the rollback %s has taken that out again", tx.ID, undo)
 		}

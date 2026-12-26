@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/yusukensanta/tfbraid/internal/config"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // errMergeConflict means that base and head change the same lines.
@@ -35,7 +36,7 @@ func gitWith(ctx context.Context, dir string, env []string, args ...string) (str
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return string(out), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return string(out), errtext.Errorf("git %s: %w: %s", args[0], err, errtext.Printed(strings.TrimSpace(stderr.String())))
 	}
 	return strings.TrimSuffix(string(out), "\n"), nil
 }
@@ -144,11 +145,11 @@ func listTree(ctx context.Context, repo, tree string) ([]treeEntry, error) {
 		// Git itself refuses to create such paths, but a tree can be written
 		// by other means.
 		if len(fields) != 4 || !fs.ValidPath(name) || name == "." {
-			return nil, fmt.Errorf("git ls-tree %s: unexpected entry %q", tree, line)
+			return nil, errtext.Errorf("git ls-tree %s: unexpected entry %q", tree, errtext.Name(line))
 		}
 		size, err := strconv.ParseInt(fields[3], 10, 64)
 		if err != nil && fields[1] == "blob" {
-			return nil, fmt.Errorf("git ls-tree %s: unexpected entry %q", tree, line)
+			return nil, errtext.Errorf("git ls-tree %s: unexpected entry %q", tree, errtext.Name(line))
 		}
 		entries = append(entries, treeEntry{mode: fields[0], kind: fields[1], object: fields[2], path: name, size: size})
 	}
@@ -176,13 +177,13 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 		case e.kind == "commit":
 			submodules = append(submodules, e)
 		default:
-			return fmt.Errorf("git ls-tree %s: %s is a %s", tree, e.path, e.kind)
+			return errtext.Errorf("git ls-tree %s: %s is a %s", tree, errtext.Name(e.path), e.kind)
 		}
 	}
 	write := func(e treeEntry, content io.Reader) error {
 		name := path.Join(prefix, e.path)
 		if err := writeEntry(root, name, e.mode, content); err != nil {
-			return fmt.Errorf("extract %s: %w", name, err)
+			return errtext.Errorf("the file %s of the commit cannot be written in the checkout: %w", errtext.Name(name), err)
 		}
 		return nil
 	}
@@ -202,16 +203,16 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 		// for anything of it.
 		if real, err := filepath.EvalSymlinks(dir); err == nil {
 			if _, err := config.OwnRepository(ctx, real); err != nil && !errors.Is(err, config.ErrNoRepository) {
-				return fmt.Errorf("submodule %s: %w", name, err)
+				return errtext.Errorf("submodule %s: %w", errtext.Name(name), err)
 			}
 		}
 		// The directory of a submodule that is not checked out is missing, or
 		// it is an empty directory of the repository around it.
 		if at, err := git(ctx, dir, "rev-parse", "--is-inside-work-tree", "--show-prefix"); err != nil || at != "true\n" {
-			return fmt.Errorf("submodule %s is not checked out in the work tree: %s", name, fix)
+			return errtext.Errorf("submodule %s is not checked out in the work tree: %s", errtext.Name(name), fix)
 		}
 		if _, err := git(ctx, dir, "cat-file", "-e", e.object+"^{commit}"); err != nil {
-			return fmt.Errorf("submodule %s lacks commit %s: %s, or fetch the commit in the submodule", name, e.object, fix)
+			return errtext.Errorf("submodule %s lacks commit %s: %s, or fetch the commit in the submodule", errtext.Name(name), e.object, fix)
 		}
 		if err := checkout(ctx, dir, e.object, root, name, need); err != nil {
 			return err
@@ -270,11 +271,11 @@ func catFiles(ctx context.Context, repo string, blobs []treeEntry, write func(tr
 			}
 			fields := strings.Fields(header)
 			if len(fields) != 3 || fields[1] != "blob" {
-				return fmt.Errorf("git cat-file: %s: %s", e.path, strings.TrimSpace(header))
+				return errtext.Errorf("git cat-file: %s: %s", errtext.Name(e.path), errtext.Printed(strings.TrimSpace(header)))
 			}
 			size, err := strconv.ParseInt(fields[2], 10, 64)
 			if err != nil {
-				return fmt.Errorf("git cat-file: %s: %w", e.path, err)
+				return errtext.Errorf("git cat-file: %s: %w", errtext.Name(e.path), err)
 			}
 			content := io.LimitReader(out, size)
 			if err := write(e, content); err != nil {
@@ -291,7 +292,7 @@ func catFiles(ctx context.Context, repo string, blobs []treeEntry, write func(tr
 	}()
 	io.Copy(io.Discard, stdout)
 	if waitErr := cmd.Wait(); waitErr != nil {
-		return fmt.Errorf("git cat-file: %w: %s", waitErr, strings.TrimSpace(stderr.String()))
+		return errtext.Errorf("git cat-file: %w: %s", waitErr, errtext.Printed(strings.TrimSpace(stderr.String())))
 	}
 	return err
 }

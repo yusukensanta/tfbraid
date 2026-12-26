@@ -15,6 +15,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
@@ -121,15 +122,15 @@ func CheckWrites(writes []Write) error {
 		case w.Address == "":
 			return errors.New("a write has no address")
 		case seen[w.Address]:
-			return fmt.Errorf("%s is written twice", w.Address)
+			return errtext.Errorf("%s is written twice", errtext.Name(w.Address))
 		case !slices.Contains(actions, w.Action):
-			return fmt.Errorf("%s: invalid action %q", w.Address, w.Action)
+			return errtext.Errorf("%s: invalid action %q", errtext.Name(w.Address), w.Action)
 		case !slices.Contains(rollbackClasses, w.RollbackClass):
-			return fmt.Errorf("%s: invalid rollback class %q", w.Address, w.RollbackClass)
+			return errtext.Errorf("%s: invalid rollback class %q", errtext.Name(w.Address), w.RollbackClass)
 		case !slices.Contains(outcomes, w.Outcome):
-			return fmt.Errorf("%s: invalid outcome %q", w.Address, w.Outcome)
+			return errtext.Errorf("%s: invalid outcome %q", errtext.Name(w.Address), w.Outcome)
 		case !digest.MatchString(w.BeforeDigest) || !digest.MatchString(w.AfterDigest):
-			return fmt.Errorf("%s: a digest is not a keyed digest", w.Address)
+			return errtext.Errorf("%s: a digest is not a keyed digest", errtext.Name(w.Address))
 		}
 		seen[w.Address] = true
 	}

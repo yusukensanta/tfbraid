@@ -330,7 +330,7 @@ func TestPlanRefusesAStaleBase(t *testing.T) {
 		}
 	}
 	md := rep.Markdown()
-	if !strings.Contains(md, "**Blocked: STALE_BASE.**") || !strings.Contains(md, "- transaction `A` (LANDED) of `o/r#41`\n- transaction `B` (LANDED)\n\nWhat can be done: fetch.") {
+	if !strings.Contains(md, "**Blocked: STALE_BASE.**") || !strings.Contains(md, "- transaction `A` (`LANDED`) of `o/r#41`\n- transaction `B` (`LANDED`)\n\nWhat can be done: fetch.") {
 		t.Errorf("the comment:\n%s", md)
 	}
 
@@ -741,7 +741,7 @@ func TestPlanTellsARecordThatDoesNotFitTheBase(t *testing.T) {
 		t.Errorf("a fetch is asked for where none helps: %s", apart.Message)
 	}
 	md := rep.Markdown()
-	if !strings.Contains(md, "**Blocked: STALE_BASE.**") || !strings.Contains(md, "- transaction `WRONG` (LANDED) of `o/r#7`\n\nWhat can be done: ask human.") {
+	if !strings.Contains(md, "**Blocked: STALE_BASE.**") || !strings.Contains(md, "- transaction `WRONG` (`LANDED`) of `o/r#7`\n\nWhat can be done: ask human.") {
 		t.Errorf("the comment:\n%s", md)
 	}
 

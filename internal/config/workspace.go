@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // DefaultWorkspace is the workspace that every root module has.
@@ -45,7 +47,7 @@ func Workspace(dir string, getenv func(string) string) (string, error) {
 // becomes part of a file name and of an object key.
 func checkWorkspace(name string) error {
 	if name == "" || name != url.PathEscape(name) || strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
-		return fmt.Errorf("the workspace name %q cannot be part of the place of a coordinator", name)
+		return errtext.Errorf("the workspace name %q cannot be part of the place of a coordinator", errtext.Name(name))
 	}
 	return nil
 }

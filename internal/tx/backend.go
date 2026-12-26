@@ -73,7 +73,7 @@ type workTree struct {
 func (w workTree) has(want []discover.Backend, what string) error {
 	got, err := backendOf(w.repo, w.rootDir, w.tofu)
 	if bad := (unsupported{}); errors.As(err, &bad) {
-		w.logf("the work tree: %s", bad.logLine())
+		w.logf("the work tree: %v", bad)
 		return errors.New("the backend configuration of the work tree in which tfbraid runs cannot be read. The log of the run names the file")
 	} else if err != nil {
 		return fmt.Errorf("read the backend configuration of the work tree: %w", err)
