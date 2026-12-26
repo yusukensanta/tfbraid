@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/signal"
 	"reflect"
 	"slices"
 	"strings"
@@ -32,9 +33,13 @@ type crashRun struct {
 	Dir, Engine, DB string
 	Head, PR, TxID  string
 	Later           time.Duration // how far ahead the clock of recover is
+	Interrupts      bool          // an interrupt ends the apply in order, as in cmd/tfbraid
 }
 
 func TestMain(m *testing.M) {
+	if dir, ok := os.LookupEnv(pluginEnv); ok {
+		servePlugin(dir)
+	}
 	raw, ok := os.LookupEnv(crashEnv)
 	if !ok {
 		os.Exit(m.Run())
@@ -53,6 +58,10 @@ func TestMain(m *testing.M) {
 			syscall.Kill(-syscall.Getpgrp(), syscall.SIGKILL)
 			select {}
 		}
+	}
+	ctx := ctx
+	if run.Interrupts {
+		ctx, _ = signal.NotifyContext(ctx, os.Interrupt)
 	}
 	plan := PlanOptions{Dir: run.Dir, Base: "main", Head: run.Head, Engine: run.Engine, Coordinator: c, PRRef: run.PR}
 	switch run.Op {
