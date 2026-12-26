@@ -8,11 +8,14 @@ branding:
 inputs:
   command:
     description: >-
-      plan, apply, land, status, reconcile, export, or comment. export writes the block rate, the
+      plan, apply, land, status, reconcile, export, comment, or approval. export writes the block rate, the
       conflict rate, and the drift repair rate of the last 28 days to the output report and the
       step summary. comment posts the report of a plan, an apply, or a land that another job
       made, for a job that runs no code of the pull request: it takes report-file, comment-file,
-      about, head, pr, and github-token, and installs nothing.
+      about, head, pr, and github-token, and installs nothing. approval refuses a run that nobody
+      approved: it is the first step of a job that applies after the reviewers of an environment
+      said yes, takes environment, head, pr, base, self-approval, and github-token, and installs
+      nothing either.
     required: true
   working-directory:
     description: Root module directory. It must be initialized (terraform init) before this action runs.
@@ -29,7 +32,8 @@ inputs:
       land, a branch of origin, such as origin/main, is fetched first. For reconcile, the commit whose configuration is
       compared, which defaults to HEAD. For land, the commit to record as the one of the base
       branch that has the change, which defaults to HEAD: set it where the checkout of the job
-      is not the base branch.
+      is not the base branch. For approval it is required: the bare name of the branch that
+      pull requests are applied for, such as main.
     default: ""
   head:
     description: >-
@@ -37,10 +41,11 @@ inputs:
       digest it has no default: set it to the commit that the approved plan was made of, with all
       40 or 64 digits of its ID. The comment of the plan shows it beside the digest, and plan
       gives it as the output commit. For comment it is required: the commit that the workflow
-      knows from its event or its input, never from the report, which must name the same.
+      knows from its event or its input, never from the report, which must name the same. For
+      approval it is required as well: the commit that was planned.
     default: ""
   pr:
-    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event.
+    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event, but for approval, which needs it.
     default: ""
   digest:
     description: >-
@@ -109,7 +114,8 @@ inputs:
       comment is written by the job that ran tfbraid. That is the less safe convenience: code of
       the pull request that runs in such a job can read whatever the job holds, this token
       included, so it is for repositories where only trusted people can open pull requests.
-      Required for command comment.
+      Required for command comment, and for command approval, which only reads with it
+      (actions: read, pull-requests: read).
     default: ""
   comment-author:
     description: >-
@@ -134,6 +140,18 @@ inputs:
       For comment, the comment of the job that ran tfbraid (its output comment-file), as a
       file, beside the report. No part of the path may be a symbolic link.
     default: ""
+  environment:
+    description: >-
+      The environment whose required reviewers approve an apply. For approval it is required, and
+      is the one that the job names. For comment about a plan, it says that a later job of the
+      same run waits for that approval: the first paragraph then has the digest and the link to
+      the run, and the output approvable says whether there is something to approve.
+    default: ""
+  self-approval:
+    description: >-
+      For approval, "true" also takes the approval of who started the plan or opened the pull
+      request, for a repository where one person works alone. By default it is refused.
+    default: "false"
 
 outputs:
   result:
@@ -149,13 +167,23 @@ outputs:
     description: >-
       For plan and apply, the commit of the change that was planned, by its full ID. An approval
       of the digest is an approval of this commit: pass both to apply, as head and digest.
-    value: ${{ steps.run.outputs.commit || steps.comment.outputs.commit }}
+      For approval, the commit that was approved; empty if it was not.
+    value: ${{ steps.run.outputs.commit || steps.comment.outputs.commit || steps.approval.outputs.commit }}
   transaction:
     description: ID of the transaction
     value: ${{ steps.run.outputs.transaction || steps.comment.outputs.transaction }}
   report:
     description: Path of the report as JSON (docs/spec/report.schema.json; for export, docs/spec/export.schema.json)
     value: ${{ steps.run.outputs.report || steps.comment.outputs.report }}
+  approvable:
+    description: >-
+      For comment about a plan with environment, "true" if the plan can be approved: the report
+      names the commit of the workflow, has a digest, and its result is ok or blocked. The job
+      that applies runs only then.
+    value: ${{ steps.comment.outputs.approvable }}
+  approver:
+    description: For approval, the login of who approved. Empty if nobody did, and the step has failed then.
+    value: ${{ steps.approval.outputs.approver }}
   comment-file:
     description: Path of the report as Markdown
     value: ${{ steps.run.outputs.comment-file || steps.comment.outputs.comment-file }}
@@ -168,14 +196,14 @@ runs:
     # built from that commit; otherwise it is built here. A second use in the
     # same job finds it in place.
     - id: binary
-      if: inputs.command != 'comment'
+      if: inputs.command != 'comment' && inputs.command != 'approval'
       shell: bash
       run: |
         dir="$RUNNER_TEMP/tfbraid-bin"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         if [ -x "$dir/tfbraid" ]; then echo "built=true" >> "$GITHUB_OUTPUT"; fi
     - id: release
-      if: inputs.command != 'comment' && steps.binary.outputs.built != 'true'
+      if: inputs.command != 'comment' && inputs.command != 'approval' && steps.binary.outputs.built != 'true'
       shell: bash
       env:
         BIN_DIR: ${{ steps.binary.outputs.dir }}
@@ -187,7 +215,7 @@ runs:
         GH_TOKEN: ${{ inputs.github-token || github.token }}
       run: '"$GITHUB_ACTION_PATH/action/install.sh"'
     # Only for a build: it replaces the Go version of the job.
-    - if: inputs.command != 'comment' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
+    - if: inputs.command != 'comment' && inputs.command != 'approval' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ github.action_path }}/go.mod
@@ -195,7 +223,7 @@ runs:
         # setup-go does not look. Executables are not cached either: a cache
         # that someone else can fill is a way into a job with cloud credentials.
         cache: false
-    - if: inputs.command != 'comment' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
+    - if: inputs.command != 'comment' && inputs.command != 'approval' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       shell: bash
       env:
         CGO_ENABLED: "0"
@@ -207,7 +235,7 @@ runs:
     # Inputs reach the script through the environment only: text placed into a
     # script by ${{ }} would be run as code.
     - id: run
-      if: inputs.command != 'comment'
+      if: inputs.command != 'comment' && inputs.command != 'approval'
       shell: bash
       env:
         TFBRAID_BIN: ${{ steps.binary.outputs.dir }}/tfbraid
@@ -255,5 +283,19 @@ runs:
         INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
+    # Whether a person approved this run, asked before anything of the pull
+    # request is checked out. If it fails, the next steps do not run.
+    - id: approval
+      if: inputs.command == 'approval'
+      shell: bash
+      env:
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_PR: ${{ inputs.pr }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_SELF_APPROVAL: ${{ inputs.self-approval }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: '"$GITHUB_ACTION_PATH/action/approval.sh"'
