@@ -7,11 +7,18 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -150,8 +157,8 @@ func TestReadingCommandsMakeNoLog(t *testing.T) {
 				}
 				if args[0] == "plan" {
 					// It went on to the engine, which is not there.
-					if !exists(path) || strings.Count(stderr, "there was no log at sqlite:"+path+": this plan made one") != 1 ||
-						!strings.Contains(stderr, "Nothing was ever reserved there, so no conflicts are forecast") || !strings.Contains(stderr, "version: exit status 1") {
+					if !exists(path) || strings.Count(stderr, "there was no log at sqlite:"+path+", and this plan made one") != 1 ||
+						strings.Count(stderr, "nothing was ever recorded at the coordinator sqlite:"+path) != 1 || !strings.Contains(stderr, "version: exit status 1") {
 						t.Errorf("made a log: %t\n%s", exists(path), stderr)
 					}
 					return
@@ -159,7 +166,7 @@ func TestReadingCommandsMakeNoLog(t *testing.T) {
 				if exists(path) || files(t, dir) != "" || files(t, repo) != before {
 					t.Errorf("the command left something behind:\n%s%s", files(t, dir), files(t, repo))
 				}
-				if !strings.Contains(stderr, "nothing was ever written") || !strings.Contains(stderr, "sqlite:"+path) {
+				if !strings.Contains(stderr, "nothing was ever recorded") || !strings.Contains(stderr, "sqlite:"+path) {
 					t.Errorf("the place without a log is not named: %s", stderr)
 				}
 				switch {
@@ -225,7 +232,7 @@ func TestReadingCommandsLeaveTheLogAsItWas(t *testing.T) {
 				switch {
 				case args[0] == "plan":
 					// As far as the engine, which is not there.
-					if code != exitError || refused || strings.Contains(stderr, "nothing was ever written") {
+					if code != exitError || refused || strings.Contains(stderr, "nothing was ever recorded") {
 						t.Errorf("exit code %d\n%s", code, stderr)
 					}
 				case args[0] == "status":
@@ -247,7 +254,7 @@ func TestReadingCommandsLeaveTheLogAsItWas(t *testing.T) {
 					}
 				default:
 					// A dry run of reconcile gets to the engine, too.
-					if code != exitError || refused || strings.Contains(stderr, "nothing was ever written") {
+					if code != exitError || refused || strings.Contains(stderr, "nothing was ever recorded") {
 						t.Errorf("exit code %d\n%s", code, stderr)
 					}
 				}
@@ -378,11 +385,11 @@ func TestReadingCommandsWithoutALogInObjectStorage(t *testing.T) {
 						t.Errorf("stderr = %s", stderr)
 					}
 				case args[0] == "plan", args[0] == "reconcile":
-					if !strings.Contains(stderr, "warning: the coordinator s3://log/team/scope has no log: nothing was ever written there") || !strings.Contains(stderr, "version: exit status 1") {
+					if !strings.Contains(stderr, "warning: nothing was ever recorded at the coordinator s3://log/team/scope") || !strings.Contains(stderr, "version: exit status 1") {
 						t.Errorf("stderr = %s", stderr)
 					}
 				default:
-					if !strings.Contains(stderr, "nothing was ever written") || !strings.Contains(stderr, "s3://log/team/scope") {
+					if !strings.Contains(stderr, "nothing was ever recorded") || !strings.Contains(stderr, "s3://log/team/scope") {
 						t.Errorf("stderr = %s", stderr)
 					}
 				}
@@ -407,5 +414,123 @@ func TestRecoverShowOnlyReadsObjectStorage(t *testing.T) {
 	code, stdout, stderr := runCommand(t, "recover", "-dir", repo, "-show", applying, "-coordinator", "s3://log/team/scope")
 	if code != 4 || !strings.Contains(stdout, applying) || !strings.Contains(stdout, "QUARANTINED") {
 		t.Errorf("exit code %d\n%s%s", code, stdout, stderr)
+	}
+}
+
+// Where only a plan ever was, the file holds the key for digests and nothing
+// was recorded. That counts as a place without a log: a list or an export
+// would answer for a mistyped path that nothing happened. The next plan says
+// it again, and does not say that it made the log.
+func TestReadingCommandsWhereOnlyAPlanWas(t *testing.T) {
+	for name := range readingCommands("") {
+		t.Run(name, func(t *testing.T) {
+			repo, dir := aRepository(t), t.TempDir()
+			where := "sqlite:" + filepath.Join(dir, "typo.db")
+			if _, _, stderr := runCommand(t, "plan", "-dir", repo, "-base", "main", "-coordinator", where); !strings.Contains(stderr, "this plan made one") {
+				t.Fatal(stderr)
+			}
+			before := files(t, dir)
+			code, stdout, stderr := runCommand(t, append(readingCommands(repo)[name], "-coordinator", where)...)
+			if code != exitError || strings.Count(stderr, "nothing was ever recorded at the coordinator "+where) != 1 || strings.Contains(stderr, "this plan made one") {
+				t.Errorf("exit code %d\n%s", code, stderr)
+			}
+			if stdout != "" && !strings.HasSuffix(name, "-json") {
+				t.Errorf("stdout = %s", stdout)
+			}
+			if got := files(t, dir); got != before {
+				t.Errorf("the log changed:\n%s\nbefore:\n%s", got, before)
+			}
+		})
+	}
+}
+
+// Only a plan opens a coordinator so that it can create the key for digests,
+// in both stores: without it the first plan has nothing to approve, and any
+// other command that reads would write.
+func TestOnlyAPlanMakesTheKey(t *testing.T) {
+	commands := map[string]string{"plan": "", "status": "", "export": "", "reconcile": "dry-run", "recover": "show"}
+	open := func(t *testing.T, name, option, where string) coord.Coordinator {
+		t.Helper()
+		c := newCommand(name, name, io.Discard, io.Discard)
+		if option != "" {
+			c.flags.Bool(option, true, "")
+		}
+		*c.where = where
+		store, err := c.coordinator(t.Context(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { store.Close() })
+		return store
+	}
+	check := func(t *testing.T, name string, store coord.Coordinator) {
+		t.Helper()
+		key, err := store.DigestKey(t.Context())
+		if name == "plan" && (err != nil || len(key) != 32) || name != "plan" && !errors.Is(err, coord.ErrReadOnly) {
+			t.Errorf("the key for %s: %x, %v", name, key, err)
+		}
+	}
+	for name, option := range commands {
+		t.Run(name+", s3", func(t *testing.T) {
+			var mu sync.Mutex
+			var puts []string
+			readOnlyStore(t, "/log/scope/", map[string]any{"registry.json": map[string]any{"registry": registry.New()}})
+			reads, err := url.Parse(os.Getenv("AWS_ENDPOINT_URL"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pass := httputil.NewSingleHostReverseProxy(reads)
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPut {
+					mu.Lock()
+					puts = append(puts, r.URL.Path)
+					mu.Unlock()
+					return
+				}
+				pass.ServeHTTP(w, r)
+			}))
+			t.Cleanup(front.Close)
+			t.Setenv("AWS_ENDPOINT_URL", front.URL)
+			check(t, name, open(t, name, option, "s3://log/scope"))
+			want := 0
+			if name == "plan" {
+				want = 1
+			}
+			if len(puts) != want || want == 1 && puts[0] != "/log/scope/digest-key.json" {
+				t.Errorf("%s wrote %v", name, puts)
+			}
+		})
+		t.Run(name+", sqlite", func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "log.db")
+			where := aLog(t, path)
+			db, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec("DELETE FROM secrets"); err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+			check(t, name, open(t, name, option, where))
+		})
+	}
+}
+
+// Without git, a list and an export go on, as they need it for nothing but
+// the configuration. The other commands that read need the repository, and
+// must not go on as if it had no configuration.
+func TestReadingCommandsWithoutGit(t *testing.T) {
+	repo := aRepository(t)
+	where := aLog(t, filepath.Join(t.TempDir(), "log.db"))
+	t.Setenv("PATH", t.TempDir())
+	for name, args := range readingCommands(repo) {
+		code, stdout, stderr := runCommand(t, append(args, "-coordinator", where)...)
+		if args[0] == "status" || args[0] == "export" {
+			if code != exitOK {
+				t.Errorf("%s: exit code %d\n%s", name, code, stderr)
+			}
+		} else if code != exitError || !strings.Contains(stderr, `"git": executable file not found`) || strings.Contains(stdout, applying) {
+			t.Errorf("%s: exit code %d\n%s%s", name, code, stdout, stderr)
+		}
 	}
 }

@@ -161,7 +161,7 @@ func TestExportCommand(t *testing.T) {
 }
 
 // An export finds the coordinator as status does, and goes on where a list
-// may. Where nothing was ever written it has nothing to count, and says so
+// may. Where nothing was ever recorded it has nothing to count, and says so
 // instead of printing rates of nothing (DESIGN.md 13.6).
 func TestExportFindsTheCoordinator(t *testing.T) {
 	plainEnvironment(t)
@@ -178,16 +178,19 @@ echo .terraform > .gitignore && git add -A && git commit -q -m base`)
 	if !strings.Contains(stderr.String(), "tfbraid export: warning: a SQLite coordinator") {
 		t.Errorf("no warning: %s", stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "tfbraid export: the coordinator sqlite:"+db+" has no log") || exists(filepath.Dir(db)) {
+	if !strings.Contains(stderr.String(), "tfbraid export: nothing was ever recorded at the coordinator sqlite:"+db) || exists(filepath.Dir(db)) {
 		t.Errorf("the coordinator beside the state was not asked, or it was made: %s", stderr.String())
 	}
-	// Once a command has written there: a log of nothing has no rates, and
-	// says so.
+	// Once something was recorded there, if only long ago: rates of nothing
+	// say that they are.
 	if err := os.Mkdir(filepath.Dir(db), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	c, err := sqlite.Open(t.Context(), db)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RecordAttempt(t.Context(), coordtest.Attempt(time.Now().Add(-40*day), 1)); err != nil {
 		t.Fatal(err)
 	}
 	c.Close()

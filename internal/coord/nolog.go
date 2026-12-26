@@ -8,9 +8,9 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/registry"
 )
 
-// NoLog stands for a place where nothing was ever written, for a command that
-// only reads and goes on without a log: it reads as empty, and every call
-// that would write returns ErrReadOnly.
+// NoLog is how a place reads where nothing was ever recorded, at one moment:
+// as empty. Every call that would write returns ErrReadOnly. It never looks
+// again, so an implementation asks for each read whether it still holds.
 type NoLog struct{}
 
 var _ Coordinator = NoLog{}
