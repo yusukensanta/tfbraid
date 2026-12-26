@@ -3,6 +3,7 @@ package verify
 import (
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,9 @@ func TestReadARNName(t *testing.T) {
 		{lambdaARNs, "arn:aws:states:eu-west-1:function:f", refused, true},
 		{lambdaARNs, "123456789012:f", refused, true},
 		{lambdaARNs, "eu-west-1:123456789012:f", refused, true},
+		{lambdaARNs, "eu-west-1:f", refused, true},
+		{lambdaARNs, "eu-west-1:function:f", reading{names: []string{"f"}}, false},
+		{lambdaARNs, "arn:aws:lambda:eu-west-1:123456789012:layer:f", refused, true}, // no slash: it could be f, or its version
 		{lambdaARNs, "a:b:c", refused, true},
 		// Something else.
 		{lambdaARNs, "arn:aws:lambda:eu-west-1::runtime/abc", refused, false},
@@ -478,5 +482,43 @@ func TestParseImportCheck(t *testing.T) {
 		if _, err := Parse([]byte(head + text)); err == nil || !strings.Contains(err.Error(), "import_check") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// Each value with a part behind its name doubles the keys of an entry. A
+// policy that asks for too many is refused, by itself or with the other file.
+func TestTooManyParts(t *testing.T) {
+	rules := func(n int, field string) string {
+		var names, touches strings.Builder
+		for i := range n {
+			if i > 0 {
+				names.WriteString(", ")
+			}
+			names.WriteString("a" + strconv.Itoa(i))
+			touches.WriteString("      - { attribute: a" + strconv.Itoa(i) + ", as: aws_s, mode: c }\n")
+		}
+		if field == "natural_key" {
+			return "  - type: aws_x\n    natural_key: [" + names.String() + "]\n    touches:\n" + touches.String()
+		}
+		return "  - type: aws_x\n    touches:\n" + touches.String() + "      - { attributes: [" + names.String() + "], as: place, mode: w }\n"
+	}
+	for _, pattern := range []string{secretARNs, lambdaARNs, ecsARNs} {
+		described := "  - type: aws_s\n    arn_name: \"" + pattern + "\"\n"
+		other := mustParse(t, "version: 1\nrules:\n"+described)
+		for _, field := range []string{"natural_key", "attributes"} {
+			for _, n := range []int{maxTails, maxTails + 1} {
+				want := n > maxTails && pattern != ecsARNs // that one has a single form
+				_, err := Parse([]byte("version: 1\nrules:\n" + described + rules(n, field)))
+				if (err != nil) != want || want && !strings.Contains(err.Error(), "line 5: ") {
+					t.Errorf("%s, %d in %s: %v", pattern, n, field, err)
+				}
+				if err := Merge(other, mustParse(t, "version: 1\nrules:\n"+rules(n, field))).Check(); (err != nil) != want {
+					t.Errorf("%s, %d in %s, from two files: %v", pattern, n, field, err)
+				}
+			}
+		}
+	}
+	if err := builtinPolicy(t).Check(); err != nil {
+		t.Error(err)
 	}
 }

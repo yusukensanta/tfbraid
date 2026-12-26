@@ -73,10 +73,70 @@ var renamed = strings.NewReplacer(
 	"/aws_elasticsearch_domain/", "/aws_opensearch_domain/",
 )
 
+// The five types whose keys are made under another type since v0.3.3. What that
+// version reserved for them does not meet a change of today: not by the object
+// itself, not by its name, and not by the type as a whole, which strict mode
+// reserves for the two that had no rule. That is accepted, and the documents
+// tell people to let such transactions end before the upgrade (DESIGN.md 13.4).
+// Should one of these meet, or a further type change its name, they must say so.
+func TestTypesThatAnUpgradeRenames(t *testing.T) {
+	policy := builtinPolicy(t)
+	want := []string{"aws_docdb_cluster", "aws_docdb_cluster_instance", "aws_elasticsearch_domain", "aws_neptune_cluster", "aws_neptune_cluster_instance"}
+	v := object{"id": "x", "identifier": "x", "cluster_identifier": "c", "domain_name": "x"}
+	for _, typ := range want {
+		now, err := footprint.New(mustClaims(t, policy, Change{Address: typ + ".x", Type: typ, Provider: awsProvider, Before: v, After: v}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []footprint.Key{footprint.Real("aws", typ, "x"), footprint.Type("aws", typ)} {
+			old, err := footprint.New([]footprint.Claim{{Key: key, Mode: footprint.Write}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(footprint.Conflicts(now, old)) > 0 {
+				t.Errorf("%s meets %s, and DESIGN.md says that it does not", typ, key)
+			}
+		}
+		if kind, _ := policy.Kind(typ); kind == typ {
+			t.Errorf("%s has its own keys", typ)
+		}
+	}
+	// Those that had a `same_as` in v0.3.3 already.
+	before := []string{"aws_alb", "aws_alb_listener", "aws_alb_listener_rule", "aws_alb_target_group", "aws_kms_external_key",
+		"aws_kms_replica_external_key", "aws_kms_replica_key", "aws_rds_cluster_instance", "aws_s3_directory_bucket"}
+	var got []string
+	for _, typ := range policy.Types() {
+		if kind, _ := policy.Kind(typ); kind != typ && !slices.Contains(before, typ) {
+			got = append(got, typ)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the types with a new same_as are %q, and the documents name %q", got, want)
+	}
+	design, err := os.ReadFile("../../docs/DESIGN.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(design), "A type that gets the field later")
+	section, _, _ = strings.Cut(section, "**One object, two forms.**")
+	for _, typ := range want {
+		if !strings.Contains(section, "`"+typ+"`") {
+			t.Errorf("DESIGN.md 13.4 does not name %s among the types that an upgrade renames", typ)
+		}
+	}
+}
+
 // Every key that v0.3.3 made for the changes of e2e/predicted is still made,
 // in the same mode, whatever the type. A key that is gone is a conflict that
 // nobody finds, now or with a transaction that an older version reserved.
 // What came since is counted by type: a new kind of key is meant, or a mistake.
+//
+// Two things it does not show. The keys of three types are compared under the
+// type that they have now (renamed): a reservation of v0.3.3 has the old one,
+// and does not meet them. And there is no record of the types in notRecorded:
+// two of them had no rule, and claimed their id and arn under their own type,
+// and in strict mode the type as a whole. TestTypesThatAnUpgradeRenames has
+// all five.
 func TestKeysOfV033(t *testing.T) {
 	policy := builtinPolicy(t)
 	seen, added := map[string]bool{}, map[string]int{}

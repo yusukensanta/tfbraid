@@ -890,7 +890,11 @@ func policyAt(ctx context.Context, repo, base string) (*verify.Policy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s at %s: %w", policyFile, base, err)
 	}
-	return verify.Merge(builtin, repository), nil
+	merged := verify.Merge(builtin, repository)
+	if err := merged.Check(); err != nil {
+		return nil, fmt.Errorf("%s at %s, with the built-in rules: %w", policyFile, base, err)
+	}
+	return merged, nil
 }
 
 // pullState reads the shared state. The local backend writes its file in

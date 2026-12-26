@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 )
 
@@ -255,10 +256,10 @@ func (k *keys) object(typ, attribute, id string, mode footprint.Mode) {
 // refersTo returns the pattern for the values of an attribute of a rule: that
 // of the object which the rule touches by this attribute alone. It holds for
 // every entry with the attribute, since a value has one meaning.
-func (k *keys) refersTo(rule Rule, attribute string) (pattern arnPattern, ok bool) {
+func (p *Policy) refersTo(rule Rule, attribute string) (pattern arnPattern, ok bool) {
 	for _, t := range rule.Touches {
 		if len(t.Attributes) == 1 && t.Attributes[0] == attribute {
-			if pattern, ok = k.policy.arnName(t.As); ok {
+			if pattern, ok = p.arnName(t.As); ok {
 				return pattern, true
 			}
 		}
@@ -341,7 +342,7 @@ func (k *keys) parent(s side, rule Rule, t Touch) {
 		}
 		if id != "" {
 			if pattern, ok := k.policy.arnName(t.As); !ok {
-				if pattern, ok = k.refersTo(rule, attribute); ok {
+				if pattern, ok = k.policy.refersTo(rule, attribute); ok {
 					k.place(t.Attributes, t.As, t.Mode, []string{id}, []*arnPattern{&pattern}, func(parts []string) string { return parts[0] }, attribute+" of "+k.change.Address)
 					continue
 				}
@@ -389,7 +390,7 @@ func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode f
 	parts := make([]string, len(attributes))
 	patterns := make([]*arnPattern, len(attributes))
 	for i, attribute := range attributes {
-		if pattern, ok := k.refersTo(rule, attribute); ok {
+		if pattern, ok := k.policy.refersTo(rule, attribute); ok {
 			patterns[i] = &pattern
 		}
 		switch found[i].state {
@@ -435,6 +436,37 @@ func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode f
 			return b.String()
 		}, reason)
 	}
+}
+
+// maxTails is how many values with a part behind the name one entry of a rule
+// may join. Each can stand for two objects or more, and a key is made of every
+// combination.
+const maxTails = 4
+
+// Check says which rule would need too many keys for one change. Parse has
+// asked it for a file by itself; a policy that Merge made has to be asked
+// again, since a rule can refer to a type that the other file describes.
+func (p *Policy) Check() error {
+	for _, typ := range p.Types() {
+		if p.tails(p.rules[typ]) {
+			return errtext.Errorf("the rule for %s: an entry of touches, or natural_key, joins more than four attributes that refer to types whose arn_name has a part in brackets", errtext.Name(typ))
+		}
+	}
+	return nil
+}
+
+// tails reports whether an entry of a rule joins too many such values.
+func (p *Policy) tails(rule Rule) bool {
+	many := func(attributes []string) bool {
+		n := 0
+		for _, a := range attributes {
+			if pattern, ok := p.refersTo(rule, a); ok && pattern.sep != "" {
+				n++
+			}
+		}
+		return n > maxTails
+	}
+	return many(rule.NaturalKey) || slices.ContainsFunc(rule.Touches, func(t Touch) bool { return many(t.Attributes) })
 }
 
 // place claims what values name together under typ, or one value that names a

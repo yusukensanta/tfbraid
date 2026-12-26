@@ -166,10 +166,10 @@ func (p arnPattern) short(value string) ([]string, bool) {
 		}
 		rest = after
 	}
-	// A name with what may stand behind it, such as f:live. An account in
-	// that place could also be what it seems to be.
+	// A name with what may stand behind it, such as f:live. An account or a
+	// region in that place could also be what it seems to be.
 	if p.sep == ":" && strings.Count(value, ":") == 1 {
-		if name, _, _ := strings.Cut(value, ":"); name != "" && !isAccount(name) {
+		if name, _, _ := strings.Cut(value, ":"); name != "" && !isAccount(name) && !isRegion(name) {
 			out = append(out, name)
 		}
 	}

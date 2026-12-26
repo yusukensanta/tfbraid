@@ -85,6 +85,11 @@ func Parse(data []byte) (*Policy, error) {
 				lines[typ], labels[typ], shown(r.SameAs), lines[r.SameAs], shown(other.SameAs))
 		}
 	}
+	for _, typ := range p.Types() {
+		if p.tails(p.rules[typ]) {
+			return nil, errtext.Errorf("line %d: %s: an entry of touches, or natural_key, joins more than four attributes that refer to types whose arn_name has a part in brackets", lines[typ], labels[typ])
+		}
+	}
 	return p, nil
 }
 

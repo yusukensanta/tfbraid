@@ -563,8 +563,9 @@ of AWS (botocore 1.45.8).
   Regions therefore wait for each other in some cases:
   [usage.md](usage.md#one-name-in-two-regions) says in which.
 - A value that is neither a name nor such an ARN makes the change take the whole
-  state. The ARN of something else, such as a runtime of Lambda in
-  `aws_lambda_resource_policy`, claims what it did.
+  state, and so does the ARN of another kind of the same service, such as a layer
+  of Lambda. One with a slash in it, such as a runtime in
+  `aws_lambda_resource_policy`, and one of another service claim what they did.
 
 ## Import IDs
 
@@ -756,6 +757,9 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   the types under [One object, two forms](#one-object-two-forms), and for no
   other: the `bucket` of an `aws_s3_object` can be the ARN of an access point,
   which does not name the bucket, and does not meet a change of it.
+- **Upper case in a database identifier.** AWS keeps these in lower case. An
+  `aws_db_snapshot` with `db_instance_identifier = "MyDB"` does not meet a change
+  of the instance `mydb`.
 - **Other names that DocumentDB, Neptune, and RDS may share.** Their snapshots,
   subnet groups, and parameter groups have no common rule.
 - **Group memberships as pairs.** `aws_iam_user_group_membership` adds a user
