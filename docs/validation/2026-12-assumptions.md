@@ -1077,6 +1077,52 @@ the list under "The checks before v0.2.8". The last change of the queue ran
 with its own tests and those of retries on two engines, and with the others
 only in `verify.yml`.
 
+## The checks before v0.3.0
+
+26 December 2026, on the merge of strict mode (issue 23) with everything since
+v0.2.8. Two readers who did not write the code.
+
+**The code.** Everything since v0.2.8, the merges of the three features with
+their conflicts first. Found:
+
+- *A landing wrote an output made of a pointer of Git LFS into the shared
+  state* and said ok, where its clone had no content, and reconcile did not
+  repair it. Both readers found it, each by running it. It came with the
+  filters of git and was in no release. Now the outputs are left, with a note.
+- *A test that failed on both engines* since the rule of "at fault" was made
+  narrower. The rule was as the design has it, and the setup of the test was
+  not. A filter of test names had missed it; the whole suites had it.
+
+Random sequences of reservations in which strict mode comes and goes, 3,000 with
+43,086 grants: never two holders in conflict, and no new shared claim in strict
+mode but one that was held. v0.2.8, built from its tag, worked in one log with
+this version until the first switch, and stopped at every command after it.
+
+**The design.** The status table, the sections, the guide, and the schemas, by
+running the commands of the three features on OpenTofu 1.13.11 with the
+built-in resource. Found: the same landing; three passages of the guide that
+were wrong or missing for whoever uses Git LFS or upgrades; a statement about
+the digest that filters had made false; and lines of the status table that
+lagged behind. A second look at the corrections tried to bring the value of a
+pointer into the state in other ways: a submodule, odd names, a sparse checkout,
+a file that git does not track, a downloaded module, a rollback that is landed,
+and `reconcile -apply`. None did, but for a path that the engine computes and
+that `lfs.leave` names, which the plan reads as a pointer as well.
+
+**Strict mode with 100 landings** was switched on by real landings in one
+repository with the built-in resource: 1 of 101 at fault did not switch, 2 of
+102 did. No repository with real traffic has used it.
+
+**What ran.** The readers and `e2e/aws.sh` in full, on OpenTofu 1.13.11 against
+a local AWS emulator, had the commit before the corrections (`5e85431`). The
+design reader looked at the corrections again. `verify.yml` runs on the commit
+that is tagged.
+
+Not checked: a real server of Git LFS, the filters on Windows and macOS, the
+workflows of the guide on GitHub, a real S3 or AWS account for what is new, and
+another filter than that of Git LFS that did not run in the work tree of a
+landing.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
