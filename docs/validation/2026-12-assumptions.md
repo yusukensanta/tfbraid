@@ -1203,6 +1203,29 @@ on the commit before the last fix of `recover` (`f54ade0`); after it the tests o
 Not checked: a real S3 or AWS account, Windows and macOS beyond the unit tests,
 and the list under "The checks before v0.3.0".
 
+## The release v0.3.1
+
+26 December 2026, the tag `v0.3.1` on commit 3eeb821, made by the workflow
+`tag`. Before it: `verify.yml` passed on that commit in every job (run
+51968150570), and the workflow `tag` without `publish` changed nothing (run
+51970673976). The release run (51970773507) tested the commit again and stopped
+before it published anything: `TestApplyKeepsItsLease` failed with Terraform
+1.16. The test gave a lease of 0.3 seconds, and each renewal is a synchronous
+write; with renewals 0.33 seconds slower on purpose the test failed with the
+same message each time, so it was the time in the test and not the renewal. The
+failed job alone was run again on the same commit and passed, and the run
+published. The test now waits for renewals and not for a time.
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.3.1` print `tfbraid v0.3.1`; the image tags `0.3.1`, `0.3`,
+and `latest` name one image; GitHub has an attestation for the archive for Linux
+on amd64 and for the image; the notes are `docs/releases/v0.3.1.md`. What the
+check of the form of a store fixes was put into them after the release.
+
+Not checked: what the lines above leave out, and the list under "The checks
+before v0.3.1".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
