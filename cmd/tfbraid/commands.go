@@ -757,6 +757,11 @@ What a transaction holds is left out. Without -digest and -auto-approve the
 repair is planned and shown, with the digest to approve, and the exit code
 is 3.
 
+An entry stays, with exit code 4, where the base branch gives the provider of a
+resource other settings than it was last read with, and the object may be where
+it looked before. Look there first. -accept-loss then lets the state follow what
+the base branch finds.
+
 If too many of the transactions that landed were at fault for a difference, it
 switches strict mode on, with exit code 4: see "tfbraid mode -help".
 
@@ -774,8 +779,13 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 	c.flags.StringVar(&opt.Digest, "digest", "", "with -apply: apply only if the plan of the repair has this `digest`, as an earlier run printed it: the plan that was approved")
 	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "with -apply: apply whatever the plan of the repair is now")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "with -apply: apply with an engine newer than any that tfbraid was tested with")
+	c.flags.Func("accept-loss", "for a resource `address` whose entry the run keeps because its object may be where the provider looked before: "+
+		"believe what the base branch finds, and let the state follow. Repeat it for each. Look for the object first", func(address string) error {
+		opt.AcceptLoss = append(opt.AcceptLoss, address)
+		return nil
+	})
 	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
-	actor := c.flags.String("actor", "human:"+name, "with -apply: who asks, as `kind:name` with kind human, agent, or system")
+	actor := c.flags.String("actor", "human:"+name, "with -apply or -accept-loss: who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
 		switch {
 		case opt.Apply && opt.DryRun:

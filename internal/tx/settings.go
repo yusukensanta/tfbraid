@@ -168,23 +168,34 @@ func (from applications) sides(ctx context.Context) (sides []discover.Side, all 
 // load makes a checkout of a configuration as for a plan. Its modules are known
 // after init. Nothing is planned in it.
 func (from applications) load(ctx context.Context, tree, checkout string) (discover.Side, *engine.Dir, error) {
-	none, root := discover.Side{}, filepath.Join(checkout, from.rootDir)
+	files, err := from.stage(ctx, tree, checkout)
+	if err != nil {
+		return discover.Side{}, nil, err
+	}
+	return from.start(ctx, files, checkout)
+}
+
+// stage makes the checkout, with every check that comes before init.
+func (from applications) stage(ctx context.Context, tree, checkout string) (conversions, error) {
 	files, err := from.plan.extract(ctx, from.repo, tree, checkout, "an earlier configuration")
 	if err != nil {
-		return none, nil, err
+		return nil, err
 	}
 	if err := stagedRoot(checkout, from.rootDir); err != nil {
-		return none, nil, err
+		return nil, err
 	}
-	if err := copyInputs(from.dir, root, from.inputs); err != nil {
-		return none, nil, err
+	if err := copyInputs(from.dir, filepath.Join(checkout, from.rootDir), from.inputs); err != nil {
+		return nil, err
 	}
 	if err := supported(checkout, from.rootDir, from.tofu); err != nil {
-		return none, nil, err
+		return nil, err
 	}
-	if err := files.configuration(checkout, from.rootDir); err != nil {
-		return none, nil, err
-	}
+	return files, files.configuration(checkout, from.rootDir)
+}
+
+// start initializes a checkout of stage.
+func (from applications) start(ctx context.Context, files conversions, checkout string) (discover.Side, *engine.Dir, error) {
+	none, root := discover.Side{}, filepath.Join(checkout, from.rootDir)
 	dir, _, err := private(ctx, from.binary, root, cmpOr(from.workspace, "default"), from.snapshot, selections{side: "an earlier configuration", others: from.others, logf: from.plan.logf})
 	if err != nil {
 		return none, nil, err

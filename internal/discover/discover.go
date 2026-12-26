@@ -1218,6 +1218,17 @@ func splitAddress(address string) (inst, rest []string, err error) {
 	return inst, tokens[i:], nil
 }
 
+// ResourceOf returns the address of the resource that an instance belongs to,
+// without the keys of its modules, as Place.Reads has them. An address that
+// cannot be read is returned as it is.
+func ResourceOf(address string) string {
+	inst, rest, err := splitAddress(address)
+	if err != nil || len(rest) < 2 {
+		return address
+	}
+	return strings.TrimPrefix(static(inst)+"."+rest[0]+"."+rest[1], ".")
+}
+
 // static returns the module path of module instances, without their keys.
 func static(inst []string) string {
 	steps := make([]string, len(inst))

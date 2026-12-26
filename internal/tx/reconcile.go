@@ -48,9 +48,13 @@ type ReconcileOptions struct {
 	// apply. Digest is the digest of its plan that was approved, and
 	// AutoApprove applies whatever the plan is. Without either, the repair is
 	// planned and reported, and nothing of it is reserved or applied.
-	Apply               bool
-	Digest              string
-	AutoApprove         bool
+	Apply       bool
+	Digest      string
+	AutoApprove bool
+	// AcceptLoss are addresses at which the run keeps an entry because its
+	// object may be in another place (lookBack), and at which what the base
+	// branch finds is to be believed all the same, on the word of Actor.
+	AcceptLoss          []string
 	Actor               registry.Actor
 	AllowUntestedEngine bool
 	// Registry holds the time limits; the zero value stands for the defaults.
@@ -358,7 +362,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 				inputs: inputs, others: []selection{used}, workspace: workspace, snapshot: snapshot,
 			},
 			base: rep.BaseSHA, tree: tree, now: discover.Side{Config: cfg, Checkout: checkout, Root: rootDir},
-			reg: reg, seq: seq, verified: verified, under: w.origins,
+			reg: reg, seq: seq, verified: verified, under: w.origins, drift: filter(found.addresses(), func(a string) bool { return found[a].drift }),
 			again: func(ctx context.Context, addresses []string) ([]byte, error) {
 				return w.readAgain(ctx, root, workspace, addresses)
 			},
@@ -367,8 +371,12 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			return rep, err
 		}
 		uncompared = filter(uncompared, func(a string) bool { return slices.Contains(goneFrom(full), a) })
-		drifted = without(drifted, away)
 	}
+	if err := refusedLoss(opt.AcceptLoss, away); err != nil {
+		return rep, err
+	}
+	away = without(away, opt.AcceptLoss)
+	drifted = without(drifted, away)
 	// What the state had where something differs, for the cause: afterwards
 	// the state has what was read.
 	before, err := digestsBefore(ctx, c, snapshot, slices.Concat(drifted, same, differing))
@@ -428,8 +436,8 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	// for. The state has what is real at these addresses by now.
 	var applied []string
 	var repair report.Report
-	if opt.Apply && len(differing) > 0 {
-		if repair, err = opt.applyBase(ctx, rep.BaseSHA, differing, away); repair.Transaction != nil {
+	if ask := without(differing, away); opt.Apply && len(ask) > 0 {
+		if repair, err = opt.applyBase(ctx, rep.BaseSHA, ask, away); repair.Transaction != nil {
 			rep.Transaction = repair.Transaction
 		}
 		rep.Writes, rep.Footprint = repair.Writes, repair.Footprint
@@ -451,7 +459,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	// Outputs follow, as at a landing: after a repair, and whenever the plan
 	// showed one that is not as the state has it.
 	if !opt.DryRun && (len(repaired)+len(same) > 0 || ended(repair) || outputsDiffer(full)) {
-		outputs = opt.settleOutputs(ctx, plan, rep.BaseSHA, without(compared, without(away, applied)))
+		outputs = opt.settleOutputs(ctx, plan, rep.BaseSHA, without(compared, away))
 	}
 
 	// Who caused what is left, and what was repaired.
@@ -509,8 +517,8 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		"The state has them; whether they exist was asked without settings, and nothing says where the provider looked. " +
 		"\"tfbraid reconcile -apply\" would destroy what it finds that way, which can be another object of the same name in another region or account. " +
 		"Unless the provider takes its settings from the environment, or needs none, put its provider block back into the base branch first."
-	beside := configDrift
-	beside.Message = createsBeside
+	kept := configDrift
+	kept.Message, kept.NextActions = keptInConfig, []report.Action{{Action: "ask_human"}}
 	isAway := func(a string) bool { return slices.Contains(away, a) }
 	isUnread := func(a string) bool { return slices.Contains(unread, a) }
 	isRead := func(a string) bool { return !isUnread(a) && !isAway(a) }
@@ -519,18 +527,18 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		Message: "The real resources were not as the configuration of the base branch wants them here. They are now: the base branch was applied to them.",
 	}
 	rep.Findings = slices.Concat(byCause(configDrift, filter(left, isRead), causes), byCause(withoutSettings, filter(left, isUnread), causes),
-		byCause(beside, filter(left, isAway), causes),
+		byCause(kept, filter(left, isAway), causes),
 		byCause(nowApplied, applied, causes), byCause(stateDrift, without(drifted, uncompared), causes))
 	stateDrift.Message += neverCompared
 	rep.Findings = append(rep.Findings, byCause(stateDrift, filter(drifted, func(a string) bool { return slices.Contains(uncompared, a) }), causes)...)
-	if still := without(away, applied); len(still) > 0 {
-		rep.Findings = append(rep.Findings, staysElsewhere(still))
+	if len(away) > 0 {
+		rep.Findings = append(rep.Findings, staysElsewhere(away))
 	}
 	if len(skipped) > 0 {
 		rep.Findings = append(rep.Findings, notSettled(skipped))
 	}
 	rep.Findings = slices.Concat(rep.Findings, outputs, repair.Findings)
-	if len(left) > 0 || len(without(away, applied)) > 0 || opt.DryRun && len(drifted) > 0 {
+	if len(left)+len(away) > 0 || opt.DryRun && len(drifted) > 0 {
 		rep.Result = report.NeedsAttention
 	}
 	if repair.Result != "" && repair.Result != report.OK {
@@ -653,7 +661,7 @@ func (opt ReconcileOptions) settleOutputs(ctx context.Context, plan PlanOptions,
 // left then differs still, and the next run finds it.
 //
 // away are the entries that the run keeps because their objects may be in
-// another place: what the repair writes there does not concern those.
+// another place. A repair that writes at one of them is refused (writesAtKept).
 //
 // The report is that of the apply, with the findings worded for a repair.
 func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresses, away []string) (report.Report, error) {
@@ -1188,6 +1196,19 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 	}
 	stop := held.keepAlive()
 	defer stop()
+	for _, a := range opt.AcceptLoss {
+		// Who took the word of the base branch for it is on record before the
+		// state follows. Refused ones are left as they are.
+		if !slices.Contains(addresses, a) {
+			continue
+		}
+		who := coord.Event{At: plan.now(), Type: coord.EventAcceptLoss, Address: a, IDKey: coord.EventActor, IDValue: opt.Actor.Kind + ":" + opt.Actor.Name}
+		if err := c.AppendEvent(ctx, w.tx.ID, who); err != nil {
+			held.giveUp()
+			return refused, fmt.Errorf("record who accepted what the base branch finds; nothing was changed: %w", err)
+		}
+		logf("%s: the state follows what the base branch finds, on the word of %s", a, who.IDValue)
+	}
 	logf("reading %d resources again as transaction %s", len(addresses), w.tx.ID)
 	err = w.private.Refresh(ctx, read)
 	if err == nil && opt.fake != nil && opt.fake.refreshed != nil {

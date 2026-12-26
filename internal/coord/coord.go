@@ -58,12 +58,16 @@ type Event struct {
 const (
 	EventRecoverRun = "recover_run" // tfbraid recover
 	EventReleaseRun = "release_run" // tfbraid recover -release
+	// EventAcceptLoss is about one address: tfbraid reconcile -accept-loss.
+	EventAcceptLoss = "accept_loss"
 	EventActor      = "actor"
 )
 
 // Asked reports whether an event of this type says who ran a command, and
 // nothing about what an attempt did.
-func Asked(typ string) bool { return typ == EventRecoverRun || typ == EventReleaseRun }
+func Asked(typ string) bool {
+	return typ == EventRecoverRun || typ == EventReleaseRun || typ == EventAcceptLoss
+}
 
 // Numbered is an event with the number that the journal has it under.
 type Numbered struct {

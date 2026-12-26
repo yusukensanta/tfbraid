@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -45,8 +47,8 @@ func (f *applyFixture) stays(rep report.Report, before string) {
 	if !slices.Equal(fd.Addresses, []string{"stub_object.p"}) || fd.Cause.Kind != "unknown" || fd.NextActions[0].Action != "ask_human" || strings.Contains(fd.Message, "stub") {
 		f.t.Errorf("%+v", fd)
 	}
-	if look, take := strings.Index(fd.Message, "Look first"), strings.Index(fd.Message, "state rm"); look < 0 || take < look {
-		f.t.Errorf("it says how to take the entry out before it says to look: %s", fd.Message)
+	if look, take := strings.Index(fd.Message, "Look first"), strings.Index(fd.Message, "-accept-loss"); look < 0 || take < look {
+		f.t.Errorf("it says how to accept it before it says to look: %s", fd.Message)
 	}
 	if c := rep.Reconciliation; c.Drifted != 1 || c.Repaired != 0 {
 		f.t.Errorf("%+v", c)
@@ -215,20 +217,263 @@ func TestReconcileAsksEveryEarlierPlace(t *testing.T) {
 	f.repaired(f.compare())
 }
 
-// The way to the new place is an approval, and it says what stays behind.
-func TestReconcileAppliesInTheNewPlace(t *testing.T) {
+// What the base branch finds is believed on the word of a person: the entry
+// goes, and the repair of the same run makes another object in the new place.
+func TestReconcileAcceptsTheLoss(t *testing.T) {
 	f, p := newPlaceFixture(t, nil)
 	f.merge(map[string]string{"l.tf": "locals { r = \"far\" }\n"})
-	opt := ReconcileOptions{Engine: f.bin, Apply: true, Actor: f.options("main").Actor}
-	rep := f.reconcile(opt)
-	if rep.Result != report.Blocked || len(rep.Writes) != 1 || rep.Writes[0].RollbackClass != "lossy" || !strings.Contains(finding(rep, "DRIFT_IN_RANGE").Message, "nothing destroys the old object") {
-		t.Fatalf("%+v %+v", rep, rep.Findings)
+	before := f.raw()
+	apply := ReconcileOptions{Engine: f.bin, Apply: true, AutoApprove: true, Actor: f.options("main").Actor}
+	var log strings.Builder
+	apply.Log = &log
+	f.stays(f.reconcile(apply), before) // not by an apply, whatever approves it
+	if strings.Contains(log.String(), "planning the base branch for") {
+		t.Errorf("a repair was planned: %s", log.String())
 	}
-	opt.Digest = rep.Transaction.PlanDigest
-	if rep := f.reconcile(opt); rep.Result != report.OK || len(p.objects("p")) != 2 {
+	apply.AcceptLoss = []string{"stub_object.q"}
+	apply.Dir, apply.Base, apply.Coordinator = f.root, "main", f.c
+	if _, err := Reconcile(ctx, apply); err == nil || !strings.Contains(err.Error(), "-accept-loss stub_object.q") || f.raw() != before {
+		t.Errorf("an address that the run did not keep: %v", err)
+	}
+	only := ReconcileOptions{Engine: f.bin, AcceptLoss: []string{"stub_object.p"}, Actor: registry.Actor{Kind: "human", Name: "me"}}
+	rep := f.reconcile(only)
+	f.repaired(rep)
+	if f.hasP() || len(p.objects("p")) != 1 {
+		t.Errorf("the state: %s", f.raw())
+	}
+	events, err := f.c.Events(ctx, rep.Transaction.ID)
+	if err != nil || !slices.ContainsFunc(events, func(e coord.Event) bool {
+		return e.Type == coord.EventAcceptLoss && e.Address == "stub_object.p" && e.IDValue == "human:me"
+	}) {
+		t.Errorf("%v: %+v", err, events)
+	}
+	apply.AcceptLoss = nil
+	if rep := f.reconcile(apply); rep.Result != report.OK || len(p.objects("p")) != 2 {
 		t.Errorf("%s %+v", rep.Result, rep.Findings)
 	}
 }
+
+// The repair of another resource takes in what that depends on. Where that is an
+// entry that stays, nothing of the repair is reserved.
+func TestReconcileDoesNotApplyWhereAnEntryStays(t *testing.T) {
+	f, p := newPlaceFixture(t, map[string]string{"q.tf": strings.Replace(stubObject("q", ""), `"q"`+"\n", `"q-${stub_object.p.name}"`+"\n", 1)})
+	f.merge(map[string]string{"l.tf": "locals { r = \"far\" }\n"})
+	p.will("here", "named") // somebody renamed q
+	opt := ReconcileOptions{Engine: f.bin, Apply: true, AutoApprove: true, Actor: f.options("main").Actor}
+	rep := f.reconcile(opt)
+	i := slices.IndexFunc(rep.Findings, func(fd report.Finding) bool {
+		return strings.Contains(fd.Message, "Nothing of the repair was reserved")
+	})
+	if rep.Result != report.Blocked || i < 0 || !slices.Equal(rep.Findings[i].Addresses, []string{"stub_object.p"}) || len(p.objects("p")) != 1 || !strings.Contains(f.raw(), p.objects("p")[0]) {
+		t.Errorf("%s %+v", rep.Result, rep.Findings)
+	}
+}
+
+// The provider has its region from a resource. The old configuration, read with
+// the state of today, gives the new one.
+func TestReconcileWhereAResourceSaysThePlace(t *testing.T) {
+	region := func(r string) map[string]string {
+		return map[string]string{"us.tf": stubUSWith("local.r"), "l.tf": "resource \"terraform_data\" \"cfg\" { input = \"" + r + "\" }\nlocals { r = terraform_data.cfg.output }\n"}
+	}
+	t.Run("and was written since", func(t *testing.T) {
+		f, _ := newPlaceFixture(t, region("us"))
+		f.branch("cfg", region("far"))
+		id := f.ok(f.apply(f.options("cfg")), "update terraform_data.cfg").Transaction.ID
+		before := f.raw()
+		f.run(f.repo, "git", "merge", "-q", "cfg")
+		f.stays(f.compare(), before) // before it lands, too
+		f.land(LandOptions{TxID: id})
+		f.stays(f.compare(), f.raw())
+		// Also where the base branch does not ask the resource any more.
+		f.merge(map[string]string{"us.tf": stubUSWith(`"far"`)})
+		f.stays(f.compare(), f.raw())
+	})
+	// The repair of the base branch wrote it, so every commit that is known has
+	// the same configuration.
+	t.Run("and a repair wrote it", func(t *testing.T) {
+		f, _ := newPlaceFixture(t, region("us"))
+		f.merge(region("far"))
+		f.moveOn("one")
+		if rep := f.compare(); rep.Reconciliation.Drifted != 0 || !rep.Reconciliation.Recorded {
+			t.Fatalf("%+v", rep.Findings)
+		}
+		rep := f.reconcile(ReconcileOptions{Engine: f.bin, Apply: true, AutoApprove: true, Actor: f.options("main").Actor})
+		if len(rep.Writes) != 1 || rep.Writes[0].Address != "terraform_data.cfg" {
+			t.Fatalf("%+v %+v", rep.Writes, rep.Findings)
+		}
+		f.stays(f.compare(), f.raw())
+	})
+	t.Run("and was not", func(t *testing.T) {
+		f, p := newPlaceFixture(t, region("us"))
+		f.moveOn("one")
+		if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("p")[0])); err != nil {
+			t.Fatal(err)
+		}
+		f.repaired(f.compare())
+	})
+}
+
+// Files in JSON syntax are not read: they are never taken for a configuration
+// that says nothing of the resource.
+func TestReconcileWithAModuleInJSON(t *testing.T) {
+	const object = `{"resource": {"stub_object": {"p": {"name": "p", "provider": "stub.us"}}}}`
+	for name, files := range map[string]map[string]string{
+		"the resource": {"p.tf": "", "p.tf.json": object},
+		"another file": {"x.tf.json": `{"locals": {"x": 1}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newPlaceFixture(t, files)
+			f.merge(map[string]string{"l.tf": "locals { r = \"far\" }\n"})
+			f.stays(f.compare(), f.raw())
+			if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("p")[0])); err != nil {
+				t.Fatal(err)
+			}
+			f.repaired(f.compare())
+		})
+	}
+}
+
+// The first run of all, on a log whose transactions did not write the resource.
+func TestReconcileFirstOnALog(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUSWith("local.r"), map[string]string{"l.tf": "locals { r = \"us\" }\n"})
+	p.will("far", "empty")
+	f.moveOn("one")
+	f.merge(map[string]string{"l.tf": "locals { r = \"far\" }\n"})
+	f.moveOn("two")
+	f.stays(f.compare(), f.raw())
+}
+
+// Another source for the provider, with the same settings, is another place.
+func TestReconcileAfterAnotherSource(t *testing.T) {
+	f, p := newPlaceFixture(t, nil)
+	other := t.TempDir()
+	for _, d := range []string{"objects", "how"} {
+		if err := os.Mkdir(filepath.Join(other, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	(plugin{t, p.dir}).install("example.invalid/fork", "1.0.0")
+	scripts, err := filepath.Glob(filepath.Join(p.dir, "mirror/example.invalid/fork/stub/1.0.0/*/*"))
+	if err != nil || len(scripts) != 1 {
+		t.Fatalf("%q, %v", scripts, err)
+	}
+	script, err := os.ReadFile(scripts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scripts[0], []byte(strings.Replace(string(script), p.dir, other, 1)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.merge(map[string]string{"versions.tf": strings.Replace(pluginTF, "test/stub", "fork/stub", 1)})
+	f.run(f.root, f.bin, "init", "-upgrade")
+	f.merge(nil) // the lock file
+	f.stays(f.compare(), f.raw())
+}
+
+// An engine reads with either name, and once in a while without the settings.
+func TestReconcileWithTwoNamesForAProvider(t *testing.T) {
+	f, p := newPlaceFixture(t, map[string]string{"versions.tf": strings.Replace(pluginTF, "    stub =", "    acme = { source = \"example.invalid/test/stub\" }\n    stub =", 1)})
+	if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("p")[0])); err != nil {
+		t.Fatal(err)
+	}
+	f.stays(f.compare(), f.raw())
+}
+
+// squash applies a branch, merges it as a squash, and lands it.
+func (f *applyFixture) squash(name string, files map[string]string) (id string) {
+	f.t.Helper()
+	f.branch(name, files)
+	rep := f.apply(f.options(name))
+	if rep.Result != report.OK {
+		f.t.Fatalf("%+v", rep.Findings)
+	}
+	f.run(f.repo, "git", "merge", "-q", "--squash", name)
+	f.run(f.repo, "git", "commit", "-q", "--allow-empty", "-m", "squash")
+	f.land(LandOptions{TxID: rep.Transaction.ID})
+	return rep.Transaction.ID
+}
+
+// Many changes of a resource, and none of its provider: what drifted is
+// repaired, and no earlier configuration is initialized for it.
+func TestReconcileAfterManyChanges(t *testing.T) {
+	f, p := newPlaceFixture(t, nil)
+	for i := range 6 {
+		f.merge(map[string]string{"doc.md": strings.Repeat("x", i+1)})
+		f.squash("c"+strconv.Itoa(i), map[string]string{"p.tf": renamed(stubObject("p", inUS), "p", "p"+strconv.Itoa(i))})
+	}
+	if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("p")[0])); err != nil {
+		t.Fatal(err)
+	}
+	bin, commands := recording(t, f.bin)
+	f.repaired(f.reconcile(ReconcileOptions{Engine: bin}))
+	if n := inits(commands()); n != 1 {
+		t.Errorf("%d checkouts were initialized", n)
+	}
+}
+
+func inits(commands []string) (n int) {
+	for _, c := range commands {
+		if strings.HasPrefix(c, "init") {
+			n++
+		}
+	}
+	return n
+}
+
+// While one entry stays, no later run is a reference for any address. Drift of
+// another resource, whose provider kept its settings, is repaired all the same,
+// and nothing is initialized or read for it.
+func TestReconcileRepairsOthersWhileAnEntryStays(t *testing.T) {
+	f, p := newPlaceFixture(t, map[string]string{"q.tf": stubObject("q", "")})
+	f.merge(map[string]string{"l.tf": "locals { r = \"far\" }\n"})
+	for _, name := range []string{"one", "two"} {
+		f.moveOn(name)
+		f.stays(f.compare(), f.raw())
+	}
+	f.moveOn("three")
+	if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("q")[0])); err != nil {
+		t.Fatal(err)
+	}
+	alone, commands := recording(t, f.bin)
+	f.reconcile(ReconcileOptions{Engine: alone, DryRun: true})
+	with := inits(commands())
+	rep := f.compare()
+	if fd := finding(rep, "STATE_DRIFT"); fd.Blocking || !slices.Equal(fd.Addresses, []string{"stub_object.q"}) || rep.Reconciliation.Repaired != 1 || strings.Contains(f.raw(), `"q-`) {
+		t.Errorf("%+v; %s", rep.Findings, f.raw())
+	}
+	// The base branch, and the one earlier configuration that p is read with.
+	if with != 2 {
+		t.Errorf("%d checkouts were initialized", with)
+	}
+}
+
+// The commit of the last complete run asks for another version of the engine.
+// Its files say that the settings are the same, and it is not initialized.
+func TestReconcileWhereTheOldCommitDoesNotInitialize(t *testing.T) {
+	f, p := newPlaceFixture(t, nil)
+	pin := func(v string) map[string]string {
+		return map[string]string{"pin.tf": "terraform {\n  required_version = \"" + v + "\"\n}\n"}
+	}
+	f.merge(pin("< 1.0.0")) // as if the engine had been that old
+	runs := f.verifications()
+	runs[0].CommitSHA = f.sha("main")
+	f.c = withRuns{f.c, runs}
+	f.merge(pin(">= 1.0.0"))
+	f.merge(map[string]string{"l.tf": "locals { r = \"far\" }\n"})
+	f.stays(f.compare(), f.raw()) // others, and nothing can read with the old ones
+	f.merge(map[string]string{"l.tf": "locals { r = \"us\" }\n"})
+	if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("p")[0])); err != nil {
+		t.Fatal(err)
+	}
+	f.repaired(f.compare())
+}
+
+type withRuns struct {
+	coord.Coordinator
+	runs []coord.Verification
+}
+
+func (c withRuns) Verifications(context.Context) ([]coord.Verification, error) { return c.runs, nil }
 
 // Nothing says with which settings the object was read before: it is believed,
 // and the report says so.
@@ -261,7 +506,7 @@ func TestEarlierOfAnAddress(t *testing.T) {
 	// A transaction that reads the address, and released it after that run.
 	held := busy
 	held.Seq = 0
-	reg.Txs = append(reg.Txs, registry.Tx{ID: "x", Status: registry.Landed, ReleasedSeq: 1, Claims: []footprint.Claim{claim(footprint.Read, "addr:stub_object.p")}})
+	reg.Txs = append(reg.Txs, registry.Tx{ID: "x", Status: registry.Landed, ReleasedSeq: 1, BaseSHA: clean.CommitSHA, Claims: []footprint.Claim{claim(footprint.Read, "addr:stub_object.p")}})
 	bare := coord.Verification{Seq: 1, CommitSHA: clean.CommitSHA}
 	f.branch("beside", map[string]string{"y.tf": "# not merged\n"})
 	beside := clean
@@ -274,22 +519,27 @@ func TestEarlierOfAnAddress(t *testing.T) {
 		trees      []string
 		known, all bool
 	}{
-		{"none", nil, nil, false, true},
+		{"none, and no transaction", nil, nil, false, true},
+		{"none, and a transaction that did not write it", nil, []string{old}, true, true},
 		{"a clean run", []coord.Verification{clean}, []string{old}, true, true},
 		{"one that kept an entry after it", []coord.Verification{clean, kept}, []string{old}, true, true},
 		{"one that skipped others after it", []coord.Verification{clean, busy}, nil, true, true},
 		{"one that can have skipped this one", []coord.Verification{clean, held}, []string{old}, true, true},
-		{"only one that kept an entry", []coord.Verification{kept}, nil, false, true},
+		{"only one that kept an entry", []coord.Verification{kept}, []string{old}, true, true},
 		{"one of an old version", []coord.Verification{bare}, []string{old}, true, true},
 		{"one of a commit that is not of the base branch", []coord.Verification{beside}, nil, false, false},
 		{"one of a commit that is not there", []coord.Verification{gone}, nil, false, false},
 	} {
-		l := &lookBack{
-			from: applications{c: f.c, repo: f.repo, rootDir: "."}, base: base, reg: reg, seq: 9, verified: tt.verified,
-			tree:  strings.TrimSpace(f.run(f.repo, "git", "rev-parse", "main^{tree}")),
-			views: map[int]*view{}, trees: map[string][]string{}, whole: map[string]bool{},
+		log := reg
+		if !tt.known && tt.all {
+			log.Txs = nil
 		}
-		trees, known, all, err := l.earlier(ctx, "stub_object.p")
+		l := &lookBack{
+			from: applications{c: f.c, repo: f.repo, rootDir: "."}, base: base, reg: log, seq: 9, verified: tt.verified,
+			tree: strings.TrimSpace(f.run(f.repo, "git", "rev-parse", "main^{tree}")),
+		}
+		l.remember()
+		trees, _, known, all, err := l.earlier(ctx, "stub_object.p")
 		if err != nil || !slices.Equal(trees, tt.trees) || known != tt.known || all != tt.all {
 			t.Errorf("%s: %q, %t, %t, %v", tt.name, trees, known, all, err)
 		}
@@ -335,7 +585,11 @@ func TestTooManyEarlierConfigurations(t *testing.T) {
 	var runs []coord.Verification
 	for i := range maxEarlier + 1 {
 		runs = append(runs, coord.Verification{Seq: int64(i), CommitSHA: f.sha("main"), Checked: 1, Drifted: 1})
-		f.merge(map[string]string{"x.tf": strings.Repeat("#", i+1) + "\n"})
+		f.merge(map[string]string{"l.tf": "locals { r = \"r" + strconv.Itoa(i) + "\" }\n"})
+	}
+	cfg, err := discover.Load(f.root, ".", false)
+	if err != nil {
+		t.Fatal(err)
 	}
 	reg, _, err := f.c.Load(ctx)
 	if err != nil {
@@ -343,12 +597,25 @@ func TestTooManyEarlierConfigurations(t *testing.T) {
 	}
 	var log strings.Builder
 	l := &lookBack{
-		from: applications{plan: PlanOptions{Log: &log}, c: f.c, repo: f.repo, rootDir: ".", snapshot: []byte(f.raw())}, base: f.sha("main"),
+		from: applications{plan: PlanOptions{Log: &log}, c: f.c, repo: f.repo, rootDir: ".", snapshot: []byte(f.raw()), dir: f.root, tmp: t.TempDir()}, base: f.sha("main"),
+		now:  discover.Side{Config: cfg, Checkout: f.root, Root: "."},
 		tree: strings.TrimSpace(f.run(f.repo, "git", "rev-parse", "main^{tree}")), reg: reg, verified: runs,
 	}
-	// Nothing is loaded: there is no engine here.
+	// Nothing is initialized: there is no engine here.
 	if away, _, err := l.elsewhere(ctx, []string{"stub_object.p"}); err != nil || len(away) != 1 || !strings.Contains(log.String(), "more than 10") {
 		t.Errorf("%q, %v: %s", away, err, log.String())
+	}
+	// Many trees with the same settings are one place, and are read once.
+	for i := range runs {
+		runs[i].CommitSHA = f.sha("main")
+		f.merge(map[string]string{"doc.md": strings.Repeat("x", i+1)})
+	}
+	l.base, l.tree = f.sha("main"), "another"
+	l.now.Config[""].Symbols["local.r"].Digest = "another"
+	l.from.tmp = t.TempDir()
+	l.remember()
+	if readings, _, stays, err := l.places(ctx, "stub_object.p"); err != nil || stays != "" || len(readings) != 1 || len(readings[0].trees) != len(runs) {
+		t.Errorf("%+v, %s, %v", readings, stays, err)
 	}
 	// And the only complete run was of a commit that the clone does not have.
 	l.verified = []coord.Verification{{CommitSHA: strings.Repeat("0", 40), Checked: 1}}
@@ -377,6 +644,10 @@ func TestAppliedByATransaction(t *testing.T) {
 	other := f.sha("main")
 	f.merge(map[string]string{"l.tf": "locals { r = \"far\" }\n"})
 	far, nowhere := f.sha("main"), strings.Repeat("0", 40)
+	merged, err := mergedTree(ctx, f.repo, other, f.sha("eu"))
+	if err != nil || merged == tree("eu") {
+		t.Fatalf("%s, %v", merged, err)
+	}
 	begun := coord.Event{Type: eventJournalBegun}
 	approved := func(a approval) coord.Event {
 		value, err := json.Marshal(a)
@@ -392,21 +663,27 @@ func TestAppliedByATransaction(t *testing.T) {
 		trees  []string
 		known  bool
 	}{
+		{"on a base that is on no base branch", other, []coord.Event{begun, approved(approval{Base: f.sha("eu"), Head: base})}, nil, false},
 		{"an attempt", "", []coord.Event{begun, approved(approval{Base: base, Head: f.sha("eu")})}, []string{tree(base), tree("eu")}, true},
-		{"its commit is gone, and its tree is not", "", []coord.Event{begun, approved(approval{Base: base, Head: nowhere, Tree: tree("eu")})}, []string{tree(base), tree("eu")}, true},
+		{"the tree of a head that is behind its base", "", []coord.Event{begun, approved(approval{Base: other, Head: f.sha("eu"), Tree: tree("eu")})}, []string{tree(other), merged}, true},
+		{"its commit is gone, and the tree of that is no witness", "", []coord.Event{begun, approved(approval{Base: base, Head: nowhere, Tree: tree("eu")})}, []string{tree(base)}, false},
+		{"an earlier attempt had another head, which is gone", other, []coord.Event{begun, approved(approval{Base: base, Head: strings.Repeat("1", 40)}), begun, approved(approval{Base: base, Head: nowhere})}, []string{tree(base), tree(base), tree(other)}, false},
 		{"both are gone, and it landed with the settings of its base", other, []coord.Event{begun, approved(approval{Base: base, Head: nowhere, Tree: nowhere})}, []string{tree(base), tree(other)}, true},
 		{"both are gone, and it landed with others", far, []coord.Event{begun, approved(approval{Base: base, Head: nowhere})}, []string{tree(base)}, false},
 		{"both are gone, and it landed nowhere", "", []coord.Event{begun, approved(approval{Base: base, Head: nowhere})}, []string{tree(base)}, false},
 		{"it landed on another branch", f.sha("eu"), []coord.Event{begun, approved(approval{Base: base, Head: nowhere})}, []string{tree(base)}, false},
 		{"with other inputs", "", []coord.Event{begun, approved(approval{Base: base, Head: base, Inputs: []string{"x"}})}, []string{tree(base), tree(base)}, false},
 		{"an attempt that nobody approved", other, []coord.Event{begun, approved(approval{Base: base, Head: base}), begun}, []string{tree(base), tree(base)}, false},
-		{"no journal", other, nil, nil, false},
+		{"of an old version, and it landed with the settings of its base", other, []coord.Event{begun}, []string{tree(base), tree(other)}, true},
+		{"of an old version, and it landed with others", far, []coord.Event{begun}, []string{tree(base)}, false},
+		{"of an old version, with two attempts", other, []coord.Event{begun, begun}, nil, false},
 	} {
 		l := &lookBack{
 			from: applications{c: journalOf{f.c, tt.events}, repo: f.repo, rootDir: ".", dir: f.root, binary: f.bin, tmp: t.TempDir()},
-			base: far, trees: map[string][]string{}, whole: map[string]bool{},
+			base: far,
 		}
-		trees, known, err := l.applied(ctx, registry.Tx{ID: "x", Kind: "change", BaseSHA: base, LandedSHA: tt.landed, Status: registry.Landed})
+		l.remember()
+		trees, known, err := l.applied(ctx, registry.Tx{ID: "x", Kind: "change", BaseSHA: base, HeadSHA: nowhere, LandedSHA: tt.landed, Status: registry.Landed})
 		if err != nil || !slices.Equal(trees, tt.trees) || known != tt.known {
 			t.Errorf("%s: %q, %t, %v; want %q, %t", tt.name, trees, known, err, tt.trees, tt.known)
 		}

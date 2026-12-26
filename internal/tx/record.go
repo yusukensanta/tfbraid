@@ -30,8 +30,9 @@ type approval struct {
 	// "auto-approve" for one that applied whatever the plan was.
 	By string `json:"by"`
 	// Base and Head are the commits of the transaction, and Tree is the tree
-	// of the configuration that was applied as the head:
-	// git rev-parse <head>^{tree}.
+	// of the head by itself: git rev-parse <head>^{tree}. What was applied is
+	// the head merged into the base (mergedTree), which is another tree where
+	// the head is behind.
 	Base string `json:"base"`
 	Head string `json:"head"`
 	Tree string `json:"tree"`

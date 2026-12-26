@@ -12,8 +12,6 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
-	"github.com/yusukensanta/tfbraid/internal/engine"
-	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
@@ -25,7 +23,7 @@ import (
 // (DESIGN.md 13.9, "Other settings of a provider"). The provider then looked in
 // another place, and what it says there is no reason to take the entry out.
 
-// maxEarlier is how many different trees reconcile compares an address with.
+// maxEarlier is with how many different settings reconcile reads an address.
 const maxEarlier = 10
 
 // lookBack is what reconcile finds the earlier configurations with.
@@ -37,6 +35,7 @@ type lookBack struct {
 	reg      registry.Registry
 	seq      int64
 	verified []coord.Verification
+	drift    []string // every address at which this run found drift
 	// under is the address that the state has an object under, where the base
 	// branch moves it.
 	under map[string]string
@@ -46,17 +45,21 @@ type lookBack struct {
 
 	made   map[string]state.Provider
 	views  map[int]*view
-	writes map[string][]coord.Write
-	trees  map[string][]string // by transaction: what earlier returned
+	writes map[string][]coord.Write // by transaction, like the next two
+	trees  map[string][]string      // what applied returned
 	whole  map[string]bool
-	// blind are, by address, the trees that say nothing of it (ask).
+	sides  map[string]*earlierSide // by tree
+	// commits has the tree of a commit of the base branch, and "" for another.
+	commits map[string]string
+	// blind are, by address, the trees that say nothing of it.
 	blind map[string][]string
 }
 
-// view is the log after a verification.
-type view struct {
-	txs   []registry.Tx
-	whole bool // the history has all of them
+// reading is an address to read with an earlier configuration: with the first of
+// the trees that can be initialized, for they all have the same settings.
+type reading struct {
+	address string
+	trees   []string
 }
 
 // elsewhere returns those of the drifted addresses whose entries have to stay:
@@ -65,358 +68,230 @@ type view struct {
 // believed.
 //
 // An earlier configuration is asked in two steps. If it gives the provider the
-// settings that the base branch gives it, it looked in the same place. If it
-// does not, or if that cannot be told, the object is read with it.
+// settings that the base branch gives it, it looked in the same place: its files
+// say that, and nothing runs. If it does not, or if that cannot be told, the
+// object is read with it.
 func (l *lookBack) elsewhere(ctx context.Context, drifted []string) (away, uncompared []string, err error) {
 	if l.made, _, err = state.Providers(l.from.snapshot); err != nil {
 		return nil, nil, err
 	}
-	l.views, l.writes, l.trees, l.whole = map[int]*view{}, map[string][]coord.Write{}, map[string][]string{}, map[string]bool{}
-	l.blind = map[string][]string{}
-	keep, asked := map[string]bool{}, map[string][]string{}
-	checkouts := 0
-	for open := drifted; len(open) > 0; {
-		asks := map[string][]string{} // the addresses to ask a tree about
-		var order, again []string
-		for _, a := range open {
-			if made, ok := l.made[l.entry(a)]; !ok || builtIn(made.Source) {
-				continue
-			}
-			trees, known, all, err := l.earlier(ctx, a)
-			switch {
-			case err != nil:
-				return nil, nil, err
-			case !all || len(trees) > maxEarlier:
-				l.from.plan.logf("%s: not every configuration that it can have been made with is known, or there are more than %d", a, maxEarlier)
-				keep[a] = true
-				continue
-			case !known:
-				uncompared = append(uncompared, a)
-				continue
-			}
-			for _, tree := range without(trees, asked[a]) {
-				if asks[tree] == nil {
-					order = append(order, tree)
-				}
-				asks[tree] = append(asks[tree], a)
-				asked[a] = append(asked[a], tree)
+	l.remember()
+	keep := map[string]bool{}
+	var readings []reading
+	for _, a := range drifted {
+		if made, ok := l.made[l.entry(a)]; !ok || builtIn(made.Source) {
+			continue
+		}
+		more, known, stays, err := l.places(ctx, a)
+		switch {
+		case err != nil:
+			return nil, nil, err
+		case stays != "":
+			l.from.plan.logf("%s: %s, so nothing says where its object is: its entry stays", a, stays)
+			keep[a] = true
+		case !known:
+			uncompared = append(uncompared, a)
+		}
+		readings = append(readings, more...)
+	}
+	// One reason to keep an entry is enough.
+	for len(readings) > 0 {
+		readings = slices.DeleteFunc(readings, func(r reading) bool { return keep[r.address] })
+		if len(readings) == 0 {
+			break
+		}
+		var e *earlierSide
+		for _, tree := range readings[0].trees {
+			if e = l.checkout(ctx, tree); l.start(ctx, e) == nil {
+				break
 			}
 		}
-		for _, tree := range order {
-			// One reason to keep an entry is enough.
-			about := filter(asks[tree], func(a string) bool { return !keep[a] })
-			if len(about) == 0 {
-				continue
-			}
-			checkouts++
-			stay, silent, err := l.ask(ctx, tree, filepath.Join(l.from.tmp, fmt.Sprintf("earlier-%d", checkouts)), about)
-			if err != nil {
-				return nil, nil, err
-			}
-			for _, a := range stay {
-				keep[a] = true
-			}
-			for _, a := range silent {
-				l.blind[a] = append(l.blind[a], tree)
-				again = union(again, []string{a})
-			}
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
 		}
-		// Where one said nothing, what was before it is asked in its place.
-		open = filter(again, func(a string) bool { return !keep[a] })
+		if e.err != nil {
+			keep[readings[0].address] = true
+			continue
+		}
+		// By provider, as one that refuses says nothing about the others.
+		made := l.made[l.entry(readings[0].address)]
+		var together []string
+		readings = slices.DeleteFunc(readings, func(r reading) bool {
+			with := slices.Contains(r.trees, e.tree) && l.made[l.entry(r.address)] == made && !slices.Contains(together, r.address)
+			if with {
+				together = append(together, r.address)
+			}
+			return with
+		})
+		found, err := l.alive(ctx, e, together)
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		if err != nil {
+			l.from.plan.logf("warning: %d resources could not be read with an earlier configuration of their provider, so nothing says whether they are there: %v", len(together), err)
+			found = together
+		}
+		for _, a := range found {
+			keep[a] = true
+		}
 	}
 	return filter(drifted, func(a string) bool { return keep[a] }), uncompared, nil
+}
+
+func (l *lookBack) remember() {
+	l.views, l.writes, l.trees = map[int]*view{}, map[string][]coord.Write{}, map[string][]string{}
+	l.whole, l.sides, l.blind = map[string]bool{}, map[string]*earlierSide{}, map[string][]string{}
+	l.commits = map[string]string{}
 }
 
 // entry is the address that the state has an object under.
 func (l *lookBack) entry(address string) string { return cmpOr(l.under[address], address) }
 
-// earlier returns the trees of the configurations that the object at an address
-// can have been read with last: that of the last run of reconcile that left
-// nothing open there, and what the transactions since then applied that wrote
-// it, with what they started from. The tree that is compared is left out, and so
-// is one that says nothing of the address (blind). known is false if the log has
-// nothing about the address, and all is false if there may be more.
-//
-// A run left nothing open at the address if it repaired all that it found, and
-// if no transaction that was in its way then can have hidden the address. One
-// that kept an entry did not repair it, and says nothing.
-func (l *lookBack) earlier(ctx context.Context, address string) (trees []string, known, all bool, err error) {
-	touching := func(txs []registry.Tx, mode footprint.Mode) (out []registry.Tx, err error) {
-		for _, tx := range txs {
-			fp, err := footprint.New(tx.Claims)
-			if err != nil {
-				return nil, fmt.Errorf("transaction %s: %w", tx.ID, err)
-			}
-			for _, a := range []string{address, l.entry(address)} {
-				hit, err := touches(fp, a, mode)
-				if err != nil {
-					return nil, err
+// places returns with which earlier settings an address has to be read, one
+// reading for each that is different. known is false if nothing earlier is
+// known. stays says why no reading would tell, if that is so: tfbraid's own
+// words, for the log.
+func (l *lookBack) places(ctx context.Context, address string) (readings []reading, known bool, stays string, err error) {
+	here, _ := l.place(l.now, address)
+	if here.Twice {
+		return nil, true, namedTwice, nil
+	}
+	different := map[string]int{} // by key, the index in readings
+	var asked []string
+	for {
+		trees, since, some, all, err := l.earlier(ctx, address)
+		if err != nil {
+			return nil, false, "", err
+		}
+		known = some
+		if !all {
+			return nil, known, "not every configuration that it can have been read with is known", nil
+		}
+		if unsteady, err := l.unsteady(ctx, here.Place, since, address); err != nil || unsteady {
+			return nil, known, changedSince, err
+		}
+		silent := false
+		for _, tree := range without(trees, asked) {
+			asked = append(asked, tree)
+			e := l.checkout(ctx, tree)
+			there, sure := earlierPlace{}, false
+			if e.err == nil {
+				if there, sure = l.placeIn(e, address); !sure && l.start(ctx, e) == nil {
+					there, _ = l.placeIn(e, address)
 				}
-				if hit {
-					out = append(out, tx)
-					break
-				}
 			}
-		}
-		return out, nil
-	}
-	i := len(l.verified) - 1
-	for ; i >= 0; i-- {
-		v := l.verified[i]
-		if v.Drifted != v.Repaired {
-			continue
-		}
-		if tree, ok := l.ofBase(ctx, v.CommitSHA); ok && slices.Contains(l.blind[address], tree) {
-			continue
-		}
-		if v.Skipped == 0 && v.Checked > 0 { // a record without counts says nothing of them
-			break
-		}
-		since, err := l.since(ctx, i)
-		if err != nil {
-			return nil, false, false, err
-		}
-		if in, err := touching(since.txs, footprint.Write); err != nil {
-			return nil, false, false, err
-		} else if len(in) == 0 && since.whole {
-			break
-		}
-	}
-	since, err := l.since(ctx, i)
-	if err != nil {
-		return nil, false, false, err
-	}
-	all = since.whole
-	add := func(more ...string) {
-		for _, tree := range without(more, l.blind[address]) {
-			known = true
-			if tree != l.tree && !slices.Contains(trees, tree) {
-				trees = append(trees, tree)
+			if ctx.Err() != nil {
+				return nil, known, "", ctx.Err()
 			}
+			if e.err != nil {
+				l.from.plan.logf("warning: an earlier configuration cannot be read: %v", e.err)
+				return nil, known, "an earlier configuration cannot be read", nil
+			}
+			if there.silent {
+				l.blind[address], silent = append(l.blind[address], tree), true
+				continue
+			}
+			if unsteady, err := l.unsteady(ctx, there.Place, since, address); err != nil || unsteady {
+				return nil, known, changedSince, err
+			}
+			if there.sameAs(here) {
+				continue
+			}
+			if there.Twice {
+				return nil, known, namedTwice, nil
+			}
+			key := there.key(tree)
+			i, seen := different[key]
+			if !seen {
+				i = len(readings)
+				different[key], readings = i, append(readings, reading{address: address})
+			}
+			readings[i].trees = append(readings[i].trees, tree)
 		}
-	}
-	runs := l.verified // none of them counts for certain, so each may
-	if i >= 0 {
-		runs = l.verified[i : i+1]
-	}
-	for _, v := range runs {
-		tree, ok := l.ofBase(ctx, v.CommitSHA)
-		// A run of the same tree that may have left the address open says no
-		// more than this one.
-		if ok && (i >= 0 || tree != l.tree) {
-			add(tree)
+		if silent {
+			continue // what was before it is asked in its place
 		}
-		all = all && ok
-	}
-	wrote, err := touching(since.txs, footprint.Read)
-	if err != nil {
-		return nil, false, false, err
-	}
-	for _, tx := range wrote {
-		if tx.Status == registry.Aborted {
-			continue // it never started
+		if len(readings) > maxEarlier {
+			return nil, known, fmt.Sprintf("its provider had more than %d different settings", maxEarlier), nil
 		}
-		own, whole, err := l.applied(ctx, tx)
-		if err != nil {
-			return nil, false, false, err
-		}
-		add(own...)
-		all = all && whole
+		return readings, known, "", nil
 	}
-	return trees, known, all, ctx.Err()
 }
 
-// since returns the transactions that released what they held after the
-// verification i, or all that the log has if i is negative.
-func (l *lookBack) since(ctx context.Context, i int) (*view, error) {
-	if v := l.views[i]; v != nil {
-		return v, nil
-	}
-	p := past{c: l.from.c}
-	if i >= 0 {
-		p.after, p.since = l.verified[i].Seq, l.verified[i].At.Add(-clockSkew)
-	}
-	reg, whole, err := p.with(ctx, l.reg)
-	if err != nil {
-		return nil, err
-	}
-	v := &view{whole: whole}
-	for _, tx := range reg.Txs {
-		if !tx.Status.Holds() && tx.ReleasedSeq > p.after && tx.ReleasedSeq <= l.seq {
-			v.txs = append(v.txs, tx)
-		}
-	}
-	l.views[i] = v
-	return v, nil
+// Why no reading would tell, for the log.
+const (
+	changedSince = "its provider gets settings from a resource that may have changed since"
+	namedTwice   = "a module has two names for the source of its provider in required_providers, and an engine then reads with either"
+)
+
+// earlierPlace is where a configuration looks for the object at an address.
+type earlierPlace struct {
+	discover.Place
+	source string
+	each   bool // one of the instances of a provider with for_each
+	// silent: the configuration has neither the resource nor settings for its
+	// provider. No object was found with it, and what it would find is not
+	// believed (notBelieved).
+	silent bool
 }
 
-// ofBase returns the tree of a commit of the base branch. ok is false if the
-// clone does not have it, or if it is not in the history of the commit that is
-// compared: what a run was given then may be anybody's.
-func (l *lookBack) ofBase(ctx context.Context, sha string) (tree string, ok bool) {
-	if !fullSHA(sha) {
-		return "", false
-	}
-	if rel, err := relate(ctx, l.from.repo, l.base, sha); err != nil || rel != within {
-		return "", false
-	}
-	tree, err := git(ctx, l.from.repo, "rev-parse", "--verify", sha+"^{tree}")
-	return tree, err == nil
+// sameAs reports whether two configurations are known to look in one place.
+func (p earlierPlace) sameAs(o earlierPlace) bool {
+	return p.All && o.All && !p.each && !o.each && p.source == o.source && maps.Equal(p.Told, o.Told)
 }
 
-// applied returns the trees that the attempts of a transaction applied, with
-// those of their bases. Only an attempt that was approved counts
-// (approval_checked): its configuration has run with the credentials of an
-// apply. known is false if there may be more.
-//
-// The clone of a scheduled job often lacks the commit of a pull request that
-// was squashed. The tree that was applied can be there all the same, as that of
-// a commit of the base branch. If it is not, the commit that the landing
-// recorded stands for it, where that and the base give every provider the same
-// settings: then the change gave it no others.
-func (l *lookBack) applied(ctx context.Context, tx registry.Tx) (trees []string, known bool, err error) {
-	if known, asked := l.whole[tx.ID]; asked {
-		return l.trees[tx.ID], known, nil
+// key is the same for two trees that look in one place, as far as that can be
+// told without reading: where a tree has something that cannot be read here, it
+// is by itself.
+func (p earlierPlace) key(tree string) string {
+	if !p.Unseen {
+		tree = ""
 	}
-	defer func() { l.trees[tx.ID], l.whole[tx.ID] = trees, known }()
-	if refreshOnly(tx) {
-		tree, ok := l.ofBase(ctx, tx.BaseSHA) // it applied nothing, and read with this
-		if !ok {
-			return nil, false, ctx.Err()
-		}
-		return []string{tree}, true, nil
-	}
-	events, err := l.from.c.Events(ctx, tx.ID)
-	if err != nil {
-		return nil, false, fmt.Errorf("read the journal of transaction %s: %w", tx.ID, err)
-	}
-	attempts, begun := 0, 0
-	known = true
-	for _, e := range attemptEvents(events) {
-		if e.Type == eventJournalBegun {
-			begun++
-		}
-		var a approval
-		if e.Type != eventApprovalChecked || json.Unmarshal([]byte(e.IDValue), &a) != nil || !fullSHA(a.Base) || !fullSHA(a.Head) {
-			continue
-		}
-		attempts++
-		if a.Inputs != nil && !slices.Equal(a.Inputs, l.from.inputs) {
-			known = false // nothing here has what was in the others
-		}
-		base, err := git(ctx, l.from.repo, "rev-parse", "--verify", a.Base+"^{tree}")
-		if err != nil {
-			known = false
-			continue
-		}
-		trees = append(trees, base)
-		head, ok := l.head(ctx, tx, a, base)
-		if !ok {
-			known = false
-			continue
-		}
-		trees = append(trees, head)
-	}
-	return trees, known && attempts >= max(1, begun), ctx.Err()
+	told, _ := json.Marshal([]any{p.source, p.each, p.All, p.Told, tree}) // a map in the order of its keys
+	return string(told)
 }
 
-// head returns the tree that an attempt applied, or one that stands for it.
-func (l *lookBack) head(ctx context.Context, tx registry.Tx, a approval, base string) (string, bool) {
-	if fullSHA(a.Tree) {
-		if code, err := gitStatus(ctx, l.from.repo, "cat-file", "-e", a.Tree+"^{tree}"); err == nil && code == 0 {
-			return a.Tree, true
-		}
-	}
-	if tree, err := mergedTree(ctx, l.from.repo, a.Base, a.Head); err == nil {
-		return tree, true
-	}
-	landed, ok := l.ofBase(ctx, tx.LandedSHA)
-	if !ok {
-		return "", false
-	}
-	var sides [2]discover.Side
-	for i, tree := range []string{base, landed} {
-		side, _, err := l.from.load(ctx, tree, filepath.Join(l.from.tmp, fmt.Sprintf("landed-%s-%d-%d", tx.ID, a.Epoch, i)))
-		if err != nil {
-			return "", false
-		}
-		sides[i] = withValues(side)
-	}
-	return landed, !discover.SettingsDiffer(sides[0], sides[1], l.from.tofu)
+// placeIn returns where an earlier configuration looks. sure is false where only
+// init can tell, for it brings a module.
+func (l *lookBack) placeIn(e *earlierSide, address string) (place earlierPlace, sure bool) {
+	place, has := l.place(e.side, address)
+	return place, e.all || e.dir != nil || has && place.All
 }
 
-// ask returns those of the addresses whose entries stay for what an earlier
-// configuration says, or because it cannot be asked. silent are those of which
-// it says nothing: it has neither the resource nor settings for its provider, so
-// no object was found with it, and what it would find is not believed
-// (notBelieved). Only ctx ending is an error.
-func (l *lookBack) ask(ctx context.Context, tree, checkout string, addresses []string) (stay, silent []string, err error) {
-	logf := l.from.plan.logf
-	side, dir, err := l.from.load(ctx, tree, checkout)
-	if err != nil {
-		logf("warning: an earlier configuration cannot be read, so nothing says where %d resources were: %v", len(addresses), err)
-		return addresses, nil, ctx.Err()
+// place returns where a side looks for the object at an address, and whether it
+// is known to have the resource.
+func (l *lookBack) place(s discover.Side, address string) (place earlierPlace, has bool) {
+	p, has, known := s.Config.Provider(l.entry(address), l.from.tofu)
+	if !has && l.entry(address) != address { // the base branch has it under the new one
+		p, has, known = s.Config.Provider(address, l.from.tofu)
 	}
-	// By provider, as one that refuses says nothing about the others.
-	differ := map[state.Provider][]string{}
-	for _, a := range addresses {
-		made := l.made[l.entry(a)]
-		was, has := l.provider(side, l.entry(a), made)
-		is, _ := l.provider(l.now, a, made)
-		before, all := withValues(side).Settings(was, l.from.tofu)
-		after, too := withValues(l.now).Settings(is, l.from.tofu)
-		switch {
-		case !has && len(before) == 0:
-			silent = append(silent, a)
-		case all && too && !was.ForEach && !is.ForEach && maps.Equal(before, after):
-			// It looked in the same place.
-		default:
-			differ[made] = append(differ[made], a)
-		}
+	switch {
+	case !known:
+		p = discover.Provider{Module: "?"} // no side says anything of it
+	case !has:
+		made := l.made[l.entry(address)]
+		source := inRegistry(made.Source, l.from.tofu, func(name string) bool { return s.Config.Requires(name, l.from.tofu) })
+		p = discover.Provider{Module: made.Module, Source: source, Alias: made.Alias, ForEach: made.Key != ""}
 	}
-	for _, made := range slices.SortedFunc(maps.Keys(differ), func(a, b state.Provider) int {
-		return slices.Compare([]string{a.String()}, []string{b.String()})
-	}) {
-		found, err := l.alive(ctx, side, dir, differ[made])
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		if err != nil {
-			logf("warning: %d resources could not be read with an earlier configuration of their provider, so nothing says whether they are there: %v", len(differ[made]), err)
-			found = differ[made]
-		}
-		stay = append(stay, found...)
-	}
-	return stay, silent, nil
-}
-
-// provider returns the provider configuration that a side reads the object at
-// an address with, and whether the side has the resource. One that it does not
-// have is read with the provider that the state names.
-func (l *lookBack) provider(s discover.Side, address string, made state.Provider) (p discover.Provider, has bool) {
-	if p, has, known := s.Config.Provider(address, l.from.tofu); has && known {
-		return p, true
-	} else if has {
-		return discover.Provider{Module: "?"}, true // no side says anything of it
-	}
-	source := inRegistry(made.Source, l.from.tofu, func(name string) bool { return s.Config.Requires(name, l.from.tofu) })
-	return discover.Provider{Module: made.Module, Source: source, Alias: made.Alias, ForEach: made.Key != ""}, false
+	place = earlierPlace{Place: withValues(s).Place(p, l.from.tofu), source: p.Source, each: p.ForEach}
+	place.silent = !has && place.All && len(place.Told) == 0
+	return place, has && known
 }
 
 // alive reads the addresses with an earlier configuration, and returns those at
 // which that finds an object which the base branch does not find, or finds
 // otherwise: there is one in the old place. An object that both read alike is
 // one, and somebody changed it.
-func (l *lookBack) alive(ctx context.Context, side discover.Side, dir *engine.Dir, addresses []string) ([]string, error) {
+func (l *lookBack) alive(ctx context.Context, e *earlierSide, addresses []string) ([]string, error) {
 	var entries []string
 	for _, a := range addresses {
 		entries = append(entries, l.entry(a))
 	}
 	l.from.plan.logf("reading %d resources with the settings that their provider had before", len(entries))
-	if err := dir.Refresh(ctx, entries); err != nil {
+	if err := e.dir.Refresh(ctx, entries); err != nil {
 		return nil, err
 	}
-	old, err := os.ReadFile(statePath(filepath.Join(side.Checkout, side.Root), cmpOr(l.from.workspace, "default")))
+	old, err := os.ReadFile(statePath(filepath.Join(e.at, l.from.rootDir), cmpOr(l.from.workspace, "default")))
 	if err != nil {
 		return nil, err
 	}
@@ -460,27 +335,38 @@ func staysElsewhere(addresses []string) report.Finding {
 			"With the earlier configuration the objects are still there, or could not be looked for. So the state keeps its entries, and every run reports them until that is settled. " +
 			"Look first where the objects are, with the provider and the settings from before. " +
 			"If they are there and are to stay, put those settings back, or give the resources a provider configuration that has them. " +
-			"If the base branch is to make others in the new place, \"tfbraid reconcile -apply\" does, and the old ones stay, in no state. " +
-			"Only if you have seen that they are gone, take the entries out with the engine (state rm) while no transaction holds the resources.",
+			"If they are gone, or the base branch is to have others in the new place, run reconcile again with -accept-loss <address> for each of them: " +
+			"the state then follows what the base branch finds. An object that is still in the old place stays there, in no state.",
 	}
 }
 
-// createsBeside is what CONFIG_DRIFT says at the addresses of staysElsewhere.
-const createsBeside = "The configuration of the base branch and what it finds of these resources differ. The state keeps its entries, for the objects may be " +
-	"where the provider looked before: see STATE_DRIFT for the same resources first. \"tfbraid reconcile -apply\" would create others in the new place, or change what " +
-	"it finds there, which can be other objects with the same IDs. The old objects would stay, in no state."
+// keptInConfig is what CONFIG_DRIFT says at the addresses of staysElsewhere.
+const keptInConfig = "The configuration of the base branch and what it finds of these resources differ. The state keeps its entries, for the objects may be " +
+	"where the provider looked before: see STATE_DRIFT for the same resources. \"tfbraid reconcile -apply\" leaves them alone until that is settled."
 
-// appliedElsewhere is the note of the plan of a repair that writes at the
-// addresses of staysElsewhere.
-func appliedElsewhere(addresses []string) report.Finding {
+// writesAtKept is the finding of a repair whose plan writes where reconcile
+// keeps an entry, as for what another resource depends on. Nothing is reserved.
+func writesAtKept(addresses []string) report.Finding {
 	return report.Finding{
-		Code: "DRIFT_IN_RANGE", Addresses: addresses,
-		Message: "The state has these resources from before their provider got other settings, or they another provider, and the objects may still be where it looked then. " +
-			"Where the repair creates a resource, nothing destroys the old object, and it is not in the state any more when the repair is applied. " + anotherObject,
+		Code: "STATE_DRIFT", Blocking: true, Addresses: addresses, NextActions: []report.Action{{Action: "ask_human"}},
+		Message: "The plan of the repair writes at these resources as well, whose entries the state keeps because the objects may be where their provider looked before. " +
+			"It would create others in the new place, or change what is there. Nothing of the repair was reserved or applied. " +
+			"Look first where the objects are, and settle that. Or run reconcile again with -accept-loss <address> for each of them.",
 	}
+}
+
+// refusedLoss is the error for an address that -accept-loss names and that the
+// run did not keep.
+func refusedLoss(accepted, away []string) error {
+	for _, a := range accepted {
+		if !slices.Contains(away, a) {
+			return fmt.Errorf("-accept-loss %s: this run keeps no entry there, so there is nothing to accept. Give the address as the finding STATE_DRIFT has it. Nothing was changed", a)
+		}
+	}
+	return nil
 }
 
 // neverCompared is what STATE_DRIFT says beside where entries went out of the
 // state and the log had no earlier configuration.
-const neverCompared = " The provider did not find these. No earlier run and no transaction says with which settings it found them before, so nothing was compared: " +
+const neverCompared = " The provider did not find these. Nothing in the log says with which settings it found them before, so nothing was compared: " +
 	"if the settings of the provider were changed lately, look whether the objects are where it looked before."

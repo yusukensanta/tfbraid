@@ -1485,8 +1485,9 @@ the last resource of a provider. What to know:
   the block reads.
   - Such a change takes the whole state, so it waits for every other change, and
     they for it. tfbraid does not know which argument is a place: a local that only
-    `default_tags` reads counts, too. To change tags without that, put them at the
-    resources, or into a local that no `provider` block reads.
+    `default_tags` reads counts, too, and so does another key of an object in a local
+    that the block reads. To change tags without that, put them at the resources, or
+    into a local that no `provider` block reads.
   - Where the provider gets a value from a resource, a data source, or `-var`,
     tfbraid cannot compare it. The plan then shows the resources that the change
     alters otherwise and no others: look yourself at what else uses the provider.
@@ -2089,16 +2090,31 @@ compares three things:
   is**, with the old settings and credentials that may read there:
   - It is there and is to stay: put the old settings back, or give the resource a
     provider block that has them.
-  - It is there and you want another one in the new place: approve
-    `tfbraid reconcile -apply`. The old one is in no state then: delete it yourself.
   - It is there and is to go: delete it. The next run takes the entry out.
-  - You have seen that it is gone, and reconcile cannot read the old place: take the
-    entry out with `state rm` while no transaction holds the resource.
+  - It is there and you want another one in the new place, or it is gone and reconcile
+    cannot tell: accept what the base branch finds.
+
+    ```bash
+    tfbraid reconcile -accept-loss aws_sqs_queue.jobs          # the state follows
+    tfbraid reconcile -apply                                   # plans what is missing now
+    ```
+
+    Name each address as the finding has it. Who ran it is in the log. An object that
+    is still in the old place is in no state then: delete it yourself.
+
+  `-apply` leaves such a resource alone. If the repair of another one would write there
+  as well, it is `blocked` until you have settled this.
 
   For this, reconcile runs `init` and reads with earlier commits of the base branch
   and with changes that were applied. Run it with the credentials, the inputs, and
-  the `TF_CLI_ARGS_plan` that applies have. In the first run with a new coordinator
-  there is nothing to compare with, and the finding says so.
+  the `TF_CLI_ARGS_plan` that applies have. If the log has neither a run nor a
+  transaction yet, there is nothing to compare with, and the finding says so.
+  - If the provider gets its region or role from a resource, and that was changed since,
+    tfbraid cannot find the old place: the entry stays until you accept or settle it.
+    From a data source it is not noticed: apply such a change before the merge.
+  - A module with two names for one provider source in `required_providers` keeps every
+    drifted entry of that provider: engines find such objects in one plan and not in the
+    next. Remove one of the names.
 - **What a transaction holds is left alone** (`NOT_SETTLED`). A change that is
   applied and not merged yet always differs from the base branch. Reconcile
   lists such addresses with their transactions and looks again in the next run.
@@ -2616,7 +2632,8 @@ not listed: the record of such a run has no pull request. Its ID is in the
 report of that run.
 
 Who ran `tfbraid recover` or `recover -release` for it is in the journal, as
-`recover_run` and `release_run` with the name. Not in it: what the engine
+`recover_run` and `release_run` with the name, and who accepted a loss for
+`reconcile` as `accept_loss`. Not in it: what the engine
 printed.
 
 `tfbraid status` shows the transactions that hold or wait for something,

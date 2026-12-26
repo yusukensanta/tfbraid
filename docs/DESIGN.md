@@ -1232,8 +1232,10 @@ region or account, where the object need not be. So tfbraid looks itself.
     find, is not destroyed. The state keeps its entry, and the note names it.
   - The cost: which argument says where a provider looks is not known, so a local
     that only `default_tags` reads counts like one that `region` reads, and such a
-    change waits for every other one and the other way round. A local that no
-    provider block reads costs nothing.
+    change waits for every other one and the other way round. A local counts as a
+    whole: another key of the object that it holds is a change of it. Of a variable
+    only the default, the type, and `nullable` count, and of an output the value. A
+    local that no provider block reads costs nothing.
   - Limit: what the configurations do not say does not count (13.7, "What cannot be
     told"). A provider can get its endpoint or role from a resource, a data source,
     or `-var`. If each change of such a configuration took the whole state, many
@@ -1705,6 +1707,8 @@ normative schema. Its principles:
   - `state_base` and `state_kept` tie a state that was kept after a refused
     push to its transaction (13.7). They are written after the file, and
     their value is a keyed digest, in the column of the ID.
+  - `accept_loss` says who ran `tfbraid reconcile -accept-loss` for an address that the
+    transaction repairs (13.9): the address, and the actor as in the next two.
   - `recover_run` and `release_run` say who ran `tfbraid recover` and
     `tfbraid recover -release` for the transaction: no address, `actor` in the
     column of the ID key, and `kind:name`, as `-actor` said, in the column of
@@ -4359,7 +4363,8 @@ branch as it is.
   `required_providers`, not in the lock file, and not in the block.
 - *What cannot be told* counts as other settings: a value from a resource, a
   data source, or an ephemeral resource, which is in no configuration; a path
-  that needs an evaluation, a directory, or a file that is not there; `path.module`
+  that constants do not make (locals, variables with their values, and arguments are
+  followed, functions are not), a directory, or a file that is not there; `path.module`
   and its like outside the path of a function that reads a file; the function of a
   provider; a file that is not a regular one, is larger than 4 MiB, or is reached
   by a link out of the checkout, none of which is read; a `-var-file` with an
@@ -5513,9 +5518,10 @@ the new place. It finds nothing, or another object with the same ID, and the ent
 of a live object would leave the state (seen with Terraform 1.6.6 in all three
 forms). Only drift of a provider that is not built in is asked about; without drift
 this costs nothing, and a difference of representation only is believed.
-- *What is compared.* The settings as in 13.7 ("The settings of the provider"), of
-  the provider that each configuration resolves for the resource, or that the state
-  names where the configuration does not have it.
+- *What is compared.* The source of the provider and its settings as in 13.7 ("The
+  settings of the provider"), of the provider that each configuration resolves for the
+  resource, or that the state names where the configuration does not have it. Another
+  source with the same settings is another place.
 - *With which configurations.* With those that the object can have been read with
   last:
   - the commit of the newest verification that left nothing open at the address. It
@@ -5524,23 +5530,32 @@ this costs nothing, and a difference of representation only is believed.
     that kept an entry is never one: it had the new settings, and the next run would
     compare them with themselves;
   - for each transaction that ended since and wrote the address or held `*`, the base
-    commit of every attempt and what it applied (`approval_checked`). The last landed
-    commit alone does not do: it can have the new settings already.
+    commit of every attempt and what it merged into it (`approval_checked`). The last
+    landed commit alone does not do: it can have the new settings already. The tree in
+    `approval_checked` does not either: it is that of the head by itself, which can be
+    behind its base.
   - If no verification is such a one, all of them and all transactions of the history
-    that wrote the address. If the log has nothing at all, the object is believed, as
-    in the very first run, and `STATE_DRIFT` says that nothing was compared.
+    that wrote the address. If none wrote it, the object is from before the log, and the
+    base commit of the oldest transaction is asked. Only if the log has neither a run
+    nor a transaction, the object is believed, and `STATE_DRIFT` says that nothing was
+    compared.
 
-  The tree that is compared, and one that is there twice, are left out. With more than
-  10 trees for one address, nothing is known.
+  The tree that is compared is left out, and one that is there twice counts once.
 - *What a squash leaves.* A scheduled job may not have the commit of the pull request.
-  The tree that was applied is looked for by its own ID, which the merge commit can
-  have. If it is not there either, the commit that the landing recorded stands for it,
-  if that and the base give every provider the same settings; else nothing is known.
-- *If the settings are the same*, the object is believed, and step 3 goes on. If they
-  differ, or if that cannot be told, reality is asked: the object is read once more
-  with the earlier configuration, in a private workspace of its own with the snapshot
-  (`apply -refresh-only` with targets). Nothing real changes, and nothing of it is
-  committed.
+  The commit that the landing recorded then stands for what was applied, if it and the
+  base give every provider the same settings, and if the attempt had the head that
+  landed: an earlier attempt can have had another one. The same holds for a transaction
+  of a version from before `approval_checked`, if it had one attempt. Else nothing is
+  known.
+- *If the settings are the same*, the object is believed, and step 3 goes on. The files
+  of the two commits say so: modules in the repository are followed without `init`, so
+  an old commit that asks for another engine is no trouble, and nothing runs. `init`
+  runs only where the settings differ, or where a module that it brings has them.
+- *If they differ, or if that cannot be told*, reality is asked: the object is read once
+  more with the earlier configuration, in a private workspace of its own with the
+  snapshot (`apply -refresh-only` with targets), once for each different set of
+  settings. Nothing real changes, and nothing of it is committed. With more than 10
+  sets for one address, nothing is known.
 
   | With an earlier configuration | As the base branch says | What follows |
   |---|---|---|
@@ -5554,43 +5569,75 @@ this costs nothing, and a difference of representation only is believed.
   Of several earlier configurations, one that keeps the entry is enough, and the
   others are then not asked. An object that the base branch moves cannot be compared
   between the two, so it stays if the old place has it.
+- *Settings from a resource.* The old configuration is read with the state of today. If
+  its region is the output of a resource, and a change of that resource was applied, the
+  old configuration looks in the new place, too, and "gone" says nothing. So where
+  either side has settings that are not all told, the resources are listed that they
+  get values from, through locals, variables, arguments, outputs, and data sources. If
+  one of them was written since that run, by a transaction that has landed or not or by
+  a repair of the state, or drifted in this run, the entry stays. If none was, the
+  object is read as above. In a module that cannot be read (JSON syntax), any resource
+  that was written since can be one.
 - *Cannot be read* is any failure: a commit that is not there or is not of the base
   branch, a configuration that is refused or does not initialize, a pending move, an
   error of the provider. "Not found" is an answer, and an error is none. Objects are
   read by provider, so one that refuses says nothing about the others.
+- *Two names for one source.* Where a module has two local names for the source of the
+  provider in `required_providers`, the engines warn of it and then take either. Seen
+  without tfbraid: Terraform 1.17.3 found an object in 21 of 32 plans of one directory,
+  and called it deleted in the others. What such a configuration finds is not believed,
+  and the entry stays, until one of the names is gone.
 - *An earlier configuration that says nothing* has neither the resource nor settings
   for its provider, as the base of the change that brought both, or a run while the
   base branch lacked them. Such a provider is not believed (13.7), so it is passed
-  over, and what was before it is asked. If nothing is left, nothing was compared.
+  over, and what was before it is asked. If nothing is left, nothing was compared. A
+  module in JSON syntax is never taken for one that says nothing.
 - *Whose code runs there.* `init` runs for an earlier configuration, and its
   providers, and the data sources and `external` programs that the targets depend on.
   So only two kinds are used: commits in the history of the commit that is compared,
-  and what an attempt applied after its approval was checked, which has run with the
-  credentials of an apply. The checkout passes every check that one of a plan does:
+  among them the base of every attempt, and what an attempt merged into its base after
+  its approval was checked, which has run with the credentials of an apply. That it was
+  is known from the journal alone, and git cannot check it: a squash leaves the commit
+  of a pull request on no branch. Who may write the coordinator can name any commit that
+  the clone has, and have its code run in the job of reconcile (13.10). The checkout passes every check that one of a plan does:
   links, reserved names, override files with a backend, submodules, filters, Git LFS,
   modules, and the local backend after `init`. What the engine prints is in the log
   only.
 - *A kept entry is reported by every run*, a dry run included: `STATE_DRIFT`, blocking,
   with words of its own, the next action `ask_human`, and the result `needs_attention`
-  (exit code 4). Where the configuration differs as well, `CONFIG_DRIFT` says what
-  `-apply` would do. An output that reads it is not settled. It is among `drifted` and
+  (exit code 4). Where the configuration differs as well, `CONFIG_DRIFT` says that
+  `-apply` leaves it alone. An output that reads it is not settled. It is among `drifted` and
   not among `repaired`, in each run.
 - *It never counts against a transaction.* Its cause is `unknown`, for both kinds of
   difference. So however many runs report it, it is in no drift repair rate and
   cannot switch strict mode on. A scheduled job fails each time, which is meant.
 - *The ways out.* The object goes from the old place: the next run finds it in neither
   and takes the entry out by itself. The settings come back, or the resource gets a
-  provider that has them. `reconcile -apply` makes another object in the new place, or
-  changes what is there: such writes are `lossy`, and a note says that the old object
-  stays, in no state. Where the old place cannot be read, a person looks, and only
-  then takes the entry out (`state rm`). There is no option for it.
-- *The cost.* A checkout and an `init` for each earlier tree, once in a run and only
-  where something drifted, and a reading where the settings differ.
+  provider that has them. Or a person who has looked says `-accept-loss <address>`, once
+  for each: the state then follows what the base branch finds, and `-apply`, in the same
+  run or later, makes another object in the new place. An address that the run did not
+  keep ends it with an error, before anything is written. The repair of the state has an
+  event `accept_loss` with the address and `-actor` in its journal, written before the
+  objects are read; what cannot be recorded is not done.
+- *`-apply` does not touch a kept entry.* Its addresses are not among those of the
+  repair. If the plan of the repair writes there all the same, because another resource
+  depends on it, nothing is reserved, and `STATE_DRIFT` names the addresses (result
+  `blocked`).
+- *The cost.* A checkout for each earlier tree, and an `init` and a reading for each set
+  of settings that differs, only where something drifted.
 - *Limits.*
   - The old place is read with the credentials and the environment of today, `-var` and
     `-input` included. A provider that finds nothing with those of another account,
     and does not refuse, says "gone". The record of a run does not say its inputs, and
     neither does an attempt of a version from before `inputs`: they count as the same.
+  - What a data source finds is in no configuration, and nobody knows what it found
+    before. If it says the region, and says another one since, the old configuration
+    looks in the new place, and an object that is not there is taken for gone.
+  - While one entry is kept, no run is a reference for any address, for the record of a
+    run does not say which it kept: that would take a new column, and a schema version
+    that every job must have at once (13.3). Another address is then compared with an
+    older run. That costs nothing where its provider kept its settings. It is kept, too,
+    only if its provider got others since that run and the old place cannot be read.
   - Where both places have an object with one ID and the same attributes, the two are
     taken for one.
   - An object that is gone from the old place while another with its ID is in the new
@@ -5851,6 +5898,7 @@ Limits of the rates:
 | Text of a change passes for a line of tfbraid in the log | Every message of the log is written by one function (`internal/logline`). A message of tfbraid is one line that begins with `tfbraid:` or `tfbraid <command>:`. tfbraid reads all output of an engine through pipes and prints none of it as it comes: what an engine, a program that it started, or git printed reaches the log only inside an error, and every line of an error after the first is written behind a mark of its own, two spaces and a bar, which no message begins with. A name that a change chose (a file, an address, a module and its source, a provider) is an argument of a message and stays on its line: every character that is not printable is written as an escape, which covers line breaks, carriage returns, the escape sequences of a terminal, the line and paragraph separators and the next-line character of Unicode, and the controls of the direction of text; the names of files, modules, sources, and providers are quoted as well, so that it shows where they end, but for those in an error of a library that is passed on, which can bring marked lines of its own. Left: this holds for what goes through tfbraid. Code of the change that runs in the job is a process of the same user and can write to the output of the job by itself |
 | A pull request brings strict mode about, to slow down everyone else | A plan writes neither a landing nor a verification, so a pull request that is not applied has no part in it. One that is merged and never applied has none either: the transaction before it is not at fault (13.9). One that is approved, applied, and landed can cause drift, and at 100 to 199 landings in 28 days one or two such changes are enough. What it gains is fewer changes side by side, not one check less. The record names the transactions, and a person switches back (13.9) |
 | A pull request keeps strict mode from coming, or takes it away | The stored mode is in no file: nothing that is merged lifts it. `mode` and the rules of `.tfbraid/` count from the base branch (13.11), so a change to them counts after its merge: one that is merged can take `mode: strict` out of the file, or give a type a rule and so end that its changes run one at a time. Review `.tfbraid/` like the workflows. Left: many small changes that land make the rate smaller; a pull request whose applied commit is gone from the clone is not at fault for what it left (13.9); drift that shows as `outside`, as through a second address of one object, is in no rate (13.9); and the code of an approved commit runs with the credentials of the apply, which may write the registry |
+| A scheduled run of reconcile runs the code of a commit that nobody approved | Reconcile reads an object that it does not find with the configuration that it was made with (13.9). It takes commits from the history of the base branch, and what the journal says was applied to one of them. Who may write the coordinator can add an event that names another commit, such as one of a fork that the clone has: its providers and programs then run in that job, which may read every resource and write the state. That is no more than an apply gives who may write the coordinator and start one, but it needs no apply: give that right to the role of the applies alone |
 | Who switched strict mode off is not who the record says | The name and the kind of an actor are what the command was given. The record is evidence against mistakes. Who may switch is who may write the coordinator: give that right to the role of the applies and to people who may decide this, and to no job that plans |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | A name that is not who it says | The actor of a transaction, and of a recovery, is what `-actor` or the environment of the job said. It is a record for people, and nothing is allowed or refused by it. Who may do what is decided by the roles of the store and of the backend; what was approved is in `approval_checked`. Left: tfbraid authenticates nobody |
@@ -6011,8 +6059,8 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
   can itself be a secret value.
   - In the journal the value of the ID is printed only for the types whose
     value tfbraid made: `journal_begun`, `journal_complete`, and
-    `journal_settled` (an epoch or a count), `approval_checked`, `recover_run`
-    and `release_run` (who ran the command), and the keyed
+    `journal_settled` (an epoch or a count), `approval_checked`, `recover_run`,
+    `release_run`, and `accept_loss` (who ran the command), and the keyed
     digests of `write_planned`, `state_base`, and `state_kept`. For every other
     type, those of the engine and any that this version does not know, the
     value is left out: in JSON `id_value` is absent and `id_withheld` is true,

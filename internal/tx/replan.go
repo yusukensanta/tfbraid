@@ -62,11 +62,6 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 	logf := pl.opt.logf
 	final := filepath.Join(pl.tmp, "final.plan")
 	targets, own := pl.rebound, pl.rebound // of the rounds so far
-	if len(pl.opt.away) > 0 {
-		// The state still has the entry, so no plan without refresh shows that
-		// there is something to repair.
-		targets = union(targets, filter(pl.opt.away, func(a string) bool { return slices.Contains(pl.opt.repair, a) }))
-	}
 	in.Rebound = pl.rebound
 	for round := 1; ; round++ {
 		if in.Delta, err = discover.Diff(*in); err != nil {
@@ -116,7 +111,7 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 				appeared = append(appeared, address)
 			case form(address):
 				same = append(same, address)
-			case slices.Contains(pl.rebound, address), slices.Contains(pl.opt.away, address):
+			case slices.Contains(pl.rebound, address):
 				elsewhere = append(elsewhere, address)
 			default:
 				changed = append(changed, address)
