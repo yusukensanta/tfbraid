@@ -2140,6 +2140,8 @@ rules:
   - type: aws_alb
     same_as: aws_lb              # another name for the same objects
     natural_key: [name]
+  - type: aws_ecs_cluster        # referred to by its name or by its ARN
+    arn_name: "arn:*:ecs:*:*:cluster/{name}"
 ```
 
 Every write claims the object itself in mode `w`, whatever the policy says. A
@@ -2149,6 +2151,7 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 |---|---|
 | `type` | The resource type. There is one rule per type |
 | `same_as` | Another type whose objects the objects of this type are: `aws_alb` is `aws_lb` under an older name. The keys of such an object are made under the type that the field names (13.5) |
+| `arn_name` | Where the ARN of an object of the type has the name that others can refer to it by, as in `"arn:*:ecs:*:*:cluster/{name}"`. A value that names such an object is then claimed under the name as well, whichever form it has ("One object, two forms", below) |
 | `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2) |
 | `natural_key` | The attributes that name an object before it exists. Two creates with equal values for all of them collide |
 | `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
@@ -2218,6 +2221,56 @@ does not meet a change under the other. With it the kind has one name:
 Like `import_id`, the field is optional and leaves the version at 1: an older
 tfbraid refuses a file that has it. A file without it means what it meant.
 
+**One object, two forms.** Some APIs take the name of an object or its ARN: a
+Lambda function, a KMS key, an ECS cluster, a secret. Two changes that name one
+function in two forms would have two keys. So the rule of the type that is
+referred to says with `arn_name` how to read its ARN, and nothing is said in the
+rules of the types that refer to it.
+- *The pattern* has a fixed form: `arn:*:<service>:*:*:<kind>/{name}`, with a
+  colon or a slash behind the kind, and at the end, in brackets, one part that a
+  value can have behind the name: `[:*]` for the version or alias of a function,
+  `[-??????]` for the six characters at the end of the ARN of a secret. Anything
+  else is refused when the policy is read. It is no regular expression, and
+  reading a value takes time in proportion to its length.
+- *Keys are only added.* Every key that is made without the field is made with
+  it, in the same mode. A value of which there is only one form has no further
+  key. A test holds this against the keys that v0.3.3 made for the changes of
+  `e2e/predicted`, for every type.
+- *Which attributes.* Those that the rule of a type touches alone with the type
+  that has the field, and the `id` and `arn` of the type itself. An attribute
+  has one meaning, so it is read in this way wherever the rule names it, in a
+  domain and in the natural key too.
+- *The object* that a value names is claimed by the value, by the ARN without
+  the part behind the name, and by the name, all in the mode of the entry.
+- *A place* that values name together, or that one value names under the type
+  of a place, such as the one URL of a function, is claimed in the same forms.
+  There the claim by the name is `c` where the value is an ARN with region and
+  account, and `w` where it is a name. A name meets both, since it does not
+  tell region and account, and two ARNs of two regions do not meet each other.
+  It is right only as long as everybody claims the place in mode `w`. If a rule
+  touches it in another mode, all claims keep the mode of their entry.
+- *Where the value does not tell which of two names it has*, because a name can
+  end like the part behind it, both are claimed.
+- *A value that is no name and no ARN that the pattern fits*, such as an ARN in
+  which fields are missing, does not tell which object it names, and the change
+  takes the whole state. The ARN of something else, of another service or
+  another kind, is what it was: one key.
+
+What this costs: for an object, the name in an ARN is claimed in the mode of the
+entry, so a change of an ECS cluster and a change of a service in a cluster of
+the same name in another region wait for each other. It cannot be told apart by
+the mode: two children that have the name must run together in `c`, and one of
+them must meet a `w` by ARN, and then so does the `c` by another ARN. The region
+in the key would tell it. It is not there because a name has no region, and a
+provider before version 6 has none in its resources, so that some claims would
+have it and some not, and miss each other. The reason of such a claim says that
+it is made by the name.
+
+A transaction that an older version reserved keeps its keys. A new claim by ARN
+meets an old one by the name; an old one by ARN does not meet a new one by the
+name, as before, until that transaction has ended. A rule of the repository for
+a type with the field replaces it as a whole and has to say it again.
+
 How an entry becomes a key is in 13.5. Two things follow from it for whoever
 writes rules. `attributes` with one path means the same as `attribute`. And
 with several paths their names are part of the key, so every rule that touches
@@ -2273,8 +2326,9 @@ The file is read strictly. An unknown field, a field written twice, a second
 rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
 and a `version` other than 1 are errors that name the line and the rule, and
 the command stops. So are a `same_as` that names the type of its own rule or
-a type that has `same_as` in the same file, and an `import_id` that cannot be
-read as a template:
+a type that has `same_as` in the same file, an `arn_name` that has not the form
+above or stands beside `same_as`, and an `import_id` that
+cannot be read as a template:
 one that is empty or names no attribute, an empty placeholder, something
 other than an attribute path between the braces, a brace that is not closed
 or closes nothing, a dollar sign before a brace, as the configuration
@@ -2327,6 +2381,9 @@ command.
 | a domain: an entry of `touches` with `attributes` | the values at the paths | `name=value` for each path, joined by commas in the order of the rule, under the type `as` | of the entry |
 | the natural key | the values at the paths of `natural_key` | the same form, under the type of the resource | `w` |
 
+Where a value names an object of a type with an `arn_name`, more keys of the
+same form are made with the name in it ("One object, two forms", 13.4).
+
 Each is made from the values before the change and from those after it, so a
 write that moves from one parent to another claims both. Only writes get keys
 here; what a plan reads is layer 2.
@@ -2373,6 +2430,8 @@ reason that names the address and the attribute, never a value:
   elements are claimed all the same.
 - The planned object does not fit the path of a rule (13.4), or the plan does
   not name the provider of the resource.
+- The value names an object of a type with an `arn_name`, and is neither a name
+  nor an ARN that can be read (13.4).
 - The rule of the type, or of a type that it touches, has a `same_as` that
   leads to a type with a `same_as` of its own (13.4).
 

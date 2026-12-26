@@ -358,7 +358,7 @@ an entry is a domain, so two new volumes under one parent wait.
 | `aws_dynamodb_table` |  | `name` | stores data |
 | `aws_db_instance` |  | `identifier` | stores data; one-way: `allocated_storage`, `engine_version` |
 | `aws_rds_cluster` |  | `cluster_identifier` | stores data; one-way: `allocated_storage`, `engine_version` |
-| `aws_db_snapshot` |  | `db_snapshot_identifier` | stores data |
+| `aws_db_snapshot` | `aws_db_instance` c by `db_instance_identifier` | `db_snapshot_identifier` | stores data |
 | `aws_db_cluster_snapshot` | `aws_rds_cluster` c by `db_cluster_identifier` | `db_cluster_snapshot_identifier` | stores data |
 | `aws_docdb_cluster` |  | `cluster_identifier` | stores data |
 | `aws_neptune_cluster` |  | `cluster_identifier` | stores data |
@@ -498,7 +498,7 @@ group has one data protection policy.
 | `aws_cloudwatch_log_stream` | `aws_cloudwatch_log_group` c by `log_group_name` | `log_group_name`, `name` |  |
 | `aws_cloudwatch_log_data_protection_policy` | `aws_cloudwatch_log_group` w by `log_group_name` |  |  |
 
-## ECS services
+## ECS clusters
 
 "Service names must be unique within a cluster." A service that leaves out
 `cluster` runs in the cluster `default`, which its plan does not name, so its
@@ -507,6 +507,41 @@ creation takes the whole state.
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
 | `aws_ecs_service` | `aws_ecs_cluster` c by `cluster` | `cluster`, `name` |  |
+| `aws_ecs_cluster_capacity_providers` | `aws_ecs_cluster` w by `cluster_name` |  |  |
+
+`PutClusterCapacityProviders` writes the whole list of a cluster, which has one,
+so a change of the list and a change of a service in the cluster wait for each
+other.
+
+## One object, two forms
+
+Some objects are named by their name in one place and by their ARN in another.
+For these types the rule says where the ARN has the name (`arn_name`,
+[DESIGN.md 13.4](DESIGN.md#134-shared-resource-classification)), and what
+refers to the object claims it by the name as well, whichever form the
+configuration has. Which parameters take which form is from the service models
+of AWS (botocore 1.45.8).
+
+| Type | Where the ARN has the name |
+|---|---|
+| `aws_lambda_function` | `arn:*:lambda:*:*:function:{name}[:*]` |
+| `aws_kms_key` | `arn:*:kms:*:*:key/{name}` |
+| `aws_ecs_cluster` | `arn:*:ecs:*:*:cluster/{name}` |
+| `aws_secretsmanager_secret` | `arn:*:secretsmanager:*:*:secret:{name}[-??????]` |
+| `aws_db_instance` | `arn:*:rds:*:*:db:{name}` |
+
+- The name of a KMS key is its key ID. That of a DB instance is its identifier:
+  its `id` is another one that AWS makes.
+- Behind the name of a function can be a version or an alias. It belongs to the
+  function, and is left out.
+- The ARN of a secret ends with six characters that AWS makes, and the API takes
+  one without them. A name can end like that, too, so both readings are claimed.
+- A name does not tell the account or the Region. Two objects of one name in two
+  Regions therefore wait for each other in some cases:
+  [usage.md](usage.md#one-name-in-two-regions) says in which.
+- A value that is neither a name nor such an ARN makes the change take the whole
+  state. The ARN of something else, such as a runtime of Lambda in
+  `aws_lambda_resource_policy`, claims what it did.
 
 ## Import IDs
 
@@ -652,12 +687,6 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   `aws_security_group`, and none for `route_table_ids` of `aws_vpc_endpoint`: a
   gateway endpoint adds a route to each of these tables, and an entry would make
   every creation of an interface endpoint, which has none, take the whole state.
-- **Parents that go by another name.** `cluster_name` of
-  `aws_ecs_cluster_capacity_providers`, `cluster` of an ECS service that holds
-  the name and not the ARN, and `db_instance_identifier` of `aws_db_snapshot`:
-  the `id` and the ARN of the parent are something else, so the claim does not
-  meet a change of the parent. A reference in the configuration is found all the
-  same (DESIGN.md 13.1).
 - **What a call says in passing.** An interface endpoint and a load balancer get
   a network interface in each of their subnets, and claim none of them: see "What
   lives in a subnet" below. `aws_elasticache_cluster` can join a replication
@@ -691,17 +720,10 @@ a place where tfbraid blocks more than is needed, or keeps the default.
 - **Ranges.** Two subnets with overlapping CIDR blocks do not collide; AWS
   refuses the second.
 - **Names written in two ways.** A record `www` and a record `www.example.com`
-  in one zone are two domains to tfbraid. The same holds for a parent. A change
-  of the parent claims its ID and its ARN and meets a child that names it by
-  either, but **two children that name one parent in two forms do not meet each
-  other**: two `aws_lambda_function_event_invoke_config` of one function, one by
-  its name and one by its ARN, of which the later overwrites the earlier without
-  an error; two `aws_kms_key_policy`, by key ID and by ARN; two services of one
-  name in an ECS cluster, by the name and by the ARN of the cluster; two
-  policies of a secret, by its name and by its ARN. An ECS cluster or a secret by
-  its name does not even meet a change of the parent, and neither does a function
-  by the ARN of a version or an alias. Name a parent in one form in the whole
-  repository, best by a reference to its `id`: `aws_kms_key.main.id`.
+  in one zone are two domains to tfbraid. A name and an ARN are one object for
+  the types under [One object, two forms](#one-object-two-forms), and for no
+  other: the `bucket` of an `aws_s3_object` can be the ARN of an access point,
+  which does not name the bucket, and does not meet a change of it.
 - **Group memberships as pairs.** `aws_iam_user_group_membership` adds a user
   to several groups; the format has no domain of one value and each element of
   a list.

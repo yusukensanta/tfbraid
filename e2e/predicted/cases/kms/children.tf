@@ -27,3 +27,10 @@ resource "aws_kms_replica_key" "a" {
   description             = "v${var.v}"
   deletion_window_in_days = 7
 }
+# The same key by its ARN.
+resource "aws_kms_grant" "by_arn" {
+  key_id            = aws_kms_key.a.arn
+  grantee_principal = aws_iam_role.a.arn
+  operations        = ["Encrypt"]
+  name              = "kms-by-arn"
+}

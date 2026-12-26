@@ -633,6 +633,19 @@ Write it only for a type whose create makes a new object. A type that takes
 over an object which exists, as the `aws_default_` types do, needs more:
 [policy-aws.md](policy-aws.md) says what the built-in rules do for those.
 
+Where an object can be named by its name or by its ARN, the rule of its type says
+where the ARN has the name, and both forms then claim one object:
+
+```yaml
+  - type: aws_ecs_cluster
+    arn_name: "arn:*:ecs:*:*:cluster/{name}"
+```
+
+The built-in rules do that for Lambda functions, KMS keys, ECS clusters, secrets,
+and DB instances. If you have a rule of your own for one of these types, it
+replaces the built-in one as a whole: add the line, which
+[policy-aws.md](policy-aws.md#one-object-two-forms) has.
+
 The claims show in the footprint of the JSON report as keys that begin with
 `real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,
 and the ID or name. The type is the one that `same_as` names, if the rule of
@@ -690,7 +703,9 @@ When a rule names a value that the plan cannot give, the change takes the
 whole state for itself, and the reason is on the key `*` of the footprint. That
 happens when the value is sensitive, when the type has no such attribute, and
 when the value is not known before the apply, unless it comes only from
-resources that the same pull request creates or replaces. A rule that names
+resources that the same pull request creates or replaces. It also happens when
+the value should name an object of a type with an `arn_name`, and is neither a
+name nor a complete ARN. A rule that names
 an attribute which is often computed makes many changes exclusive: name the
 attributes that the configuration sets.
 
@@ -946,6 +961,7 @@ provider.
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
 | 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed, or split off the addresses that the finding lists; it also names the key |
+| 3, `REAL_RESOURCE`, and the two objects are in different regions or accounts | the key is made of a name, which does not tell the region | wait until the other has landed: see [One name in two regions](#one-name-in-two-regions) |
 | 3, `REAL_RESOURCE` with a key that ends in `/*` | strict mode is on, or was when the other change was reserved, and the two write resources of one type that has no rule | wait until the other has landed, or give the type a rule: see [Strict mode](#strict-mode) |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 3, `STALE_BASE`, next action `fetch` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
@@ -1328,6 +1344,34 @@ state changes when a transaction is applied.
   resource up to date, which it does not do while a transaction holds it, or
   until a change writes the resource; until then each plan that depends on it
   is made twice. Only null against an empty list or map counts as this.
+
+### One name in two regions
+
+Why does a change of the ECS cluster `main` in one region wait for a change of a
+service in the cluster `main` of another? Because a configuration can name a
+cluster by its name or by its ARN, and the name does not tell the region or the
+account. tfbraid claims such an object by the ARN and by the name in it, so that
+both ways of writing it meet, and then objects that have only the name in common
+meet as well. The reason of the claim in the footprint says "by the name in its
+ARN". It holds for Lambda functions, ECS clusters, secrets, DB instances, and
+KMS keys, where only a key and its replica in another region have one ID.
+
+These wait for each other, if the names are equal:
+
+- a change of the object itself and a change of something that belongs to the
+  other one, such as its service, permission, or snapshot;
+- two changes of which each takes the whole object for itself, such as a new
+  version of each of two secrets;
+- whatever names its object by the name alone, and the same thing of the other
+  object, such as two services `web` in clusters named `main`.
+
+Two such things that both name their object by its ARN do not wait: a service
+`web` in the cluster `main` of each region, with `cluster = aws_ecs_cluster.x.arn`,
+can be changed side by side.
+
+Nothing is wrong when it happens: wait until the other change has landed. If it
+happens often, name the parent by its ARN, or give the objects different names
+in each region.
 
 ### Provisioners and external programs
 

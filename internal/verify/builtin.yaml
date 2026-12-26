@@ -52,6 +52,12 @@
 #   or an ARN with the account in it, has no import ID, and a line
 #   "# no import_id:" with the reason in its place.
 #
+# - `arn_name` is written for a type that others refer to by its name in one
+#   place and by its ARN in another. It says where the ARN has the name, and
+#   both forms then give one key. The API reference of AWS says for each
+#   parameter which forms it takes; it was read in the service models that AWS
+#   publishes (botocore 1.45.8).
+#
 # - The attribute of a parent is one that the configuration must set, or that
 #   is empty when it does not. An attribute that the provider fills in when it
 #   is left out (the VPC of a security group) gets no entry: its value would
@@ -202,6 +208,7 @@ rules:
   # is created again is another key: what the old one encrypted stays
   # unreadable. So the classes are those of a type that stores data.
   - type: aws_kms_key
+    arn_name: "arn:*:kms:*:*:key/{name}" # the "name" is the key ID
     stores_data: true
   # Another name: KMS has one kind of key. CreateKey makes the external one,
   # with other key material, and ReplicateKey the replicas, and every other
@@ -223,8 +230,8 @@ rules:
     stores_data: true
     touches:
       - { attribute: primary_key_arn, as: aws_kms_key, mode: c }
-  # `target_key_id` and `key_id` hold the ID or the ARN of the key, and either
-  # meets a change of the key, which claims both. Aliases and grants are calls of their own. The key
+  # `target_key_id` and `key_id` hold the ID or the ARN of the key: see
+  # `arn_name` above. Aliases and grants are calls of their own. The key
   # policy is one document of the key, which aws_kms_key writes as well.
   - type: aws_kms_alias
     natural_key: [name]
@@ -653,8 +660,12 @@ rules:
     natural_key: [name]
     import_id: "{name}@{region}"
     stores_data: true
+  #
+  # The `id` of a DB instance is one that AWS makes. What refers to the
+  # instance has its identifier, which only the ARN tells.
   - type: aws_db_instance
     natural_key: [identifier]
+    arn_name: "arn:*:rds:*:*:db:{name}"
     import_id: "{identifier}@{region}"
     stores_data: true
     one_way: [allocated_storage, engine_version]
@@ -667,6 +678,8 @@ rules:
     natural_key: [db_snapshot_identifier]
     import_id: "{db_snapshot_identifier}@{region}"
     stores_data: true
+    touches:
+      - { attribute: db_instance_identifier, as: aws_db_instance, mode: c }
   - type: aws_db_cluster_snapshot
     natural_key: [db_cluster_snapshot_identifier]
     import_id: "{db_cluster_snapshot_identifier}@{region}"
@@ -765,6 +778,9 @@ rules:
   - type: aws_secretsmanager_secret
     natural_key: [name]
     # no import_id: imported by its ARN, a part of which AWS makes
+    # The ARN ends with a hyphen and six characters that AWS makes, and the
+    # API takes an ARN without them. A name can end like that as well.
+    arn_name: "arn:*:secretsmanager:*:*:secret:{name}[-??????]"
     stores_data: true
   # Messages and records that were not read yet.
   - type: aws_kinesis_stream
@@ -825,9 +841,13 @@ rules:
   # transactions must not both plan to create the name.
   - type: aws_lambda_function
     natural_key: [function_name]
+    # Behind the name can be a version or an alias, which belongs to the
+    # function.
+    arn_name: "arn:*:lambda:*:*:function:{name}[:*]"
     import_id: "{function_name}@{region}"
   - type: aws_ecs_cluster
     natural_key: [name]
+    arn_name: "arn:*:ecs:*:*:cluster/{name}"
     import_id: "{name}@{region}"
   - type: aws_autoscaling_group
     natural_key: [name]
@@ -924,11 +944,11 @@ rules:
       - { attribute: secret_id, as: aws_secretsmanager_secret, mode: w }
 
   # ---- Parts of a Lambda function ----------------------------------------
-  # `function_name` holds the name or the ARN, and either meets a change of
-  # the function, which claims both. Two parts that name one function in two
-  # forms do not meet each other in a domain. Each part is a call of its own and leaves the others alone. The
-  # qualifier is left out of the domains, because it may be empty: what
-  # belongs to two aliases of one function waits, which is more than needed.
+  # `function_name` holds the name or the ARN, with or without a version or an
+  # alias: see `arn_name` of the function. Each part is a call of its own and
+  # leaves the others alone. The qualifier is left out of the domains, because
+  # it may be empty: what belongs to two aliases of one function waits, which
+  # is more than needed.
   - type: aws_lambda_permission
     natural_key: [function_name, statement_id]
     # no import_id: imported by another ID if it has a qualifier, which a template cannot leave out
@@ -989,7 +1009,7 @@ rules:
 
   # ---- ECS ---------------------------------------------------------------
   # The name of a service is unique in its cluster. `cluster` holds the ARN,
-  # which is the `id` of the cluster, or the name, which meets nothing here.
+  # which is the `id` of the cluster, or the name: see `arn_name` of it.
   # Left out, it is the cluster "default", which the plan does not tell: such
   # a create takes the whole state.
   - type: aws_ecs_service
@@ -997,3 +1017,8 @@ rules:
     # no import_id: imported by the name of the cluster, and `cluster` can hold its ARN
     touches:
       - { attribute: cluster, as: aws_ecs_cluster, mode: c }
+  # Writes the whole list of the cluster, which has one
+  # (PutClusterCapacityProviders).
+  - type: aws_ecs_cluster_capacity_providers
+    touches:
+      - { attribute: cluster_name, as: aws_ecs_cluster, mode: w }

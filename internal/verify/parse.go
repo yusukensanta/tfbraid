@@ -50,7 +50,7 @@ func Parse(data []byte) (*Policy, error) {
 	if err := checkVersion(root, top["version"]); err != nil {
 		return nil, err
 	}
-	p := &Policy{rules: map[string]Rule{}}
+	p := &Policy{rules: map[string]Rule{}, arns: map[string]arnPattern{}}
 	if top["rules"] == nil {
 		return p, nil
 	}
@@ -71,6 +71,9 @@ func Parse(data []byte) (*Policy, error) {
 		}
 		lines[r.Type], labels[r.Type] = n.Line, at
 		p.rules[r.Type] = r
+		if r.ARNName != "" {
+			p.arns[r.Type], _ = parseARNName(r.ARNName) // parseRule has checked it
+		}
 	}
 	// Once every rule is read: `same_as` names the one type under which the
 	// keys are made. A chain would need a rule about which end counts, and
@@ -131,7 +134,7 @@ func shown(name string) errtext.Text {
 
 func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 	var r Rule
-	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as")
+	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name")
 	if err != nil {
 		return r, err
 	}
@@ -188,6 +191,17 @@ func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 		}
 		if _, err := template(r.ImportID); err != nil {
 			return r, fail(v, at.Then(errtext.Own(": import_id")), "%w", err)
+		}
+	}
+	if v := f["arn_name"]; v != nil {
+		if r.ARNName, err = str(v, at.Then(errtext.Own(": arn_name"))); err != nil {
+			return r, err
+		}
+		if r.SameAs != "" {
+			return r, fail(v, at.Then(errtext.Own(": arn_name")), "stands beside same_as; write it in the rule of the type that same_as names")
+		}
+		if _, err := parseARNName(r.ARNName); err != nil {
+			return r, fail(v, at.Then(errtext.Own(": arn_name")), "%w", err)
 		}
 	}
 	return r, nil

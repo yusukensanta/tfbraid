@@ -148,13 +148,13 @@ func (p *Policy) derive(c Change) keys {
 		}
 		for _, t := range rule.Touches {
 			if len(t.Attributes) == 1 {
-				k.parent(s, t)
+				k.parent(s, rule, t)
 			} else {
-				k.domain(s, t.Attributes, t.As, t.Mode, false, strings.Join(t.Attributes, ", ")+" of "+c.Address)
+				k.domain(s, rule, t.Attributes, t.As, t.Mode, false, strings.Join(t.Attributes, ", ")+" of "+c.Address)
 			}
 		}
 		if len(rule.NaturalKey) > 0 {
-			k.domain(s, rule.NaturalKey, c.Type, Self, true, "natural key of "+c.Address)
+			k.domain(s, rule, rule.NaturalKey, c.Type, Self, true, "natural key of "+c.Address)
 		}
 	}
 	return k
@@ -220,6 +220,52 @@ func (k *keys) add(typ, id string, mode footprint.Mode, reason string) {
 	k.claims = append(k.claims, claim)
 }
 
+// byName is the end of the reason of a claim that is made of the name in an
+// ARN. The key has the name alone, so it is also that of another object.
+const byName = ", by the name in its ARN; an object of that name in another account or region has the same key"
+
+// object claims the object that a value names under the type typ: by the
+// value as it stands, and, where the rule of that type says how its ARN has
+// the name (`arn_name`), by the name as well. So whoever has the name meets
+// whoever has the ARN. All of these claims have the mode of the entry: one of
+// two changes that meet here can be c on both sides, which no weaker claim
+// for one of them would tell from w.
+func (k *keys) object(typ, attribute, id string, mode footprint.Mode) {
+	reason := attribute + " of " + k.change.Address
+	k.add(typ, id, mode, reason)
+	pattern, ok := k.policy.arnName(typ)
+	if !ok {
+		return
+	}
+	r, err := pattern.read(id)
+	if err != nil {
+		k.fail(attribute, whyForm)
+		return
+	}
+	for _, arn := range r.arns {
+		k.add(typ, arn, mode, reason)
+	}
+	for _, name := range r.names {
+		if name != id {
+			k.add(typ, name, mode, reason+byName)
+		}
+	}
+}
+
+// refersTo returns the pattern for the values of an attribute of a rule: that
+// of the object which the rule touches by this attribute alone. It holds for
+// every entry with the attribute, since a value has one meaning.
+func (k *keys) refersTo(rule Rule, attribute string) (pattern arnPattern, ok bool) {
+	for _, t := range rule.Touches {
+		if len(t.Attributes) == 1 && t.Attributes[0] == attribute {
+			if pattern, ok = k.policy.arnName(t.As); ok {
+				return pattern, true
+			}
+		}
+	}
+	return pattern, false
+}
+
 func (k *keys) fail(attribute, why string) {
 	if k.exclusive == "" {
 		k.exclusive = fmt.Sprintf("%s: %s %s", k.change.Address, attribute, why)
@@ -238,6 +284,7 @@ const (
 	whyUnknown   = "is not known before the apply, so the plan does not tell which real object it names"
 	whyAbsent    = "is named by the policy, and the planned object does not fit that path"
 	whyShape     = "is named by the policy and is neither a value nor a list of values"
+	whyForm      = "is neither a name nor an ARN that the policy can read (arn_name), so the plan does not tell which real object it names"
 	whyNotOne    = "is named by the policy with other attributes and is not a single value"
 )
 
@@ -251,14 +298,14 @@ func (k *keys) own(s side, attribute string) {
 		k.fail(attribute, whySensitive)
 	case isKnown:
 		if id, ok := text(v.value); ok && id != "" {
-			k.add(k.change.Type, id, Self, attribute+" of "+k.change.Address)
+			k.object(k.change.Type, attribute, id, Self)
 		}
 	}
 }
 
 // parent claims the objects that one attribute names: one for a value, one
 // for each element of a list or set.
-func (k *keys) parent(s side, t Touch) {
+func (k *keys) parent(s side, rule Rule, t Touch) {
 	attribute := t.Attributes[0]
 	v := s.look(attribute)
 	switch v.state {
@@ -293,7 +340,13 @@ func (k *keys) parent(s side, t Touch) {
 			return
 		}
 		if id != "" {
-			k.add(t.As, id, t.Mode, attribute+" of "+k.change.Address)
+			if pattern, ok := k.policy.arnName(t.As); !ok {
+				if pattern, ok = k.refersTo(rule, attribute); ok {
+					k.place(t.Attributes, t.As, t.Mode, []string{id}, []*arnPattern{&pattern}, func(parts []string) string { return parts[0] }, attribute+" of "+k.change.Address)
+					continue
+				}
+			}
+			k.object(t.As, attribute, id, t.Mode)
 		}
 	}
 	if unknown {
@@ -320,7 +373,7 @@ func (k *keys) unknown(attribute string) {
 // provider makes up (as with name_prefix): it is new, nobody else can ask for
 // it, and no key is needed. For a parent this does not hold: what a provider
 // fills in there can be an object that exists, such as the default network.
-func (k *keys) domain(s side, attributes []string, typ string, mode footprint.Mode, natural bool, reason string) {
+func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode footprint.Mode, natural bool, reason string) {
 	found := make([]looked, len(attributes))
 	absent := false
 	for i, attribute := range attributes {
@@ -334,7 +387,11 @@ func (k *keys) domain(s side, attributes []string, typ string, mode footprint.Mo
 		return
 	}
 	parts := make([]string, len(attributes))
+	patterns := make([]*arnPattern, len(attributes))
 	for i, attribute := range attributes {
+		if pattern, ok := k.refersTo(rule, attribute); ok {
+			patterns[i] = &pattern
+		}
 		switch found[i].state {
 		case isNull:
 			return
@@ -347,7 +404,7 @@ func (k *keys) domain(s side, attributes []string, typ string, mode footprint.Mo
 			if value == "" {
 				return
 			}
-			parts[i] = attribute + "=" + encode(value)
+			parts[i] = value
 		}
 	}
 	// Every part has a value. Those that cannot be used decide now.
@@ -367,8 +424,91 @@ func (k *keys) domain(s side, attributes []string, typ string, mode footprint.Mo
 		}
 	}
 	if !unknown {
-		k.add(typ, strings.Join(parts, ","), mode, reason)
+		k.place(attributes, typ, mode, parts, patterns, func(parts []string) string {
+			var b strings.Builder
+			for i, part := range parts {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				b.WriteString(attributes[i] + "=" + encode(part))
+			}
+			return b.String()
+		}, reason)
 	}
+}
+
+// place claims what values name together under typ, or one value that names a
+// place and no parent. patterns has, for a value that refers to an object with
+// an `arn_name`, the pattern, and nil for the others; join makes the ID.
+//
+// The place is claimed by the values as they stand, and by the names in them.
+// Whoever claims a place excludes everybody else there, so the claim by name
+// can be weaker for two whole ARNs than for a name: it meets every claim that
+// was made from a name alone, which does not tell the account and the region,
+// and not the claim from an ARN of another account or region.
+func (k *keys) place(attributes []string, typ string, mode footprint.Mode, values []string, patterns []*arnPattern, join func([]string) string, reason string) {
+	same, named := [][]string{nil}, [][]string{nil}
+	refers, whole := false, true
+	for i, value := range values {
+		r := reading{names: []string{value}, whole: true}
+		if patterns[i] != nil {
+			var err error
+			if r, err = patterns[i].read(value); err != nil {
+				k.fail(attributes[i], whyForm)
+				return
+			}
+			if r.names == nil {
+				r.names = []string{value} // it refers to something else
+			} else {
+				refers, whole = true, whole && r.whole
+			}
+		}
+		same, named = times(same, append([]string{value}, r.arns...)), times(named, r.names)
+	}
+	have := map[string]bool{}
+	for _, parts := range same {
+		have[join(parts)] = true
+		k.add(typ, join(parts), mode, reason)
+	}
+	if !refers {
+		return
+	}
+	if whole && mode == footprint.Write && k.policy.onlyWritten(typ, attributes) {
+		mode = footprint.Change
+	}
+	for _, parts := range named {
+		if id := join(parts); !have[id] {
+			k.add(typ, id, mode, reason+byName)
+		}
+	}
+}
+
+// times returns every row with each of the values behind it.
+func times(rows [][]string, values []string) [][]string {
+	var out [][]string
+	for _, row := range rows {
+		for _, v := range values {
+			out = append(out, append(slices.Clone(row), v))
+		}
+	}
+	return out
+}
+
+// onlyWritten reports whether every rule that claims a place of this form
+// under a type does so in mode w.
+func (p *Policy) onlyWritten(typ string, attributes []string) bool {
+	kind, _ := p.Kind(typ)
+	for _, rule := range p.rules {
+		for _, t := range rule.Touches {
+			if as, _ := p.Kind(t.As); as != kind || t.Mode == footprint.Write {
+				continue
+			}
+			if len(attributes) == 1 && len(t.Attributes) == 1 || slices.Equal(attributes, t.Attributes) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // encode makes a value safe as one part of a joined ID: the characters that

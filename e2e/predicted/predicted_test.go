@@ -236,7 +236,7 @@ func applyOf(typ string, after map[string]any, before []object, calls ...call) a
 
 func TestMisses(t *testing.T) {
 	table := object{Address: "aws_route_table.t", Type: "aws_route_table", Values: map[string]any{"id": "rtb-1", "arn": "arn:rtb-1", "vpc_id": "vpc-1"}}
-	key := object{Address: "aws_kms_external_key.k", Type: "aws_kms_external_key", Values: map[string]any{"id": "k-1", "arn": "arn:k-1", "key_id": "k-1"}}
+	key := object{Address: "aws_kms_external_key.k", Type: "aws_kms_external_key", Values: map[string]any{"id": "k-1", "arn": "arn:aws:kms:us-east-1:123456789012:key/k-1", "key_id": "k-1"}}
 	route := map[string]any{"route_table_id": "rtb-1", "destination_cidr_block": "192.0.2.0/24", "destination_ipv6_cidr_block": nil, "destination_prefix_list_id": nil}
 	alias := map[string]any{"name": "alias/a", "target_key_id": "k-1"}
 	aliasCall := call{origin{"KMS/CreateAlias", "aws_kms_alias"}, &request{Type: "application/x-amz-json-1.1", Body: []byte(`{"AliasName":"alias/a","TargetKeyId":"k-1"}`)}}

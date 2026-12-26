@@ -669,6 +669,11 @@ func TestBuiltinAWSDocumented(t *testing.T) {
 		inSection[line] = true
 	}
 	for _, typ := range policy.Types() {
+		if rule, _ := policy.Rule(typ); rule.ARNName != "" && !lines[fmt.Sprintf("| `%s` | `%s` |", typ, rule.ARNName)] {
+			t.Errorf("docs/policy-aws.md has no row under \"One object, two forms\" for %s and %s", typ, rule.ARNName)
+		}
+	}
+	for _, typ := range policy.Types() {
 		rule, _ := policy.Rule(typ)
 		switch {
 		case slices.Contains(importIDPending, typ):
