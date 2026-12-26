@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
 // The tests in this file are about issue 121: the state has an object of a
@@ -584,5 +586,131 @@ func TestLandWhereTheProviderIsNotInstalled(t *testing.T) {
 	f.land(LandOptions{TxID: id})
 	if got := f.state(); !strings.Contains(got, "both=d1+e0") {
 		t.Errorf("state: %s", got)
+	}
+}
+
+const stubEU = "provider \"stub\" {\n  alias  = \"eu\"\n  region = \"eu\"\n}\n"
+
+// Where a resource has its provider from: the engine's answer is that there
+// are settings in each of these, and there are none once the region is gone.
+func TestProviderSettings(t *testing.T) {
+	bin := os.Getenv("TFBRAID_TEST_ENGINE")
+	if bin == "" {
+		t.Skip("TFBRAID_TEST_ENGINE is not set")
+	}
+	newPlugin(t)
+	for _, s := range []struct {
+		name, addr string
+		files      map[string]string
+	}{
+		{"inherit", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + stubP}},
+		{"inherit2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + "module \"m\" { source = \"./m\" }\n", "m/m.tf": "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
+		{"inherit2req", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
+		{"passed", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub = stub.eu }\n}\n", "m/m.tf": pluginTF + stubP}},
+		{"passedcount", "module.m[0].stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n count = 1\n providers = { stub = stub.eu }\n}\n", "m/m.tf": pluginTF + stubP}},
+		{"passed2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub = stub.eu }\n}\n", "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
+		{"confalias", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub.main = stub.eu }\n}\n",
+			"m/m.tf": "terraform {\n required_providers {\n stub = {\n source = \"example.invalid/test/stub\"\n configuration_aliases = [stub.main]\n }\n }\n}\nresource \"stub_object\" \"p\" {\n name = \"p\"\n provider = stub.main\n}\n"}},
+		{"confalias2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub.main = stub.eu }\n}\n",
+			"m/m.tf": "terraform {\n required_providers {\n stub = {\n source = \"example.invalid/test/stub\"\n configuration_aliases = [stub.main]\n }\n }\n}\nmodule \"n\" {\n source = \"./n\"\n providers = { stub = stub.main }\n}\n", "m/n/n.tf": pluginTF + stubP}},
+		{"othername", "module.m.stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\nmodule \"m\" {\n source = \"./m\"\n providers = { stub = acme }\n}\n", "m/m.tf": pluginTF + stubP}},
+		{"othername-implicit", "module.m.stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\nmodule \"m\" {\n source = \"./m\"\n}\n", "m/m.tf": pluginTF + stubP}},
+		{"othername-root", "stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\nresource \"stub_object\" \"p\" {\n name = \"p\"\n provider = acme\n}\n"}},
+		{"twonames", "stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n stub = { source = \"example.invalid/test/stub\" }\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\n" + stubP}},
+		{"own", "module.m.stub_object.p", map[string]string{"r.tf": "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + stubRegion + stubP}},
+		{"own2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": "module \"m\" { source = \"./m\" }\n", "m/m.tf": "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubRegion + stubP}},
+		{"ownthenchild", "module.m.module.n.stub_object.p", map[string]string{"r.tf": "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + stubRegion + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
+	} {
+		t.Run(s.name, func(t *testing.T) {
+			for _, settings := range []bool{true, false} {
+				dir := t.TempDir()
+				for name, text := range s.files {
+					if !settings {
+						text = regexp.MustCompile(`region\s*= "\w+"`).ReplaceAllString(text, "")
+					}
+					if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o700); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				d, err := engine.Open(ctx, bin, dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := d.Init(ctx); err != nil {
+					t.Fatal(err)
+				}
+				plan, err := planAndShow(ctx, d, filepath.Join(dir, "plan"), engine.PlanOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, has, err := providerSettings(plan, s.addr, state.Provider{}, d.Kind == engine.OpenTofu); got != settings || !has || err != nil {
+					t.Errorf("settings %v, in the configuration %v, %v; want %v", got, has, err, settings)
+				}
+			}
+		})
+	}
+}
+
+// The module in between does not name the provider, so the plan names an
+// entry without settings for the resource, and the settings are at the root.
+func TestProviderThatANestedModuleInherits(t *testing.T) {
+	triggered := func(input string) string {
+		return "resource \"terraform_data\" \"t\" { input = " + input + " }\n" +
+			"resource \"stub_object\" \"p\" {\n  name = \"p\"\n  lifecycle { replace_triggered_by = [terraform_data.t] }\n}\n"
+	}
+	call, between := "module \"m\" { source = \"./m\" }\n", "module \"n\" { source = \"./n\" }\n"
+	t.Run("the block goes with the resource", func(t *testing.T) {
+		f, p := newProviderFixture(t)
+		f.commit(map[string]string{"versions.tf": pluginTF})
+		f.branch("names", map[string]string{"p.tf": stubRegion + call, "m/m.tf": between, "m/n/n.tf": pluginTF + triggered("1")})
+		id := f.apply(f.options("names")).Transaction.ID
+		f.run(f.repo, "git", "merge", "-q", "--no-edit", "names")
+		f.run(f.root, f.bin, "init") // the modules
+		f.land(LandOptions{TxID: id})
+		for name, files := range map[string]map[string]string{
+			"resource": {"p.tf": call, "m/n/n.tf": pluginTF},
+			"module":   {"p.tf": ""},
+			"replaces": {"p.tf": call, "m/n/n.tf": pluginTF + triggered("2")},
+		} {
+			f.branch(name, files)
+			rep := f.apply(f.options(name))
+			if fd := finding(rep, "UNSUPPORTED"); rep.Result != report.Unsupported || len(fd.Addresses) != 1 || !f.hasP() || len(p.objects("p")) != 1 {
+				t.Errorf("%s: %+v %+v; objects %v", name, rep, rep.Findings, p.objects("p"))
+			}
+		}
+	})
+	t.Run("the block stays, and the resource moves there", func(t *testing.T) {
+		f, p := newProviderFixture(t)
+		f.commit(map[string]string{"versions.tf": pluginTF + stubRegion, "p.tf": triggered("1")})
+		f.run(f.root, f.bin, "init")
+		f.run(f.root, f.bin, "apply", "-auto-approve")
+		moved := "moved {\n  from = stub_object.p\n  to   = module.m.module.n.stub_object.p\n}\nmoved {\n  from = terraform_data.t\n  to   = module.m.module.n.terraform_data.t\n}\n"
+		f.branch("move", map[string]string{"p.tf": call + moved, "m/m.tf": between, "m/n/n.tf": pluginTF + triggered("2")})
+		if rep := f.apply(f.options("move")); rep.Result != report.OK || len(p.objects("p")) != 1 {
+			t.Errorf("%+v %+v; objects %v", rep, rep.Findings, p.objects("p"))
+		}
+	})
+}
+
+// The state still names the provider that the resource had before the base
+// went to another alias, and the base has the resource where it was.
+func TestProviderThatLosesItsSettingsWithAMove(t *testing.T) {
+	file := func(name, provider, input string) string {
+		return "resource \"terraform_data\" \"t\" { input = " + input + " }\nresource \"stub_object\" \"" + name + "\" {\n  name = \"p\"\n" + provider +
+			"  lifecycle { replace_triggered_by = [terraform_data.t] }\n}\n"
+	}
+	const eu, move = "  provider = stub.eu\n", "moved {\n  from = stub_object.p\n  to   = stub_object.q\n}\n"
+	f, p := newProviderFixture(t)
+	f.commit(map[string]string{"versions.tf": pluginTF, "p.tf": file("p", "", "1"), "a_stub.tf": stubRegion})
+	f.run(f.root, f.bin, "init")
+	f.run(f.root, f.bin, "apply", "-auto-approve")
+	f.commit(map[string]string{"p.tf": file("p", eu, "1"), "a_stub.tf": stubEU})
+	f.branch("moves", map[string]string{"p.tf": file("q", eu, "2") + move, "a_stub.tf": "provider \"stub\" { alias = \"eu\" }\n"})
+	rep := f.apply(f.options("moves"))
+	if fd := finding(rep, "UNSUPPORTED"); rep.Result != report.Unsupported || !slices.Equal(fd.Addresses, []string{"stub_object.q"}) || len(p.objects("p")) != 1 {
+		t.Errorf("%+v %+v; objects %v", rep, rep.Findings, p.objects("p"))
 	}
 }

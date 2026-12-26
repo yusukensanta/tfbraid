@@ -219,30 +219,43 @@ func (opt PlanOptions) wholeStateHeld(reg registry.Registry, command string) (re
 	return f, len(after) > 0
 }
 
-// providerConfig returns the provider configuration that the engine uses for
-// the object at an address: that of the resource, if the configuration of the
-// plan has the resource, and else the one that the state names (made). It is
-// nil if there is no block for it. has says whether the configuration has the
-// resource. The plan has its configuration (planAndShow).
-func providerConfig(plan *tfjson.Plan, address string, made state.Provider, tofu bool) (config *tfjson.ProviderConfig, has bool, err error) {
+// providerSettings reports whether the configuration of a plan has settings for
+// the provider that the engine uses for the object at an address: the one of
+// the resource, if the configuration has the resource, which has says, and
+// else the one that the state names (made). The plan has its configuration
+// (planAndShow).
+//
+// A module without a block for the provider inherits that of the nearest
+// module above it which has one, by the source of the provider: the local name
+// can be another there. The plan does not resolve that in each case. It names
+// an entry of the module itself, without settings, where a module in between
+// does not name the provider in required_providers. An alias is not inherited.
+func providerSettings(plan *tfjson.Plan, address string, made state.Provider, tofu bool) (settings, has bool, err error) {
 	resource, err := configured(plan.Config.RootModule, address)
 	if err != nil {
-		return nil, false, err
+		return false, false, err
 	}
-	configs := plan.Config.ProviderConfigs
-	if resource != nil {
-		return configs[resource.ProviderConfigKey], true, nil
-	}
-	source := inRegistry(made.Source, tofu, func(name string) bool {
-		return slices.ContainsFunc(slices.Collect(maps.Values(configs)), func(c *tfjson.ProviderConfig) bool { return c != nil && c.FullName == name })
+	configs := slices.DeleteFunc(slices.Collect(maps.Values(plan.Config.ProviderConfigs)), func(c *tfjson.ProviderConfig) bool { return c == nil })
+	used := made
+	used.Source = inRegistry(made.Source, tofu, func(name string) bool {
+		return slices.ContainsFunc(configs, func(c *tfjson.ProviderConfig) bool { return c.FullName == name })
 	})
-	for _, c := range configs {
-		// A provider without a block can be there under two local names.
-		if c != nil && c.FullName == source && c.Alias == made.Alias && c.ModuleAddress == made.Module && (config == nil || len(c.Expressions) > 0) {
-			config = c
+	if resource != nil {
+		if c := plan.Config.ProviderConfigs[resource.ProviderConfigKey]; c != nil {
+			used = state.Provider{Source: c.FullName, Alias: c.Alias, Module: c.ModuleAddress}
 		}
 	}
-	return config, false, nil
+	for {
+		if slices.ContainsFunc(configs, func(c *tfjson.ProviderConfig) bool {
+			return hasSettings(c) && c.FullName == used.Source && c.Alias == used.Alias && c.ModuleAddress == used.Module
+		}) {
+			return true, resource != nil, nil
+		}
+		if used.Alias != "" || used.Module == "" {
+			return false, resource != nil, nil
+		}
+		used.Module = used.Module[:max(0, strings.LastIndex(used.Module, ".module."))]
+	}
 }
 
 // configured returns the resource that a configuration has for the address of
@@ -304,15 +317,16 @@ func settingless(in discover.Input, data []byte, tofu bool, strange, strangeInBa
 			(in.Base == nil || slices.Contains(strangeInBase, rc.ProviderName) || anySettings(in.Base, rc.ProviderName))
 		if in.Base != nil && !lost {
 			was := made[cmp.Or(rc.PreviousAddress, rc.Address)]
-			before, _, err := providerConfig(in.Base, rc.Address, was, tofu)
+			// The base has a moved object where it was.
+			before, _, err := providerSettings(in.Base, cmp.Or(rc.PreviousAddress, rc.Address), was, tofu)
 			if err != nil {
 				return nil, err
 			}
-			after, _, err := providerConfig(in.Head, rc.Address, was, tofu)
+			after, _, err := providerSettings(in.Head, rc.Address, was, tofu)
 			if err != nil {
 				return nil, err
 			}
-			lost = hasSettings(before) && !hasSettings(after)
+			lost = before && !after
 		}
 		if lost {
 			out = append(out, rc.Address)
@@ -336,8 +350,8 @@ func anySettings(plan *tfjson.Plan, provider string) bool {
 // notBelieved returns the addresses of the objects in the state that the
 // configuration of the plan does not have, and whose provider has no settings
 // there. What such a provider says of an object says nothing: it can have
-// looked in another region or account. An object that the plan moves to an
-// address that the configuration has is not one of them.
+// looked in another region or account. An object that the plan moves is not one
+// of them: it is where the configuration has it now.
 func notBelieved(plan *tfjson.Plan, data []byte, tofu bool) ([]string, error) {
 	made, _, err := state.Providers(data)
 	if err != nil {
@@ -350,11 +364,11 @@ func notBelieved(plan *tfjson.Plan, data []byte, tofu bool) ([]string, error) {
 	}
 	var out []string
 	for _, address := range slices.Sorted(maps.Keys(made)) {
-		config, has, err := providerConfig(plan, address, made[address], tofu)
+		settings, has, err := providerSettings(plan, address, made[address], tofu)
 		if err != nil {
 			return nil, err
 		}
-		if !has && !builtIn(made[address].Source) && !hasSettings(config) {
+		if !has && !builtIn(made[address].Source) && !settings {
 			out = append(out, address)
 		}
 	}

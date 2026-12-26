@@ -2931,8 +2931,10 @@ and head, of a retry, a rollback, a repair, recover, and reconcile.
     - The provider configuration of the object has settings in the base and
       none in the head. It is the one that the resource uses, by alias and by
       module; for an object that the configuration does not have, the one that
-      the state names. It does not matter whether the provider is still named
-      in `required_providers`, which keeps it installed.
+      the state names. A module without a block has that of the nearest module
+      above it, by the source of the provider, as in the engine. The base is
+      asked for a moved object where it was. It does not matter whether the
+      provider is still named in `required_providers`, which keeps it installed.
     - The head does not use the provider at all, and the base does not either,
       or has settings for it somewhere: nobody knows whether the object needs
       them.
@@ -2947,7 +2949,8 @@ and head, of a retry, a rollback, a repair, recover, and reconcile.
     objects are gone.
   - *Limits.* Whether there are settings is read from the configuration in the
     plans (`provider_config`). A block whose only content is a `dynamic` block
-    may not show there. Only that there are settings is compared, not which:
+    may not show there, and an empty block in a module, which has nothing from
+    the module above, looks like no block. Only that there are settings is compared, not which:
     a base branch that has the provider again, with another region than the
     object was made with, is not noticed, and neither is a change of the
     region itself. An update in place with settings that are gone is not
@@ -3072,7 +3075,14 @@ log COMMITTED
   Where an instance is copied, that name is copied as well, as the engine
   writes it with every instance; up to v0.2.7 the old one stayed after a change
   of the alias or the source of a provider. OpenTofu can name the provider at
-  the instance.
+  the instance. Two cases are left, in which the name in the state stays behind
+  that of the configuration. A change that gives a resource another alias and
+  writes no instance of it does not touch the resource in the state, where the
+  engine alone would write the new name. And where a change moves a resource to
+  a provider with `for_each` and writes only some of its instances, the others
+  keep the old name. A later change that removes such a resource can be refused,
+  or end with an error of the engine, and nothing is destroyed: the block that
+  the state names has to be there for it.
 - **Moves.** W is more than the addresses of the writes. For every object
   that the plan moves (13.1) it has both addresses: the one that the object
   leaves, where ours has nothing, and the one that it comes to. The rule: after

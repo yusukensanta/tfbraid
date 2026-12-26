@@ -1310,6 +1310,12 @@ the last resource of a provider. What to know:
   source at each resource until an apply writes that resource. `state
   replace-provider` changes all of them at once. It writes the state outside of
   tfbraid, so run it while no transaction is under way; plan again afterwards.
+  The same goes for another alias: if the removal of such a resource is refused
+  or ends with "Provider configuration not present", put the provider block that
+  the state names back, and remove it after the resource.
+- **`reconcile -apply` is all or nothing here.** While one resource would be
+  destroyed with a provider that nothing in the configuration uses any more, it
+  is refused for the others, too. Plain `reconcile` goes on.
 - If `land` says that a provider is not installed, run `init` again in the
   directory that you run it in.
 
