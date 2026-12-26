@@ -1,13 +1,17 @@
 package tx
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -181,9 +185,9 @@ func TestBackendFromAVariable(t *testing.T) {
 		t.Errorf("a change beside it: %+v", rep)
 	}
 	f.branch("given", map[string]string{"x.auto.tfvars": `place = "` + otherState + `"`})
-	f.refused("given", "backend.tf")
+	f.refused("given", "x.auto.tfvars") // where the value stands
 	f.at("given")
-	f.refused("given", "backend.tf")
+	f.refused("given", "x.auto.tfvars") // where the value stands
 	f.noOther()
 }
 
@@ -341,29 +345,86 @@ func TestRecoverOnAnotherBackend(t *testing.T) {
 	})
 }
 
+// recoverOn is recover with a commit of the base branch named.
+func (f *applyFixture) recoverOn(base, id string) (report.Report, error) {
+	return Recover(ctx, RecoverOptions{
+		Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Base: base, Now: func() time.Time { return time.Now().Add(10 * time.Minute) },
+	})
+}
+
 // The state was moved to another backend while a transaction waited for
 // recover: its commits have the old block, and the state is in the new
-// place. It is recovered there, and lands there.
+// place. It is recovered there, and lands there, once a person has named the
+// base branch. A copy of the state that no base branch has is not taken.
 func TestRecoverAfterTheStateMoved(t *testing.T) {
 	f := newBackendFixture(t, nil)
 	id := f.dies(f.options("creates"))
-	f.run(f.repo, "git", "merge", "-q", "--no-edit", "other")
-	f.run(f.root, f.bin, "init", "-migrate-state", "-force-copy")
+	f.retarget(id, f.sha("creates")) // its lease has run out
+	still := func(what string, err error, want string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "recover has done nothing") {
+			t.Errorf("%s: %v; want %q", what, err, want)
+		}
+		if tx := f.txOf(id); tx.Status != registry.Quarantined || tx.Epoch != 1 {
+			t.Errorf("%s: the transaction is %s at epoch %d", what, tx.Status, tx.Epoch)
+		}
+	}
+	const another = "has another backend configuration"
 	old := f.raw()
-	// A block that is in no commit is no such move, though the state that it
-	// leads to is a copy as well.
-	f.write(map[string]string{"backend.tf": localBackend("terraform.tfstate.third")})
+	// A checkout that is not merged, whose block points at a copy.
+	f.run(f.repo, "git", "checkout", "-q", "other")
 	f.run(f.root, f.bin, "init", "-migrate-state", "-force-copy")
 	_, err := f.recover(id, 10*time.Minute)
-	refusedWorkTree(t, err)
-	f.run(f.repo, "git", "checkout", "-q", "--", "backend.tf")
-	f.reinit()
-	rep, log := f.recoverLogged(id)
-	if rep.Transaction == nil || rep.Transaction.Status != "PARTIAL" || !strings.Contains(log, "taken for that state, moved here") {
-		t.Fatalf("%+v\n%s", rep, log)
+	still("a copy", err, another)
+	if !strings.Contains(err.Error(), "-base") {
+		t.Errorf("the error does not say how to go on: %v", err)
 	}
-	moved, err := os.ReadFile(filepath.Join(f.root, otherState))
-	if err != nil || !strings.Contains(string(moved), createdID(t, f.c, id, "terraform_data.ok")) {
+	_, err = f.recoverOn("main", id)
+	still("a copy, with the base named", err, another)
+	// The base branch itself moves.
+	f.run(f.repo, "git", "checkout", "-q", "main")
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "other")
+	_, err = f.recover(id, 10*time.Minute)
+	still("no base named", err, another)
+	moved := filepath.Join(f.root, otherState)
+	data, err := os.ReadFile(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(from, to string) {
+		t.Helper()
+		if from != "" && !strings.Contains(string(data), from) {
+			t.Fatalf("the state has no %s", from)
+		}
+		if err := os.WriteFile(moved, []byte(strings.Replace(string(data), from, to, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lineage := f.txOf(id).Lineage
+	write(lineage, "another")
+	_, err = f.recoverOn("main", id)
+	still("another lineage", err, "another lineage")
+	serial := regexp.MustCompile(`"serial": \d+`).FindString(string(data))
+	write(serial, `"serial": 0`)
+	_, err = f.recoverOn("main", id)
+	still("an older state", err, "not known to be the one")
+	write("", "")
+	f.lineage(id, "")
+	_, err = f.recoverOn("main", id)
+	still("a transaction without a lineage", err, "not known to be the one")
+	f.lineage(id, lineage)
+	// A checkout from before the move, with the state that was left there.
+	f.at("main~1")
+	_, err = f.recoverOn("main", id)
+	still("an old checkout", err, another)
+	f.run(f.repo, "git", "checkout", "-q", "main")
+	f.reinit()
+
+	rep, err := f.recoverOn("main", id)
+	if err != nil || rep.Transaction == nil || rep.Transaction.Status != "PARTIAL" {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	if now, err := os.ReadFile(moved); err != nil || !strings.Contains(string(now), createdID(t, f.c, id, "terraform_data.ok")) {
 		t.Errorf("the state in the new place has not the new object (%v)", err)
 	}
 	if f.raw() != old {
@@ -372,6 +433,22 @@ func TestRecoverAfterTheStateMoved(t *testing.T) {
 	f.land(LandOptions{TxID: id})
 	if f.status(id) != registry.Landed {
 		t.Errorf("the transaction is %s", f.status(id))
+	}
+}
+
+// lineage makes the log say that a transaction recorded another lineage.
+func (f *applyFixture) lineage(id, lineage string) {
+	f.t.Helper()
+	if _, err := coord.Update(ctx, f.c, func(reg registry.Registry) (registry.Registry, error) {
+		reg.Txs = slices.Clone(reg.Txs)
+		for i := range reg.Txs {
+			if reg.Txs[i].ID == id {
+				reg.Txs[i].Lineage = lineage
+			}
+		}
+		return reg, nil
+	}); err != nil {
+		f.t.Fatal(err)
 	}
 }
 
@@ -389,7 +466,7 @@ func TestRecoverAChangeOfTheBackend(t *testing.T) {
 	f.retarget(id, f.sha("old"))
 	// Not in the state of the base, though that has the same lineage.
 	before := f.raw()
-	if _, err := f.recover(id, 10*time.Minute); err == nil || !strings.Contains(err.Error(), "brought a backend of its own") ||
+	if _, err := f.recoverOn("main", id); err == nil || !strings.Contains(err.Error(), "brought a backend of its own") ||
 		f.raw() != before || f.txOf(id).Epoch != 1 {
 		t.Errorf("recover on the backend of the base: %v", err)
 	}
@@ -441,4 +518,113 @@ func TestBackendOfANewRootModule(t *testing.T) {
 	f.reinit()
 	_, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "new", Engine: f.bin})
 	refusedWorkTree(t, err)
+}
+
+// A block that cannot be read is a refusal that names the file, and no
+// error of the engine.
+func TestBackendThatCannotBeReadIsRefused(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	f.branch("unreadable", map[string]string{"backend.tf": "terraform {\n  backend {}\n}\n", "d.tf": changeOfD})
+	f.refused("unreadable", "backend.tf")
+}
+
+// A job can complete a tracked file before init. No input helps there, so
+// the error names what does, and a landing, which takes no input, names none.
+func TestHintsOfAnotherBackend(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	id := f.apply(f.options("d")).Transaction.ID
+	f.write(map[string]string{"backend.tf": localBackend(otherState)})
+	_, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: "d", Engine: f.bin})
+	refusedWorkTree(t, err)
+	if !strings.Contains(err.Error(), "-backend-config") || !strings.Contains(err.Error(), "(-input") {
+		t.Errorf("plan: %v", err)
+	}
+	_, err = Land(ctx, LandOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id})
+	refusedWorkTree(t, err)
+	if !strings.Contains(err.Error(), "-backend-config") || strings.Contains(err.Error(), "-input") {
+		t.Errorf("land: %v", err)
+	}
+}
+
+// An input that the transaction recorded and that is gone when it lands is
+// left out: a landing plans with what is in the work tree.
+func TestLandWithoutARecordedInput(t *testing.T) {
+	f := newBackendFixture(t, nil)
+	f.write(map[string]string{"x.auto.tfvars": "# nothing\n"})
+	opt := f.options("d")
+	opt.Inputs = []string{"x.auto.tfvars"}
+	id := f.apply(opt).Transaction.ID
+	f.write(map[string]string{"x.auto.tfvars": ""})
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "d")
+	f.land(LandOptions{TxID: id})
+}
+
+// The backend block can be behind a link into a submodule. A job that lands
+// reads it there, and one that has not checked out a submodule that the
+// backend has nothing to do with lands as well.
+func TestLandWithSubmodules(t *testing.T) {
+	sub := &fixture{t: t, repo: t.TempDir(), bin: engineBinary(t)}
+	sub.run(sub.repo, "git", "init", "-q", "-b", "main")
+	sub.commit(map[string]string{"backend.tf": localBackend("terraform.tfstate")})
+	f := newBackendFixture(t, nil)
+	f.run(f.repo, "git", "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", sub.repo, "shared")
+	f.write(map[string]string{"backend.tf": ""})
+	if err := os.Symlink("shared/backend.tf", filepath.Join(f.root, "backend.tf")); err != nil {
+		t.Fatal(err)
+	}
+	f.commit(nil)
+	f.branch("one", map[string]string{"d.tf": changeOfD})
+	id := f.apply(f.options("one")).Transaction.ID
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "one")
+	f.land(LandOptions{TxID: id})
+	if got := f.state(); !strings.Contains(got, "both=d1+e0") {
+		t.Errorf("state: %s", got)
+	}
+
+	// The block in the repository again, and the submodule not checked out.
+	if err := os.Remove(filepath.Join(f.root, "backend.tf")); err != nil {
+		t.Fatal(err)
+	}
+	f.commit(map[string]string{"backend.tf": localBackend("terraform.tfstate")})
+	f.branch("two", map[string]string{"e.tf": `resource "terraform_data" "e" { input = "e1" }`})
+	id = f.apply(f.options("two")).Transaction.ID
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "two")
+	f.run(f.repo, "git", "submodule", "--quiet", "deinit", "-f", "shared")
+	f.land(LandOptions{TxID: id})
+	if got := f.state(); !strings.Contains(got, "both=d1+e1") {
+		t.Errorf("state: %s", got)
+	}
+}
+
+// The inputs of the work tree are put beside a commit to read its backend,
+// and never through a link of that commit.
+func TestBackendAtWritesThroughNoLink(t *testing.T) {
+	repo, outside, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	f := &fixture{t: t, repo: repo}
+	f.run(repo, "git", "init", "-q", "-b", "main")
+	if err := os.Symlink(outside, filepath.Join(repo, "root")); err != nil {
+		t.Fatal(err)
+	}
+	f.commit(nil)
+	if err := os.WriteFile(filepath.Join(dir, "in"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := workTree{repo: repo, rootDir: "root", logf: t.Logf}
+	if _, err := w.backendAt(ctx, "main", dir, []string{"in"}, t.TempDir()); !errors.As(err, new(unsupported)) {
+		t.Errorf("err = %v", err)
+	}
+	if left, _ := os.ReadDir(outside); len(left) != 0 {
+		t.Errorf("written where the link leads: %v", left)
+	}
+}
+
+func TestWarnOfInitArguments(t *testing.T) {
+	var out strings.Builder
+	opt := PlanOptions{Log: &out}
+	warnOfInitArguments([]string{"main.tf", "prod/x.tfbackend", "config/prod.backend.hcl", "backend.conf", "backend.tf", "docs/backend.md", "x.hcl"}, opt.logf)
+	for name, want := range map[string]bool{"x.tfbackend": true, "prod.backend.hcl": true, "backend.conf": true, "backend.tf\"": false, "backend.md": false, "\"x.hcl": false} {
+		if strings.Contains(out.String(), name) != want {
+			t.Errorf("%s: want a warning %t\n%s", name, want, out.String())
+		}
+	}
 }

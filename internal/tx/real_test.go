@@ -166,7 +166,7 @@ resource "terraform_data" "rule4" { input = terraform_data.group2.id }`})
 	defer c.Close()
 	held := registry.Tx{
 		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#group",
-		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e", Claims: claims(t, plans["group"]),
+		BaseSHA: "b", HeadSHA: "h", PlanDigest: "d", Engine: "e", Claims: claims(t, plans["group"]),
 	}
 	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
 		next, d, err := registry.Reserve(reg, held, false, time.Now(), registry.DefaultOptions())
@@ -459,7 +459,7 @@ rules:
 	defer c.Close()
 	held := registry.Tx{
 		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#other",
-		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e",
+		BaseSHA: "b", HeadSHA: "h", PlanDigest: "d", Engine: "e",
 		Claims: []footprint.Claim{{Key: footprint.Addr("terraform_data.elsewhere"), Mode: footprint.Write}},
 	}
 	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {

@@ -464,6 +464,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	// Before the state is read, and so before anything is planned: the change
 	// keeps the backend, and the work tree has it, too. A root module that
 	// the base does not have is compared with the change itself.
+	warnOfInitArguments(files, logf)
 	want, of := sides[1].backend, "the change, which adds this root module"
 	if !sides[0].missing {
 		if refused, err := refuse(rep, changesBackend(rootDir, sides[0].backend, sides[1].backend), logf); refused || err != nil {
@@ -471,7 +472,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 		want, of = sides[0].backend, "the base commit"
 	}
-	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(want, of); err != nil {
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(want, of); errors.As(err, new(otherBackendError)) {
+		return p, fmt.Errorf("%w%s", err, inputHint)
+	} else if err != nil {
 		return p, err
 	}
 	state, err := pullState(ctx, shared)

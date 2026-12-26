@@ -325,7 +325,7 @@ func TestPlanForecast(t *testing.T) {
 	// The change to d is being applied.
 	held := registry.Tx{
 		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#d",
-		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e", Claims: claims(t, free),
+		BaseSHA: "b", HeadSHA: "h", PlanDigest: "d", Engine: "e", Claims: claims(t, free),
 	}
 	now := time.Now()
 	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
@@ -435,7 +435,7 @@ func TestPlanOpaqueEffect(t *testing.T) {
 	defer c.Close()
 	held := registry.Tx{
 		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#p1",
-		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e", Claims: claims(t, p1),
+		BaseSHA: "b", HeadSHA: "h", PlanDigest: "d", Engine: "e", Claims: claims(t, p1),
 	}
 	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
 		next, d, err := registry.Reserve(reg, held, false, time.Now(), registry.DefaultOptions())

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,9 +39,25 @@ type Backend struct {
 	Kind string // backend, cloud, or state_store
 	File string // its name in the module directory
 	Line int
-	// digest is of the content. The content itself can hold credentials, so
-	// it is not kept, and nothing can print it.
-	digest string
+	// Behind says what makes the block another one if the block itself is the
+	// same (OtherBackend): a definition, a value, or a file that an argument
+	// is made of, by name. BehindFile is where that stands, relative to the
+	// repository.
+	Behind, BehindFile string
+
+	// block is a digest of what is written in the block. The content itself
+	// can hold credentials, so it is not kept, and nothing can print it.
+	block string
+	// behind has what the arguments are made of beside, by name.
+	behind map[string]source
+}
+
+// source is a definition, a value, or a file: where it stands, relative to
+// the repository, and a digest of what it says.
+type source struct{ file, digest string }
+
+func (b Backend) same(o Backend) bool {
+	return b.block == o.block && maps.EqualFunc(b.behind, o.behind, func(x, y source) bool { return x.digest == y.digest })
 }
 
 // UnreadableBackend is the error of a module directory that may say where the
@@ -61,7 +79,8 @@ func (u *UnreadableBackend) Error() string {
 // arguments from variables, locals, and files. What such an argument is made
 // of is then part of the content: the definitions behind it, the values that
 // the variable files of the directory give, and the files that it reads.
-// Values from the environment are not known here.
+// Values from the environment are not known here. Where it cannot be told
+// what an argument is made of, the error is an UnreadableBackend.
 func Backends(repo, root string, tofu bool) ([]Backend, error) {
 	dir := filepath.ToSlash(root)
 	abs := filepath.Join(repo, root)
@@ -90,11 +109,11 @@ func Backends(repo, root string, tofu bool) ([]Backend, error) {
 				return nil, unreadable(name, diags)
 			}
 			for _, b := range inner.Blocks {
-				digest, err := r.digest(name, src, b)
-				if err != nil {
+				read := Backend{Kind: b.Type, File: name, Line: b.DefRange.Start.Line}
+				if err := r.read(&read, src, b); err != nil {
 					return nil, err
 				}
-				out = append(out, Backend{Kind: b.Type, File: name, Line: b.DefRange.Start.Line, digest: digest})
+				out = append(out, read)
 			}
 		}
 	}
@@ -114,16 +133,34 @@ func OtherBackend(from, to []Backend) (b Backend, added, differ bool) {
 
 // lacking returns the first block of list that have does not have as often.
 func lacking(have, list []Backend) (Backend, bool) {
-	left := map[string]int{}
-	for _, b := range have {
-		left[b.digest]++
-	}
+	left := slices.Clone(have)
 	for _, b := range list {
-		if left[b.digest]--; left[b.digest] < 0 {
-			return b, true
+		if i := slices.IndexFunc(left, b.same); i >= 0 {
+			left = slices.Delete(left, i, i+1)
+			continue
 		}
+		for _, o := range have {
+			if o.block == b.block {
+				b.Behind, b.BehindFile = differing(b.behind, o.behind)
+				break
+			}
+		}
+		return b, true
 	}
 	return Backend{}, false
+}
+
+// differing returns the first name, in order, under which two blocks are made
+// of something else.
+func differing(a, b map[string]source) (name, file string) {
+	all := maps.Clone(b)
+	maps.Copy(all, a)
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		if a[name].digest != b[name].digest {
+			return name, all[name].file
+		}
+	}
+	return "", ""
 }
 
 // unreadable has the summary of a diagnostic, which is a text of the parser,
@@ -140,7 +177,16 @@ func unreadable(file string, diags hcl.Diagnostics) error {
 type backendReader struct {
 	repo, abs, dir string
 	tofu           bool
-	module         *Module // loaded when an argument refers to something
+	defined        map[string]definition // read when an argument refers to something
+}
+
+// definition is a variable or a local of the module. unread says why it
+// cannot be followed.
+type definition struct {
+	file, unread string
+	src          []byte
+	at           hcl.Range
+	node         hclsyntax.Node
 }
 
 // content is the content of a block body in a form that two bodies share if
@@ -156,24 +202,23 @@ type nestedContent struct {
 	Body   content
 }
 
-func (r *backendReader) digest(file string, src []byte, b *hcl.Block) (string, error) {
+// read fills in the digests of a block.
+func (r *backendReader) read(to *Backend, src []byte, b *hcl.Block) error {
 	// uses collects what the arguments refer to.
 	uses := &Symbol{}
 	l := newLoader(&Module{Dir: r.dir}, r.dir)
 	l.src = src
-	c, err := body(&l, uses, file, b.Body)
+	c, err := body(&l, uses, to.File, b.Body)
 	if err != nil {
-		return "", err
+		return err
 	}
-	behind, err := r.behind(file, uses)
+	text, err := json.Marshal([]any{b.Type, b.Labels, c})
 	if err != nil {
-		return "", err
+		return err
 	}
-	text, err := json.Marshal([]any{b.Type, b.Labels, c, behind})
-	if err != nil {
-		return "", err
-	}
-	return hash(string(text)), nil
+	to.block = hash(string(text))
+	to.behind, err = r.behind(to.File, uses)
+	return err
 }
 
 func body(l *loader, uses *Symbol, file string, b hcl.Body) (content, error) {
@@ -197,7 +242,11 @@ func body(l *loader, uses *Symbol, file string, b hcl.Body) (content, error) {
 		return c, nil
 	}
 	for name, attr := range native.Attributes {
-		c.Args[name] = nativeValue(l, uses, attr.Expr)
+		value, err := nativeValue(l, uses, file, attr.Expr)
+		if err != nil {
+			return c, err
+		}
+		c.Args[name] = value
 	}
 	for _, nested := range native.Blocks {
 		inner, err := body(l, uses, file, nested.Body)
@@ -213,14 +262,33 @@ func body(l *loader, uses *Symbol, file string, b hcl.Body) (content, error) {
 
 // nativeValue returns the value of an expression that is written out, and
 // else its tokens, with what it refers to added to uses.
-func nativeValue(l *loader, uses *Symbol, expr hclsyntax.Expression) string {
+func nativeValue(l *loader, uses *Symbol, file string, expr hclsyntax.Expression) (string, error) {
 	if v, diags := expr.Value(nil); !diags.HasErrors() {
 		if text, ok := literal(v); ok {
-			return text
+			return text, nil
 		}
 	}
-	uses.collect(l, expr)
-	return "expression " + l.digest(expr.Range())
+	return "expression " + l.digest(expr.Range()), follow(l, uses, file, expr)
+}
+
+// follow adds what an expression refers to. A function that reads more than
+// the file it is given, or that nobody here knows, is not followed: a template
+// can read further files, and a function of a provider anything.
+func follow(l *loader, uses *Symbol, file string, node hclsyntax.Node) error {
+	uses.collect(l, node)
+	diags := hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
+		if call, ok := n.(*hclsyntax.FunctionCallExpr); ok {
+			name := strings.TrimPrefix(call.Name, "core::")
+			if strings.Contains(name, "::") || name == "templatefile" || name == "templatestring" || name == "fileset" {
+				return hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "it depends on a function that is not followed here (a template, a set of files, or a function of a provider)", Subject: &call.NameRange}}
+			}
+		}
+		return nil
+	})
+	if diags.HasErrors() {
+		return unreadable(file, diags)
+	}
+	return nil
 }
 
 // jsonValue is nativeValue for JSON syntax. A string with a template in it is
@@ -237,7 +305,15 @@ func jsonValue(l *loader, uses *Symbol, file string, expr hcl.Expression) (strin
 	}
 	template := false
 	err := cty.Walk(v, func(_ cty.Path, v cty.Value) (bool, error) {
-		if v.IsNull() || v.Type() != cty.String || !strings.Contains(v.AsString(), "${") && !strings.Contains(v.AsString(), "%{") {
+		if v.Type().IsObjectType() {
+			// The name of an attribute can be a template, too.
+			for name := range v.Type().AttributeTypes() {
+				if isTemplate(name) {
+					return false, &UnreadableBackend{file, "the name of a nested argument is a template"}
+				}
+			}
+		}
+		if v.IsNull() || v.Type() != cty.String || !isTemplate(v.AsString()) {
 			return true, nil
 		}
 		template = true
@@ -245,14 +321,15 @@ func jsonValue(l *loader, uses *Symbol, file string, expr hcl.Expression) (strin
 		if diags.HasErrors() {
 			return false, unreadable(file, diags)
 		}
-		uses.collect(l, parsed)
-		return true, nil
+		return true, follow(l, uses, file, parsed)
 	})
 	if template {
 		text = "template " + text
 	}
 	return text, err
 }
+
+func isTemplate(s string) bool { return strings.Contains(s, "${") || strings.Contains(s, "%{") }
 
 func literal(v cty.Value) (string, bool) {
 	if v.ContainsMarked() || !v.IsWhollyKnown() {
@@ -263,85 +340,126 @@ func literal(v cty.Value) (string, bool) {
 }
 
 // behind returns what decides the arguments that refer to something: by name,
-// a digest of each definition, variable value, and file that they are made
-// of, directly or through others. A block with written out arguments has
-// none.
-func (r *backendReader) behind(file string, uses *Symbol) (map[string]string, error) {
-	out := map[string]string{}
-	refs, files := slices.Clone(uses.Refs), slices.Clone(uses.Files)
-	for len(refs) > 0 {
-		ref := refs[0]
-		refs = refs[1:]
+// each definition, variable value, and file that they are made of, directly
+// or through others. A block with written out arguments has none.
+func (r *backendReader) behind(file string, uses *Symbol) (map[string]source, error) {
+	out := map[string]source{}
+	for len(uses.Refs) > 0 {
+		ref := uses.Refs[0]
+		uses.Refs = uses.Refs[1:]
 		if ref.Root != "var" && ref.Root != "local" || len(ref.Path) == 0 {
 			continue // path, terraform, or a name inside an expression
 		}
-		name := ref.Path[0]
-		key := ref.Root + "." + name
+		key := ref.Root + "." + ref.Path[0]
 		if _, seen := out[key]; seen {
 			continue
 		}
-		if err := r.load(out); err != nil {
+		if err := r.define(); err != nil {
 			return nil, err
 		}
-		out[key] = ""
-		if sym := r.module.Symbols[key]; sym != nil {
-			out[key] = sym.Digest
-			refs, files = append(refs, sym.Refs...), append(files, sym.Files...)
+		def, ok := r.defined[key]
+		if !ok {
+			return nil, &UnreadableBackend{file, "it depends on a variable or local that the module does not define"}
+		}
+		if def.unread != "" {
+			return nil, &UnreadableBackend{def.file, def.unread}
+		}
+		l := newLoader(&Module{Dir: r.dir}, r.dir)
+		l.src = def.src
+		out[key] = source{path.Join(r.dir, def.file), l.digest(def.at)}
+		if err := follow(&l, uses, def.file, def.node); err != nil {
+			return nil, err
 		}
 		if ref.Root == "var" {
-			if err := r.given(name, out); err != nil {
+			if err := r.given(ref.Path[0], out); err != nil {
 				return nil, err
 			}
 		}
 	}
-	for _, name := range files {
+	for _, name := range uses.Files {
 		if name == "" {
 			return nil, &UnreadableBackend{file, "it depends on a file whose path cannot be told without evaluating the configuration"}
 		}
 		data, err := os.ReadFile(filepath.Join(r.repo, filepath.FromSlash(name)))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			out["file "+name] = "none"
+			out["file "+name] = source{name, "none"}
 		case err != nil:
 			return nil, &UnreadableBackend{file, "it depends on a path that cannot be read as a file"}
 		default:
-			out["file "+name] = hash(string(data))
+			out["file "+name] = source{name, hash(string(data))}
 		}
 	}
 	return out, nil
 }
 
-// load reads the definitions of the module, once. Those in JSON syntax are
-// not analysed (Module.JSON): any of these files may then define what an
-// argument is made of, so all of them count, as they are.
-func (r *backendReader) load(out map[string]string) (err error) {
-	if r.module == nil {
-		if r.module, err = loadModule(r.abs, r.dir, r.dir, r.tofu); err != nil {
-			return err
-		}
-	}
-	if !r.module.JSON {
+// define reads the variables and locals of the module, once. What is defined
+// in JSON syntax is known by name only. An override file replaces parts of a
+// definition, by rules that are those of the engine. Neither can be followed.
+func (r *backendReader) define() error {
+	if r.defined != nil {
 		return nil
 	}
 	names, err := moduleFiles(r.abs, r.tofu)
 	if err != nil {
 		return err
 	}
+	defined := map[string]definition{}
+	add := func(key string, d definition) {
+		switch old, twice := defined[key]; {
+		case d.node == nil:
+			d.unread = "it defines in JSON syntax what a backend argument is made of, which is not followed"
+		case twice && old.unread != "":
+			return
+		case twice:
+			d.unread = "it defines a second time, as an override file does, what a backend argument is made of"
+		}
+		defined[key] = d
+	}
+	schema := &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "locals"}, {Type: "variable", LabelNames: []string{"name"}}}}
 	for _, name := range names {
-		if strings.HasSuffix(name, ".json") {
-			src, err := os.ReadFile(filepath.Join(r.abs, name))
-			if err != nil {
-				return err
+		src, err := os.ReadFile(filepath.Join(r.abs, name))
+		if err != nil {
+			return err
+		}
+		file, diags := parseFile(src, name)
+		if diags.HasErrors() {
+			return unreadable(name, diags)
+		}
+		content, _, diags := file.Body.PartialContent(schema)
+		if diags.HasErrors() {
+			return unreadable(name, diags)
+		}
+		for _, b := range content.Blocks {
+			native, _ := b.Body.(*hclsyntax.Body)
+			if b.Type == "variable" {
+				d := definition{file: name, src: src}
+				if native != nil {
+					d.at, d.node = native.Range(), native
+				}
+				add("var."+b.Labels[0], d)
+				continue
 			}
-			out["json "+name] = hash(string(src))
+			attrs, diags := b.Body.JustAttributes()
+			if diags.HasErrors() {
+				return unreadable(name, diags)
+			}
+			for local, attr := range attrs {
+				d := definition{file: name, src: src}
+				if native != nil {
+					d.at, d.node = attr.Range, native.Attributes[local].Expr
+				}
+				add("local."+local, d)
+			}
 		}
 	}
+	r.defined = defined
 	return nil
 }
 
 // given adds the values that the variable files which the engines read by
 // themselves give to a variable.
-func (r *backendReader) given(variable string, out map[string]string) error {
+func (r *backendReader) given(variable string, out map[string]source) error {
 	entries, err := os.ReadDir(r.abs)
 	if err != nil {
 		return err
@@ -370,7 +488,7 @@ func (r *backendReader) given(variable string, out map[string]string) error {
 				return &UnreadableBackend{e.Name(), "a variable has a value that is not written out"}
 			}
 			// The file is part of the name: which one wins goes by it.
-			out["value of "+variable+" in "+e.Name()] = hash(text)
+			out["value of var."+variable+" in "+e.Name()] = source{path.Join(r.dir, e.Name()), hash(text)}
 		}
 	}
 	return nil

@@ -209,7 +209,9 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	if refused, err := refuse(&rep, err, logf); refused || err != nil {
 		return rep, err
 	}
-	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(backend, "the commit to compare"); err != nil {
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(backend, "the commit to compare"); errors.As(err, new(otherBackendError)) {
+		return rep, fmt.Errorf("%w%s", err, inputHint)
+	} else if err != nil {
 		return rep, err
 	}
 	snapshot, err := pullState(ctx, shared)

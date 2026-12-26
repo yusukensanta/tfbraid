@@ -116,7 +116,56 @@ func Unsupported(repo, root string, tofu bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return m.Unsupported, nil
+	if m.Unsupported != "" || !m.JSON {
+		return m.Unsupported, nil
+	}
+	return unsupportedInJSON(filepath.Join(repo, root), tofu)
+}
+
+// unsupportedInJSON looks for the same blocks in the files in JSON syntax,
+// which are not analysed otherwise.
+func unsupportedInJSON(abs string, tofu bool) (string, error) {
+	names, err := moduleFiles(abs, tofu)
+	if err != nil {
+		return "", err
+	}
+	for _, name := range names {
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(abs, name))
+		if err != nil {
+			return "", err
+		}
+		file, diags := parseFile(src, name)
+		if diags.HasErrors() {
+			return "", diags
+		}
+		outer, _, diags := file.Body.PartialContent(terraformBlock)
+		if diags.HasErrors() {
+			return "", diags
+		}
+		for _, t := range outer.Blocks {
+			inner, _, diags := t.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "cloud"}, {Type: "encryption"}}})
+			if diags.HasErrors() {
+				return "", diags
+			}
+			for _, b := range inner.Blocks {
+				return unsupportedBlock[b.Type], nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// unsupportedBlock has the blocks of a terraform block that tfbraid cannot
+// work with. With cloud, plans and applies run on the other side, and the
+// state cannot be moved into a private workspace (DESIGN.md 13.6). For
+// encryption, it was not tested whether a merged state survives the round
+// trip.
+var unsupportedBlock = map[string]string{
+	"cloud":      "HCP Terraform (a cloud block)",
+	"encryption": "OpenTofu state encryption (an encryption block)",
 }
 
 func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
@@ -335,14 +384,8 @@ func (l *loader) block(b *hclsyntax.Block) {
 	default:
 		if b.Type == "terraform" {
 			for _, nested := range b.Body.Blocks {
-				switch nested.Type {
-				case "cloud":
-					// Plans and applies run on their side, and the state cannot
-					// be moved into a private workspace (DESIGN.md 13.6).
-					l.m.Unsupported = "HCP Terraform (a cloud block)"
-				case "encryption":
-					// Not tested: whether a merged state survives the round trip.
-					l.m.Unsupported = "OpenTofu state encryption (an encryption block)"
+				if why := unsupportedBlock[nested.Type]; why != "" {
+					l.m.Unsupported = why
 				}
 			}
 		}

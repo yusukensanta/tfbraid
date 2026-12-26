@@ -669,7 +669,10 @@ provider.
 - **No change of the backend in a pull request.** A change that adds, removes,
   or changes a `backend`, `cloud`, or `state_store` block of the root module is
   refused as `unsupported`, with the file as a key. With OpenTofu that goes
-  for the variables, locals, and files that such a block is made of. Moving the
+  for the variables, locals, and files that such a block is made of; keep
+  these simple, since tfbraid refuses what it cannot follow, such as a
+  variable that is defined in a `.tf.json` or an override file, or
+  `templatefile`. Moving the
   block to another file or formatting it is fine. How to change it:
   [Changing the backend](#changing-the-backend).
 - **Name the directory of the root module itself.** tfbraid stops if a
@@ -686,14 +689,28 @@ provider.
   without `-base`: of the commit that is checked out), it ends with an error
   before it reads the state. If your job writes the backend into a file that
   git does not track, name that file with `-input` or in `inputs`; `land`
-  takes it from what the transaction recorded.
+  takes it from what the transaction recorded. If your job fills a placeholder
+  into a file that git does track, that does not work, because the block is
+  then never that of a commit: leave the argument out of the block and give it
+  with `init -backend-config`, or write the whole block into an untracked file.
 - **Keep the arguments of init out of the pull request.** tfbraid does not see
   what `init -backend-config=...` was given, nor a variable of the backend
   that a job gives to OpenTofu. A job that gives values from its workflow
   chooses the state itself. A job that takes them from a file of the checkout
   lets the pull request choose: in a job for pull requests, take that file
-  from the base branch (`git show origin/main:prod.s3.tfbackend`), or write the values
-  into the workflow or the backend block.
+  from the base branch, or write the values into the workflow or the backend
+  block:
+
+  ```bash
+  git show origin/main:prod.s3.tfbackend > "$RUNNER_TEMP/prod.s3.tfbackend"
+  ```
+
+  ```bash
+  terraform init -backend-config="$RUNNER_TEMP/prod.s3.tfbackend"
+  ```
+
+  The log has a warning where a pull request changes a file that looks like
+  one, such as `*.tfbackend`.
 - Set `TF_PLUGIN_CACHE_DIR`. tfbraid initializes two private copies for each
   plan, and without the cache each one downloads the providers. Make the
   cache anew in every job, as the example below does. A cache that jobs share
@@ -722,7 +739,7 @@ provider.
 | 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine was killed, or its output was not read to its end, while tfbraid itself lived: a change has no known end, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
 | 5, `UNSUPPORTED`, "another backend configuration than its base" | the change adds, removes, or changes where the state is kept. Nothing was read or planned; the log says which block | take it out of the pull request; to change the backend, see [Changing the backend](#changing-the-backend) |
-| 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name a file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
+| 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name an untracked file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
@@ -1097,11 +1114,15 @@ nothing.
 
 Run recover where the backend is the one that the transaction was applied
 with. In another work tree it ends with an error and has done nothing. If the
-state was moved to another backend since, run it in a checkout of the base
-branch with the new block, initialized there: recover goes on if the state
-there has the lineage of the one that the transaction was applied to. A
+state was moved to another backend since, run it in an up-to-date checkout of
+the base branch with the new block, initialized there, and name that commit:
+`tfbraid recover <tx> -base origin/main`. Recover then checks that the work
+tree has the backend of that commit and that the state has the lineage of the
+one that the transaction was applied to. Without `-base` it cannot tell that
+the state was moved, so do not run it in a checkout from before the move. A
 transaction of v0.2.6 or older whose own change brought another backend was
-applied to the state of that backend: recover it in a checkout of that change.
+applied to the state of that backend: recover it in a checkout of that change,
+without `-base`.
 
 The same holds when only the engine dies and tfbraid lives: the kernel kills
 the engine for its memory, or something that the engine started keeps its

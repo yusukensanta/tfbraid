@@ -35,6 +35,10 @@ type RecoverOptions struct {
 	Engine      string
 	Coordinator coord.Coordinator
 	TxID        string
+	// Base names the commit of the base branch. It is needed where the state
+	// was moved to another backend since the transaction was applied: the
+	// work tree must then have the backend of that commit.
+	Base string
 	// Show only reports what the journal knows.
 	Show bool
 	// Release ends the transaction and frees its footprint without looking at
@@ -891,7 +895,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err != nil {
 		return rep, refuse(err)
 	}
-	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).hasStateOf(ctx, tx, applied, shared, inputs, tmp); err != nil {
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).hasStateOf(ctx, tx, applied, opt.Base, shared, inputs, tmp); err != nil {
 		return rep, fmt.Errorf("recover has done nothing, and transaction %s stays %s: %w. "+
 			"Where the real resources and the state are known to agree, \"tfbraid recover -release %s\" ends the transaction and looks at neither",
 			tx.ID, tx.Status, err, tx.ID)
