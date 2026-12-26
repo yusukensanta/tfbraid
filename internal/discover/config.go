@@ -3,6 +3,7 @@
 package discover
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -42,6 +43,14 @@ type Symbol struct {
 	// the called module. Refs and Digest then cover only count, for_each, and
 	// the other arguments that concern the call itself.
 	Args map[string]*Symbol
+	// Providers is a digest of what chooses a provider here: the argument
+	// "providers" of a module call, or "provider" of a resource, with what an
+	// override file replaces. Empty without it. Passes is that map of a call: the name in the called module, and the
+	// one here, each with its alias as in "stub.eu". Provider is the one that a
+	// resource names, in the same form.
+	Providers string
+	Passes    map[string]string
+	Provider  string
 	// Attrs are the references of a resource block by the name of the argument
 	// or nested block that holds them, for the question where one value comes
 	// from. A dynamic block counts under the name of the block it makes.
@@ -58,13 +67,20 @@ type Module struct {
 	// Symbols are indexed by "local.x", "var.x", "output.x", "module.x",
 	// "data.type.name", and "type.name" for a resource.
 	Symbols map[string]*Symbol
+	// Required has the source of each provider that the module names in
+	// required_providers, by its local name, as it is written. Blocks has the
+	// provider blocks, by local name and alias, and whether they have for_each.
+	Required map[string]string
+	Blocks   map[string]bool
 	// Other holds a digest for each other type of block, such as "moved".
 	Other map[string]string
 	// RemovedProvisioner reports a removed block with a provisioner, which runs
 	// when the removed resource is destroyed.
 	RemovedProvisioner bool
 	// JSON reports files in JSON syntax, which are not analysed.
-	JSON bool
+	// JSONProviders is what they say about the choice of providers.
+	JSON          bool
+	JSONProviders []string
 	// Unsupported names a feature in use that tfbraid cannot work with.
 	Unsupported string
 }
@@ -173,16 +189,23 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Module{Dir: dir, Symbols: map[string]*Symbol{}, Other: map[string]string{}}
+	m := &Module{Dir: dir, Symbols: map[string]*Symbol{}, Other: map[string]string{}, Required: map[string]string{}, Blocks: map[string]bool{}}
 	l := newLoader(m, root)
 	for _, name := range names {
 		if strings.HasSuffix(name, ".json") {
 			m.JSON = true
-			continue
 		}
 		src, err := os.ReadFile(filepath.Join(abs, name))
 		if err != nil {
 			return nil, err
+		}
+		if strings.HasSuffix(name, ".json") {
+			if file, diags := parseFile(src, name); diags.HasErrors() {
+				m.JSONProviders = append(m.JSONProviders, string(src))
+			} else {
+				m.JSONProviders = append(m.JSONProviders, jsonProviders(file, src)...)
+			}
+			continue
 		}
 		file, diags := hclsyntax.ParseConfig(src, path.Join(dir, name), hcl.InitialPos)
 		if diags.HasErrors() {
@@ -197,7 +220,8 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 }
 
 // moduleFiles returns the names of the configuration files in a module
-// directory that the engine reads, in order.
+// directory that the engine reads, in the order in which it reads them: the
+// override files come last, and what they say replaces what stands before.
 func moduleFiles(abs string, tofu bool) ([]string, error) {
 	entries, err := os.ReadDir(abs)
 	if err != nil {
@@ -220,7 +244,23 @@ func moduleFiles(abs string, tofu bool) ([]string, error) {
 			read = append(read, name)
 		}
 	}
+	slices.SortStableFunc(read, func(a, b string) int {
+		return cmp.Compare(btoi(isOverride(a)), btoi(isOverride(b)))
+	})
 	return read, nil
+}
+
+// isOverride reports whether a configuration file is an override file.
+func isOverride(name string) bool {
+	stem, _ := configFile(name)
+	return stem == "override" || strings.HasSuffix(stem, "_override")
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // configFile splits the name of a file in a module directory as the engines
@@ -350,6 +390,9 @@ func (l *loader) block(b *hclsyntax.Block) {
 			if name != "depends_on" { // orders execution only
 				under(name, attr.Expr)
 			}
+			if name == "provider" {
+				sym.Providers, sym.Provider = hash(sym.Providers, l.digest(attr.SrcRange)), providerRef(attr.Expr)
+			}
 		}
 		for _, nested := range b.Body.Blocks {
 			name := nested.Type
@@ -379,6 +422,13 @@ func (l *loader) block(b *hclsyntax.Block) {
 			attr := b.Body.Attributes[name]
 			if slices.Contains(callArgs, name) {
 				call.Digest = hash(call.Digest, l.digest(attr.SrcRange))
+				if name == "providers" {
+					call.Providers = hash(call.Providers, l.digest(attr.SrcRange))
+					// The engines leave an empty map of an override file out.
+					if p := passes(attr.Expr); len(p) > 0 {
+						call.Passes = p
+					}
+				}
 				if name != "depends_on" {
 					call.collect(l, attr.Expr)
 				}
@@ -386,6 +436,12 @@ func (l *loader) block(b *hclsyntax.Block) {
 			}
 			arg := &Symbol{Digest: l.digest(attr.SrcRange)}
 			arg.collect(l, attr.Expr)
+			// An override file replaces the argument, and only as long as it is
+			// there: another change can take it away. So both count.
+			if before := call.Args[name]; before != nil {
+				arg.Digest = hash(before.Digest, arg.Digest)
+				arg.Refs, arg.Files = append(before.Refs, arg.Refs...), append(before.Files, arg.Files...)
+			}
 			call.Args[name] = arg
 		}
 	default:
@@ -394,7 +450,19 @@ func (l *loader) block(b *hclsyntax.Block) {
 				if why := unsupportedBlock[nested.Type]; why != "" {
 					l.m.Unsupported = why
 				}
+				if nested.Type == "required_providers" {
+					requiredProviders(nested, l.m.Required)
+				}
 			}
+		}
+		if b.Type == "provider" {
+			ref := label(0)
+			if attr := b.Body.Attributes["alias"]; attr != nil {
+				if v, diags := attr.Expr.Value(nil); !diags.HasErrors() && v.IsWhollyKnown() && !v.IsNull() && v.Type() == cty.String {
+					ref += "." + v.AsString()
+				}
+			}
+			l.m.Blocks[ref] = l.m.Blocks[ref] || b.Body.Attributes["for_each"] != nil
 		}
 		if b.Type == "removed" && hasBlock(b, "provisioner") {
 			l.m.RemovedProvisioner = true

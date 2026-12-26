@@ -155,9 +155,21 @@ func Addresses(data []byte) ([]string, error) {
 
 // A Provider is a provider configuration as a state names it: the source
 // address, such as registry.terraform.io/hashicorp/aws, the alias, and the
-// module that has the block. An alias of many instances (for_each) is without
-// the key.
-type Provider struct{ Source, Alias, Module string }
+// module that has the block. Key is the instance of an alias that has many
+// (for_each), as the state writes it, such as ["eu"], or empty.
+type Provider struct{ Source, Alias, Module, Key string }
+
+// String writes the provider as a state names it.
+func (p Provider) String() string {
+	name := `provider["` + p.Source + `"]`
+	if p.Module != "" {
+		name = p.Module + "." + name
+	}
+	if p.Alias != "" {
+		name += "." + p.Alias
+	}
+	return name + p.Key
+}
 
 // Providers returns the provider of every managed resource instance in a
 // state, by address, and the source address of every provider that the state
@@ -207,10 +219,10 @@ func parseProvider(raw json.RawMessage) (Provider, bool) {
 	if m == nil {
 		return Provider{}, false
 	}
-	return Provider{Module: m[1], Source: m[2], Alias: m[3]}, true
+	return Provider{Module: m[1], Source: m[2], Alias: m[3], Key: m[4]}, true
 }
 
-var providerAddress = regexp.MustCompile(`^(?:(.+)\.)?provider\["([^"\\]+)"\](?:\.([^\[]+))?`)
+var providerAddress = regexp.MustCompile(`^(?:(.+)\.)?provider\["([^"\\]+)"\](?:\.([^\[]+))?(\[.+\])?`)
 
 // Serial returns the serial of a state, or 0 for an empty one.
 func Serial(data []byte) (int64, error) {
@@ -327,7 +339,9 @@ func canonical(raw []byte, keyless bool) ([]byte, error) {
 	return json.Marshal(v) // maps are written with sorted keys
 }
 
-// Same reports whether two states have the same objects at the given addresses.
+// Same reports whether two states have the same objects at the given addresses,
+// and whether b names the provider of their resources as a does: Merge writes
+// both.
 func Same(a, b []byte, addresses []string) (bool, error) {
 	x, err := parse(a)
 	if err != nil {
@@ -342,7 +356,49 @@ func Same(a, b []byte, addresses []string) (bool, error) {
 			return false, nil
 		}
 	}
+	for _, r := range y.Resources {
+		into := slices.IndexFunc(x.Resources, func(o resource) bool { return o.id == r.id })
+		if into < 0 || !r.hasAny(addresses) {
+			continue
+		}
+		merged := x.Resources[into]
+		merged.takeProvider(r, !merged.hasOnly(addresses))
+		if merged.provider() != x.Resources[into].provider() {
+			return false, nil
+		}
+	}
 	return true, nil
+}
+
+func (r resource) hasAny(addresses []string) bool {
+	return slices.ContainsFunc(r.instances, func(i instance) bool { return slices.Contains(addresses, i.address) })
+}
+
+func (r resource) hasOnly(addresses []string) bool {
+	return !slices.ContainsFunc(r.instances, func(i instance) bool { return !slices.Contains(addresses, i.address) })
+}
+
+// provider returns the provider that the state names for the whole resource,
+// or "" if it names none there.
+func (r resource) provider() string {
+	var name string
+	json.Unmarshal(r.fields["provider"], &name)
+	return name
+}
+
+// foreignName reports whether someone else gave the resource r of ours another
+// provider: ours has another than the snapshot, and theirs has neither.
+func foreignName(snap, theirs *file, r resource) bool {
+	of := func(f *file) (string, bool) {
+		i := slices.IndexFunc(f.Resources, func(x resource) bool { return x.id == r.id })
+		if i < 0 {
+			return "", false
+		}
+		return f.Resources[i].provider(), true
+	}
+	was, had := of(snap)
+	is, has := of(theirs)
+	return had && has && r.provider() != was && is != was && is != r.provider()
 }
 
 // configured are the fields of an object in a state that say what the
@@ -499,8 +555,9 @@ func readAgain(snap, theirs, ours *file) []string {
 // snapshot is the shared state that the transaction started from. If a written
 // instance to replace differs from it, someone else wrote what was reserved,
 // and Merge returns a ForeignWriteError. An instance that already equals ours
-// is fine: an earlier push got through although it reported an error. A data
-// source instance is never a reason for that error.
+// is fine: an earlier push got through although it reported an error. The same
+// holds for the provider that a resource names, where ours has another than the
+// snapshot. A data source instance is never a reason for that error.
 func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 	snap, err := parse(snapshot)
 	if err != nil {
@@ -521,6 +578,16 @@ func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 	for _, address := range written {
 		if now := t.at(address); !same(now, snap.at(address)) && !same(now, o.at(address)) {
 			foreign = append(foreign, address)
+		}
+	}
+	for _, r := range o.Resources {
+		if r.data || !foreignName(snap, t, r) {
+			continue
+		}
+		for _, i := range r.instances {
+			if slices.Contains(written, i.address) && !slices.Contains(foreign, i.address) {
+				foreign = append(foreign, i.address)
+			}
 		}
 	}
 	if foreign != nil {

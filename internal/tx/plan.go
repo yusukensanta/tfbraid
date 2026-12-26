@@ -225,6 +225,9 @@ type prepared struct {
 	// "Continues"), and is told to plan again if the transaction has been
 	// through another attempt since.
 	continues attemptOf
+	// rebound are the instances to which earlier attempts of that transaction
+	// gave another provider (approval.Rebound).
+	rebound []string
 	// appliedDigest is the digest of the plan that a transaction of the pull
 	// request applied, if the head is in the base branch already and that
 	// transaction is the record that it was applied (PlanOptions.merged);
@@ -338,6 +341,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		p.seq = reg.Seq
 		if p.earlier, p.continues, err = opt.earlier(ctx, reg); err != nil {
 			return p, err
+		}
+		if p.continues.id != "" {
+			if p.rebound, err = reboundBy(ctx, opt.Coordinator, p.continues.id); err != nil {
+				return p, err
+			}
 		}
 	}
 	at, err := config.Locate(ctx, opt.Dir)
@@ -642,7 +650,14 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 
 	// Steps 2 to 5 of 13.1, again if the real objects are not what the plans
 	// without refresh took them for.
-	found, learned, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head}.rounds(ctx, &in)
+	others, err := rebound(in, state, tofu, p.rebound, opt.repair)
+	if err != nil {
+		return p, err
+	}
+	for _, r := range others {
+		logf("%s: the state names the provider %s, and the configuration %s: reading it through that", r.address, r.from, r.to)
+	}
+	found, learned, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head, rebound: reboundAddresses(others)}.rounds(ctx, &in)
 	if err != nil {
 		return p, explain(strangeInHead, err)
 	}
@@ -693,10 +708,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		// approved does not repeat it; one that is not approved does (Apply).
 		rep.Findings = append(rep.Findings, opaqueNote(found.Opaque, p.unlike))
 	}
-	if len(read) > 0 {
+	elsewhere := filter(read, func(a string) bool { return slices.Contains(found.Rebound, a) })
+	if outside := filter(read, func(a string) bool { return !slices.Contains(elsewhere, a) }); len(outside) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "DRIFT_IN_RANGE", Addresses: read,
+			Code: "DRIFT_IN_RANGE", Addresses: outside,
 			Message: "These resources, which the plan depends on, were changed outside tfbraid. The plan is made from what they are now.",
 		})
 	}
@@ -715,6 +731,26 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
 	// An approval is of the moves of the plan as well (bound).
 	p.bound.moves = found.Moves
+	private, err := os.ReadFile(statePath(head.Path, workspace))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return p, err
+	}
+	if p.bound.read, err = readObjects(found, in.Final, state, private); err != nil {
+		return p, err
+	}
+	gone, err := leavers(found, in.Final, private)
+	if err != nil {
+		return p, err
+	}
+	if elsewhere = filter(elsewhere, func(a string) bool { return !slices.Contains(gone, a) }); len(elsewhere) > 0 {
+		rep.Findings = append(rep.Findings, readElsewhere(elsewhere))
+	}
+	if len(gone) > 0 {
+		rep.Findings = append(rep.Findings, leftBehind(gone))
+	}
+	if p.bound.tree == "" {
+		p.bound.rebound = others
+	}
 	if in.Final != nil {
 		p.planFile = filepath.Join(tmp, "final.plan")
 	}
@@ -946,6 +982,12 @@ func rollbackClass(policy *verify.Policy, w discover.Write) string {
 	}
 	rule, _ := policy.Rule(w.Type)
 	class := rule.RollbackClass(w.Action, w.Changed)
+	if class == verify.Reversible && w.Again {
+		// The object of before is in no state any more, and a rollback does not
+		// bring it back: it reads what this one created, does not find that
+		// through the old provider, and creates a third.
+		return string(verify.Lossy)
+	}
 	if class == verify.Reversible && w.Previous != "" && !(discover.Move{From: w.Previous, To: w.Address}).Implied() {
 		// A moved block brought the object to this address. The rollback
 		// applies the configuration without the change, which need not have

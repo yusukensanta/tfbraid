@@ -231,28 +231,64 @@ func (opt PlanOptions) wholeStateHeld(reg registry.Registry, command string) (re
 // an entry of the module itself, without settings, where a module in between
 // does not name the provider in required_providers. An alias is not inherited.
 func providerSettings(plan *tfjson.Plan, address string, made state.Provider, tofu bool) (settings, has bool, err error) {
+	_, settings, has, err = providerOf(plan, address, made, tofu)
+	return settings, has, err
+}
+
+// settingsOf is providerSettings with the provider that the configuration
+// resolves to, where it says so (discover.Config.Provider): the plan does not
+// name the block for a module below one that does not name the provider. Where
+// the configuration does not say it, it is what the plan says (byPlan).
+func settingsOf(plan *tfjson.Plan, cfg discover.Config, address string, byPlan, tofu bool) bool {
+	p, has, known := cfg.Provider(address, tofu)
+	if !has || !known {
+		return byPlan
+	}
+	for _, c := range plan.Config.ProviderConfigs {
+		if hasSettings(c) && c.FullName == p.Source && c.Alias == p.Alias && c.ModuleAddress == p.Module {
+			return true
+		}
+	}
+	return false
+}
+
+// sourceIn is inRegistry for the configuration of a plan.
+func sourceIn(plan *tfjson.Plan, source string, tofu bool) string {
+	return inRegistry(source, tofu, func(name string) bool {
+		for _, c := range plan.Config.ProviderConfigs {
+			if c != nil && c.FullName == name {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// providerOf is providerSettings, and returns the provider configuration as
+// well: the one with the settings, and without any the one that the plan names
+// for the resource.
+func providerOf(plan *tfjson.Plan, address string, made state.Provider, tofu bool) (_ state.Provider, settings, has bool, err error) {
 	resource, err := configured(plan.Config.RootModule, address)
 	if err != nil {
-		return false, false, err
+		return made, false, false, err
 	}
 	configs := slices.DeleteFunc(slices.Collect(maps.Values(plan.Config.ProviderConfigs)), func(c *tfjson.ProviderConfig) bool { return c == nil })
 	used := made
-	used.Source = inRegistry(made.Source, tofu, func(name string) bool {
-		return slices.ContainsFunc(configs, func(c *tfjson.ProviderConfig) bool { return c.FullName == name })
-	})
+	used.Source = sourceIn(plan, made.Source, tofu)
 	if resource != nil {
 		if c := plan.Config.ProviderConfigs[resource.ProviderConfigKey]; c != nil {
 			used = state.Provider{Source: c.FullName, Alias: c.Alias, Module: c.ModuleAddress}
 		}
 	}
+	named := used
 	for {
 		if slices.ContainsFunc(configs, func(c *tfjson.ProviderConfig) bool {
 			return hasSettings(c) && c.FullName == used.Source && c.Alias == used.Alias && c.ModuleAddress == used.Module
 		}) {
-			return true, resource != nil, nil
+			return used, true, resource != nil, nil
 		}
 		if used.Alias != "" || used.Module == "" {
-			return false, resource != nil, nil
+			return named, false, resource != nil, nil
 		}
 		used.Module = used.Module[:max(0, strings.LastIndex(used.Module, ".module."))]
 	}
@@ -294,12 +330,13 @@ func otherProvider(plan *tfjson.Plan, address string, made state.Provider, tofu 
 	if err != nil || resource == nil {
 		return false, err
 	}
+	// Which instance of a provider with for_each it is, no plan says.
 	c := plan.Config.ProviderConfigs[resource.ProviderConfigKey]
 	if c == nil || c.ModuleAddress != "" && !hasSettings(c) {
 		return !builtIn(made.Source), nil
 	}
 	source := inRegistry(made.Source, tofu, func(name string) bool { return c.FullName == name })
-	return c.FullName != source || c.Alias != made.Alias || c.ModuleAddress != made.Module, nil
+	return c.FullName != source || c.Alias != made.Alias || c.ModuleAddress != made.Module || made.Key != "", nil
 }
 
 func hasSettings(c *tfjson.ProviderConfig) bool { return c != nil && len(c.Expressions) > 0 }
@@ -336,7 +373,8 @@ func settingless(in discover.Input, data []byte, tofu bool, strange, strangeInBa
 		if in.Base != nil && !lost {
 			was := made[cmp.Or(rc.PreviousAddress, rc.Address)]
 			// The base has a moved object where it was.
-			before, _, err := providerSettings(in.Base, cmp.Or(rc.PreviousAddress, rc.Address), was, tofu)
+			at := cmp.Or(rc.PreviousAddress, rc.Address)
+			before, _, err := providerSettings(in.Base, at, was, tofu)
 			if err != nil {
 				return nil, err
 			}
@@ -344,7 +382,9 @@ func settingless(in discover.Input, data []byte, tofu bool, strange, strangeInBa
 			if err != nil {
 				return nil, err
 			}
-			lost = before && !after
+			// Asked in both ways, and either is enough to refuse: a mistake
+			// of the one does not open what the other keeps shut.
+			lost = before && !after || settingsOf(in.Base, in.BaseConfig, at, before, tofu) && !settingsOf(in.Head, in.HeadConfig, rc.Address, after, tofu)
 		}
 		if lost {
 			out = append(out, rc.Address)

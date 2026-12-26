@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/logline"
 )
 
@@ -299,6 +300,18 @@ func (r Report) wholeState() string {
 	return ""
 }
 
+// rebound returns how many resources of the footprint can get another provider
+// configuration, written or not.
+func (r Report) rebound() int {
+	n := 0
+	for _, k := range r.Footprint {
+		if strings.HasPrefix(k.Key, "addr:") && strings.HasSuffix(k.Reason, footprint.Rebound) {
+			n++
+		}
+	}
+	return n
+}
+
 // Marker starts a comment of tfbraid, so that it can be found and replaced.
 const Marker = "<!-- tfbraid -->"
 
@@ -418,6 +431,8 @@ func (r Report) Markdown() string {
 			// the state. The reason says which it is.
 			fmt.Fprintf(&b, "No resource is created, changed, or destroyed. The change is one of the whole state all the same (%s), "+
 				"and it is applied and landed like any other.\n", code(why))
+		} else if r.rebound() > 0 {
+			b.WriteString("No resource is created, changed, or destroyed. The change is applied and landed like any other.\n")
 		} else {
 			b.WriteString("No changes to apply.\n")
 		}
@@ -435,6 +450,10 @@ func (r Report) Markdown() string {
 			changed[i] = code(p)
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", w.Action, code(w.Address), strings.Join(changed, ", "), why[w.Origin], w.RollbackClass)
+	}
+	if n := r.rebound(); n > 0 {
+		fmt.Fprintf(&b, "\n%d resources can get another provider configuration, such as another alias. "+
+			"Each was read through it, and the state gets its name.\n", n)
 	}
 	if rb := r.Rollback; rb != nil {
 		fmt.Fprintf(&b, "\nRollback of transaction %s", code(rb.Reverts))

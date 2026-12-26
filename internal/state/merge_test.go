@@ -720,8 +720,8 @@ func TestProviders(t *testing.T) {
 	random := Provider{Source: "registry.terraform.io/hashicorp/random"}
 	want := map[string]Provider{
 		"p.a[0]": random, "p.a[1]": random, `module.m["k"].p.b`: {Source: random.Source, Alias: "other", Module: "module.m"},
-		`each.f["x"]`: {Source: "example.invalid/x/each", Alias: "all"},
-		`each.g["x"]`: {Source: "example.invalid/x/other", Alias: "all"}, `each.g["y"]`: {Source: "example.invalid/x/each", Alias: "all"},
+		`each.f["x"]`: {Source: "example.invalid/x/each", Alias: "all", Key: `["x"]`},
+		`each.g["x"]`: {Source: "example.invalid/x/other", Alias: "all", Key: `["x"]`}, `each.g["y"]`: {Source: "example.invalid/x/each", Alias: "all"},
 	}
 	if err != nil || !reflect.DeepEqual(of, want) {
 		t.Errorf("%+v, %v; want %+v", of, err, want)
@@ -766,6 +766,63 @@ func TestMergeTakesTheProvider(t *testing.T) {
 		}
 		if err := json.Unmarshal(merged, &got); err != nil || len(got.Resources) != 1 || got.Resources[0].Provider != tt.want {
 			t.Errorf("%s: %+v, %v; want %q", tt.name, got, err, tt.want)
+		}
+	}
+}
+
+// A transaction that gives a resource another provider and changes nothing
+// else has that to write, and does not write over a third name.
+func TestNameOfAProvider(t *testing.T) {
+	// st has the provider of the resource, and one for each instance.
+	st := func(resource string, instances ...string) []byte {
+		var list []string
+		for i, own := range instances {
+			if own != "" {
+				own = `, "provider": "` + own + `"`
+			}
+			list = append(list, fmt.Sprintf(`{"index_key": %d, "a": 1%s}`, i, own))
+		}
+		if resource != "" {
+			resource = `"provider": "` + resource + `", `
+		}
+		return []byte(`{"version": 4, "serial": 1, "lineage": "l", "outputs": {}, "resources": [{"mode": "managed", "type": "t", "name": "r", ` +
+			resource + `"instances": [` + strings.Join(list, ", ") + `]}]}`)
+	}
+	both := []string{"t.r[0]", "t.r[1]"}
+	for _, tt := range []struct {
+		name                   string
+		snapshot, theirs, ours []byte
+		written                []string
+		same, foreign          bool
+	}{
+		{"another one", st("old", "", ""), st("old", "", ""), st("new", "", ""), both, false, false},
+		{"it is there already", st("old", "", ""), st("new", "", ""), st("new", "", ""), both, true, false},
+		{"nothing of it is written", st("old", "", ""), st("old", "", ""), st("new", "", ""), nil, true, false},
+		{"a third one", st("old", "", ""), st("third", "", ""), st("new", "", ""), both, false, true},
+		{"a third one, and ours is the old one", st("old", "", ""), st("third", "", ""), st("old", "", ""), both, false, false},
+		{"at each instance", st("old", "", ""), st("old", "", ""), st("", "x", "y"), both, false, false},
+		{"at each instance, and a third one", st("old", "", ""), st("third", "", ""), st("", "x", "y"), both, false, true},
+		{"at each instance, and a third one there", st("", "x", "y"), st("", "x", "z"), st("new", "", ""), both, false, true},
+		{"the other instance needs that of the resource", st("old", "", ""), st("old", "x", ""), st("", "x", "old"), both[:1], true, false},
+	} {
+		if same, err := Same(tt.theirs, tt.ours, tt.written); err != nil || same != tt.same {
+			t.Errorf("%s: same %t, %v", tt.name, same, err)
+		}
+		merged, err := Merge(tt.snapshot, tt.theirs, tt.ours, tt.written)
+		var foreign *ForeignWriteError
+		if errors.As(err, &foreign) != tt.foreign || err != nil && !tt.foreign {
+			t.Errorf("%s: %v", tt.name, err)
+		}
+		if err == nil {
+			if same, err := Same(merged, tt.ours, tt.written); err != nil || !same {
+				t.Errorf("%s: the merge is not what was asked for, %v: %s", tt.name, err, merged)
+			}
+		}
+	}
+	for _, name := range []string{`provider["h/n/t"]`, `module.a.provider["h/n/t"].eu`, `provider["h/n/t"].all["a.b"]`} {
+		of, _, err := Providers(st(strings.ReplaceAll(name, `"`, `\"`), ""))
+		if err != nil || of["t.r[0]"].String() != name {
+			t.Errorf("%s: %s, %v", name, of["t.r[0]"], err)
 		}
 	}
 }

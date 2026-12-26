@@ -60,6 +60,10 @@ type Write struct {
 	// Previous is the address under which the state has the object, if the
 	// plan moves it to Address before it changes it (Result.Moves).
 	Previous string
+	// Again: the state has an object at the address, and the change gives the
+	// resource another provider, which did not find it. The write creates
+	// another, and the old one stays where it is.
+	Again bool
 }
 
 // Move is an object that a plan has under another address than the state has
@@ -126,8 +130,12 @@ type Result struct {
 	// object that is moved and changed is among Writes as well, under its new
 	// address. The state changes at both addresses, so a commit takes both
 	// (Touched, DESIGN.md 13.7).
-	Moves  []Move
-	Claims []footprint.Claim
+	Moves []Move
+	// Rebound are the instances that the change gives another provider
+	// configuration (Input.Rebound). The state names it, so a commit takes them
+	// as it takes what is written (Touched), and they are no writes.
+	Rebound []string
+	Claims  []footprint.Claim
 	// Drift are the addresses in range whose real object differs from the
 	// state.
 	Drift []string
@@ -186,6 +194,11 @@ type Input struct {
 	// An address whose difference was one of representation only is among them
 	// only if that round had a write there that came from reading the object.
 	Drifted []string
+	// Rebound are the instances of the state that the change gives another
+	// provider configuration, such as another alias, under the addresses that
+	// the head has them at (DESIGN.md 13.1, "Another provider"). No plan shows
+	// that by itself.
+	Rebound []string
 	// Policy says which real objects a type touches (DESIGN.md 13.4). It must
 	// come from the base commit, never from the change. Nil has no rules: a
 	// write then claims its own object only.
@@ -414,8 +427,9 @@ func changedAttributes(c *tfjson.Change) []string {
 }
 
 // Touched returns the addresses at which the apply of the plan changes the
-// state: those of its writes, and for every move the address that the object
-// leaves and the one that it comes to. That is what a commit takes from the
+// state: those of its writes, for every move the address that the object
+// leaves and the one that it comes to, and the instances that get another
+// provider configuration. That is what a commit takes from the
 // state of the engine (DESIGN.md 13.7): with the new address alone, the shared
 // state would keep the object under the old one as well. Each address is
 // there once, the writes first.
@@ -432,6 +446,9 @@ func (r Result) Touched() []string {
 	for _, m := range r.Moves {
 		add(m.From)
 		add(m.To)
+	}
+	for _, address := range r.Rebound {
+		add(address)
 	}
 	return out
 }
@@ -474,6 +491,7 @@ func Footprint(in Input) (Result, error) {
 			if _, ok := foreseen[id(rc)]; !ok {
 				res.Unforeseen = append(res.Unforeseen, rc.Address)
 			}
+			w.Again = a == "create" && slices.Contains(in.Rebound, rc.Address)
 			if a == "update" {
 				w.Changed = changedAttributes(rc.Change)
 			}
@@ -503,6 +521,18 @@ func Footprint(in Input) (Result, error) {
 	slices.Sort(res.Opaque)
 	res.Opaque = slices.Compact(res.Opaque)
 	res.Moves = movesOf(in.Final)
+	// Before the definitions, whose claims on the same addresses say less.
+	for _, address := range in.Rebound {
+		// Of a write, too: the commit takes the whole object, not only what
+		// the write changes.
+		claims.write(footprint.Addr(address), nil, footprint.Rebound)
+		if module := reboundIn(in, address); module != "" {
+			if _, claimed := claims[claimID{footprint.Addr(module), footprint.Write}]; !claimed {
+				claims.write(footprint.Addr(module), nil, providersChanged)
+			}
+		}
+		res.Rebound = append(res.Rebound, address)
+	}
 
 	w, instances, err := headWalker(in)
 	if err != nil {
@@ -536,6 +566,12 @@ func Footprint(in Input) (Result, error) {
 		res.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write, Reason: whole}}
 		for _, w := range res.Writes {
 			c := claims[claimID{footprint.Addr(w.Address), footprint.Write}]
+			if !slices.ContainsFunc(res.Claims, func(x footprint.Claim) bool { return x.Key == c.Key }) {
+				res.Claims = append(res.Claims, c)
+			}
+		}
+		for _, address := range res.Rebound {
+			c := claims[claimID{footprint.Addr(address), footprint.Write}]
 			if !slices.ContainsFunc(res.Claims, func(x footprint.Claim) bool { return x.Key == c.Key }) {
 				res.Claims = append(res.Claims, c)
 			}
@@ -629,6 +665,8 @@ func headWalker(in Input) (walker, map[string][]string, error) {
 	return w, instances, nil
 }
 
+const providersChanged = "the choice of a provider changed"
+
 // definitions returns a write claim for everything that is defined
 // differently in the two configurations: locals, variables and their values,
 // outputs, data sources, module calls and their arguments, the instances of
@@ -653,6 +691,18 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 				child := strings.TrimPrefix(path+".module."+name, ".")
 				if differs {
 					add(footprint.Symbol(path, key), "module call changed")
+					if b != nil && h != nil && b.Providers != h.Providers {
+						// Whatever is in the module, or comes into it, gets
+						// its provider from here, and its own block does
+						// not say so.
+						prefixes, whole := holders(instances, path)
+						for _, at := range prefixes {
+							if !whole {
+								at = strings.TrimPrefix(at+".module."+name, ".")
+							}
+							add(footprint.Addr(at), providersChanged)
+						}
+					}
 					continue
 				}
 				for _, arg := range slices.Sorted(maps.Keys(union(b.Args, h.Args))) {
@@ -664,6 +714,19 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 				if differs {
 					for _, address := range instances[path+"\x00"+key] {
 						add(footprint.Addr(address), "definition changed")
+					}
+					if b != nil && h != nil && b.Providers != h.Providers {
+						// An instance that another change brings would be made
+						// with the provider of before. Where the resource has
+						// instances, both changes read what for_each reads.
+						prefixes, whole := holders(instances, path)
+						for _, at := range prefixes {
+							if whole {
+								add(footprint.Addr(at), providersChanged)
+							} else if len(instances[path+"\x00"+key]) == 0 {
+								add(footprint.Addr(strings.TrimPrefix(at+"."+key, ".")), providersChanged)
+							}
+						}
 					}
 				}
 			}
@@ -688,6 +751,140 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 		add(footprint.File(file), "file changed")
 	}
 	return out
+}
+
+// holders returns the addresses to claim for all that is in the module at a
+// static path or comes into it: each instance of the module that the head plan
+// has resources in, or below. Where a module above has instances with a key,
+// another change can bring one more, with all that is in it, and no address of
+// this plan names that one: the outermost such module is claimed then, and
+// whole says that this is more than the module that was asked for. The same
+// goes for the outermost module of all if the plan has nothing there.
+func holders(instances map[string][]string, path string) (prefixes []string, whole bool) {
+	if path == "" {
+		return []string{""}, false
+	}
+	found := map[string]bool{}
+	for key, addresses := range instances {
+		at, _, _ := strings.Cut(key, "\x00")
+		if at != path && !strings.HasPrefix(at, path+".module.") {
+			continue
+		}
+		for _, address := range addresses {
+			inst, _, err := splitAddress(address)
+			if err != nil {
+				continue
+			}
+			inst = inst[:strings.Count("."+path, ".module.")]
+			if outer := outermostKeyed(inst); outer != "" {
+				return []string{outer}, true
+			}
+			found[strings.Join(inst, ".")] = true
+		}
+	}
+	if len(found) == 0 {
+		outer, _, _ := strings.Cut(strings.TrimPrefix(path, "module."), ".module.")
+		return []string{"module." + outer}, true // it can get a key as well
+	}
+	return slices.Sorted(maps.Keys(found)), false
+}
+
+// outermostKeyed returns the address, without its key, of the first of the
+// modules that has one, or "".
+func outermostKeyed(inst []string) string {
+	for i, step := range inst {
+		if name, _, keyed := strings.Cut(step, "["); keyed {
+			return strings.Join(append(slices.Clone(inst[:i]), name), ".")
+		}
+	}
+	return ""
+}
+
+// reboundIn returns the module to claim for an instance that gets another
+// provider, or "" for none. It is that of holders where a module above has
+// keys. Otherwise it is the module itself if the block of the resource chooses
+// the same provider as before: then the module got another one, and whatever
+// comes into it gets that, too.
+func reboundIn(in Input, address string) string {
+	inst, rest, err := splitAddress(address)
+	if err != nil || len(inst) == 0 || len(rest) < 2 {
+		return ""
+	}
+	if outer := outermostKeyed(inst); outer != "" {
+		return outer
+	}
+	base, head := in.BaseConfig[static(inst)], in.HeadConfig[static(inst)]
+	if base == nil || head == nil {
+		return ""
+	}
+	b, h := base.Symbols[rest[0]+"."+rest[1]], head.Symbols[rest[0]+"."+rest[1]]
+	if b == nil || h == nil || b.Providers != h.Providers {
+		return ""
+	}
+	return strings.Join(inst, ".")
+}
+
+// ProviderKeys returns those of the addresses whose instance of a provider
+// with for_each (OpenTofu) the change can alter. A plan names the alias and
+// not the instance: that one is an expression at the resource or at a module
+// call, and it differs if something that it reads does. each.key and each.value
+// stand in it for what for_each reads. More can be returned than differ, which
+// has them read once more and does no harm.
+func ProviderKeys(in Input, addresses []string) ([]string, error) {
+	if len(addresses) == 0 {
+		return nil, nil
+	}
+	w, instances, err := headWalker(in)
+	if err != nil {
+		return nil, err
+	}
+	differing, err := footprint.New(definitions(in, instances))
+	if err != nil {
+		return nil, err
+	}
+	w.through = true
+	var out []string
+	for _, address := range addresses {
+		inst, rest, err := splitAddress(address)
+		if err != nil {
+			return nil, err
+		}
+		w.reads, w.seen = map[footprint.Key]bool{}, map[string]bool{}
+		if module := w.cfg[static(inst)]; module != nil && len(rest) > 1 {
+			if sym := module.Symbols[rest[0]+"."+rest[1]]; sym != nil {
+				for _, attribute := range []string{"provider", "for_each", "count"} {
+					for _, r := range sym.Attrs[attribute] {
+						w.ref(inst, r)
+					}
+				}
+			}
+		}
+		reads := []footprint.Claim{{Key: footprint.Addr(address), Mode: footprint.Read}}
+		for i := range inst {
+			parent := inst[:i]
+			call, _, _ := strings.Cut(inst[i], "[")
+			if module := w.cfg[static(parent)]; module != nil && module.Symbols[call] != nil {
+				// The call as a whole: of the symbols in the module the walk
+				// says which count.
+				if before := in.BaseConfig[static(parent)]; before == nil || before.Symbols[call] == nil || before.Symbols[call].Digest != module.Symbols[call].Digest {
+					out = append(out, address)
+				}
+				w.follow(parent, call, module.Symbols[call])
+			}
+		}
+		for key := range w.reads {
+			reads = append(reads, footprint.Claim{Key: key, Mode: footprint.Read})
+		}
+		reading, err := footprint.New(reads)
+		if err != nil {
+			return nil, err
+		}
+		if len(footprint.Conflicts(reading, differing)) > 0 {
+			out = append(out, address)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // attributes returns the claims of a change on .gitattributes files: it writes
