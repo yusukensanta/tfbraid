@@ -5,6 +5,7 @@ package tx
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -50,24 +51,32 @@ func TestRecoverKeepsWhatOtherSettingsDoNotFind(t *testing.T) {
 		files, other map[string]string
 		address      string
 		goes         bool
+		untold       bool // or not in the region: the object is taken away, and nothing shows that
 	}{
-		{"the block", stubUS, nil, map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": p2}, "stub_object.p", false},
-		{"a local", stubUSWith("local.r"), map[string]string{"l.tf": "locals { r = \"us\" }\n"}, map[string]string{"l.tf": "locals { r = \"far\" }\n", "p.tf": p2}, "stub_object.p", false},
+		{"the block", stubUS, nil, map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": p2}, "stub_object.p", false, false},
+		{"a local", stubUSWith("local.r"), map[string]string{"l.tf": "locals { r = \"us\" }\n"}, map[string]string{"l.tf": "locals { r = \"far\" }\n", "p.tf": p2}, "stub_object.p", false, false},
 		{"the value of a variable", stubUSWith("var.r"), map[string]string{"l.tf": "variable \"r\" {}\n", "terraform.tfvars": "r = \"us\"\n"},
-			map[string]string{"terraform.tfvars": "r = \"far\"\n", "p.tf": p2}, "stub_object.p", false},
-		{"a file", stubUSWith(`file("${path.module}/r.txt")`), map[string]string{"r.txt": "us"}, map[string]string{"r.txt": "far", "p.tf": p2}, "stub_object.p", false},
-		{"a module that gets the provider", stubUS, inM, map[string]string{"us.tf": stubUSWith(`"far"`), "m/m.tf": pluginTF + renamed(stubObject("p", ""), "p", "p2")}, "module.m.stub_object.p", false},
-		{"the resource is dropped", stubUS, nil, map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": ""}, "stub_object.p", false},
+			map[string]string{"terraform.tfvars": "r = \"far\"\n", "p.tf": p2}, "stub_object.p", false, false},
+		{"a file", stubUSWith(`file("${path.module}/r.txt")`), map[string]string{"r.txt": "us"}, map[string]string{"r.txt": "far", "p.tf": p2}, "stub_object.p", false, false},
+		{"a module that gets the provider", stubUS, inM, map[string]string{"us.tf": stubUSWith(`"far"`), "m/m.tf": pluginTF + renamed(stubObject("p", ""), "p", "p2")}, "module.m.stub_object.p", false, false},
+		{"the resource is dropped", stubUS, nil, map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": ""}, "stub_object.p", false, false},
 		{"with a move", stubUS, nil, map[string]string{"us.tf": stubUSWith(`"far"`),
-			"p.tf": strings.Replace(p2, `"stub_object" "p"`, `"stub_object" "q"`, 1) + "moved {\n  from = stub_object.p\n  to   = stub_object.q\n}\n"}, "stub_object.q", false},
+			"p.tf": strings.Replace(p2, `"stub_object" "p"`, `"stub_object" "q"`, 1) + "moved {\n  from = stub_object.p\n  to   = stub_object.q\n}\n"}, "stub_object.q", false, false},
 		// Nothing in the configuration says what the region is.
 		{"the value of a resource", stubUSWith("terraform_data.r.output"), map[string]string{"l.tf": "resource \"terraform_data\" \"r\" { input = \"us\" }\n"},
-			map[string]string{"p.tf": p2}, "stub_object.p", false},
+			map[string]string{"p.tf": p2}, "stub_object.p", false, true},
+		{"how many modules", stubUSWith(`length(module.e) > 0 ? "far" : "us"`), map[string]string{"l.tf": "module \"e\" {\n  source = \"./e\"\n  count  = 0\n}\n", "e/e.tf": "output \"x\" { value = 1 }\n"},
+			map[string]string{"l.tf": "module \"e\" {\n  source = \"./e\"\n  count  = 1\n}\n", "p.tf": p2}, "stub_object.p", false, false},
+		{"the directory of a module", stubUSWith(`basename(module.e.dir)`), map[string]string{"l.tf": "module \"e\" { source = \"./envs/us\" }\n",
+			"envs/us/e.tf": "output \"dir\" { value = path.module }\n", "envs/far/e.tf": "output \"dir\" { value = path.module }\n"},
+			map[string]string{"l.tf": "module \"e\" { source = \"./envs/far\" }\n", "p.tf": p2}, "stub_object.p", false, false},
+		{"a file that the provider reads", stubUSWith(`"config"`), map[string]string{"config": "us"}, map[string]string{"config": "far", "p.tf": p2}, "stub_object.p", false, true},
+		{"such a file under a path", stubUSWith(`"${path.module}/config"`), map[string]string{"config": "us"}, map[string]string{"config": "far", "p.tf": p2}, "stub_object.p", false, true},
 		// The provider looked where it looked before: what is not found is gone.
-		{"the same settings", stubUS, nil, map[string]string{"p.tf": p2}, "stub_object.p", true},
-		{"the same settings in other words", stubUS, nil, map[string]string{"us.tf": "# moved\n", "z.tf": "# the same\n\n" + stubUS, "p.tf": p2}, "stub_object.p", true},
-		{"the block of another provider", stubUS, nil, map[string]string{"a_stub.tf": stubRegion + strings.Replace(stubEU, `= "eu"`+"\n}", `= "far"`+"\n}", 1), "p.tf": p2}, "stub_object.p", true},
-		{"another version", stubUS, nil, map[string]string{"versions.tf": strings.Replace(pluginTF, "stub\" }", "stub\", version = \"~> 1.0\" }", 1), "p.tf": p2}, "stub_object.p", true},
+		{"the same settings", stubUS, nil, map[string]string{"p.tf": p2}, "stub_object.p", true, false},
+		{"the same settings in other words", stubUS, nil, map[string]string{"us.tf": "# moved\n", "z.tf": "# the same\n\n" + stubUS, "p.tf": p2}, "stub_object.p", true, false},
+		{"the block of another provider", stubUS, nil, map[string]string{"a_stub.tf": stubRegion + strings.Replace(stubEU, `= "eu"`+"\n}", `= "far"`+"\n}", 1), "p.tf": p2}, "stub_object.p", true, false},
+		{"another version", stubUS, nil, map[string]string{"versions.tf": strings.Replace(pluginTF, "stub\" }", "stub\", version = \"~> 1.0\" }", 1), "p.tf": p2}, "stub_object.p", true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f, p := newSettingsFixture(t, tt.block, tt.files)
@@ -75,7 +84,7 @@ func TestRecoverKeepsWhatOtherSettingsDoNotFind(t *testing.T) {
 			before := f.raw()
 			id := f.diesBefore(f.options("other"))
 			p.will("far", "empty")
-			if tt.goes || tt.name == "the value of a resource" {
+			if tt.goes || tt.untold {
 				if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("p")[0])); err != nil {
 					t.Fatal(err)
 				}
@@ -167,6 +176,21 @@ func TestRecoverOfARollbackOfOtherSettings(t *testing.T) {
 	f.branch("other", map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": renamed(stubObject("p", inUS), "p", "p2")})
 	x := f.ok(f.apply(f.options("other")), "update stub_object.p").Transaction.ID
 	before := f.raw()
+	id := f.rollbackDies(x)
+	p.will("us", "empty")
+	if err := os.WriteFile(filepath.Join(p.dir, "objects", p.objects("p")[0]), []byte("far"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := f.recover(id, 24*time.Hour)
+	if err != nil || f.raw() != before || !slices.Equal(finding(rep, "DRIFT_IN_RANGE").Addresses, []string{"stub_object.p"}) {
+		t.Errorf("%v: %+v; %s", err, rep.Findings, f.raw())
+	}
+}
+
+// rollbackDies rolls a transaction back and stops like a process that is killed
+// before its engine has done anything.
+func (f *applyFixture) rollbackDies(x string) (id string) {
+	f.t.Helper()
 	opt := f.rollbackOptions(x)
 	opt.Log = diesAt("applying 1 changes as transaction")
 	done := make(chan struct{})
@@ -176,18 +200,10 @@ func TestRecoverOfARollbackOfOtherSettings(t *testing.T) {
 	}()
 	<-done
 	txs := f.txs()
-	id := txs[len(txs)-1].ID
-	if id == x || f.status(id) != registry.Applying {
-		t.Fatalf("%+v", txs)
+	if id = txs[len(txs)-1].ID; id == x || f.status(id) != registry.Applying {
+		f.t.Fatalf("%+v", txs)
 	}
-	p.will("us", "empty")
-	if err := os.WriteFile(filepath.Join(p.dir, "objects", p.objects("p")[0]), []byte("far"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	rep, err := f.recover(id, 24*time.Hour)
-	if err != nil || f.raw() != before || !slices.Equal(finding(rep, "DRIFT_IN_RANGE").Addresses, []string{"stub_object.p"}) {
-		t.Errorf("%v: %+v; %s", err, rep.Findings, f.raw())
-	}
+	return id
 }
 
 // diesAt is a log that ends the process, as far as a test can, at a line.
@@ -296,7 +312,7 @@ func TestEarlierConfigurations(t *testing.T) {
 		{"a base without the root module", first, nil, "infra", nil, false},
 	} {
 		from := applications{
-			plan: PlanOptions{}, c: f.c, engine: f.bin, dir: f.root, repo: f.repo, rootDir: tt.rootDir, tmp: t.TempDir(),
+			plan: PlanOptions{}, c: f.c, binary: f.bin, dir: f.root, repo: f.repo, rootDir: tt.rootDir, tmp: t.TempDir(),
 			tx: tt.tx, events: tt.events, applied: tree(tt.tx.HeadSHA),
 		}
 		trees, _, err := from.trees(ctx)
@@ -307,5 +323,232 @@ func TestEarlierConfigurations(t *testing.T) {
 		if err != nil || all != tt.all || len(sides) != len(tt.trees) {
 			t.Errorf("%s: %d, %t, %v", tt.name, len(sides), all, err)
 		}
+	}
+}
+
+// The plan creates an object in the new place, for it finds none there, and the
+// creation does not happen. Nothing takes the place of the old object, so its
+// entry stays, and the retry goes on from it.
+func TestFailedCreationKeepsTheEntry(t *testing.T) {
+	p2 := renamed(stubObject("p", inUS), "p", "p2")
+	after := "  depends_on = [stub_object.q]\n"
+	q2 := renamed(stubObject("q", ""), "q", "q2")
+	for name, tt := range map[string]struct {
+		other   map[string]string
+		fails   string
+		address string
+	}{
+		"other settings":            {map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": p2}, "p2", "stub_object.p"},
+		"another provider":          {map[string]string{"p.tf": renamed(stubObject("p", "  provider = stub.far\n"), "p", "p2"), "far.tf": strings.ReplaceAll(stubUS, `"us"`, `"far"`)}, "p2", "stub_object.p"},
+		"what it depends on failed": {map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": renamed(stubObject("p", inUS+after), "p", "p2"), "q.tf": q2}, "q2", "stub_object.p"},
+		"with a move": {map[string]string{"us.tf": stubUSWith(`"far"`),
+			"p.tf": strings.Replace(p2, `"stub_object" "p"`, `"stub_object" "n"`, 1) + "moved {\n  from = stub_object.p\n  to   = stub_object.n\n}\n"}, "p2", "stub_object.n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newSettingsFixture(t, stubUS, map[string]string{"q.tf": stubObject("q", "")})
+			p.will("far", "empty")
+			p.will(tt.fails, "fails")
+			f.branch("other", tt.other)
+			old := p.objects("p")[0]
+			rep := f.apply(f.options("other"))
+			id := rep.Transaction.ID
+			if f.status(id) != registry.Partial || !strings.Contains(f.raw(), old) {
+				t.Fatalf("%s: %+v; %s", f.status(id), rep.Findings, f.raw())
+			}
+			fd := finding(rep, "DRIFT_IN_RANGE")
+			if !slices.Equal(fd.Addresses, []string{tt.address}) || !strings.Contains(fd.Message, "The state keeps its entries") || strings.Contains(fd.Message, "stub") || len(rep.Findings) != 2 {
+				t.Errorf("%+v", rep.Findings)
+			}
+			if w := f.recorded(id)[tt.address]; w.Outcome == "applied" || w.Outcome == "in_doubt" {
+				t.Errorf("the record: %+v", w)
+			}
+			p.wont(tt.fails, "fails")
+			if rep := f.apply(f.options("other")); rep.Result != report.OK || rep.Transaction.ID != id || strings.Contains(f.raw(), old) || len(p.objects("p2")) != 1 || len(p.objects("p")) != 1 {
+				t.Errorf("the retry: %+v %+v; %s", rep, rep.Findings, f.raw())
+			}
+		})
+	}
+	settings := map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": p2}
+	t.Run("a rollback", func(t *testing.T) {
+		f, p := newSettingsFixture(t, stubUS, nil)
+		p.will("far", "empty")
+		p.will("us", "empty")
+		f.branch("other", settings)
+		x := f.ok(f.apply(f.options("other")), "create stub_object.p").Transaction.ID
+		p.will("p", "fails")
+		opt := f.rollbackOptions(x)
+		opt.AcceptLoss = []string{"stub_object.p"}
+		rep := f.rollback(opt)
+		if f.status(rep.Transaction.ID) != registry.Partial || !strings.Contains(f.raw(), p.objects("p2")[0]) || !strings.Contains(finding(rep, "DRIFT_IN_RANGE").Message, "The state keeps its entries") {
+			t.Errorf("%+v %+v; %s", rep, rep.Findings, f.raw())
+		}
+	})
+	// The process dies after the creation failed: the log has its events.
+	t.Run("and the process dies", func(t *testing.T) {
+		f, p := newSettingsFixture(t, stubUS, nil)
+		p.will("far", "empty")
+		p.will("p2", "fails")
+		f.branch("other", settings)
+		before, id := f.raw(), f.dies(f.options("other"))
+		rep, err := f.recover(id, 24*time.Hour)
+		if err != nil || f.raw() != before || !slices.Equal(finding(rep, "DRIFT_IN_RANGE").Addresses, []string{"stub_object.p"}) {
+			t.Errorf("%v: %+v; %s", err, rep.Findings, f.raw())
+		}
+	})
+	t.Run("and the engine cannot write its state", func(t *testing.T) {
+		f, p := newSettingsFixture(t, stubUS, map[string]string{"q.tf": stubObject("q", "")})
+		p.will("far", "empty")
+		p.will("p2", "fails")
+		f.branch("other", map[string]string{"us.tf": settings["us.tf"], "p.tf": p2, "q.tf": q2})
+		real := f.bin
+		f.wrapped(`    cp terraform.tfstate saved
+    "$engine" "$@"
+    status=$?
+    mv terraform.tfstate errored.tfstate
+    mv saved terraform.tfstate
+` + notSaved + `    exit $status`)
+		old, rep := p.objects("p")[0], f.apply(f.options("other"))
+		f.bin = real
+		if id := rep.Transaction.ID; f.status(id) != registry.Quarantined || !strings.Contains(f.raw(), old) || !strings.Contains(f.raw(), `"q2"`) {
+			t.Fatalf("%+v; %s", rep.Findings, f.raw())
+		}
+		if rep, err := f.recover(rep.Transaction.ID, 24*time.Hour); err != nil || !strings.Contains(f.raw(), old) {
+			t.Errorf("%v: %+v; %s", err, rep.Findings, f.raw())
+		}
+	})
+	t.Run("and the backend refuses the state", func(t *testing.T) {
+		f, p := newSettingsFixture(t, stubUS, map[string]string{"q.tf": stubObject("q", "")})
+		p.will("far", "empty")
+		p.will("p2", "fails")
+		f.branch("other", map[string]string{"us.tf": settings["us.tf"], "p.tf": p2, "q.tf": q2})
+		dir := t.TempDir()
+		opt, down := f.keeping("other", dir)
+		old, rep := p.objects("p")[0], f.apply(opt)
+		if err := os.Remove(down); err != nil {
+			t.Fatal(err)
+		}
+		id := rep.Transaction.ID
+		after, _, err := f.recoverKept(id, filepath.Join(dir, "tfbraid-"+id+".tfstate"))
+		if err != nil || f.status(id) != registry.Partial || !strings.Contains(f.raw(), old) || !strings.Contains(f.raw(), `"q2"`) {
+			t.Errorf("%v: %+v %+v; %s", err, rep.Findings, after.Findings, f.raw())
+		}
+	})
+}
+
+// The options of the engine name a file of values in a folder.
+func TestRecoverWithAVarFile(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUSWith("var.r"), map[string]string{"l.tf": "variable \"r\" { default = \"us\" }\n", "envs/prod.tfvars": "r = \"us\"\n"})
+	// An engine takes no values beside a saved plan, so not for an apply.
+	t.Setenv("TF_CLI_ARGS_plan", "-var-file=envs/prod.tfvars")
+	t.Setenv("TF_CLI_ARGS_import", "-var-file=envs/prod.tfvars")
+	f.branch("other", map[string]string{"envs/prod.tfvars": "r = \"far\"\n", "p.tf": renamed(stubObject("p", inUS), "p", "p2")})
+	before, id := f.raw(), f.diesBefore(f.options("other"))
+	if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("p")[0])); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := f.recover(id, 24*time.Hour)
+	if err != nil || f.raw() != before || !slices.Equal(finding(rep, "DRIFT_IN_RANGE").Addresses, []string{"stub_object.p"}) {
+		t.Errorf("%v: %+v; %s", err, rep.Findings, f.raw())
+	}
+}
+
+// The transaction that a rollback takes back was applied with an input that the
+// rollback does not have.
+func TestRecoverOfARollbackWithoutTheInputs(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUSWith("var.r"), map[string]string{"l.tf": "variable \"r\" { default = \"us\" }\n"})
+	f.branch("other", map[string]string{"r.tf": stubObject("r", inUS)})
+	input := filepath.Join(f.root, "x.auto.tfvars")
+	if err := os.WriteFile(input, []byte("r = \"far\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opt := f.options("other")
+	opt.Inputs = []string{"x.auto.tfvars"}
+	x := f.ok(f.apply(opt), "create stub_object.r").Transaction.ID
+	if err := os.Remove(input); err != nil {
+		t.Fatal(err)
+	}
+	before, id := f.raw(), f.rollbackDies(x)
+	p.will("us", "empty")
+	rep, err := f.recover(id, 24*time.Hour)
+	if err != nil || f.raw() != before || !slices.Equal(finding(rep, "DRIFT_IN_RANGE").Addresses, []string{"stub_object.r"}) {
+		t.Errorf("%v: %+v; %s", err, rep.Findings, f.raw())
+	}
+}
+
+// The new place has another object with the ID that the state has.
+func TestRecoverDoesNotTakeAnotherObject(t *testing.T) {
+	p2 := renamed(stubObject("p", inUS), "p", "p2")
+	far := map[string]string{"far.tf": strings.ReplaceAll(stubUS, `"us"`, `"far"`)}
+	for name, other := range map[string]map[string]string{
+		"other settings":   {"us.tf": stubUSWith(`"far"`), "p.tf": p2},
+		"another provider": {"far.tf": far["far.tf"], "p.tf": strings.Replace(p2, "stub.us", "stub.far", 1)},
+		"nothing to write": {"far.tf": far["far.tf"], "p.tf": stubObject("p", "  provider = stub.far\n")},
+		"with a move": {"us.tf": stubUSWith(`"far"`),
+			"p.tf": strings.Replace(p2, `"stub_object" "p"`, `"stub_object" "q"`, 1) + "moved {\n  from = stub_object.p\n  to   = stub_object.q\n}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newSettingsFixture(t, stubUS, nil)
+			f.branch("other", other)
+			before, id := f.raw(), f.diesBefore(f.options("other"))
+			p.will("far", "named")
+			p.will("far", "other")
+			rep, err := f.recover(id, 24*time.Hour)
+			address := "stub_object.p"
+			if name == "with a move" {
+				address = "stub_object.q"
+			}
+			fd := finding(rep, "DRIFT_IN_RANGE")
+			if err != nil || f.raw() != before || f.status(id) != registry.Partial || !slices.Equal(fd.Addresses, []string{address}) || !strings.Contains(fd.Message, "found something else") || strings.Contains(fd.Message, "stub") {
+				t.Errorf("%v: %s %+v; %s", err, f.status(id), rep.Findings, f.raw())
+			}
+		})
+	}
+	t.Run("the same settings", func(t *testing.T) {
+		f, p := newSettingsFixture(t, stubUS, nil)
+		f.branch("other", map[string]string{"p.tf": p2})
+		id := f.diesBefore(f.options("other"))
+		p.will("us", "other")
+		if rep, err := f.recover(id, 24*time.Hour); err != nil || !strings.Contains(f.raw(), "-other") || finding(rep, "DRIFT_IN_RANGE").Code != "" {
+			t.Errorf("%v: %+v; %s", err, rep.Findings, f.raw())
+		}
+	})
+}
+
+// The transaction created an object where the settings of before do not look:
+// it is alive, and the rollback did not restore anything there.
+func TestRollbackThatDoesNotFindWhatWasCreated(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUS, nil)
+	f.branch("other", map[string]string{"us.tf": stubUSWith(`"far"`), "r.tf": stubObject("r", inUS)})
+	x := f.ok(f.apply(f.options("other")), "create stub_object.r").Transaction.ID
+	p.will("us", "empty")
+	rep := f.rollback(f.rollbackOptions(x))
+	if fd := finding(rep, "NOT_RESTORED"); rep.Result != report.OK || rep.Rollback.Restored != 0 || rep.Rollback.Differing != 1 || !slices.Equal(fd.Addresses, []string{"stub_object.r"}) || !strings.Contains(fd.Message, "may still be there") {
+		t.Errorf("%+v %+v", rep.Rollback, rep.Findings)
+	}
+	if len(p.objects("r")) != 1 || !strings.Contains(f.raw(), p.objects("r")[0]) {
+		t.Errorf("%v; %s", p.objects("r"), f.raw())
+	}
+}
+
+// The file of values changes, and not the value that the provider gets: the
+// object is gone because somebody deleted it. Nor does a name in the settings
+// make the plan wait for a pipe.
+func TestPlanWithTheSameValue(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "pipe")
+	if err := exec.Command("mkfifo", pipe).Run(); err != nil {
+		t.Skip(err)
+	}
+	f, p := newSettingsFixture(t, stubUSWith("var.r"), map[string]string{"l.tf": "variable \"r\" {}\nvariable \"n\" {}\n", "terraform.tfvars": "r = \"us\"\nn = 1\n"})
+	if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("p")[0])); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(pipe, filepath.Join(f.root, "us")); err != nil {
+		t.Fatal(err)
+	}
+	f.commit(map[string]string{"x": ""})
+	f.branch("other", map[string]string{"terraform.tfvars": "r = \"us\"\nn = 2\n", "x.tfvars": "r = \"far\"\n", "p.tf": renamed(stubObject("p", inUS), "p", "p2")})
+	rep := must(Plan(ctx, f.options("other").PlanOptions))
+	if fd := finding(rep, "DRIFT_IN_RANGE"); !strings.Contains(fd.Message, "were changed outside tfbraid") || len(rep.Writes) != 1 || rep.Writes[0].RollbackClass == "lossy" {
+		t.Errorf("%+v %+v", rep.Writes, rep.Findings)
 	}
 }

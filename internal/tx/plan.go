@@ -208,11 +208,16 @@ type prepared struct {
 	shared, head *engine.Dir
 	headState    string
 	private      []byte // what headState had when the apply began
-	planFile     string // the saved plan; empty if there is nothing to apply
-	snapshot     []byte // the shared state that the plan started from
-	serial       int64
-	lineage      string
-	seq          int64 // log position read before the snapshot
+	// missed are the addresses without a write at which another provider, or
+	// other settings of it, did not find what the state has. unmade are those
+	// at which the apply was to create an object in place of such a one, and
+	// did not (notMade).
+	missed, unmade []string
+	planFile       string // the saved plan; empty if there is nothing to apply
+	snapshot       []byte // the shared state that the plan started from
+	serial         int64
+	lineage        string
+	seq            int64 // log position read before the snapshot
 	// policy is what holds for resource types: the built-in rules and those
 	// of the repository at the base commit.
 	policy *verify.Policy
@@ -754,6 +759,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if err != nil {
 		return p, err
 	}
+	p.missed = without(union(resettled, gone), addresses(found.Writes))
 	if elsewhere = filter(elsewhere, func(a string) bool { return !slices.Contains(gone, a) }); len(elsewhere) > 0 {
 		rep.Findings = append(rep.Findings, readElsewhere(elsewhere))
 	}

@@ -1,8 +1,11 @@
 package discover
 
 import (
+	"errors"
+	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -33,6 +36,82 @@ func side(t *testing.T, base map[string]string, over ...string) Side {
 	return Side{Config: cfg, Checkout: dir, Root: "infra"}
 }
 
+// with returns the files and others, given as names and contents in turn.
+func with(files map[string]string, over ...string) map[string]string {
+	out := maps.Clone(files)
+	for i := 0; i < len(over); i += 2 {
+		out[over[i]] = over[i+1]
+	}
+	return out
+}
+
+// A commit chooses what is under the name of a file. A pipe is not read, nor
+// what is not in the checkout, or is too large.
+func TestSettingsReadRegularFilesOnly(t *testing.T) {
+	files := map[string]string{"main.tf": "provider \"t\" {\n  credentials = \"key\"\n  region = var.r\n}\nvariable \"r\" {}\n"}
+	outside := filepath.Join(t.TempDir(), "x")
+	if err := os.WriteFile(outside, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"key", "terraform.tfvars"} {
+		for what, make := range map[string]func(string) error{
+			"a pipe":             func(at string) error { return exec.Command("mkfifo", at).Run() },
+			"a link to a device": func(at string) error { return os.Symlink("/dev/zero", at) },
+			"a link out":         func(at string) error { return os.Symlink(outside, at) },
+			"a link to itself":   func(at string) error { return os.Symlink(name, at) },
+			"a file that is too large": func(at string) error {
+				return errors.Join(os.WriteFile(at, nil, 0o600), os.Truncate(at, maxSettingsFile+1))
+			},
+		} {
+			s := side(t, files)
+			if err := make(filepath.Join(s.Checkout, "infra", name)); err != nil {
+				t.Skipf("%s: %v", what, err)
+			}
+			if _, all := s.Settings(Provider{Source: "registry.terraform.io/hashicorp/t"}, false); all {
+				t.Errorf("%s as %s was read", what, name)
+			}
+		}
+		s := side(t, files, "real", "r = 1\n")
+		if err := os.Symlink("real", filepath.Join(s.Checkout, "infra", name)); err != nil {
+			t.Skip(err)
+		}
+		if _, all := s.Settings(Provider{Source: "registry.terraform.io/hashicorp/t"}, false); !all {
+			t.Errorf("a link in the checkout as %s was not read", name)
+		}
+	}
+}
+
+// Files of values that the engine is told to read.
+func TestSettingsOfVarFiles(t *testing.T) {
+	files := map[string]string{"main.tf": "provider \"t\" { region = var.r }\nvariable \"r\" {}\n", "terraform.tfvars": "r = \"x\"\n", "envs/prod.tfvars": "r = \"us\"\n"}
+	told := func(s Side) (map[string]string, bool) {
+		return s.Settings(Provider{Source: "registry.terraform.io/hashicorp/t"}, false)
+	}
+	a, b := side(t, files), side(t, files, "envs/prod.tfvars", "r = \"eu\"\n")
+	if x, _ := told(a); true {
+		if y, all := told(b); !all || !maps.Equal(x, y) {
+			t.Errorf("a file that nobody names counts: %v %v", x, y)
+		}
+	}
+	a.VarFiles, b.VarFiles = []string{"envs/prod.tfvars"}, []string{"envs/prod.tfvars"}
+	x, all := told(a)
+	if y, too := told(b); !all || !too || maps.Equal(x, y) {
+		t.Errorf("%v %v, %t %t", x, y, all, too)
+	}
+	for _, file := range []string{filepath.Join(a.Checkout, "infra", "envs", "prod.tfvars"), "gone.tfvars", "../../x.tfvars"} {
+		if a.VarFiles = []string{file}; true {
+			if _, all := told(a); all {
+				t.Errorf("%s is told", file)
+			}
+		}
+	}
+	if b.UnreadVars = true; true {
+		if _, all := told(b); all {
+			t.Error("a file that nobody can name is told")
+		}
+	}
+}
+
 // What counts as other settings of a provider, and what cannot be told.
 func TestSettings(t *testing.T) {
 	const (
@@ -55,6 +134,9 @@ func TestSettings(t *testing.T) {
 	values["terraform.tfvars"] = "r = \"us\"\n"
 	file := root(`region = file("${path.module}/region.txt")`, "")
 	file["region.txt"] = "us"
+	count := func(n int) map[string]string {
+		return module(block("on = length(module.m) > 0")+fmt.Sprintf("module \"m\" {\n  source = \"./m\"\n  count  = %d\n}\n", n), "output \"x\" { value = 1 }\n")
+	}
 	keyed := map[string]string{"main.tf": "provider \"t\" {\n  alias    = \"us\"\n  for_each = local.all\n  region   = each.value\n}\nlocals {\n  all = { a = \"us\" }\n}\n"}
 	for _, tt := range []struct {
 		name  string
@@ -80,7 +162,19 @@ func TestSettings(t *testing.T) {
 		{"the value of a variable", p, values, []string{"terraform.tfvars", "r = \"eu\"\n"}, other},
 		{"a new file of values", p, values, []string{"z.auto.tfvars.json", `{"r": "eu"}`}, other},
 		{"values, and no variable", p, root(`region = "us"`, ""), []string{"terraform.tfvars", "r = \"eu\"\n"}, same},
+		{"another variable of the same file", p, values, []string{"terraform.tfvars", "r = \"us\" # same\nn = 2\n"}, same},
+		{"a file of values that nobody reads", p, values, []string{"prod.tfvars", "r = \"eu\"\n"}, same},
+		{"a file of values that a later one overrules", p, with(values, "z.auto.tfvars", "r = \"us\"\n"), []string{"terraform.tfvars", "r = \"eu\"\n"}, same},
+		{"a file of values that cannot be parsed", p, with(values, "terraform.tfvars", "r = = 1\n"), []string{"terraform.tfvars", "r = = 2\n"}, other},
+		{"values in JSON", p, with(root("region = var.r", "variable \"r\" {}\n"), "terraform.tfvars.json", `{"r": "us", "n": 1}`), []string{"terraform.tfvars.json", `{"n": 2, "r": "us"}`}, same},
 		{"a file", p, file, []string{"region.txt", "eu"}, other},
+		{"a file that the provider reads", p, with(root(`credentials = "key.json"`, ""), "key.json", "1"), []string{"key.json", "2"}, other},
+		{"one that is new", p, root(`credentials = "key.json"`, ""), []string{"key.json", "2"}, other},
+		{"one that a variable names", p, with(values, "terraform.tfvars", "r = \"kube/a\"\n", "kube/a", "1"), []string{"kube/a", "2"}, other},
+		{"a path of the module", p, root(`config = "${path.module}/x"`, ""), nil, untold},
+		{"a path beside a file that is read", p, with(root(`region = "${file("${path.module}/region.txt")}${path.root}"`, ""), "region.txt", "us"), nil, untold},
+		{"the function of a provider", p, root(`region = provider::x::read("a")`, ""), nil, untold},
+		{"a text that is the name of a directory", p, with(root(`region = "us"`, ""), "us/x", "1"), []string{"us/x", "2"}, same},
 		{"a file that stays", p, file, nil, same},
 		{"a file that is not there", p, root(`region = fileexists("${path.module}/gone") ? "eu" : "us"`, ""), nil, untold},
 		{"a path that is computed", p, root(`region = file(local.f)`, "locals { f = \"infra/region.txt\" }\n"), nil, untold},
@@ -93,6 +187,8 @@ func TestSettings(t *testing.T) {
 		{"the value behind an output", p, output, []string{"main.tf", strings.Replace(output["main.tf"], `a = "us"`, `a = "eu"`, 1)}, other},
 		{"another argument beside an output", p, output, []string{"main.tf", strings.Replace(output["main.tf"], `"x"`, `"y"`, 1)}, same},
 		{"the output itself", p, output, []string{"m/main.tf", strings.Replace(output["m/main.tf"], "value = var.in", "value = \"eu\"", 1)}, other},
+		{"how many instances", p, count(0), []string{"main.tf", count(1)["main.tf"]}, other},
+		{"another module", p, output, []string{"main.tf", strings.Replace(output["main.tf"], "\"./m\"", "\"./m/\"", 1)}, other},
 		{"a block in a module", inM, inside, nil, same},
 		{"the argument that it reads", inM, inside, []string{"main.tf", strings.Replace(inside["main.tf"], `"us"`, `"eu"`, 1)}, other},
 		{"an argument that is new", inM, module("module \"m\" { source = \"./m\" }\n", "provider \"t\" { region = var.region }\nvariable \"region\" { default = \"us\" }\n"),

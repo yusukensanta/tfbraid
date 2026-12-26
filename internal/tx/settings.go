@@ -3,14 +3,15 @@ package tx
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
@@ -24,8 +25,15 @@ import (
 // settingsOn returns what one side says about the settings of a provider that
 // a state names.
 func settingsOn(s discover.Side, made state.Provider, tofu bool) (told map[string]string, all bool) {
+	s.VarFiles, s.UnreadVars = varFiles()
 	source := inRegistry(made.Source, tofu, func(name string) bool { return s.Config.Requires(name, tofu) })
 	return s.Settings(discover.Provider{Module: made.Module, Source: source, Alias: made.Alias}, tofu)
+}
+
+// varFiles returns the files of values that the environment names to the engine.
+func varFiles() (files []string, untold bool) {
+	files, all := engine.VarFiles(os.Environ())
+	return files, !all
 }
 
 // sameSettings reports whether two configurations are known to give a provider
@@ -41,7 +49,7 @@ func sameSettings(a, b discover.Side, made state.Provider, tofu bool) bool {
 type applications struct {
 	plan               PlanOptions // the clock, the log, and what is left of Git LFS
 	c                  coord.Coordinator
-	engine, dir        string
+	binary, dir        string
 	repo, rootDir, tmp string
 	tofu               bool
 	inputs             []string
@@ -56,7 +64,8 @@ type applications struct {
 // transaction its base commit and what it applied, and for a rollback the same
 // of the transaction that it takes back, which the state has the objects of.
 // The one that the transaction applied last is left out: it is what the others
-// are compared with. all is false if there may be more.
+// are compared with. all is false if there may be more, or if the transaction
+// that is taken back had other inputs, or is known from the history alone.
 func (from applications) trees(ctx context.Context) (trees []string, all bool, err error) {
 	all = true
 	add := func(tree string, err error) {
@@ -88,19 +97,20 @@ func (from applications) trees(ctx context.Context) (trees []string, all bool, e
 	}
 	of(from.tx, from.events)
 	if from.tx.Reverts != "" {
-		x, err := findAnywhere(ctx, from.c, registry.Registry{}, from.tx.Reverts)
-		if err != nil && !errors.Is(err, registry.ErrNotFound) {
+		reg, _, err := from.c.Load(ctx)
+		if err != nil {
+			return nil, false, fmt.Errorf("read the coordinator: %w", err)
+		}
+		// The history does not say with which inputs a transaction was applied.
+		x, there := reg.Find(from.tx.Reverts)
+		if !there || !slices.Equal(x.Inputs, from.tx.Inputs) {
+			return nil, false, nil
+		}
+		events, err := from.c.Events(ctx, x.ID)
+		if err != nil {
 			return nil, false, err
 		}
-		events, eventsErr := from.c.Events(ctx, from.tx.Reverts)
-		if eventsErr != nil {
-			return nil, false, eventsErr
-		}
-		if err != nil {
-			all = false // the log has forgotten it
-		} else {
-			of(x, attemptEvents(events))
-		}
+		of(x, attemptEvents(events))
 	}
 	return trees, all, ctx.Err()
 }
@@ -149,7 +159,7 @@ func (from applications) load(ctx context.Context, tree, checkout string) (disco
 	if err := files.configuration(checkout, from.rootDir); err != nil {
 		return none, err
 	}
-	if _, _, err := private(ctx, from.engine, root, "default", nil, selections{side: "an earlier configuration", others: from.others, logf: from.plan.logf}); err != nil {
+	if _, _, err := private(ctx, from.binary, root, "default", nil, selections{side: "an earlier configuration", others: from.others, logf: from.plan.logf}); err != nil {
 		return none, err
 	}
 	cfg, err := readsPointer(checkout, from.rootDir, from.tofu)
@@ -207,5 +217,69 @@ func readWithOtherSettings(addresses []string) report.Finding {
 			"and what was read with them is not what the state has. The plan is made from what was read. " +
 			"Where it creates a resource, the provider did not find the object: it may still exist where the provider looked before, " +
 			"nothing destroys it, and it is not in the state any more when the plan is applied.",
+	}
+}
+
+// notMade returns the addresses at which a plan was to create an object in
+// place of one that the state has and that reading did not find, and at which
+// the engine left nothing: the creation failed, or the engine did not come to
+// it. ours is the state of the engine, and open are the addresses that are left
+// out of a commit already. The state is to keep what it has there: the old
+// object may be where the provider looked before, no new one takes its place,
+// and an entry too many is read again by the next plan (DESIGN.md 13.7, "The
+// name of the provider").
+func (p *prepared) notMade(ours []byte, open []string) ([]string, error) {
+	was, err := state.Addresses(p.snapshot)
+	if err != nil {
+		return nil, err
+	}
+	is, err := state.Addresses(ours)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, w := range p.found.Writes {
+		if w.Action == "create" && w.Deposed == "" && slices.Contains(was, cmpOr(w.Previous, w.Address)) && !slices.Contains(is, w.Address) && !slices.Contains(open, w.Address) {
+			out = append(out, w.Address)
+		}
+	}
+	return out, nil
+}
+
+// afterApply returns the findings of a plan as they hold once its apply has
+// ended: where nothing was created (unmade), the entry is still in the state,
+// and a note that says that it goes would not be true.
+func afterApply(findings []report.Finding, unmade []string) []report.Finding {
+	if len(unmade) == 0 {
+		return findings
+	}
+	goes := []string{readElsewhere(nil).Message, readWithOtherSettings(nil).Message}
+	var out []report.Finding
+	for _, f := range findings {
+		if slices.Contains(goes, f.Message) {
+			if f.Addresses = without(f.Addresses, unmade); len(f.Addresses) == 0 {
+				continue
+			}
+		}
+		out = append(out, f)
+	}
+	return append(out, report.Finding{
+		Code: "DRIFT_IN_RANGE", Addresses: unmade,
+		Message: "Reading these resources before the apply found no object, and the apply did not create the new ones. The state keeps its entries. " +
+			"Where the change gives them another provider configuration, or their provider other settings, " +
+			"the objects may still be where the provider looked before. " +
+			"Where the change is applied again and creates them, the new objects take the place of the entries.",
+	})
+}
+
+// otherObject is the note for what recover read with another provider, or with
+// other settings, and did not take (entries).
+func otherObject(addresses []string) report.Finding {
+	return report.Finding{
+		Code: "DRIFT_IN_RANGE", Addresses: addresses,
+		Message: "Reading these resources again found something else than the state has, and the log has no sign that the change began there. The change gives them " +
+			"another provider configuration than the state names, or that one other settings, or tfbraid could not tell whether it does. " +
+			"So what was found can be another object with the same ID, in another region or account, and the state keeps the entries that it had. " +
+			"Where the change is applied again, it is planned from what the provider finds then.",
 	}
 }

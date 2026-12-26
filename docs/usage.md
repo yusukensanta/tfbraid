@@ -1442,8 +1442,11 @@ the last resource of a provider. What to know:
   old object stays and is in no state any more: to keep it, do not apply. If the
   region comes from a local or a variable and only that is changed, the plan
   shows the resources that the change alters otherwise and no others: look
-  yourself at what else uses the provider, before `tfbraid reconcile` takes out
-  of the state what the new settings do not find.
+  yourself at what else uses the provider, before `tfbraid reconcile` or a later
+  `recover` takes out of the state what the new settings do not find
+  ([#152](https://github.com/yusukensanta/tfbraid/issues/152)). A rollback that
+  does not find what the pull request created leaves it and names it in
+  `NOT_RESTORED`: destroy it yourself.
 - **`reconcile -apply` is all or nothing here.** While one resource would be
   destroyed with a provider that nothing in the configuration uses any more, it
   is refused for the others, too. Plain `reconcile` goes on.
@@ -1515,9 +1518,9 @@ If the change gives a resource another provider configuration, such as an alias
 for another region, or changes the settings of its provider, such as the region
 or the role in the `provider` block or in a local that the block reads, recover
 can look in another place than the one where the object is. Where it finds no
-object, and the log has no event of the change there, the entry stays in the
-state, and the report has the note `DRIFT_IN_RANGE` with the resource. The entry
-also stays if tfbraid cannot tell whether the settings changed, as when the
+object, or another one with the same ID, and the change had not found one there
+before, the entry stays in the state, and the report has the note
+`DRIFT_IN_RANGE` with the resource. The entry also stays if tfbraid cannot tell whether the settings changed, as when the
 provider gets them from another resource. Look for the object with the provider
 and the settings from before the change:
 - It is there, and you want to keep it: do not apply the pull request again as it
@@ -1529,9 +1532,17 @@ and the settings from before the change:
 - It is gone: apply the pull request again, which creates it, or take the entry
   out with `state rm` when no transaction holds the resource.
 
+The same note comes from an apply that failed before it had created the new
+object: the entry stays there, too.
+
 What is in no file of the repository, tfbraid cannot compare. Run recover with the
-credentials, the region, and the variables that the apply had: with those of
-another account it finds nothing and takes the entries out.
+credentials, the region, the variables, and the inputs that the apply had: with
+those of another account it finds nothing and takes the entries out. Nor does it
+see settings that the base branch had changed before the pull request, where the
+state still has a resource from before that. If a local or a variable that the
+provider reads was changed lately, also by a pull request that was applied and
+landed, look for the objects under the old settings before you recover
+([#152](https://github.com/yusukensanta/tfbraid/issues/152)).
 
 A recover that could not plan the change again, or whose import failed, says
 so without the words of the engine: those are in the log of the run.

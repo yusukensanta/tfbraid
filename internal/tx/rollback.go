@@ -304,7 +304,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			}
 			logf("nothing is left to do for the rollback %s: land it with -unfinished and -base origin/main to end it", earlier.ID)
 		}
-		err := opt.compare(key, &rep, records, p.snapshot, nil)
+		err := opt.compare(key, &rep, records, p.snapshot, nil, p.missed)
 		return rep, false, err
 	}
 	again := madeAgain(p.found.Writes)
@@ -501,6 +501,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 	doubt := apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, ours, readErr, private, seen, applyErr == nil, cut, open, before)
 
+	rep.Findings = afterApply(rep.Findings, p.unmade)
 	retry := []string{"tfbraid", "rollback", x.ID}
 	var foreign *state.ForeignWriteError
 	switch {
@@ -553,7 +554,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 
 	// 5. Is everything as it was before the transaction?
-	if err := opt.compare(key, &rep, records, ours, again); err != nil {
+	if err := opt.compare(key, &rep, records, ours, again, p.missed); err != nil {
 		return rep, false, fmt.Errorf("the rollback is applied and committed, but the result could not be compared with what was there before: %w", err)
 	}
 	if target.revert != "" {
@@ -639,7 +640,11 @@ func (opt RollbackOptions) start(held *holder, reverts string) (took bool, err e
 // again are the addresses at which the rollback created an object in place of
 // one that the old provider did not find. They differ, whatever the records
 // say. A transaction without records left nothing to compare with.
-func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coord.Write, current []byte, again []string) error {
+//
+// missed are the addresses at which the settings of before, or the provider of
+// before, did not find what the state has. That nothing is there now says
+// nothing: what the transaction created may be alive where its provider looked.
+func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coord.Write, current []byte, again, missed []string) error {
 	var written []string
 	for _, r := range records {
 		if !untouched(r) {
@@ -652,7 +657,7 @@ func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coo
 	}
 	var differing []string
 	for _, r := range records {
-		if slices.Contains(written, r.Address) && digests[r.Address] != r.BeforeDigest {
+		if slices.Contains(written, r.Address) && (digests[r.Address] != r.BeforeDigest || digests[r.Address] == "" && slices.Contains(missed, r.Address)) {
 			differing = append(differing, r.Address)
 		}
 	}
@@ -665,7 +670,9 @@ func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coo
 			Code: "NOT_RESTORED", Addresses: differing,
 			Message: "These resources are not in the state as they were before transaction " + rep.Rollback.Reverts + ". " +
 				"An object that was created again has a new ID, and what its provider computes can differ; " +
-				"an object that the configuration of the base branch keeps is still there.",
+				"an object that the configuration of the base branch keeps is still there. " +
+				"Where the transaction gave the provider other settings, such as another region or account, or gave the resource another provider, " +
+				"an object that it created may still be there: the rollback did not find it and did not destroy it.",
 		})
 	}
 	return nil

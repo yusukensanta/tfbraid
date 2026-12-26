@@ -1,12 +1,17 @@
 package discover
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // This file is about the settings of a provider: where a provider looks for
@@ -18,6 +23,11 @@ import (
 type Side struct {
 	Config         Config
 	Checkout, Root string
+	// VarFiles are the files of values that the engine is told to read beside
+	// those that it reads by itself, relative to Root and in order. UnreadVars
+	// reports that it is told of one that cannot be named here.
+	VarFiles   []string
+	UnreadVars bool
 }
 
 // Settings returns what the configuration says about the settings of a
@@ -97,34 +107,78 @@ func (r *settingsReader) module(path string) *Module {
 	return m
 }
 
-// add notes a definition of the module at path, and what it reads.
-func (r *settingsReader) add(path, key string, sym *Symbol) {
+// at is where a definition of the module at path stands.
+func at(path, key string) string { return path + "\x00" + key }
+
+// add notes a definition of a module, and what it reads.
+func (r *settingsReader) add(module, key string, sym *Symbol) {
 	if sym == nil {
 		r.all = false
 		return
 	}
-	at := path + "\x00" + key
-	if _, seen := r.told[at]; seen {
+	if _, seen := r.told[at(module, key)]; seen {
 		return
 	}
-	r.told[at] = sym.Digest
+	r.told[at(module, key)] = sym.Digest
+	if sym.Place || sym.Unread {
+		r.all = false
+	}
 	for _, file := range sym.Files {
 		r.file(file)
 	}
+	for _, text := range sym.Texts {
+		r.text(text)
+	}
 	for _, ref := range sym.Refs {
-		r.ref(path, ref)
+		r.ref(module, ref)
 	}
 }
 
-// file notes the content of a file. One that is not there, a directory, and a
-// path that needs an evaluation are not told.
+// file notes the content of a file. One that is not there or cannot be read
+// here (read), and a path that needs an evaluation, are not told.
 func (r *settingsReader) file(name string) {
-	content, err := os.ReadFile(filepath.Join(r.side.Checkout, filepath.FromSlash(name)))
+	content, err := r.read(name)
 	if name == "" || err != nil {
 		r.all = false
 		return
 	}
 	r.told["\x00file "+name] = hash(string(content))
+}
+
+// text notes the content of the file that a text names, if it names one: a
+// provider reads such a file by itself, from the root module on. A name that
+// is no file of the checkout is just a text.
+func (r *settingsReader) text(text string) {
+	if text == "" || path.IsAbs(text) || len(text) > 4096 || strings.ContainsRune(text, 0) {
+		return
+	}
+	name := path.Join(filepath.ToSlash(r.side.Root), text)
+	if info, err := os.Lstat(filepath.Join(r.side.Checkout, filepath.FromSlash(name))); err == nil && !info.IsDir() && filepath.IsLocal(filepath.FromSlash(name)) {
+		r.file(name)
+	}
+}
+
+// maxSettingsFile is the size up to which a file is read for its content.
+const maxSettingsFile = 4 << 20
+
+// read returns the content of a file of the checkout. A commit chooses what is
+// under the name: reading a pipe may never end, and a device has no end. So
+// only a regular file of a reasonable size is read, and a link only if it
+// stays in the checkout.
+func (r *settingsReader) read(name string) ([]byte, error) {
+	root, err := os.OpenRoot(r.side.Checkout)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Stat(filepath.FromSlash(name))
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > maxSettingsFile {
+		return nil, errors.New("not a regular file of a size that is read")
+	}
+	return root.ReadFile(filepath.FromSlash(name))
 }
 
 func (r *settingsReader) ref(path string, ref Ref) {
@@ -137,7 +191,12 @@ func (r *settingsReader) ref(path string, ref Ref) {
 		name = ref.Path[0]
 	}
 	switch ref.Root {
-	case "each", "count", "path", "terraform", "tofu":
+	case "path":
+		// The directory of the module, which can differ. In the path of a file
+		// that is read it is known (Symbol.Files), and elsewhere not
+		// (Symbol.Place).
+		r.told[at(path, "path")] = module.Dir
+	case "each", "count", "terraform", "tofu":
 		// What stands for each and count is read where they come from, and
 		// the others are the same for both sides.
 	case "local":
@@ -145,7 +204,7 @@ func (r *settingsReader) ref(path string, ref Ref) {
 	case "var":
 		r.add(path, "var."+name, module.Symbols["var."+name])
 		if path == "" {
-			r.values()
+			r.value(name)
 		} else {
 			r.argument(path, name)
 		}
@@ -185,41 +244,92 @@ func (r *settingsReader) argument(path, variable string) {
 }
 
 // outputs notes the output of a called module that a reference names, or all
-// of them where it does not say which.
+// of them where it does not say which, and the call: how many instances there
+// are is a value, too, and its source says which module it is.
 func (r *settingsReader) outputs(path string, module *Module, name string, ref []string) {
-	at := strings.TrimPrefix(path+".module."+name, ".")
-	child := r.module(at)
+	inside := strings.TrimPrefix(path+".module."+name, ".")
+	child := r.module(inside)
 	if child == nil || module.Symbols["module."+name] == nil {
 		r.all = false
 		return
 	}
+	r.add(path, "module."+name, module.Symbols["module."+name])
 	rest := ref[1:]
 	if isIndex(rest) {
 		rest = rest[1:]
 	}
 	if len(rest) > 0 {
-		r.add(at, "output."+rest[0], child.Symbols["output."+rest[0]])
+		r.add(inside, "output."+rest[0], child.Symbols["output."+rest[0]])
 		return
 	}
 	for key, sym := range child.Symbols {
 		if strings.HasPrefix(key, "output.") {
-			r.add(at, key, sym)
+			r.add(inside, key, sym)
 		}
 	}
 }
 
-// values notes the files that give the variables of the root module their
-// values: every one that is there, also one that the engine reads only when it
-// is told to.
-func (r *settingsReader) values() {
+// value notes the value that the files of values give a variable of the root
+// module: those that the engine reads by itself, in its order, and then those
+// that it is told to read. The last one counts. A file that cannot be parsed
+// counts as a whole.
+func (r *settingsReader) value(variable string) {
 	entries, err := os.ReadDir(filepath.Join(r.side.Checkout, r.side.Root))
-	if err != nil {
+	if err != nil || r.side.UnreadVars {
 		r.all = false
-		return
 	}
-	for _, e := range entries {
-		if name := strings.TrimSuffix(e.Name(), ".json"); strings.HasSuffix(name, ".tfvars") || strings.HasSuffix(name, ".tofuvars") {
-			r.file(filepath.ToSlash(filepath.Join(r.side.Root, e.Name())))
+	files, auto := []string{}, []string{}
+	for _, e := range entries { // by name
+		switch name := e.Name(); {
+		case name == "terraform.tfvars", name == "terraform.tfvars.json":
+			files = append(files, name)
+		case strings.HasSuffix(name, ".auto.tfvars"), strings.HasSuffix(name, ".auto.tfvars.json"):
+			auto = append(auto, name)
 		}
 	}
+	key := at("", "value "+variable)
+	for _, file := range slices.Concat(files, auto, r.side.VarFiles) {
+		name := path.Join(filepath.ToSlash(r.side.Root), filepath.ToSlash(file))
+		content, err := r.read(name)
+		if err != nil || path.IsAbs(filepath.ToSlash(file)) || filepath.IsAbs(file) {
+			r.all = false
+			continue
+		}
+		digest, text, has, parsed := valueIn(content, file, variable)
+		switch {
+		case !parsed:
+			r.file(name)
+		case has:
+			r.told[key] = digest
+			if text != "" {
+				r.text(text)
+			}
+		}
+	}
+}
+
+// valueIn returns a digest of the value that a file of values has for a
+// variable, and the value itself if it is a text.
+func valueIn(content []byte, file, variable string) (digest, text string, has, parsed bool) {
+	if strings.HasSuffix(file, ".json") {
+		var values map[string]json.RawMessage
+		if json.Unmarshal(content, &values) != nil {
+			return "", "", false, false
+		}
+		raw, has := values[variable]
+		json.Unmarshal(raw, &text)
+		return hash(string(raw)), text, has, true
+	}
+	parsedFile, diags := hclsyntax.ParseConfig(content, file, hcl.InitialPos)
+	if diags.HasErrors() {
+		return "", "", false, false
+	}
+	attr := parsedFile.Body.(*hclsyntax.Body).Attributes[variable]
+	if attr == nil {
+		return "", "", false, true
+	}
+	if v, diags := attr.Expr.Value(nil); !diags.HasErrors() && v.IsWhollyKnown() && !v.IsNull() && v.Type() == cty.String {
+		text = v.AsString()
+	}
+	return hash(constant(attr.Expr, content)), text, true, true
 }
