@@ -678,6 +678,14 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 				child := strings.TrimPrefix(path+".module."+name, ".")
 				if differs {
 					add(footprint.Symbol(path, key), "module call changed")
+					if b != nil && h != nil && b.Providers != h.Providers {
+						// Whatever is in the module, or comes into it, gets
+						// its provider from here, and its own block does
+						// not say so.
+						for _, inst := range moduleInstances(instances, path) {
+							add(footprint.Addr(strings.TrimPrefix(inst+".module."+name, ".")), "providers of the module changed")
+						}
+					}
 					continue
 				}
 				for _, arg := range slices.Sorted(maps.Keys(union(b.Args, h.Args))) {
@@ -713,6 +721,93 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 		add(footprint.File(file), "file changed")
 	}
 	return out
+}
+
+// moduleInstances returns the instances of the module at a static path that the
+// head plan has resources in, or below. Without any, it is the path itself.
+func moduleInstances(instances map[string][]string, path string) []string {
+	if path == "" {
+		return []string{""}
+	}
+	found := map[string]bool{}
+	for key, addresses := range instances {
+		at, _, _ := strings.Cut(key, "\x00")
+		if at != path && !strings.HasPrefix(at, path+".module.") {
+			continue
+		}
+		for _, address := range addresses {
+			if inst, _, err := splitAddress(address); err == nil {
+				found[strings.Join(inst[:strings.Count("."+path, ".module.")], ".")] = true
+			}
+		}
+	}
+	if len(found) == 0 {
+		return []string{path}
+	}
+	return slices.Sorted(maps.Keys(found))
+}
+
+// ProviderKeys returns those of the addresses whose instance of a provider
+// with for_each (OpenTofu) the change can alter. A plan names the alias and
+// not the instance: that one is an expression at the resource or at a module
+// call, and it differs if something that it reads does. each.key and each.value
+// stand in it for what for_each reads. More can be returned than differ, which
+// has them read once more and does no harm.
+func ProviderKeys(in Input, addresses []string) ([]string, error) {
+	if len(addresses) == 0 {
+		return nil, nil
+	}
+	w, instances, err := headWalker(in)
+	if err != nil {
+		return nil, err
+	}
+	differing, err := footprint.New(definitions(in, instances))
+	if err != nil {
+		return nil, err
+	}
+	w.through = true
+	var out []string
+	for _, address := range addresses {
+		inst, rest, err := splitAddress(address)
+		if err != nil {
+			return nil, err
+		}
+		w.reads, w.seen = map[footprint.Key]bool{}, map[string]bool{}
+		if module := w.cfg[static(inst)]; module != nil && len(rest) > 1 {
+			if sym := module.Symbols[rest[0]+"."+rest[1]]; sym != nil {
+				for _, attribute := range []string{"provider", "for_each", "count"} {
+					for _, r := range sym.Attrs[attribute] {
+						w.ref(inst, r)
+					}
+				}
+			}
+		}
+		reads := []footprint.Claim{{Key: footprint.Addr(address), Mode: footprint.Read}}
+		for i := range inst {
+			parent := inst[:i]
+			call, _, _ := strings.Cut(inst[i], "[")
+			if module := w.cfg[static(parent)]; module != nil && module.Symbols[call] != nil {
+				// The call as a whole: of the symbols in the module the walk
+				// says which count.
+				if before := in.BaseConfig[static(parent)]; before == nil || before.Symbols[call] == nil || before.Symbols[call].Digest != module.Symbols[call].Digest {
+					out = append(out, address)
+				}
+				w.follow(parent, call, module.Symbols[call])
+			}
+		}
+		for key := range w.reads {
+			reads = append(reads, footprint.Claim{Key: key, Mode: footprint.Read})
+		}
+		reading, err := footprint.New(reads)
+		if err != nil {
+			return nil, err
+		}
+		if len(footprint.Conflicts(reading, differing)) > 0 {
+			out = append(out, address)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // attributes returns the claims of a change on .gitattributes files: it writes

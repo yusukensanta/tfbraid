@@ -8,6 +8,7 @@ import (
 	tfjson "github.com/hashicorp/terraform-json"
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
 )
@@ -38,8 +39,13 @@ func reboundAddresses(list []rebinding) []string {
 // head already. A resource that the base does not have goes by the state alone.
 //
 // A difference that the base has as well is not of this change, and is left
-// alone.
-func rebound(in discover.Input, data []byte, tofu bool) ([]rebinding, error) {
+// alone, unless a repair is to apply the base to every instance of the
+// resource (repair): it writes the name then, and its approval has to say so.
+//
+// The plans name the alias of a provider with for_each and not its instance.
+// Where the state has one, discover.ProviderKeys says whether the change can
+// alter which it is.
+func rebound(in discover.Input, data []byte, tofu bool, repair []string) ([]rebinding, error) {
 	made, _, err := state.Providers(data)
 	if err != nil {
 		return nil, err
@@ -50,7 +56,9 @@ func rebound(in discover.Input, data []byte, tofu bool) ([]rebinding, error) {
 			inBase[from] = to
 		}
 	}
-	var out []rebinding
+	var out, keyed []rebinding
+	pending := map[string][]rebinding{} // by resource, what the base differs in as well
+	loose := map[string]bool{}          // resources with an instance that is not repaired
 	seen := map[string]bool{}
 	for _, rc := range in.Head.ResourceChanges {
 		was := cmp.Or(rc.PreviousAddress, rc.Address)
@@ -73,13 +81,33 @@ func rebound(in discover.Input, data []byte, tofu bool) ([]rebinding, error) {
 			}
 		}
 		r := rebinding{rc.Address, from.String(), to.String()}
+		resource := resourceOf(rc.Address)
+		loose[resource] = loose[resource] || !slices.Contains(repair, rc.Address)
 		switch {
 		case had && before != to:
 			if from != to {
 				out = append(out, r)
 			}
+		case from.Key != "":
+			keyed = append(keyed, r)
 		case sameProvider(from, to, in.Head, tofu):
 		case !had:
+			out = append(out, r)
+		default:
+			pending[resource] = append(pending[resource], r)
+		}
+	}
+	for resource, list := range pending {
+		if !loose[resource] {
+			out = append(out, list...)
+		}
+	}
+	differ, err := discover.ProviderKeys(in, reboundAddresses(keyed))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range keyed {
+		if slices.Contains(differ, r.address) {
 			out = append(out, r)
 		}
 	}
@@ -95,6 +123,15 @@ func sameProvider(from, to state.Provider, plan *tfjson.Plan, tofu bool) bool {
 	from.Source = sourceIn(plan, from.Source, tofu)
 	return from == to || from.Source == to.Source && from.Alias == "" && to.Alias == "" &&
 		(from.Module == "" || strings.HasPrefix(to.Module, from.Module+".module."))
+}
+
+// resourceOf returns the address of an instance without its key.
+func resourceOf(address string) string {
+	names, err := footprint.SplitAddress(address)
+	if err != nil || len(names) == 0 || !strings.HasPrefix(names[len(names)-1], "[") {
+		return address
+	}
+	return strings.TrimSuffix(address, names[len(names)-1])
 }
 
 // readElsewhere is the note for instances of rebound at which the new provider

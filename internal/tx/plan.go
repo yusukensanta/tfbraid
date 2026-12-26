@@ -634,7 +634,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 
 	// Steps 2 to 5 of 13.1, again if the real objects are not what the plans
 	// without refresh took them for.
-	others, err := rebound(in, state, tofu)
+	others, err := rebound(in, state, tofu, opt.repair)
 	if err != nil {
 		return p, err
 	}
@@ -718,6 +718,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
 	// An approval is of the moves of the plan as well (bound).
 	p.bound.moves = found.Moves
+	if p.bound.tree == "" {
+		p.bound.rebound = others
+	}
 	if in.Final != nil {
 		p.planFile = filepath.Join(tmp, "final.plan")
 	}

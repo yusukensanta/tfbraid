@@ -42,6 +42,9 @@ type Symbol struct {
 	// the called module. Refs and Digest then cover only count, for_each, and
 	// the other arguments that concern the call itself.
 	Args map[string]*Symbol
+	// Providers is a digest of the argument "providers" of a module call, and
+	// empty for a call without it.
+	Providers string
 	// Attrs are the references of a resource block by the name of the argument
 	// or nested block that holds them, for the question where one value comes
 	// from. A dynamic block counts under the name of the block it makes.
@@ -379,6 +382,9 @@ func (l *loader) block(b *hclsyntax.Block) {
 			attr := b.Body.Attributes[name]
 			if slices.Contains(callArgs, name) {
 				call.Digest = hash(call.Digest, l.digest(attr.SrcRange))
+				if name == "providers" {
+					call.Providers = hash(call.Providers, l.digest(attr.SrcRange))
+				}
 				if name != "depends_on" {
 					call.collect(l, attr.Expr)
 				}

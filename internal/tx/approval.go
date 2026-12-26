@@ -52,6 +52,10 @@ type bound struct {
 	// nothing else is among no writes: without them, the approval of a plan
 	// that only moves would stand for any other move.
 	moves []discover.Move
+	// rebound are the instances that get another provider configuration, which
+	// are among no writes either. Only where no tree is bound: the tree of a
+	// change has the configuration that says so.
+	rebound []rebinding
 }
 
 // planDigest identifies what a plan would do, and what it would do it with,
@@ -70,9 +74,12 @@ func planDigest(key []byte, writes []discover.Write, more bound) string {
 		json.NewEncoder(sum).Encode([]any{w.Address, w.Deposed, w.Action, w.Changed, hex.EncodeToString(values.Sum(nil))})
 	}
 	// A write is a list of five, so these are no writes: a move is a list of
-	// three, and the others are lists of two.
+	// three, another provider one of four, and the others are lists of two.
 	for _, m := range more.moves {
 		json.NewEncoder(sum).Encode([]string{"move", m.From, m.To})
+	}
+	for _, r := range more.rebound {
+		json.NewEncoder(sum).Encode([]string{"provider", r.address, r.from, r.to})
 	}
 	if more.tree != "" {
 		json.NewEncoder(sum).Encode([]string{"tree", more.tree})

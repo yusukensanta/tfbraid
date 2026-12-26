@@ -380,6 +380,21 @@ func (r resource) provider() string {
 	return name
 }
 
+// foreignName reports whether someone else gave the resource r of ours another
+// provider: ours has another than the snapshot, and theirs has neither.
+func foreignName(snap, theirs *file, r resource) bool {
+	of := func(f *file) (string, bool) {
+		i := slices.IndexFunc(f.Resources, func(x resource) bool { return x.id == r.id })
+		if i < 0 {
+			return "", false
+		}
+		return f.Resources[i].provider(), true
+	}
+	was, had := of(snap)
+	is, has := of(theirs)
+	return had && has && r.provider() != was && is != was && is != r.provider()
+}
+
 // configured are the fields of an object in a state that say what the
 // configuration is and not what the real object is: a refresh can write them
 // anew although nothing about the object changed.
@@ -534,8 +549,9 @@ func readAgain(snap, theirs, ours *file) []string {
 // snapshot is the shared state that the transaction started from. If a written
 // instance to replace differs from it, someone else wrote what was reserved,
 // and Merge returns a ForeignWriteError. An instance that already equals ours
-// is fine: an earlier push got through although it reported an error. A data
-// source instance is never a reason for that error.
+// is fine: an earlier push got through although it reported an error. The same
+// holds for the provider that a resource names, where ours has another than the
+// snapshot. A data source instance is never a reason for that error.
 func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 	snap, err := parse(snapshot)
 	if err != nil {
@@ -556,6 +572,16 @@ func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 	for _, address := range written {
 		if now := t.at(address); !same(now, snap.at(address)) && !same(now, o.at(address)) {
 			foreign = append(foreign, address)
+		}
+	}
+	for _, r := range o.Resources {
+		if r.data || !foreignName(snap, t, r) {
+			continue
+		}
+		for _, i := range r.instances {
+			if slices.Contains(written, i.address) && !slices.Contains(foreign, i.address) {
+				foreign = append(foreign, i.address)
+			}
 		}
 	}
 	if foreign != nil {
