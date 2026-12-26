@@ -1108,6 +1108,51 @@ other, unless a `moved` block says which becomes which.
 - The moves are part of what an approval covers (13.2), and of what a commit
   takes from the state of the engine (13.7, "Moves").
 
+**Another provider.** A change can give a resource another provider
+configuration and nothing else: another alias at the resource, or another map
+of `providers` at a module call above it. The plan of an engine does not show
+that (Terraform 1.6.6 and 1.17.3, OpenTofu 1.13.11): it says "No changes", and
+its JSON has the new alias in the configuration only. An alias is another
+region or account, where the object need not be. So tfbraid looks itself.
+- *Which resources.* For each instance of the state, the provider that the
+  configuration of the base resolves to is compared with that of the head, by
+  source, alias, and module (`provider_config` of the plans; 13.7, "Providers
+  of the state", says how a module inherits one). Where the two differ, and the
+  state does not have the one of the head already, the change moves the
+  resource to another provider. A resource that the base does not have goes by
+  the state alone.
+- *A difference that the base has already* is not of this change and is left
+  alone, as where such a change was merged without an apply. The name follows
+  with the next write of the resource. In OpenTofu, with a provider with
+  `for_each`, only the instances that are written get theirs.
+- *The instance of a provider with `for_each`* (OpenTofu) is in no plan, which
+  names the alias alone. Where the state names such an instance, the resource
+  counts as well if something that its `provider`, `for_each`, or `count`
+  reads differs between base and head, or its block, or a module call above it
+  with what that reads. That can take in a resource whose provider stays.
+- *They are targets* of the plan of step 3, every instance of them, with the
+  label `diff`. So the engine reads them through the new provider, and what
+  differs there is an ordinary write with all that follows from one. Where the
+  new provider does not find the object, the plan creates it, as that of the
+  engine alone would, and the old object stays where it is, in no state. The
+  note `DRIFT_IN_RANGE` says that, in words of its own: nobody need have changed
+  anything.
+- *If nothing is to be written*, the apply runs the engine on that plan all the
+  same, and the engine writes the name. tfbraid makes up none. The report has
+  no writes, and its comment says in place of "No changes to apply" how many
+  resources can get another provider. As for a move alone, the report has no
+  field for them; the footprint has their addresses with the reason
+  `provider configuration changed`, and the log names both providers.
+- *Reservation.* Each instance is claimed for writing (`addr:`), as it was
+  before where its own block differs. Where the `providers` of a module call
+  differ, the module is claimed as well (`addr:module.m`), with all that is in
+  it or comes into it. The claim on the call (`cfg:module.m`) does not do: a
+  change that writes an instance in the module and reads no symbol of it, one
+  that adds a resource to the module, and the repair of the state by reconcile
+  did not meet it. No kind of key is new. The cost is that a change of such a
+  map waits for every change in the module, and the other way round.
+- *What a commit takes* is in 13.7, "The name of the provider".
+
 ### 13.2 Transaction model
 
 A footprint is a set of (key, mode) pairs:
@@ -1261,13 +1306,17 @@ holds is never taken out.
   schema version is not changed by them.
 
 **Approval.** An approval is of a plan and of the commit that the plan was
-made of. It binds to the plan digest, a SHA-256 over five things:
+made of. It binds to the plan digest, a SHA-256 over six things:
 - **The writes:** sorted addresses, actions, changed paths, and keyed digests
   of planned values.
 - **The moves:** the two addresses of every object that the plan moves
   (13.1). A move changes the state, and one that changes nothing else is
   among no writes. A plan without a move has the digest that it had before
   moves were part of it.
+- **Another provider** (13.1), only where no tree is covered, as for a rollback
+  and a repair: the address, the provider that the state names, and that of the
+  configuration. For a change the tree says it. A plan without one has the
+  digest that it had before.
 - **The content of the change:** the ID of the tree of the head commit. No
   plan shows what a provisioner, an `external` data source, or an action of a
   provider runs, nor the scripts and files that those read, so two commits can
@@ -3301,14 +3350,25 @@ log COMMITTED
   Where an instance is copied, that name is copied as well, as the engine
   writes it with every instance; up to v0.2.7 the old one stayed after a change
   of the alias or the source of a provider. OpenTofu can name the provider at
-  the instance. Two cases are left, in which the name in the state stays behind
-  that of the configuration. A change that gives a resource another alias and
-  writes no instance of it does not touch the resource in the state, where the
-  engine alone would write the new name. And where a change moves a resource to
-  a provider with `for_each` and writes only some of its instances, the others
-  keep the old name. A later change that removes such a resource can be refused,
-  or end with an error of the engine, and nothing is destroyed: the block that
-  the state names has to be there for it.
+  the instance.
+- **The name of the provider.** The engine destroys an object that the
+  configuration lacks with the provider that the state names. Where a change
+  gives a resource another provider (13.1, "Another provider"), W has every
+  instance of it, written or not. So the state gets the name that the engine
+  wrote, at the resource and at each instance, and with it what the engine read
+  of the object through that provider: the new name beside the ID of an object
+  of the old region would be a state that no engine writes.
+  - Whether there is something to push is asked of the name as well.
+  - If the engine gave the resource another name than the snapshot has, and
+    theirs has neither, someone wrote outside of tfbraid, and the commit stops
+    with FOREIGN_WRITE like for an instance.
+  - Where the state of the engine does not say what a creation left, nothing is
+    committed at that instance, as always, and it keeps its name if it has one of
+    its own. A resource whose only instance it is keeps its name, too.
+  - *Recover* needs nothing more in the log: the instances are held for
+    writing, so it reads them again with the configuration of the change and
+    commits them with the name that the engine wrote. A state that was kept has
+    them, also after an apply without writes.
 - **Moves.** W is more than the addresses of the writes. For every object
   that the plan moves (13.1) it has both addresses: the one that the object
   leaves, where ours has nothing, and the one that it comes to. The rule: after
@@ -4612,7 +4672,8 @@ doubt, and then releases; `recover -show` only reads.
 recorded for it (13.3): the addresses, the rollback classes, and the digests
 from before it. A transaction without such a record is refused as unsupported,
 because nothing says what was there before it: one that an older version
-applied, or a repair of the state by reconciliation. A repair that applied the
+applied, one that wrote no resource and only moved objects or gave them another
+provider, or a repair of the state by reconciliation. A repair that applied the
 base branch (`reconcile -apply`, 13.9) has a record, and is refused all the
 same, with an error: it applied its base commit as it was, so there is no
 change of its own to take out. To undo it, change the configuration. For a
@@ -4718,6 +4779,11 @@ Because it records its writes, it can be rolled back like any transaction.
 The base branch that it was given must be as new as the log, like the base of
 any plan (13.1, "Snapshot order"): the commit that is checked is that one,
 whichever commits the plan compares.
+
+**Another provider.** Where X wrote something and gave resources another
+provider as well (13.1), the plan of the rollback compares the same two
+configurations the other way round, reads the resources through the old
+provider, and commits its name. Its digest covers that (13.2).
 
 **Taking over.** If X is COMMITTED or PARTIAL, it still holds its reservation.
 The rollback then reserves its own footprint together with all claims of X, in

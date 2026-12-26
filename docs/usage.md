@@ -1207,7 +1207,8 @@ them. Only its private copy of the state is brought up to date; the shared
 state changes when a transaction is applied.
 
 - The plan is `ok` and has the note `DRIFT_IN_RANGE` with the resources that
-  were found changed. Changes with the reason "the real resource differs from
+  were found changed. (Resources that the change gives another provider have a
+  note of their own, see [Providers that come and go](#providers-that-come-and-go).) Changes with the reason "the real resource differs from
   the state" bring a resource back to its configuration: review them like the
   rest, since the approval covers them.
 - If the resources are changed again and again while tfbraid plans, it gives up
@@ -1359,9 +1360,21 @@ the last resource of a provider. What to know:
   source at each resource until an apply writes that resource. `state
   replace-provider` changes all of them at once. It writes the state outside of
   tfbraid, so run it while no transaction is under way; plan again afterwards.
-  The same goes for another alias: if the removal of such a resource is refused
-  or ends with "Provider configuration not present", put the provider block that
-  the state names back, and remove it after the resource.
+- **Another alias for a resource**, at the resource or in the `providers` of a
+  module call: tfbraid reads the resource through the new provider, which the
+  plan of the engine alone does not show. If the object is there, the report has
+  no writes and says how many resources can get another provider; apply and land
+  it like any change, and the state names the new one. If it is not there, the
+  plan creates it, and the note `DRIFT_IN_RANGE` says that the old object stays
+  and is in no state any more: to keep it, do not apply. Such an apply without
+  writes cannot be rolled back with `tfbraid rollback`; apply the change that
+  undoes it.
+  - While a change of `providers` at a module call is under way, every other
+    change in that module waits.
+  - Apply it before the merge. Merged without an apply, the state keeps the old
+    name until something writes the resource. If its removal is then refused or
+    ends with "Provider configuration not present", put the provider block that
+    the state names back, and remove it after the resource.
 - **`reconcile -apply` is all or nothing here.** While one resource would be
   destroyed with a provider that nothing in the configuration uses any more, it
   is refused for the others, too. Plain `reconcile` goes on.
