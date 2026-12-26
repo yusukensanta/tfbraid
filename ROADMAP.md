@@ -168,7 +168,9 @@ Less to set up and less to wait for in CI.
 - [ ] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36))
 - [x] Action: download the release binary instead of building
       ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
-- [ ] Cache the plan of the base branch ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
+- Not planned: a cache of the plan of the base branch. Measured, it would save
+  1 to 3 seconds of about 20, and a hit could be wrong without a sign
+  ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
 - [x] A command that prints the whole record of one transaction, `tfbraid show`
 - [x] Per-agent audit trail: the transactions of one actor
       ([#42](https://github.com/yusukensanta/tfbraid/issues/42))

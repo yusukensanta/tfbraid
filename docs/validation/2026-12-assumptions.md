@@ -1123,6 +1123,33 @@ workflows of the guide on GitHub, a real S3 or AWS account for what is new, and
 another filter than that of Git LFS that did not run in the work tree of a
 landing.
 
+## A cache of the base plan
+
+26 December 2026, for issue 40. `tfbraid plan` with Terraform 1.6.6 and the AWS
+provider 6.75.0 against a local AWS emulator, N `aws_ssm_parameter` of which
+one changed, the state settled before. "Without" is a prototype that left out
+the init, the plan, and the reading of the plan for the base and took them from
+a file: the most that any cache could save. Median of three, in seconds. The
+reports and the digests of the plans were equal in each pair.
+
+| N | 4 processors | without | 2 processors | without |
+|---|---|---|---|---|
+| 10 | 18.1 | 16.8 | 21.8 | 18.5 |
+| 200 | 18.8 | 17.2 | 24.3 | 20.1 |
+| 1000 | 23.8 | 21.8 | 32.2 | 24.5 |
+
+With the built-in resource alone it saved up to 0.4 seconds. The two plans of
+the first round run side by side, so leaving one out only gives its processor
+time to the other. The base plan does not refresh resources, so with a real
+account, where refreshing takes longer, its share should be smaller; that is
+reasoned and not measured.
+
+`TF_PLUGIN_CACHE_DIR` saved more, 4 to 6 seconds with N = 200 (23.0 to 18.8 and
+29.8 to 24.3), with the provider coming from a local directory.
+
+Not measured: OpenTofu, modules, many data sources, a real account, and a
+hosted runner.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
