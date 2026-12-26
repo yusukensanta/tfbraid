@@ -689,6 +689,25 @@ func TestRecoverNeedsTheContent(t *testing.T) {
 		f.commit(map[string]string{config.Path: leave})
 		stuck("main")
 	})
+	// Which modules there are is known after init: the transaction is taken
+	// over by then, and nothing else has happened.
+	t.Run("a wrong declaration, of a module", func(t *testing.T) {
+		f, id, _ := prepare(t)
+		f.branch("reads", map[string]string{"new.tf": twoNew, "d.tf": changeOfD, "m.tf": `module "m" { source = "./m" }`,
+			"m/m.tf":      `resource "terraform_data" "r" { input = file("${path.module}/../media/a.mp4") }`,
+			"media/a.mp4": pointerTo("the content"), ".gitattributes": "*.mp4 filter=lfs\n"})
+		f.retarget(id, f.sha("reads"))
+		f.commit(map[string]string{config.Path: leave})
+		state := f.state()
+		_, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Base: "main",
+			Now: func() time.Time { return time.Now().Add(10 * time.Minute) }})
+		if err == nil || !strings.Contains(err.Error(), "a module of the change reads") || strings.Contains(err.Error(), "a.mp4") {
+			t.Errorf("%v", err)
+		}
+		if got := f.state(); got != state || f.status(id) != registry.Quarantined {
+			t.Errorf("the state went from %s to %s, and the transaction is %s", state, got, f.status(id))
+		}
+	})
 }
 
 // What the plan leaves it does not read: a pointer that the configuration
