@@ -38,6 +38,9 @@ type command struct {
 	markdown       *string
 	// underived says why no coordinator follows from the backend.
 	underived error
+	// mayNotWrite says that there is no directory for a SQLite log and that
+	// none can be made, so that a plan does not try to make a log.
+	mayNotWrite bool
 	// inputPaths is the option -input of a command that has it, and
 	// inputsByDefault where the command wants to know that nobody gave it.
 	inputPaths      *[]string
@@ -120,7 +123,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	switch {
 	case errors.Is(err, config.ErrNoRepository):
 		// Nothing to read. A command that needs the repository says so itself.
-	case c.onlyReads() && errors.Is(err, exec.ErrNotFound):
+	case (c.name == "status" || c.name == "export") && errors.Is(err, exec.ErrNotFound):
 		// These need git for nothing else.
 	case err != nil:
 		return err
@@ -156,16 +159,20 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 		}
 	}
 	if err := config.CheckRunner(set.Coordinator, os.Getenv); err != nil {
-		// A plan and a list reserve nothing, so they only mislead.
-		if c.name != "plan" && !c.onlyReads() {
+		// A command that only reads reserves nothing, so it only misleads.
+		if !c.onlyReads() {
 			return err
 		}
 		c.logf("warning: %v", err)
 	}
-	if path, local := strings.CutPrefix(set.Coordinator, "sqlite:"); derived && local {
+	if path, local := strings.CutPrefix(set.Coordinator, "sqlite:"); derived && local && (!c.onlyReads() || c.makesKey()) {
 		// The file is in .terraform, which an engine only makes when it has
-		// something of its own to put there.
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		// something of its own to put there. A command that makes no file
+		// makes no directory for one.
+		err := os.MkdirAll(filepath.Dir(path), 0o755)
+		if c.makesKey() && sqlite.MayNotWrite(err) {
+			c.mayNotWrite = true // a plan goes on without a key (13.6)
+		} else if err != nil {
 			return err
 		}
 	}
@@ -189,8 +196,31 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	return nil
 }
 
-// onlyReads reports whether the command does nothing but read the coordinator.
-func (c *command) onlyReads() bool { return c.name == "status" || c.name == "export" }
+// onlyReads reports whether the command, with the options that it was given,
+// does nothing but read the coordinator: plan, status, export, reconcile
+// -dry-run, and recover -show (DESIGN.md 13.6, "Commands that only read").
+// It is the one answer for everything that depends on it: how the coordinator
+// is opened, and whether a SQLite log on a hosted runner is refused. Ask
+// after the options are parsed.
+func (c *command) onlyReads() bool {
+	given := func(option string) bool {
+		f := c.flags.Lookup(option)
+		return f != nil && f.Value.String() == "true"
+	}
+	switch c.name {
+	case "plan", "status", "export":
+		return true
+	case "reconcile":
+		return given("dry-run")
+	case "recover":
+		return given("show")
+	}
+	return false
+}
+
+// makesKey reports whether the command, which only reads, may still create
+// the key for digests: only a plan, whose digest is what gets approved.
+func (c *command) makesKey() bool { return c.name == "plan" && !c.mayNotWrite }
 
 func defaultEngine(binary string) string {
 	if binary != "" {
@@ -275,11 +305,12 @@ func (c *command) run(ctx context.Context, args []string, maxArgs int, do func(r
 	return rep.ExitCode()
 }
 
-// coordinator opens the coordinator. In object storage a command that only
-// reads asks for no right to write (DESIGN.md 13.10). A SQLite log is opened
-// for writing by every command, which creates it and brings it to the newest
-// schema (13.6, "Commands that only read").
-func (c *command) coordinator(ctx context.Context, readOnly, required bool) (coord.Coordinator, error) {
+// coordinator opens the coordinator: for writing, which creates it if there
+// is none and brings a SQLite log to the newest schema, or, for a command
+// that only reads, without a write, but for the key for digests that a plan
+// may create (DESIGN.md 13.6, "Commands that only read"). Without required,
+// the result is nil where no coordinator follows from anything.
+func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordinator, error) {
 	where := *c.where
 	scheme, rest, _ := strings.Cut(where, ":")
 	switch {
@@ -289,7 +320,15 @@ func (c *command) coordinator(ctx context.Context, readOnly, required bool) (coo
 		c.logf("no coordinator, so no conflicts are forecast. None follows from the backend: %v", c.underived)
 		return nil, nil
 	case scheme == "sqlite" && rest != "":
-		return sqlite.Open(ctx, rest)
+		switch {
+		case !c.onlyReads():
+			return sqlite.Open(ctx, rest)
+		case c.makesKey():
+			store, made, err := sqlite.OpenForPlan(ctx, rest)
+			return c.withoutLog(store, made, err)
+		}
+		store, err := sqlite.OpenReadOnly(ctx, rest)
+		return c.withoutLog(store, false, err)
 	case scheme == "s3" && strings.HasPrefix(rest, "//"):
 		bucket, prefix, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
 		cfg, err := awsconfig.LoadDefaultConfig(ctx)
@@ -300,12 +339,50 @@ func (c *command) coordinator(ctx context.Context, readOnly, required bool) (coo
 			// Local and S3-compatible servers rarely serve a host per bucket.
 			o.UsePathStyle = os.Getenv("AWS_ENDPOINT_URL") != "" || os.Getenv("AWS_ENDPOINT_URL_S3") != ""
 		})
-		if readOnly {
-			return s3coord.OpenReadOnly(client, bucket, prefix)
+		switch {
+		case !c.onlyReads():
+			return s3coord.Open(ctx, client, bucket, prefix)
+		case c.makesKey():
+			store, err := s3coord.OpenForPlan(ctx, client, bucket, prefix)
+			return c.withoutLog(store, false, err)
 		}
-		return s3coord.Open(ctx, client, bucket, prefix)
+		store, err := s3coord.OpenReadOnly(ctx, client, bucket, prefix)
+		return c.withoutLog(store, false, err)
 	}
 	return nil, fmt.Errorf("coordinator %q: want s3://bucket/prefix or sqlite:path", where)
+}
+
+// withoutLog settles what a command that only reads does at a place where
+// nothing was ever recorded, the same for every store. One whose answer is
+// what the log holds ends with an error that names the place: an empty answer
+// would say "nothing happened" for a place that was mistyped as much as for a
+// new one. A plan and a dry run of reconcile have an answer without a log,
+// and may come before anything was applied: they go on, and say so in one
+// line. store is what the opening returned with the error; it reads as empty
+// until something is recorded. made says that this plan made the log, to hold
+// the key for its digest.
+func (c *command) withoutLog(store coord.Coordinator, made bool, err error) (coord.Coordinator, error) {
+	note := ""
+	if made {
+		note = fmt.Sprintf("there was no log at %s, and this plan made one, to hold the key for its digest. ", *c.where)
+	}
+	const check = "Check that it is the place that was meant"
+	switch {
+	case !errors.Is(err, coord.ErrNoLog):
+		if made && err == nil {
+			// Another process has recorded something there since.
+			c.logf("%s%s", note, check)
+		}
+		return store, err
+	case c.name == "plan":
+		c.logf("warning: %snothing was ever recorded at the coordinator %s, so there was nothing that the change could conflict with. %s", note, *c.where, check)
+		return store, nil
+	case c.name == "reconcile":
+		c.logf("warning: nothing was ever recorded at the coordinator %s, so there was no transaction that a difference could be put down to. %s", *c.where, check)
+		return store, nil
+	}
+	store.Close() // it was only read
+	return nil, fmt.Errorf("nothing was ever recorded at the coordinator %s, so there is nothing to read. %s. The first apply records there", *c.where, check)
 }
 
 func checkChange(opt *tx.PlanOptions) error {
@@ -332,7 +409,7 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}
-		store, err := c.coordinator(ctx, true, false)
+		store, err := c.coordinator(ctx, false)
 		if err != nil {
 			return report.Report{}, err
 		}
@@ -395,7 +472,7 @@ is refused, because it can stand for another commit by now.`, stdout, stderr)
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return report.Report{}, err
 		}
-		store, err := c.coordinator(ctx, false, true)
+		store, err := c.coordinator(ctx, true)
 		if err != nil {
 			return report.Report{}, err
 		}
@@ -433,7 +510,7 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 		if err := c.configure(ctx, opt.Dir, "HEAD", &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}
-		store, err := c.coordinator(ctx, false, true)
+		store, err := c.coordinator(ctx, true)
 		if err != nil {
 			return report.Report{}, err
 		}
@@ -452,7 +529,7 @@ Lists the transactions that hold a reservation or wait for one.`, stdout, stderr
 		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {
 			return report.Report{}, err
 		}
-		store, err := c.coordinator(ctx, true, true)
+		store, err := c.coordinator(ctx, true)
 		if err != nil {
 			return report.Report{}, err
 		}
@@ -500,7 +577,7 @@ next landing, a base commit that is older than what has landed is not noticed.`,
 			if err := c.configure(ctx, opt.Dir, "HEAD", nil, nil); err != nil {
 				return report.Report{}, err
 			}
-			store, err := c.coordinator(ctx, false, true)
+			store, err := c.coordinator(ctx, true)
 			if err != nil {
 				return report.Report{}, err
 			}
@@ -514,7 +591,7 @@ next landing, a base commit that is older than what has landed is not noticed.`,
 		if err := c.configure(ctx, opt.Dir, "HEAD", &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}
-		store, err := c.coordinator(ctx, false, true)
+		store, err := c.coordinator(ctx, true)
 		if err != nil {
 			return report.Report{}, err
 		}
@@ -576,7 +653,7 @@ in the repository.`, stdout, stderr)
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return report.Report{}, err
 		}
-		store, err := c.coordinator(ctx, false, true)
+		store, err := c.coordinator(ctx, true)
 		if err != nil {
 			return report.Report{}, err
 		}
@@ -637,7 +714,7 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return report.Report{}, err
 		}
-		store, err := c.coordinator(ctx, opt.DryRun, true)
+		store, err := c.coordinator(ctx, true)
 		if err != nil {
 			return report.Report{}, err
 		}

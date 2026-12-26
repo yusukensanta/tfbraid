@@ -565,8 +565,8 @@ the GitHub Action or Docker image, with no state migration. `tfbraid plan` needs
 only read access to the state. In object storage the coordinator is created by
 the first command that writes to it, as a rule the first apply; a plan creates
 only its digest key, if it may, so that even the first plan has a digest to
-approve. A SQLite log is created by the first command that opens it, a plan
-included (13.6, "Commands that only read").
+approve. A SQLite log is created by the first command that writes to it, or by
+the first plan, to hold that key (13.6, "Commands that only read").
 
 ### Living with plain Terraform
 State stays in its backend in its normal format, so removing tfbraid means
@@ -1661,7 +1661,7 @@ is in the report of the run, not in the log. The rates of 13.9 are computed
 from these rows and the transactions. A row that an older tfbraid wrote has the
 counts of drifted and repaired instances only, and reads as zero and as no
 transaction in the rest; in SQLite the columns came with schema version 4, and
-an older log is migrated when it is opened. The coordinator stores and returns
+an older log is migrated when a command opens it to write. The coordinator stores and returns
 the rows, and refuses a second, different row for a position. `reconcile`
 writes one at the end of every run that is not a dry run (13.9).
 `tx_api_calls` is not written: it needs the proxy of 13.5.
@@ -1703,7 +1703,7 @@ anything from it, and the registry does not know it.
   name of the change. A process that is killed leaves none.
 
 In SQLite the table came with schema version 5; an older log is migrated when
-it is opened, and has no attempts from before.
+a command opens it to write, and has no attempts from before.
 
 **The lists of words.** Three fields take one of a few words: the kind of a
 transaction (`change`, `rollback`, `repair`), the kind of an actor (`human`,
@@ -2241,7 +2241,7 @@ layout gets a version of its own is decided with the format freeze for 1.0:
 |---|---|
 | `registry.json` | only with `If-Match`; also holds the IDs of the last 64 swaps |
 | `probe.json` | once, after the registry |
-| `digest-key.json` | once, by whoever asks first |
+| `digest-key.json` | once, by the first plan or command that writes which asks for it |
 | `tx/<id>/lease.json` | by heartbeats |
 | `tx/<id>/events/<n>.json` | one per event, with `If-None-Match: *` |
 | `tx/<id>/record.json` | before a swap that takes the transaction out of the registry; as the registry had it last, with its claims |
@@ -2293,31 +2293,73 @@ layout gets a version of its own is decided with the format freeze for 1.0:
 - **Deleted registry.** If `probe.json` exists without the registry, opening
   to write fails. Starting empty would forget who holds what. Exclude the
   prefix from lifecycle rules that expire current objects. A command that only
-  reads does not notice (below).
+  reads fails, too (below).
 - **Permissions:** `s3:GetObject` and `s3:PutObject` on the prefix, and
   `s3:ListBucket`. Without the last, S3 reports missing objects as 403.
 
-**Commands that only read.** `plan`, `status`, `export`, and
-`reconcile -dry-run` reserve nothing and record nothing. What they do to the
-coordinator when they open it differs by store:
-- *Object storage* is opened without a write. The two writes that test the
-  conditions are not sent, so nothing shows whether the store honors them: a
-  command that writes finds that out. A registry that is missing is read as an
-  empty one, and `probe.json` is not looked at. So where a command that writes
-  would create the registry, or stop because it was deleted, a plan forecasts
-  no conflict, `status` lists nothing, `export` counts the attempts and no
-  transaction, and none of them says that the registry is not there. The one
-  object that such a command writes is the digest key:
-  `plan` and `reconcile -dry-run` ask for it when they need a digest, and
-  create it if there is none and the role may. If the role may not, the plan
-  has no digest to approve and says so, and the dry run names causes by
-  position alone (13.9).
-- *SQLite* has no such opening: every command opens the file for reading and
-  writing. A command that only reads creates the log if there is none, with an
-  empty registry, and brings an older log to the newest schema (13.3). From
-  then on an older tfbraid refuses the file, as after any other command of the
-  newer version. `plan` and `reconcile -dry-run` create the digest key here,
-  too.
+**Commands that only read.** `plan`, `status`, `export`, `reconcile -dry-run`,
+and `recover -show` reserve nothing and record nothing. The same rules hold for
+both stores:
+- *Nothing is written* to the coordinator, with one exception. A SQLite log is
+  opened read-only: no file and no directory is made, no journal appears beside
+  the file, and its content and the time of its last change stay. It can be
+  read while another process holds it for writing. The limit is a log that
+  somebody switched to WAL, which tfbraid never does: SQLite then makes the
+  files `-shm` and `-wal` beside it for a reader, too. In object storage no
+  object is written, and the two writes that test the conditions are not sent,
+  so nothing shows whether the store honors them: a command that writes finds
+  that out. `recover -show` tells a lease that has run out as QUARANTINED, and
+  leaves it to the next command that writes to record that.
+- *The exception is the digest key, for `plan` alone.* An approval needs a
+  digest before anything was ever applied, and a digest needs the key;
+  otherwise the first apply of a new place would have to be one that nobody
+  approved. So a plan creates the key if there is none and it may. In object
+  storage that is `digest-key.json`. In SQLite it is a row that a log of any
+  supported schema can take without a migration; where there is no log, the
+  plan makes one, at the schema of its version, with the key and the empty
+  registry that every log has, and says so. If the plan may not write, for want
+  of a permission or on a read-only file system, it goes on: it has no digest
+  to approve and says so. A directory that is not there is an error.
+  `reconcile -dry-run` does not create the key: without one it names causes by
+  position alone (13.9). A command that opens a SQLite log to write makes sure
+  that it has the key, so that plans which may only read find it.
+- *No log.* A place counts as without a log where nothing was ever recorded. In
+  object storage that is a prefix with neither `registry.json` nor
+  `probe.json`; a digest key alone is no log. In SQLite it is a file that is
+  missing or empty, or one in which the registry has version 1 and there is
+  neither an attempt nor a verification, as after a plan. A new log has version
+  1 and every swap adds one, in every schema; a run that was refused, and a
+  reconciliation without a repair, record a row without a swap, so the version
+  alone would not tell. None of these ever goes back. A command that writes and
+  records nothing, such as `recover -forget-base` at a new place, leaves such
+  a file as well.
+  Either nothing happened yet, or it is not the place that was meant. `status`,
+  `export`, and `recover -show` end with exit code 1 and an error that names
+  the place: an empty list, or rates of nothing, would tell a job that watches
+  them that nothing happened, for ever. `plan` and `reconcile -dry-run` have an
+  answer without a log and go on, with one line on standard error, each time.
+  They read the coordinator more than once, and every read looks again: what
+  another process reserves meanwhile is seen.
+- *A deleted registry.* Where `probe.json` is there and `registry.json` is not,
+  the reservations are gone, and every one of these commands ends with an
+  error, as a command that writes does. A plan must not say "no conflict" then.
+- *An older schema* (SQLite, 13.3) is read as it is and never migrated: that
+  would lock out the version that wrote the log, although nothing was applied.
+  What the schema does not have is an error that says which version the log
+  has, which one this tfbraid writes, and what can go on: a command of this
+  version that writes, which migrates the log, or the version that wrote it.
+  `status` and `plan` read every supported schema. `export` needs version 5
+  (attempts), `reconcile -dry-run` version 4 (the counts of a verification),
+  and `recover -show` version 3 (the action of an event). A log of a newer
+  schema is refused by every command.
+- *A process that was stopped in the middle of a write* to a SQLite log leaves
+  a journal that has to be rolled back, which is a write. These commands, a
+  plan included, do not do that. They end with an error that says to run a
+  command that writes.
+
+Whether a command only reads is decided in one place (`onlyReads` in
+`cmd/tfbraid`), for how the coordinator is opened and for the check of hosted
+runners (13.11).
 
 The SQLite implementation came first, S3 second; Postgres follows in Phase 2.
 
@@ -4216,11 +4258,10 @@ Limits of the rates:
 `-dir`, which must be initialized because the state is read through its backend.
 `-coordinator` is `s3://bucket/prefix` or `sqlite:path`. If none is given and
 none follows from the backend (see below), the report has no forecast and no
-transaction, and a line on standard error says why. A plan reserves nothing,
-and in object storage it opens the coordinator without the right to write. A
-SQLite log is opened for writing by every command: a plan creates it if there
-is none and brings an older one to the newest schema (13.6, "Commands that
-only read").
+transaction, and a line on standard error says why. A plan reserves nothing.
+The one thing that it may write to the coordinator is the digest key; it makes
+a SQLite log to hold it if there is none, and never migrates one (13.6,
+"Commands that only read").
 `-json` prints the report, and `-markdown file` writes the pull request comment.
 Inputs that git does not track, such as an ignored `terraform.tfvars`, are named
 with `-input path`, which may be repeated; the path is a file or directory of
@@ -4275,8 +4316,8 @@ commit `-base`, by default `HEAD`: run it in a checkout of the base branch. It
 takes `-dir`, `-engine`, `-coordinator`, `-input` like a plan, `-json`,
 `-markdown`, and `-dry-run`, which only reports. It needs the right to write
 the state and the coordinator, and read access to the resources; a dry run
-opens the coordinator as a plan does (13.6). `-apply` applies the base branch where a
-resource is not as it wants it, and takes `-digest` or `-auto-approve`,
+only reads the coordinator, and unlike a plan does not even create the digest
+key (13.6). `-apply` applies the base branch where a resource is not as it wants it, and takes `-digest` or `-auto-approve`,
 `-actor`, and `-allow-untested-engine` like an apply; it needs the right to
 change resources, and excludes `-dry-run`. `-digest` and `-auto-approve`
 without `-apply` are an error.
@@ -4287,8 +4328,9 @@ standard output. `-format` is `json`, the default, which follows
 ([example](spec/examples/export.json)), or `prometheus`, the text exposition
 format 0.0.4. `-since` is the window up to now, such as `28d`, the default, or
 `72h`; Go has no unit for days, so `d` is added to what its durations know. It
-finds the coordinator as `status` does, with `-coordinator` and `-dir`, opens it
-as `status` and a plan do (13.6, "Commands that only read"), and needs no engine. It is no report, so it has neither `-json` nor
+finds the coordinator as `status` does, with `-coordinator` and `-dir`, only
+reads it, and needs no engine. For a place without a log it prints no numbers
+and ends with 1 (13.6, "Commands that only read"). It is no report, so it has neither `-json` nor
 `-markdown`, and its exit code is 0 or 1.
 - The JSON has the window, the three rates, and for each kind of transaction
   its rates, the attempts by outcome and by kind of actor, and how long
@@ -4538,8 +4580,8 @@ can see a runner that GitHub hosts (`GITHUB_ACTIONS=true` and
 `RUNNER_ENVIRONMENT=github-hosted`), which is a new machine for every job: a
 SQLite file there is empty in every job, and every check would pass without
 meaning anything. So with a SQLite coordinator, given or derived, `apply`,
-`land`, `recover`, `rollback`, and `reconcile`, with `-dry-run` too, stop there
-with an error, and `plan`, `status`, and `export` warn.
+`land`, `recover`, `rollback`, and `reconcile` stop there with an error, and the
+commands that only read (13.6), which reserve nothing, warn.
 A workflow that runs every tfbraid command in one job says so with
 `TFBRAID_ALLOW_LOCAL_COORDINATOR=1`. Self-hosted runners and other CI systems
 are not recognized: there the table of section 12 is for the user to follow.
