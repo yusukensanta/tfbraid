@@ -2109,9 +2109,14 @@ compares three things:
   and with changes that were applied. Run it with the credentials, the inputs, and
   the `TF_CLI_ARGS_plan` that applies have. If the log has neither a run nor a
   transaction yet, there is nothing to compare with, and the finding says so.
-  - If the provider gets its region or role from a resource, and that was changed since,
-    tfbraid cannot find the old place: the entry stays until you accept or settle it.
-    From a data source it is not noticed: apply such a change before the merge.
+  - If the provider gets its region or role from a resource of the same state, and any
+    attribute of that was changed since, tfbraid cannot find the old place. The entry
+    stays, also of a resource that is really gone, until you apply something at it or say
+    `-accept-loss`. The engines advise against such a provider as well: take the value
+    from a variable or a file.
+  - Not noticed, so apply such a change before the merge: a data source that finds
+    another region with the same arguments, a resource that says the region and was
+    applied without tfbraid, and a module from git whose `ref` is a branch.
   - A module with two names for one provider source in `required_providers` keeps every
     drifted entry of that provider: engines find such objects in one plan and not in the
     next. Remove one of the names.

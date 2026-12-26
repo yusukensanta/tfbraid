@@ -517,6 +517,10 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		"The state has them; whether they exist was asked without settings, and nothing says where the provider looked. " +
 		"\"tfbraid reconcile -apply\" would destroy what it finds that way, which can be another object of the same name in another region or account. " +
 		"Unless the provider takes its settings from the environment, or needs none, put its provider block back into the base branch first."
+	if len(away) > 0 {
+		configDrift.Message += " This run keeps the entries of other resources (STATE_DRIFT with the next action ask_human). " +
+			"Settle those first: where one of the resources here reads such an entry, -apply changes nothing until then, or changes it by what may be the wrong object."
+	}
 	kept := configDrift
 	kept.Message, kept.NextActions = keptInConfig, []report.Action{{Action: "ask_human"}}
 	isAway := func(a string) bool { return slices.Contains(away, a) }

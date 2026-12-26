@@ -250,8 +250,10 @@ type prepared struct {
 	// headTree is the tree of the commit that is planned as the head, and
 	// fetchedBy what init fetched for its workspace, by name: for the record
 	// of what an apply ran with (approval), whatever the digest covers.
-	headTree  string
-	fetchedBy fetchedSet
+	headTree string
+	// mergedTree is the tree of that commit merged into the base: what runs.
+	mergedTree string
+	fetchedBy  fetchedSet
 	// movedObjects has, for each address to which the plan moves an object,
 	// the digest of that object as the snapshot has it under the address
 	// that it comes from, without the key of its instance. recordPlanned
@@ -418,6 +420,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if err != nil {
 		return p, err
 	}
+	p.mergedTree = tree
 	files, err := changedFiles(ctx, repo, rep.BaseSHA, tree)
 	if err != nil {
 		return p, err
@@ -652,7 +655,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return discover.Side{Config: cfg, Checkout: s.checkout, Root: rootDir}
 	}
 	in.Resettled = !sides[0].missing &&
-		discover.SettingsDiffer(withValues(side(sides[0], in.BaseConfig)), withValues(side(sides[1], in.HeadConfig)), tofu)
+		(discover.SettingsDiffer(withValues(side(sides[0], in.BaseConfig)), withValues(side(sides[1], in.HeadConfig)), tofu) ||
+			// The change of a file can be one of the settings where nobody can
+			// tell which file a provider block reads.
+			slices.ContainsFunc(in.ChangedFiles, func(f string) bool { return !discover.IsConfigFile(path.Base(f)) }) &&
+				discover.ReadsSomewhere(withValues(side(sides[0], in.BaseConfig)), withValues(side(sides[1], in.HeadConfig)), tofu))
 	delta, err := discover.Diff(in)
 	if err != nil {
 		return p, err

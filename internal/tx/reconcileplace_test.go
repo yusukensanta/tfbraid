@@ -261,6 +261,11 @@ func TestReconcileDoesNotApplyWhereAnEntryStays(t *testing.T) {
 	p.will("here", "named") // somebody renamed q
 	opt := ReconcileOptions{Engine: f.bin, Apply: true, AutoApprove: true, Actor: f.options("main").Actor}
 	rep := f.reconcile(opt)
+	if !slices.ContainsFunc(rep.Findings, func(fd report.Finding) bool {
+		return fd.Code == "CONFIG_DRIFT" && slices.Contains(fd.Addresses, "stub_object.q") && strings.Contains(fd.Message, "Settle those first")
+	}) {
+		t.Errorf("nobody is sent to the kept entry first: %+v", rep.Findings)
+	}
 	i := slices.IndexFunc(rep.Findings, func(fd report.Finding) bool {
 		return strings.Contains(fd.Message, "Nothing of the repair was reserved")
 	})

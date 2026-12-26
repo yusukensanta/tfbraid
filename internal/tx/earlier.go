@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -101,15 +103,24 @@ func (l *lookBack) earlier(ctx context.Context, address string) (trees []string,
 	}
 	if i < 0 && len(wrote) == 0 {
 		for _, tx := range l.oldestFirst(since) {
-			tree, ok := l.ofBase(ctx, tx.BaseSHA)
-			if ok && slices.Contains(l.blind[address], tree) {
-				continue
+			// The transaction has the base of its last attempt.
+			attempts, begun, err := l.attempts(ctx, tx)
+			if err != nil {
+				return stop(err)
 			}
-			if ok {
-				add(tree)
+			said := false
+			for _, sha := range append([]string{tx.BaseSHA}, bases(attempts)...) {
+				tree, ok := l.ofBase(ctx, sha)
+				if ok && !slices.Contains(l.blind[address], tree) {
+					said = true
+					add(tree)
+				}
+				all = all && ok
 			}
-			all = all && ok
-			break
+			all = all && (begun <= 1 || len(attempts) >= begun)
+			if said || !all {
+				break
+			}
 		}
 	}
 	return trees, since, known, all, ctx.Err()
@@ -180,21 +191,21 @@ func (l *lookBack) oldestFirst(v *view) []registry.Tx {
 	return out
 }
 
-// unsteady reports whether a resource that the settings of a provider get values
-// from may have got others since: a transaction wrote it, reconcile read it
-// anew, or it drifted in this run. An earlier configuration is read with the
-// state of today, so it then looks where the base branch does, and that nothing
-// is there says nothing. Where the resources are not known (Place.Vague), any
-// other one that was written can be one of them.
+// unsteady reports whether a resource that the settings of a provider can get
+// values from (Place.MayRead) may have got others since: a transaction wrote it,
+// reconcile read it anew, or it drifted in this run. An earlier configuration is
+// read with the state of today, so it then looks where the base branch does, and
+// that nothing is there says nothing.
 func (l *lookBack) unsteady(ctx context.Context, place discover.Place, v *view, address string) (bool, error) {
 	if len(place.Reads) == 0 && !place.Vague {
 		return false, nil
 	}
+	own := discover.ResourceOf(address)
 	read := func(a string) bool {
 		resource := discover.ResourceOf(a)
-		return slices.Contains(place.Reads, resource) || place.Vague && resource != discover.ResourceOf(address)
+		return resource != own && place.MayRead(resource)
 	}
-	if slices.ContainsFunc(l.drift, func(a string) bool { return slices.Contains(place.Reads, discover.ResourceOf(a)) }) {
+	if slices.ContainsFunc(l.drift, read) {
 		return true, nil
 	}
 	for _, tx := range l.withHolders(v) {
@@ -280,20 +291,9 @@ func (l *lookBack) applied(ctx context.Context, tx registry.Tx) (trees []string,
 		}
 		return []string{tree}, true, nil
 	}
-	all, err := l.from.c.Events(ctx, tx.ID)
+	attempts, begun, err := l.attempts(ctx, tx)
 	if err != nil {
-		return nil, false, fmt.Errorf("read the journal of transaction %s: %w", tx.ID, err)
-	}
-	var attempts []approval
-	begun := 0
-	for _, e := range attemptEvents(all) {
-		if e.Type == eventJournalBegun {
-			begun++
-		}
-		var a approval
-		if e.Type == eventApprovalChecked && json.Unmarshal([]byte(e.IDValue), &a) == nil && fullSHA(a.Base) && fullSHA(a.Head) {
-			attempts = append(attempts, a)
-		}
+		return nil, false, err
 	}
 	whole = len(attempts) >= max(1, begun)
 	if len(attempts) == 0 && (begun == 1 || begun == 0 && !tx.Dirty) {
@@ -302,7 +302,7 @@ func (l *lookBack) applied(ctx context.Context, tx registry.Tx) (trees []string,
 		if !ok {
 			return nil, false, ctx.Err()
 		}
-		landed, ok := l.stands(ctx, base, tx.LandedSHA)
+		landed, ok := l.stands(ctx, tx.BaseSHA, "", tx.LandedSHA)
 		if !ok {
 			return []string{base}, false, ctx.Err()
 		}
@@ -323,7 +323,7 @@ func (l *lookBack) applied(ctx context.Context, tx registry.Tx) (trees []string,
 		if err != nil {
 			// The landing is of the last attempt. An earlier one can have had
 			// another head, and nothing says with which settings.
-			if head, ok = l.stands(ctx, base, tx.LandedSHA); !ok || a.Head != tx.HeadSHA {
+			if head, ok = l.stands(ctx, a.Base, a.Merged, tx.LandedSHA); !ok || a.Head != tx.HeadSHA && head != a.Merged {
 				whole = false
 				continue
 			}
@@ -333,27 +333,105 @@ func (l *lookBack) applied(ctx context.Context, tx registry.Tx) (trees []string,
 	return trees, whole, ctx.Err()
 }
 
-// stands returns the tree of the commit that a landing recorded, where it can
-// stand for what the transaction applied on a base: both give every provider the
-// same settings, so the change gave it no others.
-func (l *lookBack) stands(ctx context.Context, base, landedSHA string) (string, bool) {
-	landed, ok := l.ofBase(ctx, landedSHA)
-	if !ok {
+// attempts returns what the attempts of a transaction were approved for, and how
+// many the journal has. An attempt of an older version has no approval there.
+func (l *lookBack) attempts(ctx context.Context, tx registry.Tx) (out []approval, begun int, err error) {
+	events, err := l.from.c.Events(ctx, tx.ID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read the journal of transaction %s: %w", tx.ID, err)
+	}
+	for _, e := range attemptEvents(events) {
+		if e.Type == eventJournalBegun {
+			begun++
+		}
+		var a approval
+		if e.Type == eventApprovalChecked && json.Unmarshal([]byte(e.IDValue), &a) == nil && fullSHA(a.Base) && fullSHA(a.Head) {
+			out = append(out, a)
+		}
+	}
+	return out, begun, nil
+}
+
+func bases(attempts []approval) (out []string) {
+	for _, a := range attempts {
+		out = append(out, a.Base)
+	}
+	return out
+}
+
+// maxBetween is how many commits stands compares.
+const maxBetween = 20
+
+// stands returns a tree of the base branch that can stand for what an attempt
+// applied on a base, where its own commit is gone. merged is the tree that it
+// applied, if the journal has it: a commit between the base and the one that the
+// landing recorded can be that very tree. Else it is the tree of the landing, if
+// the base and every commit up to there give every provider the same settings.
+// The ends alone do not say that: the change can have been taken back between.
+func (l *lookBack) stands(ctx context.Context, baseSHA, merged, landedSHA string) (string, bool) {
+	base, ok := l.ofBase(ctx, baseSHA)
+	landed, too := l.ofBase(ctx, landedSHA)
+	if !ok || !too {
 		return "", false
 	}
-	if landed == base {
-		return landed, true
-	}
-	x, y := l.checkout(ctx, base), l.checkout(ctx, landed)
-	if x.err != nil || y.err != nil {
+	out, err := git(ctx, l.from.repo, "log", "--first-parent", "--format=%T", baseSHA+".."+landedSHA)
+	if err != nil {
 		return "", false
 	}
-	if !x.all || !y.all { // a module that only init brings
-		if l.start(ctx, x) != nil || l.start(ctx, y) != nil || x.json() || y.json() {
+	between := strings.Fields(out)
+	if merged != "" && slices.Contains(between, merged) {
+		return merged, true
+	}
+	different := map[string]bool{}
+	before := base
+	slices.Reverse(between) // the oldest first
+	for _, tree := range between {
+		files, err := changedFiles(ctx, l.from.repo, before, tree)
+		if err != nil {
+			return "", false
+		}
+		// A commit of texts for people changes no setting.
+		if slices.ContainsFunc(files, func(f string) bool { return path.Ext(f) != ".md" }) {
+			different[tree] = true
+		}
+		before = tree
+	}
+	delete(different, base)
+	if len(different) > maxBetween {
+		return "", false
+	}
+	for tree := range different {
+		if !l.alike(ctx, base, tree) {
 			return "", false
 		}
 	}
-	return landed, !discover.SettingsDiffer(withValues(x.side), withValues(y.side), l.from.tofu)
+	return landed, true
+}
+
+// alike reports whether two trees are known to give every provider the same
+// settings. A block in a module that only one of them has is a difference.
+func (l *lookBack) alike(ctx context.Context, a, b string) bool {
+	x, y := l.checkout(ctx, a), l.checkout(ctx, b)
+	if x.err != nil || y.err != nil {
+		return false
+	}
+	if (!x.all || !y.all) && (l.start(ctx, x) != nil || l.start(ctx, y) != nil) { // a module that only init brings
+		return false
+	}
+	if x.json() || y.json() {
+		return false
+	}
+	alone := func(c, other discover.Config) bool {
+		for at, m := range c {
+			if other[at] == nil && len(m.Settings) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+	return !alone(x.side.Config, y.side.Config) && !alone(y.side.Config, x.side.Config) &&
+		!discover.SettingsDiffer(withValues(x.side), withValues(y.side), l.from.tofu) &&
+		!discover.ReadsSomewhere(withValues(x.side), withValues(y.side), l.from.tofu)
 }
 
 // earlierSide is the checkout of an earlier configuration.

@@ -153,7 +153,7 @@ func (l *lookBack) entry(address string) string { return cmpOr(l.under[address],
 // words, for the log.
 func (l *lookBack) places(ctx context.Context, address string) (readings []reading, known bool, stays string, err error) {
 	here, _ := l.place(l.now, address)
-	if here.Twice {
+	if here.twice {
 		return nil, true, namedTwice, nil
 	}
 	different := map[string]int{} // by key, the index in readings
@@ -197,7 +197,7 @@ func (l *lookBack) places(ctx context.Context, address string) (readings []readi
 			if there.sameAs(here) {
 				continue
 			}
-			if there.Twice {
+			if there.twice {
 				return nil, known, namedTwice, nil
 			}
 			key := there.key(tree)
@@ -233,6 +233,8 @@ type earlierPlace struct {
 	// provider. No object was found with it, and what it would find is not
 	// believed (notBelieved).
 	silent bool
+	// twice: a module on the way names the provider twice (Config.NamedTwice).
+	twice bool
 }
 
 // sameAs reports whether two configurations are known to look in one place.
@@ -274,7 +276,11 @@ func (l *lookBack) place(s discover.Side, address string) (place earlierPlace, h
 		p = discover.Provider{Module: made.Module, Source: source, Alias: made.Alias, ForEach: made.Key != ""}
 	}
 	place = earlierPlace{Place: withValues(s).Place(p, l.from.tofu), source: p.Source, each: p.ForEach}
-	place.silent = !has && place.All && len(place.Told) == 0
+	// Without the module that has the block, the configuration has nothing of it
+	// either: a change brought it.
+	came := known && !has && s.Config[p.Module] == nil
+	place.silent = !has && place.All && len(place.Told) == 0 || came
+	place.twice = known && (s.Config.NamedTwice(p, address, l.from.tofu) || s.Config.NamedTwice(p, l.entry(address), l.from.tofu))
 	return place, has && known
 }
 

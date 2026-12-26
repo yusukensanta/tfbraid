@@ -1236,6 +1236,12 @@ region or account, where the object need not be. So tfbraid looks itself.
     whole: another key of the object that it holds is a change of it. Of a variable
     only the default, the type, and `nullable` count, and of an output the value. A
     local that no provider block reads costs nothing.
+  - A provider can read a file whose path is made of locals, variables, and arguments. It
+    is followed, with the value of a variable from its files, from `TF_VAR_<name>`, or
+    from its default. If the path cannot be told, as with an output of a resource in it or
+    a value from `-var`, a change of any file that is no configuration holds the whole
+    state: it can be that one.
+  - What a data source is asked with counts, too, if a provider block reads what it finds.
   - Limit: what the configurations do not say does not count (13.7, "What cannot be
     told"). A provider can get its endpoint or role from a resource, a data source,
     or `-var`. If each change of such a configuration took the whole state, many
@@ -1665,7 +1671,9 @@ normative schema. Its principles:
     be stored or nothing is applied and the reservation is given up. It has
     no address, `approval` in the column of the ID key, and a JSON object in
     the column of the ID: `epoch`, `by` (`digest` or `auto-approve`), `base`,
-    `head`, `tree` (the tree of the head commit), `plan_digest`, and
+    `head`, `tree` (the tree of the head commit), `merged` (the tree of the head
+    merged into the base, which is what runs; absent in an event of a version from
+    before the field, and passed over by one), `plan_digest`, and
     `fetched`, the keyed digest of what init fetched, as the plan digest
     covers it, absent if init fetched nothing, and `rebound`, the addresses
     that the attempt gives another provider (13.1), absent without any, and
@@ -5531,22 +5539,28 @@ this costs nothing, and a difference of representation only is believed.
     compare them with themselves;
   - for each transaction that ended since and wrote the address or held `*`, the base
     commit of every attempt and what it merged into it (`approval_checked`). The last
-    landed commit alone does not do: it can have the new settings already. The tree in
-    `approval_checked` does not either: it is that of the head by itself, which can be
-    behind its base.
+    landed commit alone does not do: it can have the new settings already. The field
+    `tree` of `approval_checked` does not either: it is that of the head by itself, which
+    can be behind its base.
   - If no verification is such a one, all of them and all transactions of the history
     that wrote the address. If none wrote it, the object is from before the log, and the
-    base commit of the oldest transaction is asked. Only if the log has neither a run
+    base commits of the oldest transaction are asked, one for each attempt. Only if the log has neither a run
     nor a transaction, the object is believed, and `STATE_DRIFT` says that nothing was
     compared.
 
   The tree that is compared is left out, and one that is there twice counts once.
 - *What a squash leaves.* A scheduled job may not have the commit of the pull request.
-  The commit that the landing recorded then stands for what was applied, if it and the
-  base give every provider the same settings, and if the attempt had the head that
-  landed: an earlier attempt can have had another one. The same holds for a transaction
-  of a version from before `approval_checked`, if it had one attempt. Else nothing is
-  known.
+  The journal has the tree that was applied (`merged`), and a squash of a pull request
+  that was up to date has that very tree: it is looked for among the commits of the base
+  branch from the base of the attempt to the landed one. If it is not there, or if the
+  attempt is from before that field, the landed commit stands for what was applied, on
+  three conditions: every commit up to it on the first-parent history gives every
+  provider the settings of the base, for the change can have been taken back before the
+  landing was recorded; no more than 20 of them change a file other than `.md`; and the
+  attempt had the head that landed, for an earlier one can have had another. A provider
+  block in a module that one side alone has is a difference, and a module in JSON syntax
+  or a file that nobody knows makes it unknown. The same holds for a transaction of a
+  version from before `approval_checked`, if it had one attempt. Else nothing is known.
 - *If the settings are the same*, the object is believed, and step 3 goes on. The files
   of the two commits say so: modules in the repository are followed without `init`, so
   an old commit that asks for another engine is no trouble, and nothing runs. `init`
@@ -5576,20 +5590,28 @@ this costs nothing, and a difference of representation only is believed.
   get values from, through locals, variables, arguments, outputs, and data sources. If
   one of them was written since that run, by a transaction that has landed or not or by
   a repair of the state, or drifted in this run, the entry stays. If none was, the
-  object is read as above. In a module that cannot be read (JSON syntax), any resource
-  that was written since can be one.
+  object is read as above. In a module that cannot be read (JSON syntax), a resource
+  counts if an expression of its own module names it: a text with `${` or `%{` in a JSON
+  file that has its type and name, or a reference in another file. Only such an
+  expression can bring its value out of the module.
+
+  It is not asked which attribute was written: a tag of that resource counts like its
+  region. So a gone object under such a provider can stay in the state until something is
+  applied at its address, or until `-accept-loss`. The reason is a provider that gets its
+  settings from a resource of the same state, which the engines advise against as well.
 - *Cannot be read* is any failure: a commit that is not there or is not of the base
   branch, a configuration that is refused or does not initialize, a pending move, an
   error of the provider. "Not found" is an answer, and an error is none. Objects are
   read by provider, so one that refuses says nothing about the others.
-- *Two names for one source.* Where a module has two local names for the source of the
+- *Two names for one source.* Where a module on the way from the provider block to the
+  resource has two local names for the source of the
   provider in `required_providers`, the engines warn of it and then take either. Seen
   without tfbraid: Terraform 1.17.3 found an object in 21 of 32 plans of one directory,
   and called it deleted in the others. What such a configuration finds is not believed,
   and the entry stays, until one of the names is gone.
 - *An earlier configuration that says nothing* has neither the resource nor settings
   for its provider, as the base of the change that brought both, or a run while the
-  base branch lacked them. Such a provider is not believed (13.7), so it is passed
+  base branch lacked them; or it has not the module that has the provider block. Such a provider is not believed (13.7), so it is passed
   over, and what was before it is asked. If nothing is left, nothing was compared. A
   module in JSON syntax is never taken for one that says nothing.
 - *Whose code runs there.* `init` runs for an earlier configuration, and its
@@ -5631,13 +5653,20 @@ this costs nothing, and a difference of representation only is believed.
     and does not refuse, says "gone". The record of a run does not say its inputs, and
     neither does an attempt of a version from before `inputs`: they count as the same.
   - What a data source finds is in no configuration, and nobody knows what it found
-    before. If it says the region, and says another one since, the old configuration
+    before. What it is asked with is compared like every setting. If that stays, and it says the region, and says another one since, the old configuration
     looks in the new place, and an object that is not there is taken for gone.
   - While one entry is kept, no run is a reference for any address, for the record of a
     run does not say which it kept: that would take a new column, and a schema version
     that every job must have at once (13.3). Another address is then compared with an
     older run. That costs nothing where its provider kept its settings. It is kept, too,
-    only if its provider got others since that run and the old place cannot be read.
+    if its provider got others since that run and the old place cannot be read, or if a
+    resource that says its settings was written since that run (above).
+  - A resource that says the region and that somebody applied with the engine itself is in
+    no journal and is no drift. The old configuration then looks in the new place, and an
+    object that is not there is taken for gone.
+  - A module from git with a branch as `ref` is what the branch has now, for the old
+    commit as well. If its provider block has another region since, nobody sees that. A tag
+    or a commit as `ref` is told apart.
   - Where both places have an object with one ID and the same attributes, the two are
     taken for one.
   - An object that is gone from the old place while another with its ID is in the new

@@ -48,6 +48,8 @@ type Symbol struct {
 	// where a module call finds its module, if that is a constant.
 	Value  *Symbol
 	Source string
+	// Typed reports, in the Value of a variable, a type other than string.
+	Typed bool
 	// Texts are the constant strings in it, any of which can be the path of a
 	// file for whoever gets the value. Place reports a path.module, path.root,
 	// or path.cwd that is not in the path of Files, and Unread the function of
@@ -98,6 +100,9 @@ type Module struct {
 	// JSONProviders is what they say about the choice of providers.
 	JSON          bool
 	JSONProviders []string
+	// jsonNames are the texts in those files that have an expression
+	// (templates): a resource can be read there only by its type and name.
+	jsonNames []string
 	// Unsupported names a feature in use that tfbraid cannot work with.
 	Unsupported string
 }
@@ -171,9 +176,8 @@ func LoadFiles(repo, root string, tofu bool) (cfg Config, all bool, err error) {
 	return cfg, all, nil
 }
 
-// maxDepth is how deep LoadFiles follows module calls, and settingsReader the
-// constants in a path. The engines refuse what goes in a circle, and a commit
-// need not have passed through one.
+// maxDepth is how deep LoadFiles follows module calls. The engines refuse a
+// module that calls itself, and a commit need not have passed through one.
 const maxDepth = 20
 
 // Unsupported names a feature that the root module uses and tfbraid cannot work
@@ -252,6 +256,7 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 			return nil, err
 		}
 		if strings.HasSuffix(name, ".json") {
+			m.jsonNames = append(m.jsonNames, templates(src)...)
 			if file, diags := parseFile(src, name); diags.HasErrors() {
 				m.JSONProviders = append(m.JSONProviders, string(src))
 			} else {
@@ -565,7 +570,9 @@ func (l *loader) value(sym *Symbol, b *hclsyntax.Block, names ...string) {
 			continue
 		}
 		sym.Value.Digest = hash(sym.Value.Digest, l.digest(attr.SrcRange))
-		if name != "type" { // a type is written like a value, and is none
+		if name == "type" { // written like a value, and none
+			sym.Value.Typed = hcl.ExprAsKeyword(attr.Expr) != "string"
+		} else {
 			sym.Value.collect(l, attr.Expr)
 		}
 		if name == names[0] {
