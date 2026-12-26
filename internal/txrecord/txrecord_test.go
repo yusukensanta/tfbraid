@@ -179,7 +179,7 @@ func marshal(t *testing.T, d Document) []byte {
 
 func read(t *testing.T, c coord.Coordinator, id string) Record {
 	t.Helper()
-	d, err := Read(ctx, c, id, t0.Add(5*time.Hour))
+	d, err := Read(ctx, c, id, Options{Now: t0.Add(5 * time.Hour), ObjectIDs: true})
 	if err != nil || len(d.Transactions) != 1 || d.SchemaVersion != SchemaVersion {
 		t.Fatalf("%s: %+v, %v", id, d, err)
 	}
@@ -266,7 +266,10 @@ func TestRecordOfAForgottenTransaction(t *testing.T) {
 		tx.HeadSHA != strings.Repeat("a", 40) || tx.ReleasedSeq != 2 || len(tx.Footprint) != 2 {
 		t.Errorf("after the registry forgot it: %+v, %+v", r, tx)
 	}
-	// What the history does not keep, as the note says.
+	// The history is read without these. The note says where they still are.
+	if m := r.Notes[0].Message; !strings.Contains(m, "SQLite does not keep these, and object storage has them in the object tx/<id>/record.json") {
+		t.Errorf("the note: %s", m)
+	}
 	if tx.LandedSHA != "" || tx.Inputs != nil || tx.LeaseUntil != nil {
 		t.Errorf("more than the history has: %+v", tx)
 	}
@@ -302,23 +305,23 @@ func TestRecordWithoutATransaction(t *testing.T) {
 		r.Attempts[0].Outcome != coord.AttemptBlocked || len(r.Events)+len(r.Writes) != 0 {
 		t.Errorf("a run that was refused: %+v", r)
 	}
-	if err := validate(t, marshal(t, Document{SchemaVersion, []Record{r}})); err != nil {
+	if err := validate(t, marshal(t, Document{SchemaVersion: SchemaVersion, Transactions: []Record{r}})); err != nil {
 		t.Errorf("a record of attempts only: %v", err)
 	}
 
 	// Nothing at all, by ID and by pull request.
 	for _, id := range []string{"01KD4Z0000000000000000000Z", "nope", "a b\nc", applied + "0", applied[:25]} {
-		if d, err := Read(ctx, c, id, t0); !errors.Is(err, ErrNotFound) || len(d.Transactions) != 0 {
+		if d, err := Read(ctx, c, id, Options{Now: t0, ObjectIDs: true}); !errors.Is(err, ErrNotFound) || len(d.Transactions) != 0 {
 			t.Errorf("%q: %+v, %v", id, d, err)
 		}
 	}
-	if _, err := Read(ctx, c, "", t0); err == nil || errors.Is(err, ErrNotFound) {
+	if _, err := Read(ctx, c, "", Options{Now: t0, ObjectIDs: true}); err == nil || errors.Is(err, ErrNotFound) {
 		t.Errorf("no ID: %v", err)
 	}
-	if _, err := ReadPR(ctx, c, "acme/infra#1", t0); !errors.Is(err, ErrNotFound) {
+	if _, err := ReadPR(ctx, c, "acme/infra#1", Options{Now: t0, ObjectIDs: true}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("another pull request: %v", err)
 	}
-	if _, err := ReadPR(ctx, c, "", t0); err == nil || errors.Is(err, ErrNotFound) {
+	if _, err := ReadPR(ctx, c, "", Options{Now: t0, ObjectIDs: true}); err == nil || errors.Is(err, ErrNotFound) {
 		t.Errorf("no pull request: %v", err)
 	}
 
@@ -327,7 +330,7 @@ func TestRecordWithoutATransaction(t *testing.T) {
 	update(t, c, func(reg registry.Registry) (registry.Registry, error) {
 		return registry.Prune(reg, t0.Add(48*time.Hour), opt), nil
 	})
-	d, err := Read(ctx, recordless{c}, applied, t0)
+	d, err := Read(ctx, recordless{c}, applied, Options{Now: t0, ObjectIDs: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,27 +362,31 @@ func TestRecordOfWhatWaitsAndWhatFellSilent(t *testing.T) {
 		}
 		return next, err
 	})
-	r := read(t, c, waiting)
+	waits, err := Read(ctx, c, waiting, Options{Now: t0.Add(4*time.Hour + time.Minute)})
+	must(t, err)
+	r := waits.Transactions[0]
 	if r.Source != FromNothing || r.Ticket == nil || r.Ticket.PRRef != "acme/infra#13" || !r.Ticket.Since.Equal(t0.Add(4*time.Hour)) ||
 		len(r.Ticket.Footprint) != 2 || !slices.Equal(codes(r), []string{NoteWaiting}) {
 		t.Errorf("a run that waits: %+v", r)
 	}
-	if err := validate(t, marshal(t, Document{SchemaVersion, []Record{r}})); err != nil {
+	if err := validate(t, marshal(t, Document{SchemaVersion: SchemaVersion, Transactions: []Record{r}})); err != nil {
 		t.Errorf("a record of a ticket: %v", err)
 	}
-	if d, err := ReadPR(ctx, c, "acme/infra#13", t0); err != nil || len(d.Transactions) != 1 || d.Transactions[0].ID != waiting {
+	if d, err := ReadPR(ctx, c, "acme/infra#13", Options{Now: t0, ObjectIDs: true}); err != nil || len(d.Transactions) != 1 || d.Transactions[0].ID != waiting {
 		t.Errorf("the pull request of a run that waits: %+v, %v", d, err)
 	}
 
 	const silent = "01KD4R0000000000000000000C"
 	reserve(t, c, change(silent, "acme/infra#14", "aws_instance.cache"), t0.Add(4*time.Hour))
+	must(t, c.RecordWrites(ctx, silent, 1, []coord.Write{{Address: "aws_instance.cache", Action: "create", RollbackClass: "reversible"}}))
+	must(t, c.AppendEvent(ctx, silent, coord.Event{At: t0, Type: "journal_begun", IDKey: "epoch", IDValue: "1"}))
 	advance(t, c, silent, t0.Add(4*time.Hour), registry.Applying)
-	held, err := Read(ctx, c, silent, t0.Add(4*time.Hour+time.Minute))
+	held, err := Read(ctx, c, silent, Options{Now: t0.Add(4*time.Hour + time.Minute), ObjectIDs: true})
 	must(t, err)
 	if r := held.Transactions[0]; len(codes(r)) != 0 || r.Transaction.LeaseUntil == nil || !r.Transaction.LeaseUntil.Equal(t0.Add(4*time.Hour+opt.Lease)) {
 		t.Errorf("while the lease runs: %+v", r)
 	}
-	late, err := Read(ctx, c, silent, t0.Add(5*time.Hour))
+	late, err := Read(ctx, c, silent, Options{Now: t0.Add(5 * time.Hour), ObjectIDs: true})
 	must(t, err)
 	if r := late.Transactions[0]; !slices.Equal(codes(r), []string{NoteLeaseOver}) || r.Transaction.Status != "APPLYING" {
 		t.Errorf("after the lease ran out: %+v", r)
@@ -398,7 +405,7 @@ func TestRecordsOfAPullRequest(t *testing.T) {
 				return registry.Prune(reg, t0.Add(48*time.Hour), opt), nil
 			})
 		}
-		d, err := ReadPR(ctx, c, "acme/infra#12", t0)
+		d, err := ReadPR(ctx, c, "acme/infra#12", Options{Now: t0, ObjectIDs: true})
 		if err != nil || len(d.Transactions) != 2 || d.Transactions[0].ID != failed || d.Transactions[1].ID != applied {
 			t.Fatalf("forgotten %t: %+v, %v", forgotten, d, err)
 		}
@@ -415,7 +422,7 @@ func TestRecordsOfAPullRequest(t *testing.T) {
 func TestDocumentFollowsTheSchema(t *testing.T) {
 	c := open(t)
 	aLog(t, c)
-	d, err := Read(ctx, c, applied, t0.Add(5*time.Hour))
+	d, err := Read(ctx, c, applied, Options{Now: t0.Add(5 * time.Hour)})
 	must(t, err)
 	full := marshal(t, d)
 	example, err := os.ReadFile(exampleFile)
@@ -434,6 +441,7 @@ func TestDocumentFollowsTheSchema(t *testing.T) {
 		"an event without its number":  {`"n": 3,`, ``},
 		"a value in place of a digest": {`"before_digest": "hmac-sha256:` + strings.Repeat("1", 64) + `"`, `"before_digest": "t3.micro"`},
 		"a digest that is not keyed":   {`"after_digest": "hmac-sha256:`, `"after_digest": "sha256:`},
+		"an ID that is withheld":       {`"id_withheld": true`, `"id_withheld": true, "id_value": "i-1"`},
 		"a note without a code":        {`"notes": []`, `"notes": [{"message": "m"}]`},
 		"an unknown note":              {`"notes": []`, `"notes": [{"code": "OTHER", "message": "m"}]`},
 		"a time that is none":          {`"created_at": "2026-12-24T03:00:00Z"`, `"created_at": "yesterday"`},
@@ -452,7 +460,7 @@ func TestDocumentFollowsTheSchema(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	// No value of an attribute can be there, and the example shows that the
+	// The IDs of objects are withheld, and the example shows that the
 	// names are: an address with its key, the pull request, the actor.
 	for _, name := range []string{`aws_instance.web[\"a\"]`, "acme/infra#12", "claude"} {
 		if !strings.Contains(string(example), name) {
@@ -467,7 +475,7 @@ func TestRecordWithAnEventOfAnUnknownType(t *testing.T) {
 	c := open(t)
 	aLog(t, c)
 	must(t, c.AppendEvent(ctx, failed, coord.Event{At: t0, Type: "from_a_newer_version", IDKey: "k", IDValue: "v"}))
-	d, err := Read(ctx, c, failed, t0)
+	d, err := Read(ctx, c, failed, Options{Now: t0, ObjectIDs: true})
 	must(t, err)
 	if e := d.Transactions[0].Events; len(e) != 5 || e[4].Type != "from_a_newer_version" || e[4].Approval != nil {
 		t.Errorf("the journal: %+v", e)

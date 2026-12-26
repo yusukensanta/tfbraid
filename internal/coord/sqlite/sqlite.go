@@ -417,6 +417,8 @@ func record(ctx context.Context, tx *sql.Tx, t registry.Tx, claims bool) error {
 			head_sha = excluded.head_sha, lineage = excluded.lineage, base_serial = excluded.base_serial,
 			snapshot_seq = excluded.snapshot_seq, committed_seq = excluded.committed_seq,
 			released_seq = excluded.released_seq, plan_digest = excluded.plan_digest,
+			kind = excluded.kind, actor_kind = excluded.actor_kind, actor = excluded.actor,
+			pr_ref = excluded.pr_ref, reverts = excluded.reverts,
 			engine = excluded.engine, updated_at = excluded.updated_at`,
 		t.ID, t.Kind, t.Status, t.Epoch, t.Actor.Kind, t.Actor.Name, orNull(t.PRRef), t.BaseSHA, t.HeadSHA, t.Lineage,
 		t.BaseSerial, t.SnapshotSeq, orNull(t.CommittedSeq), orNull(t.ReleasedSeq), t.PlanDigest, t.Engine,

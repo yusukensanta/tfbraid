@@ -712,6 +712,43 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		}
 	})
 
+	// A retry can be asked for by someone else, of another pull request. The
+	// history has who asked last, as the registry does (DESIGN.md 13.6).
+	t.Run("a retry by another actor", func(t *testing.T) {
+		open := newStore(t)
+		a, b := open(), open()
+		reserve(t, a, Tx("A", "t.a"))
+		advance := func(to registry.Status, epoch int64) {
+			_, err := coord.Update(ctx, a, func(reg registry.Registry) (registry.Registry, error) {
+				return registry.Advance(reg, "A", epoch, to, t0, registry.DefaultOptions())
+			})
+			check(t, err)
+		}
+		advance(registry.Applying, 1)
+		advance(registry.Partial, 1)
+		again := Tx("A", "t.a")
+		again.Actor, again.PRRef, again.Continues = registry.Actor{Kind: "human", Name: "other"}, "o/r#2", 1
+		reserve(t, a, again)
+		advance(registry.Applying, 2)
+		advance(registry.Applied, 2)
+		advance(registry.Committed, 2)
+		advance(registry.Landed, 2)
+		got, err := b.Transaction(ctx, "A")
+		check(t, err)
+		if got.Actor != again.Actor || got.PRRef != again.PRRef {
+			t.Errorf("while the registry has it: %+v of %q", got.Actor, got.PRRef)
+		}
+		_, err = coord.Update(ctx, a, func(reg registry.Registry) (registry.Registry, error) {
+			return registry.Prune(reg, t0.Add(48*time.Hour), registry.DefaultOptions()), nil
+		})
+		check(t, err)
+		got, err = b.Transaction(ctx, "A")
+		check(t, err)
+		if got.Actor != again.Actor || got.PRRef != again.PRRef {
+			t.Errorf("after the registry forgot it: %+v of %q", got.Actor, got.PRRef)
+		}
+	})
+
 	t.Run("the registry stays small", func(t *testing.T) {
 		const txs, hold = 200, 3
 		c := newStore(t)()
