@@ -123,7 +123,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	switch {
 	case errors.Is(err, config.ErrNoRepository):
 		// Nothing to read. A command that needs the repository says so itself.
-	case (c.name == "status" || c.name == "export") && errors.Is(err, exec.ErrNotFound):
+	case (c.name == "status" || c.name == "export" || c.name == "show") && errors.Is(err, exec.ErrNotFound):
 		// These need git for nothing else.
 	case err != nil:
 		return err
@@ -197,8 +197,8 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 }
 
 // onlyReads reports whether the command, with the options that it was given,
-// does nothing but read the coordinator: plan, status, export, reconcile
-// -dry-run, and recover -show (DESIGN.md 13.6, "Commands that only read").
+// does nothing but read the coordinator: plan, status, export, show,
+// reconcile -dry-run, and recover -show (DESIGN.md 13.6, "Commands that only read").
 // It is the one answer for everything that depends on it: how the coordinator
 // is opened, and whether a SQLite log on a hosted runner is refused. Ask
 // after the options are parsed.
@@ -208,7 +208,7 @@ func (c *command) onlyReads() bool {
 		return f != nil && f.Value.String() == "true"
 	}
 	switch c.name {
-	case "plan", "status", "export":
+	case "plan", "status", "export", "show":
 		return true
 	case "reconcile":
 		return given("dry-run")

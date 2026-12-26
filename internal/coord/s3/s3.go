@@ -580,22 +580,48 @@ func (s *store) each(ctx context.Context, prefix, after string, visit func(key s
 }
 
 func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) {
+	journal, err := s.Journal(ctx, txID)
+	if err != nil || len(journal) == 0 {
+		return nil, err
+	}
+	events := make([]coord.Event, len(journal))
+	for i, e := range journal {
+		events[i] = e.Event
+	}
+	return events, nil
+}
+
+// Journal gives each event the number in the name of its object. An object
+// under another name is read like the others, as Events always did, and has
+// the number 0: tfbraid wrote no such name.
+func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, error) {
 	keys, err := s.list(ctx, eventsKey(txID))
 	if err != nil || len(keys) == 0 {
 		return nil, err
 	}
-	events := make([]coord.Event, len(keys))
+	events := make([]coord.Numbered, len(keys))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(parallel)
 	for i, key := range keys {
 		g.Go(func() error {
 			var e entry
 			_, err := s.getJSON(gctx, key, &e)
-			events[i] = e.Event
+			events[i].Event = e.Event
+			if n, ok := eventNumber(txID, key); ok {
+				events[i].N = n
+			}
 			return err
 		})
 	}
 	return events, g.Wait()
+}
+
+// eventNumber returns the number of the event that the object key holds, if
+// the key is one that eventKey gives.
+func eventNumber(txID, key string) (int64, bool) {
+	digits := strings.TrimSuffix(strings.TrimPrefix(key, eventsKey(txID)), ".json")
+	n, err := strconv.ParseInt(digits, 10, 32)
+	return n, err == nil && n > 0 && key == eventKey(txID, int(n))
 }
 
 // written is the content of an object with writes.
@@ -647,8 +673,8 @@ func (s *store) RecordWrites(ctx context.Context, txID string, epoch int64, writ
 
 func (s *store) Writes(ctx context.Context, txID string) ([]coord.Write, error) {
 	tx, err := s.transaction(ctx, txID)
-	if errors.Is(err, errMissing) {
-		return nil, nil // not known: nothing was recorded
+	if errors.Is(err, errMissing) || errors.Is(err, registry.ErrNotFound) {
+		return nil, nil // not known, or no ID at all: nothing was recorded
 	}
 	if err != nil {
 		return nil, err
@@ -706,23 +732,12 @@ func (s *store) RecordVerification(ctx context.Context, v coord.Verification) er
 
 func (s *store) Verifications(ctx context.Context) ([]coord.Verification, error) {
 	keys, err := s.list(ctx, verificationsKey)
-	if err != nil || len(keys) == 0 {
+	if err != nil {
 		return nil, err
 	}
-	out := make([]coord.Verification, len(keys))
-	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(parallel)
-	for i, key := range keys {
-		g.Go(func() error {
-			_, err := s.getJSON(gctx, key, &out[i])
-			return err
-		})
-	}
-	if err := g.Wait(); err != nil {
-		return nil, err
-	}
+	out, err := readAll[coord.Verification](ctx, s, keys)
 	slices.SortFunc(out, func(a, b coord.Verification) int { return cmp.Compare(a.Seq, b.Seq) })
-	return out, nil
+	return out, err
 }
 
 const attemptsKey = "attempts/"
@@ -769,22 +784,46 @@ func (s *store) Attempts(ctx context.Context, since time.Time) ([]coord.Attempt,
 	return readAll[coord.Attempt](ctx, s, keys)
 }
 
-// readAll returns the content of the objects, in the order of the keys.
+// readAll returns the content of the objects, in the order of the keys. An
+// object that does not decode is left out, and the error, which is
+// coord.ErrDamaged then, comes with the others. One that is gone since it was
+// listed is left out without a word.
 func readAll[T any](ctx context.Context, s *store, keys []string) ([]T, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
-	out := make([]T, len(keys))
+	read, broken := make([]*T, len(keys)), make([]error, len(keys))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(parallel)
 	for i, key := range keys {
 		g.Go(func() error {
-			_, err := s.getJSON(gctx, key, &out[i])
-			return err
+			body, _, err := s.get(gctx, key)
+			if errors.Is(err, errMissing) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			value := new(T)
+			if err := json.Unmarshal(body, value); err != nil {
+				broken[i] = fmt.Errorf("decode %s: %w", key, err)
+				return nil
+			}
+			read[i] = value
+			return nil
 		})
 	}
 	if err := g.Wait(); err != nil {
 		return nil, err
+	}
+	var out []T
+	for _, value := range read {
+		if value != nil {
+			out = append(out, *value)
+		}
+	}
+	if err := errors.Join(broken...); err != nil {
+		return out, fmt.Errorf("%w: %w", coord.ErrDamaged, err)
 	}
 	return out, nil
 }
@@ -802,6 +841,7 @@ func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.T
 		return nil, err
 	}
 	found := env.Registry.Txs
+	var damaged error
 	// Every transaction that ended released its footprint at a position of the
 	// log, so a floor of 0 says that none was forgotten.
 	if env.Registry.Floor > 0 {
@@ -824,7 +864,9 @@ func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.T
 			return nil, err
 		}
 		records, err := readAll[registry.Tx](ctx, s, keys)
-		if err != nil {
+		if errors.Is(err, coord.ErrDamaged) {
+			damaged = err
+		} else if err != nil {
 			return nil, err
 		}
 		found = slices.Concat(found, records)
@@ -836,5 +878,5 @@ func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.T
 		}
 	}
 	slices.SortFunc(out, func(a, b registry.Tx) int { return cmp.Compare(a.ID, b.ID) })
-	return out, nil
+	return out, damaged
 }

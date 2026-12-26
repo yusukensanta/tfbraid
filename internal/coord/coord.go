@@ -30,6 +30,10 @@ var (
 	// ErrReadOnly means that the coordinator was opened without the right to
 	// write, and the call would have to write.
 	ErrReadOnly = errors.New("coordinator is read-only")
+	// ErrDamaged means that stored records could not be decoded. A list that
+	// fails with it returns the others with it: a command that must have all
+	// of them fails as for any error, and `tfbraid show` goes on and says so.
+	ErrDamaged = errors.New("stored records are damaged")
 	// ErrNoLog means that a coordinator that was opened only to read has
 	// nothing to read: nothing was ever recorded at its place, which may also
 	// be another place than the one that was meant.
@@ -44,6 +48,12 @@ type Event struct {
 	Action  string    `json:"action,omitempty"` // create, update, or delete
 	IDKey   string    `json:"id_key,omitempty"`
 	IDValue string    `json:"id_value,omitempty"`
+}
+
+// Numbered is an event with the number that the journal has it under.
+type Numbered struct {
+	N int64 `json:"n"`
+	Event
 }
 
 // Lease is a renewal by Heartbeat, stored apart from the registry.
@@ -187,6 +197,12 @@ type Coordinator interface {
 	DigestKey(ctx context.Context) ([]byte, error)
 	// Events returns the journal of a transaction in order.
 	Events(ctx context.Context, txID string) ([]Event, error)
+	// Journal returns what Events returns, each event with the number that
+	// the store has it under: n of tx_events, or the name of its object. A
+	// person finds the event in the store by it. The numbers grow, and a
+	// store may leave some out; nothing is decided by them. A transaction
+	// that is not known has no events, which is no error.
+	Journal(ctx context.Context, txID string) ([]Numbered, error)
 	// RecordWrites replaces what is recorded as written by a transaction. The
 	// holder calls it before the apply, with before-digests, and again after
 	// it, with after-digests and outcomes; recover calls it for a transaction

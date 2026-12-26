@@ -165,6 +165,25 @@ func TestHistoryOutlivesPrune(t *testing.T) {
 	}
 }
 
+// The number of an event is n of tx_events, so that a person finds the row.
+func TestJournalHasTheNumbersOfTheRows(t *testing.T) {
+	c := open(t, filepath.Join(t.TempDir(), "log.db"))
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if out, err := coordtest.Reserve(ctx, c, coordtest.Tx("A", "t.a"), now); err != nil || out != registry.Granted {
+		t.Fatal(out, err)
+	}
+	if err := c.AppendEvent(ctx, "A", coord.Event{At: now, Type: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.(*store).db.Exec(`INSERT INTO tx_events (tx_id, n, at, type) VALUES ('A', 7, '2026-01-01T00:00:00Z', 'later')`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Journal(ctx, "A")
+	if err != nil || len(got) != 2 || got[0].N != 1 || got[0].Type != "first" || got[1].N != 7 || got[1].Type != "later" {
+		t.Errorf("journal = %+v, %v", got, err)
+	}
+}
+
 func TestOpenFileNames(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a b?c#d%20.db")
 	if err := increment(open(t, path), 1); err != nil {

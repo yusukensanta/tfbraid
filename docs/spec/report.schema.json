@@ -203,7 +203,11 @@
       "type": "object",
       "required": ["key", "mode"],
       "properties": {
-        "key": { "type": "string", "pattern": "^(\\*$|(addr|cfg|real):.+)" },
+        "key": {
+          "type": "string",
+          "pattern": "^(\\*$|(addr|cfg|real):.+)",
+          "description": "What is claimed. A key on a real object is real:<scope>/<type>/<ID> for a type that a rule of the policy names. For every other type the ID is not written, because it can be a secret value: real:<scope>/<type>/hmac:<16 hexadecimal digits> is a keyed digest of the whole key, the same for the same object in every report of one coordinator and telling nothing about the ID; real:<scope>/<type>/(withheld) is where there was no key for a digest, and can stand for any object of the type."
+        },
         "mode": { "enum": ["r", "c", "w"] },
         "reason": { "type": "string", "description": "For humans." }
       }

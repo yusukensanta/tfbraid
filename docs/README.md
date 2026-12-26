@@ -6,7 +6,7 @@
 | [DESIGN.md](DESIGN.md) | The design and its reasons. Its first section says what is built |
 | [policy-aws.md](policy-aws.md) | The rules that ship for the AWS provider: what a change of each resource type contends on, and how far it can be undone |
 | [adr/](adr/) | The decisions that shaped the design, one record each |
-| [spec/](spec/) | The formats of the JSON report and of `tfbraid export`, as schemas with examples |
+| [spec/](spec/) | The formats of the JSON report, of `tfbraid export`, and of `tfbraid show`, as schemas with examples |
 | [validation/](validation/) | What was checked, how to repeat it, and what was not checked |
 | [research.md](research.md) | Prior art, market notes, and research questions |
 

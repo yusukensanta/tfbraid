@@ -484,7 +484,7 @@ rules:
 // A pull request that brings a policy file does not get it: the base commit
 // has none, so the built-in rules hold. Without a rule a delete is lossy.
 func TestPlanIgnoresThePolicyOfTheChange(t *testing.T) {
-	f := newFixture(t, ".", "", data("group", `input = "group0"`))
+	f := newFixture(t, ".", "", withNamedTypes(data("group", `input = "group0"`)))
 	group := "real:terraform/terraform_data/" + f.id("group")
 	change := data("name1", `triggers_replace = "the-name"`)
 	change[policyFile] = groupPolicy + "    rollback: { delete: irreversible }\n"
