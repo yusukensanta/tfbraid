@@ -310,7 +310,7 @@ func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Regis
 			active = append(active, b)
 		}
 	}
-	queued, err := reg.ahead(tx.ID, mine, now, opt)
+	queued, err := reg.ahead(tx.ID, mine, held, now, opt)
 	if err != nil {
 		return reg, Decision{}, err
 	}
@@ -352,18 +352,43 @@ func against(mine *footprint.Footprint, id string, claims []footprint.Claim) ([]
 // ahead returns the waiting transactions that id must not overtake: tickets
 // past the age limit that come before its own. Tickets are ordered by time and
 // then ID, so two waiting transactions never wait for each other.
-func (reg Registry) ahead(id string, mine *footprint.Footprint, now time.Time, opt Options) ([]Blocker, error) {
+//
+// held are the claims that id holds already: those of the attempt that it
+// continues, or of the transaction that it takes over. A ticket that waits for
+// them cannot be granted before id has ended, and neither can one that waits
+// behind such a ticket. To overtake those costs them nothing, and to wait for
+// them would be to wait for itself. One that is behind and holds something
+// itself keeps its place: what is before it waits for that one, too.
+func (reg Registry) ahead(id string, mine *footprint.Footprint, held []footprint.Claim, now time.Time, opt Options) ([]Blocker, error) {
 	own := Ticket{TxID: id, Since: now}
 	for _, t := range reg.Tickets {
 		if t.TxID == id {
 			own = t
 		}
 	}
+	order := func(a, b Ticket) int { return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.TxID, b.TxID)) }
+	old := slices.DeleteFunc(slices.Clone(reg.Tickets), func(t Ticket) bool {
+		return order(t, own) >= 0 || now.Sub(t.Since) < opt.OvertakeTime
+	})
+	slices.SortFunc(old, order)
+	waited := slices.Clone(held) // what id holds, and what those who wait for it ask for
 	var out []Blocker
-	for _, t := range reg.Tickets {
-		before := cmp.Or(t.Since.Compare(own.Since), cmp.Compare(t.TxID, own.TxID)) < 0
-		if !before || now.Sub(t.Since) < opt.OvertakeTime {
-			continue
+	for _, t := range old {
+		if len(held) > 0 {
+			by := waited
+			if tx, ok := reg.Find(t.TxID); ok && tx.Status.Holds() {
+				by = held
+			}
+			first, err := footprint.New(by)
+			if err != nil {
+				return nil, err
+			}
+			if conflicts, err := against(first, t.TxID, t.Claims); err != nil {
+				return nil, err
+			} else if len(conflicts) > 0 {
+				waited = append(waited, t.Claims...)
+				continue
+			}
 		}
 		conflicts, err := against(mine, t.TxID, t.Claims)
 		if err != nil {

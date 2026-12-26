@@ -239,7 +239,7 @@ func TestPrivateWritesOnlyNewFiles(t *testing.T) {
 	t.Run("a link under the name of the override file", func(t *testing.T) {
 		root, outside := stage(t)
 		link(t, filepath.Join(outside, "override.tf"), filepath.Join(root, overrideFile))
-		if _, err := private(ctx, bin, root, "default", state); err == nil {
+		if _, _, err := private(ctx, bin, root, "default", state, selections{}); err == nil {
 			t.Error("private went on")
 		}
 		empty(t, outside)
@@ -249,7 +249,7 @@ func TestPrivateWritesOnlyNewFiles(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, overrideFile), []byte("# theirs\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := private(ctx, bin, root, "default", state); err == nil {
+		if _, _, err := private(ctx, bin, root, "default", state, selections{}); err == nil {
 			t.Error("private went on")
 		}
 		if got, _ := os.ReadFile(filepath.Join(root, overrideFile)); string(got) != "# theirs\n" {
@@ -260,7 +260,7 @@ func TestPrivateWritesOnlyNewFiles(t *testing.T) {
 	t.Run("a link under the name of the state", func(t *testing.T) {
 		root, outside := stage(t)
 		link(t, filepath.Join(outside, "leak.tfstate"), filepath.Join(root, "terraform.tfstate"))
-		if _, err := private(ctx, bin, root, "default", state); err == nil {
+		if _, _, err := private(ctx, bin, root, "default", state, selections{}); err == nil {
 			t.Error("private went on")
 		}
 		empty(t, outside)
@@ -268,7 +268,7 @@ func TestPrivateWritesOnlyNewFiles(t *testing.T) {
 	t.Run("a link under the name of the directory of the workspaces", func(t *testing.T) {
 		root, outside := stage(t)
 		link(t, outside, filepath.Join(root, "terraform.tfstate.d"))
-		if _, err := private(ctx, bin, root, "stage", state); err == nil {
+		if _, _, err := private(ctx, bin, root, "stage", state, selections{}); err == nil {
 			t.Error("private went on")
 		}
 		empty(t, outside)
@@ -280,7 +280,7 @@ func TestPrivateWritesOnlyNewFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		link(t, filepath.Join(outside, "leak.tfstate"), filepath.Join(root, "terraform.tfstate.d", "stage", "terraform.tfstate"))
-		if _, err := private(ctx, bin, root, "stage", state); err == nil {
+		if _, _, err := private(ctx, bin, root, "stage", state, selections{}); err == nil {
 			t.Error("private went on")
 		}
 		empty(t, outside)
@@ -302,7 +302,7 @@ func TestRefreshReplacesTheStateOfTheBase(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "main.tf"), []byte(resource), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		dir, err := private(ctx, bin, root, "default", nil)
+		dir, _, err := private(ctx, bin, root, "default", nil, selections{})
 		if err != nil {
 			t.Fatal(err)
 		}

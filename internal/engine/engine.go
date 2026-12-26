@@ -187,6 +187,16 @@ func (d *Dir) Init(ctx context.Context) error {
 	return err
 }
 
+// InitProviders is Init in a directory where Init ran and that has its state
+// since: it installs the providers that the state needs beside those of the
+// configuration, and leaves the modules as they are. The backend is the one
+// that Init recorded, so nothing is migrated. It is not told -backend=false,
+// with which OpenTofu 1.13 does not look at the state.
+func (d *Dir) InitProviders(ctx context.Context) error {
+	_, err := d.run(ctx, "init", "-no-color", "-get=false")
+	return err
+}
+
 // PlanOptions says what to plan.
 type PlanOptions struct {
 	// Refresh reads the real objects first. Otherwise the state is trusted.

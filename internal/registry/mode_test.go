@@ -223,3 +223,31 @@ func TestTypeKey(t *testing.T) {
 	reserve(t, strictly(t, reg), newTx("B", 0, adding(key)), t0, Blocked)
 	reserve(t, strictly(t, reg), newTx("B", 0, adding(footprint.Type("random", "random_id"))), t0, Granted)
 }
+
+// A change that waits in strict mode for a type that a transaction holds as a
+// shared change from before the switch is in the way of neither its retry nor
+// its rollback, however long it has waited.
+func TestHolderOfATypeOvertakesWhoWaitsForItInStrictMode(t *testing.T) {
+	kind := footprint.Type("random", "random_pet")
+	mine := append(write("x"), adding(kind)...)
+	reg, _ := reserve(t, New(), newTx("X", 0, mine), t0, Granted)
+	reg = strictly(t, advance(t, reg, "X", t0, Applying, Partial))
+	now := t0
+	for ; now.Sub(t0) <= 2*opt.OvertakeTime; now = now.Add(opt.TicketTTL / 2) {
+		reg, _ = reserve(t, reg, newTx("WAITS", reg.Seq, append(write("w"), adding(kind)...)), now, Blocked)
+	}
+	if len(reg.Tickets) != 1 || reg.Tickets[0].Claims[1].Mode != footprint.Write {
+		t.Fatalf("%+v", reg.Tickets)
+	}
+	next, _ := reserve(t, reg, after(reg, newTx("X", reg.Seq, mine)), now, Granted)
+	if got := modeOf(t, next, "X", kind); got != footprint.Change {
+		t.Errorf("the retry holds the type as %s", got)
+	}
+	over := newTx("RB", reg.Seq, mine)
+	over.TakesOver = mustFind(t, reg, "X").Claims
+	without := reg
+	without.Txs = nil // as reserveOver asks
+	reserve(t, without, over, now, Granted)
+	// Whoever holds nothing queues behind it.
+	reserve(t, without, newTx("NEW", reg.Seq, adding(kind)), now, Blocked)
+}

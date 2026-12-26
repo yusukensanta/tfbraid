@@ -238,7 +238,11 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	}
 	summary.Serial = header.Serial
 
-	priv, err := private(ctx, opt.Engine, root, workspace, snapshot)
+	used, err := sharedSelection(opt.Dir)
+	if err != nil {
+		return rep, err
+	}
+	priv, strange, err := private(ctx, opt.Engine, root, workspace, snapshot, selections{side: "base", others: []selection{used}, logf: logf})
 	if err != nil {
 		return rep, err
 	}
@@ -254,9 +258,18 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	logf("planning the base branch with refresh")
 	full, err := planAndShow(ctx, priv, filepath.Join(tmp, "full.plan"), engine.PlanOptions{Refresh: true})
 	if err != nil {
-		return rep, err
+		return rep, explain(strange, err)
 	}
 	found := planDifferences(full)
+	unread, err := notBelieved(full, snapshot, tofu)
+	if err != nil {
+		return rep, err
+	}
+	if len(unread) > 0 {
+		found.unread(unread)
+		logf("%d resources are not in the configuration, and their provider has no settings there: it was asked without any, so what it said of them is not believed, "+
+			"and the state keeps them. That the configuration lacks them is a difference", len(unread))
+	}
 	// Of what the engine lists as drift, the addresses that nobody changed
 	// when the plan read them: the state has them in another form than the
 	// provider reads them.
@@ -450,11 +463,20 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			"with \"tfbraid reconcile -apply\".",
 		NextActions: []report.Action{{Action: "repair_config"}, applyBase},
 	}
+	// Whoever approves the repair has to know with what it would destroy.
+	withoutSettings := configDrift
+	withoutSettings.Message = "The configuration of the base branch does not have these resources, and it has no settings for their provider either. " +
+		"The state has them; whether they exist was asked without settings, and nothing says where the provider looked. " +
+		"\"tfbraid reconcile -apply\" would destroy what it finds that way, which can be another object of the same name in another region or account. " +
+		"Unless the provider takes its settings from the environment, or needs none, put its provider block back into the base branch first."
+	isUnread := func(a string) bool { return slices.Contains(unread, a) }
+	isRead := func(a string) bool { return !isUnread(a) }
 	nowApplied := report.Finding{
 		Code:    "CONFIG_DRIFT",
 		Message: "The real resources were not as the configuration of the base branch wants them here. They are now: the base branch was applied to them.",
 	}
-	rep.Findings = slices.Concat(byCause(configDrift, left, causes), byCause(nowApplied, applied, causes), byCause(stateDrift, drifted, causes))
+	rep.Findings = slices.Concat(byCause(configDrift, filter(left, isRead), causes), byCause(withoutSettings, filter(left, isUnread), causes),
+		byCause(nowApplied, applied, causes), byCause(stateDrift, drifted, causes))
 	if len(skipped) > 0 {
 		rep.Findings = append(rep.Findings, notSettled(skipped))
 	}
@@ -670,6 +692,18 @@ func planDifferences(plan *tfjson.Plan) differences {
 		d.add(rc.Address, !rc.Change.Actions.NoOp(), false)
 	}
 	return d
+}
+
+// unread corrects d for the objects that the configuration does not have and
+// that the engine read without settings (notBelieved): that one was not found,
+// or is another, says nothing about the object, and must not reach the state.
+// That the configuration does not have them is certain, whatever
+// was read. A plan does not even list one that it did not find, so the
+// addresses are those of the state.
+func (d differences) unread(addresses []string) {
+	for _, a := range addresses {
+		d[a] = struct{ drift, change bool }{false, true}
+	}
 }
 
 // flight are the transactions whose footprints are not settled.

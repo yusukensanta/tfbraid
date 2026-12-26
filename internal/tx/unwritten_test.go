@@ -303,7 +303,7 @@ func TestAProviderThatSaysNoLeavesNothingInDoubt(t *testing.T) {
 			rep := f.apply(f.options("pr"))
 			f.partialWithRetry(rep, "stub_object.x")
 			p.wont(tt.of, tt.how)
-			opt, said := f.options("pr"), strings.Builder{}
+			opt, said := f.options("pr"), lockedBuffer{}
 			opt.Log = &said
 			if again := f.apply(opt); again.Result != report.OK || again.Transaction.ID != rep.Transaction.ID || again.Transaction.Status != "COMMITTED" || len(p.objects("x")) != tt.objects {
 				t.Fatalf("the retry: %+v %+v; objects %v\n%s", again, again.Findings, p.objects("x"), said.String())
