@@ -844,6 +844,91 @@ on amd64 and for the image; the notes are `docs/releases/v0.2.5.md`.
 Not checked: what the lines above leave out, as for the releases before; and
 the list under "The checks before v0.2.5".
 
+## The checks before v0.2.6
+
+25 and 26 December 2026. Three changes that were in review when v0.2.5 went
+out; each fault was shown with an engine before it was changed.
+
+**A resource that a plan moves** (issue 108). The plan of the engine names
+the address from before (`previous_address`) for every action, a no-op
+included, alike with OpenTofu 1.13.11, Terraform 1.6.6 and 1.17.3: for a
+`moved` block, and for `count` or `for_each` put on a resource or taken off.
+On the code of v0.2.5, 11 of 14 kinds of such a change left the shared state
+other than the engine's own: `count = 0` left the destroyed object, a move
+with an update or a replacement left the object under both addresses, a move
+alone left the old address. After the change all 14 agree with the engine.
+A reader then compared apply, and recover after a death of the apply, with
+the engine alone, on the three engines: into a module and out of one, a
+module renamed, `count` on a module, count 2 to none, three instances from
+`count` to `for_each`, a chain of moves, a move with a replacement that
+creates first, keys that need quoting: no object twice or lost. A swap and a
+name used again are refused by the engines themselves.
+
+**An apply whose engine dies** (issue 106). Shown with an engine that is
+killed while its process lives: the apply ended PARTIAL, and the journal of
+the retry planned the creation again. Now it ends QUARANTINED; three ways
+through recover (a person imports, a natural key finds it, the provider says
+there is none) end with a retry that creates nothing twice. A cut output, and
+a rollback with one, the same. A failed creation and a failed destroy stay
+PARTIAL. With OpenTofu 1.13.11 the state of a killed engine lacked an object
+that it had reported as created; Terraform 1.6.6 and 1.17.3 had it.
+
+**Recover after a retry that died** (issue 100). The first case of the issue
+failed on the code before: `IN_DOUBT` for an address that recover had settled.
+Seventeen ways of breaking the new reading of the journal were each noticed
+by a test.
+
+**Readers.** Two readers who did not write the changes, two rounds each.
+What they found and ran, and what was done:
+- a retry's failed creation beside a marked object of an earlier apply, and a
+  creation beside an entry that the retry itself had found, passed as settled
+  (older than these changes): an object settles a creation only if it is
+  another than the attempt found;
+- the apply itself recorded as applied an object that its engine's state
+  lacked, when the events were lost as well: such a row is in doubt;
+- a failed creation in a killed engine was recorded as failed when only a
+  delete was under way, shown with a real kill: an engine counts as stopped
+  for a change of any kind without an end, a cut output, a signal, or a
+  failure without an error of its own;
+- a write to a moved object that never began was recorded as applied, and,
+  found by the author on the way, a rollback then destroyed and created an
+  object that a `moved` block had brought without asking: such a row is
+  `not_started`, and a rollback counts the object.
+Rules that a reader broke in a copy without a test noticing each have a test
+now, with three exceptions: two that differ only if the engine's state is
+readable for the commit and unreadable a moment later, and the comparison of
+a rollback for a moved row that was not begun.
+
+The last round tried to get around the four witnesses of an engine that was
+stopped, on OpenTofu 1.13.11, Terraform 1.6.6 and 1.17.3. Each engine was
+frozen at about 310 moments after a failed creation: the errors were never
+printed with the state not written. A kill before any start, after the
+failure and before the errors, and a kill of the engine itself were told
+rightly. Plain failures stayed PARTIAL: a failed creation, a failed destroy,
+an update whose postcondition fails, a stale saved plan, a failure beside a
+warning. Three ways were found that none of the witnesses shows, each older
+than this release and shown with an engine: the engine cannot write its
+state (the file made immutable), the process of the provider is killed, and
+an interrupt that reaches Terraform twice
+([#117](https://github.com/yusukensanta/tfbraid/issues/117)).
+
+**After the rebase onto v0.2.5**: the plan digest of a plan without a move is
+the one of v0.2.5; the journal has `journal_begun`, `approval_checked`,
+`write_planned` in that order, and every reader of the journal passes over
+what it does not know; the new messages name no address.
+
+Engine suites of `internal/tx`, `cmd/tfbraid`, and `internal/engine` on the
+final code: OpenTofu 1.13.11 and Terraform 1.6.6. `E2E_FULL=1 e2e/aws.sh`
+against moto: OpenTofu 1.13.11 and Terraform 1.17.3.
+
+Not checked: any of this with a real cloud provider, whose objects, unlike
+those of the built-in resource, can be gone; a moved resource that was to be
+replaced and whose old object is gone; a rollback or a repair of reconcile
+whose engine is killed in a creation; the order in which an engine prints its
+errors and writes its state, beyond the three versions above; the signal that
+ends an engine, through the whole of an apply with a real engine; the S3
+coordinator with the new events beyond its unit tests.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
