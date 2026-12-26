@@ -21,6 +21,7 @@ import (
 	tfjson "github.com/hashicorp/terraform-json"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -128,7 +129,7 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	}
 	if decision.Outcome != registry.Granted {
 		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+		rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
 	}
 	return rep, nil
 }
@@ -187,7 +188,9 @@ func (opt PlanOptions) logf(format string, args ...any) {
 
 // prepared is a change that is planned and ready to be reserved and applied.
 type prepared struct {
-	rep   report.Report // Result is not OK if the change cannot go on
+	rep report.Report // Result is not OK if the change cannot go on
+	// shown is how the keys of rep were written.
+	shown verify.Shown
 	found discover.Result
 	// shared runs in the user's directory, with the real backend; head in the
 	// private workspace, whose state file is headState.
@@ -264,6 +267,29 @@ func (p *prepared) tx(opt PlanOptions, id string) registry.Tx {
 	}
 }
 
+// side is one of the two configurations of a plan, base or head.
+type side struct {
+	name, tree, checkout string
+	missing              bool // the commit does not have the root module
+	backend              []discover.Backend
+	plan                 **tfjson.Plan
+	config               *discover.Config
+	dir                  **engine.Dir
+}
+
+// refuse turns the error of a configuration that tfbraid cannot work with
+// into the result of the report, and says so. Any other error it returns.
+func refuse(rep *report.Report, err error, logf func(string, ...any)) (refused bool, _ error) {
+	var feature unsupported
+	if !errors.As(err, &feature) {
+		return false, err
+	}
+	// The report has the rule and the file; the log has the rest.
+	logf("%s", feature.logLine())
+	rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
+	return true, nil
+}
+
 // prepare runs steps 1 to 3 of DESIGN.md 3.0 in the directory tmp.
 func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepared, error) {
 	p := &prepared{rep: report.New(command, opt.now())}
@@ -296,19 +322,15 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return p, err
 		}
 	}
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return p, err
 	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
-	if err != nil {
+	repo, rootDir := at.Repo, at.Dir
+	if rep.BaseSHA, err = config.ResolveCommit(ctx, repo, opt.Base); err != nil {
 		return p, err
 	}
-	rootDir = filepath.Clean(rootDir) // "." for a root module at the top
-	if rep.BaseSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Base+"^{commit}"); err != nil {
-		return p, err
-	}
-	if rep.HeadSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Head+"^{commit}"); err != nil {
+	if rep.HeadSHA, err = config.ResolveCommit(ctx, repo, opt.Head); err != nil {
 		return p, err
 	}
 	if opt.exactHead && rep.HeadSHA != opt.Head {
@@ -397,6 +419,67 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if err != nil {
 		return p, err
 	}
+	in := discover.Input{ChangedFiles: files, Policy: p.policy, Earlier: p.earlier}
+	var base, head *engine.Dir
+	sides := []*side{
+		{name: "base", tree: rep.BaseSHA, plan: &in.Base, config: &in.BaseConfig, dir: &base},
+		{name: "head", tree: tree, plan: &in.Head, config: &in.HeadConfig, dir: &head},
+	}
+	// Both sides at once. A configuration that tfbraid cannot work with ends
+	// the command with a finding: refused is true then.
+	each := func(step func(context.Context, *side) error) (refused bool, err error) {
+		g, gctx := errgroup.WithContext(ctx)
+		for _, s := range sides {
+			g.Go(func() error {
+				if err := step(gctx, s); err != nil {
+					return fmt.Errorf("%s: %w", s.name, err)
+				}
+				return nil
+			})
+		}
+		return refuse(rep, g.Wait(), logf)
+	}
+	tofu := shared.Kind == engine.OpenTofu
+	refused, err := each(func(ctx context.Context, s *side) error {
+		s.checkout = filepath.Join(tmp, s.name)
+		if err := extract(ctx, repo, s.tree, s.checkout); err != nil {
+			return err
+		}
+		// Before anything but the commit is written there.
+		if err := stagedRoot(s.checkout, rootDir); errors.Is(err, fs.ErrNotExist) && s.name == "base" {
+			s.missing = true // the change adds this root module
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if err := copyInputs(staged, filepath.Join(s.checkout, rootDir), inputs); err != nil {
+			return err
+		}
+		if err := supported(s.checkout, rootDir, tofu); err != nil {
+			return err
+		}
+		s.backend, err = backendOf(s.checkout, rootDir, tofu)
+		return err
+	})
+	if refused || err != nil {
+		return p, err
+	}
+	// Before the state is read, and so before anything is planned: the change
+	// keeps the backend, and the work tree has it, too. A root module that
+	// the base does not have is compared with the change itself.
+	warnOfInitArguments(files, logf)
+	want, of := sides[1].backend, "the change, which adds this root module"
+	if !sides[0].missing {
+		if refused, err := refuse(rep, changesBackend(rootDir, sides[0].backend, sides[1].backend), logf); refused || err != nil {
+			return p, err
+		}
+		want, of = sides[0].backend, "the base commit"
+	}
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(want, of); errors.As(err, new(otherBackendError)) {
+		return p, fmt.Errorf("%w%s", err, inputHint)
+	} else if err != nil {
+		return p, err
+	}
 	state, err := pullState(ctx, shared)
 	if err != nil {
 		return p, fmt.Errorf("read the state (is the directory initialized?): %w", err)
@@ -418,70 +501,40 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return p, nil
 		}
 	}
+	// Reserving asks again: a transaction can have registered since.
+	if err := checkLineage(reg, header.Lineage); err != nil {
+		return p, err
+	}
 
-	in := discover.Input{ChangedFiles: files, Policy: p.policy, Earlier: p.earlier}
-	var base, head *engine.Dir
-	sides := []struct {
-		name, tree string
-		plan       **tfjson.Plan
-		config     *discover.Config
-	}{{"base", rep.BaseSHA, &in.Base, &in.BaseConfig}, {"head", tree, &in.Head, &in.HeadConfig}}
-	g, gctx := errgroup.WithContext(ctx)
-	for _, side := range sides {
-		g.Go(func() error {
-			checkout := filepath.Join(tmp, side.name)
-			if err := extract(gctx, repo, side.tree, checkout); err != nil {
+	refused, err = each(func(ctx context.Context, s *side) error {
+		if s.missing {
+			return nil
+		}
+		root := filepath.Join(s.checkout, rootDir)
+		dir, err := private(ctx, opt.Engine, root, workspace, state)
+		if err != nil {
+			return err
+		}
+		*s.dir = dir
+		if s.name == "head" {
+			// What init has just fetched is what the plans and the apply
+			// run with: nothing is fetched again in this workspace.
+			if p.fetchedBy, err = fetchedBy(root); err != nil {
 				return err
 			}
-			root := filepath.Join(checkout, rootDir)
-			// Before anything but the commit is written there.
-			if err := stagedRoot(checkout, rootDir); errors.Is(err, fs.ErrNotExist) && side.name == "base" {
-				return nil // the change adds this root module
-			} else if err != nil {
-				return fmt.Errorf("%s: %w", side.name, err)
-			}
-			if err := copyInputs(staged, root, inputs); err != nil {
-				return fmt.Errorf("%s: %w", side.name, err)
-			}
-			if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
-				return fmt.Errorf("%s: %w", side.name, err)
-			}
-			dir, err := private(gctx, opt.Engine, root, workspace, state)
-			if err != nil {
-				return fmt.Errorf("%s: %w", side.name, err)
-			}
-			if side.name == "head" {
-				head = dir
-				// What init has just fetched is what the plans and the apply
-				// run with: nothing is fetched again in this workspace.
-				if p.fetchedBy, err = fetchedBy(root); err != nil {
-					return fmt.Errorf("%s: %w", side.name, err)
-				}
-				p.bound.fetched = p.fetchedBy.digest
-			} else {
-				base = dir
-			}
-			if *side.config, err = discover.Load(checkout, rootDir, dir.Kind == engine.OpenTofu); err != nil {
-				return fmt.Errorf("%s: %w", side.name, err)
-			}
-			if file := lfsPointerRead(checkout, *side.config); file != "" {
-				return unsupported{file: file, what: "a file that Git LFS keeps: a plan would read its pointer in place of its content"}
-			}
-			logf("planning %s", side.name)
-			*side.plan, err = planAndShow(gctx, dir, filepath.Join(tmp, side.name+".plan"), engine.PlanOptions{})
-			if err != nil {
-				return fmt.Errorf("%s: %w", side.name, err)
-			}
-			return nil
-		})
-	}
-	var feature unsupported
-	if err := g.Wait(); errors.As(err, &feature) {
-		// The report has the rule and the file; the log has the rest.
-		logf("%s", feature.logLine())
-		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
-		return p, nil
-	} else if err != nil {
+			p.bound.fetched = p.fetchedBy.digest
+		}
+		if *s.config, err = discover.Load(s.checkout, rootDir, tofu); err != nil {
+			return err
+		}
+		if file := lfsPointerRead(s.checkout, *s.config); file != "" {
+			return unsupported{file: file, what: "a file that Git LFS keeps: a plan would read its pointer in place of its content"}
+		}
+		logf("planning %s", s.name)
+		*s.plan, err = planAndShow(ctx, dir, filepath.Join(tmp, s.name+".plan"), engine.PlanOptions{})
+		return err
+	})
+	if refused || err != nil {
 		return p, err
 	}
 
@@ -529,8 +582,17 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(p.policy, w),
 		})
 	}
+	// Every key on a real object that gets into a report goes through shown:
+	// here and in forecast (13.5). A coordinator that has no digest key to
+	// give leaves the IDs out.
+	p.shown = verify.Shown{Policy: p.policy}
+	if opt.Coordinator != nil {
+		if secret, err := opt.Coordinator.DigestKey(ctx); err == nil {
+			p.shown.Secret = secret
+		}
+	}
 	for _, c := range found.Claims {
-		rep.Footprint = append(rep.Footprint, report.Key{Key: string(c.Key), Mode: string(c.Mode), Reason: c.Reason})
+		rep.Footprint = append(rep.Footprint, report.Key{Key: p.shown.Key(c.Key), Mode: string(c.Mode), Reason: c.Reason})
 	}
 	rep.Findings = append(rep.Findings, unfitRules(found.Unfit)...)
 	if command == "plan" && len(found.Opaque) > 0 {
@@ -611,6 +673,16 @@ const (
 	policyDir  = ".tfbraid"
 	policyFile = policyDir + "/policy.yaml"
 )
+
+// RepositoryPolicy is policyAt for the repository that dir is in: what a
+// command that only shows a record reads, to write keys as reports do.
+func RepositoryPolicy(ctx context.Context, dir, rev string) (*verify.Policy, error) {
+	at, err := config.Locate(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	return policyAt(ctx, at.Repo, rev)
+}
 
 // policyAt returns the policy that holds for a change on the commit base: the
 // built-in rules, and over them the rules of the repository's file as that
@@ -830,6 +902,50 @@ func unfitRules(unfit []discover.Unfit) []report.Finding {
 	return out
 }
 
+// refusedBy is forecast for a change that may be in its own way: an earlier
+// commit of the pull request was applied, and its transaction, which is
+// COMMITTED, holds what this one writes. Only a PARTIAL one is continued. To
+// wait for it is no way out, because it ends when the pull request is merged,
+// which is to follow this apply. Both ways out cost something, so a person
+// chooses.
+func (opt PlanOptions) refusedBy(d registry.Decision, writes []report.Write, shown verify.Shown) []report.Finding {
+	findings := forecast(d, writes, shown)
+	if opt.PRRef == "" || d.Outcome == registry.Stale {
+		return findings
+	}
+	for i := range findings {
+		f := &findings[i]
+		own := slices.IndexFunc(f.ConflictsWith, func(ref report.TxRef) bool {
+			return ref.PRRef == opt.PRRef && ref.Status == string(registry.Committed)
+		})
+		if own < 0 {
+			continue
+		}
+		id := f.ConflictsWith[own].Tx
+		next := []report.Action{{Action: "ask_human"}}
+		for _, a := range f.NextActions {
+			if a.Action == "wait" {
+				a.AfterTx = filter(a.AfterTx, func(tx string) bool { return tx != id })
+				if len(a.AfterTx) == 0 {
+					continue
+				}
+			}
+			if len(f.ConflictsWith) > 1 { // else splitting is no way either: the rest waits for the merge
+				next = append(next, a)
+			}
+		}
+		f.NextActions = next
+		f.Message += " Transaction " + id + " is of this pull request: it applied an earlier commit of it and holds what it wrote until that is merged, so waiting for it does not help. " +
+			"Fetch the base branch first; where it is not origin/main, name it in its place. " +
+			"If this commit keeps what was applied, run \"tfbraid land -unmerged -base origin/main " + id + "\" and apply this commit right after it. " +
+			"Between the two nothing holds those resources, and a plan from the base branch can undo them; and what the earlier commit created and this one no longer has stays, " +
+			"until \"tfbraid reconcile\" shows it. Otherwise \"tfbraid rollback -base origin/main " + id + "\" undoes the earlier commit first, with the loss that its plan shows; " +
+			"\"tfbraid land -base origin/main <rollback>\" ends the rollback, and then this commit is applied. " +
+			"Without -base both take what is checked out for the base branch, and after a landing in the checkout of a pull request every plan is refused."
+	}
+	return findings
+}
+
 // forecast turns a refused reservation into findings, one for each kind of
 // conflict.
 //
@@ -839,7 +955,7 @@ func unfitRules(unfit []discover.Unfit) []report.Finding {
 // conflict on a real object is left out when it says nothing new: both
 // transactions write the address behind it, and the conflict on that address
 // is reported already, with the same way out.
-func forecast(d registry.Decision, writes []report.Write) []report.Finding {
+func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []report.Finding {
 	if d.Outcome == registry.Stale && len(d.Blockers) == 0 {
 		return []report.Finding{{
 			Code: "STALE_SNAPSHOT", Blocking: true, NextActions: []report.Action{{Action: "retry"}},
@@ -869,7 +985,7 @@ func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 				f = &report.Finding{Code: string(c.Code), Blocking: true, Message: messages[c.Code]}
 				byCode[c.Code], codes = f, append(codes, c.Code)
 			}
-			if key := (report.Key{Key: string(c.Mine.Key), Mode: string(c.Mine.Mode)}); !slices.Contains(f.Keys, key) {
+			if key := (report.Key{Key: shown.Key(c.Mine.Key), Mode: string(c.Mine.Mode)}); !slices.Contains(f.Keys, key) {
 				f.Keys = append(f.Keys, key)
 			}
 			// The writes of this change behind the key: of an address, the

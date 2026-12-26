@@ -87,6 +87,9 @@ func newPlugin(t *testing.T) plugin {
 	}
 	t.Setenv("TF_CLI_CONFIG_FILE", filepath.Join(dir, "rc"))
 	t.Setenv("TF_DISABLE_PLUGIN_TLS", "1")
+	// Each test has a plugin of its own under the same name, which a cache that
+	// the tests share would mix up.
+	t.Setenv("TF_PLUGIN_CACHE_DIR", "")
 	return plugin{t, dir}
 }
 

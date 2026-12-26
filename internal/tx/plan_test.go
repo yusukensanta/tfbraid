@@ -189,8 +189,20 @@ func base(a, b, d, e string) map[string]string {
 	}
 }
 
+// namedTypes is a policy that names the built-in resource and changes nothing
+// that is claimed. With it a report writes the IDs in its keys on real
+// objects, which these tests read; without it each is a digest, or "(withheld)"
+// where a plan has no coordinator (DESIGN.md 13.5).
+const namedTypes = "version: 1\nrules:\n  - type: terraform_data\n"
+
+// withNamedTypes adds namedTypes to the files of a repository.
+func withNamedTypes(files map[string]string) map[string]string {
+	files[policyFile] = namedTypes
+	return files
+}
+
 func TestPlan(t *testing.T) {
-	f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
+	f := newFixture(t, ".", "", withNamedTypes(base("a0", "b0", "d0", "e0")))
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 	change := func(name string, content ...string) map[string]string {
@@ -293,7 +305,7 @@ func TestPlan(t *testing.T) {
 }
 
 func TestPlanForecast(t *testing.T) {
-	f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
+	f := newFixture(t, ".", "", withNamedTypes(base("a0", "b0", "d0", "e0")))
 	edit := func(name string) map[string]string {
 		return map[string]string{name + ".tf": `resource "terraform_data" "` + name + `" { input = "` + name + `1" }`}
 	}
@@ -325,7 +337,7 @@ func TestPlanForecast(t *testing.T) {
 	// The change to d is being applied.
 	held := registry.Tx{
 		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#d",
-		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e", Claims: claims(t, free),
+		BaseSHA: "b", HeadSHA: "h", PlanDigest: "d", Engine: "e", Claims: claims(t, free),
 	}
 	now := time.Now()
 	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
@@ -435,7 +447,7 @@ func TestPlanOpaqueEffect(t *testing.T) {
 	defer c.Close()
 	held := registry.Tx{
 		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#p1",
-		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e", Claims: claims(t, p1),
+		BaseSHA: "b", HeadSHA: "h", PlanDigest: "d", Engine: "e", Claims: claims(t, p1),
 	}
 	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
 		next, d, err := registry.Reserve(reg, held, false, time.Now(), registry.DefaultOptions())

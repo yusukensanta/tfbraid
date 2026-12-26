@@ -929,6 +929,40 @@ errors and writes its state, beyond the three versions above; the signal that
 ends an engine, through the whole of an apply with a real engine; the S3
 coordinator with the new events beyond its unit tests.
 
+## The release v0.2.6
+
+26 December 2026, the tag `v0.2.6` on commit 70d362c, made by the workflow
+`tag`. Before it: `verify.yml` passed in every job on the branch (run
+51878497495) and on that commit (run 51896564447), and the workflow without
+`publish` changed nothing (run 51898124632). With `publish` it made the tag
+and started one release run, which passed (runs 51898190603 and 51898215538).
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.2.6` print `tfbraid v0.2.6`; the image tags `0.2.6`, `0.2`,
+and `latest` name one image for linux/amd64 and linux/arm64, and `0.2.5` still
+names the image of v0.2.5; GitHub has an attestation for the archive for Linux
+on amd64 and for the image; the notes are `docs/releases/v0.2.6.md`.
+
+Not checked: what the lines above leave out, as for the releases before; and
+the list under "The checks before v0.2.6".
+
+## The checks before v0.2.7
+
+26 December 2026. Each fault was shown with a released version before it
+was changed.
+
+**A failed creation without an object in the state** (issue 117). With a small
+provider that the test binary serves, killed, stopped, and told to stop in the
+middle of a creation, on OpenTofu 1.13.11 and Terraform 1.6.6 and 1.17.3: one
+interrupt reaches the engine once, the engine and its providers end when
+tfbraid is killed, and no retry creates a second object. Not run: a real full
+disk, macOS beyond the compiler.
+
+**Landing** (issue 90). Merge commit, fast-forward, squash, rebase, a squash
+that touches neighbouring lines, a revert, a shallow clone, a deleted branch:
+on git repositories made for the tests, not on GitHub.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform

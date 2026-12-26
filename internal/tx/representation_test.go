@@ -726,7 +726,7 @@ func TestANullWithoutATypeIsReportedAsDrift(t *testing.T) {
 func TestConfigDifferenceWhereOnlyTheRepresentationDiffers(t *testing.T) {
 	f := newApplyFixture(t)
 	x := f.apply(f.options("d")).Transaction.ID
-	f.land(LandOptions{TxID: x, SkipOutputs: true}) // landed, and never merged
+	f.land(LandOptions{TxID: x, SkipOutputs: true, Unmerged: true}) // landed, and never merged
 	reality := &fakeReality{form: []string{"terraform_data.d"}}
 	want := "CONFIG_DRIFT d transaction " + x + " writes"
 	dry := f.reconcile(ReconcileOptions{Engine: f.bin, DryRun: true, fake: reality})

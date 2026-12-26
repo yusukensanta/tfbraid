@@ -470,6 +470,8 @@ func record(ctx context.Context, tx *sql.Tx, t registry.Tx, claims bool) error {
 			head_sha = excluded.head_sha, lineage = excluded.lineage, base_serial = excluded.base_serial,
 			snapshot_seq = excluded.snapshot_seq, committed_seq = excluded.committed_seq,
 			released_seq = excluded.released_seq, plan_digest = excluded.plan_digest,
+			kind = excluded.kind, actor_kind = excluded.actor_kind, actor = excluded.actor,
+			pr_ref = excluded.pr_ref, reverts = excluded.reverts,
 			engine = excluded.engine, updated_at = excluded.updated_at`,
 		t.ID, t.Kind, t.Status, t.Epoch, t.Actor.Kind, t.Actor.Name, orNull(t.PRRef), t.BaseSHA, t.HeadSHA, t.Lineage,
 		t.BaseSerial, t.SnapshotSeq, orNull(t.CommittedSeq), orNull(t.ReleasedSeq), t.PlanDigest, t.Engine,
@@ -559,21 +561,33 @@ func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) err
 }
 
 func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) {
+	journal, err := s.Journal(ctx, txID)
+	if err != nil || len(journal) == 0 {
+		return nil, err
+	}
+	events := make([]coord.Event, len(journal))
+	for i, e := range journal {
+		events[i] = e.Event
+	}
+	return events, nil
+}
+
+func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, error) {
 	if err := s.needs(3, "the action of an event in the journal"); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT at, type, coalesce(address, ''), coalesce(action, ''), coalesce(id_key, ''), coalesce(id_value, '')
+		SELECT n, at, type, coalesce(address, ''), coalesce(action, ''), coalesce(id_key, ''), coalesce(id_value, '')
 		FROM tx_events WHERE tx_id = ? ORDER BY n`, txID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var events []coord.Event
+	var events []coord.Numbered
 	for rows.Next() {
-		var e coord.Event
+		var e coord.Numbered
 		var at string
-		if err := rows.Scan(&at, &e.Type, &e.Address, &e.Action, &e.IDKey, &e.IDValue); err != nil {
+		if err := rows.Scan(&e.N, &at, &e.Type, &e.Address, &e.Action, &e.IDKey, &e.IDValue); err != nil {
 			return nil, err
 		}
 		if e.At, err = time.Parse(time.RFC3339Nano, at); err != nil {

@@ -224,6 +224,77 @@ func TestEventWithLostResponseIsStoredOnce(t *testing.T) {
 	}
 }
 
+// The number of an event is the one in the name of its object, also where
+// the numbers leave one out, so that a person finds the object by it.
+func TestJournalHasTheNumbersOfTheObjects(t *testing.T) {
+	f, client := newFake(t)
+	a := open(t, client)
+	reserve(t, a, "A")
+	for _, kind := range []string{"first", "second"} {
+		if err := a.AppendEvent(ctx, "A", coord.Event{At: t0, Type: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	f.objects[prefix+"/tx/A/events/00000007.json"] = []byte(`{"write":"w","at":"2026-01-01T00:00:00Z","type":"later"}`)
+	f.objects[prefix+"/tx/A/events/note.json"] = []byte(`{"write":"w","at":"2026-01-01T00:00:00Z","type":"by hand"}`)
+	f.mu.Unlock()
+	got, err := open(t, client).Journal(ctx, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have []string
+	for _, e := range got {
+		have = append(have, fmt.Sprint(e.N, " ", e.Type))
+	}
+	if want := []string{"1 first", "2 second", "7 later", "0 by hand"}; !slices.Equal(have, want) {
+		t.Errorf("journal = %q, want %q", have, want)
+	}
+}
+
+// A damaged object is left out of its list, and the error says so and comes
+// with the others, for a command that can go on with a part.
+func TestDamagedObjectsAreLeftOut(t *testing.T) {
+	f, client := newFake(t)
+	a := open(t, client)
+	attempts := []coord.Attempt{coordtest.Attempt(t0, 1), coordtest.Attempt(t0, 2)}
+	for i, x := range attempts {
+		if err := a.RecordAttempt(ctx, x); err != nil {
+			t.Fatal(err)
+		}
+		v := coord.Verification{Seq: int64(i + 1), CommitSHA: "c", At: t0}
+		if err := a.RecordVerification(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"A", "B"} {
+		reserve(t, a, id)
+		update(t, a, func(reg registry.Registry) (registry.Registry, error) {
+			return registry.Advance(reg, id, 1, registry.Aborted, t0, registry.DefaultOptions())
+		})
+	}
+	update(t, a, func(reg registry.Registry) (registry.Registry, error) {
+		return registry.Prune(reg, t0.Add(48*time.Hour), registry.DefaultOptions()), nil
+	})
+	f.mu.Lock()
+	for _, key := range []string{"attempts/" + attempts[0].ID + ".json", "verifications/00000000000000000001.json", "tx/A/record.json"} {
+		f.objects[prefix+"/"+key] = []byte(`{"torn`)
+	}
+	f.mu.Unlock()
+	gotA, errA := a.Attempts(ctx, time.Time{})
+	gotV, errV := a.Verifications(ctx)
+	gotT, errT := a.Transactions(ctx, time.Time{})
+	if !errors.Is(errA, coord.ErrDamaged) || len(gotA) != 1 || gotA[0].ID != attempts[1].ID {
+		t.Errorf("attempts: %+v, %v", gotA, errA)
+	}
+	if !errors.Is(errV, coord.ErrDamaged) || len(gotV) != 1 || gotV[0].Seq != 2 {
+		t.Errorf("verifications: %+v, %v", gotV, errV)
+	}
+	if !errors.Is(errT, coord.ErrDamaged) || len(gotT) != 1 || gotT[0].ID != "B" {
+		t.Errorf("transactions: %+v, %v", gotT, errT)
+	}
+}
+
 var someWrites = []coord.Write{
 	{Address: "t.A", Action: "update", BeforeDigest: "hmac-sha256:" + strings.Repeat("0", 64), ChangedPaths: []string{"tags"}, RollbackClass: "reversible"},
 }

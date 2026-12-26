@@ -1,0 +1,204 @@
+package config
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// namedOnly is a variable for the test of OwnRepository without it.
+var namedOnly = []string{"-c", "safe.bareRepository=explicit"}
+
+// GitCommand returns a git command that runs in dir. Every git command of
+// tfbraid is made here.
+//
+// Git takes a directory for a repository by the files in it, and a checkout
+// can have such files. With safe.bareRepository=explicit (git 2.38 and newer)
+// only a .git entry counts, or a GIT_DIR of the user. And an ID stands for the
+// object that has it: refs/replace of the clone do not count.
+func GitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", slices.Concat(namedOnly, []string{"-C", dir}, args)...)
+	cmd.Env = append(os.Environ(), "GIT_NO_REPLACE_OBJECTS=1")
+	return cmd
+}
+
+// OwnRepository returns the top of the work tree that dir belongs to, which
+// is the nearest directory with a .git entry. No commit can have an entry of
+// that name. It is an error if git would take dir, or a directory between dir
+// and the top, for a repository of its own, whatever version git has: the
+// files are looked at before git is asked, and its answer is compared.
+//
+// If the user names the repository with GIT_DIR, git looks for none, and that
+// one counts. A relative GIT_DIR is refused: git takes it from the directory
+// that it runs in. So is one without a GIT_WORK_TREE.
+//
+// dir has no links in it (follow). Without a repository, the error is
+// ErrNoRepository.
+func OwnRepository(ctx context.Context, dir string) (string, error) {
+	named := os.Getenv("GIT_DIR")
+	if named != "" && !filepath.IsAbs(named) {
+		return "", errors.New("GIT_DIR is set to a relative path, which is another place for every directory that git runs in: set it to an absolute path, or unset it")
+	}
+	if named != "" && !filepath.IsAbs(os.Getenv("GIT_WORK_TREE")) {
+		// Git then takes the directory that it runs in for the top, and the
+		// root module of a commit would be its top directory.
+		return "", errors.New("GIT_DIR is set, and GIT_WORK_TREE is not set to an absolute path, so nothing says where in the repository the root module is: set both, or unset GIT_DIR")
+	}
+	top := ""
+	if named == "" {
+		if top = repositoryAround(dir); top == "" {
+			return "", ErrNoRepository
+		}
+		for at := dir; at != top; at = filepath.Dir(at) {
+			if looksLikeRepository(at) {
+				return "", notItsOwn(at)
+			}
+		}
+	}
+	answer, err := absolute(ctx, dir, "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	if named != "" {
+		return answer, nil
+	}
+	if !sameFile(answer, top) {
+		return "", notItsOwn(dir)
+	}
+	here, err := absolute(ctx, dir, "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	there, err := absolute(ctx, top, "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	if !sameFile(here, there) {
+		return "", notItsOwn(dir)
+	}
+	return answer, nil
+}
+
+// inSubmodule reports whether the work tree with the top is a submodule of a
+// repository around it, or is where one of them has files of its own. All of
+// them are asked: the nearest can be one that was left there, too. The answer
+// of git (--show-superproject-working-tree) is empty also where git could not
+// tell, and where the submodule is of a commit that was checked out before:
+// git leaves its work tree there.
+func inSubmodule(ctx context.Context, top string) (bool, error) {
+	for at := top; filepath.Dir(at) != at; {
+		if at = repositoryAround(filepath.Dir(at)); at == "" {
+			break
+		}
+		if is, err := hasAt(ctx, at, top); is || err != nil {
+			return is, err
+		}
+	}
+	return false, nil
+}
+
+// hasAt reports whether the repository around has the one with the top as a
+// submodule, or tracks anything at its place.
+func hasAt(ctx context.Context, around, top string) (bool, error) {
+	// Not ErrNoRepository, which would read as: there are no settings.
+	unread := func(err error) error {
+		return fmt.Errorf("the repository around the one of the root module, %s, cannot be read: %v", around, err)
+	}
+	// Git keeps the repository of a submodule in that of the one around it.
+	own, err := git(ctx, top, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return false, err
+	}
+	for _, which := range []string{"--absolute-git-dir", "--git-common-dir"} {
+		dir, err := git(ctx, around, "rev-parse", which)
+		if err != nil {
+			return false, unread(err)
+		}
+		if dir = strings.TrimSuffix(dir, "\n"); !filepath.IsAbs(dir) {
+			dir = filepath.Join(around, dir)
+		}
+		modules := filepath.Join(dir, "modules")
+		for d := strings.TrimSuffix(own, "\n"); filepath.Dir(d) != d; d = filepath.Dir(d) {
+			if sameFile(d, modules) {
+				return true, nil
+			}
+		}
+	}
+	// Whatever is tracked at the place of the top or below it.
+	rel, err := filepath.Rel(around, top)
+	if err != nil {
+		return false, err
+	}
+	depth := strings.Count(filepath.ToSlash(rel), "/") + 1
+	out, err := git(ctx, around, "ls-files", "-z")
+	if err != nil {
+		return false, unread(err)
+	}
+	seen := map[string]bool{}
+	for name := range strings.SplitSeq(out, "\x00") {
+		parts := strings.SplitN(name, "/", depth+1)
+		if len(parts) < depth || name == "" {
+			continue
+		}
+		place := strings.Join(parts[:depth], "/")
+		if seen[place] {
+			continue
+		}
+		seen[place] = true
+		if sameFile(filepath.Join(around, filepath.FromSlash(place)), top) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func notItsOwn(dir string) error {
+	return fmt.Errorf("git takes %q, or a directory above it in the checkout, for a repository of its own, and tfbraid uses the repository that the checkout belongs to. "+
+		"Take the files that a repository consists of (HEAD with config, objects, or refs) out of that directory. "+
+		"If the repository keeps its work tree elsewhere (core.worktree), run tfbraid in an ordinary clone", dir)
+}
+
+// repositoryAround returns the nearest directory with a .git entry, from dir
+// up, or "".
+func repositoryAround(dir string) string {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return ""
+		}
+		dir = up
+	}
+}
+
+// looksLikeRepository goes by less than what git asks for.
+func looksLikeRepository(dir string) bool {
+	has := func(name string) bool { _, err := os.Lstat(filepath.Join(dir, name)); return err == nil }
+	return has("HEAD") && (has("objects") || has("refs") || has("commondir"))
+}
+
+// absolute asks git for a path.
+func absolute(ctx context.Context, dir, what string) (string, error) {
+	out, err := git(ctx, dir, "rev-parse", what)
+	if err != nil {
+		return "", err
+	}
+	out = strings.TrimSuffix(out, "\n")
+	if out == "" {
+		return "", fmt.Errorf("git rev-parse %s gave no path", what)
+	}
+	return filepath.FromSlash(out), nil
+}
+
+func sameFile(a, b string) bool {
+	x, errX := os.Stat(a)
+	y, errY := os.Stat(b)
+	return errX == nil && errY == nil && os.SameFile(x, y)
+}

@@ -166,7 +166,7 @@ resource "terraform_data" "rule4" { input = terraform_data.group2.id }`})
 	defer c.Close()
 	held := registry.Tx{
 		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#group",
-		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e", Claims: claims(t, plans["group"]),
+		BaseSHA: "b", HeadSHA: "h", PlanDigest: "d", Engine: "e", Claims: claims(t, plans["group"]),
 	}
 	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
 		next, d, err := registry.Reserve(reg, held, false, time.Now(), registry.DefaultOptions())
@@ -459,7 +459,7 @@ rules:
 	defer c.Close()
 	held := registry.Tx{
 		ID: "HELD", Kind: "change", Actor: registry.Actor{Kind: "agent", Name: "x"}, PRRef: "o/r#other",
-		BaseSHA: "b", HeadSHA: "h", Lineage: "l", PlanDigest: "d", Engine: "e",
+		BaseSHA: "b", HeadSHA: "h", PlanDigest: "d", Engine: "e",
 		Claims: []footprint.Claim{{Key: footprint.Addr("terraform_data.elsewhere"), Mode: footprint.Write}},
 	}
 	if _, err := coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
@@ -484,7 +484,7 @@ rules:
 // A pull request that brings a policy file does not get it: the base commit
 // has none, so the built-in rules hold. Without a rule a delete is lossy.
 func TestPlanIgnoresThePolicyOfTheChange(t *testing.T) {
-	f := newFixture(t, ".", "", data("group", `input = "group0"`))
+	f := newFixture(t, ".", "", withNamedTypes(data("group", `input = "group0"`)))
 	group := "real:terraform/terraform_data/" + f.id("group")
 	change := data("name1", `triggers_replace = "the-name"`)
 	change[policyFile] = groupPolicy + "    rollback: { delete: irreversible }\n"

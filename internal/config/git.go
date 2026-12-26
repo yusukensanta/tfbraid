@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"path"
 	"strings"
 )
@@ -29,22 +27,20 @@ type Commit struct {
 // the root module dir is in. A commit without the file gives the defaults.
 // With ErrNoRepository the defaults are returned, too, and no Commit.
 func Load(ctx context.Context, dir, rev string) (File, *Commit, error) {
-	prefix, err := git(ctx, dir, "rev-parse", "--show-prefix")
+	at, err := Locate(ctx, dir)
 	if err != nil {
 		return Defaults(), nil, err
 	}
-	// git would take a name with a dash for an option.
-	id := ""
-	if !strings.HasPrefix(rev, "-") {
-		id, err = git(ctx, dir, "rev-parse", "--verify", "--quiet", rev+"^{commit}")
-	}
+	id, err := ResolveCommit(ctx, dir, rev)
 	switch {
-	case (err != nil || id == "") && rev == "HEAD":
+	case errors.Is(err, ErrAmbiguous):
+		return Defaults(), nil, err
+	case err != nil && rev == "HEAD":
 		return Defaults(), nil, fmt.Errorf("%w: HEAD is no commit", ErrNoRepository)
-	case err != nil || id == "":
+	case err != nil:
 		return Defaults(), nil, fmt.Errorf("%s is read from the commit %q, which is not in the repository", Path, rev)
 	}
-	c := &Commit{dir: dir, id: strings.TrimSpace(id), prefix: strings.TrimSuffix(prefix, "\n")}
+	c := &Commit{dir: dir, id: id, prefix: at.prefix()}
 	files, err := c.files(ctx, Path, func(string) bool { return true })
 	if err != nil {
 		return Defaults(), c, fmt.Errorf("%s at %s: %w", Path, rev, err)
@@ -105,10 +101,8 @@ func (c *Commit) files(ctx context.Context, at string, want func(name string) bo
 
 // git runs a git command in dir and returns what it prints.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	// The message below is matched. And an ID stands for the object that has
-	// it: refs/replace of the clone do not count.
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_NO_REPLACE_OBJECTS=1")
+	cmd := GitCommand(ctx, dir, args...)
+	cmd.Env = append(cmd.Env, "LC_ALL=C") // the message below is matched
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

@@ -44,6 +44,106 @@ fi
 dir=$INPUT_WORKING_DIRECTORY
 [ -d "$dir" ] || fail "working-directory does not exist"
 
+# Every git command of this script that is about the repository. Only a .git
+# entry makes one, not the files of a directory (git 2.38 and newer).
+git_in_dir() { git -c safe.bareRepository=explicit -C "$dir" "$@"; }
+
+# The nearest directory with a .git entry, from $1 up, or nothing.
+repository_around() {
+  local at=$1
+  while [ ! -e "$at/.git" ] && [ ! -L "$at/.git" ]; do
+    [ "$at" != "$(dirname "$at")" ] || return 0
+    at=$(dirname "$at")
+  done
+  printf '%s\n' "$at"
+}
+
+# tfbraid checks that the directory belongs to the repository that the
+# checkout is of, and is not reached through a link of it. This script asks
+# git before tfbraid does, so it checks the same first.
+own_repository() {
+  local part at rest top real here there around
+  # Where the path as it was given goes through a link.
+  case $dir in
+    /*) at="" rest=$dir ;;
+    *) at=$PWD rest=$dir ;;
+  esac
+  while [ -n "$rest" ]; do
+    part=${rest%%/*}
+    if [ "$part" = "$rest" ]; then rest=""; else rest=${rest#*/}; fi
+    [ -n "$part" ] || continue
+    if [ -L "$at/$part" ] && [ -n "$(repository_around "$(cd "$at/" && pwd -P)")" ]; then
+      fail "the way to working-directory goes through a symbolic link in the work tree of a repository: name the directory of the root module itself, without the link"
+    fi
+    at=$at/$part
+  done
+  if [ -n "${GIT_DIR:-}" ]; then
+    case $GIT_DIR in
+      /* | [A-Za-z]:*) ;; # the user names the repository
+      *) fail "GIT_DIR is set to a relative path, which is another place for every directory that git runs in: set it to an absolute path, or unset it" ;;
+    esac
+    case ${GIT_WORK_TREE:-} in
+      /* | [A-Za-z]:*) return 0 ;;
+    esac
+    fail "GIT_DIR is set, and GIT_WORK_TREE is not set to an absolute path, so nothing says where in the repository the root module is: set both, or unset GIT_DIR"
+  fi
+  real=$(cd "$dir" && pwd -P)
+  top=$(repository_around "$real")
+  # Without a repository or git, tfbraid says what it needs them for.
+  if [ -z "$top" ] || ! command -v git >/dev/null; then return 0; fi
+  local own="git takes working-directory, or a directory above it in the checkout, for a repository of its own: take the files that a repository consists of (HEAD with config, objects, or refs) out of it"
+  at=$real
+  while [ "$at" != "$top" ]; do
+    if [ -e "$at/HEAD" ] || [ -L "$at/HEAD" ]; then
+      for part in objects refs commondir; do
+        if [ -e "$at/$part" ] || [ -L "$at/$part" ]; then fail "$own"; fi
+      done
+    fi
+    at=$(dirname "$at")
+  done
+  here=$(git_in_dir rev-parse --show-toplevel) || fail "git cannot read the repository of working-directory: see its message above"
+  [ "$(cd "$here" && pwd -P)" = "$top" ] || fail "$own"
+  here=$(git_in_dir rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
+  there=$(git -c safe.bareRepository=explicit -C "$top" rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
+  [ "$(cd "$here" && pwd -P)" = "$(cd "$there" && pwd -P)" ] || fail "$own"
+  local tab=$'\t' common inside="working-directory is in a submodule of another repository: run tfbraid in a clone of the repository of the root module itself. If it is in no submodule now, the repository around it has files at the same place: a submodule of an earlier checkout was left there, so remove that directory and check out again; or a clone was made there, which has to be elsewhere"
+  around=$(git_in_dir rev-parse --show-superproject-working-tree) || fail "git cannot read the repository of working-directory: see its message above"
+  [ -z "$around" ] || fail "$inside"
+  # The answer is empty also where git could not tell, and where the submodule
+  # is of a commit that was checked out before: git leaves its work tree there.
+  # Every repository above is asked: the nearest can be a left one, too.
+  around=$top
+  while [ "$around" != "$(dirname "$around")" ]; do
+    around=$(repository_around "$(dirname "$around")")
+    [ -n "$around" ] || return 0
+    # Git keeps the repository of a submodule in that of the one around it.
+    for part in --absolute-git-dir --git-common-dir; do
+      common=$(git -c safe.bareRepository=explicit -C "$around" rev-parse "$part") || fail "git cannot read the repository around the one of working-directory: see its message above"
+      case $common in
+        /* | [A-Za-z]:*) ;;
+        *) common=$around/$common ;;
+      esac
+      [ -d "$common/modules" ] || continue
+      there=$(cd "$here" && pwd -P)
+      while [ "$there" != "$(dirname "$there")" ]; do
+        if [ "$there" -ef "$common/modules" ]; then fail "$inside"; fi
+        there=$(dirname "$there")
+      done
+    done
+    # Whatever is tracked at the place of the top or below it. Asked twice: the
+    # exit code of the second one is lost.
+    git -c safe.bareRepository=explicit -C "$around" ls-files --stage >/dev/null || fail "git cannot read the repository around the one of working-directory: see its message above"
+    while IFS= read -r -d '' part; do
+      if [[ $part == 160000\ * ]] && [ "$around/${part#*"$tab"}" -ef "$top" ]; then fail "$inside"; fi
+    done < <(git -c safe.bareRepository=explicit -C "$around" ls-files --stage -z)
+    # tfbraid looks at this again, also where the case of a letter is another.
+    part=${top#"$around"}
+    part=$(git -c safe.bareRepository=explicit -C "$around" --literal-pathspecs ls-files -- "${part#/}" | head -c 1) || true
+    [ -z "$part" ] || fail "$inside"
+  done
+}
+own_repository
+
 # Without the input, tfbraid chooses the engine: TFBRAID_ENGINE, then "engine"
 # in .tfbraid/config.yaml of the base branch, then whichever is installed. It
 # also goes around the wrapper script that hashicorp/setup-terraform and
@@ -115,7 +215,7 @@ fetch_base() {
     origin/?*)
       branch=${1#origin/}
       if git check-ref-format "refs/heads/$branch" &&
-        ! fetched=$(git -C "$dir" fetch --quiet --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
+        ! fetched=$(git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
         printf '%s\n' "$fetched" | sed 's/^/  git: /'
         # A landing records the commit that it is given. One from before the
         # merge would be recorded as the commit that has the change.
@@ -126,12 +226,52 @@ fetch_base() {
   esac
 }
 
+# The ref that fetch_base fetches, by its whole name, which no other ref has.
+in_full() {
+  case $1 in
+    origin/?*) if git check-ref-format "refs/heads/${1#origin/}"; then printf 'refs/remotes/%s\n' "$1"; else printf '%s\n' "$1"; fi ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+# A landing looks whether the base branch has the commit that was applied, and
+# for that the commit has to be in the clone. After a squash whose branch was
+# deleted, no branch brings it: GitHub keeps it under a ref of the pull
+# request. Without it, as after a fetch that fails, tfbraid lands and says that
+# it could not check. So nothing is said here, and nothing fails. In a shallow
+# clone the commit alone shows nothing, and could bring a long history along.
+fetch_head() {
+  [ -n "$PR_NUMBER" ] || return 0
+  [ "$(git_in_dir rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
+  git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head" >/dev/null 2>&1 || true
+}
+
+# A job that is run again checks out the commit of its first run. If the
+# transaction was finished from the base branch since, that commit is older
+# than what was applied, and tfbraid refuses to record it. The branch that was
+# pushed is the base branch: as it is now, it is the commit to record, if it
+# has the one that is checked out in its history. Where the fetch fails, as
+# without the credentials of the checkout, nothing is passed and tfbraid says
+# what to do.
+newer_base() {
+  local branch=${GITHUB_REF:-}
+  [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ] && [[ $branch == refs/heads/?* ]] || return 0
+  branch=${branch#refs/heads/}
+  git check-ref-format "refs/heads/$branch" || return 0
+  [ "$(git_in_dir rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
+  git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 || return 0
+  git_in_dir merge-base --is-ancestor HEAD "refs/remotes/origin/$branch" 2>/dev/null ||
+    fail "the job is run again, and the branch that was pushed no longer has the commit that is checked out: its history was rewritten since. A landing would record a commit that the base branch lacks. Land by hand, with base set to the base branch"
+  echo "tfbraid: the job is run again: the landing records the base branch as it is now"
+  args+=(-base "refs/remotes/origin/$branch")
+}
+
 case $cmd in
   plan | apply)
     base=$INPUT_BASE
     if [ -z "$base" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then base="origin/$GITHUB_BASE_REF"; fi
     [ -n "$base" ] || fail "set base: the commit of the base branch, such as origin/main"
-    if [ "$(git -C "$dir" rev-parse --is-shallow-repository)" = true ]; then
+    if [ "$(git_in_dir rev-parse --is-shallow-repository)" = true ]; then
       fail "the checkout is shallow, so the base branch is missing: set fetch-depth: 0 on actions/checkout"
     fi
     fetch_base "$base"
@@ -148,7 +288,7 @@ case $cmd in
     else
       head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
     fi
-    args+=(-dir "$dir" -base "$base" -head "$head")
+    args+=(-dir "$dir" -base "$(in_full "$base")" -head "$head")
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -z "$pr" ] || args+=(-pr "$pr")
     add_inputs
@@ -161,17 +301,30 @@ case $cmd in
     ;;
   land)
     args+=(-dir "$dir")
+    # The checkout of a pull request that is not merged: the ref of the event
+    # says so, which is that of the base branch once it is merged. It contains
+    # the head of the pull request, so tfbraid would take it for merged.
+    if [ -z "$INPUT_BASE" ] && [[ ${GITHUB_REF:-} == refs/pull/* ]]; then
+      checked_out=$(git_in_dir rev-parse HEAD 2>/dev/null) || checked_out=""
+      if [ -n "$checked_out" ] && { [ "$checked_out" = "${GITHUB_SHA:-}" ] || [ "$checked_out" = "${PR_HEAD_SHA:-}" ]; }; then
+        fail "this is the checkout of a pull request, not of the base branch: land after the merge, on the push to the base branch, or name the base branch with base"
+      fi
+    fi
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -n "$pr" ] || fail "set pr: the pull request whose transaction lands, as owner/repo#number"
     args+=(-pr "$pr")
     [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
+    [ "${INPUT_UNFINISHED:-false}" != true ] || args+=(-unfinished)
+    [ "${INPUT_UNMERGED:-false}" != true ] || args+=(-unmerged)
     # The commit that is recorded as the one of the base branch that has the
     # change is what is checked out, unless base names it: for a job whose
     # checkout is not the base branch.
     if [ -n "$INPUT_BASE" ]; then
       fetch_base "$INPUT_BASE" must
-      args+=(-base "$INPUT_BASE")
+      args+=(-base "$(in_full "$INPUT_BASE")")
     fi
+    if [ -z "$INPUT_BASE" ]; then newer_base; fi
+    fetch_head
     ;;
   status | export)
     # Without a coordinator, tfbraid takes it from the backend of the root module.
@@ -181,7 +334,7 @@ case $cmd in
     # The commit that is compared is HEAD, unless base names another: run it
     # in a checkout of the base branch.
     args+=(-dir "$dir")
-    [ -z "$INPUT_BASE" ] || args+=(-base "$INPUT_BASE")
+    [ -z "$INPUT_BASE" ] || args+=(-base "$(in_full "$INPUT_BASE")")
     [ -z "$engine" ] || args+=(-engine "$engine")
     add_inputs
     if [ "${INPUT_APPLY_BASE:-false}" = true ]; then
@@ -310,7 +463,11 @@ if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi
 if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
-  echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"
+  if [ "$cmd" = land ]; then
+    echo "tfbraid: blocked: the change is not merged, or its apply is not finished; see the report"
+  else
+    echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"
+  fi
   exit 0
 fi
 exit "$code"

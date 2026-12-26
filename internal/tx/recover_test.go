@@ -2487,12 +2487,13 @@ func TestRecoverAfterARefusedPushLeavesAReplacementInDoubt(t *testing.T) {
 		t.Fatalf("%+v %+v", recovered, recovered.Findings)
 	}
 	// The state still has the object that is gone. The new one is known by
-	// its ID, which the log of the run names: an ID is what a provider or a
-	// user chose, and the finding says where it is.
+	// its ID. No rule names the type, so neither the finding nor the log has
+	// it, and the log says how to read it.
 	created := createdID(t, f.c, id, "terraform_data.d")
 	if got := f.attribute("d", "id"); got != old || created == old || strings.Contains(fd.Message, created) ||
-		!strings.Contains(fd.Message, "a new object exists beside the one in the state, and the log of this run has its ID") ||
-		!strings.Contains(log, "terraform_data.d: the new object "+created+" exists beside the one in the state") {
+		!strings.Contains(fd.Message, "a new object exists beside the one in the state, and the log of this run says how to see its ID") ||
+		strings.Contains(log, created) || !strings.Contains(log, "terraform_data.d: a new object exists beside the one in the state") ||
+		!strings.Contains(log, "tfbraid show -object-ids "+id) {
 		t.Errorf("d has ID %q, had %q, and the journal has %q: %s\n%s", got, old, created, fd.Message, log)
 	}
 	if w := f.recorded(id)["d"]; w.Outcome != "in_doubt" {
