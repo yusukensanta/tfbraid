@@ -1226,6 +1226,47 @@ check of the form of a store fixes was put into them after the release.
 Not checked: what the lines above leave out, and the list under "The checks
 before v0.3.1".
 
+## The checks before v0.3.2
+
+26 December 2026, on everything since v0.3.1, which is the work on issue 126.
+
+**The code.** A reader who did not write it went through it three times, with
+tests of their own on two to four engines. What was found is fixed:
+
+- *The first time*, 14 points. The largest: which provider a resource has was
+  asked of the plan, which does not say it for a provider that a module takes
+  from above. It is now resolved from the configuration, and compared in 30
+  set-ups with what four engines write into the state.
+- *The second time*, override files were not read as the engines read them, so
+  that a destroy was let through that has to be refused.
+- *The third time*, an edit of an argument that an override file also sets was
+  no longer seen as a change. Two changes that belong together went through side
+  by side. For an override file that sorts after the ordinary one, all versions
+  up to v0.3.1 have this.
+
+The tests of the reader pass on the commit that was merged (`4e3023d`), with
+Terraform 1.17.3 and OpenTofu 1.13.11.
+
+**The AWS provider** 6.75.0, against a local AWS emulator, with OpenTofu 1.13.11
+and Terraform 1.17.3. An `aws_ssm_parameter` gets another alias and nothing else:
+
+- *An alias for another account* (`assume_role`). v0.3.1 with OpenTofu reports
+  `ok` without writes, ends COMMITTED, and the engine wants to create the
+  parameter afterwards. The new version shows the creation as `lossy` with a
+  note, makes the parameter in the other account, and leaves nothing to do for
+  the engine.
+- *An alias for another region.* The engine says "No changes" before and after,
+  because this version of the provider keeps `region` in the state. tfbraid
+  writes nothing, and the state gets the new name.
+
+**What ran.** The suites with an engine in full on OpenTofu 1.13.11 and Terraform
+1.6.6, and `e2e/aws.sh` in full on OpenTofu 1.13.11 against the emulator, on
+`4e3023d`. `verify.yml` runs on the commit that is tagged.
+
+Not checked: a real AWS account, a change of source with another schema version,
+Windows and macOS beyond the unit tests, and the list under "The checks before
+v0.3.0".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
