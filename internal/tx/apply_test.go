@@ -172,6 +172,10 @@ func (f *applyFixture) land(opt LandOptions) report.Report {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	if rep.Result != report.OK {
+		// Said here: a test that goes on would fail at something else.
+		f.t.Fatalf("the landing was refused: %s", findingsOf(rep))
+	}
 	return rep
 }
 
