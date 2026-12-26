@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -40,12 +41,14 @@ type fake struct {
 	afterPut                       func(key string)                    // called without the lock after each stored PUT, may be nil
 	ignoreIfMatch, ignoreNoneMatch bool
 	denyWrites                     bool                 // answer every PUT with 403
+	denyPut, denyList              string               // answer a PUT or a listing below this prefix with 403, if set
 	failGet                        func(key string) int // the status to answer a GET with, or 0; may be nil
 	beforeGet                      func(key string)     // called without the lock when a GET arrives, may be nil
 	pageSize                       int
 	modified                       map[string]time.Time // LastModified of listed objects, for those that have one
 	ignoreStart                    bool                 // list from the beginning whatever StartAfter says
 	listed                         []string             // keys that were listed
+	lists                          int                  // requests that listed
 	gets                           []string             // keys that were read
 }
 
@@ -71,6 +74,8 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "InvalidArgument") // as RustFS does
 	case r.Method == http.MethodPut:
 		f.put(w, r, key, body)
+	case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" && f.denyList != "" && strings.HasPrefix(r.URL.Query().Get("prefix"), f.denyList):
+		fail(w, 403, "AccessDenied")
 	case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2":
 		f.list(w, r)
 	case r.Method == http.MethodGet && f.failGet != nil && f.failGet(key) != 0:
@@ -111,7 +116,7 @@ func (f *fake) put(w http.ResponseWriter, r *http.Request, key string, body []by
 	match := r.Header.Get("If-Match")
 	code, name := 200, ""
 	switch {
-	case f.denyWrites:
+	case f.denyWrites || f.denyPut != "" && strings.HasPrefix(key, f.denyPut):
 		code, name = 403, "AccessDenied"
 	case what == conflict:
 		code, name = 409, "ConditionalRequestConflict"
@@ -150,6 +155,7 @@ func (f *fake) list(w http.ResponseWriter, r *http.Request) {
 	}{}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lists++
 	q := r.URL.Query()
 	var keys []string
 	for k := range f.objects {
@@ -201,7 +207,12 @@ func (f *fake) next(suffix string, faults ...fault) {
 
 func newFake(t *testing.T) (*fake, *s3.Client) {
 	t.Helper()
-	f := &fake{objects: map[string][]byte{}}
+	return (&fake{objects: map[string][]byte{}}).client(t)
+}
+
+// client returns the fake with one more client for it.
+func (f *fake) client(t *testing.T) (*fake, *s3.Client) {
+	t.Helper()
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
 	return f, s3.New(s3.Options{
@@ -209,9 +220,12 @@ func newFake(t *testing.T) (*fake, *s3.Client) {
 		UsePathStyle: true,
 		Region:       "us-east-1",
 		Credentials:  credentials.NewStaticCredentialsProvider("id", "secret", ""),
-		// The normal rules for what to repeat, without the waiting.
+		// The normal rules for what to repeat, without the waiting, and without
+		// the budget for repetitions: a test in which every first attempt fails
+		// spends it, the sooner the more objects a call writes.
 		Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
 			o.Backoff = retry.BackoffDelayerFunc(func(int, error) (time.Duration, error) { return 0, nil })
+			o.RateLimiter = ratelimit.None
 		}),
 	})
 }
