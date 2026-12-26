@@ -235,6 +235,23 @@ func providerSettings(plan *tfjson.Plan, address string, made state.Provider, to
 	return settings, has, err
 }
 
+// settingsOf is providerSettings with the provider that the configuration
+// resolves to, where it says so (discover.Config.Provider): the plan does not
+// name the block for a module below one that does not name the provider.
+func settingsOf(plan *tfjson.Plan, cfg discover.Config, address string, made state.Provider, tofu bool) (bool, error) {
+	p, has, known := cfg.Provider(address, tofu)
+	if !has || !known {
+		settings, _, err := providerSettings(plan, address, made, tofu)
+		return settings, err
+	}
+	for _, c := range plan.Config.ProviderConfigs {
+		if hasSettings(c) && c.FullName == p.Source && c.Alias == p.Alias && c.ModuleAddress == p.Module {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // sourceIn is inRegistry for the configuration of a plan.
 func sourceIn(plan *tfjson.Plan, source string, tofu bool) string {
 	return inRegistry(source, tofu, func(name string) bool {
@@ -313,12 +330,13 @@ func otherProvider(plan *tfjson.Plan, address string, made state.Provider, tofu 
 	if err != nil || resource == nil {
 		return false, err
 	}
+	// Which instance of a provider with for_each it is, no plan says.
 	c := plan.Config.ProviderConfigs[resource.ProviderConfigKey]
 	if c == nil || c.ModuleAddress != "" && !hasSettings(c) {
 		return !builtIn(made.Source), nil
 	}
 	source := inRegistry(made.Source, tofu, func(name string) bool { return c.FullName == name })
-	return c.FullName != source || c.Alias != made.Alias || c.ModuleAddress != made.Module, nil
+	return c.FullName != source || c.Alias != made.Alias || c.ModuleAddress != made.Module || made.Key != "", nil
 }
 
 func hasSettings(c *tfjson.ProviderConfig) bool { return c != nil && len(c.Expressions) > 0 }
@@ -355,11 +373,11 @@ func settingless(in discover.Input, data []byte, tofu bool, strange, strangeInBa
 		if in.Base != nil && !lost {
 			was := made[cmp.Or(rc.PreviousAddress, rc.Address)]
 			// The base has a moved object where it was.
-			before, _, err := providerSettings(in.Base, cmp.Or(rc.PreviousAddress, rc.Address), was, tofu)
+			before, err := settingsOf(in.Base, in.BaseConfig, cmp.Or(rc.PreviousAddress, rc.Address), was, tofu)
 			if err != nil {
 				return nil, err
 			}
-			after, _, err := providerSettings(in.Head, rc.Address, was, tofu)
+			after, err := settingsOf(in.Head, in.HeadConfig, rc.Address, was, tofu)
 			if err != nil {
 				return nil, err
 			}

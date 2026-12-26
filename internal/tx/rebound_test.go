@@ -6,19 +6,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	tfjson "github.com/hashicorp/terraform-json"
-
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
-	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
 // The tests in this file are about issue 126: a change gives a resource
@@ -102,6 +100,9 @@ func TestAnotherProvider(t *testing.T) {
 		{"each instance", map[string]string{"p.tf": fmt.Sprintf(stubY, inUS)}, map[string]string{"p.tf": fmt.Sprintf(stubY, inEU)}, []string{`stub_object.y["a"]`, `stub_object.y["b"]`}},
 		{"a module call", map[string]string{"p.tf": moduleM(""), "m/m.tf": inM + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubObject("deep", "")},
 			map[string]string{"p.tf": moduleM("  providers = { stub = stub.eu }\n")}, []string{"module.m.module.n.stub_object.deep", "module.m.stub_object.in"}},
+		{"a call above silent modules", map[string]string{"p.tf": moduleM("  providers = { stub = stub.us }\n"), "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n",
+			"m/n/n.tf": "module \"o\" { source = \"./o\" }\n", "m/n/o/o.tf": pluginTF + stubObject("deep", "")},
+			map[string]string{"p.tf": moduleM("  providers = { stub = stub.eu }\n")}, []string{"module.m.module.n.module.o.stub_object.deep"}},
 		{"a change of the whole state", map[string]string{"p.tf": stubObject("p", inUS)}, map[string]string{"p.tf": stubObject("p", inEU), "a_stub.tf": stubEU}, []string{"stub_object.p"}},
 		{"with a move", map[string]string{"p.tf": stubObject("p", inUS)},
 			map[string]string{"p.tf": strings.Replace(stubObject("p", inEU), `"stub_object" "p"`, `"stub_object" "q"`, 1) + "moved {\n  from = stub_object.p\n  to   = stub_object.q\n}\n"}, []string{"stub_object.q"}},
@@ -205,6 +206,22 @@ func TestAnotherProviderBlocks(t *testing.T) {
 	plain := pluginTF + stubObject("in", "")
 	resource := map[string]string{"p.tf": fmt.Sprintf(stubY, inUS)}
 	module := map[string]string{"p.tf": moduleM(""), "m/m.tf": plain}
+	// The module has a key for each of local.k, and calls another one.
+	keyed := func(k string) map[string]string {
+		return map[string]string{"k.tf": "locals { k = " + k + " }\n", "p.tf": moduleM("  for_each = toset(local.k)\n  providers = { stub = stub.us, stub.eu = stub.eu }\n")}
+	}
+	inner := func(provider, call string) string {
+		return "terraform {\n  required_providers {\n    stub = {\n      source                = \"example.invalid/test/stub\"\n      configuration_aliases = [stub.eu]\n    }\n  }\n}\n" +
+			stubObject("in", provider) + "module \"n\" {\n  source = \"./n\"\n" + call + "}\n"
+	}
+	keyedM := keyed(`["a"]`)
+	keyedM["m/m.tf"], keyedM["m/n/n.tf"] = inner("", ""), pluginTF+stubObject("deep", "")
+	none := keyed(`[]`)
+	none["m/m.tf"], none["m/n/n.tf"] = keyedM["m/m.tf"], keyedM["m/n/n.tf"]
+	reads := func(rest string) map[string]string {
+		return map[string]string{"r.tf": "resource \"terraform_data\" \"r\" { input = " + rest + " }\n"}
+	}
+	object := map[string]string{"p.tf": stubObject("p", inUS)}
 	intoEU := map[string]string{"p.tf": moduleM("  providers = { stub = stub.eu }\n")}
 	for _, tt := range []struct {
 		name          string
@@ -216,6 +233,11 @@ func TestAnotherProviderBlocks(t *testing.T) {
 		{"two aliases of a module", module, intoEU, map[string]string{"p.tf": moduleM("  providers = { stub = stub.us }\n")}, false},
 		{"an instance changed in the module", module, intoEU, map[string]string{"m/m.tf": pluginTF + strings.Replace(stubObject("in", ""), `= "in"`, `= "in2"`, 1)}, false},
 		{"a resource added to the module", module, intoEU, map[string]string{"m/z.tf": stubObject("z", "")}, false},
+		{"a key of the module above a call", keyedM, map[string]string{"m/m.tf": inner("", "  providers = { stub = stub.eu }\n")}, keyed(`["a", "b"]`), false},
+		{"a key of the module around a resource", keyedM, map[string]string{"m/m.tf": inner(inEU, "")}, keyed(`["a", "b"]`), false},
+		{"the first key of the module above a call", none, map[string]string{"m/m.tf": inner("", "  providers = { stub = stub.eu }\n")}, keyed(`["b"]`), false},
+		{"the first key of the module around a resource", none, map[string]string{"m/m.tf": inner(inEU, "")}, keyed(`["b"]`), false},
+		{"a reader of the ID, where a value changes too", object, map[string]string{"p.tf": strings.Replace(stubObject("p", inEU), `= "p"`, `= "p2"`, 1)}, reads("stub_object.p.id"), true},
 		{"a resource added to the module before", module, intoEU, map[string]string{"m/z.tf": stubObject("z", "")}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -278,8 +300,7 @@ func TestRecoverOfAnotherProvider(t *testing.T) {
 	}
 }
 
-// With writes, a rollback brings the old name back. Without any there is no
-// record to roll back by.
+// A rollback brings the old name back.
 func TestRollbackOfAnotherProvider(t *testing.T) {
 	f, _ := newAliasFixture(t, map[string]string{"p.tf": stubObject("p", inUS)})
 	f.branch("both", map[string]string{"p.tf": stubObject("p", inEU), "d.tf": `resource "terraform_data" "d" { input = "d9" }`})
@@ -295,11 +316,6 @@ func TestRollbackOfAnotherProvider(t *testing.T) {
 	}
 	if got := bindings(t, []byte(f.raw())); got != before {
 		t.Errorf("%s, want %s", got, before)
-	}
-	f.branch("alone", map[string]string{"p.tf": stubObject("p", inEU)})
-	id = f.ok(f.apply(f.options("alone"))).Transaction.ID
-	if rep := f.rollback(f.rollbackOptions(id)); rep.Result != report.Unsupported || finding(rep, "UNSUPPORTED").Code == "" {
-		t.Errorf("%+v %+v", rep, rep.Findings)
 	}
 }
 
@@ -400,6 +416,16 @@ func TestAnotherProviderWithForEach(t *testing.T) {
 			f.asTheEngine(before, own)
 		})
 	}
+	t.Run("the alias gets for_each", func(t *testing.T) {
+		f := start(t, "")
+		one := "provider \"stub\" {\n  alias  = \"one\"\n  region = \"us\"\n}\n"
+		f.commit(map[string]string{"a_stub.tf": stubRegion + one, "p.tf": stubObject("p", "  provider = stub.one\n")})
+		f.run(f.root, f.bin, "apply", "-auto-approve")
+		f.branch("other", map[string]string{"a_stub.tf": stubRegion + strings.Replace(all, `"all"`, `"one"`, 1), "p.tf": stubObject("p", "  provider = stub.one[\"a\"]\n")})
+		before, own := bindings(t, []byte(f.raw())), bindings(t, f.engineOwn("other"))
+		f.ok(f.apply(f.options("other")))
+		f.asTheEngine(before, own)
+	})
 	t.Run("and one instance is removed", func(t *testing.T) {
 		f := start(t, "")
 		f.branch("other", y(each, `each.key == "a" ? "a2" : each.key`))
@@ -409,6 +435,223 @@ func TestAnotherProviderWithForEach(t *testing.T) {
 		f.branch("removes", gone)
 		f.ok(f.apply(f.options("removes")), `delete stub_object.y["b"]`)
 	})
+}
+
+// An approval is of the object that the new provider found.
+func TestApprovalIsOfTheObjectThatWasRead(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"targets":     {"p.tf": stubObject("p", inEU)},
+		"whole state": {"p.tf": stubObject("p", inEU), "a_stub.tf": stubRegion + stubEU},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newAliasFixture(t, map[string]string{"p.tf": stubObject("p", inUS)})
+			f.branch("other", files)
+			approved := must(Plan(ctx, f.options("other").PlanOptions))
+			opt := f.options("other")
+			opt.AutoApprove, opt.Digest, opt.Head = false, approved.Transaction.PlanDigest, approved.HeadSHA
+			before := f.raw()
+			p.will("eu", "other")
+			if rep := f.apply(opt); rep.Result != report.Blocked || finding(rep, "PLAN_CHANGED").Code == "" || f.raw() != before {
+				t.Errorf("another object was committed on the approval: %+v %+v", rep, rep.Findings)
+			}
+			again := must(Plan(ctx, f.options("other").PlanOptions))
+			if opt.Digest = again.Transaction.PlanDigest; opt.Digest == approved.Transaction.PlanDigest {
+				t.Fatal("one digest for two objects")
+			}
+			if f.ok(f.apply(opt)); !strings.Contains(bindings(t, []byte(f.raw())), "-other") {
+				t.Errorf("%s", f.raw())
+			}
+		})
+	}
+}
+
+// The pull request is closed without a merge: a rollback gives the resource
+// its provider back, also without a write.
+func TestRollbackOfAnotherProviderAlone(t *testing.T) {
+	for name, block := range map[string]string{"the block was there": stubRegion + stubEU + stubUS, "the change brought the block": stubRegion + stubUS} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newAliasFixture(t, map[string]string{"p.tf": stubObject("p", inUS), "a_stub.tf": block})
+			f.branch("other", map[string]string{"p.tf": stubObject("p", inEU), "a_stub.tf": stubRegion + stubEU + stubUS})
+			before := bindings(t, []byte(f.raw()))
+			id := f.ok(f.apply(f.options("other"))).Transaction.ID
+			rep := f.rollback(f.rollbackOptions(id))
+			if got := bindings(t, []byte(f.raw())); rep.Result != report.OK || f.status(rep.Transaction.ID) != registry.Committed || got != before {
+				t.Fatalf("%+v %+v; %s", rep, rep.Findings, got)
+			}
+			f.land(LandOptions{TxID: rep.Transaction.ID, Unmerged: true, SkipOutputs: true})
+			f.branch("removes", map[string]string{"p.tf": ""})
+			if f.ok(f.apply(f.options("removes")), "delete stub_object.p"); len(p.objects("p")) != 0 {
+				t.Error("the object was not destroyed")
+			}
+		})
+	}
+}
+
+// What a later change planned from what this one read is in the way of its
+// rollback, although this one wrote nothing.
+func TestRollbackOfAnotherProviderThatWasReadSince(t *testing.T) {
+	f, _ := newAliasFixture(t, map[string]string{"p.tf": stubObject("p", inUS)})
+	f.branch("other", map[string]string{"p.tf": stubObject("p", inEU)})
+	id := f.appliedAndLanded("other")
+	f.branch("reads", map[string]string{"r.tf": "resource \"terraform_data\" \"r\" { input = stub_object.p.id }\n"})
+	later := f.appliedAndLanded("reads")
+	rep := f.rollback(f.rollbackOptions(id))
+	if fd := finding(rep, "DEPENDENT_TX"); rep.Result != report.Blocked || len(fd.ConflictsWith) != 1 || fd.ConflictsWith[0].Tx != later {
+		t.Errorf("%+v %+v", rep, rep.Findings)
+	}
+}
+
+// The attempt that failed gave the resource another provider, and the change
+// does not want it any more.
+func TestRetryWithoutTheOtherProvider(t *testing.T) {
+	f, p := newAliasFixture(t, map[string]string{"p.tf": stubObject("p", inUS), "q.tf": stubObject("q", "")})
+	q2 := strings.Replace(stubObject("q", ""), `= "q"`, `= "q2"`, 1)
+	f.branch("both", map[string]string{"q.tf": q2, "p.tf": stubObject("p", inEU)})
+	p.will("q2", "fails")
+	before := bindings(t, []byte(f.raw()))
+	id := f.apply(f.options("both")).Transaction.ID
+	if got := bindings(t, []byte(f.raw())); f.status(id) != registry.Partial || got == before {
+		t.Fatalf("%s: %s", f.status(id), got)
+	}
+	p.wont("q2", "fails")
+	f.run(f.repo, "git", "checkout", "-q", "both")
+	f.commit(map[string]string{"p.tf": stubObject("p", inUS)})
+	f.run(f.repo, "git", "checkout", "-q", "main")
+	if rep := f.ok(f.apply(f.options("both")), "update stub_object.q"); rep.Transaction.ID != id {
+		t.Errorf("%+v", rep)
+	}
+	if got := bindings(t, []byte(f.raw())); got != before {
+		t.Errorf("%s, want %s", got, before)
+	}
+}
+
+// Undoing a creation through another provider brings no old object back.
+func TestRollbackWhereAnotherProviderCreated(t *testing.T) {
+	f, p := newAliasFixture(t, map[string]string{"p.tf": stubObject("p", inUS)})
+	p.will("eu", "empty")
+	f.branch("other", map[string]string{"p.tf": stubObject("p", inEU)})
+	rep := f.ok(f.apply(f.options("other")), "create stub_object.p")
+	if rep.Writes[0].RollbackClass != "lossy" {
+		t.Errorf("%+v", rep.Writes)
+	}
+	back := f.rollback(f.rollbackOptions(rep.Transaction.ID))
+	if fd := finding(back, "NOT_REVERSIBLE"); back.Result != report.Blocked || !strings.Contains(fd.Message, "the object of before is in no state") {
+		t.Errorf("%+v %+v", back, back.Findings)
+	}
+}
+
+// The change drops an instance as well, and the new provider has none of the
+// objects: the dropped one is not destroyed, and the plan names it.
+func TestAnotherProviderThatLacksADroppedInstance(t *testing.T) {
+	f, p := newAliasFixture(t, map[string]string{"p.tf": fmt.Sprintf(stubY, inUS)})
+	p.will("eu", "empty")
+	f.branch("other", map[string]string{"p.tf": strings.Replace(fmt.Sprintf(stubY, inEU), `["a", "b"]`, `["a"]`, 1)})
+	rep := f.ok(f.apply(f.options("other")), `create stub_object.y["a"]`)
+	var named []string
+	for _, fd := range rep.Findings {
+		if strings.Contains(fd.Message, "nothing destroys them") {
+			named = append(named, fd.Addresses...)
+		}
+	}
+	if !slices.Equal(named, []string{`stub_object.y["b"]`}) || len(p.objects("b")) != 1 {
+		t.Errorf("%+v", rep.Findings)
+	}
+	if md := rep.Markdown(); !strings.Contains(md, "2 resources can get another provider configuration") {
+		t.Errorf("%s", md)
+	}
+}
+
+// What does not count as another provider.
+func TestNoOtherProvider(t *testing.T) {
+	quiet := func(t *testing.T, f *applyFixture, rep report.Report) {
+		t.Helper()
+		if slices.ContainsFunc(rep.Footprint, func(k report.Key) bool { return strings.HasSuffix(k.Reason, footprint.Rebound) }) {
+			t.Errorf("%+v", rep.Footprint)
+		}
+	}
+	const move = "moved {\n  from = stub_object.p\n  to   = stub_object.q\n}\n"
+	q := strings.Replace(stubObject("p", inEU), `"stub_object" "p"`, `"stub_object" "q"`, 1) + move
+	t.Run("the state has it already", func(t *testing.T) {
+		f, _ := newAliasFixture(t, map[string]string{"p.tf": stubObject("p", inUS)})
+		f.branch("other", map[string]string{"p.tf": stubObject("p", inEU)})
+		f.ok(f.apply(f.options("other")))
+		opt := f.options("other").PlanOptions
+		opt.Coordinator = nil
+		quiet(t, f, must(Plan(ctx, opt)))
+	})
+	t.Run("the base moves the resource and has it already", func(t *testing.T) {
+		f, _ := newAliasFixture(t, map[string]string{"p.tf": stubObject("p", inUS)})
+		f.commit(map[string]string{"p.tf": q})
+		f.branch("d2", map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d2" }`})
+		quiet(t, f, must(Plan(ctx, f.options("d2").PlanOptions)))
+	})
+	t.Run("a move into a module that inherits it, without settings", func(t *testing.T) {
+		f, _ := newAliasFixture(t, map[string]string{"p.tf": stubObject("in", ""), "a_stub.tf": "", "m/m.tf": pluginTF})
+		f.branch("other", map[string]string{"m/m.tf": pluginTF + stubObject("in", ""), "p.tf": moduleM("") + "moved {\n  from = stub_object.in\n  to   = module.m.stub_object.in\n}\n"})
+		quiet(t, f, must(Plan(ctx, f.options("other").PlanOptions)))
+	})
+	t.Run("the repair of one instance leaves the other", func(t *testing.T) {
+		f, _ := newAliasFixture(t, map[string]string{"p.tf": fmt.Sprintf(stubY, inUS)})
+		f.commit(map[string]string{"p.tf": strings.Replace(fmt.Sprintf(stubY, inEU), "each.key\n", "each.key == \"a\" ? \"a2\" : each.key\n", 1)})
+		rep := f.reconcile(ReconcileOptions{Engine: f.bin, Apply: true})
+		if quiet(t, f, rep); len(rep.Writes) != 1 || slices.ContainsFunc(rep.Footprint, func(k report.Key) bool { return k.Key == `addr:stub_object.y["b"]` }) {
+			t.Errorf("%+v %+v", rep.Writes, rep.Footprint)
+		}
+	})
+}
+
+// A deposed object is of the provider that the resource has.
+func TestAnotherProviderBesideADeposedObject(t *testing.T) {
+	object := func(name, provider string) string {
+		return strings.Replace(stubObject("p", provider+"  lifecycle {\n    create_before_destroy = true\n    replace_triggered_by  = [terraform_data.t]\n  }\n"), `= "p"`, `= "`+name+`"`, 1) +
+			"resource \"terraform_data\" \"t\" { input = \"" + name + "\" }\n"
+	}
+	f, p := newAliasFixture(t, map[string]string{"p.tf": object("p", inUS)})
+	p.will("p", "fails") // to be deleted
+	f.commit(map[string]string{"p.tf": object("p2", inUS)})
+	cmd := exec.Command(f.bin, "apply", "-auto-approve")
+	if cmd.Dir = f.root; cmd.Run() == nil || !strings.Contains(f.raw(), `"deposed"`) {
+		t.Fatalf("no deposed object: %s", f.raw())
+	}
+	f.branch("other", map[string]string{"p.tf": object("p2", inEU)})
+	p.wont("p", "fails")
+	rep := f.apply(f.options("other"))
+	if got := bindings(t, []byte(f.raw())); rep.Result != report.OK || strings.Contains(f.raw(), `"deposed"`) || !strings.Contains(got, ".eu") || len(p.objects("p2")) != 1 || len(p.objects("p")) != 0 {
+		t.Errorf("%+v %+v; %s; %v %v", rep, rep.Findings, got, p.objects("p"), p.objects("p2"))
+	}
+}
+
+// The settings of the provider that a call passes go with the resource, below a
+// module that does not name the provider. Those of the default are not its own.
+func TestAnotherProviderThatLosesItsSettingsBelowASilentModule(t *testing.T) {
+	f, p := newAliasFixture(t, map[string]string{"p.tf": moduleM("  providers = { stub = stub.us }\n"), "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n",
+		"m/n/n.tf": "module \"o\" { source = \"./o\" }\n", "m/n/o/o.tf": pluginTF + stubObject("deep", "")})
+	f.branch("both", map[string]string{"m/n/o/o.tf": pluginTF, "a_stub.tf": stubRegion + stubEU + "provider \"stub\" { alias = \"us\" }\n"})
+	rep := f.apply(f.options("both"))
+	if fd := finding(rep, "UNSUPPORTED"); rep.Result != report.Unsupported || len(fd.Addresses) != 1 || len(p.objects("deep")) != 1 {
+		t.Errorf("%+v %+v", rep, rep.Findings)
+	}
+}
+
+// Strict mode changes nothing about it.
+func TestAnotherProviderInStrictMode(t *testing.T) {
+	f, _ := newAliasFixture(t, map[string]string{"p.tf": stubObject("p", inUS), "q.tf": stubObject("q", "")})
+	f.branch("other", map[string]string{"p.tf": stubObject("p", inEU)})
+	f.branch("writes", map[string]string{"q.tf": strings.Replace(stubObject("q", ""), `= "q"`, `= "q2"`, 1)})
+	before, own := bindings(t, []byte(f.raw())), bindings(t, f.engineOwn("other"))
+	opt := f.options("other")
+	opt.Strict = true
+	id := f.ok(f.apply(opt)).Transaction.ID
+	f.asTheEngine(before, own)
+	// It wrote no resource of the type, so another write of the type goes on.
+	opt = f.options("writes")
+	opt.Strict = true
+	f.ok(f.apply(opt), "update stub_object.q")
+	back := f.rollbackOptions(id)
+	back.Strict = true
+	if rep := f.rollback(back); rep.Result != report.OK {
+		t.Errorf("%+v %+v", rep, rep.Findings)
+	}
 }
 
 // The base branch got the other provider and another name without an apply. A
@@ -443,25 +686,7 @@ func TestDigestOfAnotherProvider(t *testing.T) {
 	}
 }
 
-func TestSameProvider(t *testing.T) {
-	f := func(s, a, m string) state.Provider { return state.Provider{Source: s, Alias: a, Module: m} }
-	for _, tt := range []struct {
-		from, to state.Provider
-		want     bool
-	}{
-		{f("s", "", ""), f("s", "", ""), true},
-		{f("s", "", ""), f("s", "", "module.a.module.b"), true},
-		{f("s", "", "module.a"), f("s", "", "module.a.module.b"), true},
-		{f("s", "", "module.a"), f("s", "", "module.ab"), false},
-		{f("s", "", "module.a"), f("s", "", ""), false},
-		{f("s", "eu", ""), f("s", "", "module.a"), false},
-		{f("s", "", ""), f("s", "eu", ""), false},
-		{f("s", "", ""), f("t", "", ""), false},
-	} {
-		if got := sameProvider(tt.from, tt.to, &tfjson.Plan{Config: &tfjson.Config{}}, false); got != tt.want {
-			t.Errorf("%s and %s: %t", tt.from, tt.to, got)
-		}
-	}
+func TestAddressesOfModules(t *testing.T) {
 	for address, want := range map[string]bool{"module.m": true, `module.m["a"].module.n`: true, "module.m.t.x": false, "t.x": false, `module.t["module.x"].t.x[0]`: false} {
 		if isModule(address) != want {
 			t.Errorf("%s: %t", address, !want)

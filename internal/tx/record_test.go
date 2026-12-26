@@ -3,6 +3,7 @@ package tx
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -69,7 +70,7 @@ func TestApplyRecordsWhatItWasApprovedFor(t *testing.T) {
 		t.Fatalf("%+v", rep)
 	}
 	want := approval{Epoch: 1, By: "digest", Base: f.sha("main"), Head: f.sha("d"), Tree: tree("d"), PlanDigest: planned.Transaction.PlanDigest}
-	if got := f.approvalsOf(rep.Transaction.ID); len(got) != 1 || got[0] != want {
+	if got := f.approvalsOf(rep.Transaction.ID); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("the journal says %+v, want %+v", got, want)
 	}
 	for _, line := range []string{
@@ -149,7 +150,7 @@ func TestRepairRecordsWhatItWasApprovedFor(t *testing.T) {
 		Epoch: 1, By: "digest", Base: head, Head: head, PlanDigest: planned.Transaction.PlanDigest,
 		Tree: strings.TrimSpace(f.run(f.repo, "git", "rev-parse", "main^{tree}")),
 	}
-	if got := f.approvalsOf(rep.Transaction.ID); len(got) != 1 || got[0] != want {
+	if got := f.approvalsOf(rep.Transaction.ID); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("the journal of the repair says %+v, want %+v", got, want)
 	}
 }

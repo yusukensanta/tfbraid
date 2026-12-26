@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -39,6 +40,28 @@ type approval struct {
 	// Fetched is the keyed digest of what init fetched, the value that the
 	// plan digest covers; absent if init fetched nothing.
 	Fetched string `json:"fetched,omitempty"`
+	// Rebound are the instances that the attempt gives another provider
+	// configuration, written or not (DESIGN.md 13.1, "Another provider"). They
+	// are among no records of writes, and a retry and a rollback have to know
+	// them. A tfbraid from before this field passes it over.
+	Rebound []string `json:"rebound,omitempty"`
+}
+
+// reboundBy returns the instances that the attempts of a transaction gave
+// another provider configuration, as its journal has them.
+func reboundBy(ctx context.Context, c coord.Coordinator, id string) ([]string, error) {
+	events, err := c.Events(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("read the journal of transaction %s: %w", id, err)
+	}
+	var out []string
+	for _, e := range events {
+		var a approval
+		if e.Type == eventApprovalChecked && json.Unmarshal([]byte(e.IDValue), &a) == nil {
+			out = union(out, a.Rebound)
+		}
+	}
+	return out, nil
 }
 
 // fetchedDigest is the keyed digest of what init fetched (fetched), as the
@@ -52,7 +75,7 @@ func fetchedDigest(key []byte, fetched string) string {
 
 // approvalOf says what the attempt of this process is approved for.
 func (opt ApplyOptions) approvalOf(key []byte, epoch int64, base, head, digest string, p *prepared) approval {
-	a := approval{Epoch: epoch, By: "digest", Base: base, Head: head, Tree: p.headTree, PlanDigest: digest}
+	a := approval{Epoch: epoch, By: "digest", Base: base, Head: head, Tree: p.headTree, PlanDigest: digest, Rebound: p.found.Rebound}
 	if opt.AutoApprove {
 		a.By = "auto-approve"
 	}

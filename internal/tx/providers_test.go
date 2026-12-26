@@ -591,6 +591,30 @@ func TestLandWhereTheProviderIsNotInstalled(t *testing.T) {
 
 const stubEU = "provider \"stub\" {\n  alias  = \"eu\"\n  region = \"eu\"\n}\n"
 
+// providerCases are the ways in which a resource gets its provider.
+var providerCases = []struct {
+	name, addr string
+	files      map[string]string
+}{
+	{"inherit", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + stubP}},
+	{"inherit2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + "module \"m\" { source = \"./m\" }\n", "m/m.tf": "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
+	{"inherit2req", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
+	{"passed", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub = stub.eu }\n}\n", "m/m.tf": pluginTF + stubP}},
+	{"passedcount", "module.m[0].stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n count = 1\n providers = { stub = stub.eu }\n}\n", "m/m.tf": pluginTF + stubP}},
+	{"passed2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub = stub.eu }\n}\n", "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
+	{"confalias", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub.main = stub.eu }\n}\n",
+		"m/m.tf": "terraform {\n required_providers {\n stub = {\n source = \"example.invalid/test/stub\"\n configuration_aliases = [stub.main]\n }\n }\n}\nresource \"stub_object\" \"p\" {\n name = \"p\"\n provider = stub.main\n}\n"}},
+	{"confalias2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub.main = stub.eu }\n}\n",
+		"m/m.tf": "terraform {\n required_providers {\n stub = {\n source = \"example.invalid/test/stub\"\n configuration_aliases = [stub.main]\n }\n }\n}\nmodule \"n\" {\n source = \"./n\"\n providers = { stub = stub.main }\n}\n", "m/n/n.tf": pluginTF + stubP}},
+	{"othername", "module.m.stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\nmodule \"m\" {\n source = \"./m\"\n providers = { stub = acme }\n}\n", "m/m.tf": pluginTF + stubP}},
+	{"othername-implicit", "module.m.stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\nmodule \"m\" {\n source = \"./m\"\n}\n", "m/m.tf": pluginTF + stubP}},
+	{"othername-root", "stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\nresource \"stub_object\" \"p\" {\n name = \"p\"\n provider = acme\n}\n"}},
+	{"twonames", "stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n stub = { source = \"example.invalid/test/stub\" }\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\n" + stubP}},
+	{"own", "module.m.stub_object.p", map[string]string{"r.tf": "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + stubRegion + stubP}},
+	{"own2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": "module \"m\" { source = \"./m\" }\n", "m/m.tf": "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubRegion + stubP}},
+	{"ownthenchild", "module.m.module.n.stub_object.p", map[string]string{"r.tf": "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + stubRegion + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
+}
+
 // Where a resource has its provider from: the engine's answer is that there
 // are settings in each of these, and there are none once the region is gone.
 func TestProviderSettings(t *testing.T) {
@@ -599,28 +623,7 @@ func TestProviderSettings(t *testing.T) {
 		t.Skip("TFBRAID_TEST_ENGINE is not set")
 	}
 	newPlugin(t)
-	for _, s := range []struct {
-		name, addr string
-		files      map[string]string
-	}{
-		{"inherit", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + stubP}},
-		{"inherit2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + "module \"m\" { source = \"./m\" }\n", "m/m.tf": "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
-		{"inherit2req", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
-		{"passed", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub = stub.eu }\n}\n", "m/m.tf": pluginTF + stubP}},
-		{"passedcount", "module.m[0].stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n count = 1\n providers = { stub = stub.eu }\n}\n", "m/m.tf": pluginTF + stubP}},
-		{"passed2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub = stub.eu }\n}\n", "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
-		{"confalias", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub.main = stub.eu }\n}\n",
-			"m/m.tf": "terraform {\n required_providers {\n stub = {\n source = \"example.invalid/test/stub\"\n configuration_aliases = [stub.main]\n }\n }\n}\nresource \"stub_object\" \"p\" {\n name = \"p\"\n provider = stub.main\n}\n"}},
-		{"confalias2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + "module \"m\" {\n source = \"./m\"\n providers = { stub.main = stub.eu }\n}\n",
-			"m/m.tf": "terraform {\n required_providers {\n stub = {\n source = \"example.invalid/test/stub\"\n configuration_aliases = [stub.main]\n }\n }\n}\nmodule \"n\" {\n source = \"./n\"\n providers = { stub = stub.main }\n}\n", "m/n/n.tf": pluginTF + stubP}},
-		{"othername", "module.m.stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\nmodule \"m\" {\n source = \"./m\"\n providers = { stub = acme }\n}\n", "m/m.tf": pluginTF + stubP}},
-		{"othername-implicit", "module.m.stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\nmodule \"m\" {\n source = \"./m\"\n}\n", "m/m.tf": pluginTF + stubP}},
-		{"othername-root", "stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\nresource \"stub_object\" \"p\" {\n name = \"p\"\n provider = acme\n}\n"}},
-		{"twonames", "stub_object.p", map[string]string{"r.tf": "terraform {\n required_providers {\n stub = { source = \"example.invalid/test/stub\" }\n acme = { source = \"example.invalid/test/stub\" }\n }\n}\nprovider \"acme\" { region = \"here\" }\n" + stubP}},
-		{"own", "module.m.stub_object.p", map[string]string{"r.tf": "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + stubRegion + stubP}},
-		{"own2", "module.m.module.n.stub_object.p", map[string]string{"r.tf": "module \"m\" { source = \"./m\" }\n", "m/m.tf": "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubRegion + stubP}},
-		{"ownthenchild", "module.m.module.n.stub_object.p", map[string]string{"r.tf": "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + stubRegion + "module \"n\" { source = \"./n\" }\n", "m/n/n.tf": pluginTF + stubP}},
-	} {
+	for _, s := range providerCases {
 		t.Run(s.name, func(t *testing.T) {
 			for _, settings := range []bool{true, false} {
 				dir := t.TempDir()

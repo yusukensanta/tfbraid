@@ -28,8 +28,8 @@ func TestProvidersOfAModule(t *testing.T) {
 	}{
 		{"the root calls it", cfg(eu, ""), []string{`module.m["a"].module.n.t.x`}, []string{"w addr:module.m"}},
 		{"another argument", cfg("depends_on = [t.y]", ""), []string{`module.m["a"].module.n.t.x`}, nil},
-		{"a module calls it", cfg("", eu), []string{`module.m["a"].module.n.t.x`, `module.m["b"].module.n.t.x`}, []string{`w addr:module.m["a"].module.n`, `w addr:module.m["b"].module.n`}},
-		{"a module calls it that has nothing yet", cfg("", eu), nil, []string{"w addr:module.m.module.n"}},
+		{"a module calls it", cfg("", eu), []string{`module.m["a"].module.n.t.x`, `module.m["b"].module.n.t.x`}, []string{"w addr:module.m"}},
+		{"a module calls it that has nothing yet", cfg("", eu), nil, []string{"w addr:module.m"}},
 	} {
 		p := plan(noop(tt.here...))
 		res, err := Footprint(Input{Base: p, Head: p, BaseConfig: cfg("", ""), HeadConfig: tt.head})
@@ -49,7 +49,7 @@ func TestReboundInstances(t *testing.T) {
 	cfg := config(t, "main.tf", `resource "t" "x" { input = "x" }`)
 	p := plan(noop("t.x", "t.y"), one(change("t.w", attrs{"input": "1"}, attrs{"input": "2"})))
 	in := Input{Base: plan(noop("t.x", "t.y")), Head: p, Final: p, BaseConfig: cfg, HeadConfig: cfg, Rebound: []string{"t.w", "t.x"}}
-	for exclusive, want := range map[string][]string{"": {"w addr:t.w input", "w addr:t.x", "c real:test/t/*"}, "why": {"w *", "w addr:t.w input", "w addr:t.x"}} {
+	for exclusive, want := range map[string][]string{"": {"w addr:t.w", "w addr:t.x", "c real:test/t/*"}, "why": {"w *", "w addr:t.w", "w addr:t.x"}} {
 		in.Delta = Delta{Targets: []string{"t.w", "t.x"}, Exclusive: exclusive}
 		res, err := Footprint(in)
 		if err != nil {

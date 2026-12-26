@@ -1419,9 +1419,9 @@ the last resource of a provider. What to know:
   no writes and says how many resources can get another provider; apply and land
   it like any change, and the state names the new one. If it is not there, the
   plan creates it, and the note `DRIFT_IN_RANGE` says that the old object stays
-  and is in no state any more: to keep it, do not apply. Such an apply without
-  writes cannot be rolled back with `tfbraid rollback`; apply the change that
-  undoes it.
+  and is in no state any more: to keep it, do not apply. `tfbraid
+  rollback` gives the resource its provider back, also if nothing else was
+  written: use it if the pull request is closed after its apply.
   - While a change of `providers` at a module call is under way, every other
     change in that module waits.
   - Apply it before the merge. Merged without an apply, the state keeps the old

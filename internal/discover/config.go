@@ -42,9 +42,14 @@ type Symbol struct {
 	// the called module. Refs and Digest then cover only count, for_each, and
 	// the other arguments that concern the call itself.
 	Args map[string]*Symbol
-	// Providers is a digest of the argument "providers" of a module call, and
-	// empty for a call without it.
+	// Providers is a digest of what chooses a provider here: the argument
+	// "providers" of a module call, or "provider" of a resource. Empty without
+	// it. Passes is that map of a call: the name in the called module, and the
+	// one here, each with its alias as in "stub.eu". Provider is the one that a
+	// resource names, in the same form.
 	Providers string
+	Passes    map[string]string
+	Provider  string
 	// Attrs are the references of a resource block by the name of the argument
 	// or nested block that holds them, for the question where one value comes
 	// from. A dynamic block counts under the name of the block it makes.
@@ -61,6 +66,11 @@ type Module struct {
 	// Symbols are indexed by "local.x", "var.x", "output.x", "module.x",
 	// "data.type.name", and "type.name" for a resource.
 	Symbols map[string]*Symbol
+	// Required has the source of each provider that the module names in
+	// required_providers, by its local name, as it is written. Blocks has the
+	// provider blocks, by local name and alias, and whether they have for_each.
+	Required map[string]string
+	Blocks   map[string]bool
 	// Other holds a digest for each other type of block, such as "moved".
 	Other map[string]string
 	// RemovedProvisioner reports a removed block with a provisioner, which runs
@@ -176,7 +186,7 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Module{Dir: dir, Symbols: map[string]*Symbol{}, Other: map[string]string{}}
+	m := &Module{Dir: dir, Symbols: map[string]*Symbol{}, Other: map[string]string{}, Required: map[string]string{}, Blocks: map[string]bool{}}
 	l := newLoader(m, root)
 	for _, name := range names {
 		if strings.HasSuffix(name, ".json") {
@@ -353,6 +363,9 @@ func (l *loader) block(b *hclsyntax.Block) {
 			if name != "depends_on" { // orders execution only
 				under(name, attr.Expr)
 			}
+			if name == "provider" {
+				sym.Providers, sym.Provider = l.digest(attr.SrcRange), providerRef(attr.Expr)
+			}
 		}
 		for _, nested := range b.Body.Blocks {
 			name := nested.Type
@@ -383,7 +396,7 @@ func (l *loader) block(b *hclsyntax.Block) {
 			if slices.Contains(callArgs, name) {
 				call.Digest = hash(call.Digest, l.digest(attr.SrcRange))
 				if name == "providers" {
-					call.Providers = hash(call.Providers, l.digest(attr.SrcRange))
+					call.Providers, call.Passes = l.digest(attr.SrcRange), passes(attr.Expr)
 				}
 				if name != "depends_on" {
 					call.collect(l, attr.Expr)
@@ -400,7 +413,19 @@ func (l *loader) block(b *hclsyntax.Block) {
 				if why := unsupportedBlock[nested.Type]; why != "" {
 					l.m.Unsupported = why
 				}
+				if nested.Type == "required_providers" {
+					requiredProviders(nested, l.m.Required)
+				}
 			}
+		}
+		if b.Type == "provider" {
+			ref := label(0)
+			if attr := b.Body.Attributes["alias"]; attr != nil {
+				if v, diags := attr.Expr.Value(nil); !diags.HasErrors() && v.IsWhollyKnown() && !v.IsNull() && v.Type() == cty.String {
+					ref += "." + v.AsString()
+				}
+			}
+			l.m.Blocks[ref] = l.m.Blocks[ref] || b.Body.Attributes["for_each"] != nil
 		}
 		if b.Type == "removed" && hasBlock(b, "provisioner") {
 			l.m.RemovedProvisioner = true

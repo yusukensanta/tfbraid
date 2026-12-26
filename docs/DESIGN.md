@@ -1135,40 +1135,66 @@ its JSON has the new alias in the configuration only. An alias is another
 region or account, where the object need not be. So tfbraid looks itself.
 - *Which resources.* For each instance of the state, the provider that the
   configuration of the base resolves to is compared with that of the head, by
-  source, alias, and module (`provider_config` of the plans; 13.7, "Providers
-  of the state", says how a module inherits one). Where the two differ, and the
-  state does not have the one of the head already, the change moves the
-  resource to another provider. A resource that the base does not have goes by
-  the state alone.
+  source, alias, and module. Where the two differ, and the state does not have
+  the one of the head already, the change moves the resource to another
+  provider. A resource that the base does not have goes by the state alone.
+- *How it is resolved.* From the configuration, as the engines do: the
+  `provider` of the resource, or the one of its type; then up the modules,
+  under the name that the `providers` of a call pass, or by the source alone
+  where nothing is passed, until a module has the block. The plan does not do:
+  for a module below one that does not name the provider, its JSON has an entry
+  of the module itself and not the block. What this gives is compared with what
+  four engines write into the state (`TestProviderIsThatOfTheEngine`). A
+  configuration in JSON syntax is not read like this, and goes by the plan. The
+  check for providers without settings (13.7) asks in the same way.
 - *A difference that the base has already* is not of this change and is left
   alone, as where such a change was merged without an apply. The name follows
   with the next write of the resource. In OpenTofu, with a provider with
-  `for_each`, only the instances that are written get theirs.
+  `for_each`, only the instances that are written get theirs. The exception is
+  what the transaction did itself: `approval_checked` in the journal has the
+  addresses that an attempt gave another provider (`rebound`; a version that
+  does not know the field passes it over). So a retry of a change that dropped
+  the alias again gives the resource its provider back, and a rollback knows
+  them (13.8).
 - *The instance of a provider with `for_each`* (OpenTofu) is in no plan, which
-  names the alias alone. Where the state names such an instance, the resource
-  counts as well if something that its `provider`, `for_each`, or `count`
-  reads differs between base and head, or its block, or a module call above it
-  with what that reads. That can take in a resource whose provider stays.
+  names the alias alone. A block that gets or loses `for_each` under the same
+  alias is another provider. Where the state names such an instance, the
+  resource counts as well if something that its `provider`, `for_each`, or
+  `count` reads differs between base and head, or its block, or a module call
+  above it with what that reads. That can take in a resource whose provider
+  stays.
 - *They are targets* of the plan of step 3, every instance of them, with the
   label `diff`. So the engine reads them through the new provider, and what
   differs there is an ordinary write with all that follows from one. Where the
   new provider does not find the object, the plan creates it, as that of the
   engine alone would, and the old object stays where it is, in no state. The
   note `DRIFT_IN_RANGE` says that, in words of its own: nobody need have changed
-  anything.
+  anything. Such a creation is `lossy` (13.8). An instance that the change drops
+  as well, as a key of `for_each`, is not destroyed if the new provider does not
+  find it: it leaves the state, and a note names it.
 - *If nothing is to be written*, the apply runs the engine on that plan all the
   same, and the engine writes the name. tfbraid makes up none. The report has
-  no writes, and its comment says in place of "No changes to apply" how many
-  resources can get another provider. As for a move alone, the report has no
+  no writes. Its comment says how many resources can get another provider, with
+  writes and without. As for a move alone, the report has no
   field for them; the footprint has their addresses with the reason
   `provider configuration changed`, and the log names both providers.
-- *Reservation.* Each instance is claimed for writing (`addr:`), as it was
-  before where its own block differs. Where the `providers` of a module call
-  differ, the module is claimed as well (`addr:module.m`), with all that is in
-  it or comes into it. The claim on the call (`cfg:module.m`) does not do: a
-  change that writes an instance in the module and reads no symbol of it, one
-  that adds a resource to the module, and the repair of the state by reconcile
-  did not meet it. No kind of key is new. The cost is that a change of such a
+- *Reservation.* Each instance is claimed for writing (`addr:`), as a whole and
+  not by attribute, since the commit takes the whole object. Another change can
+  also bring something new that would be made with the old provider, and that no
+  address of this plan names. So beside the instances
+  - the module is claimed (`addr:module.m`) where the `providers` of its call
+    differ, or where a resource in it gets another provider and its own block
+    does not say so;
+  - the outermost module with a key is claimed where a module above has
+    `count` or `for_each`: another key brings the whole module once more. If the
+    plan has nothing in the module yet, it is the outermost module of all;
+  - a resource without any instance is claimed by its own address where its
+    `provider` differs. One that has instances reads what `for_each` reads, and
+    a change of that is met there.
+
+  The claim on the call (`cfg:module.m`) does not do for that: a change that
+  adds a resource to the module did not meet it. No kind of key is new, and
+  v0.2.8 and v0.3.0 were seen to obey these. The cost is that a change of such a
   map waits for every change in the module, and the other way round.
 - *What a commit takes* is in 13.7, "The name of the provider".
 
@@ -1364,7 +1390,7 @@ holds is never taken out.
   mode would mean the unsafe one. This version reads 1 to 4.
 
 **Approval.** An approval is of a plan and of the commit that the plan was
-made of. It binds to the plan digest, a SHA-256 over six things:
+made of. It binds to the plan digest, a SHA-256 over seven things:
 - **The writes:** sorted addresses, actions, changed paths, and keyed digests
   of planned values.
 - **The moves:** the two addresses of every object that the plan moves
@@ -1375,6 +1401,11 @@ made of. It binds to the plan digest, a SHA-256 over six things:
   and a repair: the address, the provider that the state names, and that of the
   configuration. For a change the tree says it. A plan without one has the
   digest that it had before.
+- **What another provider found:** the address and a keyed digest of each object
+  that was read through another provider (13.1), is not what the state has, and
+  is not written. No plan shows it, and the commit puts it into the state. If
+  the provider finds another object by the time of the apply, the plan is
+  another one.
 - **The content of the change:** the ID of the tree of the head commit. No
   plan shows what a provisioner, an `external` data source, or an action of a
   provider runs, nor the scripts and files that those read, so two commits can
@@ -1585,8 +1616,9 @@ normative schema. Its principles:
     the column of the ID: `epoch`, `by` (`digest` or `auto-approve`), `base`,
     `head`, `tree` (the tree of the head commit), `plan_digest`, and
     `fetched`, the keyed digest of what init fetched, as the plan digest
-    covers it, absent if init fetched nothing. An apply, a rollback, and a
-    repair of reconcile write it. Recover passes it over: it reads the
+    covers it, absent if init fetched nothing, and `rebound`, the addresses
+    that the attempt gives another provider (13.1), absent without any. An
+    apply, a rollback, and a repair of reconcile write it. Recover passes it over: it reads the
     journal by the types of its events, and this one is no event of the
     engine and no part of what an attempt says that it is about to write. It
     is an event like any other where events are counted (`journal_settled`,
@@ -4770,8 +4802,10 @@ doubt, and then releases; `recover -show` only reads.
 recorded for it (13.3): the addresses, the rollback classes, and the digests
 from before it. A transaction without such a record is refused as unsupported,
 because nothing says what was there before it: one that an older version
-applied, one that wrote no resource and only moved objects or gave them another
-provider, or a repair of the state by reconciliation. A repair that applied the
+applied, one that wrote no resource and only moved objects, or a repair of the
+state by reconciliation. One that only gave resources another provider has no
+record of writes either, and can be rolled back: the journal names them
+(13.1). A repair that applied the
 base branch (`reconcile -apply`, 13.9) has a record, and is refused all the
 same, with an error: it applied its base commit as it was, so there is no
 change of its own to take out. To undo it, change the configuration. For a
@@ -4878,10 +4912,14 @@ The base branch that it was given must be as new as the log, like the base of
 any plan (13.1, "Snapshot order"): the commit that is checked is that one,
 whichever commits the plan compares.
 
-**Another provider.** Where X wrote something and gave resources another
-provider as well (13.1), the plan of the rollback compares the same two
+**Another provider.** Where X gave resources another provider (13.1), with
+writes or without, the plan of the rollback compares the same two
 configurations the other way round, reads the resources through the old
-provider, and commits its name. Its digest covers that (13.2).
+provider, and commits its name. Its digest covers that (13.2). A later
+transaction that read or wrote such a resource depends on X like on a write.
+Where the new provider did not find an object and X created one, the class is
+`lossy`: the old object is in no state, the rollback does not find it, and it
+creates another.
 
 **Taking over.** If X is COMMITTED or PARTIAL, it still holds its reservation.
 The rollback then reserves its own footprint together with all claims of X, in

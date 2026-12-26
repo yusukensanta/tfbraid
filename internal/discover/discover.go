@@ -59,6 +59,10 @@ type Write struct {
 	// Previous is the address under which the state has the object, if the
 	// plan moves it to Address before it changes it (Result.Moves).
 	Previous string
+	// Again: the state has an object at the address, and the change gives the
+	// resource another provider, which did not find it. The write creates
+	// another, and the old one stays where it is.
+	Again bool
 }
 
 // Move is an object that a plan has under another address than the state has
@@ -486,6 +490,7 @@ func Footprint(in Input) (Result, error) {
 			if _, ok := foreseen[id(rc)]; !ok {
 				res.Unforeseen = append(res.Unforeseen, rc.Address)
 			}
+			w.Again = a == "create" && slices.Contains(in.Rebound, rc.Address)
 			if a == "update" {
 				w.Changed = changedAttributes(rc.Change)
 			}
@@ -517,8 +522,13 @@ func Footprint(in Input) (Result, error) {
 	res.Moves = movesOf(in.Final)
 	// Before the definitions, whose claims on the same addresses say less.
 	for _, address := range in.Rebound {
-		if _, planned := claims[claimID{footprint.Addr(address), footprint.Write}]; !planned {
-			claims.write(footprint.Addr(address), nil, footprint.Rebound)
+		// Of a write, too: the commit takes the whole object, not only what
+		// the write changes.
+		claims.write(footprint.Addr(address), nil, footprint.Rebound)
+		if module := reboundIn(in, address); module != "" {
+			if _, claimed := claims[claimID{footprint.Addr(module), footprint.Write}]; !claimed {
+				claims.write(footprint.Addr(module), nil, providersChanged)
+			}
 		}
 		res.Rebound = append(res.Rebound, address)
 	}
@@ -654,6 +664,8 @@ func headWalker(in Input) (walker, map[string][]string, error) {
 	return w, instances, nil
 }
 
+const providersChanged = "the choice of a provider changed"
+
 // definitions returns a write claim for everything that is defined
 // differently in the two configurations: locals, variables and their values,
 // outputs, data sources, module calls and their arguments, the instances of
@@ -682,8 +694,12 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 						// Whatever is in the module, or comes into it, gets
 						// its provider from here, and its own block does
 						// not say so.
-						for _, inst := range moduleInstances(instances, path) {
-							add(footprint.Addr(strings.TrimPrefix(inst+".module."+name, ".")), "providers of the module changed")
+						prefixes, whole := holders(instances, path)
+						for _, at := range prefixes {
+							if !whole {
+								at = strings.TrimPrefix(at+".module."+name, ".")
+							}
+							add(footprint.Addr(at), providersChanged)
 						}
 					}
 					continue
@@ -697,6 +713,19 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 				if differs {
 					for _, address := range instances[path+"\x00"+key] {
 						add(footprint.Addr(address), "definition changed")
+					}
+					if b != nil && h != nil && b.Providers != h.Providers {
+						// An instance that another change brings would be made
+						// with the provider of before. Where the resource has
+						// instances, both changes read what for_each reads.
+						prefixes, whole := holders(instances, path)
+						for _, at := range prefixes {
+							if whole {
+								add(footprint.Addr(at), providersChanged)
+							} else if len(instances[path+"\x00"+key]) == 0 {
+								add(footprint.Addr(strings.TrimPrefix(at+"."+key, ".")), providersChanged)
+							}
+						}
 					}
 				}
 			}
@@ -723,11 +752,16 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 	return out
 }
 
-// moduleInstances returns the instances of the module at a static path that the
-// head plan has resources in, or below. Without any, it is the path itself.
-func moduleInstances(instances map[string][]string, path string) []string {
+// holders returns the addresses to claim for all that is in the module at a
+// static path or comes into it: each instance of the module that the head plan
+// has resources in, or below. Where a module above has instances with a key,
+// another change can bring one more, with all that is in it, and no address of
+// this plan names that one: the outermost such module is claimed then, and
+// whole says that this is more than the module that was asked for. The same
+// goes for the outermost module of all if the plan has nothing there.
+func holders(instances map[string][]string, path string) (prefixes []string, whole bool) {
 	if path == "" {
-		return []string{""}
+		return []string{""}, false
 	}
 	found := map[string]bool{}
 	for key, addresses := range instances {
@@ -736,15 +770,57 @@ func moduleInstances(instances map[string][]string, path string) []string {
 			continue
 		}
 		for _, address := range addresses {
-			if inst, _, err := splitAddress(address); err == nil {
-				found[strings.Join(inst[:strings.Count("."+path, ".module.")], ".")] = true
+			inst, _, err := splitAddress(address)
+			if err != nil {
+				continue
 			}
+			inst = inst[:strings.Count("."+path, ".module.")]
+			if outer := outermostKeyed(inst); outer != "" {
+				return []string{outer}, true
+			}
+			found[strings.Join(inst, ".")] = true
 		}
 	}
 	if len(found) == 0 {
-		return []string{path}
+		outer, _, _ := strings.Cut(strings.TrimPrefix(path, "module."), ".module.")
+		return []string{"module." + outer}, true // it can get a key as well
 	}
-	return slices.Sorted(maps.Keys(found))
+	return slices.Sorted(maps.Keys(found)), false
+}
+
+// outermostKeyed returns the address, without its key, of the first of the
+// modules that has one, or "".
+func outermostKeyed(inst []string) string {
+	for i, step := range inst {
+		if name, _, keyed := strings.Cut(step, "["); keyed {
+			return strings.Join(append(slices.Clone(inst[:i]), name), ".")
+		}
+	}
+	return ""
+}
+
+// reboundIn returns the module to claim for an instance that gets another
+// provider, or "" for none. It is that of holders where a module above has
+// keys. Otherwise it is the module itself if the block of the resource chooses
+// the same provider as before: then the module got another one, and whatever
+// comes into it gets that, too.
+func reboundIn(in Input, address string) string {
+	inst, rest, err := splitAddress(address)
+	if err != nil || len(inst) == 0 || len(rest) < 2 {
+		return ""
+	}
+	if outer := outermostKeyed(inst); outer != "" {
+		return outer
+	}
+	base, head := in.BaseConfig[static(inst)], in.HeadConfig[static(inst)]
+	if base == nil || head == nil {
+		return ""
+	}
+	b, h := base.Symbols[rest[0]+"."+rest[1]], head.Symbols[rest[0]+"."+rest[1]]
+	if b == nil || h == nil || b.Providers != h.Providers {
+		return ""
+	}
+	return strings.Join(inst, ".")
 }
 
 // ProviderKeys returns those of the addresses whose instance of a provider

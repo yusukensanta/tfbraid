@@ -157,7 +157,11 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	if err != nil {
 		return rep, false, fmt.Errorf("read what transaction %s wrote: %w", x.ID, err)
 	}
-	if len(records) == 0 {
+	given, err := reboundBy(ctx, c, x.ID)
+	if err != nil {
+		return rep, false, err
+	}
+	if len(records) == 0 && len(given) == 0 {
 		// Nothing says what was there before the transaction, so nothing
 		// could say what a rollback has to undo, or whether it did.
 		rep.Result = report.Unsupported
@@ -175,7 +179,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	if earlier != nil {
 		id = earlier.ID
 	}
-	probe, err := writeProbe(records)
+	probe, err := writeProbe(records, given...)
 	if err != nil {
 		return rep, false, err
 	}
@@ -689,13 +693,19 @@ func untouched(r coord.Write) bool {
 
 // writeProbe returns a footprint that claims every recorded write of a
 // transaction, as the transaction claimed it.
-func writeProbe(records []coord.Write) (*footprint.Footprint, error) {
+//
+// rebound are the instances that it gave another provider: the commit took them
+// as they were read through that, so what came later was planned from it.
+func writeProbe(records []coord.Write, rebound ...string) (*footprint.Footprint, error) {
 	var claims []footprint.Claim
 	for _, r := range records {
 		if untouched(r) {
 			continue // nothing was written there
 		}
 		claims = append(claims, footprint.Claim{Key: footprint.Addr(r.Address), Mode: footprint.Write, Changed: r.ChangedPaths})
+	}
+	for _, a := range rebound {
+		claims = append(claims, footprint.Claim{Key: footprint.Addr(a), Mode: footprint.Write})
 	}
 	return footprint.New(claims)
 }
@@ -848,6 +858,8 @@ func notReversible(id string, irreversible, lossy []string) []report.Finding {
 			Code: "NOT_REVERSIBLE", Blocking: true, Addresses: lossy, NextActions: []report.Action{{Action: "ask_human"}},
 			Message: "Undoing what transaction " + id + " did to these resources loses something: an object that is created again " +
 				"is empty and has a new identity, and one that is deleted takes its data along. " +
+				"Where the transaction gave a resource another provider, which did not find its object and created one, the object of before is in no state: " +
+				"the rollback does not find it either, and creates another. " +
 				"To accept that, name each of them with -accept-loss <address>.",
 		})
 	}
