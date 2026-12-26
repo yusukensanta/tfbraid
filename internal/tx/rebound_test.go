@@ -100,6 +100,12 @@ func TestAnotherProvider(t *testing.T) {
 		return map[string]string{"p.tf": moduleM("  providers = { stub = stub.us }\n"), "m/m.tf": pluginTF + "module \"n\" { source = \"./n\" }\n",
 			"m/n/n.tf": "module \"o\" { source = \"./o\" }\n", "m/n/o/o.tf": pluginTF + stubObject("deep", ""), json: `{"locals": {"j": 1}}`}
 	}
+	inJSON := func(alias string) map[string]string {
+		files := silent("m/j.tf.json")
+		delete(files, "p.tf")
+		files["p.tf.json"] = `{"module": {"m": {"source": "./m", "providers": {"stub": "stub.` + alias + `"}}}}`
+		return files
+	}
 	for _, tt := range []struct {
 		name         string
 		files, other map[string]string
@@ -115,6 +121,7 @@ func TestAnotherProvider(t *testing.T) {
 		{"in an override file", map[string]string{"p.tf": stubObject("p", ""), "a_override.tf": stubObject("p", inUS)}, map[string]string{"a_override.tf": stubObject("p", inEU)}, []string{"stub_object.p"}},
 		{"JSON in the root", silent("j.tf.json"), map[string]string{"p.tf": moduleM("  providers = { stub = stub.eu }\n")}, []string{"module.m.module.n.module.o.stub_object.deep"}},
 		{"JSON in the called module", silent("m/j.tf.json"), map[string]string{"p.tf": moduleM("  providers = { stub = stub.eu }\n")}, []string{"module.m.module.n.module.o.stub_object.deep"}},
+		{"in a JSON file", inJSON("us"), map[string]string{"p.tf.json": inJSON("eu")["p.tf.json"]}, []string{"module.m.module.n.module.o.stub_object.deep"}},
 		{"JSON beside the resource", silent("m/n/o/j.tf.json"), map[string]string{"p.tf": moduleM("  providers = { stub = stub.eu }\n")}, []string{"module.m.module.n.module.o.stub_object.deep"}},
 		{"a change of the whole state", map[string]string{"p.tf": stubObject("p", inUS)}, map[string]string{"p.tf": stubObject("p", inEU), "a_stub.tf": stubEU}, []string{"stub_object.p"}},
 		{"with a move", map[string]string{"p.tf": stubObject("p", inUS)},
@@ -774,15 +781,15 @@ func TestSettingsThatEitherWayMisses(t *testing.T) {
 			us.Expressions = map[string]*tfjson.Expression{"region": {}}
 		}
 		return &tfjson.Plan{
-				Config: &tfjson.Config{
-					ProviderConfigs: map[string]*tfjson.ProviderConfig{"stub.us": us, "stub.eu": {FullName: source, Alias: "eu", Expressions: map[string]*tfjson.Expression{"region": {}}}},
-					RootModule:      &tfjson.ConfigModule{Resources: []*tfjson.ConfigResource{{Mode: tfjson.ManagedResourceMode, Type: "stub_object", Name: "p", ProviderConfigKey: key}}},
-				},
-				ResourceChanges: []*tfjson.ResourceChange{{Address: "stub_object.p", Mode: tfjson.ManagedResourceMode, Type: "stub_object", Name: "p", ProviderName: source,
-					Change: &tfjson.Change{Actions: tfjson.Actions{tfjson.ActionDelete, tfjson.ActionCreate}}}},
-			}, discover.Config{"": {
-				Symbols: map[string]*discover.Symbol{"stub_object.p": {Provider: ref}}, Required: map[string]string{"stub": source}, Blocks: map[string]bool{"stub.us": false, "stub.eu": false},
-			}}
+			Config: &tfjson.Config{
+				ProviderConfigs: map[string]*tfjson.ProviderConfig{"stub.us": us, "stub.eu": {FullName: source, Alias: "eu", Expressions: map[string]*tfjson.Expression{"region": {}}}},
+				RootModule:      &tfjson.ConfigModule{Resources: []*tfjson.ConfigResource{{Mode: tfjson.ManagedResourceMode, Type: "stub_object", Name: "p", ProviderConfigKey: key}}},
+			},
+			ResourceChanges: []*tfjson.ResourceChange{{Address: "stub_object.p", Mode: tfjson.ManagedResourceMode, Type: "stub_object", Name: "p", ProviderName: source,
+				Change: &tfjson.Change{Actions: tfjson.Actions{tfjson.ActionDelete, tfjson.ActionCreate}}}},
+		}, discover.Config{"": {
+			Symbols: map[string]*discover.Symbol{"stub_object.p": {Provider: ref}}, Required: map[string]string{"stub": source}, Blocks: map[string]bool{"stub.us": false, "stub.eu": false},
+		}}
 	}
 	for _, tt := range []struct {
 		name, plan, config string
