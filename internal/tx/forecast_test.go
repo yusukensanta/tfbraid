@@ -12,6 +12,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 // These tests need no engine: forecast works from a decision of the registry.
@@ -188,7 +189,7 @@ func TestForecastOfRealObjects(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := summary(forecast(refused(t, tt.mine, tt.others...), tt.writes))
+			got := summary(forecast(refused(t, tt.mine, tt.others...), tt.writes, builtinShown(t)))
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("findings:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(tt.want, "\n  "))
 			}
@@ -198,7 +199,7 @@ func TestForecastOfRealObjects(t *testing.T) {
 	t.Run("after the other transaction has landed, too", func(t *testing.T) {
 		d := refused(t, []footprint.Claim{onAddress(group), onObject("sg-1", "w", group), onAddress(queue)}, otherTx("A", onAddress(group), onObject("sg-1", "w")))
 		d.Outcome = registry.Stale
-		if got := summary(forecast(d, writing(group, queue))); !slices.Equal(got, []string{"STALE_SNAPSHOT w addr:" + group + " | " + group + " | A | retry"}) {
+		if got := summary(forecast(d, writing(group, queue), builtinShown(t))); !slices.Equal(got, []string{"STALE_SNAPSHOT w addr:" + group + " | " + group + " | A | retry"}) {
 			t.Errorf("%q", got)
 		}
 	})
@@ -228,7 +229,7 @@ func TestForecastIsTheExample(t *testing.T) {
 	theirs := registry.Tx{ID: other.Tx, PRRef: other.PRRef, Status: registry.Status(other.Status), Claims: []footprint.Claim{
 		onAddress("aws_vpc_security_group_ingress_rule.https"), {Key: footprint.Key(shown.Keys[0].Key), Mode: footprint.Change},
 	}}
-	got := forecast(refused(t, mine, theirs), example.Writes)
+	got := forecast(refused(t, mine, theirs), example.Writes, builtinShown(t))
 	if a, b := must(json.Marshal(got)), must(json.Marshal(example.Findings)); string(a) != string(b) {
 		t.Errorf("forecast gives\n%s\nand docs/spec/examples/blocked.json shows\n%s", a, b)
 	}
@@ -319,7 +320,7 @@ func TestForecastOfARetry(t *testing.T) {
 		if after := must(json.Marshal(reg)); string(after) != string(before) {
 			t.Fatalf("asking changed the registry:\n%s\n%s", before, after)
 		}
-		return d.Outcome, summary(forecast(d, writing(addresses...)))
+		return d.Outcome, summary(forecast(d, writing(addresses...), builtinShown(t)))
 	}
 	for _, tt := range []struct {
 		name, pr  string
@@ -363,4 +364,15 @@ func TestForecastOfARetry(t *testing.T) {
 	if got, findings := asked(at, "o/r#2", "t.b"); got != registry.Granted {
 		t.Errorf("a change that holds nothing of it is blocked: %s %q", got, findings)
 	}
+}
+
+// builtinShown writes keys as a report does where the repository has no rules
+// of its own.
+func builtinShown(t *testing.T) verify.Shown {
+	t.Helper()
+	policy, err := verify.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return verify.Shown{Policy: policy}
 }

@@ -178,6 +178,7 @@ func TestRandomChangesConverge(t *testing.T) {
 				t.Parallel()
 				g := generator{rand.New(rand.NewPCG(uint64(seed), 7))}
 				files, names := g.config(3 + g.r.IntN(4))
+				withNamedTypes(files)
 				// A stream of its own, so that the cases without a pending
 				// change are the same as before there were any with one.
 				p := generator{rand.New(rand.NewPCG(uint64(seed), 11))}

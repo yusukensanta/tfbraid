@@ -19,6 +19,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
@@ -35,7 +36,7 @@ func TestShowUsage(t *testing.T) {
 		{"help names show", []string{"help"}, exitOK, "show       Print everything that the coordinator has about one transaction", ""},
 		{"show help", []string{"show", "-help"}, exitOK, "", "show [options] <transaction>"},
 		{"show help has the pull request", []string{"show", "-help"}, exitOK, "", "-pr string"},
-		{"show help says what an ID can be", []string{"show", "-help"}, exitOK, "", "a secret, as of a random_string"},
+		{"show help says what an ID can be", []string{"show", "-help"}, exitOK, "", "An ID can itself be a secret value"},
 		{"show help has the JSON", []string{"show", "-help"}, exitOK, "", "docs/spec/transaction.schema.json"},
 		{"show help has the directory", []string{"show", "-help"}, exitOK, "", "-dir directory"},
 		{"show of nothing", []string{"show"}, exitError, "", "tfbraid show: name the transaction, or its pull request with -pr"},
@@ -423,12 +424,22 @@ git checkout -q main`)
 		}
 		return stdout.String()
 	}
+	// reported are the keys on real objects of the reports of the applies.
+	reported := map[string][]string{}
 	applied := func(wantCode int, branch string, options ...string) string {
 		t.Helper()
 		args := append([]string{"apply", "-base", "main", "-head", branch, "-auto-approve", "-pr", "o/r#" + branch, "-actor", "agent:" + branch, "-json"}, options...)
-		var rep struct{ Transaction struct{ ID string } }
+		var rep struct {
+			Transaction struct{ ID string }
+			Footprint   []struct{ Key string }
+		}
 		if err := json.Unmarshal([]byte(tfbraid(wantCode, args...)), &rep); err != nil || rep.Transaction.ID == "" {
 			t.Fatalf("%s: %v, %+v", branch, err, rep)
+		}
+		for _, k := range rep.Footprint {
+			if strings.HasPrefix(k.Key, "real:terraform/") {
+				reported[rep.Transaction.ID] = append(reported[rep.Transaction.ID], k.Key)
+			}
 		}
 		return rep.Transaction.ID
 	}
@@ -506,6 +517,18 @@ git checkout -q main`)
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in\n%s", want, text)
 		}
+	}
+
+	// Without -object-ids a key on a real object reads as in the report of
+	// the apply, a digest for this type without a rule.
+	var same []string
+	for _, c := range follows(t, tfbraid(exitOK, "show", good.ID, "-json")).Transactions[0].Transaction.Footprint {
+		if strings.HasPrefix(c.Key, "real:terraform/") {
+			same = append(same, c.Key)
+		}
+	}
+	if len(same) == 0 || !slices.Equal(same, reported[good.ID]) || !strings.HasPrefix(same[0], "real:terraform/terraform_data/hmac:") {
+		t.Errorf("show has the keys %q, the report of the apply %q", same, reported[good.ID])
 	}
 
 	// An apply that failed in part: the record says which write failed.
@@ -617,5 +640,50 @@ func TestShowBesideADamagedRecord(t *testing.T) {
 	stderr.Reset()
 	if code := run(t.Context(), []string{"export", "-coordinator", "s3://log/team/scope"}, io.Discard, &stderr); code != exitError {
 		t.Errorf("export: exit code %d: %s", code, stderr.String())
+	}
+}
+
+// show writes the ID in a key for the types that the rules name: those of
+// tfbraid, and those of the repository's policy as HEAD has it.
+func TestShowGoesByThePolicy(t *testing.T) {
+	plainEnvironment(t)
+	repo := gitRepository(t, `
+mkdir .tfbraid
+printf 'version: 1\nrules:\n  - type: x_mine\n' > .tfbraid/policy.yaml
+git add -A && git commit -q -m base`)
+	path := filepath.Join(t.TempDir(), "log.db")
+	c, err := sqlite.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	tx := coordtest.Tx(shownNew, "t.a")
+	tx.Claims = []footprint.Claim{
+		{Key: footprint.Real("aws", "aws_security_group", "sg-0abc"), Mode: footprint.Write},
+		{Key: footprint.Real("x", "x_mine", "mine-1"), Mode: footprint.Write},
+		{Key: footprint.Real("x", "x_other", "other-1"), Mode: footprint.Write},
+	}
+	if out, err := coordtest.Reserve(t.Context(), c, tx, time.Now()); err != nil || out != registry.Granted {
+		t.Fatal(out, err)
+	}
+	keys := func(dir string) (out []string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := run(t.Context(), []string{"show", "-coordinator", "sqlite:" + path, "-dir", dir, "-json", shownNew}, &stdout, &stderr); code != exitOK {
+			t.Fatalf("exit code %d: %s", code, stderr.String())
+		}
+		for _, claim := range follows(t, stdout.String()).Transactions[0].Transaction.Footprint {
+			out = append(out, claim.Key)
+		}
+		slices.Sort(out)
+		return out
+	}
+	// Outside the repository only the rules of tfbraid are there.
+	for dir, mine := range map[string]string{repo: "real:x/x_mine/mine-1", t.TempDir(): "real:x/x_mine/hmac:"} {
+		got := keys(dir)
+		if len(got) != 3 || got[0] != "real:aws/aws_security_group/sg-0abc" || !strings.HasPrefix(got[1], mine) ||
+			!strings.HasPrefix(got[2], "real:x/x_other/hmac:") {
+			t.Errorf("in %s: %q", dir, got)
+		}
 	}
 }

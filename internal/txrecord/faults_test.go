@@ -13,6 +13,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 // stub is a coordinator whose parts are what a test says.
@@ -26,6 +27,14 @@ type stub struct {
 	attempts      []coord.Attempt
 	verifications []coord.Verification
 	attemptsErr   error
+	digestKey     []byte
+}
+
+func (s stub) DigestKey(context.Context) ([]byte, error) {
+	if s.digestKey == nil {
+		return nil, coord.ErrReadOnly
+	}
+	return s.digestKey, nil
 }
 
 func (s stub) Load(context.Context) (registry.Registry, coord.Version, error) {
@@ -93,16 +102,16 @@ func of(t *testing.T, s stub, opt Options) Record {
 	return d.Transactions[0]
 }
 
-// The ID of an object can be a secret, as that of a random_string is. It is
+// The ID of an object can be a secret, as that of a x_generated is. It is
 // not printed unless it is asked for, whatever stores it.
 func TestObjectIDsAreWithheld(t *testing.T) {
 	const secret = "S3cretValue"
 	claims := []footprint.Claim{
-		{Key: footprint.Real("random", "random_string", secret), Mode: footprint.Write, Reason: "id of random_string.a"},
+		{Key: footprint.Real("x", "x_generated", secret), Mode: footprint.Write, Reason: "id of x_generated.a"},
 		{Key: footprint.Real("aws", "aws_x", "name="+secret+"/b"), Mode: footprint.Change},
 		{Key: "real:" + secret, Mode: footprint.Change},
 		{Key: footprint.Opaque, Mode: footprint.Write},
-		{Key: footprint.Addr("random_string.a"), Mode: footprint.Write},
+		{Key: footprint.Addr("x_generated.a"), Mode: footprint.Write},
 	}
 	tx := held(registry.Committed, "change")
 	tx.Claims = claims
@@ -116,7 +125,7 @@ func TestObjectIDsAreWithheld(t *testing.T) {
 			journal[i].IDValue = "mark-" + journal[i].Type
 		}
 	}
-	s := stub{regs: []registry.Registry{reg}, journal: journal, writes: []coord.Write{{Address: "random_string.a", Action: "create", RollbackClass: "lossy"}}}
+	s := stub{regs: []registry.Registry{reg}, journal: journal, writes: []coord.Write{{Address: "x_generated.a", Action: "create", RollbackClass: "lossy"}}}
 
 	r := of(t, s, Options{})
 	d := Document{SchemaVersion: SchemaVersion, Transactions: []Record{r}}
@@ -132,7 +141,7 @@ func TestObjectIDsAreWithheld(t *testing.T) {
 			t.Errorf("%s: %q, withheld %t", e.Type, e.IDValue, e.IDWithheld)
 		}
 	}
-	want := []string{"real:random/random_string/(withheld)", "real:aws/aws_x/(withheld)", "real:(withheld)", "real:opaque", "addr:random_string.a"}
+	want := []string{"real:x/x_generated/(withheld)", "real:aws/aws_x/(withheld)", "real:(withheld)", "real:opaque", "addr:x_generated.a"}
 	for _, claims := range [][]Claim{r.Transaction.Footprint, r.Ticket.Footprint} {
 		for i, c := range claims {
 			if c.Key != want[i] || c.IDWithheld != (i < 3) {
@@ -141,7 +150,7 @@ func TestObjectIDsAreWithheld(t *testing.T) {
 		}
 	}
 	for _, line := range []string{"  IDs of objects are withheld, as they can be secrets: -object-ids prints them\n",
-		`  "apply_complete"  id_key="id"  id_value=(withheld)` + "\n", `  w "real:random/random_string/(withheld)", reason "id of random_string.a"` + "\n"} {
+		`  "apply_complete"  id_key="id"  id_value=(withheld)` + "\n", `  w "real:x/x_generated/(withheld)", reason "id of x_generated.a"` + "\n"} {
 		if !strings.Contains(text.String(), line) {
 			t.Errorf("no %q in\n%s", line, text.String())
 		}
@@ -149,12 +158,29 @@ func TestObjectIDsAreWithheld(t *testing.T) {
 
 	r = of(t, s, Options{ObjectIDs: true})
 	if r.Events[1].IDValue != secret || r.Events[1].IDWithheld || r.Events[3].IDValue != secret ||
-		r.Transaction.Footprint[0].Key != "real:random/random_string/"+secret || r.Ticket.Footprint[0].IDWithheld {
+		r.Transaction.Footprint[0].Key != "real:x/x_generated/"+secret || r.Ticket.Footprint[0].IDWithheld {
 		t.Errorf("with -object-ids: %+v", r)
 	}
 	// What was read from the store is as it was.
-	if reg.Txs[0].Claims[0].Key != footprint.Real("random", "random_string", secret) {
+	if reg.Txs[0].Claims[0].Key != footprint.Real("x", "x_generated", secret) {
 		t.Error("the registry was changed")
+	}
+}
+
+// With a policy and the digest key, a key reads as a report has it: the ID of
+// a type that a rule names, a digest for any other.
+func TestKeysReadAsInAReport(t *testing.T) {
+	policy, err := verify.Builtin()
+	must(t, err)
+	shown := verify.Shown{Policy: policy, Secret: []byte("0123456789abcdef0123456789abcdef")}
+	group, secret := footprint.Real("aws", "aws_security_group", "sg-0abc"), footprint.Real("x", "x_generated", "S3cretValue")
+	tx := held(registry.Committed, "change")
+	tx.Claims = []footprint.Claim{{Key: group, Mode: footprint.Write}, {Key: secret, Mode: footprint.Write}}
+	r := of(t, stub{regs: []registry.Registry{registryOf(tx)}, digestKey: shown.Secret}, Options{Policy: policy})
+	got := r.Transaction.Footprint
+	if got[0].Key != string(group) || got[0].IDWithheld || got[1].Key != shown.Key(secret) || !got[1].IDWithheld ||
+		!strings.HasPrefix(got[1].Key, "real:x/x_generated/hmac:") {
+		t.Errorf("%+v", got)
 	}
 }
 
