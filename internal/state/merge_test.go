@@ -704,3 +704,23 @@ func TestChanged(t *testing.T) {
 		t.Errorf("of two empty states: %q, %v", got, err)
 	}
 }
+
+func TestProviders(t *testing.T) {
+	got, err := Providers([]byte(`{"version": 4, "resources": [
+		{"mode": "managed", "type": "p", "name": "a", "provider": "provider[\"registry.terraform.io/hashicorp/random\"]",
+			"instances": [{"index_key": 0}, {"index_key": 1}, {"index_key": 1, "deposed": "abcd"}]},
+		{"module": "module.a.module.b", "mode": "data", "type": "y", "name": "d", "provider": "module.a.module.b.provider[\"example.invalid/x/y\"].eu",
+			"instances": [{}]},
+		{"mode": "managed", "type": "p", "name": "b", "provider": "provider[\"registry.terraform.io/hashicorp/random\"].other", "instances": [{}]},
+		{"mode": "managed", "type": "aws_vpc", "name": "old", "provider": "provider.aws", "instances": [{}]}]}`))
+	want := map[string][]string{"example.invalid/x/y": nil, "registry.terraform.io/hashicorp/random": {"p.a[0]", "p.a[1]", "p.b"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%q, %v; want %q", got, err, want)
+	}
+	if got, err := Providers(nil); err != nil || len(got) != 0 {
+		t.Errorf("no state: %q, %v", got, err)
+	}
+	if _, err := Providers([]byte("{")); err == nil {
+		t.Error("a state that is cut off")
+	}
+}

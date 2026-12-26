@@ -225,7 +225,11 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	} else if err != nil {
 		return rep, err
 	}
-	priv, err := private(ctx, opt.Engine, root, workspace, snapshot)
+	used, err := sharedSelection(opt.Dir)
+	if err != nil {
+		return rep, err
+	}
+	priv, strange, err := private(ctx, opt.Engine, root, workspace, snapshot, selections{side: "base", others: []selection{used}, logf: logf})
 	if err != nil {
 		return rep, err
 	}
@@ -241,9 +245,18 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	logf("planning the base branch with refresh")
 	full, err := planAndShow(ctx, priv, filepath.Join(tmp, "full.plan"), engine.PlanOptions{Refresh: true})
 	if err != nil {
-		return rep, err
+		return rep, explain(strange, err)
 	}
 	found := planDifferences(full)
+	unread, err := strangeObjects(snapshot, strange, tofu)
+	if err != nil {
+		return rep, err
+	}
+	if len(unread) > 0 {
+		found.unread(unread)
+		logf("%d resources are of a provider that the configuration does not use: it was asked without settings, so what it said of them is not believed, "+
+			"and the state keeps them. That the configuration lacks them is a difference", len(unread))
+	}
 	// Of what the engine lists as drift, the addresses that nobody changed
 	// when the plan read them: the state has them in another form than the
 	// provider reads them.
@@ -655,6 +668,18 @@ func planDifferences(plan *tfjson.Plan) differences {
 		d.add(rc.Address, !rc.Change.Actions.NoOp(), false)
 	}
 	return d
+}
+
+// unread corrects d for the objects of providers that the configuration does
+// not use. The engine read them without settings (settingless): that one was
+// not found, or is another, says nothing about the object, and must not reach
+// the state. That the configuration does not have them is certain, whatever
+// was read. A plan does not even list one that it did not find, so the
+// addresses are those of the state.
+func (d differences) unread(addresses []string) {
+	for _, a := range addresses {
+		d[a] = struct{ drift, change bool }{false, true}
+	}
 }
 
 // flight are the transactions whose footprints are not settled.

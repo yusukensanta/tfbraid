@@ -888,6 +888,14 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
 		return rep, refuse(err)
 	}
+	baseLock, err := lockAt(ctx, repo, tx.BaseSHA, rootDir)
+	if err != nil {
+		return rep, err
+	}
+	used, err := sharedSelection(opt.Dir)
+	if err != nil {
+		return rep, err
+	}
 
 	// Shut out the process that held it, should it still run.
 	var epoch int64
@@ -926,7 +934,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 		rebuild = nil
 	}
-	head, err := private(ctx, opt.Engine, root, workspace, snapshot)
+	head, _, err := private(ctx, opt.Engine, root, workspace, snapshot, selections{side: "head", others: []selection{{"the lock file of base", baseLock}, used}, logf: logf})
 	if err != nil {
 		return rep, err
 	}

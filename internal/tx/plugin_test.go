@@ -48,6 +48,9 @@ import (
 //	                a provider that gives up a request which it has sent
 //
 // The answer to a delete does not wait.
+//
+// The provider takes one setting, region. With a file "settings.needed" in
+// that directory it refuses to work without it.
 const pluginEnv = "TFBRAID_TEST_PLUGIN"
 
 const pluginTF = `terraform {
@@ -67,27 +70,38 @@ type plugin struct {
 func newPlugin(t *testing.T) plugin {
 	t.Helper()
 	dir := t.TempDir()
-	install := filepath.Join(dir, "mirror", "example.invalid", "test", "stub", "1.0.0", runtime.GOOS+"_"+runtime.GOARCH)
-	for _, d := range []string{install, filepath.Join(dir, "objects"), filepath.Join(dir, "how")} {
+	for _, d := range []string{filepath.Join(dir, "objects"), filepath.Join(dir, "how")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	self, err := filepath.Abs(os.Args[0])
-	if err != nil {
+	rc := "provider_installation {\n  filesystem_mirror {\n    path = \"" + dir + "/mirror\"\n  }\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "rc"), []byte(rc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, content := range map[string]string{
-		filepath.Join(install, "terraform-provider-stub_v1.0.0"): "#!/bin/sh\n" + pluginEnv + "='" + dir + "' exec '" + self + "'\n",
-		filepath.Join(dir, "rc"):                                 "provider_installation {\n  filesystem_mirror {\n    path = \"" + dir + "/mirror\"\n  }\n}\n",
-	} {
-		if err := os.WriteFile(name, []byte(content), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	p := plugin{t, dir}
+	p.install("example.invalid/test", "1.0.0")
 	t.Setenv("TF_CLI_CONFIG_FILE", filepath.Join(dir, "rc"))
 	t.Setenv("TF_DISABLE_PLUGIN_TLS", "1")
-	return plugin{t, dir}
+	return p
+}
+
+// install puts a version of the plugin where the engines find it, under
+// "<host>/<namespace>/stub". All versions do the same.
+func (p plugin) install(source, version string) {
+	p.t.Helper()
+	at := filepath.Join(p.dir, "mirror", filepath.FromSlash(source), "stub", version, runtime.GOOS+"_"+runtime.GOARCH)
+	if err := os.MkdirAll(at, 0o700); err != nil {
+		p.t.Fatal(err)
+	}
+	self, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	script := "#!/bin/sh\n" + pluginEnv + "='" + p.dir + "' exec '" + self + "'\n"
+	if err := os.WriteFile(filepath.Join(at, "terraform-provider-stub_v"+version), []byte(script), 0o700); err != nil {
+		p.t.Fatal(err)
+	}
 }
 
 // will makes the changes of the object end in one of the ways above,
@@ -165,7 +179,7 @@ var (
 // pluginAnswer answers one request with the message of its answer.
 func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan struct{}) []byte {
 	const typ = `"string"`
-	str := func(name string, flag int) []byte { // an attribute; the flag is required (4) or computed (6)
+	str := func(name string, flag int) []byte { // an attribute; the flag is required (4), optional (5), or computed (6)
 		return field(2, field(1, []byte(name)), field(2, []byte(typ)), []byte{byte(flag << 3), 1})
 	}
 	failed := func(at int, summary string) []byte { return field(at, []byte{1 << 3, 1}, field(2, []byte(summary))) }
@@ -175,7 +189,12 @@ func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan s
 		stopPlugin()
 	case "GetSchema":
 		object := field(2, field(1, []byte("stub_object")), field(2, field(2, str("id", 6), str("name", 4))))
-		return append(field(1, field(2)), object...)
+		return append(field(1, field(2, str("region", 5))), object...)
+	case "Configure":
+		region, _ := objectOf(fields(request[2])[1])
+		if _, err := os.Stat(filepath.Join(dir, "how", "settings.needed")); err == nil && region == "" {
+			return failed(1, "the provider needs a region")
+		}
 	case "PrepareProviderConfig":
 		return field(1, request[1])
 	case "UpgradeResourceState":

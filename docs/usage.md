@@ -626,6 +626,7 @@ provider.
 | 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the IDs of the objects that it knows, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 | 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine or a provider was killed, the apply was interrupted while something was being created, the engine could not write its state, or its output was not read to its end, while tfbraid itself lived: a change has no known end, or the state may lack something, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
+| 5, `UNSUPPORTED` with addresses | the change destroys resources with a provider that its configuration does not have any more, and the settings of the provider are gone with it, or nothing says whether it had any | keep the provider and its block until the resources are destroyed; see [Providers that come and go](#providers-that-come-and-go) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
@@ -963,6 +964,37 @@ and create those resources unless a `moved` block names the module.
   instances excluded by targeting". Land with `-skip-outputs` then. The next
   apply of any change moves the resource, and `tfbraid reconcile` settles the
   output.
+
+### Providers that come and go
+
+A pull request can bring the first resource of a provider and be applied before
+it is merged. The state then has an object of a provider that the other
+branches do not know. tfbraid installs that provider for their plans, too, and
+says so in the log of the run. The same holds for a pull request that removes
+the last resource of a provider. What to know:
+
+- **The version** is taken from the lock file of the commit, then from that of
+  the other side of the comparison, then from that of the directory that you
+  run tfbraid in. If none has the provider, it is the newest. Commit
+  `.terraform.lock.hcl` with the change that brings a provider.
+- **Approvals.** The digest covers the versions of all providers, so a plan
+  that was approved before another change brought a provider ends with
+  `PLAN_CHANGED`. Look at the plan again and approve it.
+- **A provider with settings**, such as a region in its `provider` block: the
+  change that brings the block holds the whole state until it has landed, and
+  the others are told to wait for it.
+- **Removing a provider with settings** takes two pull requests: the first
+  removes the resources and keeps the `provider` block, the second removes the
+  block. A change that removes both is refused with `UNSUPPORTED`: without its
+  settings, the provider could look for the resources in another region or
+  account.
+- **Rolling back** a change that is not merged and that brought such a block is
+  refused for the same reason. First merge a pull request that brings the
+  provider and its block, without the resources, in the same file as the
+  change has them (the same block in two files is an error of the engine).
+  Then run the rollback again on the new base branch.
+- If `land` says that a provider is not installed, run `init` again in the
+  directory that you run it in.
 
 ### Stopping an apply
 

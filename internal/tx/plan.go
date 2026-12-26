@@ -421,13 +421,31 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 	}
 
+	// The versions of providers that only the state needs: each side looks in
+	// its own commit first, then in the other one, so that both plan with the
+	// same.
+	locks := map[string]selection{}
+	for side, of := range map[string]string{"base": rep.BaseSHA, "head": tree} {
+		lock, err := lockAt(ctx, repo, of, rootDir)
+		if err != nil {
+			return p, err
+		}
+		locks[side] = selection{"the lock file of " + side, lock}
+	}
+	used, err := sharedSelection(opt.Dir)
+	if err != nil {
+		return p, err
+	}
+	var strangeInBase, strangeInHead []string
+
 	in := discover.Input{ChangedFiles: files, Policy: p.policy, Earlier: p.earlier}
 	var base, head *engine.Dir
 	sides := []struct {
-		name, tree string
-		plan       **tfjson.Plan
-		config     *discover.Config
-	}{{"base", rep.BaseSHA, &in.Base, &in.BaseConfig}, {"head", tree, &in.Head, &in.HeadConfig}}
+		name, tree, other string
+		plan              **tfjson.Plan
+		config            *discover.Config
+		strange           *[]string
+	}{{"base", rep.BaseSHA, "head", &in.Base, &in.BaseConfig, &strangeInBase}, {"head", tree, "base", &in.Head, &in.HeadConfig, &strangeInHead}}
 	g, gctx := errgroup.WithContext(ctx)
 	for _, side := range sides {
 		g.Go(func() error {
@@ -448,10 +466,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
 			}
-			dir, err := private(gctx, opt.Engine, root, workspace, state)
+			dir, strange, err := private(gctx, opt.Engine, root, workspace, state,
+				selections{side: side.name, others: []selection{locks[side.other], used}, logf: logf})
 			if err != nil {
 				return fmt.Errorf("%s: %w", side.name, err)
 			}
+			*side.strange = strange
 			if side.name == "head" {
 				head = dir
 				// What init has just fetched is what the plans and the apply
@@ -472,13 +492,22 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			logf("planning %s", side.name)
 			*side.plan, err = planAndShow(gctx, dir, filepath.Join(tmp, side.name+".plan"), engine.PlanOptions{})
 			if err != nil {
-				return fmt.Errorf("%s: %w", side.name, err)
+				return fmt.Errorf("%s: %w", side.name, explain(strange, err))
 			}
 			return nil
 		})
 	}
 	var feature unsupported
-	if err := g.Wait(); errors.As(err, &feature) {
+	var strange strangeProvider
+	if err := g.Wait(); errors.As(err, &strange) {
+		held, ok := opt.wholeStateHeld(reg, command)
+		if !ok {
+			return p, err
+		}
+		logf("%v", err)
+		rep.Result, rep.Findings = report.Blocked, []report.Finding{held}
+		return p, nil
+	} else if errors.As(err, &feature) {
 		// The report has the rule and the file; the log has the rest.
 		logf("%s", feature.logLine())
 		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
@@ -507,11 +536,43 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 	}
 
+	// Before the objects are read: a provider without its settings can find
+	// that they are gone, and then nothing of them is left in the plan.
+	refuse := func(addresses []string) bool {
+		without := settingless(in, strangeInHead, strangeInBase, addresses)
+		if len(without) > 0 {
+			rep.Result, rep.Findings = report.Unsupported, []report.Finding{settinglessFinding(without)}
+		}
+		return len(without) > 0
+	}
+	if len(strangeInHead) > 0 {
+		delta, err := discover.Diff(in)
+		if err != nil {
+			return p, err
+		}
+		if refuse(delta.Targets) {
+			return p, nil
+		}
+	}
+
 	// Steps 2 to 5 of 13.1, again if the real objects are not what the plans
 	// without refresh took them for.
 	found, learned, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head}.rounds(ctx, &in)
 	if err != nil {
-		return p, err
+		return p, explain(strangeInHead, err)
+	}
+	if len(strangeInHead) > 0 {
+		// A change of the whole state plans what others left as well.
+		var writes []string
+		for _, w := range found.Writes {
+			writes = append(writes, w.Address)
+		}
+		if writes, err = opt.heldByNone(reg, writes); err != nil {
+			return p, err
+		}
+		if refuse(writes) {
+			return p, nil
+		}
 	}
 	read, stale := learned.read, learned.stale
 	if len(stale) > 0 {
@@ -730,41 +791,52 @@ func statePath(root, workspace string) string {
 // passed. What is written here is written as new files below root, never
 // through a link and never over something that is there; and no engine runs
 // anything but init before the backend is known to be the one written here.
-func private(ctx context.Context, binary, root, workspace string, state []byte) (*engine.Dir, error) {
+//
+// The state is put there after that, and can need providers that init did not
+// install, since nothing in the configuration uses them. They are installed
+// then, in the versions that from has, and returned (selections.provide).
+func private(ctx context.Context, binary, root, workspace string, state []byte, from selections) (dir *engine.Dir, strange []string, err error) {
 	files, err := os.OpenRoot(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer files.Close()
 	if err := writeNew(files, overrideFile, []byte(override)); err != nil {
-		return nil, fmt.Errorf("give the private workspace its backend: %w", err)
+		return nil, nil, fmt.Errorf("give the private workspace its backend: %w", err)
+	}
+	own, err := readIn(files, lockFile) // before init takes out what the configuration does not use
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, err
 	}
 	// Init first, and without the workspace: it would try to migrate a state
 	// that is already there.
-	dir, err := engine.Open(ctx, binary, root, "TF_WORKSPACE=default")
-	if err != nil {
-		return nil, err
+	if dir, err = engine.Open(ctx, binary, root, "TF_WORKSPACE=default"); err != nil {
+		return nil, nil, err
 	}
 	if err := dir.Init(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := ownBackend(files); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if workspace != "default" {
 		// New, like the state: init makes neither directory.
 		for _, name := range []string{stateDir, path.Dir(stateName(workspace))} {
 			if err := files.Mkdir(name, 0o700); err != nil {
-				return nil, fmt.Errorf("give the private workspace its state: %w", err)
+				return nil, nil, fmt.Errorf("give the private workspace its state: %w", err)
 			}
 		}
 	}
 	if len(state) > 0 {
 		if err := writeNew(files, stateName(workspace), state); err != nil {
-			return nil, fmt.Errorf("give the private workspace its state: %w", err)
+			return nil, nil, fmt.Errorf("give the private workspace its state: %w", err)
 		}
 	}
-	return dir.With("TF_WORKSPACE=" + workspace), nil
+	dir = dir.With("TF_WORKSPACE=" + workspace)
+	if strange, err = from.provide(ctx, dir, files, own, state); err != nil {
+		return nil, nil, err
+	}
+	return dir, strange, nil
 }
 
 func planAndShow(ctx context.Context, dir *engine.Dir, file string, opt engine.PlanOptions) (*tfjson.Plan, error) {

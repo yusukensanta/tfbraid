@@ -267,6 +267,12 @@ func fetchedBy(root string) (set fetchedSet, err error) {
 	return set, nil
 }
 
+// lockedProvider is one entry of a lock file, with the block as it is there.
+type lockedProvider struct {
+	address, version string
+	text             []byte
+}
+
 // lockedProviders returns the address and the version of each provider in
 // the lock file of the root module, sorted. Without a lock file there are
 // none: the built-in provider needs no lock.
@@ -278,11 +284,25 @@ func lockedProviders(dir *os.Root) ([][2]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	locked, err := parseLock(src)
+	if err != nil {
+		return nil, err
+	}
+	var out [][2]string
+	for _, p := range locked {
+		out = append(out, [2]string{p.address, p.version})
+	}
+	slices.SortFunc(out, func(a, b [2]string) int { return slices.Compare(a[:], b[:]) })
+	return out, nil
+}
+
+// parseLock returns the entries of a lock file of the providers.
+func parseLock(src []byte) ([]lockedProvider, error) {
 	file, diags := hclsyntax.ParseConfig(src, lockFile, hcl.InitialPos)
 	if diags.HasErrors() {
 		return nil, fmt.Errorf("read the lock file of the providers: %w", diags)
 	}
-	var out [][2]string
+	var out []lockedProvider
 	for _, b := range file.Body.(*hclsyntax.Body).Blocks {
 		if b.Type != "provider" || len(b.Labels) != 1 {
 			continue
@@ -293,9 +313,8 @@ func lockedProviders(dir *os.Root) ([][2]string, error) {
 				version = v.AsString()
 			}
 		}
-		out = append(out, [2]string{b.Labels[0], version})
+		out = append(out, lockedProvider{b.Labels[0], version, b.Range().SliceBytes(src)})
 	}
-	slices.SortFunc(out, func(a, b [2]string) int { return slices.Compare(a[:], b[:]) })
 	return out, nil
 }
 

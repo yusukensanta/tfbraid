@@ -117,7 +117,7 @@ func TestPrivateChecksTheBackendAfterInit(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, err := private(ctx, bin, root, "default", state)
+			_, _, err := private(ctx, bin, root, "default", state, selections{})
 			if err == nil || !strings.Contains(err.Error(), "not on the local backend that tfbraid gave it") {
 				t.Fatalf("private: %v", err)
 			}
@@ -134,7 +134,7 @@ func TestPrivateChecksTheBackendAfterInit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "main.tf"), []byte(`resource "terraform_data" "a" { input = "a" }`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := private(ctx, bin, root, "stage", state); err != nil {
+	if _, _, err := private(ctx, bin, root, "stage", state, selections{}); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(statePath(root, "stage")); err != nil || !bytes.Equal(got, state) {

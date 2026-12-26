@@ -309,7 +309,7 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	file := filepath.Join(tmp, "settle.plan")
 	plan, err := planAndShow(ctx, shared, file, engine.PlanOptions{Targets: targets})
 	if err != nil {
-		return err
+		return notInstalled(shared, current, err)
 	}
 	for _, rc := range plan.ResourceChanges {
 		if rc.Mode == tfjson.ManagedResourceMode && !rc.Change.Actions.NoOp() {

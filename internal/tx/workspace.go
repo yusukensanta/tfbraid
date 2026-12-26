@@ -190,7 +190,12 @@ func replaceState(root, workspace string, data []byte) error {
 		return err
 	}
 	defer dir.Close()
-	name := stateName(workspace)
+	return replaceFile(dir, stateName(workspace), data)
+}
+
+// replaceFile puts a new file in the place of what is under the name, below
+// dir, and does not write through it.
+func replaceFile(dir *os.Root, name string, data []byte) error {
 	fresh := name + ".tfbraid"
 	if err := dir.Remove(fresh); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

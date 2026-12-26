@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -145,6 +146,40 @@ func Addresses(data []byte) ([]string, error) {
 	}
 	return out, nil
 }
+
+// Providers returns the source address of the provider of every resource in a
+// state, data sources included, such as registry.terraform.io/hashicorp/aws,
+// each with the addresses of its managed resource instances. A provider in a
+// form without a source, as engines before 0.13 wrote it, is left out: no
+// engine that is supported can plan with such a state.
+func Providers(data []byte) (map[string][]string, error) {
+	f, err := parse(data)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for _, r := range f.Resources {
+		var provider string
+		if err := json.Unmarshal(r.fields["provider"], &provider); err != nil {
+			continue
+		}
+		// module.a.provider["registry.terraform.io/hashicorp/aws"].alias
+		m := providerSource.FindStringSubmatch(provider)
+		if m == nil {
+			continue
+		}
+		of := out[m[1]]
+		for _, i := range r.instances {
+			if !r.data && !slices.Contains(of, i.address) {
+				of = append(of, i.address)
+			}
+		}
+		out[m[1]] = of
+	}
+	return out, nil
+}
+
+var providerSource = regexp.MustCompile(`(?:^|\.)provider\["([^"\\]+)"\]`)
 
 // Serial returns the serial of a state, or 0 for an empty one.
 func Serial(data []byte) (int64, error) {
