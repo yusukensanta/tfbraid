@@ -136,6 +136,25 @@ git checkout -q -f $BRANCH 2>/dev/null; git clean $CLEAN; git reset -q --hard; t
 	}
 }
 
+// Two of them, one above the other: the nearest repository above is then not
+// the one that has the files.
+func TestSubmodulesOfEarlierCheckouts(t *testing.T) {
+	outer, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	script(t, outer, `
+for r in above below; do git init -q -b main $r && (cd $r && echo $r > $r.tf && git add -A && git commit -qm $r); done
+add() { git -c protocol.file.allow=always submodule --quiet add --name "$1" "$PWD/../$1" "$2" && git commit -qm "$1"; }
+git init -q -b main repo && cd repo && mkdir -p env/prod && echo base > env/prod/main.tf && git add -A && git commit -qm base
+git checkout -q -b one && git rm -q -r env && add above env
+git checkout -q -f main 2>/dev/null; git checkout -q -b two && git rm -q -r env/prod && add below env/prod
+git checkout -q -f main 2>/dev/null; git clean -ffdxq; git reset -q --hard; test -e env/.git && test -e env/prod/.git`)
+	if at, err := Locate(context.Background(), filepath.Join(outer, "repo", "env", "prod")); err == nil || !strings.Contains(err.Error(), "of an earlier checkout was left there") {
+		t.Errorf("%+v, %v", at, err)
+	}
+}
+
 // A repository around the one of the root module that cannot be read is an
 // error, and not the answer that there is no repository.
 func TestRepositoryAroundIsDamaged(t *testing.T) {

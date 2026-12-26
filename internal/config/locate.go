@@ -69,7 +69,7 @@ func Locate(ctx context.Context, dir string) (Location, error) {
 		return Location{}, errors.New("the root module is in a submodule of another repository. " +
 			"Which commit of it is checked out is the choice of the repository around it, and tfbraid compares the commits of one repository. " +
 			"Run tfbraid in a clone of the repository of the root module itself. " +
-			"If the root module is in no submodule now, one of an earlier checkout was left there: remove that directory and check out again")
+			"If it is in no submodule now, the repository around it has files at the same place: a submodule of an earlier checkout was left there, so remove that directory and check out again; or a clone was made there, which has to be elsewhere")
 	}
 	return Location{Repo: top, Dir: filepath.Clean(strings.TrimSuffix(prefix, "\n"))}, nil
 }

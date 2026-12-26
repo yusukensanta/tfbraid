@@ -85,19 +85,26 @@ func OwnRepository(ctx context.Context, dir string) (string, error) {
 }
 
 // inSubmodule reports whether the work tree with the top is a submodule of a
-// repository around it, or is where that one has files of its own. The answer
+// repository around it, or is where one of them has files of its own. All of
+// them are asked: the nearest can be one that was left there, too. The answer
 // of git (--show-superproject-working-tree) is empty also where git could not
 // tell, and where the submodule is of a commit that was checked out before:
 // git leaves its work tree there.
 func inSubmodule(ctx context.Context, top string) (bool, error) {
-	above := filepath.Dir(top)
-	if above == top {
-		return false, nil
+	for at := top; filepath.Dir(at) != at; {
+		if at = repositoryAround(filepath.Dir(at)); at == "" {
+			break
+		}
+		if is, err := hasAt(ctx, at, top); is || err != nil {
+			return is, err
+		}
 	}
-	around := repositoryAround(above)
-	if around == "" {
-		return false, nil
-	}
+	return false, nil
+}
+
+// hasAt reports whether the repository around has the one with the top as a
+// submodule, or tracks anything at its place.
+func hasAt(ctx context.Context, around, top string) (bool, error) {
 	// Not ErrNoRepository, which would read as: there are no settings.
 	unread := func(err error) error {
 		return fmt.Errorf("the repository around the one of the root module, %s, cannot be read: %v", around, err)
