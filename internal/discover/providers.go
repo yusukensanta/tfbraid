@@ -1,6 +1,8 @@
 package discover
 
 import (
+	"maps"
+	"path"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -63,23 +65,34 @@ func (cfg Config) climb(path, source, alias string, tofu bool) (Provider, bool) 
 			if above == nil || above.JSON || above.Symbols[name] == nil {
 				return Provider{}, false
 			}
-			passed := false
+			// By source and alias, as the module can have two local names for
+			// one source.
+			passed := map[[2]string]bool{}
 			for in, out := range above.Symbols[name].Passes {
 				if l, a, _ := strings.Cut(in, "."); a == alias && module.source(l, tofu) == source {
 					local, as, _ := strings.Cut(out, ".")
-					source, alias, passed = above.source(local, tofu), as, true
-					break
+					passed[[2]string{above.source(local, tofu), as}] = true
 				}
 			}
-			if passed {
+			if len(passed) > 1 {
+				return Provider{}, false // which one counts, nothing says
+			}
+			if len(passed) == 1 {
+				for p := range passed {
+					source, alias = p[0], p[1]
+				}
 				path = parent
 				continue
 			}
 		}
+		var blocks []bool // whether each has for_each
 		for ref, each := range module.Blocks {
 			if l, a, _ := strings.Cut(ref, "."); a == alias && module.source(l, tofu) == source {
-				return Provider{Module: path, Source: source, Alias: alias, ForEach: each}, true
+				blocks = append(blocks, each)
 			}
+		}
+		if len(blocks) > 0 {
+			return Provider{Module: path, Source: source, Alias: alias, ForEach: blocks[0]}, len(blocks) == 1
 		}
 		if alias != "" {
 			return Provider{}, false // only a block or a call can bring it
@@ -89,6 +102,33 @@ func (cfg Config) climb(path, source, alias string, tofu bool) (Provider, bool) 
 		}
 		path = parent
 	}
+}
+
+// ProvidersDiffer reports whether base and head can choose another provider for
+// a resource in any place: a "provider" or a map of "providers", a provider
+// block or required_providers, or a file in JSON syntax, which is not read. It
+// is asked where Config.Provider has no answer.
+func ProvidersDiffer(in Input) bool {
+	for _, file := range in.ChangedFiles {
+		if IsConfigFile(path.Base(file)) && strings.HasSuffix(file, ".json") {
+			return true
+		}
+	}
+	for at, head := range in.HeadConfig {
+		base := in.BaseConfig[at]
+		if base == nil {
+			continue // a new module: what is in it has no provider yet
+		}
+		if !maps.Equal(base.Required, head.Required) || !maps.Equal(base.Blocks, head.Blocks) {
+			return true
+		}
+		for name, h := range head.Symbols {
+			if b := base.Symbols[name]; b != nil && b.Providers != h.Providers {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (cfg Config) json() bool {
@@ -144,7 +184,8 @@ func requiredProviders(b *hclsyntax.Block, into map[string]string) {
 			continue // a version alone
 		}
 		for _, item := range object.Items {
-			if hcl.ExprAsKeyword(item.KeyExpr) != "source" {
+			// The key with or without quotes.
+			if k, diags := item.KeyExpr.Value(nil); diags.HasErrors() || !k.IsWhollyKnown() || k.IsNull() || k.Type() != cty.String || k.AsString() != "source" {
 				continue
 			}
 			if v, diags := item.ValueExpr.Value(nil); !diags.HasErrors() && v.IsWhollyKnown() && !v.IsNull() && v.Type() == cty.String {

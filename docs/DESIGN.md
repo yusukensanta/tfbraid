@@ -1144,9 +1144,17 @@ region or account, where the object need not be. So tfbraid looks itself.
   where nothing is passed, until a module has the block. The plan does not do:
   for a module below one that does not name the provider, its JSON has an entry
   of the module itself and not the block. What this gives is compared with what
-  four engines write into the state (`TestProviderIsThatOfTheEngine`). A
-  configuration in JSON syntax is not read like this, and goes by the plan. The
-  check for providers without settings (13.7) asks in the same way.
+  four engines write into the state (`TestProviderIsThatOfTheEngine`).
+  Override files are read last, and what they say replaces what stands before,
+  as in the engines. The check for providers without settings (13.7) asks both
+  the configuration and the plan, and either is enough to refuse.
+- *Where the configuration does not say it*: a file in JSON syntax is not read,
+  and two local names of a module for one source can stand for two providers.
+  The plan can miss a change of the alias there. So every resource of which
+  that is so counts, whatever the plan says, if the change touches a `provider`
+  or `providers` in any place, a provider block, `required_providers`, or a
+  file in JSON syntax. It is read once more, and the state gets the name that
+  the engine writes, also where only the base branch had chosen another.
 - *A difference that the base has already* is not of this change and is left
   alone, as where such a change was merged without an apply. The name follows
   with the next write of the resource. In OpenTofu, with a provider with
@@ -4927,7 +4935,12 @@ provider, and commits its name. Its digest covers that (13.2). A later
 transaction that read or wrote such a resource depends on X like on a write.
 Where the new provider did not find an object and X created one, the class is
 `lossy`: the old object is in no state, the rollback does not find it, and it
-creates another.
+creates another. The same can come of a change that wrote nothing: the new
+provider gave the state another object, which the old one does not find. The
+plan of the rollback shows it, and the rollback is refused with NOT_REVERSIBLE
+until the address is accepted (`-accept-loss`). Afterwards it is in
+NOT_RESTORED. `compared` is false for a transaction without records: there is
+nothing to compare with.
 
 **Taking over.** If X is COMMITTED or PARTIAL, it still holds its reservation.
 The rollback then reserves its own footprint together with all claims of X, in

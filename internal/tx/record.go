@@ -55,7 +55,7 @@ func reboundBy(ctx context.Context, c coord.Coordinator, id string) ([]string, e
 		return nil, fmt.Errorf("read the journal of transaction %s: %w", id, err)
 	}
 	var out []string
-	for _, e := range events {
+	for _, e := range attemptEvents(events) {
 		var a approval
 		if e.Type == eventApprovalChecked && json.Unmarshal([]byte(e.IDValue), &a) == nil {
 			out = union(out, a.Rebound)

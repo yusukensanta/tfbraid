@@ -87,7 +87,7 @@
           "description": "The base branch without the change of the transaction: the configuration that the rollback applies. tfbraid made the commit and put it on no branch; the base branch needs it before the rollback can land. Absent if the base branch does not have the change, and is applied as it is."
         },
         "took_over": { "type": "boolean", "description": "True: the transaction still held its reservation. The rollback holds it now, and the transaction is LANDED." },
-        "compared": { "type": "boolean", "description": "True: the rollback is applied, and the state was compared with the digests from before the transaction. False while the rollback is refused, only planned, or not done." },
+        "compared": { "type": "boolean", "description": "True: the rollback is applied, and the state was compared with the digests from before the transaction. False while the rollback is refused, only planned, or not done, and if the transaction wrote no resource, as one that only gave resources another provider: nothing is recorded to compare with." },
         "restored": { "type": "integer", "minimum": 0, "description": "Instances that are in the state as they were before the transaction." },
         "differing": { "type": "integer", "minimum": 0, "description": "Instances that are not (NOT_RESTORED)." }
       }

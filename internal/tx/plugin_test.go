@@ -57,6 +57,7 @@ import (
 //	<region>.empty  it finds no object that was not made in that region
 //	<region>.other  it finds another object of the same name, whose ID ends
 //	                in "-other"
+//	<region>.own    it does not find an object by such an ID
 //	<region>.named  the object that it finds has the name "somebody"
 const pluginEnv = "TFBRAID_TEST_PLUGIN"
 
@@ -222,7 +223,8 @@ func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan s
 		region, _ := pluginRegion.Load().(string)
 		made, err := os.ReadFile(filepath.Join(dir, "objects", strings.TrimSuffix(id, "-other")))
 		_, empty := os.Stat(filepath.Join(dir, "how", region+".empty"))
-		if errors.Is(err, os.ErrNotExist) || empty == nil && string(made) != region {
+		_, own := os.Stat(filepath.Join(dir, "how", region+".own"))
+		if errors.Is(err, os.ErrNotExist) || own == nil && strings.HasSuffix(id, "-other") || empty == nil && string(made) != region {
 			return field(1, field(1, []byte{0xc0}))
 		}
 		if _, err := os.Stat(filepath.Join(dir, "how", region+".other")); err == nil && !strings.HasSuffix(id, "-other") {

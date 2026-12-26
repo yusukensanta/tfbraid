@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
@@ -45,6 +46,15 @@ func TestProviderIsThatOfTheEngine(t *testing.T) {
 		{"passed under another name", "module.m.module.n.stub_object.p", map[string]string{"r.tf": pluginTF + stubRegion + stubUS + call("m", "  providers = { acme = stub.us }\n"),
 			"m/m.tf": renamed + call("n", ""), "m/n/n.tf": pluginTF + stubby}},
 		{"quoted", "stub_object.p", map[string]string{"r.tf": pluginTF + stubUS + "resource \"stub_object\" \"p\" {\n  name     = \"p\"\n  provider = \"stub.us\"\n}\n"}},
+		{"an override file, first by name, for a resource", "stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + stubUS + stubObject("p", inEU), "a_override.tf": stubObject("p", "  provider = stub.us\n")}},
+		{"an override file for a call", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + stubUS + call("m", "  providers = { stub = stub.eu }\n"), "m/m.tf": pluginTF + stubby,
+			"override.tf": "module \"m\" {\n  providers = { stub = stub.us }\n}\n"}},
+		{"an override file for a source", "stub_object.p", map[string]string{"r.tf": hashicorp + stubRegion + stubby, "override.tf": pluginTF}},
+		{"an override file of something else", "stub_object.p", map[string]string{"r.tf": pluginTF + stubEU + stubObject("p", inEU), "a_override.tf": "resource \"stub_object\" \"p\" {\n  name = \"q\"\n}\n"}},
+		{"a quoted key", "stub_object.p", map[string]string{"r.tf": strings.Replace(pluginTF, "{ source =", "{ \"source\" =", 1) + stubRegion + stubby}},
+		{"a quoted name in a call", "module.m.stub_object.p", map[string]string{"r.tf": pluginTF + stubUS + call("m", "  providers = { \"stub\" = stub.us }\n"), "m/m.tf": pluginTF + stubby}},
+		{"two sources passed", "module.m.stub_object.p", map[string]string{"r.tf": strings.Replace(pluginTF, "    stub =", "    a = { source = \"hashicorp/stub\" }\n    stub =", 1) + stubUS + "provider \"a\" {\n  alias  = \"eu\"\n  region = \"eu\"\n}\n" +
+			call("m", "  providers = {\n    a    = a.eu\n    stub = stub.us\n  }\n"), "m/m.tf": strings.Replace(pluginTF, "    stub =", "    a = { source = \"hashicorp/stub\" }\n    stub =", 1) + stubby}},
 		{"built in", "module.m.terraform_data.p", map[string]string{"r.tf": call("m", ""), "m/m.tf": "resource \"terraform_data\" \"p\" {}\n"}},
 	}...)
 	for _, s := range cases {

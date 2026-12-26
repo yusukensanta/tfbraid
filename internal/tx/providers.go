@@ -237,19 +237,19 @@ func providerSettings(plan *tfjson.Plan, address string, made state.Provider, to
 
 // settingsOf is providerSettings with the provider that the configuration
 // resolves to, where it says so (discover.Config.Provider): the plan does not
-// name the block for a module below one that does not name the provider.
-func settingsOf(plan *tfjson.Plan, cfg discover.Config, address string, made state.Provider, tofu bool) (bool, error) {
+// name the block for a module below one that does not name the provider. Where
+// the configuration does not say it, it is what the plan says (byPlan).
+func settingsOf(plan *tfjson.Plan, cfg discover.Config, address string, byPlan, tofu bool) bool {
 	p, has, known := cfg.Provider(address, tofu)
 	if !has || !known {
-		settings, _, err := providerSettings(plan, address, made, tofu)
-		return settings, err
+		return byPlan
 	}
 	for _, c := range plan.Config.ProviderConfigs {
 		if hasSettings(c) && c.FullName == p.Source && c.Alias == p.Alias && c.ModuleAddress == p.Module {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 // sourceIn is inRegistry for the configuration of a plan.
@@ -373,15 +373,18 @@ func settingless(in discover.Input, data []byte, tofu bool, strange, strangeInBa
 		if in.Base != nil && !lost {
 			was := made[cmp.Or(rc.PreviousAddress, rc.Address)]
 			// The base has a moved object where it was.
-			before, err := settingsOf(in.Base, in.BaseConfig, cmp.Or(rc.PreviousAddress, rc.Address), was, tofu)
+			at := cmp.Or(rc.PreviousAddress, rc.Address)
+			before, _, err := providerSettings(in.Base, at, was, tofu)
 			if err != nil {
 				return nil, err
 			}
-			after, err := settingsOf(in.Head, in.HeadConfig, rc.Address, was, tofu)
+			after, _, err := providerSettings(in.Head, rc.Address, was, tofu)
 			if err != nil {
 				return nil, err
 			}
-			lost = before && !after
+			// Asked in both ways, and either is enough to refuse: a mistake
+			// of the one does not open what the other keeps shut.
+			lost = before && !after || settingsOf(in.Base, in.BaseConfig, at, before, tofu) && !settingsOf(in.Head, in.HeadConfig, rc.Address, after, tofu)
 		}
 		if lost {
 			out = append(out, rc.Address)

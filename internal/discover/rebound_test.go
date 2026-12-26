@@ -118,3 +118,35 @@ func TestProviderKeys(t *testing.T) {
 		}
 	}
 }
+
+// Where two entries could be meant, the answer is that nothing says it, and not
+// one of them by chance.
+func TestProviderOfTwoNames(t *testing.T) {
+	const two = "terraform {\n required_providers {\n a = { source = \"x/t\" }\n b = { source = \"x/t\" }\n }\n}\n"
+	for call, want := range map[string]bool{"a = a.one\n b = b.two": false, "a = a.one\n b = b.one": true, "a = a.one": true} {
+		cfg := config(t, "main.tf", two+"provider \"a\" { alias = \"one\" }\nprovider \"b\" { alias = \"two\" }\nmodule \"m\" {\n source = \"./m\"\n providers = {\n "+call+"\n }\n}",
+			"m/main.tf", two+"resource \"t\" \"x\" { provider = a }", manifestAt, `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"}]}`)
+		for range 20 {
+			p, has, known := cfg.Provider("module.m.t.x", false)
+			if !has || known != want || known && (p != Provider{Source: "registry.terraform.io/x/t", Alias: "one"}) {
+				t.Fatalf("%s: %+v, %t, %t", call, p, has, known)
+			}
+		}
+	}
+	cfg := config(t, "main.tf", two+"provider \"a\" {}\nprovider \"b\" {}\nresource \"t\" \"x\" { provider = a }")
+	if p, _, known := cfg.Provider("t.x", false); known {
+		t.Errorf("two blocks: %+v", p)
+	}
+}
+
+// An override file comes last, whatever its name.
+func TestOverrideFilesComeLast(t *testing.T) {
+	cfg := func(value string) Config {
+		return config(t, "main.tf", "module \"m\" {\n source = \"./m\"\n v = 1\n}\n", "a_override.tf", "module \"m\" { v = "+value+" }", "m/main.tf", "variable \"v\" {}",
+			manifestAt, `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"}]}`)
+	}
+	res, err := Footprint(Input{Base: plan(), Head: plan(), BaseConfig: cfg("2"), HeadConfig: cfg("3")})
+	if got := keys(res.Claims); err != nil || !slices.Equal(got, []string{"w cfg:module.m.var.v"}) {
+		t.Errorf("%q, %v", got, err)
+	}
+}

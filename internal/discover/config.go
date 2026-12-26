@@ -3,6 +3,7 @@
 package discover
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -210,7 +211,8 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 }
 
 // moduleFiles returns the names of the configuration files in a module
-// directory that the engine reads, in order.
+// directory that the engine reads, in the order in which it reads them: the
+// override files come last, and what they say replaces what stands before.
 func moduleFiles(abs string, tofu bool) ([]string, error) {
 	entries, err := os.ReadDir(abs)
 	if err != nil {
@@ -233,7 +235,23 @@ func moduleFiles(abs string, tofu bool) ([]string, error) {
 			read = append(read, name)
 		}
 	}
+	slices.SortStableFunc(read, func(a, b string) int {
+		return cmp.Compare(btoi(isOverride(a)), btoi(isOverride(b)))
+	})
 	return read, nil
+}
+
+// isOverride reports whether a configuration file is an override file.
+func isOverride(name string) bool {
+	stem, _ := configFile(name)
+	return stem == "override" || strings.HasSuffix(stem, "_override")
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // configFile splits the name of a file in a module directory as the engines

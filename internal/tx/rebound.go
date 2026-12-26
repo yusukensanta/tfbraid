@@ -45,6 +45,10 @@ func reboundAddresses(list []rebinding) []string {
 // a repair is to apply the base to every instance of the resource (repair): it
 // writes the name then, and its approval has to say so.
 //
+// Where the configuration does not tell the provider of a resource, as with
+// JSON syntax, and the change chooses another one in any place, the resource
+// counts, whatever the plan says: reading it once more does no harm.
+//
 // The configuration names the alias of a provider with for_each, and its
 // instance by an expression. Where the state has one, discover.ProviderKeys
 // says whether the change can alter which it is.
@@ -58,6 +62,7 @@ func rebound(in discover.Input, data []byte, tofu bool, before, repair []string)
 		inBase[from] = to
 	}
 	earlier, repaired := setOf(before), setOf(repair)
+	unread := discover.ProvidersDiffer(in)
 	base, head := resolver{plan: in.Base, cfg: in.BaseConfig, tofu: tofu}, resolver{plan: in.Head, cfg: in.HeadConfig, tofu: tofu}
 	var out, keyed []rebinding
 	pending := map[string][]rebinding{} // by resource, what the base differs in as well
@@ -70,14 +75,14 @@ func rebound(in discover.Input, data []byte, tofu bool, before, repair []string)
 			continue
 		}
 		seen[rc.Address] = true
-		to, has, err := head.of(rc.Address, from)
+		to, has, known, err := head.of(rc.Address, from)
 		if err != nil {
 			return nil, err
 		}
 		if !has || builtIn(to.Source) && builtIn(from.Source) {
 			continue // the configuration does not have it, or it cannot differ
 		}
-		old, had, err := base.of(cmp.Or(inBase[was], was), from)
+		old, had, knownBefore, err := base.of(cmp.Or(inBase[was], was), from)
 		if err != nil {
 			return nil, err
 		}
@@ -87,6 +92,10 @@ func rebound(in discover.Input, data []byte, tofu bool, before, repair []string)
 		loose[resource] = loose[resource] || !repaired[rc.Address]
 		named := discover.Provider{Module: from.Module, Source: head.source(from.Source), Alias: from.Alias, ForEach: from.Key != ""}
 		switch {
+		case unread && (!known || had && !knownBefore):
+			// The change chooses a provider in some place, and nothing says
+			// whether it is this one's: it is read, and the engine says.
+			out = append(out, r)
 		case named != to && (!had || old != to):
 			out = append(out, r)
 		case named != to:
@@ -134,15 +143,16 @@ type resolver struct {
 // of returns the provider configuration of a resource, and whether the side has
 // the resource. What the configuration does not tell, as in JSON syntax, is
 // read from the plan (providerOf). made is the provider that the state names.
-func (r resolver) of(address string, made state.Provider) (discover.Provider, bool, error) {
+// known is false then.
+func (r resolver) of(address string, made state.Provider) (_ discover.Provider, has, known bool, err error) {
 	if r.plan == nil {
-		return discover.Provider{}, false, nil
+		return discover.Provider{}, false, true, nil
 	}
 	if p, has, known := r.cfg.Provider(address, r.tofu); known {
-		return p, has, nil
+		return p, has, true, nil
 	}
 	p, _, has, err := providerOf(r.plan, address, made, r.tofu)
-	return discover.Provider{Module: p.Module, Source: p.Source, Alias: p.Alias, ForEach: p.Key != ""}, has, err
+	return discover.Provider{Module: p.Module, Source: p.Source, Alias: p.Alias, ForEach: p.Key != ""}, has, false, err
 }
 
 // source is inRegistry for the configuration of the side.
