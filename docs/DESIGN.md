@@ -1695,10 +1695,67 @@ anything from it, and the registry does not know it.
   there is to approve, and had no approval that could have been invalidated.
 - **Written once**, when the run ends, whatever the result and also after an
   interrupt. If it cannot be stored, that is a warning and never an error of
-  the run. A process that is killed leaves none.
+  the run: a measurement must not fail an apply that is done. The warning is
+  on standard error, in the log of the run, and it is the only trace: no log
+  has a row that was refused, so `tfbraid export` cannot say that one is
+  missing. So the warning names the kind and the outcome of the attempt and
+  says that the export counts one attempt less than there was. It has no
+  name of the change. A process that is killed leaves none.
 
 In SQLite the table came with schema version 5; an older log is migrated when
 it is opened, and has no attempts from before.
+
+**The lists of words.** Three fields take one of a few words: the kind of a
+transaction (`change`, `rollback`, `repair`), the kind of an actor (`human`,
+`agent`, `system`), and the outcome of an attempt. Each has one list in Go:
+`registry.Kinds` and `registry.ActorKinds`, which `registry.Reserve` checks and
+which the attempt uses as they are, and `coord.Outcomes`. Both coordinators
+refuse an attempt by these lists before they store it. The words are repeated
+in four places that are not made from the lists, and a test compares each with
+them, so that a word in one place and not in another fails the build:
+- the `CHECK` constraints of `transactions` and `attempts` in SQLite, read
+  from the definition that SQLite itself has of the tables, for a log that is
+  made now and for one that was migrated from schema version 2, the oldest;
+- `export.schema.json`, where they are the properties that an export must
+  have, and `report.schema.json`, where the kind of a transaction is an enum;
+- the constants of the outcomes, which must all be in `coord.Outcomes`;
+- what an apply can record: `attemptOutcome` in `internal/tx` returns only
+  these constants, and every outcome of the list is one that it returns for
+  some report.
+
+*The constraints in SQL stay.* They cost a migration for every new word, and
+they repeat what the coordinator checks in Go. They are kept because the file
+outlives the program: they also hold against a tfbraid of another version and
+against a row that somebody writes by hand, and the export counts by these
+words. The cost is paid seldom, and the tests above make sure that it is not
+forgotten.
+
+*What a new word takes.* All of this in one change, or the tests fail:
+1. The word in the list in Go, and for an outcome its constant.
+2. A new schema version of SQLite. SQLite cannot change a `CHECK` of a table
+   that exists, so the migration makes the table again: create it under
+   another name with the new list, copy the rows, drop the old table, rename
+   the new one, and make its indexes again; for `transactions`, which other
+   tables refer to, with the foreign keys as SQLite's procedure for such a
+   change says. `schema.sql` gets the same list and the new number. Without
+   the migration every log that exists refuses each row with the new word,
+   which for an attempt is only a warning of the run (above), and the rates
+   count less than there was.
+3. A new schema version means that every tfbraid that uses the file must be
+   the new one: an older tfbraid refuses a log of a newer version. With S3
+   there is no constraint in the store, and jobs of two versions can go on
+   side by side: the older tfbraid then refuses to record an attempt with the
+   new word, with the same warning, and its export reads what the newer one
+   stored without a check. It counts an outcome that it does not know under
+   its word in JSON and leaves it out of the text for Prometheus, and it
+   leaves out every attempt of a kind that it does not know. So the release
+   notes must say that all jobs of a scope change version together.
+4. The schemas in `docs/spec`, their examples, and the text of this section
+   and of 13.9. A new property that an export must have is a change that
+   consumers see; a new kind in a report is a new value of an enum, which
+   needs a new `schema_version` of the report if consumers validate.
+5. For an outcome: the case of `attemptOutcome` that gives it, and whether it
+   counts for the block rate or the conflict rate (13.9).
 
 ### 13.4 Shared-resource classification
 
@@ -4103,6 +4160,11 @@ Limits of the rates:
   that tries again.
 - A run that was killed is missing (13.3), and so is one whose attempt could
   not be stored. Runs from before attempts were recorded are missing, too.
+  The export cannot tell how many: a row that was never stored is in no log.
+  A run whose attempt was refused says so on standard error (13.3), and that
+  warning in the logs of the jobs is the place to look when the numbers seem
+  too small. Both rates are then computed without the run, so they can be too
+  low or too high, and the counts are too low.
 - A run whose first plan fails or does not merge is no attempt and counts for
   no rate.
 - A cause is what step 6 says it is. One told by position is likely, not
