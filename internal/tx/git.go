@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -89,25 +88,6 @@ func extract(ctx context.Context, repo, tree, dest string) error {
 	return extractTree(ctx, repo, tree, dest, parts{submodules: true})
 }
 
-// extract is the function of that name for a command: files of Git LFS below
-// LeaveLFS stay pointers, and the log says how many. what names the checkout.
-func (opt PlanOptions) extract(ctx context.Context, repo, tree, dest, what string) error {
-	left := 0
-	err := extractTree(ctx, repo, tree, dest, parts{submodules: true, leave: below(opt.LeaveLFS), left: &left})
-	if left > 0 {
-		opt.logf("%s: %d files of Git LFS are left as pointers, as lfs.leave of %s says", what, left, config.Path)
-	}
-	return err
-}
-
-// below returns a function that says whether a file is in one of the
-// directories. Both are named from the top of the checkout.
-func below(dirs []string) func(file string) bool {
-	return func(file string) bool {
-		return slices.ContainsFunc(dirs, func(dir string) bool { return strings.HasPrefix(file, dir+"/") })
-	}
-}
-
 // parts says what a checkout needs. A job that lands need not have checked
 // out the submodules, and need not reach the server of Git LFS.
 type parts struct {
@@ -116,6 +96,9 @@ type parts struct {
 	// as it is if it is a pointer of Git LFS. Nil: none does.
 	leave func(file string) bool
 	left  *int // counts those, if it is not nil
+	// converted gets the files that are not as the commit has them, if it is
+	// not nil.
+	converted *[]converted
 }
 
 // allPointers leaves every file of Git LFS a pointer.
@@ -179,6 +162,10 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 	var files, links, submodules []treeEntry
 	for _, e := range entries {
 		switch {
+		case e.kind == "blob" && e.mode == linkMode && path.Base(e.path) == ".gitattributes":
+			// Git takes no attributes from a link in a work tree, and would
+			// take the name in it for attributes in a tree.
+			return unsupported{file: path.Join(prefix, e.path), what: "a file .gitattributes that is a symbolic link"}
 		case e.kind == "blob" && e.mode == linkMode:
 			links = append(links, e)
 		case e.kind == "blob":
@@ -246,7 +233,7 @@ func writeFiltered(ctx context.Context, repo, tree string, files []treeEntry, ch
 	if err != nil {
 		return err
 	}
-	return f.each(ctx, files, write)
+	return f.checkout(ctx, checkout, files, write)
 }
 
 // catFiles calls write with the content of each blob as git stores it, in

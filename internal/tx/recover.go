@@ -868,7 +868,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// change was planned and as the operator names it now. HEAD can be a
 	// checkout of the change, which must not say it for itself.
 	plan.LeaveLFS = leftByBase(ctx, opt.Dir, logf, tx.BaseSHA, opt.Base)
-	if err := plan.extract(ctx, repo, tree, checkout, "the change"); err != nil {
+	files, err := plan.extract(ctx, repo, tree, checkout, "the change")
+	if err != nil {
 		return rep, noContent(tx.ID, err, logf)
 	}
 	root := filepath.Join(checkout, rootDir)
@@ -896,8 +897,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, refuse(err)
 	}
 	// Before init only the root module is known; the others follow below.
-	if err := readsPointer(checkout, rootDir, tofu); err != nil {
+	if _, err := readsPointer(checkout, rootDir, tofu); err != nil {
 		return rep, noContent(tx.ID, err, logf)
+	}
+	if err := files.configuration(checkout, rootDir); err != nil {
+		return rep, notShown(tx.ID, err, logf)
 	}
 	// And the state of this work tree is the one that it was applied to.
 	applied, err := backendOf(checkout, rootDir, tofu)
@@ -959,10 +963,14 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err != nil {
 		return rep, err
 	}
-	if err := readsPointer(checkout, rootDir, tofu); err != nil {
+	cfg, err := readsPointer(checkout, rootDir, tofu)
+	if err != nil {
 		logf("%s", err)
 		return rep, fmt.Errorf("a module of the change reads %s. No resource was read again. "+
 			"Correct lfs.leave of %s on the base branch, and run recover again", pointerLeft, config.Path)
+	}
+	if err := files.configuration(checkout, modules(cfg)...); err != nil {
+		return rep, notShown(tx.ID, err, logf)
 	}
 	stateFile := statePath(root, workspace)
 	ours := func() []byte {
@@ -1298,15 +1306,27 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 
 // readsPointer refuses a configuration that reads a pointer of Git LFS in the
 // checkout. Modules count once init has recorded them.
-func readsPointer(checkout, rootDir string, tofu bool) error {
+func readsPointer(checkout, rootDir string, tofu bool) (discover.Config, error) {
 	cfg, err := discover.Load(checkout, rootDir, tofu)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if file := lfsPointerRead(checkout, cfg); file != "" {
-		return unsupported{file: file, what: pointerRead}
+		return nil, unsupported{file: file, what: pointerRead}
 	}
-	return nil
+	return cfg, nil
+}
+
+// notShown is the error of a recover whose change has configuration that a
+// filter made (conversions.configuration).
+func notShown(id string, err error, logf func(string, ...any)) error {
+	var why unsupported
+	if errors.As(err, &why) {
+		logf("%s", why.logLine())
+		err = unsupported{what: why.what}
+	}
+	return fmt.Errorf("recover read no resource and wrote no state, and transaction %s stays as it was: %w. The log of this run names the file. "+
+		"Compare its resources with the state yourself (tfbraid recover -show %s), put the state right, and end it with \"tfbraid recover -release %s\"", id, err, id, id)
 }
 
 // noContent is the error of a recover that has no checkout of the change. A
@@ -1318,13 +1338,19 @@ func readsPointer(checkout, rootDir string, tofu bool) error {
 func noContent(id string, err error, logf func(string, ...any)) error {
 	ways := ""
 	pointer, failed := unsupported{}, (*filterError)(nil)
+	lfs := func() bool {
+		return errors.As(err, &pointer) && (pointer.what == pointerLeft || pointer.what == pointerRead) || errors.As(err, &failed) && failed.lfs
+	}
 	if errors.As(err, &pointer) {
 		logf("%s", pointer.logLine())
 		err = unsupported{what: pointer.what}
 	}
-	if errors.As(err, &pointer) || errors.As(err, &failed) {
+	if errors.As(err, &failed) {
+		ways = " Make the filter work here, and run recover again."
+	}
+	if lfs() {
 		ways = fmt.Sprintf(" There are two ways on. Make Git LFS reach its server from here, and run recover again. "+
-			"Or, if neither the configuration nor a provider reads the file, name its directory in lfs.leave of %s, merge that, "+
+			"Or, if neither the configuration nor a provider reads the file, name it or its directory in lfs.leave of %s, merge that, "+
 			"and run recover again with -base and the base branch, such as origin/main after a fetch.", config.Path)
 	}
 	return fmt.Errorf("recover has done nothing, and transaction %s is as it was: the files of its change cannot be had.%s The reason: %w", id, ways, err)

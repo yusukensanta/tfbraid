@@ -45,9 +45,9 @@ type File struct {
 	// backend refuses it, as -keep-state takes it, or "": nothing is kept. A
 	// relative path is relative to the root module.
 	KeepState string
-	// LeaveLFS are directories, relative to the top of the repository, of
-	// which nothing is read by the configuration or by a provider: files of
-	// Git LFS below them are not fetched and stay pointers.
+	// LeaveLFS are files and directories, relative to the top of the
+	// repository, of which nothing is read by the configuration or by a
+	// provider: files of Git LFS there are not fetched and stay pointers.
 	LeaveLFS []string
 }
 
@@ -184,11 +184,11 @@ func (f *File) setLFS(value *yaml.Node) error {
 	}
 	list := value.Content[1]
 	if list.Kind != yaml.SequenceNode {
-		return errors.New("lfs: leave: want a list of directories, such as [docs/media]")
+		return errors.New("lfs: leave: want a list of files and directories, such as [docs/media]")
 	}
 	for _, item := range list.Content {
 		if item.Kind != yaml.ScalarNode || item.Tag == "!!null" {
-			return fmt.Errorf("lfs: leave: line %d: want a directory", item.Line)
+			return fmt.Errorf("lfs: leave: line %d: want a file or directory", item.Line)
 		}
 		if err := checkLeave(item.Value); err != nil {
 			return fmt.Errorf("lfs: leave: %w", err)
@@ -198,15 +198,16 @@ func (f *File) setLFS(value *yaml.Node) error {
 	return nil
 }
 
-// checkLeave says why a path cannot name a directory of the repository. What
-// looks like a pattern is refused, because it would match nothing.
+// checkLeave says why a path cannot name a file or a directory of the
+// repository. What looks like a pattern is refused, because it would match
+// nothing; brackets are characters of a name.
 func checkLeave(given string) error {
 	switch {
 	case given == "" || path.IsAbs(given) || filepath.IsAbs(given) || path.Clean(given) == "." ||
 		slices.Contains(strings.Split(given, "/"), ".."):
-		return fmt.Errorf("%q: want a directory below the top of the repository, relative to it and without \"..\"", given)
-	case strings.ContainsAny(given, `*?[]\`):
-		return fmt.Errorf("%q: want the name of a directory, with / between its parts; patterns are not known", given)
+		return fmt.Errorf("%q: want a file or directory below the top of the repository, relative to it and without \"..\"", given)
+	case strings.ContainsAny(given, `*?\`):
+		return fmt.Errorf("%q: want the name of a file or directory, with / between its parts; patterns are not known", given)
 	}
 	return nil
 }

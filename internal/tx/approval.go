@@ -39,6 +39,10 @@ type bound struct {
 	// fetched stands for what init brought into the private workspace of the
 	// head and no commit pins (fetched). Empty if there is nothing.
 	fetched string
+	// converted stands for the files of the head that a filter of git made
+	// other than the tree has them (conversions.digest). Empty if there are
+	// none, or if no tree is bound.
+	converted string
 	// moves are the objects that the plan moves to another address
 	// (discover.Result.Moves). A move changes the state, and one that changes
 	// nothing else is among no writes: without them, the approval of a plan
@@ -71,6 +75,10 @@ func planDigest(key []byte, writes []discover.Write, more bound) string {
 	}
 	if more.fetched != "" {
 		json.NewEncoder(sum).Encode([]string{"fetched", fetchedDigest(key, more.fetched)})
+	}
+	if more.converted != "" {
+		// Keyed: a filter can have decrypted a file.
+		json.NewEncoder(sum).Encode([]string{"converted", fetchedDigest(key, more.converted)})
 	}
 	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
 }
@@ -143,13 +151,21 @@ func unnamedCommit() report.Finding {
 // opaqueNote is the note of a plan whose apply runs what the plan does not
 // show. It blocks nothing: it tells whoever approves the plan that the commit
 // has to be read, too.
-func opaqueNote(addresses []string) report.Finding {
-	return report.Finding{
+//
+// unlike says that filters of git changed files of the commit, so that reading
+// it is not enough either.
+func opaqueNote(addresses []string, unlike bool) report.Finding {
+	note := report.Finding{
 		Code: "OPAQUE_EFFECT", Addresses: addresses,
 		Message: "Applying this change runs code whose effect no plan shows: a provisioner, an external program, or an action of a provider, " +
 			"at these resources. The plan lists what the state will have there, and not what that code does. " +
 			"An approval of this plan is an approval of the commit that it was made of, as it is: read what it runs.",
 	}
+	if unlike {
+		note.Message += " The commit does not show every file as it is: filters of git, such as Git LFS, changed some, and the log of this run names them. " +
+			"What they are now is part of the approval."
+	}
+	return note
 }
 
 // fetched returns a digest of what init brought into the private workspace

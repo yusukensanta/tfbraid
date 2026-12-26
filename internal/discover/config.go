@@ -241,6 +241,13 @@ func configFile(name string) (stem, ext string) {
 	return name, ""
 }
 
+// IsConfigFile reports whether an engine reads a file of this name in a module
+// directory as configuration. Both engines count.
+func IsConfigFile(name string) bool {
+	_, ext := configFile(name)
+	return ext != ""
+}
+
 // StateOverride returns the name of an override file in the module directory
 // dir that says where the state is kept, or "". The engines read override.tf
 // and every file whose name ends in _override.tf after the other files, and

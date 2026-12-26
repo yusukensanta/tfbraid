@@ -894,7 +894,10 @@ func TestFootprintFiles(t *testing.T) {
 	check(t, Input{
 		Base: plan(), Head: plan(one(create)), Final: plan(one(create)), Delta: Delta{Targets: []string{"t.f"}},
 		BaseConfig: base, HeadConfig: head, ChangedFiles: []string{"main.tf", "tpl/a.txt", "README.md"},
-	}, "t.f create diff", "w addr:t.f", "r cfg:file:tpl/a.txt", "w cfg:file:tpl/a.txt", "w cfg:file:README.md")
+	}, "t.f create diff", "w addr:t.f", "r cfg:file:tpl/a.txt", "w cfg:file:tpl/a.txt", "w cfg:file:README.md",
+		"r cfg:file:.gitattributes", "r cfg:file:tpl/.gitattributes")
+	// A change that claims nothing goes on claiming nothing.
+	check(t, Input{Base: plan(), Head: plan(), BaseConfig: base, HeadConfig: base, ChangedFiles: []string{"main.tf"}}, "")
 
 	var many []string
 	for i := range maxFiles + 1 {

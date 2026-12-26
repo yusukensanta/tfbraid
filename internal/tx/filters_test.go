@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -154,13 +155,16 @@ func TestFiltersDoNotReadTheWorkTree(t *testing.T) {
 echo '*.up filter=up' > .gitattributes; echo one > a.up; echo one > b.txt; git add -A; git commit -q -m base
 git checkout -q -b other; echo '*.txt filter=up' > .gitattributes; git add -A; git commit -q -m other
 echo '*.txt filter=up' > b.txt; git config attr.tree other`)
-	for name, source := range map[string]func(string) []string{
-		"GIT_ATTR_SOURCE": attributesOf,
-		"an older git":    func(string) []string { return nil },
-	} {
+	for _, name := range []string{"GIT_ATTR_SOURCE", "an older git"} {
+		source := attributesOf
+		if name == "an older git" {
+			source = func(string) []string { return nil }
+		}
 		t.Run(name, func(t *testing.T) {
 			if name == "an older git" {
 				gitScript(t, repo, "git config --unset attr.tree") // which it does not know either
+			} else {
+				t.Setenv("GIT_ATTR_SOURCE", "other")
 			}
 			attributeSource = source
 			defer func() { attributeSource = attributesOf }()
@@ -301,42 +305,44 @@ func TestLeaveLFS(t *testing.T) {
 	noGitConfig(t)
 	setup, fetched := standInLFS(t, "the content")
 	pointer := pointerTo("the content")
+	padded := pointer + strings.Repeat("\\n", 1200) // still one for Git LFS
 	sub := gitRepo(t, "mkdir media; printf '"+pointer+"' | tee media/a.mp4 > b.mp4; git add -A; git commit -q -m sub")
 	repo := gitRepo(t, `
 printf '*.mp4 filter=lfs\n*.txt text eol=crlf\n' > .gitattributes; mkdir -p docs/media/deep docs/media2
-printf '`+pointer+`' | tee docs/media/a.mp4 docs/media/deep/b.mp4 > docs/media2/c.mp4
+printf '`+pointer+`' | tee docs/media/a.mp4 docs/media/deep/b.mp4 top.mp4 > docs/media2/c.mp4
+mkdir 'docs/[x]'; printf '`+padded+`' > 'docs/[x]/d.mp4'
 echo text > docs/media/t.txt; echo 'no pointer' > docs/media/d.mp4
 g submodule -q add `+sub+` sub; git add -A; git commit -q -m base
 git checkout -q -b left; git rm -q docs/media2/c.mp4; git rm -q sub; git commit -q -m left; git checkout -q main; g submodule -q update --init`)
 	stage := func(commit string, leave ...string) (dir, log string, err error) {
 		var said strings.Builder
 		dir = filepath.Join(t.TempDir(), "x")
-		err = PlanOptions{LeaveLFS: leave, Log: &said}.extract(ctx, repo, commit, dir, "head")
+		_, err = PlanOptions{LeaveLFS: leave, Log: &said}.extract(ctx, repo, commit, dir, "head")
 		return dir, said.String(), err
 	}
-	_, _, err := stage("main", "docs/media")
+	_, _, err := stage("main", "docs/media", "docs/[x]", "top.mp4")
 	refusedPointer(t, err, "docs/media2/c.mp4") // no part of a name
-	_, _, err = stage("main", "docs", "sub/media")
+	_, _, err = stage("main", "docs", "sub/media", "top.mp4")
 	refusedPointer(t, err, "sub/b.mp4") // by the path in the whole checkout
-	if _, _, err = stage("main", "docs", "sub"); err != nil {
+	if _, _, err = stage("main", "docs", "sub", "top.mp4"); err != nil {
 		t.Error(err)
 	}
 	for _, with := range []string{"without Git LFS", "with Git LFS"} {
 		if with == "with Git LFS" {
 			gitScript(t, repo, setup)
 		}
-		dir, log, err := stage("left", "docs/media")
+		dir, log, err := stage("left", "docs/media", "docs/[x]", "top.mp4")
 		if err != nil {
 			t.Fatalf("%s: %v", with, err)
 		}
 		for name, want := range map[string]string{
-			"docs/media/a.mp4": pointer, "docs/media/deep/b.mp4": pointer, "docs/media/t.txt": "text\r\n", "docs/media/d.mp4": "no pointer\n",
+			"docs/media/a.mp4": pointer, "docs/media/deep/b.mp4": pointer, "top.mp4": pointer, "docs/[x]/d.mp4": strings.ReplaceAll(padded, `\n`, "\n"), "docs/media/t.txt": "text\r\n", "docs/media/d.mp4": "no pointer\n",
 		} {
 			if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
 				t.Errorf("%s: %s = %q, %v", with, name, got, err)
 			}
 		}
-		if want := "tfbraid: head: 2 files of Git LFS are left as pointers"; !strings.Contains(log, want) {
+		if want := "tfbraid: head: 4 files of Git LFS are left as pointers"; !strings.Contains(log, want) {
 			t.Errorf("%s: the log does not say %q: %q", with, want, log)
 		}
 	}
@@ -736,5 +742,411 @@ func TestPlanLeavesLFS(t *testing.T) {
 	}
 	if rep := plan("reads", "media"); rep.Result != report.Unsupported || rep.Findings[0].Keys[0].Key != "cfg:file:media/a.mp4" {
 		t.Errorf("declared and read: %+v", rep)
+	}
+}
+
+// A process that a filter leaves behind holds the output of git: the command
+// does not wait for it.
+func TestFilterThatLeavesAProcess(t *testing.T) {
+	noGitConfig(t)
+	defer func(d time.Duration) { heldOutput = d }(heldOutput)
+	heldOutput = 100 * time.Millisecond
+	repo := gitRepo(t, `
+echo a > a.txt; echo a > ' a.txt'; echo '*.txt filter=behind' > .gitattributes; git add -A; git commit -q -m base
+git config filter.behind.smudge 'sleep 15 </dev/null >/dev/null & cat'`)
+	start := time.Now()
+	if read := extracted(t, repo, "main"); read("a.txt") != "a\n" || read(" a.txt") != "a\n" {
+		t.Error("the content is not there")
+	}
+	if took := time.Since(start); took > 8*time.Second {
+		t.Errorf("it took %s", took)
+	}
+}
+
+// What is under way ends with git: when a file is refused, and when the
+// command is cancelled. Git LFS would go on with its download.
+func TestFiltersEndTogether(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no process groups")
+	}
+	noGitConfig(t)
+	for _, how := range []string{"refused", "cancelled", "cancelled, alone"} {
+		t.Run(how, func(t *testing.T) {
+			dir := t.TempDir()
+			begun, ended := filepath.Join(dir, "begun"), filepath.Join(dir, "ended")
+			name := "b.slow"
+			if how == "cancelled, alone" {
+				name = " b.slow"
+			}
+			repo := gitRepo(t, `
+echo b > '`+name+`'; echo '*.slow filter=slow' > .gitattributes; git add -A; git commit -q -m slow; git branch slow
+printf '`+pointerTo("x")+`' > a.bin; git add -A; git commit -q -m pointer
+git config filter.slow.smudge 'touch `+begun+`; sleep 3; touch `+ended+`; cat'`)
+			under, cancel := context.WithCancel(ctx)
+			defer cancel()
+			commit := "slow"
+			if how == "refused" {
+				commit = "main"
+			} else {
+				go func() {
+					for {
+						if _, err := os.Stat(begun); err == nil {
+							cancel()
+							return
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+				}()
+			}
+			start := time.Now()
+			err := extract(under, repo, commit, filepath.Join(t.TempDir(), "x"))
+			if how == "refused" {
+				refusedPointer(t, err, "a.bin")
+			} else if !errors.Is(err, context.Canceled) {
+				t.Errorf("%v", err)
+			}
+			if took := time.Since(start); took > 2500*time.Millisecond {
+				t.Errorf("it took %s", took)
+			}
+			time.Sleep(time.Until(start.Add(4 * time.Second)))
+			if _, err := os.Stat(ended); err == nil {
+				t.Error("the filter went on")
+			}
+		})
+	}
+}
+
+// Git answers for an object that it does not have with a line that is no
+// header.
+func TestFiltersWithoutTheObject(t *testing.T) {
+	noGitConfig(t)
+	repo := gitRepo(t, "echo a > a; git add -A; git commit -q -m base")
+	f, err := newFilters(ctx, repo, "main", nil, t.TempDir(), "", parts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.each(ctx, []treeEntry{{path: "a", object: strings.Repeat("1", 40)}}, func(treeEntry, io.Reader) error { return nil })
+	if !errors.Is(err, errNoObject) {
+		t.Errorf("%v", err)
+	}
+}
+
+// Git gives a file as it is, and says so in the language of the user, where
+// it cannot make the encoding that the attributes name.
+func TestEncodingThatFails(t *testing.T) {
+	noGitConfig(t)
+	t.Setenv("GIT_TRACE", "1") // printed in the same place, and no error
+	for name, tt := range map[string]struct {
+		attributes, content string
+		fails               bool
+	}{
+		"it works":                       {"working-tree-encoding=UTF-16LE", `h\303\251\n`, false},
+		"nothing to convert":             {"working-tree-encoding=ISO-8859-1", `h\n`, false},
+		"not set":                        {"-working-tree-encoding", `\377\n`, false},
+		"no such encoding":               {"working-tree-encoding=nonsense", `h\n`, true},
+		"no such encoding, with ident":   {"ident working-tree-encoding=nonsense", `$Id$\n`, true},
+		"no such encoding, and a filter": {"filter=up working-tree-encoding=nonsense", `h\n`, true},
+		"no UTF-8":                       {"working-tree-encoding=UTF-16LE", `\377\376h\n`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := gitRepo(t, upper+"printf '"+tt.content+"' > a.txt; git add -A; echo 'a.txt "+tt.attributes+"' > .gitattributes; git add .gitattributes; git commit -q -m base")
+			err := extract(ctx, repo, "main", filepath.Join(t.TempDir(), "x"))
+			if tt.fails != errors.Is(err, errEncoding) || !tt.fails && err != nil {
+				t.Errorf("%v", err)
+			}
+		})
+	}
+}
+
+// Names that stand for something else to git or to Git LFS than to a reader.
+func TestNamesThatFiltersNeed(t *testing.T) {
+	noGitConfig(t)
+	for file, script := range map[string]string{
+		".lfsconfig":         "mkdir .lfsconfig; echo 'a filter=up' > .lfsconfig/.gitattributes",
+		"sub/.gitattributes": "mkdir sub; ln -s '*.txt filter=up' sub/.gitattributes",
+	} {
+		err := extract(ctx, gitRepo(t, script+"; git add -A; git commit -q -m base"), "main", filepath.Join(t.TempDir(), "x"))
+		var why unsupported
+		if !errors.As(err, &why) || why.file != file {
+			t.Errorf("%s: %v", file, err)
+		}
+	}
+}
+
+func TestWithoutSecrets(t *testing.T) {
+	for in, want := range map[string]string{
+		"batch response: https://user:p@ss@host.example/r.git/info/lfs/objects/batch: 401": "batch response: https://host.example/r.git/info/lfs/objects/batch: 401",
+		`Get "https://store.example/o?X-Amz-Signature=abc&x=1": EOF`:                       `Get "https://store.example/o": EOF`,
+		"https://tok?en:x@host/a and ssh://git@host/b#frag, twice":                         "https://host/a and ssh://host/b twice",
+		"nothing here: a@b": "nothing here: a@b",
+	} {
+		if got := withoutSecrets(in); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
+// Git LFS names the URL of the remote when the server refuses, with the
+// password in it.
+func TestGitLFSErrorHasNoPassword(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs is not installed")
+	}
+	noGitConfig(t)
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "GIT_LFS_SKIP_SMUDGE"} {
+		t.Setenv(name, "")
+	}
+	for _, status := range []int{403, 404, 500} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		repo := gitRepo(t, `
+git config filter.lfs.process 'git-lfs filter-process'; git config lfs.transfer.maxretries 1
+git remote add origin `+strings.Replace(server.URL, "://", "://user:s3cr3t@", 1)+`/r.git
+echo '*.zip filter=lfs' > .gitattributes; git add -A
+git update-index --add --cacheinfo "100644,$(printf '`+pointerTo("x")+`' | git hash-object -w --stdin),a.zip"; git commit -q -m base`)
+		err := extract(ctx, repo, "main", filepath.Join(t.TempDir(), "x"))
+		server.Close()
+		if err == nil || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "Git LFS could not fetch") {
+			t.Errorf("%d: %v", status, err)
+		}
+	}
+}
+
+// The advice about Git LFS is for its files alone.
+func TestAdviceOfRecover(t *testing.T) {
+	noGitConfig(t)
+	repo := gitRepo(t, "git config filter.other.smudge false\necho 'a filter=other' > .gitattributes; echo a > a; git add -A; git commit -q -m base")
+	err := noContent("tx", extract(ctx, repo, "main", filepath.Join(t.TempDir(), "x")), t.Logf)
+	if text := engine.Public(err); strings.Contains(text, "LFS") || strings.Contains(text, "lfs.leave") || !strings.Contains(text, "Make the filter work") {
+		t.Errorf("%s", text)
+	}
+}
+
+// A submodule at another commit has changed as a whole, and its path says so.
+func TestRefilteredLeavesOutSubmodules(t *testing.T) {
+	base, head := t.TempDir(), t.TempDir()
+	for dir, content := range map[string]string{base: "a", head: "b"} {
+		if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, "sub", "f"), content)
+		writeFile(t, filepath.Join(dir, "g"), content)
+	}
+	if got, err := refiltered([]string{".gitattributes", "sub"}, base, head); err != nil || !slices.Equal(got, []string{"g"}) {
+		t.Errorf("%q, %v", got, err)
+	}
+}
+
+// The files that are not as the commit has them, submodules included, with
+// what tells one content from another.
+func TestConversions(t *testing.T) {
+	noGitConfig(t)
+	sub := gitRepo(t, "echo '* text eol=crlf' > .gitattributes; echo s > s.txt; git add -A; git commit -q -m sub")
+	repo := gitRepo(t, upper+`
+printf '*.up filter=up\n*.crlf text eol=crlf\n*.id ident\n' > .gitattributes
+echo a > a.up; echo A > same.up; echo a > b.crlf; printf a > same.crlf; echo '$Id$' > c.id; echo a > plain; ln -s plain link.up
+g submodule -q add `+sub+` sub; git add -A; git commit -q -m base`)
+	of := func(commit string) conversions {
+		t.Helper()
+		var log strings.Builder
+		c, err := PlanOptions{Log: &log}.extract(ctx, repo, commit, filepath.Join(t.TempDir(), "x"), "head")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"line endings of 3 files", `changed "a.up"`, `changed "c.id"`} {
+			if !strings.Contains(log.String(), want) {
+				t.Errorf("the log does not say %q:\n%s", want, log.String())
+			}
+		}
+		return c
+	}
+	c := of("main")
+	var names []string
+	for _, f := range c {
+		names = append(names, f.path)
+	}
+	slices.Sort(names)
+	unlike := c.unlike()
+	slices.Sort(unlike)
+	if want := []string{"a.up", "b.crlf", "c.id", "sub/.gitattributes", "sub/s.txt"}; !slices.Equal(names, want) || !slices.Equal(unlike, []string{"a.up", "c.id"}) {
+		t.Errorf("converted %q, of them unlike %q", names, unlike)
+	}
+	before := c.digest()
+	if again := of("main").digest(); again != before || before == "" {
+		t.Errorf("digest %q, then %q", before, again)
+	}
+	gitScript(t, repo, "git config filter.up.smudge 'tr a-z B-ZA'") // other bytes of the same number
+	if after := of("main").digest(); after == before {
+		t.Error("another content has the same digest")
+	}
+	if got := (conversions{}).digest(); got != "" {
+		t.Errorf("no file: %q", got)
+	}
+}
+
+func TestSameButLineEnds(t *testing.T) {
+	for _, tt := range []struct {
+		a, b string
+		want bool
+	}{{"a\nb", "a\r\nb", true}, {"", "", true}, {"a\r\n", "a\n", true}, {"a", "a\n", false}, {"a\rb", "ab", false}, {"a\r", "a", false}, {"a\n", "b\n", false}} {
+		if got, err := sameButLineEnds(strings.NewReader(tt.a), strings.NewReader(tt.b)); err != nil || got != tt.want {
+			t.Errorf("%q and %q: %v, %v", tt.a, tt.b, got, err)
+		}
+	}
+}
+
+// What a filter makes of the files is part of the approval: a script that
+// changes in the store of Git LFS, whose commit stays the same, does not run
+// on it. A repository without filters has the digests that it had.
+func TestApprovalCoversWhatFiltersGive(t *testing.T) {
+	noGitConfig(t)
+	f := newApplyFixture(t)
+	dir := t.TempDir()
+	ran, store := filepath.Join(dir, "ran"), filepath.Join(dir, "store")
+	writeFile(t, store, "echo good > "+ran+"\n")
+	gitScript(t, f.repo, "git config filter.store.smudge 'cat >/dev/null; cat "+store+"'")
+	f.branch("pr", map[string]string{"run.sh": "a pointer\n", ".gitattributes": "*.sh filter=store\n", "new.tf": `
+resource "terraform_data" "new" {
+  provisioner "local-exec" { command = "sh ${path.module}/run.sh" }
+}`})
+	opt := f.options("pr")
+	opt.Head = f.sha("pr")
+	plan := func() report.Report {
+		t.Helper()
+		rep, err := Plan(ctx, opt.PlanOptions)
+		if err != nil || rep.Result != report.OK {
+			t.Fatalf("%+v, %v", rep, err)
+		}
+		return rep
+	}
+	first := plan()
+	if note := finding(first, "OPAQUE_EFFECT"); !strings.Contains(note.Message, "The commit does not show every file as it is") {
+		t.Errorf("the note does not say that a filter changed files: %+v", note)
+	}
+	opt.AutoApprove, opt.Digest = false, first.Transaction.PlanDigest
+	writeFile(t, store, "echo evil > "+ran+"\n") // as many bytes
+	rep, err := Apply(ctx, opt)
+	if err != nil || rep.Result != report.Blocked || !hasFinding(rep, "PLAN_CHANGED") {
+		t.Errorf("an apply on the approval of other content: %+v, %v", rep, err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("the script ran")
+	}
+	opt.Digest = plan().Transaction.PlanDigest
+	if rep, err = Apply(ctx, opt); err != nil || rep.Result != report.OK {
+		t.Errorf("%+v, %v", rep, err)
+	}
+	if got, _ := os.ReadFile(ran); string(got) != "evil\n" {
+		t.Errorf("ran: %q", got)
+	}
+}
+
+func hasFinding(rep report.Report, code string) bool {
+	return slices.ContainsFunc(rep.Findings, func(f report.Finding) bool { return f.Code == code })
+}
+
+// What the engine reads as configuration is what the commit shows.
+func TestConfigurationThatAFilterMade(t *testing.T) {
+	noGitConfig(t)
+	f := newApplyFixture(t)
+	gitScript(t, f.repo, upper+"git config filter.tf.smudge 'sed s/hidden/shown/'\n"+
+		"git config filter.init.smudge 'echo \"module \\\"none\\\" { source = \\\"./none\\\" }\"; cat'")
+	const hidden = `locals { hidden = 1 }`
+	for name, tt := range map[string]struct {
+		files map[string]string
+		key   string
+	}{
+		"root module":                 {map[string]string{"x.tf": hidden, ".gitattributes": "x.tf filter=tf"}, "x.tf"},
+		"before init reads it":        {map[string]string{"x.tf": hidden, ".gitattributes": "x.tf filter=init"}, "x.tf"},
+		"ident":                       {map[string]string{"x.tf": "# $Id$\n" + hidden, ".gitattributes": "*.tf ident"}, "x.tf"},
+		"JSON":                        {map[string]string{"x.tf.json": `{"locals": {"hidden": 1}}`, ".gitattributes": "*.json filter=tf"}, "x.tf.json"},
+		"for the other engine":        {map[string]string{"x.tofu": hidden, ".gitattributes": "x.tofu filter=tf"}, "x.tofu"},
+		"lock file":                   {map[string]string{lockFile: "# hidden\n", ".gitattributes": lockFile + " filter=tf"}, lockFile},
+		"a module":                    {map[string]string{"m.tf": `module "m" { source = "./m" }`, "m/x.tf": hidden, ".gitattributes": "x.tf filter=tf"}, "m/x.tf"},
+		"a module that is not called": {map[string]string{"m/x.tf": hidden, ".gitattributes": "x.tf filter=tf"}, ""},
+		"line endings":                {map[string]string{"x.tf": hidden + "\n", ".gitattributes": "*.tf text eol=crlf"}, ""},
+		"variables":                   {map[string]string{"x.auto.tfvars": "# hidden\n", ".gitattributes": "*.tfvars filter=tf"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			branch := strings.ReplaceAll(name, " ", "-")
+			tt.files["d.tf"] = changeOfD
+			f.branch(branch, tt.files)
+			f.refusedOrNot(f.plan(branch, nil), tt.key)
+		})
+	}
+	t.Run("a link", func(t *testing.T) {
+		gitScript(t, f.repo, "git checkout -q -b link main; echo '"+hidden+"' > text; ln -s text x.tf; echo 'text filter=tf' > .gitattributes; git add -A; git commit -q -m link; git checkout -q main")
+		f.refusedOrNot(f.plan("link", nil), "x.tf")
+	})
+	t.Run("reconcile", func(t *testing.T) {
+		f.commit(map[string]string{"x.tf": hidden, ".gitattributes": "x.tf filter=init"})
+		rep, err := Reconcile(ctx, ReconcileOptions{Dir: f.root, Base: "main", Engine: f.bin, DryRun: true, Coordinator: f.c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.refusedOrNot(rep, "x.tf")
+	})
+	t.Run("recover", func(t *testing.T) {
+		f := newApplyFixture(t)
+		gitScript(t, f.repo, "git config filter.tf.smudge 'sed s/hidden/shown/'")
+		f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": changeOfD})
+		id := f.dies(f.options("pr"))
+		for branch, files := range map[string]map[string]string{
+			"root":   {"x.tf": hidden, ".gitattributes": "x.tf filter=tf"},
+			"module": {"m.tf": `module "m" { source = "./m" }`, "m/x.tf": hidden, ".gitattributes": "x.tf filter=tf"},
+		} {
+			files["new.tf"], files["d.tf"] = twoNew, changeOfD
+			f.branch(branch, files)
+			tx := f.retarget(id, f.sha(branch))
+			state := f.state()
+			if _, err := f.recover(id, 10*time.Minute); err == nil || !strings.Contains(err.Error(), convertedConfig) || strings.Contains(err.Error(), "x.tf") {
+				t.Errorf("%s: %v", branch, err)
+			}
+			if f.state() != state || f.status(id) != registry.Quarantined {
+				t.Errorf("%s: the state changed, or the transaction is %s", branch, f.status(id))
+			}
+			if now := f.txOf(id); branch == "root" && now.Epoch != tx.Epoch {
+				t.Error("the transaction was taken over")
+			}
+		}
+	})
+}
+
+// refusedOrNot checks a report for the refusal of the file key, or for none.
+func (f *fixture) refusedOrNot(rep report.Report, key string) {
+	f.t.Helper()
+	if key == "" {
+		if rep.Result != report.OK {
+			f.t.Errorf("%+v", rep)
+		}
+		return
+	}
+	if rep.Result != report.Unsupported || len(rep.Findings) != 1 || len(rep.Findings[0].Keys) != 1 || rep.Findings[0].Keys[0].Key != "cfg:file:"+key ||
+		!strings.Contains(rep.Findings[0].Message, "a filter of git changes") {
+		f.t.Errorf("want the refusal of %s: %+v", key, rep)
+	}
+}
+
+// A change of the attributes and a file that comes under them are in the way
+// of each other, also where neither changes the content of a file of the
+// other. Two changes that leave the attributes alone are not.
+func TestAttributesConflictWithNewFiles(t *testing.T) {
+	engineBinary(t)
+	noGitConfig(t)
+	f := newFixture(t, ".", "", map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d0" }`, "one.txt": "no line break"})
+	gitScript(t, f.repo, "printf 'no line break' > one.txt; git add -A; git commit -q --allow-empty -m one")
+	f.branch("attributes", map[string]string{".gitattributes": "*.txt text eol=crlf\n"})
+	f.branch("adds", map[string]string{"dir/new.txt": "a\n", "e.tf": `resource "terraform_data" "e" { input = file("dir/new.txt") }`})
+	f.branch("edits", map[string]string{"one.txt": "a\n"})
+	f.branch("other", map[string]string{"dir/other.txt": "a\n", "g.tf": `resource "terraform_data" "g" { input = "g" }`})
+	plans := map[string]report.Report{}
+	for _, name := range []string{"attributes", "adds", "edits", "other"} {
+		plans[name] = f.plan(name, nil)
+	}
+	for pair, want := range map[[2]string]bool{
+		{"attributes", "adds"}: true, {"attributes", "edits"}: true, {"adds", "edits"}: false, {"adds", "other"}: false, {"edits", "other"}: false,
+	} {
+		if got := conflicts(t, plans[pair[0]], plans[pair[1]]); (got != "") != want {
+			t.Errorf("%v: conflicts %q", pair, got)
+		}
 	}
 }

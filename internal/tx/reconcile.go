@@ -180,7 +180,8 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	}
 	defer removeWorkspace(tmp, logf)
 	checkout := filepath.Join(tmp, "base")
-	if refused, err := refuse(&rep, plan.extract(ctx, repo, rep.BaseSHA, checkout, "the base branch"), logf); refused || err != nil {
+	files, err := plan.extract(ctx, repo, rep.BaseSHA, checkout, "the base branch")
+	if refused, err := refuse(&rep, err, logf); refused || err != nil {
 		return rep, err
 	}
 	root := filepath.Join(checkout, rootDir)
@@ -202,6 +203,9 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 		return rep, nil
 	} else if err != nil {
+		return rep, err
+	}
+	if refused, err := refuse(&rep, files.configuration(checkout, rootDir), logf); refused || err != nil {
 		return rep, err
 	}
 	// Before the state is read, as for a plan: the work tree has the backend
@@ -253,6 +257,9 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		feature = unsupported{file: file, what: pointerRead}
 		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 		return rep, nil
+	}
+	if refused, err := refuse(&rep, files.configuration(checkout, modules(cfg)...), logf); refused || err != nil {
+		return rep, err
 	}
 	logf("planning the base branch with refresh")
 	full, err := planAndShow(ctx, priv, filepath.Join(tmp, "full.plan"), engine.PlanOptions{Refresh: true})

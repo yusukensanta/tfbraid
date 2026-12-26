@@ -61,7 +61,7 @@ echo 'resource "terraform_data" "a" { input = "1" }' > a.tf
 			t.Errorf("%v with the setting in the change only: %+v", args, r)
 		}
 	}
-	cmd := exec.Command("sh", "-ec", "git checkout -q main\n"+setting+"git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m setting")
+	cmd := exec.Command("sh", "-ec", "git checkout -q main\n"+setting+"echo 'resource \"terraform_data\" \"b\" { input = \"1\" }' > b.tf; git add -A && git -c user.name=t -c user.email=t@example.invalid commit -q -m setting")
 	cmd.Dir = repo
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -73,7 +73,8 @@ echo 'resource "terraform_data" "a" { input = "1" }' > a.tf
 	if applied.Result != "ok" {
 		t.Errorf("apply: %+v", applied)
 	}
-	for _, args := range [][]string{reconcile, {"rollback", applied.Transaction.ID}} {
+	// The base branch wants something that is not applied: the repair plans it.
+	for _, args := range [][]string{reconcile, {"rollback", applied.Transaction.ID}, {"reconcile", "-apply", "-auto-approve"}} {
 		if r := tfbraid(args...); r.Result == "unsupported" {
 			t.Errorf("%v: %+v", args, r)
 		}

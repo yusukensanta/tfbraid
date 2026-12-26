@@ -596,6 +596,18 @@ func Footprint(in Input) (Result, error) {
 		slices.Sort(res.Opaque)
 		res.Opaque = slices.Compact(res.Opaque)
 	}
+	// A change of .gitattributes above a changed file changes what a checkout
+	// has there, and neither change names the files of the other. A change that
+	// claims nothing has nothing that another one could spoil, and the claim on
+	// every file covers these.
+	if _, every := claims[claimID{footprint.File(""), footprint.Write}]; len(claims) > 0 && !every {
+		for _, file := range attributeFiles(in.ChangedFiles) {
+			id := claimID{footprint.File(file), footprint.Read}
+			if _, ok := claims[id]; !ok {
+				claims[id] = footprint.Claim{Key: id.key, Mode: id.mode, Reason: "attributes of a changed file"}
+			}
+		}
+	}
 	res.Claims = claims.sorted()
 	return res, nil
 }
@@ -679,6 +691,21 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 		add(footprint.File(file), "file changed")
 	}
 	return out
+}
+
+// attributeFiles returns the files that git takes the attributes of the given
+// files from, there or not: .gitattributes in each directory above.
+func attributeFiles(files []string) []string {
+	names := map[string]bool{}
+	for _, file := range files {
+		for dir := path.Dir(file); ; dir = path.Dir(dir) {
+			names[path.Join(dir, ".gitattributes")] = true
+			if dir == "." {
+				break
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 
 // Stale returns the addresses which show that the plans without refresh were

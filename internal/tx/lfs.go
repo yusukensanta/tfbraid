@@ -29,7 +29,7 @@ const pointerLeft = "a file that Git LFS keeps and whose content is not there, o
 // pointerFix is what helps against that, for a plan.
 const pointerFix = "There are two ways out. Set up Git LFS where tfbraid runs: git lfs install, no setting that leaves content out " +
 	"(GIT_LFS_SKIP_SMUDGE, --skip, lfs.fetchexclude), and the file named in .gitattributes. " +
-	"Or, if neither the configuration nor a provider reads the file, name its directory in lfs.leave of " + config.Path + " on the base branch."
+	"Or, if neither the configuration nor a provider reads the file, name it or its directory in lfs.leave of " + config.Path + " on the base branch."
 
 // pointerRead is what is wrong with one that the configuration reads.
 const pointerRead = "a file that Git LFS keeps, that the configuration reads, and of which only the pointer is there, " +

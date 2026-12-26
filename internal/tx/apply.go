@@ -197,12 +197,12 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		rep.Result = report.Blocked
 		if len(p.found.Opaque) > 0 {
 			// This report is the plan that an approval is asked for now.
-			rep.Findings = append(rep.Findings, opaqueNote(p.found.Opaque))
+			rep.Findings = append(rep.Findings, opaqueNote(p.found.Opaque, p.unlike))
 		}
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}},
 			Message: "The plan is not the one that was approved: what it writes, what it moves to another address, the content of its commit, " +
-				"or what init fetched for it is not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +
+				"what the filters of git made of its files, or what init fetched for it is not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +
 				"Nothing was reserved or applied. Review this plan, and approve its commit and its digest together.",
 		})
 		return rep, false, nil
