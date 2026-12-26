@@ -1303,6 +1303,9 @@ the last resource of a provider. What to know:
   `reconcile -apply`, which then finds nothing to destroy. If you know that it
   is gone, take it out with `state rm` while no apply runs, or merge the
   provider block with its settings, and reconcile takes it out.
+  Where the resource does exist, `reconcile -apply` destroys it with the
+  provider as it is, without settings: approve that only if the provider needs
+  none or has them from the environment of the job, as the finding says.
 - **Another source for a provider**, such as a fork: the state names the old
   source at each resource until an apply writes that resource. `state
   replace-provider` changes all of them at once. It writes the state outside of

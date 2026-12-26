@@ -484,6 +484,9 @@ func TestProviderThatLosesItsBlock(t *testing.T) {
 		if codes(rep) != "CONFIG_DRIFT stub_object.p" || rep.Reconciliation.Drifted != 0 || !f.hasP() {
 			t.Errorf("%+v %+v", rep, rep.Findings)
 		}
+		if !strings.Contains(finding(rep, "CONFIG_DRIFT").Message, "asked without settings") {
+			t.Errorf("whoever approves the repair is not told: %s", finding(rep, "CONFIG_DRIFT").Message)
+		}
 		// If it is really gone, no apply takes it out of the state either: a
 		// person does, or puts the settings back, and then it is believed.
 		apply := ReconcileOptions{Engine: f.bin, Apply: true, AutoApprove: true}

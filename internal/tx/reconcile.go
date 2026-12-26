@@ -461,11 +461,20 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			"with \"tfbraid reconcile -apply\".",
 		NextActions: []report.Action{{Action: "repair_config"}, applyBase},
 	}
+	// Whoever approves the repair has to know with what it would destroy.
+	withoutSettings := configDrift
+	withoutSettings.Message = "The configuration of the base branch does not have these resources, and it has no settings for their provider either. " +
+		"The state has them; whether they exist was asked without settings, and nothing says where the provider looked. " +
+		"\"tfbraid reconcile -apply\" would destroy what it finds that way, which can be another object of the same name in another region or account. " +
+		"Unless the provider takes its settings from the environment, or needs none, put its provider block back into the base branch first."
+	isUnread := func(a string) bool { return slices.Contains(unread, a) }
+	isRead := func(a string) bool { return !isUnread(a) }
 	nowApplied := report.Finding{
 		Code:    "CONFIG_DRIFT",
 		Message: "The real resources were not as the configuration of the base branch wants them here. They are now: the base branch was applied to them.",
 	}
-	rep.Findings = slices.Concat(byCause(configDrift, left, causes), byCause(nowApplied, applied, causes), byCause(stateDrift, drifted, causes))
+	rep.Findings = slices.Concat(byCause(configDrift, filter(left, isRead), causes), byCause(withoutSettings, filter(left, isUnread), causes),
+		byCause(nowApplied, applied, causes), byCause(stateDrift, drifted, causes))
 	if len(skipped) > 0 {
 		rep.Findings = append(rep.Findings, notSettled(skipped))
 	}
@@ -683,7 +692,8 @@ func planDifferences(plan *tfjson.Plan) differences {
 
 // unread corrects d for the objects that the configuration does not have and
 // that the engine read without settings (notBelieved): that one was not found,
-// or is another, says nothing about the object, and must not reach the state. That the configuration does not have them is certain, whatever
+// or is another, says nothing about the object, and must not reach the state.
+// That the configuration does not have them is certain, whatever
 // was read. A plan does not even list one that it did not find, so the
 // addresses are those of the state.
 func (d differences) unread(addresses []string) {

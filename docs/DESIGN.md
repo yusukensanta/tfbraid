@@ -2953,7 +2953,9 @@ and head, of a retry, a rollback, a repair, recover, and reconcile.
     region itself. An update in place with settings that are gone is not
     refused. And where the block is gone from the base branch already while
     `required_providers` has the provider, `reconcile -apply` destroys what it
-    finds without settings, on the approval of its digest.
+    finds without settings, on the approval of its digest. It is not refused,
+    because a provider that needs no settings, or has them from the
+    environment, looks the same; the finding says it to whoever approves.
 - *Reconcile* does not believe what a provider without settings says of an
   object that the configuration does not have, whether or not the provider is
   in the lock file: the state keeps the object, and it is no drift. The

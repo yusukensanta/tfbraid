@@ -487,7 +487,8 @@ func readAgain(snap, theirs, ours *file) []string {
 // apply, and with the data source instances that the transaction read again
 // (see readAgain). Everything else, outputs included, stays as in theirs. The
 // provider that a resource names is that of ours where an instance of it is
-// (takeProvider). The serial is one higher, so that a push fails if the shared state moves again.
+// (takeProvider). The serial is one higher, so that a push fails if the shared
+// state moves again.
 //
 // snapshot is the shared state that the transaction started from. If a written
 // instance to replace differs from it, someone else wrote what was reserved,
