@@ -1409,6 +1409,7 @@ func refusedFile(id string, err error) []report.Finding {
 	f := why.finding()
 	f.NextActions = []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-show", id}}}
 	return []report.Finding{f}
+}
 
 func keeps(keep map[string]string, address string) bool { _, ok := keep[address]; return ok }
 
