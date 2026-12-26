@@ -17,7 +17,7 @@ the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/
 |---|---|---|
 | [v0.1.0](#v010-first-release) | plan, apply, land, and recover changes in parallel; conflicts by address, symbol, and file | in v0.1.0 |
 | [v0.2.0](#v020-conflicts-on-real-resources) | rely on conflicts being found on real objects, such as two rules of one security group | built for AWS; in v0.1.0 |
-| [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0, the rates in v0.2.0; strict mode is built and not released |
+| [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0, the rates in v0.2.0, strict mode in v0.3.0 |
 | [v0.4.0](#v040-rollback) | roll a transaction back | in v0.1.0 |
 | [v0.5.0](#v050-workflow-and-configuration) | configure by file, apply on merge, approve in the pull request; start faster | the config file is in v0.1.0, the faster start of the action in v0.2.0, the rest is planned |
 | [v0.6.0](#v060-more-clouds-and-coordinators) | use GCP and Azure, and a coordinator in GCS, Azure Blob, or Postgres | planned |
@@ -34,7 +34,8 @@ the release v0.1.0 carries much of v0.2.0 to v0.5.0 below as well
 ([notes](docs/releases/v0.1.0.md)). The versions stay as the order in which the
 parts were planned, and as the list of what each part still lacks. So a release
 can carry parts of several of them: what is in one is in its notes, such as
-those of [v0.2.0](docs/releases/v0.2.0.md).
+those of [v0.2.0](docs/releases/v0.2.0.md) and
+[v0.3.0](docs/releases/v0.3.0.md).
 
 Built:
 - [x] Footprints from plan differences and configuration symbols; whole-state
@@ -167,9 +168,11 @@ Less to set up and less to wait for in CI.
 - [ ] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36))
 - [x] Action: download the release binary instead of building
       ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
-- [ ] Cache the plan of the base branch ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
+- Not planned: a cache of the plan of the base branch. Measured, it would save
+  1 to 3 seconds of about 20, and a hit could be wrong without a sign
+  ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
 - [x] A command that prints the whole record of one transaction, `tfbraid show`
-- [ ] Per-agent audit trail: the transactions of one actor
+- [x] Per-agent audit trail: the transactions of one actor
       ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
 - [ ] The engine as another user, or in a sandbox of its own, so that the
       code of a change cannot read what its job holds
@@ -178,7 +181,7 @@ Less to set up and less to wait for in CI.
 - [x] A coordinator per workspace when it is derived ([#59](https://github.com/yusukensanta/tfbraid/issues/59))
 - [x] Remember the inputs of a transaction; name them in the config file and the action
       ([#60](https://github.com/yusukensanta/tfbraid/issues/60))
-- [ ] Checkouts: apply the filters of git and fetch Git LFS files ([#61](https://github.com/yusukensanta/tfbraid/issues/61))
+- [x] Checkouts: apply the filters of git and fetch Git LFS files ([#61](https://github.com/yusukensanta/tfbraid/issues/61))
 - [x] Action: take the engine from the config file ([#63](https://github.com/yusukensanta/tfbraid/issues/63))
 
 ## v0.6.0: More clouds and coordinators
