@@ -865,7 +865,8 @@ func lossOf(id string, records []coord.Write, accepted []string, rebound ...stri
 
 // madeAgain returns the addresses at which the plan of a rollback creates an
 // object because the provider of before does not find the one that the state
-// has (discover.Write.Again). Undoing the change of the provider loses what the
+// has (discover.Write.Again). Undoing the change of the provider, or of its
+// settings, loses what the
 // state has there, and no record of the transaction says so.
 func madeAgain(writes []discover.Write) []string {
 	var out []string
@@ -893,7 +894,7 @@ func notReversible(id string, irreversible, lossy []string) []report.Finding {
 			Code: "NOT_REVERSIBLE", Blocking: true, Addresses: lossy, NextActions: []report.Action{{Action: "ask_human"}},
 			Message: "Undoing what transaction " + id + " did to these resources loses something: an object that is created again " +
 				"is empty and has a new identity, and one that is deleted takes its data along. " +
-				"Where the transaction gave a resource another provider, the old one may not find what the state has now, and the object of before is in no state: " +
+				"Where the transaction gave a resource another provider, or its provider other settings, the one of before may not find what the state has now, and the object of before is in no state: " +
 				"the rollback does not find it either, and creates another. " +
 				"To accept that, name each of them with -accept-loss <address>.",
 		})

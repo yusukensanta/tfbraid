@@ -218,3 +218,10 @@ func (opt RecoverOptions) inputs(ctx context.Context, logf func(string, ...any))
 	}
 	return findInputs(ctx, opt.Dir, paths)
 }
+
+// otherInputs reports whether this run has other inputs than the transaction
+// recorded: the content of those that it was applied with is then not here.
+func (opt RecoverOptions) otherInputs(tx registry.Tx) bool {
+	quiet := func(string, ...any) {}
+	return !slices.Equal(inputPaths(rememberedInputs(opt.Inputs, opt.DefaultInputs, tx, quiet)), tx.Inputs)
+}

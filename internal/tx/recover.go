@@ -1089,8 +1089,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// a plan moved is known again (settledByState).
 	var digests, objects map[string]string
 	// The entries that reading again found no object for, although nothing was
-	// begun there: the state names another provider than the change, which can
-	// have looked in another region. They stay (elsewhere), unless the object
+	// begun there: the change gives them another provider than the state names,
+	// or that one other settings, and it can have looked in another region.
+	// They stay (elsewhere), unless the object
 	// that the change created is found below.
 	keep := map[string]string{}
 	if kept == nil {
@@ -1112,8 +1113,13 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			return rep, err
 		}
 		left := slices.Collect(maps.Values(moved))
-		if keep, err = opt.elsewhere(ctx, head, filepath.Join(tmp, "providers.plan"), snapshot, key, events, moved,
-			filter(touched, func(a string) bool { return !slices.Contains(stillThere, a) && !slices.Contains(left, a) }), tofu, logf); err != nil {
+		earlier := applications{
+			plan: plan, c: c, engine: opt.Engine, dir: opt.Dir, repo: repo, rootDir: rootDir, tmp: tmp, tofu: tofu,
+			inputs: inputs, otherInputs: opt.otherInputs(tx), tx: tx, events: events, applied: tree, others: []selection{used},
+		}
+		now := discover.Side{Config: cfg, Checkout: checkout, Root: rootDir}
+		if keep, err = earlier.elsewhere(ctx, head, now, filepath.Join(tmp, "providers.plan"), snapshot, key, moved,
+			filter(touched, func(a string) bool { return !slices.Contains(stillThere, a) && !slices.Contains(left, a) })); err != nil {
 			return rep, err
 		}
 		for _, a := range touched {
@@ -1122,7 +1128,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 				// It is there, or it is the address that a moved object left.
 			case keeps(keep, a):
 				logf("%s: reading again found no object, and the log has no sign that the change began there. The change gives it another provider "+
-					"than the state names, or it is not known which one: its entry stays in the state, for the provider that the state names may still have the object", a)
+					"than the state names, or that provider other settings, or it is not known whether it does: its entry stays in the state, for the object may be where the provider looked before", a)
 			case came:
 				logf("%s: reading again found no object, and its entry, %s, goes out of the state", a, from)
 			default:
@@ -1266,7 +1272,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	for _, a := range slices.Sorted(maps.Keys(keep)) {
 		if slices.Contains(after, a) && !slices.Contains(doubt, a) {
 			delete(keep, a)
-			logf("%s: the object that the change created takes the place of the entry in the state; the provider that the state named may still have the old one", a)
+			logf("%s: the object that the change created takes the place of the entry in the state; the old one may still be where the provider looked before", a)
 		}
 	}
 	asFound := heldBack(doubt, inState, after, digests)
@@ -1426,14 +1432,17 @@ func keeps(keep map[string]string, address string) bool { _, ok := keep[address]
 // object is gone, with the digest of what the state has there: reading again
 // found none (gone), the last attempt had not begun there, and the
 // configuration of the change has another provider for the resource than the
-// state names. That one can look in another region or account, so the entry is
-// all that is known of an object that may be alive (DESIGN.md 13.7, "Recover").
+// state names, or gives that one other settings than a configuration that the
+// object can have been made with. The provider can then have looked in another
+// region or account, so the entry is all that is known of an object that may be
+// alive (DESIGN.md 13.7, "Recover" and "The settings of the provider").
 //
-// Where the change cannot be planned, or its plan does not say which provider
-// a module inherits, the entry counts as such a one: an entry too many is
-// found by the next plan, and one that is lost by nobody.
-func (opt RecoverOptions) elsewhere(ctx context.Context, head *engine.Dir, file string, snapshot, key []byte, events []coord.Event, moved map[string]string, gone []string, tofu bool, logf func(string, ...any)) (map[string]string, error) {
-	own, _ := lastAttempt(events)
+// Where the change cannot be planned, its plan does not say which provider a
+// module inherits, or nothing says what the settings were, the entry counts as
+// such a one: an entry too many is found by the next plan, and one that is lost
+// by nobody.
+func (from applications) elsewhere(ctx context.Context, head *engine.Dir, now discover.Side, file string, snapshot, key []byte, moved map[string]string, gone []string) (map[string]string, error) {
+	own, _ := lastAttempt(from.events)
 	gone = filter(gone, func(a string) bool {
 		return !slices.ContainsFunc(own, func(e coord.Event) bool { return e.Address == a && strings.HasPrefix(e.Type, "apply_") })
 	})
@@ -1446,19 +1455,32 @@ func (opt RecoverOptions) elsewhere(ctx context.Context, head *engine.Dir, file 
 	}
 	plan, planErr := planAndShow(ctx, head, file, engine.PlanOptions{})
 	if planErr != nil {
-		logf("warning: could not plan the change to learn which providers it uses: %v", planErr)
+		from.plan.logf("warning: could not plan the change to learn which providers it uses: %v", planErr)
 	}
-	var out []string
+	var out, same []string // same: the provider that the state names
 	for _, a := range gone {
 		other := planErr != nil
 		if !other {
-			if other, err = otherProvider(plan, a, made[cmpOr(moved[a], a)], tofu); err != nil {
+			if other, err = otherProvider(plan, a, made[cmpOr(moved[a], a)], from.tofu); err != nil {
 				return nil, err
 			}
 		}
 		if other {
 			out = append(out, a)
+		} else {
+			same = append(same, a)
 		}
+	}
+	if len(same) > 0 {
+		before, all, err := from.sides(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, filter(same, func(a string) bool {
+			return !all || slices.ContainsFunc(before, func(s discover.Side) bool {
+				return !sameSettings(s, now, made[cmpOr(moved[a], a)], from.tofu)
+			})
+		})...)
 	}
 	return state.Digests(snapshot, key, out)
 }
@@ -1468,8 +1490,9 @@ func keptEntries(addresses []string) report.Finding {
 	return report.Finding{
 		Code: "DRIFT_IN_RANGE", Addresses: addresses,
 		Message: "Reading these resources again found no object, and the log has no sign that the change began there. The change gives them another " +
-			"provider configuration than the state names, such as another alias, or tfbraid could not tell which one it gives them. " +
-			"So the provider that the state names may still have the objects, and the state keeps its entries. " +
+			"provider configuration than the state names, such as another alias, or that one other settings, such as another region or account, " +
+			"or tfbraid could not tell whether it does. " +
+			"So the objects may still be where the provider looked before, and the state keeps its entries. " +
 			"Where the change is applied later, what it creates takes the place of such an entry.",
 	}
 }

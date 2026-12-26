@@ -72,6 +72,8 @@ type Module struct {
 	// provider blocks, by local name and alias, and whether they have for_each.
 	Required map[string]string
 	Blocks   map[string]bool
+	// Settings has what the provider blocks say, under the names of Blocks.
+	Settings map[string]*Symbol
 	// Other holds a digest for each other type of block, such as "moved".
 	Other map[string]string
 	// RemovedProvisioner reports a removed block with a provisioner, which runs
@@ -189,7 +191,7 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Module{Dir: dir, Symbols: map[string]*Symbol{}, Other: map[string]string{}, Required: map[string]string{}, Blocks: map[string]bool{}}
+	m := &Module{Dir: dir, Symbols: map[string]*Symbol{}, Other: map[string]string{}, Required: map[string]string{}, Blocks: map[string]bool{}, Settings: map[string]*Symbol{}}
 	l := newLoader(m, root)
 	for _, name := range names {
 		if strings.HasSuffix(name, ".json") {
@@ -463,6 +465,7 @@ func (l *loader) block(b *hclsyntax.Block) {
 				}
 			}
 			l.m.Blocks[ref] = l.m.Blocks[ref] || b.Body.Attributes["for_each"] != nil
+			l.settings(ref, b)
 		}
 		if b.Type == "removed" && hasBlock(b, "provisioner") {
 			l.m.RemovedProvisioner = true

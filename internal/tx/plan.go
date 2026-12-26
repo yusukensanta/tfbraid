@@ -685,6 +685,15 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, nil
 	}
 
+	var resettled []string // what was read with other settings of its provider
+	if !sides[0].missing {
+		side := func(s *side, cfg discover.Config) discover.Side {
+			return discover.Side{Config: cfg, Checkout: s.checkout, Root: rootDir}
+		}
+		if resettled, err = withOtherSettings(&found, side(sides[0], in.BaseConfig), side(sides[1], in.HeadConfig), state, read, tofu); err != nil {
+			return p, err
+		}
+	}
 	for _, w := range found.Writes {
 		rep.Writes = append(rep.Writes, report.Write{
 			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(p.policy, w),
@@ -709,7 +718,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		rep.Findings = append(rep.Findings, opaqueNote(found.Opaque, p.unlike))
 	}
 	elsewhere := filter(read, func(a string) bool { return slices.Contains(found.Rebound, a) })
-	if outside := filter(read, func(a string) bool { return !slices.Contains(elsewhere, a) }); len(outside) > 0 {
+	if resettled = filter(resettled, func(a string) bool { return !slices.Contains(elsewhere, a) }); len(resettled) > 0 {
+		rep.Findings = append(rep.Findings, readWithOtherSettings(resettled))
+	}
+	if outside := filter(read, func(a string) bool { return !slices.Contains(elsewhere, a) && !slices.Contains(resettled, a) }); len(outside) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "DRIFT_IN_RANGE", Addresses: outside,

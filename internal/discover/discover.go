@@ -61,8 +61,10 @@ type Write struct {
 	// plan moves it to Address before it changes it (Result.Moves).
 	Previous string
 	// Again: the state has an object at the address, and the change gives the
-	// resource another provider, which did not find it. The write creates
-	// another, and the old one stays where it is.
+	// resource another provider, or its provider other settings, which did not
+	// find it. The write creates another, and the old one stays where it is.
+	// Footprint sets it for another provider; for other settings whoever has
+	// the checkouts does (Side).
 	Again bool
 }
 

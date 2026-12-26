@@ -1207,6 +1207,25 @@ region or account, where the object need not be. So tfbraid looks itself.
   v0.2.8 and v0.3.0 were seen to obey these. The cost is that a change of such a
   map waits for every change in the module, and the other way round.
 - *What a commit takes* is in 13.7, "The name of the provider".
+- *Other settings of the same provider*, such as another region in its block, are
+  not another provider, and the state does not name them. A change of a
+  `provider` block holds the whole state and reads every resource with the new
+  settings. Where they do not find an object, the plan creates it, as that of the
+  engine alone would, and the old object stays where it is, in no state. So the
+  settings of base and head are compared (13.7, "The settings of the provider"),
+  and where they differ, the note `DRIFT_IN_RANGE` says so in words of its own,
+  and such a creation is `lossy` (13.8). Only a difference that the two
+  configurations show counts here. Where they do not say all of the settings, an
+  object that is not found is taken for deleted, as anywhere else in a plan: the
+  plan shows the creation, and a person approves it.
+  - An object that the change drops as well, and that the new settings do not
+    find, is not destroyed. The state keeps its entry, and the note names it.
+  - Limit: where only something differs that the block reads, such as a local,
+    the block itself does not. The change then does not hold the whole state, and
+    nothing is read but what it changes otherwise. A resource that it does not
+    change keeps its entry and is named nowhere. When the change is merged,
+    reconcile reads that resource with the new settings, and takes an entry out
+    whose object they do not find (13.9).
 
 ### 13.2 Transaction model
 
@@ -3557,7 +3576,8 @@ log COMMITTED
       is told both, and nothing else while one is left out. Its own state
       then has each object under the new address, as reading again found it,
       or under neither if the object is gone. An entry that stays because
-      another provider did not find the object ("Recover", above) stays under
+      another provider, or the same one with other settings, did not find the
+      object ("Recover", below) stays under
       the old address.
     - It commits both addresses, with what it read and imported: the object
       under the new address, nothing under the old one. That holds for a
@@ -4145,14 +4165,13 @@ the object that the state has there still exists: there it writes nothing
 ("The state decides first", below). Nor does it write where reading again
 finds no object, the journal of the last attempt has no event there, and the
 change gives the resource another provider than the state names, such as another
-alias: that one can look in another region, and the entry is all that is known
+alias, or gives that provider other settings ("The settings of the provider",
+below): it can then look in another region, and the entry is all that is known
 of an object that may be alive. It stays, and a note `DRIFT_IN_RANGE` names the
 address, unless recover finds and imports the object that the change created:
 that one is committed in its place, and the log says so. A provider that a
 module takes from above without the plan saying from where counts as another,
-and so does every one where the change cannot be planned. Not covered: a change
-of the settings inside a `provider` block, such as its region, under the same
-alias ([#143](https://github.com/yusukensanta/tfbraid/issues/143)). The state does not name them, and the entry goes. A creation without a
+and so does every one where the change cannot be planned. A creation without a
 recorded end that recover cannot settle, a planned creation without any event in a journal that is not
 known to be complete, or an import that the provider refuses, is IN_DOUBT: the
 transaction stays QUARANTINED and a person decides. Otherwise it becomes
@@ -4178,6 +4197,55 @@ provider made up (`name_prefix`), the ID in the journal is tried in its place.
 That ID is the provider's own name for the object that was created, so it
 cannot lead to another object of the type; for a type that is imported by
 something else the import fails, and the object is IN_DOUBT.
+
+**The settings of the provider.** A state names the provider of an object, by
+source, module, and alias, and none of its settings. So where the provider is
+the same and an object is not found, recover asks whether the provider looked
+where it looked before. It compares what the configuration that was applied says
+about the settings with what every configuration says that the object can have
+been made with, as far as the log knows them: the base commit of each attempt of
+the transaction, what each attempt applied, and for a rollback the same of the
+transaction that it takes back. The last two matter where base and head are
+alike: a retry after the merge or after the change of the provider was dropped
+again, and the rollback of a change that was not merged, which applies the base
+branch as it is.
+- *What is compared.* The block that the state names, which for a resource in a
+  module is the one that the module gets its provider from. Of the block, every
+  argument and nested block but `alias` and `version`, as text without comments
+  and layout. Of what it reads, the definitions, through every step: locals;
+  variables with their defaults and the arguments of the module calls that set
+  them; the outputs of modules; what a call has for `each` and `count`. Of a
+  file that it reads, the content. Where a variable of the root module is read,
+  each file of values in the directory of the root module (`*.tfvars` and its
+  JSON form), as a whole.
+- *What counts as other settings.* Any difference in that. Which argument says
+  where a provider looks is not known for every provider, so `default_tags`
+  counts like `region`. A block that is new, or gone, counts; an empty one is
+  like none. The version of a provider is not another place: not in
+  `required_providers`, not in the lock file, and not in the block.
+- *What cannot be told* counts as other settings: a value from a resource, a
+  data source, or an ephemeral resource, which is in no configuration; a path
+  that needs an evaluation, a directory, or a file that is not there; a file in
+  JSON syntax in a module on the way; two local names of a module for one source;
+  an earlier configuration of which the log does not have the commits, or that
+  cannot be checked out or initialized; and a run of recover with other inputs
+  than the transaction recorded.
+- *What follows.* The entry stays, as for another provider. An entry too many is
+  read again by the next plan or by reconcile. One that is taken out while its
+  object is alive is missed by nobody. An object that recover finds and imports
+  for the change takes the place of the entry here, too.
+- *The cost.* The earlier configurations are checked out and initialized in
+  workspaces of their own, without a state, and nothing is planned there. That
+  is done only if an object was not found that the change had not begun with and
+  whose provider is the same.
+- *Limits.* What is in no configuration cannot be compared, and nothing says that
+  it differs: the credentials and the environment of the job (`AWS_PROFILE`,
+  `AWS_REGION`, `TF_VAR_...`), a file outside the repository that a provider
+  reads by itself, the content of an input (`-input`), of which the log has the
+  path alone, and a file that a template reads in turn. A recover with the
+  credentials of another account takes out what that account does not have. Nor
+  is a difference seen that is not of the transaction: other settings that the
+  base branch had before its base commit, as after a merge without an apply.
 
 **The last attempt.** The journal of a retried transaction has the events of
 every attempt, and only the last attempt is the one that died. Recover reads
@@ -4682,8 +4750,9 @@ What this relies on, and where it ends:
   not find. With other credentials or another region than the apply had,
   recover is told that it is gone, takes it out of the state, and the retry
   creates it again; the natural key is what stops a second one. It is not
-  taken out where the change gives the resource another provider and had not
-  begun there ("Recover", above). The same
+  taken out where the change gives the resource another provider, or its
+  provider other settings, and had not begun there ("Recover" and "The settings
+  of the provider", above). The same
   holds for an object that the transaction was to update, and for a retry
   that plans without any recover.
 - The digest of a retry is of the state as the retry found it, and what was
@@ -4952,7 +5021,9 @@ provider gave the state another object, which the old one does not find. The
 plan of the rollback shows it, and the rollback is refused with NOT_REVERSIBLE
 until the address is accepted (`-accept-loss`). Afterwards it is in
 NOT_RESTORED. `compared` is false for a transaction without records: there is
-nothing to compare with.
+nothing to compare with. Where X gave a provider other settings, a creation at
+an object that they did not find is `lossy` as well, and so is one that the
+rollback makes where the settings of before do not find what X created.
 
 **Taking over.** If X is COMMITTED or PARTIAL, it still holds its reservation.
 The rollback then reserves its own footprint together with all claims of X, in

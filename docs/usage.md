@@ -918,7 +918,7 @@ provider.
 | 3, `PLAN_CHANGED`, no transaction in the report | an apply with `-digest` whose `-head` is not the ID of a commit: a branch or another name, a short ID, a tag whose name looks like an ID, or the ID of an annotated tag. Nothing was planned | pass the commit of the approved plan as `-head`: `head_sha` of its report, in the comment beside the digest |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state. The finding lists the resources at which the engine reported the failure; why it failed is in the log of the run (standard error), never in the report or the comment | read the log, fix the pull request, and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
-| 4, note `DRIFT_IN_RANGE` from recover | the change gives a resource another provider, which does not find its object; the entry stays in the state | look for the object with the provider that the state names: see [A job that died](#a-job-that-died) |
+| 4, note `DRIFT_IN_RANGE` from recover | the change gives a resource another provider, or its provider other settings, and its object is not found; the entry stays in the state | look for the object with the provider and the settings from before the change: see [A job that died](#a-job-that-died) |
 | 1, "the registry is damaged" | what the coordinator has does not have the form that tfbraid writes; nothing was read from it or changed | find out what else writes to that place. Then, with no apply running, put back the newest `registry.json` that was right, from the versions of the bucket, or the SQLite file from a copy |
 | 1, `FOREIGN_WRITE` from recover or reconcile, beside an error | someone changed these resources in the state while the command ran. It wrote nothing of them there | reconcile: run it again. Recover: `tfbraid recover -show <tx>`, find out who writes the state, then recover again |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
@@ -1265,7 +1265,8 @@ them. Only its private copy of the state is brought up to date; the shared
 state changes when a transaction is applied.
 
 - The plan is `ok` and has the note `DRIFT_IN_RANGE` with the resources that
-  were found changed. (Resources that the change gives another provider have a
+  were found changed. (Resources that the change gives another provider, or whose provider it gives
+  other settings, have a
   note of their own, see [Providers that come and go](#providers-that-come-and-go).) Changes with the reason "the real resource differs from
   the state" bring a resource back to its configuration: review them like the
   rest, since the approval covers them.
@@ -1435,6 +1436,14 @@ the last resource of a provider. What to know:
     name until something writes the resource. If its removal is then refused or
     ends with "Provider configuration not present", put the provider block that
     the state names back, and remove it after the resource.
+- **Other settings of a provider**, such as another region or role in its block:
+  tfbraid reads every resource with them. Where an object is not found, the plan
+  creates another, with the note `DRIFT_IN_RANGE` and the class `lossy`, and the
+  old object stays and is in no state any more: to keep it, do not apply. If the
+  region comes from a local or a variable and only that is changed, the plan
+  shows the resources that the change alters otherwise and no others: look
+  yourself at what else uses the provider, before `tfbraid reconcile` takes out
+  of the state what the new settings do not find.
 - **`reconcile -apply` is all or nothing here.** While one resource would be
   destroyed with a provider that nothing in the configuration uses any more, it
   is refused for the others, too. Plain `reconcile` goes on.
@@ -1503,14 +1512,26 @@ that ends PARTIAL has exit code 4 and `PARTIAL_APPLY`, also when it could not
 plan the change again to see what is left.
 
 If the change gives a resource another provider configuration, such as an alias
-for another region, and reading it again finds no object although the log has no
-event of the change there, its entry stays in the state, and the report has the
-note `DRIFT_IN_RANGE` with the resource. Look for the object with the provider
-that the state names. Applying the pull request again puts a new object in its
-place, and the state no longer knows the old one: delete that one yourself if it
-is not wanted. The same is not seen where the change keeps the alias and gives
-the `provider` block itself other settings: before you apply such a pull request
-again, look for the objects under the old settings.
+for another region, or changes the settings of its provider, such as the region
+or the role in the `provider` block or in a local that the block reads, recover
+can look in another place than the one where the object is. Where it finds no
+object, and the log has no event of the change there, the entry stays in the
+state, and the report has the note `DRIFT_IN_RANGE` with the resource. The entry
+also stays if tfbraid cannot tell whether the settings changed, as when the
+provider gets them from another resource. Look for the object with the provider
+and the settings from before the change:
+- It is there, and you want to keep it: do not apply the pull request again as it
+  is. Take the change of the provider out of it, or end the transaction with
+  `tfbraid land -unfinished -base origin/main <tx>`. The entry is right.
+- It is there, and the change is to make another one in the new place: apply the
+  pull request again. The new object takes the entry's place, and the state no
+  longer knows the old one: delete that one yourself.
+- It is gone: apply the pull request again, which creates it, or take the entry
+  out with `state rm` when no transaction holds the resource.
+
+What is in no file of the repository, tfbraid cannot compare. Run recover with the
+credentials, the region, and the variables that the apply had: with those of
+another account it finds nothing and takes the entries out.
 
 A recover that could not plan the change again, or whose import failed, says
 so without the words of the engine: those are in the log of the run.
