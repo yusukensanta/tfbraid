@@ -1972,6 +1972,44 @@ It only reads, and needs no engine. What it prints and how to read it is
 under "The coordinator" below; the other places have what the coordinator
 does not.
 
+If you do not know the transaction, ask for the transactions of an actor or of
+a pull request, those that have ended included:
+
+```bash
+tfbraid status -actor agent:claude              # started, recovered, or released by it
+tfbraid status -pr owner/repo#12 -since 90d     # of the pull request
+tfbraid status -actor human:alice -json
+```
+
+Each line has the ID for `show`, the status, the pull request, who started it,
+the head commit, when it was created and changed last, and with `-actor` the
+role: `started`, `ran_recover`, or `ran_release`. Listed is what holds or waits,
+however old, and what changed since `-since` (28 days); the first line says the
+time.
+
+**A name is no proof of identity.** `-actor` is what the job said, by default
+`human:` and `GITHUB_ACTOR` or `USER`, and whoever can write the coordinator
+can write any name. Set it in your workflows, for `apply`, `rollback`,
+`reconcile -apply`, and `recover`, and treat it as a label. For who approved
+what, take the commit and the plan digest from `approval_checked` in `show`
+and hold them against the reviews of the pull request.
+
+Not found by name: an earlier attempt of a transaction that somebody else
+retried, a run that waits or was refused before it reserved anything, whoever
+ran `land`, and a recovery by a version up to v0.2.7, which recorded nobody.
+
+**Which rights on the bucket.** tfbraid has no roles of its own; give them to
+the jobs with the policy of the bucket or of their IAM roles.
+
+| Who | On the prefix of the coordinator |
+|---|---|
+| Audit: `status`, `show`, `export` | `s3:GetObject`, `s3:ListBucket` |
+| Plan, and `reconcile -dry-run` | the same; and `s3:PutObject` on `digest-key.json` alone, if a plan may create the key before anything was applied |
+| Apply, land, rollback, recover, reconcile | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket` |
+
+Reading the coordinator includes the key of the digests and the IDs of
+objects, so give the audit role to people and jobs that may see those.
+
 **The log of the job** (standard error of tfbraid). It is the only place
 that has what the engine itself printed: the output of a plan or an apply,
 its error messages, the output of a provisioner. tfbraid keeps that text out
@@ -2184,8 +2222,9 @@ With `-pr`, a run that was blocked or refused before it reserved anything is
 not listed: the record of such a run has no pull request. Its ID is in the
 report of that run.
 
-Not in it: what the engine printed, who ran `tfbraid recover` for a
-transaction or released it, and a list by actor.
+Who ran `tfbraid recover` or `recover -release` for it is in the journal, as
+`recover_run` and `release_run` with the name. Not in it: what the engine
+printed.
 
 `tfbraid status` shows the transactions that hold or wait for something,
 `tfbraid recover -show <tx>` what the journal of one says about its

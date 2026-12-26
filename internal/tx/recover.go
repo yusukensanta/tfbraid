@@ -46,8 +46,11 @@ type RecoverOptions struct {
 	// the real resources. The log then says of every write whose end nobody
 	// recorded that it is in doubt.
 	Release bool
-	Now     func() time.Time
-	Log     io.Writer
+	// Actor is who runs this, for the journal: with Show nothing is written.
+	// The zero value, which the command never gives, records nobody.
+	Actor registry.Actor
+	Now   func() time.Time
+	Log   io.Writer
 	// Inputs are the inputs outside git to plan with (PlanOptions.Inputs).
 	// Without any, and with DefaultInputs (PlanOptions.DefaultInputs), those
 	// that the transaction recorded are used.
@@ -810,6 +813,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, nil
 	}
 	if opt.Release {
+		if err := opt.recordActor(ctx, tx.ID, coord.EventReleaseRun); err != nil {
+			return rep, fmt.Errorf("record who releases transaction %s; it is not released: %w", tx.ID, err)
+		}
 		if tx.Epoch, err = opt.recordReleased(ctx, tx); err != nil {
 			return rep, fmt.Errorf("record how the writes of transaction %s went; it is not released: %w", tx.ID, err)
 		}
@@ -899,6 +905,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, fmt.Errorf("recover has done nothing, and transaction %s stays %s: %w. "+
 			"Where the real resources and the state are known to agree, \"tfbraid recover -release %s\" ends the transaction and looks at neither",
 			tx.ID, tx.Status, err, tx.ID)
+	}
+
+	// Who takes it over is on record before anyone is shut out.
+	if err := opt.recordActor(ctx, tx.ID, coord.EventRecoverRun); err != nil {
+		return rep, fmt.Errorf("record who recovers transaction %s; it is not taken over: %w", tx.ID, err)
 	}
 
 	// Shut out the process that held it, should it still run.
@@ -1738,6 +1749,18 @@ func (opt RecoverOptions) recordReleased(ctx context.Context, tx registry.Tx) (e
 		epoch = taken
 	}
 	return epoch, c.RecordWrites(ctx, tx.ID, epoch, records)
+}
+
+// recordActor adds to the journal of a transaction that the actor of this run
+// ran the command that typ names. What cannot be recorded is not done: the
+// answer to "who released this" must not depend on luck.
+func (opt RecoverOptions) recordActor(ctx context.Context, id, typ string) error {
+	if opt.Actor == (registry.Actor{}) {
+		return nil
+	}
+	return opt.Coordinator.AppendEvent(ctx, id, coord.Event{
+		At: PlanOptions{Now: opt.Now}.now(), Type: typ, IDKey: coord.EventActor, IDValue: opt.Actor.Kind + ":" + opt.Actor.Name,
+	})
 }
 
 // pendingChanges returns the addresses among targets that a plan without

@@ -50,6 +50,16 @@ type Event struct {
 	IDValue string    `json:"id_value,omitempty"`
 }
 
+// The events that say who ran a command that takes a transaction over or ends
+// it (DESIGN.md 13.3). Their ID key is EventActor and their ID value the kind
+// and the name of the actor, as "kind:name". They are a record of who asked,
+// written before the command acts, and nothing is decided by them.
+const (
+	EventRecoverRun = "recover_run" // tfbraid recover
+	EventReleaseRun = "release_run" // tfbraid recover -release
+	EventActor      = "actor"
+)
+
 // Numbered is an event with the number that the journal has it under.
 type Numbered struct {
 	N int64 `json:"n"`

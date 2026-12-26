@@ -438,3 +438,17 @@ func TestTwoOfOneTime(t *testing.T) {
 		}
 	}
 }
+
+// Who ran recover or recover -release is printed: it is what tfbraid wrote,
+// and no ID of an object.
+func TestWhoRanRecoverIsShown(t *testing.T) {
+	journal := events(coord.EventRecoverRun, coord.EventReleaseRun)
+	for i := range journal {
+		journal[i].IDKey, journal[i].IDValue = coord.EventActor, "human:operator"
+	}
+	for _, e := range of(t, stub{journal: journal}, Options{}).Events {
+		if e.IDValue != "human:operator" || e.IDWithheld {
+			t.Errorf("%s: %q, withheld %t", e.Type, e.IDValue, e.IDWithheld)
+		}
+	}
+}
