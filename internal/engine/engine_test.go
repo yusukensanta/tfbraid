@@ -9,10 +9,13 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	tfjson "github.com/hashicorp/terraform-json"
 )
 
 const fakeEnv = "TFBRAID_TEST_FAKE"
@@ -60,6 +63,20 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Exit(0)
+	case "silent":
+		// Reports a creation that failed, and ends with a status of its own
+		// without the error that an engine prints at its end.
+		fmt.Println(`{"type":"apply_start","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+		fmt.Println(`{"type":"apply_errored","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+	case "killed":
+		// The same, and then its process is killed.
+		fmt.Println(`{"type":"apply_start","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+		fmt.Println(`{"type":"apply_errored","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+		os.Stdout.Sync()
+		if self, err := os.FindProcess(os.Getpid()); err == nil {
+			self.Kill()
+			time.Sleep(time.Minute)
+		}
 	case "slow":
 		interrupted := make(chan os.Signal, 1)
 		signal.Notify(interrupted, os.Interrupt)
@@ -543,5 +560,56 @@ func TestNoObjectNeedsTheWholeOutput(t *testing.T) {
 	cut := &Error{Command: "tofu import", Err: errors.Join(exit, ErrOutputCut), Output: noObjectTerraform}
 	if saysNoObject(cut) {
 		t.Error("an import whose output was cut was taken to say that there is no such object")
+	}
+}
+
+// An engine that fails says why at its end. One that was stopped says
+// nothing, whatever it had reported before, and on Unix the end of its
+// process shows that a signal ended it. Whoever commits the state of an
+// engine has to know the difference: the state of an engine that was stopped
+// can be from before what it reported (DESIGN.md 13.7).
+func TestEndedByItself(t *testing.T) {
+	if !EndedByItself(nil) {
+		t.Error("a command that succeeded")
+	}
+	apply := func(mode string) error {
+		d := openFake(t, mode)
+		_, err := d.exec(context.Background(), time.Second, func([]byte) {}, "apply")
+		if err == nil {
+			t.Fatalf("%s: no error", mode)
+		}
+		return err
+	}
+	// It printed an error of its own, and ended with a status.
+	failed := apply("crash")
+	var e *Error
+	if !EndedByItself(failed) || Stopped(failed) != "" || !errors.As(failed, &e) || e.Signaled {
+		t.Errorf("an engine that failed and said why: %v", failed)
+	}
+	if wrapped := fmt.Errorf("apply: %w", failed); !EndedByItself(wrapped) {
+		t.Error("the same error, wrapped")
+	}
+	// It ended with a status, and without a word: something stopped it, or
+	// the program before it.
+	if silent := apply("silent"); EndedByItself(silent) || Stopped(silent) != "it failed and printed no error of its own" || !errors.As(silent, &e) || e.Signaled {
+		t.Errorf("an engine that failed without an error of its own: %v (%s)", silent, Stopped(silent))
+	}
+	killed := apply("killed")
+	if EndedByItself(killed) {
+		t.Errorf("an engine whose process was killed: %v", killed)
+	}
+	if errors.As(killed, &e); runtime.GOOS != "windows" && (!e.Signaled || Stopped(killed) != "a signal ended its process") {
+		t.Errorf("the error does not say that a signal ended the process: %v (%s)", killed, Stopped(killed))
+	}
+	// A signal after the engine had said why it failed: not by itself.
+	if EndedByItself(&Error{Command: "tofu apply", Err: errors.New("signal: killed"), Diagnostics: e.Diagnostics, Signaled: true}) {
+		t.Error("an engine that a signal ended")
+	}
+	cut := &Error{Command: "tofu apply", Err: errors.Join(errors.New("exit status 1"), ErrOutputCut), Diagnostics: []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError}}}
+	if EndedByItself(cut) || Stopped(cut) != "its output was not read to its end" {
+		t.Errorf("an engine whose output was cut: %s", Stopped(cut))
+	}
+	if other := errors.New("exit status 1"); EndedByItself(other) || Stopped(other) != "the error is not one of a command of the engine" {
+		t.Errorf("an error that is not of a command of the engine: %s", Stopped(other))
 	}
 }

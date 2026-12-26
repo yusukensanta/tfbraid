@@ -35,9 +35,9 @@ import (
 // begun that the engine may have started, and a retry does not create blindly
 // (13.7, "A creation without an event").
 
-// gapped is a coordinator that takes no event of one address, as when it
-// cannot be reached whenever the engine reports one, and keeps what the apply
-// tried to record there. Everything else works.
+// gapped is a coordinator that takes no event of the engine at one address, as
+// when it cannot be reached whenever the engine reports one, and keeps what
+// the apply tried to record there. Everything else works.
 type gapped struct {
 	coord.Coordinator
 	address string
@@ -46,7 +46,7 @@ type gapped struct {
 }
 
 func (g *gapped) AppendEvent(ctx context.Context, id string, e coord.Event) error {
-	if e.Address != g.address {
+	if e.Address != g.address || !ofEngine(e) {
 		return g.Coordinator.AppendEvent(ctx, id, e)
 	}
 	g.mu.Lock()
@@ -55,15 +55,15 @@ func (g *gapped) AppendEvent(ctx context.Context, id string, e coord.Event) erro
 	return errors.New("not reachable")
 }
 
-// eventsOf returns the events of one address in a line, or those of every
-// address if address is "".
+// eventsOf returns in a line what the engine reported of one address, or, if
+// address is "", every event of the journal.
 func eventsOf(events []coord.Event, address string) string {
 	var out []string
 	for _, e := range events {
 		switch {
 		case address == "":
 			out = append(out, strings.TrimSpace(e.Type+" "+e.Address+" "+e.Action+" "+e.IDValue))
-		case e.Address == address:
+		case e.Address == address && ofEngine(e):
 			out = append(out, strings.TrimSpace(e.Type+" "+e.Action+" "+e.IDValue))
 		}
 	}
@@ -71,17 +71,6 @@ func eventsOf(events []coord.Event, address string) string {
 		return "no event"
 	}
 	return strings.Join(out, ", ")
-}
-
-// ofActions returns the events that describe an action of the engine, without
-// those that the journal has about itself.
-func ofActions(events []coord.Event) (out []coord.Event) {
-	for _, e := range events {
-		if e.Address != "" {
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 // What recover makes of a creation that the journal has no event of.
@@ -465,8 +454,8 @@ func TestTheEngineDoesNotWaitForTheJournal(t *testing.T) {
 	var readErr error
 	store := &stalling{Coordinator: f.c}
 	store.before = func(id string, e coord.Event) {
-		if e.Address == "" {
-			return // what the journal says about itself: the engine does not run yet, or no more
+		if !ofEngine(e) {
+			return // what the journal says about itself and its plan: the engine does not run yet, or no more
 		}
 		once.Do(func() {
 			// The first report of the engine is here, and not stored yet.
@@ -482,9 +471,9 @@ func TestTheEngineDoesNotWaitForTheJournal(t *testing.T) {
 	}
 	// The engine had every object in its state while the record of its first
 	// report was still under way: the journal had nothing of the engine, only
-	// that the attempt began and what it was approved for, and did not say
-	// that it was complete.
-	if _, complete := lastAttempt(stored); !done || readErr != nil || len(stored) != 2 || stored[0].Type != eventJournalBegun ||
+	// that the attempt began, what it was approved for, and what it was about
+	// to write, and did not say that it was complete.
+	if _, complete := lastAttempt(stored); !done || readErr != nil || len(stored) != n+2 || stored[0].Type != eventJournalBegun ||
 		stored[1].Type != eventApprovalChecked || len(ofActions(stored)) != 0 || complete {
 		t.Fatalf("the engine created all %d objects while its first event was held back: %t; the journal then had %+v, %v", n, done, stored, readErr)
 	}
@@ -502,8 +491,9 @@ func TestTheEngineDoesNotWaitForTheJournal(t *testing.T) {
 		t.Errorf("%d events were on their way at a time; asked for: %s; stored: %s", store.most, eventsOf(store.asked, ""), eventsOf(events, ""))
 	}
 	// Beside the two events of each object: that the journal began, what the
-	// attempt was approved for, and that the journal is complete.
-	if own, complete := lastAttempt(events); !complete || len(events) != 2*n+3 || len(own) != 2*n+2 || events[len(events)-1].Type != eventJournalComplete {
+	// attempt was approved for, what it was about to write, one event for
+	// each address, and that the journal is complete.
+	if own, complete := lastAttempt(events); !complete || len(events) != 3*n+3 || len(own) != 3*n+2 || events[len(events)-1].Type != eventJournalComplete {
 		t.Errorf("the journal of an apply that ended is not complete (%t): %s", complete, eventsOf(events, ""))
 	}
 	for _, a := range addresses {
@@ -546,7 +536,7 @@ func TestJournalGapVictim(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := &stalling{Coordinator: c, before: func(_ string, e coord.Event) {
-		if e.Type == eventJournalBegun || e.Type == eventApprovalChecked {
+		if !ofEngine(e) {
 			return // the journal is opened, and the approval recorded, before the engine starts
 		}
 		var ids []string
@@ -603,9 +593,9 @@ func TestKilledBeforeTheStartIsStored(t *testing.T) {
 	}
 	tx := f.onlyTx()
 	events, err := f.c.Events(ctx, tx.ID)
-	// The journal was opened and says what the attempt was approved for, and
-	// it has no event of the engine.
-	if tx.Status != registry.Applying || err != nil || len(events) != 2 || events[0].Type != eventJournalBegun || events[1].Type != eventApprovalChecked ||
+	// The journal was opened and says what the attempt was approved for and
+	// what it was about to write, and it has no event of the engine.
+	if tx.Status != registry.Applying || err != nil || len(events) < 2 || events[0].Type != eventJournalBegun || events[1].Type != eventApprovalChecked ||
 		len(ofActions(events)) != 0 || f.state() != before {
 		t.Fatalf("after the kill: status %s, journal %+v, %v, state %s", tx.Status, events, err, f.state())
 	}
