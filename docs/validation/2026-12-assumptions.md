@@ -1290,6 +1290,74 @@ object out of the state. The notes were given this limit, and the one of issue
 Not checked: what the lines above leave out, and the list under "The checks
 before v0.3.2".
 
+## The checks before v0.3.3
+
+26 December 2026, on everything since v0.3.2: provider settings (issue 143),
+the AWS policy against the calls of the provider (issue 55), the values of a
+plan (issue 155), and the check of an approval on GitHub (part of issue 36).
+Each was read by somebody who did not write it, before it was merged.
+
+**Provider settings.** A reader attacked the change twice, with tests of their
+own on OpenTofu 1.13.11 and Terraform 1.6.6 and a stand-in for a provider whose
+region comes from a file, a local, a variable, a module, or an alias:
+
+- *The first time*, 11 points. The largest: an apply that fails before it has
+  created the object in the new place took the entry of the old one out of the
+  state, as the engine does by itself. It keeps the entry now.
+- *The second time*, 10 of the 11 were closed. New: a file that is named in a list
+  or an object of a `.tfvars` file was not followed, and the entry was lost in
+  silence. Closed as well.
+- The tests of the reader ran again on the commit that was merged (`2ee83fd`):
+  all pass but one, which shows the limit of issue 152.
+
+**The AWS policy.** `go run ./e2e/predicted`, AWS provider 6.75.0, moto 5.2.7,
+OpenTofu 1.13.11: 826 write calls in 194 applies. Of 191 types with a rule, 155
+were created and destroyed, 122 of them updated; 36 could only be attempted, and
+four of those sent no write. Every write was predicted but for the 19 lines of
+`types.txt`. An earlier state of the change passed with Terraform 1.6.6, too. A
+reader took out six parts of rules, and the run failed each time. The reader
+also found that the rule for a subscription would have put its endpoint, which
+can hold a token, into the report; it was in no release.
+
+Not checked there: real AWS, attributes that the cases do not set, and two
+resources of one type in one plan, which can cover for each other.
+
+**The values of a plan.** With `-var-file` for the plan alone, a repeated plan,
+recover, and reconcile read with the values of the file, on Terraform 1.6.6 and
+OpenTofu 1.13.11; the engine package also on Terraform 1.17.3 and OpenTofu 1.6.3.
+How the options are taken apart was compared with the library of the engines in
+the versions that they use (go-shellwords 1.0.4, 1.0.12, and 1.0.14), on four
+million random texts for each. One difference was found and closed.
+
+**The check of an approval** ran against a stand-in for GitHub only. A reader
+found seven points, which are closed.
+
+**What ran.** The suites with an engine in full on OpenTofu 1.13.11 and Terraform
+1.6.6, for each change on its own branch, and the tests of the first reader once
+more with all changes together. `verify.yml` runs on the commit that is tagged,
+with the suites on eight engines, `e2e/aws.sh` in full, and `e2e/predicted`.
+
+Not checked: a real AWS account, Windows and macOS beyond the unit tests, and
+the list under "The checks before v0.3.0".
+
+## The release v0.3.3
+
+26 December 2026, the tag `v0.3.3` on commit e3632d8, made by the workflow
+`tag`. Before it: `verify.yml` passed on that commit in every job (run
+52002479576), and the workflow `tag` without `publish` changed nothing (run
+52004880951). The release run (52005052601) tested the commit again and
+published.
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.3.3` print `tfbraid v0.3.3`; the image tags `0.3.3`, `0.3`,
+and `latest` name one image; GitHub has an attestation for the archive for Linux
+on amd64 and for the image; the notes are `docs/releases/v0.3.3.md`. What the
+error about an option showed before was put into them after the release.
+
+Not checked: what the lines above leave out, and the list under "The checks
+before v0.3.3".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
