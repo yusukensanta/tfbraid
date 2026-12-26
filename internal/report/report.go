@@ -228,6 +228,17 @@ func (r Report) has(code string) bool {
 	return false
 }
 
+// wholeState returns why the change of the report holds the whole state, as
+// its footprint says it, or "" if it does not or gives no reason.
+func (r Report) wholeState() string {
+	for _, k := range r.Footprint {
+		if k.Key == "*" {
+			return k.Reason
+		}
+	}
+	return ""
+}
+
 // Marker starts a comment of tfbraid, so that it can be found and replaced.
 const Marker = "<!-- tfbraid -->"
 
@@ -309,7 +320,15 @@ func (r Report) Markdown() string {
 	case r.Result == OK && (r.Command == "plan" || r.Command == "apply" || r.Command == "rollback") && !r.has("MERGED_NOT_APPLIED"):
 		// Not for a change that is in its base already and may be in no
 		// resource: the plan had nothing to compare, and its note says so.
-		b.WriteString("No changes to apply.\n")
+		if why := r.wholeState(); why != "" {
+			// A change that writes no resource can still have something to
+			// apply: one that only moves objects to other addresses writes
+			// the state. The reason says which it is.
+			fmt.Fprintf(&b, "No resource is created, changed, or destroyed. The change is one of the whole state all the same (%s), "+
+				"and it is applied and landed like any other.\n", code(why))
+		} else {
+			b.WriteString("No changes to apply.\n")
+		}
 	}
 	why := map[string]string{
 		"diff": "this change", "pending": "already on the base branch, not applied yet", "drift": "the real resource differs from the state",

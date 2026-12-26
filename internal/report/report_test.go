@@ -336,6 +336,20 @@ func TestMarkdown(t *testing.T) {
 	if got := New("plan", now).Markdown(); !strings.Contains(got, "No changes to apply.") {
 		t.Error(got)
 	}
+	// A plan without a write that holds the whole state, as one that only
+	// moves objects to other addresses: its apply writes the state, so the
+	// comment does not say that there is nothing to apply. The reason has
+	// addresses from the pull request.
+	moving := New("plan", now)
+	moving.Footprint = []Key{{Key: "*", Mode: "w", Reason: "aws_x.old moves to aws_x.new[\"<b>`|\"], and 2 more objects move"}}
+	if got := moving.Markdown(); strings.Contains(got, "No changes to apply") || !strings.Contains(got, "No resource is created, changed, or destroyed. "+
+		"The change is one of the whole state all the same (`aws_x.old moves to aws_x.new[\"<b>'¦\"], and 2 more objects move`), and it is applied and landed like any other.\n") {
+		t.Error(got)
+	}
+	moving.Footprint = []Key{{Key: "addr:aws_x.new", Mode: "w", Reason: "definition changed"}}
+	if got := moving.Markdown(); !strings.Contains(got, "No changes to apply.") {
+		t.Error(got)
+	}
 	many := New("plan", now)
 	for range maxRows + 5 {
 		many.Writes = append(many.Writes, Write{Address: "a.b", Action: "create"})

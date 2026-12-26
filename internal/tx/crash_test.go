@@ -251,6 +251,8 @@ func TestCrashDuringApply(t *testing.T) {
 		{"apply:applied", registry.Applying, false, "PARTIAL", true, all("applied"), ""},
 		// The state has everything; only the log is behind.
 		{"apply:pushed", registry.Applying, true, "COMMITTED", true, all("applied"), ""},
+		// And the record of how the writes went, which recover goes on from.
+		{"apply:recorded", registry.Applying, true, "COMMITTED", true, all("applied"), ""},
 		{"advance:APPLIED", registry.Applied, true, "COMMITTED", true, all("applied"), ""},
 		// The log has everything. The footprint stays until the landing.
 		{"advance:COMMITTED", registry.Committed, true, "", true, nil, ""},
@@ -281,7 +283,7 @@ func TestCrashDuringApply(t *testing.T) {
 			// else knows it. How it went is only there if the apply got that
 			// far.
 			recorded, wantOutcome := f.recorded(tx.ID), ""
-			if strings.HasPrefix(tt.point, "advance:") {
+			if strings.HasPrefix(tt.point, "advance:") || tt.point == "apply:recorded" {
 				wantOutcome = "applied"
 			}
 			for name, action := range map[string]string{"d": "update", "ok": "create", "f": "delete"} {
@@ -404,7 +406,10 @@ func TestCrashDuringLand(t *testing.T) {
 
 func TestCrashDuringRecover(t *testing.T) {
 	engineBinary(t)
-	for _, point := range []string{"recover:taken-over", "recover:refreshed", "recover:imported", "recover:committed", "recover:recorded"} {
+	// At the last point the journal says that recover has settled it, and the
+	// transaction has not ended: the next run reads none of those events
+	// again, and goes by what the first one recorded.
+	for _, point := range []string{"recover:taken-over", "recover:refreshed", "recover:imported", "recover:committed", "recover:recorded", "recover:settled"} {
 		t.Run(point, func(t *testing.T) {
 			t.Parallel()
 			f := newApplyFixture(t)
@@ -417,10 +422,14 @@ func TestCrashDuringRecover(t *testing.T) {
 			}
 			// The log says how the writes went only from the point where
 			// recover has recorded it, and then for all of them.
+			recorded := point == "recover:recorded" || point == "recover:settled"
 			for name, w := range f.recorded(id) {
-				if (w.Outcome != "") != (point == "recover:recorded") {
+				if (w.Outcome != "") != recorded {
 					t.Errorf("%s after the crash: recorded %+v", name, w)
 				}
+			}
+			if n := settledMarks(t, f.c, id); (n == 1) != (point == "recover:settled") || n > 1 {
+				t.Errorf("after the crash the journal says %d times that it is settled", n)
 			}
 			// Recover can simply be run again.
 			f.finish(id, "pr", "PARTIAL")

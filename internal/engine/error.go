@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -17,6 +18,48 @@ type Error struct {
 	Diagnostics []tfjson.Diagnostic
 	// Output is everything else that the engine printed.
 	Output string
+	// Signaled says that the process of the engine did not end by itself: a
+	// signal ended it, as when the kernel kills it for its memory. Known on
+	// Unix only: elsewhere a process that was killed looks like one that
+	// ended with a status of its own.
+	Signaled bool
+}
+
+// EndedByItself reports whether a command that returned err ran to its end:
+// it succeeded, or it failed and said why. An engine that fails prints the
+// errors that made it fail at its very end, after it has finished what was
+// under way and written its state; Terraform 1.6.6 and 1.17.3 and OpenTofu
+// 1.13.11 do, and the state had the object of a failed creation whenever the
+// first of those errors was read. So an engine did not get to its end if
+//   - a signal ended its process (Error.Signaled), or
+//   - its output was not read to its end (ErrOutputCut), or
+//   - it failed and its output has no error of its own: it was stopped, or a
+//     program that stands before it was, before it could say anything.
+//
+// The last holds on every system, and for an engine that runs behind a
+// wrapper, whose own end hides how the engine ended. An error that is not of
+// a command of the engine says nothing about one, and counts as not ended.
+func EndedByItself(err error) bool { return Stopped(err) == "" }
+
+// Stopped says which of these shows that a command that returned err did not
+// run to its end, in words for a log, or returns "" if none does
+// (EndedByItself). The words are tfbraid's own, and hold nothing that the
+// engine printed.
+func Stopped(err error) string {
+	var failed *Error
+	switch {
+	case err == nil:
+		return ""
+	case !errors.As(err, &failed):
+		return "the error is not one of a command of the engine"
+	case failed.Signaled:
+		return "a signal ended its process"
+	case errors.Is(err, ErrOutputCut):
+		return "its output was not read to its end"
+	case len(failed.Diagnostics) == 0:
+		return "it failed and printed no error of its own"
+	}
+	return ""
 }
 
 func (e *Error) Unwrap() error { return e.Err }
