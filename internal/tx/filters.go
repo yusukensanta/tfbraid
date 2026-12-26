@@ -1,0 +1,365 @@
+package tx
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/yusukensanta/tfbraid/internal/config"
+)
+
+// filters gives the regular files of one tree as a checkout by git has them:
+// line endings, working-tree-encoding, ident, and the filter drivers of the
+// git configuration, Git LFS among them (DESIGN.md 13.7, "Checkout").
+//
+// Git converts and tfbraid writes, so that no version of git decides where a
+// file of a commit lands. Git is told that its work tree is a directory of
+// tfbraid's own. All that is in there is the .gitattributes files of the tree
+// and an empty .lfsconfig:
+//   - the attributes are those of the tree, whatever is checked out;
+//   - Git LFS reads the .lfsconfig of the work tree, else that of the index,
+//     else that of HEAD. A commit names a server there, to which a request
+//     with credentials would go. The empty file stands before all of them;
+//   - a filter runs at the top of the work tree. A command of the git
+//     configuration that is a relative path finds no file of a commit there.
+type filters struct {
+	workTree string
+	env      []string
+	// global are options that stand before the command of git.
+	global []string
+	// pointers says that a file of Git LFS may stay a pointer and that its
+	// content is not to be fetched.
+	pointers bool
+	// prefix is where the tree is in the checkout, for the names in errors.
+	prefix string
+}
+
+// attributeSource is a variable for the test of a git that does not know it.
+var attributeSource = attributesOf
+
+// requiredEnv holds the value for --config-env, which takes the name of a
+// filter with any character in it; -c would end the name at an equals sign.
+const requiredEnv = "TFBRAID_FILTER_REQUIRED"
+
+// newFilters prepares the directory workTree, which is empty, for the tree of
+// the repository.
+func newFilters(ctx context.Context, repo, tree string, files []treeEntry, workTree, prefix string, pointers bool) (*filters, error) {
+	gitDir, err := git(ctx, repo, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(workTree)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	// Git before 2.41 does not know GIT_ATTR_SOURCE and reads these files.
+	// With it, the variable stands before attr.tree of the configuration.
+	attributes := slices.DeleteFunc(slices.Clone(files), func(e treeEntry) bool { return path.Base(e.path) != ".gitattributes" })
+	err = catFiles(ctx, repo, attributes, func(e treeEntry, content io.Reader) error {
+		return writeEntry(root, e.path, e.mode, content)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := writeNew(root, ".lfsconfig", nil); err != nil {
+		return nil, err
+	}
+	f := &filters{workTree: workTree, prefix: prefix, pointers: pointers, env: append(attributeSource(tree),
+		"GIT_DIR="+gitDir, "GIT_WORK_TREE="+workTree, requiredEnv+"=true")}
+	if pointers {
+		f.env = append(f.env, "GIT_LFS_SKIP_SMUDGE=1")
+	}
+	f.global, err = f.required(ctx)
+	return f, err
+}
+
+// required returns options that make every filter driver required which has a
+// command for a checkout. Where a driver is not, git goes on without it when
+// it fails: the file would be unconverted, with no sign of it, and could be so
+// in one of base and head only.
+func (f *filters) required(ctx context.Context) ([]string, error) {
+	out, err := gitWith(ctx, f.workTree, f.env, "config", "-z", "--get-regexp", `^filter\..*\.(smudge|process)$`)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil, nil // no such setting
+	}
+	if err != nil {
+		return nil, err
+	}
+	commands := map[string]string{} // the last value counts
+	for setting := range strings.SplitSeq(out, "\x00") {
+		key, command, _ := strings.Cut(setting, "\n")
+		commands[key] = command
+	}
+	var names []string
+	for key, command := range commands {
+		if command != "" { // an empty command is how a user turns a filter off
+			names = append(names, strings.TrimPrefix(key[:strings.LastIndex(key, ".")], "filter."))
+		}
+	}
+	slices.Sort(names)
+	var options []string
+	for _, name := range slices.Compact(names) {
+		options = append(options, "--config-env=filter."+name+".required="+requiredEnv)
+	}
+	return options, nil
+}
+
+// command returns a git command that applies the filters.
+func (f *filters) command(ctx context.Context, args ...string) (*exec.Cmd, *bytes.Buffer) {
+	cmd := config.GitCommand(ctx, f.workTree, slices.Concat(f.global, args)...)
+	cmd.Env = append(cmd.Env, f.env...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	// A process that a filter leaves behind, such as a connection of ssh that
+	// is kept, holds the pipe of standard error.
+	cmd.WaitDelay = 5 * time.Second
+	return cmd, &stderr
+}
+
+// each calls write with the content of each file. One process of git serves
+// them all, and so one process of Git LFS.
+//
+// The size that git reports is that from before the filters, so it does not
+// say where a file ends. After each file git is asked for an object with a
+// random name, and its answer, that there is none, marks the end. No content
+// can have the mark: it is made after the commit was.
+func (f *filters) each(ctx context.Context, files []treeEntry, write func(treeEntry, io.Reader) error) error {
+	batch, alone := make([]treeEntry, 0, len(files)), []treeEntry(nil)
+	for _, e := range files {
+		// The batch drops blanks at the start of a path, and the attributes
+		// would be those of another name.
+		if strings.HasPrefix(e.path, " ") || strings.HasPrefix(e.path, "\t") {
+			alone = append(alone, e)
+		} else {
+			batch = append(batch, e)
+		}
+	}
+	if err := f.batch(ctx, batch, write); err != nil {
+		return err
+	}
+	for _, e := range alone {
+		cmd, stderr := f.command(ctx, "cat-file", "--filters", "--path="+e.path, e.object)
+		out, err := cmd.Output()
+		if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+			return f.failed(ctx, e, err, stderr)
+		}
+		if err := f.pass(e, bytes.NewReader(out), write); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *filters) batch(ctx context.Context, files []treeEntry, write func(treeEntry, io.Reader) error) error {
+	if len(files) == 0 {
+		return nil
+	}
+	name := "tfbraid." + rand.Text() + ".end"
+	var requests strings.Builder
+	for _, e := range files {
+		requests.WriteString(e.object + " " + e.path + "\x00" + name + "\x00")
+	}
+	// With an error of our own, git must not go on and fetch the rest.
+	running, stop := context.WithCancel(ctx)
+	defer stop()
+	cmd, stderr := f.command(running, "cat-file", "--batch", "--filters", "-z")
+	cmd.Stdin = strings.NewReader(requests.String())
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	out := bufio.NewReaderSize(stdout, 64<<10)
+	mark := []byte("\n" + name + " missing\n")
+	for _, e := range files {
+		header, readErr := out.ReadString('\n')
+		content := &untilMark{in: out, mark: mark}
+		if fields := strings.Fields(header); readErr == nil && (len(fields) != 3 || fields[1] != "blob") {
+			err = fmt.Errorf("git cat-file: %s: %s", e.path, strings.TrimSpace(header))
+		} else if readErr != nil {
+			err = errCutOff
+		} else if err = f.pass(e, content, write); err == nil {
+			_, err = io.Copy(io.Discard, content)
+		}
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, errCutOff) {
+			stop()
+			cmd.Wait()
+			return err
+		}
+		// Git ended before the file did, and says why.
+		return f.failed(ctx, e, cmd.Wait(), stderr)
+	}
+	io.Copy(io.Discard, out)
+	if err := cmd.Wait(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		return f.failed(ctx, files[len(files)-1], err, stderr)
+	}
+	return nil
+}
+
+// pass gives the content of a file on, unless it is a pointer that a filter
+// should have replaced.
+func (f *filters) pass(e treeEntry, content io.Reader, write func(treeEntry, io.Reader) error) error {
+	in := bufio.NewReaderSize(content, lfsPointerSize)
+	start, err := in.Peek(lfsPointerSize)
+	if err != nil && err != io.EOF {
+		return err
+	}
+	if !f.pointers && isLFSPointer(start) {
+		return unsupported{file: path.Join(f.prefix, e.path), what: pointerLeft}
+	}
+	return write(e, in)
+}
+
+// errCutOff says that the output of git ended before the mark.
+var errCutOff = errors.New("git ended before it gave the whole file")
+
+// untilMark reads up to a mark and takes the mark out of the input.
+type untilMark struct {
+	in   *bufio.Reader
+	mark []byte
+	done bool
+}
+
+func (r *untilMark) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, io.EOF
+	}
+	if _, err := r.in.Peek(len(r.mark)); err == io.EOF {
+		return 0, errCutOff
+	} else if err != nil {
+		return 0, err
+	}
+	seen, _ := r.in.Peek(r.in.Buffered())
+	// What can be the beginning of the mark waits for the rest.
+	n := len(seen) - len(r.mark) + 1
+	if i := bytes.Index(seen, r.mark); i == 0 {
+		r.done = true
+		r.in.Discard(len(r.mark))
+		return 0, io.EOF
+	} else if i > 0 {
+		n = i
+	}
+	n = copy(p, seen[:n])
+	r.in.Discard(n)
+	return n, nil
+}
+
+// filterError is the error of a file that git could not convert. What git and
+// the filter printed can hold anything, the address of a server with its
+// credentials included: it is for the log, and Brief is for a report
+// (engine.Public).
+type filterError struct {
+	file   string
+	err    error
+	output string
+}
+
+func (f *filters) failed(ctx context.Context, e treeEntry, err error, stderr *bytes.Buffer) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil {
+		err = errCutOff
+	}
+	return &filterError{file: path.Join(f.prefix, e.path), err: err, output: strings.TrimSpace(stderr.String())}
+}
+
+func (e *filterError) Unwrap() error { return e.err }
+
+func (e *filterError) Error() string { return e.Brief() + "\n" + e.output }
+
+func (e *filterError) Brief() string {
+	return fmt.Sprintf("git could not make the file %q as a checkout has it: a filter of the git configuration failed, "+
+		"or Git LFS could not fetch the content (git cat-file: %v). Git LFS asks the server that the git configuration names, "+
+		"by lfs.url or the URL of the remote, and never one that .lfsconfig of a commit names. "+
+		"What git printed is in the log of this run, on standard error, and not in this report", e.file, e.err)
+}
+
+// refiltered returns the files that have the same content in the commits of
+// base and head and another one in their checkouts, because the change alters
+// the attributes: whoever reads such a file reads something that the change
+// wrote. files are those that differ between the commits, and the checkouts
+// are compared only if a file of attributes is among them.
+func refiltered(files []string, base, head string) ([]string, error) {
+	if !slices.ContainsFunc(files, func(f string) bool { return path.Base(f) == ".gitattributes" }) {
+		return nil, nil
+	}
+	known := map[string]bool{}
+	for _, f := range files {
+		known[f] = true
+	}
+	var out []string
+	err := filepath.WalkDir(head, func(name string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(head, name)
+		if err != nil {
+			return err
+		}
+		file := filepath.ToSlash(rel)
+		if known[file] && d.IsDir() {
+			return filepath.SkipDir // a submodule at another commit: all of it has changed
+		}
+		if known[file] || !d.Type().IsRegular() {
+			return nil
+		}
+		same, err := sameContent(filepath.Join(base, rel), name)
+		if err == nil && !same {
+			out = append(out, file)
+		}
+		return err
+	})
+	return out, err
+}
+
+// sameContent reports whether two files have the same bytes. A file that is
+// not there has none.
+func sameContent(a, b string) (bool, error) {
+	x, err := os.Open(a)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	defer x.Close()
+	y, err := os.Open(b)
+	if err != nil {
+		return false, err
+	}
+	defer y.Close()
+	p, q := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		n, errX := io.ReadFull(x, p)
+		m, errY := io.ReadFull(y, q)
+		for _, err := range []error{errX, errY} {
+			if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+				return false, err
+			}
+		}
+		if !bytes.Equal(p[:n], q[:m]) {
+			return false, nil
+		}
+		if errX != nil || errY != nil {
+			return true, nil
+		}
+	}
+}

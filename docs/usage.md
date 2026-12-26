@@ -696,11 +696,26 @@ provider.
   tfbraid reads both from the checkout of the submodule, so run
   `git submodule update --init --recursive` and do not clone submodules
   shallowly. In GitHub Actions: `submodules: recursive` beside `fetch-depth: 0`.
-- Files are planned as git stores them: line endings are not converted, and a
-  file kept in Git LFS is there as its pointer. tfbraid refuses a change whose
-  configuration reads such a file with `file`, `templatefile`, or the like. It
-  cannot see a file that only a provider reads, such as an archive named by
-  path: keep those out of Git LFS, or pass them with `-input`.
+- **Set up the filters of git where tfbraid runs.** Files are planned as a
+  `git checkout` gives them: line endings are converted where `.gitattributes`
+  asks for it, and the filters of your git configuration run. The attributes
+  come from the commit, and the command of a filter from the git configuration
+  only; give it as a program on the `PATH` or as an absolute path, not relative
+  to the repository. A filter that fails stops the command, `required` or not.
+- **Files in Git LFS.** tfbraid fetches their content for `plan`, `apply`,
+  `rollback`, `recover`, and `reconcile`. The job needs `git lfs install` and
+  credentials that can read from the LFS server; in GitHub Actions, those that
+  `actions/checkout` leaves in the clone, with `contents: read`.
+  The image of tfbraid has git and not Git LFS: add it to your own image with
+  `apk add git-lfs` and `git lfs install --system`.
+  - If a pointer is left, the command answers `UNSUPPORTED` and names the file,
+    also for a file that the configuration does not read. So do not set
+    `GIT_LFS_SKIP_SMUDGE` for tfbraid. If the content cannot be fetched, the
+    command ends with an error, and the log has what Git LFS said.
+  - `.lfsconfig` of the repository is not read, because a pull request can
+    change the server in it. If your LFS server is only named there, name it in
+    the job: `git config lfs.url https://lfs.example.com/repository`.
+  - `land` fetches nothing.
 - **Give a job only what the pull request may have.** Planning runs code
   from the pull request, and so does applying. Whatever the job holds, that
   code can take: the cloud credentials, a token, the files of the runner. So
@@ -819,7 +834,7 @@ provider.
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
 | 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the ID of each object that it knows, or for a type that no rule of the policy names the command that prints it, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 | 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine or a provider was killed, the apply was interrupted while something was being created, the engine could not write its state, or its output was not read to its end, while tfbraid itself lived: a change has no known end, or the state may lack something, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
-| 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
+| 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS whose content is not there | take it out of the repository, or out of the override file; for Git LFS, set it up in the job; see [Rules to keep](#rules-to-keep) |
 | 5, `UNSUPPORTED`, "another backend configuration than its base" | the change adds, removes, or changes where the state is kept. Nothing was read or planned; the log says which block | take it out of the pull request; to change the backend, see [Changing the backend](#changing-the-backend) |
 | 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name an untracked file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |

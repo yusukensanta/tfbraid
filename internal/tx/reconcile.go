@@ -179,7 +179,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	}
 	defer removeWorkspace(tmp, logf)
 	checkout := filepath.Join(tmp, "base")
-	if err := extract(ctx, repo, rep.BaseSHA, checkout); err != nil {
+	if refused, err := refuse(&rep, extract(ctx, repo, rep.BaseSHA, checkout), logf); refused || err != nil {
 		return rep, err
 	}
 	root := filepath.Join(checkout, rootDir)
@@ -245,7 +245,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	if file := lfsPointerRead(checkout, cfg); file != "" {
-		feature = unsupported{file: file, what: "a file that Git LFS keeps: a plan would read its pointer in place of its content"}
+		feature = unsupported{file: file, what: pointerLeft}
 		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 		return rep, nil
 	}

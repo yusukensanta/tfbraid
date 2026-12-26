@@ -464,6 +464,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if refused || err != nil {
 		return p, err
 	}
+	other, err := refiltered(files, sides[0].checkout, sides[1].checkout)
+	if err != nil {
+		return p, err
+	}
+	in.ChangedFiles = slices.Concat(files, other)
 	// Before the state is read, and so before anything is planned: the change
 	// keeps the backend, and the work tree has it, too. A root module that
 	// the base does not have is compared with the change itself.
@@ -528,7 +533,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return err
 		}
 		if file := lfsPointerRead(s.checkout, *s.config); file != "" {
-			return unsupported{file: file, what: "a file that Git LFS keeps: a plan would read its pointer in place of its content"}
+			return unsupported{file: file, what: pointerLeft}
 		}
 		logf("planning %s", s.name)
 		*s.plan, err = planAndShow(ctx, dir, filepath.Join(tmp, s.name+".plan"), engine.PlanOptions{})

@@ -864,7 +864,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// recovered by an engine in a checkout of that commit.
 	checkout := filepath.Join(tmp, "head")
 	if err := extract(ctx, repo, tree, checkout); err != nil {
-		return rep, err
+		return rep, fmt.Errorf("recover has done nothing: a checkout of the commits of transaction %s cannot be made: %w", tx.ID, err)
 	}
 	root := filepath.Join(checkout, rootDir)
 	refuse := func(why error) error {

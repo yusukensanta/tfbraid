@@ -77,19 +77,25 @@ func changedFiles(ctx context.Context, repo, from, to string) ([]string, error) 
 	return strings.Split(strings.TrimSuffix(out, "\x00"), "\x00"), nil
 }
 
-// extract writes the files of a commit or tree to the directory dest, as git
-// stores them. It does what a checkout with all submodules does, and not what
-// git archive does: a file marked export-ignore is written, and a submodule
-// has the files of the commit that the tree records. repo is the work tree:
-// the repositories of the submodules are found in it.
+// extract writes the files of a commit or tree to the directory dest, as a
+// checkout with all submodules has them: with the filters of git applied and
+// with the content of files that Git LFS keeps (filters). A file whose content
+// cannot be had is an error. It is not what git archive does: a file marked
+// export-ignore is written, and a submodule has the files of the commit that
+// the tree records. repo is the work tree: the repositories of the submodules
+// are found in it.
 func extract(ctx context.Context, repo, tree, dest string) error {
-	return extractTree(ctx, repo, tree, dest, true)
+	return extractTree(ctx, repo, tree, dest, parts{submodules: true, content: true})
 }
 
-// extractTree is extract, or without submodules the files of the repository
-// itself: what is asked of a commit in a job that need not have checked them
-// out.
-func extractTree(ctx context.Context, repo, tree, dest string, submodules bool) error {
+// parts says what a checkout needs. A job that lands need not have checked
+// out the submodules, and need not reach the server of Git LFS.
+type parts struct {
+	submodules bool
+	content    bool // of the files of Git LFS; else they are pointers
+}
+
+func extractTree(ctx context.Context, repo, tree, dest string, need parts) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
 	}
@@ -99,7 +105,7 @@ func extractTree(ctx context.Context, repo, tree, dest string, submodules bool) 
 		return err
 	}
 	defer root.Close()
-	return checkout(ctx, repo, tree, root, "", submodules)
+	return checkout(ctx, repo, tree, root, "", need)
 }
 
 // treeEntry is a file, a link, or a submodule in a tree.
@@ -133,30 +139,36 @@ func listTree(ctx context.Context, repo, tree string) ([]treeEntry, error) {
 
 // checkout writes a tree of the repository in the directory repo below prefix
 // in root, and the trees of its submodules below that if they are wanted.
-func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix string, withSubmodules bool) error {
+func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix string, need parts) error {
 	entries, err := listTree(ctx, repo, tree)
 	if err != nil {
 		return err
 	}
-	var blobs, submodules []treeEntry
+	var files, links, submodules []treeEntry
 	for _, e := range entries {
-		switch e.kind {
-		case "blob":
-			blobs = append(blobs, e)
-		case "commit":
+		switch {
+		case e.kind == "blob" && e.mode == linkMode:
+			links = append(links, e)
+		case e.kind == "blob":
+			files = append(files, e)
+		case e.kind == "commit":
 			submodules = append(submodules, e)
 		default:
 			return fmt.Errorf("git ls-tree %s: %s is a %s", tree, e.path, e.kind)
 		}
 	}
-	err = catFiles(ctx, repo, blobs, func(e treeEntry, content io.Reader) error {
+	write := func(e treeEntry, content io.Reader) error {
 		name := path.Join(prefix, e.path)
 		if err := writeEntry(root, name, e.mode, content); err != nil {
 			return fmt.Errorf("extract %s: %w", name, err)
 		}
 		return nil
-	})
-	if err != nil || !withSubmodules {
+	}
+	if err := writeFiltered(ctx, repo, tree, files, root, prefix, !need.content, write); err != nil {
+		return err
+	}
+	// The filters are for files: a link has the name that it was given.
+	if err := catFiles(ctx, repo, links, write); err != nil || !need.submodules {
 		return err
 	}
 	for _, e := range submodules {
@@ -179,15 +191,34 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 		if _, err := git(ctx, dir, "cat-file", "-e", e.object+"^{commit}"); err != nil {
 			return fmt.Errorf("submodule %s lacks commit %s: %s, or fetch the commit in the submodule", name, e.object, fix)
 		}
-		if err := checkout(ctx, dir, e.object, root, name, true); err != nil {
+		if err := checkout(ctx, dir, e.object, root, name, need); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// catFiles calls write with the content of each blob, in order. One process
-// serves them all.
+// writeFiltered calls write with the files of a tree as a checkout has them.
+// The work tree that git is told of is made beside the checkout and not in it.
+func writeFiltered(ctx context.Context, repo, tree string, files []treeEntry, checkout *os.Root, prefix string, pointers bool, write func(treeEntry, io.Reader) error) error {
+	at, err := filepath.Abs(checkout.Name())
+	if err != nil {
+		return err
+	}
+	workTree, err := os.MkdirTemp(filepath.Dir(at), "git-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(workTree)
+	f, err := newFilters(ctx, repo, tree, files, workTree, prefix, pointers)
+	if err != nil {
+		return err
+	}
+	return f.each(ctx, files, write)
+}
+
+// catFiles calls write with the content of each blob as git stores it, in
+// order. One process serves them all.
 func catFiles(ctx context.Context, repo string, blobs []treeEntry, write func(treeEntry, io.Reader) error) error {
 	if len(blobs) == 0 {
 		return nil
@@ -243,12 +274,15 @@ func catFiles(ctx context.Context, repo string, blobs []treeEntry, write func(tr
 	return err
 }
 
+// linkMode is the mode of a symbolic link in a tree.
+const linkMode = "120000"
+
 // writeEntry writes a file or a symbolic link of a tree.
 func writeEntry(root *os.Root, name, mode string, content io.Reader) error {
 	if err := root.MkdirAll(path.Dir(name), 0o700); err != nil {
 		return err
 	}
-	if mode == "120000" {
+	if mode == linkMode {
 		target, err := io.ReadAll(content)
 		if err != nil {
 			return err

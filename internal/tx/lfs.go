@@ -6,21 +6,33 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
 )
 
-// lfsPointer is how every pointer file of Git LFS begins.
-const lfsPointer = "version https://git-lfs.github.com/spec/v1\n"
+// lfsPointerSize is what a pointer file of Git LFS is shorter than.
+const lfsPointerSize = 1024
+
+// lfsVersions are the first lines that Git LFS takes for that of a pointer.
+var lfsVersions = []string{
+	"version https://git-lfs.github.com/spec/v1",
+	"version https://hawser.github.com/spec/v1",
+	"version http://git-media.io/v/2",
+}
+
+// pointerLeft is what is wrong with a pointer in a checkout.
+const pointerLeft = "a file that Git LFS keeps and whose content is not there, only its pointer " +
+	"(Git LFS is not set up where tfbraid runs: git lfs install; or the settings there leave the content out: " +
+	"GIT_LFS_SKIP_SMUDGE, --skip, lfs.fetchexclude; or .gitattributes of the commit does not name the file)"
 
 // lfsPointerRead returns a file that the configuration reads and that is a
 // pointer file of Git LFS in the checkout, or "".
 //
-// A checkout has files as git stores them, so a file kept in Git LFS is there
-// as a small pointer. Most such files do not matter to a plan. One that the
-// configuration reads does: the plan would be made from the pointer, wrong and
-// with no sign of it. Paths that cannot be told without evaluating the
-// configuration are not checked.
+// The files of a commit are no pointers any more when they are written
+// (filters). What can still be one is an input, a file that git does not track
+// and that was copied from the work tree. Paths that cannot be told without
+// evaluating the configuration are not checked.
 func lfsPointerRead(checkout string, cfg discover.Config) string {
 	var read []string
 	var collect func(sym *discover.Symbol)
@@ -47,7 +59,7 @@ func lfsPointerRead(checkout string, cfg discover.Config) string {
 			if err != nil || !d.Type().IsRegular() {
 				return nil // missing, a directory, or a link: nothing to check
 			}
-			if isLFSPointer(path) {
+			if hasLFSPointer(path) {
 				found, _ = filepath.Rel(checkout, path)
 				return fs.SkipAll
 			}
@@ -60,13 +72,20 @@ func lfsPointerRead(checkout string, cfg discover.Config) string {
 	return ""
 }
 
-func isLFSPointer(path string) bool {
+func hasLFSPointer(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	start := make([]byte, len(lfsPointer))
+	start := make([]byte, lfsPointerSize)
 	n, _ := io.ReadFull(f, start)
-	return string(start[:n]) == lfsPointer
+	return isLFSPointer(start[:n])
+}
+
+// isLFSPointer reports whether a file that begins with start is a pointer. Git
+// LFS overlooks blanks before the first line and at its end.
+func isLFSPointer(start []byte) bool {
+	line, _, _ := strings.Cut(strings.TrimSpace(string(start)), "\n")
+	return slices.Contains(lfsVersions, strings.TrimSpace(line))
 }
