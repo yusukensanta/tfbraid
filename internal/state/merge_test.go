@@ -525,6 +525,26 @@ func TestDigestsAreOfTheContent(t *testing.T) {
 // refused push (DESIGN.md 13.7), and nothing else of it: without their data
 // sources, a merge of two states copies no data source instance and drops
 // none.
+func TestWithout(t *testing.T) {
+	all := st(9, "t.a=a0", "t.b[0]=b0", "t.b[1]=b1", "data.t.read=r9")
+	for address, want := range map[string]string{
+		"t.a":    "data.t.read=r9 t.b[0]=b0 t.b[1]=b1",
+		"t.b[0]": "data.t.read=r9 t.a=a0 t.b[1]=b1",
+		"t.c":    "data.t.read=r9 t.a=a0 t.b[0]=b0 t.b[1]=b1",
+	} {
+		less, err := Without(all, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := show(t, less); got != want {
+			t.Errorf("without %s: %s, want %s", address, got, want)
+		}
+	}
+	if less, err := Without(nil, "t.a"); err != nil || len(less) != 0 {
+		t.Errorf("an empty state: %s, %v", less, err)
+	}
+}
+
 func TestWithoutData(t *testing.T) {
 	theirs := st(9, "t.a=a0", "t.b=b9", "data.t.read=r9", "data.t.theirs=t9", "module.m.data.t.in=m9")
 	kept := st(6, "t.a=a1", "t.b=b0", "t.old=o0", "data.t.read=r1", "data.t.new=n1", "data.t.none=-")

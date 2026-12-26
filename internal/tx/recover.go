@@ -1163,6 +1163,41 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 		return plan, err
 	})
+	look.set = func(data []byte) error {
+		if len(data) == 0 {
+			return os.Remove(stateFile)
+		}
+		return os.WriteFile(stateFile, data, 0o600)
+	}
+	plans := 0
+	look.without = func(address string) (*tfjson.Plan, error) {
+		all := ours()
+		less, err := state.Without(all, address)
+		if err != nil {
+			return nil, err
+		}
+		if err := look.set(less); err != nil {
+			return nil, err
+		}
+		plans++
+		plan, err := planAndShow(ctx, head, filepath.Join(tmp, fmt.Sprintf("without%d.plan", plans)), engine.PlanOptions{Targets: []string{address}})
+		if err := look.set(all); err != nil {
+			look.broken = err
+		}
+		return plan, err
+	}
+	look.untouched = func(address string) bool {
+		was, ok := origins[address]
+		if !ok || !was.said || was.digest == "" {
+			return false
+		}
+		now, err := state.Digests(ours(), key, []string{address})
+		if err != nil {
+			return false
+		}
+		object, err := state.ObjectDigests(ours(), key, []string{address})
+		return err == nil && (now[address] == was.digest || object[address] == was.digest)
+	}
 	var doubt, notes []string
 	// advice: the report says how a person settles a creation at an address
 	// that has an object.
@@ -1232,8 +1267,18 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 				}
 				notes = append(notes, cmpOr(j.unseen, said)+why+underOld(a, after))
 			}
-		case j.id == "" || exists && current == j.id:
-			// Nothing was created, or the state has it.
+		case j.id == "":
+			// Nothing was created.
+		case exists && current == j.id:
+			// The state has it, unless the ID is a name that an object of
+			// another kind has since.
+			if rule, _ := policy.Rule(typeOf(a)); len(rule.ImportCheck) > 0 {
+				if why, differs := look.checked(a, rule); differs {
+					look.told(a)
+					doubt = append(doubt, a)
+					notes = append(notes, "its object was created, and the object that has the ID now is another one: "+why+adviceInState)
+				}
+			}
 		case slices.Contains(after, a):
 			// The replacement was created, and the object it replaces is still
 			// there. One address cannot hold both.
@@ -1253,16 +1298,31 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 				id = j.id
 			}
 			logf("importing %s", a)
+			before := ours()
 			if err := head.Import(ctx, a, id); err != nil {
 				doubt = append(doubt, a)
 				notes = append(notes, "its object was created but could not be imported, and the log of this run says how to see its ID and how the import failed")
 				logf("%s: an object was created but could not be imported: %s; %s", a, look.failure(a, j.id, err), look.idOf(a, j, tx.ID))
 				continue
 			}
+			// The journal says that the object was created. Only an object that
+			// is certainly of another kind is not taken for it: where nothing
+			// can be compared, the ID counts.
+			rule, _ := policy.Rule(typeOf(a))
+			if why, differs := look.checked(a, rule); differs {
+				look.undo(before)
+				look.told(a)
+				doubt = append(doubt, a)
+				notes = append(notes, "its object was created, and the object that has its name now is another one: "+why+adviceOther)
+				continue
+			}
 			touched = append(touched, a)
 		}
 	}
 
+	if look.broken != nil {
+		return rep, fmt.Errorf("write the private state: %w", look.broken)
+	}
 	crash("recover:imported")
 
 	// 3. Commit what is known now, as an apply does. What is in doubt and has
@@ -1333,8 +1393,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			notes[i] = fmt.Sprintf("(%d) %s", i+1, why)
 		}
 		message := "The rest is recovered and in the state. For these resources the real object may exist without the state knowing it. " +
-			"Why, in the order in which they are listed: " + strings.Join(notes, "; ") +
-			". Look for them, import or delete what you find, and then release the transaction."
+			"Why, in the order in which they are listed: " + strings.Join(notes, "; ") + "." + whatToDo(len(doubt), len(look.advised))
 		if advice {
 			message += settleAdvice
 		}
@@ -1394,6 +1453,18 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+// whatToDo ends the message about resources in doubt: what a person does about
+// those whose reason does not say it. advised is the number of the others.
+func whatToDo(doubt, advised int) string {
+	switch {
+	case advised == 0:
+		return " Look for them, import or delete what you find, and then release the transaction."
+	case advised < doubt:
+		return " Where a reason says what to do, do that and nothing else. Look for the others, import or delete what you find, and then release the transaction."
+	}
+	return " Do what the reasons say, and then release the transaction."
 }
 
 // foreignWrite is the finding for an error by which nothing was written to the
@@ -1815,6 +1886,17 @@ type lookup struct {
 	// plan makes the plan when the first value is asked for: most transactions
 	// need none.
 	plan func() (*tfjson.Plan, error)
+	// without makes a plan as if the state had no object at the address.
+	without func(address string) (*tfjson.Plan, error)
+	// untouched reports whether the object that the private state has at an
+	// address, read again, is just what the last attempt found there.
+	untouched func(address string) bool
+	// set writes the private state, and broken is why it could not be written:
+	// nothing may be committed from it then.
+	set    func(data []byte) error
+	broken error
+	// advised are the addresses whose reason says what a person does.
+	advised map[string]bool
 }
 
 // typeOf returns the resource type of the instance at an address, or "".
@@ -1846,6 +1928,11 @@ func (l *lookup) change(address string) (*tfjson.Change, error) {
 	if err != nil {
 		return nil, errors.New("the change could not be planned")
 	}
+	return changeAt(plan, address)
+}
+
+// changeAt returns what a plan says about the current object at an address.
+func changeAt(plan *tfjson.Plan, address string) (*tfjson.Change, error) {
 	for _, rc := range plan.ResourceChanges {
 		if rc.Address == address && rc.Mode == tfjson.ManagedResourceMode && rc.DeposedKey == "" && rc.Change != nil {
 			return rc.Change, nil
@@ -1938,6 +2025,15 @@ func (l *lookup) forDoubt(address string, j journalled, exists bool) (seen sight
 		if err != nil {
 			return doubtful("the state has an object at the address, and %v", err)
 		}
+		// Where the name is the ID, reading again finds whichever object has
+		// the name now, and that can be of another kind. The old object, as
+		// the attempt found it, is none of that: it was not replaced.
+		if l.untouched == nil || !l.untouched(address) {
+			if why, _ := l.checked(address, rule); why != "" {
+				l.told(address)
+				return doubtful("the state has an object at the address, and %s%s", why, adviceInState)
+			}
+		}
 		return held, ""
 	}
 	id, err := l.importID(address, journalled{})
@@ -1945,6 +2041,7 @@ func (l *lookup) forDoubt(address string, j journalled, exists bool) (seen sight
 		return doubtful("the ID that its type is imported by could not be made: %v", err)
 	}
 	l.logf("looking for %s, whose creation has no recorded end", address)
+	before := l.ours()
 	switch err := l.head.Import(l.ctx, address, id); {
 	case errors.Is(err, engine.ErrNoObject) && j.created && j.unseen != "":
 		return doubtful("no object was found. Does recover run with the account and region of the apply?")
@@ -1958,44 +2055,110 @@ func (l *lookup) forDoubt(address string, j journalled, exists bool) (seen sight
 		return doubtful("the import that looks for it failed, and the log of this run says how")
 	}
 	if other := l.twice(address); other != "" {
-		// The private state has it at both addresses now. Only what is
-		// committed counts, and this address is not.
+		l.undo(before)
+		l.told(address)
 		l.logf("the object that was found for %s is in the state already, as %s", address, other)
-		return doubtful("the object that was found is in the state already, at another address, which the log of this run names")
+		return doubtful("the object that was found is in the state already, at another address, which the log of this run names%s", adviceElsewhere)
 	}
-	if err := l.checked(address, rule); err != nil {
-		// As above: the private state has it, and this address is not
-		// committed.
-		l.logf("an object was found by the name of %s, and it is not taken for the one that was to be created: %v", address, err)
-		return doubtful("an object of that name was found, and %v", err)
+	if why, differs := l.checked(address, rule); why != "" {
+		l.undo(before)
+		l.told(address)
+		l.logf("an object was found by the name of %s, and it is not taken for the one that was to be created: %s", address, why)
+		if differs {
+			return doubtful("an object of that name was found, and %s%s", why, adviceOther)
+		}
+		return doubtful("an object of that name was found, and %s%s", why, adviceCompare)
 	}
 	l.logf("%s exists: it is imported", address)
 	return imported, ""
 }
 
-// checked says why the object that was just imported at address may be of
-// another kind than the one that the creation was to make: one of the
-// attributes that the rule lists in `import_check` has not the planned value,
-// or that cannot be told. The error holds no value.
-func (l *lookup) checked(address string, rule verify.Rule) error {
+// checked compares the object that the private state has at address with what
+// the creation there was to make: the attributes that the rule of the type
+// lists in `import_check` (DESIGN.md 13.7). why is empty if each has the
+// planned value. differs says that one certainly has another; otherwise the
+// comparison could not be made. No value is in why.
+func (l *lookup) checked(address string, rule verify.Rule) (why string, differs bool) {
+	if len(rule.ImportCheck) == 0 {
+		return "", false
+	}
+	change, err := l.creation(address)
 	for _, attribute := range rule.ImportCheck {
-		change, err := l.change(address)
 		if err != nil {
-			return fmt.Errorf("its %s could not be compared: %w", attribute, err)
-		}
-		if !change.Actions.Create() {
-			return fmt.Errorf("its %s could not be compared: a plan of the change does not create the resource", attribute)
+			why = cmpOr(why, "its "+attribute+" could not be compared: "+err.Error())
+			continue
 		}
 		want, err := verify.Value(change.After, change.AfterUnknown, change.AfterSensitive, attribute)
 		if err != nil {
-			return fmt.Errorf("the planned %s %w", attribute, err)
+			why = cmpOr(why, "the planned "+attribute+" "+err.Error())
+			continue
 		}
-		if have, ok, err := state.Attribute(l.ours(), address, attribute); err != nil || !ok || have != want {
-			return fmt.Errorf("its %s is not the planned one", attribute)
+		switch have, ok, err := state.Attribute(l.ours(), address, attribute); {
+		case err != nil || !ok:
+			why = cmpOr(why, "its "+attribute+" could not be compared: the object does not have it as a text")
+		case have != want:
+			return "its " + attribute + " is not the planned one", true
 		}
 	}
-	return nil
+	return why, false
 }
+
+// creation returns what a plan says of the creation of the object at address.
+// Where the state has an object there, the plan is made without it: beside an
+// object, an attribute that the configuration leaves to the provider would have
+// the value of that very object as its planned one.
+func (l *lookup) creation(address string) (*tfjson.Change, error) {
+	if change, err := l.change(address); err != nil || change.Actions.Create() {
+		return change, err
+	}
+	if l.without == nil {
+		return nil, errors.New("a plan of the change does not create the resource")
+	}
+	plan, err := l.without(address)
+	if err != nil {
+		return nil, errors.New("the change could not be planned")
+	}
+	change, err := changeAt(plan, address)
+	if err == nil && !change.Actions.Create() {
+		return nil, errors.New("a plan of the change does not create the resource")
+	}
+	return change, err
+}
+
+// undo takes an object out of the private state that an import has just put
+// there and that is not the one of the change: before is the state from before
+// the import. Left there, it would count as an object at the address, and the
+// shared state would keep the entry of an object that is gone (heldBack).
+func (l *lookup) undo(before []byte) {
+	if l.set == nil {
+		return
+	}
+	if err := l.set(before); err != nil {
+		l.broken = err
+	}
+}
+
+// told keeps that the reason of a doubt says itself what a person does.
+func (l *lookup) told(address string) {
+	if l.advised == nil {
+		l.advised = map[string]bool{}
+	}
+	l.advised[address] = true
+}
+
+// What a person does about an object that was found and not taken. The advice
+// for every other doubt, to import or delete what is found, would harm an
+// object of somebody else.
+const (
+	adviceOther = ". It is probably not what this change made: do not import or delete it. " +
+		"Give the resource of the change another name, and release the transaction"
+	adviceCompare = ". It can be what this change made or somebody else's: compare it with the change first. " +
+		"Import it only if it is the right one, and delete it only if this change made it"
+	adviceElsewhere = ". It is managed there: do not import or delete it"
+	adviceInState   = ". It can be the object that was to be replaced, the new one, or somebody else's: look which, and delete it only if it is yours. " +
+		"If it is somebody else's, take its entry out of the state, which changes no real object (terraform state rm), " +
+		"give the resource of the change another name, and release the transaction"
+)
 
 // named checks that the object which a plan finds in the state at an address
 // is the one that the configuration names: every part of the natural key has

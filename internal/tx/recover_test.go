@@ -2238,7 +2238,7 @@ func TestRecoverDoesNotGuess(t *testing.T) {
 	for address, want := range map[string]string{
 		"terraform_data.late":   began + "the ID that its type is imported by could not be made: input is not known before the apply",
 		"terraform_data.secret": began + "the ID that its type is imported by could not be made: input is sensitive",
-		"terraform_data.twin":   began + "the object that was found is in the state already, at another address, which the log of this run names",
+		"terraform_data.twin":   began + "the object that was found is in the state already, at another address, which the log of this run names" + adviceElsewhere,
 		"terraform_data.broken": began + "the import that looks for it failed, and the log of this run says how",
 		"terraform_data.both":   began + "the import that looks for it failed, and the log of this run says how",
 		"terraform_data.gone":   began + "the journal has the end of its creation, and no object was found.",

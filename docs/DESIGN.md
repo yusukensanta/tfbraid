@@ -2229,11 +2229,15 @@ tfbraid refuses a file that has it. A file without it means what it meant.
 A type that gets the field later has its keys under another name from then on.
 A transaction that was reserved before does not meet the new keys. The address
 still protects the object, and so do `id` and `arn` where the other
-transaction is of an older version, too. What is not found is one object at two
-addresses, one of them reserved before the upgrade. For that time only, and for
-`aws_docdb_cluster`, `aws_neptune_cluster`, and `aws_elasticsearch_domain`,
-which got the field after v0.3.3, this is accepted: land what is open before
-the upgrade where one such object is managed at two addresses.
+transaction is of an older version, too. What is not found is a conflict of two
+addresses, one of them reserved before the upgrade: by the object, by its name,
+and in strict mode by the type as a whole (`/*`), and the same for what belongs
+to the object. This is accepted for the time of an upgrade, and for the five
+types that got the field after v0.3.3: `aws_docdb_cluster`,
+`aws_neptune_cluster`, `aws_docdb_cluster_instance`,
+`aws_neptune_cluster_instance`, and `aws_elasticsearch_domain`. So before the
+upgrade every open transaction ends that holds one of them or something that
+belongs to one.
 
 **One object, two forms.** Some APIs take the name of an object or its ARN: a
 Lambda function, a KMS key, an ECS cluster, a secret. Two changes that name one
@@ -2267,8 +2271,14 @@ rules of the types that refer to it.
   end like the part behind it, both are claimed.
 - *A value that is no name and no ARN that the pattern fits*, such as an ARN in
   which fields are missing, does not tell which object it names, and the change
-  takes the whole state. The ARN of something else, of another service or
-  another kind, is what it was: one key.
+  takes the whole state. So does an ARN of the same service and another kind,
+  such as a layer of Lambda: Lambda takes an ARN without the kind as well, and
+  then nothing tells the two apart. Only an ARN of another service, and one of
+  another kind with a slash, such as a runtime, keeps the one key that it had.
+- *One entry joins four such values at most*, counted are those that can have a
+  part behind the name. Each has two forms or more, and a key is made of every
+  combination. A policy that asks for more is refused when it is read, also
+  where only the built-in rules and those of the repository together do.
 
 What this costs: for an object, the name in an ARN is claimed in the mode of the
 entry, so a change of an ECS cluster and a change of a service in a cluster of
@@ -4609,7 +4619,10 @@ these values, the second how to find it. It fills in the template from the
 planned values and tries the import in the private workspace.
 - The import succeeds: the object exists. If the rule has an `import_check`,
   the object must have the planned value for each attribute there. Then it is
-  committed with the other instances, and the address is not in doubt.
+  committed with the other instances, and the address is not in doubt. An
+  object that is not taken leaves the private state again. So where the old
+  object of a replacement is gone, its entry goes out of the shared state all
+  the same, and a person can put the right object there.
 - The engine says that there is no such object: the create did not happen.
   The address is not in doubt and stays out of the state, and a retry creates
   the object.
@@ -4661,12 +4674,25 @@ These stay IN_DOUBT:
   for the clusters of RDS, DocumentDB, and Neptune, and the provider finds a
   cluster by its name whatever its engine. A creation that AWS refused, because
   a cluster of another engine has the name, would be settled by that cluster,
-  and the retry would replace it. The object was imported into the private state
-  only, and is not committed. The check is not made for an object that is
-  imported by an ID in the journal: that one was created.
+  and the retry would replace it.
+- The same for an object that reading again finds at the address of a
+  replacement: where the name is the ID, that is whichever
+  object has the name now. The planned value comes from a plan without that
+  object, since beside it an attribute that the configuration leaves out has the
+  value of the object as its planned one. The object is not compared if it is
+  the old one as the attempt found it, which the digest of the attempt says
+  ("The digest of the attempt", below): nothing was replaced then. An old object
+  that was changed since, or that the provider reads back in another form, has
+  another digest. So a replacement that itself changes such an attribute, the
+  engine of a cluster for one, can be IN_DOUBT although the old object is still
+  there. The state keeps its entry meanwhile.
+- An object that the journal names by its ID and that certainly has another
+  value there: somebody deleted what was created, and an object of another kind
+  has the name. If the values cannot be compared, the ID counts, because the
+  journal says that the change did create an object of that name.
 - An object that is found and whose `id` the state already has at another
   address of the same type. It existed before the create and belongs there.
-  It was imported into the private state only, and is not committed.
+  It leaves the private state again.
 - An address at which the state had an object before the transaction and
   still has one, as that of a replacement, unless the state settles it ("The
   state decides first", below) or every part of that object's natural key has
@@ -4674,6 +4700,13 @@ These stay IN_DOUBT:
   doubt: this is how a replacement is settled for a type whose ID is its
   name. An old object that waits for its replacement has another name and
   stays in doubt, until the state has another object in its place.
+
+The report says for each address what a person does, and that depends on the
+reason. "Import or delete what you find" is for an object that only this change
+can have made. For one that differs from the plan, that is managed at another
+address, or that could not be compared, it would harm somebody else's, and the
+reason has an advice of its own: leave it alone and choose another name, or
+compare it first.
 
 **A creation without an event.** The journal is written beside the engine,
 which does not wait for it, and an event that the log refuses is only a

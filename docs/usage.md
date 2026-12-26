@@ -646,6 +646,14 @@ and DB instances. If you have a rule of your own for one of these types, it
 replaces the built-in one as a whole: add the line, which
 [policy-aws.md](policy-aws.md#one-object-two-forms) has.
 
+The same goes for `same_as`. If you have a rule of your own for
+`aws_docdb_cluster`, `aws_neptune_cluster`, an instance of one, or
+`aws_elasticsearch_domain`, add the `same_as` of the built-in rule: without it
+your type has keys of its own. A rule of yours whose `same_as` names one of these
+types makes a chain, and every change of its type takes the whole state until it
+names the type that the built-in rule names, `aws_rds_cluster`,
+`aws_db_instance`, or `aws_opensearch_domain`.
+
 The claims show in the footprint of the JSON report as keys that begin with
 `real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,
 and the ID or name. The type is the one that `same_as` names, if the rule of
@@ -981,7 +989,7 @@ provider.
 | 1, "the registry is damaged" | what the coordinator has does not have the form that tfbraid writes; nothing was read from it or changed | find out what else writes to that place. Then, with no apply running, put back the newest `registry.json` that was right, from the versions of the bucket, or the SQLite file from a copy |
 | 1, `FOREIGN_WRITE` from recover or reconcile, beside an error | someone changed these resources in the state while the command ran. It wrote nothing of them there | reconcile: run it again. Recover: `tfbraid recover -show <tx>`, find out who writes the state, then recover again |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
-| 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the ID of each object that it knows, or for a type that no rule of the policy names the command that prints it, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the ID of each object that it knows, or for a type that no rule of the policy names the command that prints it, and what the engine said | what the reason of the resource says; where it says nothing, look for the object and import or delete it. Then `tfbraid recover -release <tx>`. See [A job that died](#a-job-that-died) |
 | 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine or a provider was killed, the apply was interrupted while something was being created, the engine could not write its state, or its output was not read to its end, while tfbraid itself lived: a change has no known end, or the state may lack something, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS whose content is not there, or configuration that a filter of git changes | take it out of the repository, or out of the override file; for Git LFS, set it up in the job; see [Rules to keep](#rules-to-keep) |
 | 1, `UNSUPPORTED` from recover, beside an error | recover cannot work with the file of the applied change that the key names: a name of the private workspace, a backend in an override file, a pointer of Git LFS, or what a filter made or could not make. Taking it out of the repository does not help, since recover takes the commit that was applied | what the error says: make Git LFS or the filter work and recover again, or put the state right by hand and end the transaction with `tfbraid recover -release <tx>` |
@@ -1753,11 +1761,26 @@ Everything else is left to a person: a type without such a rule, a value of
 the import ID that the plan does not know or marks sensitive, an import that
 fails for another reason, an object of that name that is of another kind, such as
 a cluster of another database engine, and a creation that was reported as failed.
-Recover
-reports the resource as `IN_DOUBT`, says what stood in the way, and keeps the
-reservation, so that nobody creates the object a second time. Look for it,
-import or delete what you find, and release the transaction with
-`tfbraid recover -release <tx>`.
+Recover reports the resource as `IN_DOUBT`, says what stood in the way, and keeps the
+reservation, so that nobody creates the object a second time. What you do
+depends on the reason:
+
+- *It differs from the plan*, such as in the engine of a database cluster. It is
+  probably not yours: do not import or delete it. Give the resource of the pull
+  request another name.
+- *It could not be compared*, because the plan does not know the value. Compare
+  it yourself. Import it only if it is the right one, and delete it only if this
+  change made it.
+- *It is in the state already, at another address.* It is managed there: do not
+  import or delete it.
+- *The state has an object at the address of a replacement, and it is not the
+  planned one or could not be compared.* It can be the old object, the new one,
+  or somebody else's, that has the name now. If it is somebody else's, take its
+  entry out of the state with `terraform state rm`, which changes no real object:
+  with the entry, a later apply would replace that object.
+- *Anything else.* Look for the object, and import or delete what you find.
+
+Then release the transaction with `tfbraid recover -release <tx>`.
 
 What that means after an ordinary crash in the middle of an apply with many
 creations: recover recovers what it can, and then lists as `IN_DOUBT` every
@@ -1875,7 +1898,7 @@ accordingly:
   while tfbraid itself lived: it ended PARTIAL, like any apply that failed
   part way, and no recover ran. If you have such a PARTIAL transaction,
   `tfbraid recover -show <tx>` lists the creation: look for that object, and
-  import or delete it, before you apply again.
+  import it, or delete it if that apply made it, before you apply again.
 
 `tfbraid recover -show <tx>` reads the log and changes nothing. It says how
 many resources have a start in the log, whether the log is known to be

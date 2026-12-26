@@ -694,6 +694,37 @@ func WithoutData(data []byte) ([]byte, error) {
 	return json.MarshalIndent(fields, "", "  ")
 }
 
+// Without returns a state without the instance at an address. A resource that
+// has no other goes, too.
+func Without(data []byte, address string) ([]byte, error) {
+	f, err := parse(data)
+	if err != nil || f.fields == nil {
+		return data, err
+	}
+	resources := []map[string]json.RawMessage{}
+	for _, r := range f.Resources {
+		raws := []json.RawMessage{}
+		for _, i := range r.instances {
+			if i.address != address {
+				raws = append(raws, i.raw)
+			}
+		}
+		if len(raws) == 0 && len(r.instances) > 0 {
+			continue
+		}
+		fields := maps(r.fields)
+		if fields["instances"], err = json.Marshal(raws); err != nil {
+			return nil, err
+		}
+		resources = append(resources, fields)
+	}
+	fields := maps(f.fields)
+	if fields["resources"], err = json.Marshal(resources); err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(fields, "", "  ")
+}
+
 // maps returns a copy of m that can be changed, never nil.
 func maps(m map[string]json.RawMessage) map[string]json.RawMessage {
 	out := make(map[string]json.RawMessage, len(m))
