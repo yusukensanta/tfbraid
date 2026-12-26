@@ -155,8 +155,8 @@
         "from": { "type": "string", "format": "date-time" },
         "to": { "type": "string", "format": "date-time" },
         "landed": { "type": "integer", "minimum": 0, "description": "Changes that landed in that time and after the last switch to aggressive." },
-        "drifted": { "type": "integer", "minimum": 0, "description": "Of those, changes that a verification names as the cause of a difference." },
-        "missing": { "type": "integer", "minimum": 0, "description": "Log positions in that time whose transaction the history has lost. They count for the minimum of 100 landed changes, and not for the rate." },
+        "drifted": { "type": "integer", "minimum": 0, "description": "Of those, changes that a verification names as at fault for a difference (DESIGN.md 13.9)." },
+        "missing": { "type": "integer", "minimum": 0, "description": "Log positions whose transaction the history has lost, or cannot read. They are in neither of the two numbers." },
         "causes": { "type": "array", "items": { "type": "string" }, "maxItems": 10, "description": "IDs of the first of the drifted ones." }
       }
     },

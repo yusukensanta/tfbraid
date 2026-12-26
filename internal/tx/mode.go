@@ -28,7 +28,9 @@ const typeMessage = "Both transactions write resources of a type that has no rul
 var switchBack = report.Action{Action: "ask_human", Command: []string{"tfbraid", "mode", "aggressive", "-reason", "<why>"}}
 
 // noteMode says in a report which mode reg has, and in strict mode adds a note,
-// once. configured is "mode: strict" of the base branch.
+// unless the report says that this run switched it on. A command that waits
+// asks again with every look at the registry: the note is about the last one.
+// configured is "mode: strict" of the base branch.
 func noteMode(rep *report.Report, reg registry.Registry, configured bool) error {
 	stored, err := reg.Mode()
 	if err != nil {
@@ -42,8 +44,8 @@ func noteMode(rep *report.Report, reg registry.Registry, configured bool) error 
 		last := shownChange(reg.ModeChanges[n-1])
 		rep.Mode.LastChange = &last
 	}
-	isMode := func(f report.Finding) bool { return f.Code == strictMode }
-	if rep.Mode.Effective != string(registry.Strict) || slices.ContainsFunc(rep.Findings, isMode) {
+	rep.Findings = slices.DeleteFunc(slices.Clone(rep.Findings), func(f report.Finding) bool { return f.Code == strictMode && !f.Blocking })
+	if rep.Mode.Effective != string(registry.Strict) || slices.ContainsFunc(rep.Findings, func(f report.Finding) bool { return f.Code == strictMode }) {
 		return nil
 	}
 	message := "Strict mode is on: changes that add to one shared object, and changes to resources of one type without a rule in the policy, run one at a time. "
@@ -81,7 +83,7 @@ func driftSince(ctx context.Context, c coord.Coordinator, reg registry.Registry,
 	// Everything that ended after this verification is looked at: what ended
 	// before it is before the window or the switch, and no later verification
 	// names it.
-	begin := past{c: c}
+	begin := past{c: c, incomplete: true}
 	for _, v := range verified {
 		if (!v.At.After(from) || v.Seq <= after) && v.Seq > begin.after {
 			begin.after, begin.since = v.Seq, v.At.Add(-clockSkew)
@@ -131,25 +133,30 @@ func (opt ReconcileOptions) judge(ctx context.Context, rep *report.Report, now t
 	finding := report.Finding{Code: strictMode, NextActions: []report.Action{switchBack}}
 	numbers := fmt.Sprintf("Of the %d changes that landed in the last 28 days, or since a person last switched strict mode off, %d were found to have caused drift: 1%% or more. ", count.Landed, count.Drifted)
 	if count.Missing > 0 {
-		numbers += fmt.Sprintf("The history has lost %d positions of the log, which count as if a change had landed at each when it is asked whether 100 have. ", count.Missing)
+		numbers += fmt.Sprintf("The history has lost %d positions of the log, which are in neither number. ", count.Missing)
 	}
 	if opt.DryRun {
 		finding.Message = numbers + "A run without -dry-run switches to strict mode."
-	} else {
-		var switched bool
-		if reg, switched, err = opt.toStrict(ctx, reg, count, now); err != nil {
-			return fmt.Errorf("switch to strict mode: %w", err)
+		err := noteMode(rep, reg, opt.Strict)
+		if err == nil {
+			rep.Mode.Current = shownDrift(&count)
 		}
-		if !switched {
-			return noteMode(rep, reg, opt.Strict) // somebody else did, in one way or the other
-		}
-		finding.Blocking = true
-		finding.Message = numbers + "tfbraid has switched to strict mode: changes that add to one shared object, and changes to resources of one type " +
-			"without a rule in the policy, run one at a time from now on. The transactions in last_change were named as causes. " +
-			"It stays so until a person has looked at them and switches back."
-		if rep.Result == report.OK {
-			rep.Result = report.NeedsAttention
-		}
+		rep.Findings = append(rep.Findings, finding) // a note of its own, which noteMode would replace
+		return err
+	}
+	var switched bool
+	if reg, switched, err = opt.toStrict(ctx, reg, count, now); err != nil {
+		return fmt.Errorf("switch to strict mode: %w", err)
+	}
+	if !switched {
+		return noteMode(rep, reg, opt.Strict) // somebody else did, in one way or the other
+	}
+	finding.Blocking = true
+	finding.Message = numbers + "tfbraid has switched to strict mode: changes that add to one shared object, and changes to resources of one type " +
+		"without a rule in the policy, run one at a time from now on. The transactions in last_change were named as causes. " +
+		"It stays so until a person has looked at them and switches back."
+	if rep.Result == report.OK {
+		rep.Result = report.NeedsAttention
 	}
 	rep.Findings = append(rep.Findings, finding)
 	err = noteMode(rep, reg, opt.Strict)
@@ -252,8 +259,12 @@ func SwitchBack(ctx context.Context, opt ModeOptions) (report.Report, error) {
 	if opt.Strict {
 		plan.logf("\"mode: strict\" in .tfbraid/config.yaml of the base branch still asks for strict mode, and that counts")
 	}
-	err = opt.show(ctx, &rep, reg, now)
-	return rep, err
+	if err := opt.show(ctx, &rep, reg, now); err != nil {
+		// The mode is what was asked for by now. Without the numbers, an error
+		// would say that it is not.
+		plan.logf("warning: the mode is stored, and the numbers for the next switch could not be read: %v", err)
+	}
+	return rep, nil
 }
 
 // EffectiveMode returns the mode that reservations are made in: strict if either
@@ -268,4 +279,39 @@ func EffectiveMode(ctx context.Context, c coord.Coordinator, configured bool) (s
 		return "", err
 	}
 	return rep.Mode.Effective, nil
+}
+
+// atFault says at which addresses the transaction that a difference is put down
+// to has done something wrong, which is what counts for the drift repair rate
+// (DESIGN.md 13.9). A state that is not as the object really is always counts.
+// A configuration that differs counts if the transaction did not finish its
+// write there, or if base, the commit that was compared, certainly never had
+// what it applied. Where the base branch had it, something else was merged on
+// top of it and not applied: the transaction only came last. Where git cannot
+// tell, it does not count: a switch for no reason costs more than a late one.
+func (opt ReconcileOptions) atFault(ctx context.Context, repo, base string, causes map[string]report.Cause, drifted []string, candidates []candidate) map[string]bool {
+	land := LandOptions{Dir: repo, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log}
+	absent := map[string]bool{} // by transaction
+	out := map[string]bool{}
+	for address, cause := range causes {
+		i := slices.IndexFunc(candidates, func(c candidate) bool { return c.tx.ID == cause.Tx })
+		if cause.Kind != "transaction" || i < 0 {
+			continue
+		}
+		by := candidates[i]
+		w, _ := by.wrote(address)
+		if slices.Contains(drifted, address) || slices.Contains([]string{"failed", "not_started", "in_doubt"}, w.Outcome) {
+			out[address] = true
+			continue
+		}
+		if _, asked := absent[cause.Tx]; !asked {
+			answer, _, err := land.mergeOf(ctx, by.tx, base)
+			if err != nil {
+				land.plan().logf("could not look for the change of transaction %s in the base branch, so it does not count as the cause of drift: %v", cause.Tx, err)
+			}
+			absent[cause.Tx] = err == nil && answer == mergeAbsent
+		}
+		out[address] = absent[cause.Tx]
+	}
+	return out
 }

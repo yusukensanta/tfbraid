@@ -218,11 +218,12 @@ func TestSwitchBackBeginsANewCount(t *testing.T) {
 	}
 	var log strings.Builder
 	back := ModeOptions{
-		Coordinator: s.c, Actor: registry.Actor{Kind: "human", Name: "h\nx"}, Reason: "T0007 ran a script", Log: &log,
+		Coordinator: s.c, Actor: registry.Actor{Kind: "human", Name: "h"}, Reason: "T0007 ran a script", Log: &log,
 		Now: func() time.Time { return judged },
 	}
 	for name, change := range map[string]func(*ModeOptions){
 		"an agent":            func(o *ModeOptions) { o.Actor.Kind = "agent" },
+		"a name of 2 lines":   func(o *ModeOptions) { o.Actor.Name = "h\nx" },
 		"no reason":           func(o *ModeOptions) { o.Reason = "" },
 		"a reason of 2 lines": func(o *ModeOptions) { o.Reason = "a\ntfbraid: b" },
 	} {
@@ -307,16 +308,162 @@ func (l forgetting) Transactions(ctx context.Context, since time.Time) ([]regist
 	return slices.DeleteFunc(txs, func(tx registry.Tx) bool { return l.lost(tx.ID) }), err
 }
 
-func TestLostHistoryDoesNotPreventTheSwitch(t *testing.T) {
+func TestLostHistoryIsSaidAndNotCounted(t *testing.T) {
 	s := newModeScene(t)
-	s.land(100, judged.Add(-3*24*time.Hour))
+	s.land(200, judged.Add(-400*24*time.Hour))
 	s.forget()
-	c := forgetting{s.c, func(id string) bool { return id <= "T0050" }}
-	rep, err := s.judge(ReconcileOptions{Coordinator: c}, "T0007") // one that is lost
-	f := s.want(rep, err, "strict", report.NeedsAttention, true)
+	s.land(5, judged.Add(-time.Hour))
+	c := forgetting{s.c, func(id string) bool { return id <= "T0200" }}
+	rep, err := s.judge(ReconcileOptions{Coordinator: c}, "T0202")
+	s.want(rep, err, "aggressive", report.OK, false)
 	// Two positions for each that is lost: its commit and its landing.
-	if d := rep.Mode.LastChange.Drift; d.Landed != 51 || d.Drifted != 1 || d.Missing != 100 || !strings.Contains(f.Message, "lost 100 positions") {
+	if d := rep.Mode.Current; d.Landed != 5 || d.Drifted != 1 || d.Missing != 400 {
+		t.Errorf("%+v", d)
+	}
+}
+
+// damaged is a coordinator with a record in its history that cannot be read.
+type damaged struct{ forgetting }
+
+func (d damaged) Transactions(ctx context.Context, since time.Time) ([]registry.Tx, error) {
+	txs, _ := d.forgetting.Transactions(ctx, since)
+	return txs, fmt.Errorf("a record: %w", coord.ErrDamaged)
+}
+
+// One record that cannot be decoded does not end every run from then on.
+func TestDamagedRecordIsAMissingOne(t *testing.T) {
+	s := newModeScene(t)
+	s.land(101, judged.Add(-time.Hour))
+	s.forget()
+	c := damaged{forgetting{s.c, func(id string) bool { return id == "T0001" }}}
+	rep, err := s.judge(ReconcileOptions{Coordinator: c}, "T0007")
+	f := s.want(rep, err, "strict", report.NeedsAttention, true)
+	if d := rep.Mode.LastChange.Drift; d.Landed != 100 || d.Missing != 2 || !strings.Contains(f.Message, "lost 2 positions") {
 		t.Errorf("%+v\n%s", d, f.Message)
+	}
+}
+
+// unverified is a coordinator that is lost once the mode is stored.
+type unverified struct{ coord.Coordinator }
+
+func (unverified) Verifications(context.Context) ([]coord.Verification, error) {
+	return nil, errors.New("the store is gone")
+}
+
+func TestSwitchBackSucceedsWithoutTheNumbers(t *testing.T) {
+	s := newModeScene(t)
+	if _, err := coord.Update(ctx, s.c, func(reg registry.Registry) (registry.Registry, error) {
+		return registry.SwitchMode(reg, registry.ModeChange{To: registry.Strict, Actor: reconcileActor})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	opt := ModeOptions{Coordinator: unverified{s.c}, Actor: registry.Actor{Kind: "human", Name: "h"}, Reason: "x", Log: &log}
+	rep, err := SwitchBack(ctx, opt)
+	s.want(rep, err, "aggressive", report.OK, false)
+	if rep.Mode.Current != nil || len(s.reg().ModeChanges) != 2 || !strings.Contains(log.String(), "warning: the mode is stored") {
+		t.Errorf("%+v\n%s", rep.Mode, log.String())
+	}
+	// Who only asks for the numbers is told that they cannot be read.
+	if _, err := ShowMode(ctx, opt); err == nil {
+		t.Error("no error")
+	}
+}
+
+// A command that waits looks again and again, and its note is about the last
+// look.
+func TestTheNoteFollowsTheMode(t *testing.T) {
+	reg := registry.New()
+	reg.Version, reg.ModeChanges = registry.ModeVersion, []registry.ModeChange{{To: registry.Strict}}
+	rep := report.Report{Findings: []report.Finding{{Code: "OPAQUE_EFFECT"}}}
+	for range 2 {
+		if err := noteMode(&rep, reg, false); err != nil || codes(rep) != "OPAQUE_EFFECT ; STRICT_MODE " {
+			t.Errorf("%v, %s", err, codes(rep))
+		}
+	}
+	reg.ModeChanges = append(reg.ModeChanges, registry.ModeChange{To: registry.Aggressive})
+	if err := noteMode(&rep, reg, false); err != nil || codes(rep) != "OPAQUE_EFFECT " || rep.Mode.Effective != "aggressive" {
+		t.Errorf("%v, %s, %+v", err, codes(rep), rep.Mode)
+	}
+}
+
+// A transaction whose change the base branch had is not at fault for what was
+// merged on top of it and never applied.
+func TestAtFault(t *testing.T) {
+	repo := gitRepo(t, `echo 0 > d && echo 0 > e && git add -A && git commit -q -m base && git tag old
+git checkout -q -b x && echo 1 > d && git commit -q -a -m x
+git checkout -q main && echo 1 > e && git commit -q -a -m other && git tag without
+git merge -q --no-edit x && echo 2 > d && git commit -q -a -m 'merged and never applied' && git tag merged
+git checkout -q -b squashed without && echo 1 > d && git commit -q -a -m squash && echo 2 > d && git commit -q -a -m later`)
+	sha := func(rev string) string {
+		return strings.TrimSpace(gitScript(t, repo, "git rev-parse "+rev+"^{commit}"))
+	}
+	for _, tt := range []struct {
+		name, base, head, outcome string
+		drifted, want             bool
+	}{
+		{"merged, and another change on top", "merged", sha("x"), "applied", false, false},
+		{"squashed, and another change on top", "squashed", sha("x"), "applied", false, false},
+		{"never merged", "without", sha("x"), "applied", false, true},
+		{"merged, and the write failed", "merged", sha("x"), "failed", false, true},
+		{"merged, and the write not begun", "merged", sha("x"), "not_started", false, true},
+		{"merged, and the state is not as the object", "merged", sha("x"), "applied", true, true},
+		{"a commit that the clone lacks", "without", strings.Repeat("0", 40), "applied", false, false},
+	} {
+		x := candidate{tx: registry.Tx{ID: "X", Kind: "change", BaseSHA: sha("old"), HeadSHA: tt.head}, writes: []coord.Write{{Address: "t.d", Outcome: tt.outcome}}}
+		var drifted []string
+		if tt.drifted {
+			drifted = []string{"t.d"}
+		}
+		causes := map[string]report.Cause{"t.d": {Kind: "transaction", Tx: "X"}, "t.e": {Kind: "outside"}}
+		if got := (ReconcileOptions{}).atFault(ctx, repo, sha(tt.base), causes, drifted, []candidate{x}); got["t.d"] != tt.want || got["t.e"] {
+			t.Errorf("%s: %v", tt.name, got)
+		}
+	}
+}
+
+// The report names the transaction that came last, as ever, and the record
+// does not hold it against it: 100 landings and one pull request that was
+// merged without an apply do not switch the mode.
+func TestMergedAndNeverAppliedDoesNotSwitch(t *testing.T) {
+	f := newApplyFixture(t)
+	x := f.apply(f.options("d")).Transaction.ID
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "d")
+	f.land(LandOptions{TxID: x})
+	f.commit(map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d2" }`})
+	s := &modeScene{t: t, c: f.c}
+	s.land(99, time.Now().Add(-time.Minute))
+	rep := f.reconcile(ReconcileOptions{Engine: f.bin})
+	if fd := finding(rep, "CONFIG_DRIFT"); fd.Cause == nil || fd.Cause.Tx != x || rep.Mode.Stored != "aggressive" || finding(rep, "STRICT_MODE").Code != "" {
+		t.Errorf("%+v %+v", rep.Mode, rep.Findings)
+	}
+	if v := f.verifications(); len(v) != 1 || v[0].ByTransaction != 0 || v[0].ByUnknown != 1 || v[0].Transactions != nil {
+		t.Errorf("%+v", v)
+	}
+	if d := rep.Mode.Current; d == nil || d.Landed != 100 || d.Drifted != 0 {
+		t.Errorf("%+v", d)
+	}
+}
+
+// Who holds the whole state is in the way of everything, also of a type, and
+// that is one conflict with one way out.
+func TestConflictWithTheWholeStateIsNoConflictOnAType(t *testing.T) {
+	kind := claim("c", string(footprint.Type("random", "random_pet")))
+	write, all := claim("w", "addr:random_pet.a"), claim("w", string(footprint.All))
+	for name, tt := range map[string]struct{ mine, theirs []footprint.Claim }{
+		"another holds it":   {[]footprint.Claim{write, kind}, []footprint.Claim{all}},
+		"another reads it":   {[]footprint.Claim{write}, []footprint.Claim{claim("r", string(footprint.All)), kind}},
+		"this change has it": {[]footprint.Claim{all}, []footprint.Claim{write, kind}},
+	} {
+		findings := forecast(refused(t, tt.mine, otherTx("OTHER", tt.theirs...)), writing("random_pet.a"), verify.Shown{})
+		if len(findings) != 1 || findings[0].Code != "EXCLUSIVE_CHANGE" || findings[0].Message != messages[footprint.ExclusiveChange] {
+			t.Errorf("%s: %+v", name, findings)
+		}
+	}
+	// A module that contains the resource is a conflict on the address.
+	findings := forecast(refused(t, []footprint.Claim{claim("w", "addr:module.m.random_pet.a"), kind}, otherTx("OTHER", claim("w", "addr:module.m"), kind)), writing("module.m.random_pet.a"), verify.Shown{})
+	if len(findings) != 1 || findings[0].Code != "WRITE_WRITE" {
+		t.Errorf("%+v", findings)
 	}
 }
 

@@ -213,6 +213,20 @@ func TestMarkdownOfTheMode(t *testing.T) {
 	}
 }
 
+// The table is printed to a terminal as well: no name controls it.
+func TestNamesDoNotControlTheTerminal(t *testing.T) {
+	const name = "human:h\x1b[2J\u202eé"
+	mode := modeReport("aggressive")
+	mode.Mode.Changes[1].Actor = name
+	status := New("status", now)
+	status.Transactions = []TxInfo{{ID: "A", Status: "COMMITTED", Actor: name, Since: now}}
+	for _, md := range []string{mode.Markdown(), status.Markdown()} {
+		if !strings.Contains(md, "`human:h\\u001b[2J\\u202eé`") || strings.ContainsAny(md, "\x1b\u202e") {
+			t.Errorf("%q", md)
+		}
+	}
+}
+
 // staleBase is the report of an apply whose base commit is older than two
 // transactions that have landed, and has gone apart from the commit of a
 // third: nothing was planned.

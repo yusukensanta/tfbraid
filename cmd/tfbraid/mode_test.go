@@ -16,7 +16,8 @@ import (
 
 func TestModeCommand(t *testing.T) {
 	plainEnvironment(t)
-	t.Setenv("GITHUB_ACTOR", "alice")
+	t.Setenv("GITHUB_ACTOR", "")
+	t.Setenv("USER", "alice")
 	repo := gitRepository(t, `
 printf 'terraform {\n  backend "local" {}\n}\n' > main.tf
 echo .terraform > .gitignore && git add -A && git commit -q -m base`)
@@ -46,6 +47,15 @@ echo .terraform > .gitignore && git add -A && git commit -q -m base`)
 		return stdout, stderr
 	}
 	strict()
+	// Who is logged in is not taken for who decides.
+	if _, stderr := mode(exitError, "mode", "aggressive", "-reason", "x"); !strings.Contains(stderr, "say who switches, as human:name") {
+		t.Error(stderr)
+	}
+	t.Setenv("GITHUB_ACTOR", "alice")
+	if _, stderr := mode(exitError, "mode", "aggressive", "-reason", "x"); !strings.Contains(stderr, "say who switches, as human:name") {
+		t.Error(stderr)
+	}
+	t.Setenv("GITHUB_ACTIONS", "true")
 	if out, _ := mode(exitOK, "mode"); !strings.Contains(out, "The mode is strict: strict in the coordinator, aggressive in the file") || !strings.Contains(out, "1 of 100 changes caused drift") {
 		t.Error(out)
 	}
@@ -59,7 +69,7 @@ echo .terraform > .gitignore && git add -A && git commit -q -m base`)
 		"a reason is required":             {"mode", "aggressive"},
 		"without control characters":       {"mode", "aggressive", "-reason", "a\nb"},
 		"only a person switches":           {"mode", "aggressive", "-reason", "x", "-actor", "agent:claude"},
-		"want human:name":                  {"mode", "aggressive", "-reason", "x", "-actor", "alice"},
+		"say who switches":                 {"mode", "aggressive", "-reason", "x", "-actor", "alice"},
 		`mode "strict": only "aggressive"`: {"mode", "strict", "-reason", "x"},
 		"-reason is why strict mode ends":  {"mode", "-reason", "x"},
 		`unexpected argument "now"`:        {"mode", "aggressive", "now", "-reason", "x"},

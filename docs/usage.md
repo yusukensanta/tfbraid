@@ -1926,10 +1926,19 @@ With `-apply`, reconcile needs credentials that may change resources.
 tfbraid lets changes run side by side unless it knows that they are in each
 other's way, and `tfbraid reconcile` finds out how often that was wrong. If it
 was wrong too often, tfbraid gets stricter by itself: when 1% or more of the
-changes that landed in the last 28 days were named as the cause of a
+changes that landed in the last 28 days were at fault for a
 difference, and at least 100 landed, the run of reconcile that finds this
 switches strict mode on. It ends with exit code 4 and the finding
 `STRICT_MODE`, once. Without reconcile on a schedule nothing switches.
+
+At fault is a change that left the state other than the resource, that did not
+finish its write, or that was landed without being merged. A change is not at
+fault because another pull request was merged on top of it and never applied,
+although the report of reconcile still names it as the likely cause: it came
+last. Where the clone lacks the commits to tell, as a shallow one does, the
+change does not count: run reconcile in a clone with the whole history
+(`fetch-depth: 0`). Records that v0.2.7 and older made do not tell the two
+apart and count as they are, for 28 days after the upgrade.
 
 In strict mode two things that otherwise run together run one at a time:
 
@@ -1946,14 +1955,15 @@ retried, rolled back, recovered, and landed. Every plan, apply, and rollback has
 a note while strict mode is on.
 
 ```bash
-tfbraid mode                                            # is it on, since when, and why
-tfbraid mode aggressive -reason "both ran one script"   # switch it off
+tfbraid mode                               # is it on, since when, and why
+tfbraid mode aggressive -actor human:alice -reason "both ran one script"   # switch it off
 ```
 
 `tfbraid mode` lists the last switches, with the transactions that were named as
 causes. Look at them first (`tfbraid show <tx>`): they usually have in common a
 type that needs a rule, or a script. Switching back is for a person: `-actor`
-has to be `human:<name>`, by default with the name of the user, and `-reason`,
+has to be `human:<name>`. In GitHub Actions it is by default who started the
+workflow, and anywhere else it has to be given. `-reason`,
 one line, is kept in the coordinator and shown in reports. The role of the
 command needs the right to write the coordinator, so it can be run by hand
 or in a job like the one that lands.
@@ -1965,9 +1975,10 @@ again, or if you want to stay strict whatever the numbers say, put
 `mode: strict` into `.tfbraid/config.yaml`. The stricter of the file and the
 coordinator counts. The numbers themselves cannot be set.
 
-If records of the history were deleted, tfbraid cannot know what it lost. It
-then rather switches too early than not at all, and says how many positions of
-the log are missing.
+Records of the history that were deleted, or that cannot be read, are not
+counted, and `tfbraid mode` says how many positions of the log are missing. So a
+lifecycle rule that deletes the history of the last 28 days can hold the switch
+back: see [what can be deleted](#what-can-be-deleted).
 
 With S3, a run of reconcile reads one object for each transaction of the last
 28 days, if there were enough of them for a switch: about 1,000 requests at
@@ -1987,7 +1998,7 @@ other's way:
 |---|---|
 | block | the applies that waited for another transaction or were refused for one |
 | conflict | the applies whose plan was invalidated after it was made: another transaction landed first, or the plan no longer had the approved digest |
-| drift repair | the transactions that landed and that `tfbraid reconcile` later named as the cause of a difference |
+| drift repair | the transactions that landed and that `tfbraid reconcile` later found [at fault](#strict-mode) for a difference |
 
 Each comes with its numerator and denominator, and is `null` in JSON and absent
 for Prometheus when there was nothing to count. The three are over ordinary
@@ -2009,6 +2020,9 @@ What to know when you read the numbers:
   measurements` and names the kind and the outcome of the run: look for it in
   the logs of your jobs if the numbers seem too small.
 - Applies are counted from the version of tfbraid on that records them.
+- The drift repair rate can be lower than with v0.2.7 and older, which also
+  counted a transaction whose pull request was merged, when another one was
+  merged on top of it and never applied.
 - The drift repair rate says nothing without `tfbraid reconcile` on a schedule.
   `not_reconciled` is how many of the landed transactions no run has looked at
   yet. The cause that reconcile names is the likely one. A resource that only

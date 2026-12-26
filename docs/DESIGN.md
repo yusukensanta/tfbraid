@@ -2484,8 +2484,9 @@ both stores:
   What the schema does not have is an error that says which version the log
   has, which one this tfbraid writes, and what can go on: a command of this
   version that writes, which migrates the log, or the version that wrote it.
-  `status`, `mode`, and `plan` read every supported schema. `export` and `show` need version 5
-  (attempts), `reconcile -dry-run` version 4 (the counts of a verification),
+  `status` and `plan` read every supported schema. `export` and `show` need version 5
+  (attempts), `reconcile -dry-run`
+  and `mode` version 4 (the counts of a verification),
   and `recover -show` version 3 (the action of an event). A log of a newer
   schema is refused by every command.
 - *A process that was stopped in the middle of a write* to a SQLite log leaves
@@ -4727,7 +4728,7 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    those not in the state as they really are and those repaired, the
    configuration differences as found, before any `-apply`, the instances
    skipped, the differences by cause, and the IDs of the transactions that
-   differences were put down to. A run that found nothing records, too. The
+   are at fault for one (below, "At fault"). A run that found nothing records, too. The
    report has the counts, and how many configuration differences `-apply`
    repaired. Instances of representation only are among those compared and in
    no other number of the record; the report has how many there were.
@@ -4853,14 +4854,13 @@ what is stored: a merge would then undo a switch without a word about it.
   about 100 requests at 100 landings in 28 days and about 1,000 at 1,000, for
   each run. Rollbacks, repairs, and transactions that were given up count like
   landings here.
-- *What the history has lost* can bring a switch forward and not prevent it. A
-  log position without a transaction (13.2) counts for the minimum of 100
-  and not for the rate. A cause that a verification of the window names, and
-  that no transaction is there for, counts as a change that landed and drifted.
-  The record has the number of positions. Left: a verification that was deleted
-  took its causes along, and nothing shows that. If the history cannot be
-  read, the run ends with an error, with its own work done and recorded, and
-  the next one asks again.
+- *What the history has lost* is in neither number: a log position without a
+  transaction (13.2) and a record that cannot be decoded say nothing about how
+  a change ended. The record says how many positions are missing. So history
+  that was deleted can hold a switch back. If it counted as landed, a few
+  changes after a long pause would pass for 100. If the store cannot be read at
+  all, the run ends with an error, with its own work done and recorded, and the
+  next one asks again.
 - *Switching back.* `tfbraid mode aggressive -reason <why>` is for a person who
   has looked at the transactions that the record names. The reason is one line
   of at most 200 printable characters. An actor of another kind than `human`
@@ -4873,6 +4873,10 @@ what is stored: a merge would then undo a switch without a word about it.
   switches it on before 100 more changes have landed. `tfbraid mode` shows
   the numbers since then, and `mode: strict` in the file is the way to stay
   strict.
+- *Records of older versions.* A verification that tfbraid up to v0.2.7 made
+  names every transaction that came last at a difference, also one that was not
+  at fault (below), and nothing in it tells the two apart. So in the first 28
+  days after an upgrade such records count as they are.
 - *Not judged:* whether strict mode helps. What two transactions do to one
   object that no rule relates shows as `outside` (below) and is in no rate.
 
@@ -4890,13 +4894,36 @@ refused for its digest. Exactly:
   request or a change from outside, so its number is also given on its own,
   among the outcomes.
 - **Drift repair rate:** transactions that landed in the window and that a
-  verification names as the cause of a difference / transactions that landed in
-  the window. The verification may be of any time, and the transaction may have
+  verification names as at fault for a difference (below) / transactions that
+  landed in the window. The verification may be of any time, and the transaction may have
   begun before the window. Every transaction that ended LANDED counts, also one
   that ended after a partial apply or was taken over by a rollback. A
   difference of representation only has no cause (step 6), so no transaction is
   named for it: a resource that reads back as an empty collection where its
   creation left null does not count against the transaction that created it.
+
+**At fault** is less than the likely cause of step 6. The report names the
+transaction that came last at an address. That is no fault of its own where its
+pull request was merged, and another one was merged on top of it and never
+applied: the object is as the transaction left it, and the configuration has
+moved on. For the record of step 7, and so for the rate and for strict mode, a
+transaction that a difference is put down to is at fault if
+- the state was not as the real object is (`STATE_DRIFT`); or
+- the configuration differs, and the log has its write at the address as
+  failed, not started, or in doubt, as after `land -unfinished`; or
+- the configuration differs, and the commit that was compared certainly never
+  had the change that was applied, as after `land -unmerged`. Git is asked the
+  way a landing asks (13.7, "The merge"), about the history of the base branch
+  since the apply. That is asked once for each such transaction, and costs a
+  merge in memory for each commit since its apply, up to 500.
+
+Where git cannot tell, as in a shallow clone or where the applied commit is
+gone after a squash, the transaction is not at fault: a switch for no reason
+costs more than a late one. What that costs: a change that was landed with
+`-unmerged` and whose commit the clone lacks is not counted, and neither is a
+change that was merged and whose resource never becomes what the configuration
+says. A difference whose transaction is not at fault counts in the record among
+those with an unknown cause. The report goes on naming the transaction.
 
 The three are over transactions of kind `change`. The export has the same
 numbers for `rollback` and `repair` apart; the landed repairs include those that
@@ -4947,8 +4974,8 @@ Limits of the rates:
 | What a job reports about a pull request whose code it ran | A plan is made by running code of the change: its providers, its `external` programs, its modules. Such code, or a process that it leaves behind, can rewrite the report and the comment file after tfbraid wrote them. So the job that speaks for the workflow runs none of that code: `command: comment` of the action takes the two files as text, never runs or sources them and passes nothing of them to a shell or to a command of the runner, reads each up to a bound, and refuses a path with a symbolic link in it, as the file or as a directory on the way, so that a link in what was downloaded cannot make it post a file of the runner. It takes the commit from the workflow (the event of the run of the plan, or the input of an apply), never from the files. It posts only a report of tfbraid for the command that the workflow names whose `head_sha` is exactly that commit, and fails, with both commits in its log, otherwise; a report without a commit is posted with a note that it names none. It writes the first paragraph of the comment itself: the commit, that everything below the line comes from a job that ran the code of that commit, and what to read before approving. The paragraph comes first, has no bracket or HTML that later text could give a meaning to, and a rule that the job writes ends it, so the files can neither remove nor alter it. Its outputs `digest` and `commit` come from a report that passed the check, and its output `report` is the report as it read it, written out again: a file that gives a key twice reads differently in another reader, and no later step is to see another commit than the one that was compared. Only a comment that the token of the job wrote is replaced (`comment-author`, by default `github-actions[bot]`): the marker of a comment is predictable, and in a comment of anyone else the paragraph of the workflow would stand where its author can edit it; the script that comments from the job of a plan follows the same rule. What remains is the approver's reading of the commit: the content of the comment below the line, a second paragraph that imitates the first included, and a provider of the change that lies in its plan, are only as true as the code of that commit lets them be. So whoever approves reads the commit that the first paragraph names, and above all whether the change adds or alters anything that runs at plan time: an `external` data source, a provider, a module. What holds without that: the digest and the commit bind what is applied to what tfbraid plans for that commit in the job of the apply, and a forged digest or commit in a comment makes that apply answer PLAN_CHANGED or apply exactly what the named commit plans to. Where one job plans and comments with a token of its own, the whole comment is from the job that ran the code; the action then reads both files once, right after tfbraid ends, which narrows the moment and does not remove it |
 | Finding out afterwards what was applied and why | Each place has what can be checked against the commit, and none has the attributes of a resource; the coordinator has the IDs of objects, which for some types are values (13.3). The log of the job has what the engine printed, which is nowhere else, and, before the engine applies anything, what an apply, a rollback, or a repair runs with: the head commit and its tree, the base commit, the digest given and the digest of the plan, the engine and its version, the providers that init selected and the modules that it downloaded; of a module source the user information of its address, its fragment, and its query are left out, but for `ref` where it has the form of a branch, a tag, or a commit. The journal of the transaction has the event `approval_checked` (13.3) for each attempt, stored before anything is applied or nothing is applied: whether a digest was approved or `-auto-approve` was given, the commits, the tree, the plan digest, and the keyed digest of what init fetched. A refusal for content of a commit names the rule and the file in the report (`cfg:file:` key: an override file, a reserved name, a link on the way to the root module or to the directory of a kept state), and the log has the detail (which block, where a link points); a head that is not the ID of a commit is said in the log as it was given, and in the report only as a rule. The comment command logs the commit that it was given and the one that the report names when it refuses. The record of a transaction is never deleted by tfbraid (13.6). `tfbraid show` prints the whole record of one transaction, or of each transaction of a pull request (13.11): what the registry or the history has of it, the journal event by event, the writes, the attempts, and the verifications that name it. It prints what is stored, but for the IDs of objects, which it withholds unless `-object-ids` asks for them, and a name of the change stays on its line as in the log; docs/usage.md, "Finding out what happened", says how to read it, and how to read the store without tfbraid. Left: who took a transaction over or released it is not recorded, and nothing lists the transactions of one actor (issue 42); a log of the job lives as long as the CI keeps it. And the limit of all of it: the job that applies writes the journal with its own credentials, and the code of the approved commit runs in that job with the same credentials, as the same user. So the journal and the log are evidence against mistakes and against a job that only plans, whose role cannot write the coordinator; they are not evidence against the approved commit itself, nor against whoever holds the role of the applies |
 | Text of a change passes for a line of tfbraid in the log | Every message of the log is written by one function (`internal/logline`). A message of tfbraid is one line that begins with `tfbraid:` or `tfbraid <command>:`. tfbraid reads all output of an engine through pipes and prints none of it as it comes: what an engine, a program that it started, or git printed reaches the log only inside an error, and every line of an error after the first is written behind a mark of its own, two spaces and a bar, which no message begins with. A name that a change chose (a file, an address, a module and its source, a provider) is an argument of a message and stays on its line: every character that is not printable is written as an escape, which covers line breaks, carriage returns, the escape sequences of a terminal, the line and paragraph separators and the next-line character of Unicode, and the controls of the direction of text; the names of files, modules, sources, and providers are quoted as well, so that it shows where they end. Left: this holds for what goes through tfbraid. Code of the change that runs in the job is a process of the same user and can write to the output of the job by itself |
-| A pull request brings strict mode about, to slow down everyone else | A plan writes neither a landing nor a verification, so a pull request that is not applied has no part in it. One that is approved, applied, and landed can cause drift, and at 100 to 199 landings in 28 days one or two such changes are enough. What it gains is fewer changes side by side, not one check less. The record names the transactions, and a person switches back (13.9) |
-| A pull request keeps strict mode from coming, or takes it away | The stored mode is in no file: nothing that is merged lifts it. `mode` and the rules of `.tfbraid/` count from the base branch (13.11), so a change to them counts after its merge: one that is merged can take `mode: strict` out of the file, or give a type a rule and so end that its changes run one at a time. Review `.tfbraid/` like the workflows. Left: many small changes that land make the rate smaller; drift that shows as `outside`, as through a second address of one object, is in no rate (13.9); and the code of an approved commit runs with the credentials of the apply, which may write the registry |
+| A pull request brings strict mode about, to slow down everyone else | A plan writes neither a landing nor a verification, so a pull request that is not applied has no part in it. One that is merged and never applied has none either: the transaction before it is not at fault (13.9). One that is approved, applied, and landed can cause drift, and at 100 to 199 landings in 28 days one or two such changes are enough. What it gains is fewer changes side by side, not one check less. The record names the transactions, and a person switches back (13.9) |
+| A pull request keeps strict mode from coming, or takes it away | The stored mode is in no file: nothing that is merged lifts it. `mode` and the rules of `.tfbraid/` count from the base branch (13.11), so a change to them counts after its merge: one that is merged can take `mode: strict` out of the file, or give a type a rule and so end that its changes run one at a time. Review `.tfbraid/` like the workflows. Left: many small changes that land make the rate smaller; a pull request whose applied commit is gone from the clone is not at fault for what it left (13.9); drift that shows as `outside`, as through a second address of one object, is in no rate (13.9); and the code of an approved commit runs with the credentials of the apply, which may write the registry |
 | Who switched strict mode off is not who the record says | The name and the kind of an actor are what the command was given. The record is evidence against mistakes. Who may switch is who may write the coordinator: give that right to the role of the applies and to people who may decide this, and to no job that plans |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | Forged reservations | Coordinator prefix writable only by the apply role |

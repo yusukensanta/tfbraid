@@ -164,6 +164,11 @@ func TestSwitchMode(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	for _, name := range []string{"h\x1b[2J", "h\nx", strings.Repeat("h", 101)} {
+		if _, err := SwitchMode(strict, ModeChange{To: Aggressive, Actor: Actor{Kind: "human", Name: name}, Reason: "x"}); err == nil || !strings.Contains(err.Error(), "the name of the actor must") {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
 	if err := CheckReason(strings.Repeat("ä", 200)); err != nil {
 		t.Error(err)
 	}

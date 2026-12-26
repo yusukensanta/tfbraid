@@ -473,12 +473,13 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		Checked: summary.Checked, Drifted: summary.Drifted, Repaired: summary.Repaired,
 		ConfigDifferences: summary.ConfigDifferences, Skipped: summary.Skipped,
 	}
-	for _, cause := range causes {
-		switch cause.Kind {
-		case "transaction":
+	atFault := opt.atFault(ctx, repo, rep.BaseSHA, causes, drifted, candidates)
+	for a, cause := range causes {
+		switch {
+		case cause.Kind == "transaction" && atFault[a]:
 			v.ByTransaction++
 			v.Transactions = union(v.Transactions, []string{cause.Tx})
-		case "outside":
+		case cause.Kind == "outside":
 			v.ByOutside++
 		default:
 			v.ByUnknown++

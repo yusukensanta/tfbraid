@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Results of a command, with their exit codes (DESIGN.md 13.11).
@@ -287,10 +288,19 @@ const maxRows = 100
 // the name of a file, so that it cannot act as Markdown or HTML: as a code
 // span. A span ends at a backtick, so the text gets none; it has no line
 // break, which would end a paragraph or a row; and no bar, which would end a
-// cell of a table before the span is looked at.
+// cell of a table before the span is looked at. The same text goes to a
+// terminal, so every other character that is not printable is written out.
 func code(s string) string {
 	s = strings.NewReplacer("`", "'", "|", "¦", "\n", " ", "\r", " ").Replace(s)
-	return "`" + s + "`"
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsPrint(r) {
+			b.WriteRune(r)
+		} else {
+			fmt.Fprintf(&b, "\\u%04x", r)
+		}
+	}
+	return "`" + b.String() + "`"
 }
 
 // fenced renders text that is not tfbraid's own wording, with its lines, as

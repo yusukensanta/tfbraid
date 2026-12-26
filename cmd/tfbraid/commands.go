@@ -759,8 +759,13 @@ of the base branch keeps strict mode on, whatever this command says.`, stdout, s
 	dir := c.flags.String("dir", ".", "root module `directory`: without -coordinator, its repository and backend say where the coordinator is")
 	opt := tx.ModeOptions{Log: stderr}
 	c.flags.StringVar(&opt.Reason, "reason", "", "with aggressive: `why` strict mode can end, in one line. It is kept in the coordinator, and reports show it")
-	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
-	actor := c.flags.String("actor", "human:"+name, "with aggressive: who switches, as `human:name`")
+	// Who decides this is said, and not guessed from who is logged in. On
+	// GitHub it is who started the workflow.
+	byDefault := ""
+	if name := os.Getenv("GITHUB_ACTOR"); os.Getenv("GITHUB_ACTIONS") == "true" && name != "" {
+		byDefault = "human:" + name
+	}
+	actor := c.flags.String("actor", byDefault, "with aggressive: who switches, as `human:name`; required outside of GitHub Actions")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		c.switches = len(rest) == 1
 		switch {
@@ -770,8 +775,8 @@ of the base branch keeps strict mode on, whatever this command says.`, stdout, s
 			return report.Report{}, errors.New("-reason is why strict mode ends: give it with \"tfbraid mode aggressive\"")
 		}
 		kind, who, _ := strings.Cut(*actor, ":")
-		if who == "" {
-			return report.Report{}, fmt.Errorf("-actor %q: want human:name", *actor)
+		if c.switches && who == "" {
+			return report.Report{}, fmt.Errorf("-actor %q: say who switches, as human:name", *actor)
 		}
 		opt.Actor = registry.Actor{Kind: kind, Name: who}
 		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {

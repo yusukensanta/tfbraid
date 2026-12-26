@@ -2,7 +2,6 @@ package metrics
 
 import (
 	"fmt"
-	"slices"
 	"testing"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
@@ -46,22 +45,19 @@ func TestCountDrift(t *testing.T) {
 		{"the old numbers after a switch back", manyLanded(150), 100, 0, []coord.Verification{found(150, "T007")}, 50, 0, false},
 		{"too few new ones", manyLanded(199), 100, 0, []coord.Verification{found(199, "T150")}, 99, 1, false},
 		{"enough new ones", manyLanded(200), 100, 0, []coord.Verification{found(200, "T150")}, 100, 1, true},
-		// What the history lost brings it forward.
-		{"lost positions count for the minimum", manyLanded(60), 0, 40, []coord.Verification{found(100, "T007")}, 60, 1, true},
-		{"and alone for nothing", nil, 0, 500, nil, 0, 0, false},
-		{"and not for the rate", manyLanded(101), 0, 900, []coord.Verification{found(101, "T007")}, 101, 1, false},
-		{"a lost cause", manyLanded(99), 0, 0, []coord.Verification{found(100, "GONE")}, 100, 1, true},
-		{"a lost cause that was named twice", manyLanded(99), 0, 0, []coord.Verification{found(100, "GONE"), found(101, "GONE")}, 100, 1, true},
-		{"a lost cause from before the window", manyLanded(100), 0, 0, []coord.Verification{{Seq: 1, At: from, Transactions: []string{"GONE"}}}, 100, 0, false},
-		{"a lost cause from before the switch back", manyLanded(200), 100, 0, []coord.Verification{found(100, "GONE")}, 100, 0, false},
+		// What the history lost is in neither number.
+		{"5 landings of long after 200 were lost", manyLanded(5), 0, 400, []coord.Verification{found(405, "T002")}, 5, 1, false},
+		{"lost positions do not make up the minimum", manyLanded(99), 0, 2, []coord.Verification{found(101, "T007")}, 99, 1, false},
+		{"nor change the rate", manyLanded(100), 0, 900, []coord.Verification{found(1000, "T007")}, 100, 1, true},
+		{"a cause that was lost", manyLanded(100), 0, 2, []coord.Verification{found(102, "GONE")}, 100, 0, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got := CountDrift(from, to, tt.after, tt.txs, tt.missing, tt.found)
 			if got.Landed != tt.wantLanded || got.Drifted != tt.wantDrifted || got.Missing != tt.missing || TooMuchDrift(got) != tt.wantStrict {
 				t.Errorf("%+v, strict %t; want %d, %d, %t", got, TooMuchDrift(got), tt.wantLanded, tt.wantDrifted, tt.wantStrict)
 			}
-			if tt.missing == 0 && tt.after == 0 && !slices.Contains(got.Causes, "GONE") {
-				// Where nothing is lost, it is what an export has.
+			if tt.after == 0 {
+				// It is what an export has.
 				check(t, "the export", Compute(from, to, nil, tt.txs, tt.found).Rates.DriftRepair, got.Drifted, got.Landed)
 			}
 		})

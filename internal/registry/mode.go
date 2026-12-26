@@ -50,16 +50,18 @@ type DriftCount struct {
 	Landed  int `json:"landed"`
 	Drifted int `json:"drifted"`
 	// Missing are the log positions whose transaction the history has lost.
+	// They are in neither of the two.
 	Missing int `json:"missing"`
 	// Causes are the IDs of the first few of the drifted ones.
 	Causes []string `json:"causes,omitempty"`
 }
 
 // maxModeChanges is how many switches the registry remembers, and maxReason
-// how many characters a reason may have: every command reads all of it.
+// and maxActor how many characters a reason and a name may have: every command reads all of it.
 const (
 	maxModeChanges = 20
 	maxReason      = 200
+	maxActor       = 100
 )
 
 // Mode returns the stored mode. What cannot be read as one is an error and
@@ -104,6 +106,8 @@ func SwitchMode(reg Registry, change ModeChange) (Registry, error) {
 		return reg, fmt.Errorf("the mode is %s already", now)
 	case !slices.Contains(ActorKinds, change.Actor.Kind) || change.Actor.Name == "":
 		return reg, fmt.Errorf("invalid actor %q", change.Actor.Kind+":"+change.Actor.Name)
+	case oneLine(change.Actor.Name, maxActor) != nil:
+		return reg, fmt.Errorf("the name of the actor %w", oneLine(change.Actor.Name, maxActor))
 	case change.To == Aggressive && change.Actor.Kind != "human":
 		return reg, errors.New("only a person switches strict mode off: the actor has to be of the kind human")
 	case change.To == Aggressive:
@@ -121,13 +125,23 @@ func SwitchMode(reg Registry, change ModeChange) (Registry, error) {
 // CheckReason says why a text cannot be the reason of a switch. It is printed
 // in logs and reports, so it is one line of printable characters.
 func CheckReason(reason string) error {
-	switch {
-	case strings.TrimSpace(reason) == "":
+	if strings.TrimSpace(reason) == "" {
 		return errors.New("a reason is required")
-	case !utf8.ValidString(reason) || strings.ContainsFunc(reason, func(r rune) bool { return !unicode.IsPrint(r) }):
-		return errors.New("the reason must be one line without control characters")
-	case utf8.RuneCountInString(reason) > maxReason:
-		return fmt.Errorf("the reason must have at most %d characters", maxReason)
+	}
+	if err := oneLine(reason, maxReason); err != nil {
+		return fmt.Errorf("the reason %w", err)
+	}
+	return nil
+}
+
+// oneLine says what is wrong with a text that is kept in the registry and
+// printed with it.
+func oneLine(text string, most int) error {
+	switch {
+	case !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }):
+		return errors.New("must be one line without control characters")
+	case utf8.RuneCountInString(text) > most:
+		return fmt.Errorf("must have at most %d characters", most)
 	}
 	return nil
 }

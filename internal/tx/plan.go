@@ -993,7 +993,8 @@ func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []
 			if c.Code == footprint.RealResource && coveredBy(c.Mine.Addresses, both) {
 				continue
 			}
-			k := kind{c.Code, c.Mine.Key.OfType()}
+			// A holder of the whole state is in the way of any type.
+			k := kind{c.Code, c.Code == footprint.RealResource && c.Mine.Key.OfType()}
 			f := byCode[k]
 			if f == nil {
 				f = &report.Finding{Code: string(c.Code), Blocking: true, Message: messages[c.Code]}
