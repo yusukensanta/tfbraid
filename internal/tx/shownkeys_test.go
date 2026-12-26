@@ -36,12 +36,12 @@ func TestReportsDoNotHaveTheIDOfATypeWithoutARule(t *testing.T) {
 		if strings.Contains(text(rep), id) {
 			t.Errorf("the ID is in the report:\n%s", text(rep))
 		}
-		keys := realKeys(rep)
-		if len(keys) != 1 {
-			t.Fatalf("real keys: %q of %+v", keys, rep)
+		// The key of a; an engine may also plan to update what reads it.
+		i := slices.IndexFunc(rep.Footprint, func(k report.Key) bool { return k.Reason == "id of terraform_data.a" })
+		if i < 0 {
+			t.Fatalf("no key of the object: %+v", rep)
 		}
-		_, key, _ := strings.Cut(keys[0], " ")
-		return key
+		return rep.Footprint[i].Key
 	}
 	first, second := key(f.plan("a", f.c)), key(f.plan("a2", f.c))
 	if !digestKeyOfAnObject.MatchString(first) || first != second {
