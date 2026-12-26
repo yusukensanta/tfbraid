@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/yusukensanta/tfbraid/blob/main/docs/spec/transaction.schema.json",
   "title": "tfbraid show",
-  "description": "Output of tfbraid show -json: everything that a coordinator has about one transaction, or about each transaction of a pull request. It is no report: it has no result and no findings, and what it holds is what is stored, as it is stored. The coordinator holds no attribute as such (DESIGN.md 13.3), but it holds the IDs of objects, and for some types, such as random_string, the ID is the value: they are withheld unless -object-ids is given. It does hold names that a change chose, such as addresses, keys, paths, pull requests, and actors. Consumers must ignore unknown properties.",
+  "description": "Output of tfbraid show -json: everything that a coordinator has about one transaction, or about each transaction of a pull request. It is no report: it has no result and no findings, and what it holds is what is stored, as it is stored. The coordinator holds no attribute as such (DESIGN.md 13.3), but it holds the IDs of objects, and for some types the ID is itself a secret value: they are withheld unless -object-ids is given, but for the keys on real objects of types that a rule of the policy names. It does hold names that a change chose, such as addresses, keys, paths, pull requests, and actors. Consumers must ignore unknown properties.",
   "type": "object",
   "required": ["schema_version", "transactions"],
   "properties": {
@@ -142,7 +142,7 @@
           "mode": { "type": "string", "description": "r, c, or w." },
           "changed": { "type": "array", "items": { "type": "string" }, "description": "Paths of attributes. No values." },
           "reason": { "type": "string" },
-          "id_withheld": { "type": "boolean", "description": "The key is on a real object, and the ID in it is replaced by (withheld)." }
+          "id_withheld": { "type": "boolean", "description": "The key is on a real object of a type that no rule of the policy names, and its ID is replaced by a keyed digest, hmac:..., as in a report, or by (withheld) where there is no key for one." }
         }
       }
     },

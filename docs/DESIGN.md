@@ -1373,7 +1373,7 @@ normative schema. Its principles:
   state can contain any secret, and the log is read more widely. One kind of
   value is there all the same: the ID of an object, in the events of the engine
   (recover imports by it) and in the keys on real objects (13.5). For some
-  types the ID is the value, as for `random_string` and `random_id`.
+  types the ID is itself a secret value.
 - `tx_events`, the journal, is append-only. An event is written when the
   engine reports it: the start of an action on a resource, its end, or its
   error. The engine does not wait for the log, so an action can be under way,
@@ -1992,6 +1992,27 @@ noticing. A change of the format that an older tfbraid would misread gets a new
 version number, so that it refuses the file instead.
 
 ### 13.5 Dry-run verification
+
+**Keys that people see.** The registry and the history keep a `real:` key as
+it is derived: every version and every job must derive the same one. The ID in
+it can be a secret value, because every write claims its object by `id` and
+`arn`. So wherever a key leaves for people, in the JSON report (footprint and
+keys of findings), in the comment made of it, and in `tfbraid show`, the ID is
+written as it is only for a type that a rule of the policy names: the type of
+a rule, the type of a `same_as`, or the `as` of an entry of `touches`. Such an
+ID is that of a cloud object, and a person needs it to act. For every other
+type the key reads `real:<scope>/<type>/hmac:<16 hexadecimal digits>`: a
+digest of the whole key, keyed with the digest key of the coordinator (13.10),
+so that nobody can test a guess, and the same for the same object in every
+report of that coordinator, so that a conflict can be matched. Where there is
+no key, as without a coordinator or with a role that may not create one, it
+reads `real:<scope>/<type>/(withheld)`. Keys of other forms hold no value and
+are written as they are: an `addr:` key has an address, with the instance keys
+that every report has, a `cfg:` key names a symbol or a file. A reason of a
+claim has addresses and names of attributes. One function does it
+(`verify.Shown`), called where the keys get into a report. A repository that
+wants the IDs of a further type in reports names the type in
+`.tfbraid/policy.yaml` of the base branch.
 
 **Layer 1, predict (required).** For each write, `real:` keys (13.2) are made
 from the planned values and the rule of the type (13.4). The policy is the
@@ -4248,7 +4269,7 @@ Limits of the rates:
 | A change points the private workspace at the real backend, and its apply writes the shared state outside the commit protocol | An override file with a `backend`, `cloud`, or `state_store` block, in any form that an engine reads, is refused before init, and so is any entry under a name that begins with `tfbraid_override.`; after init the recorded backend must be the local one of tfbraid, or nothing is planned (13.7). The options of `TF_CLI_ARGS` that choose a backend are refused (13.6). Left: a way to choose a backend that a later engine adds and that neither check knows; the backend of the work tree itself is that of whoever ran init there |
 | A change makes tfbraid or the engine write outside the private workspace: a link under the name of the state leaves a copy of the state where it points | The names that a private workspace makes itself are refused in a commit, as file, directory, or link; the root module must not be reached through a link; tfbraid creates its files as new ones through a handle that cannot leave the root module (13.7). Left: code of a commit that runs can write wherever the user of the job can; names that a file system folds otherwise than by case |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
-| Secrets in log or reports | No attributes stored; paths and keyed digests only. The IDs of objects are stored, and for some types, such as `random_string`, the ID is the value: whoever reads the coordinator reads it, and `tfbraid show` prints an ID only with `-object-ids`. What an engine printed is in no report, neither in a message of a finding nor in `error` nor in the comment: an engine prints the output of a provisioner that failed, with whatever it was given, and a comment on a pull request is masked by nobody. A finding says that the apply, the rollback, or a plan of recover failed and at which addresses the engine reported it, and the text of the engine goes to standard error, where the job log is; of an error that ends a command, the report has the command of the engine and how it ended. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
+| Secrets in log or reports | No attributes stored; paths and keyed digests only. The IDs of objects are stored, and for some types the ID is itself a secret value: whoever reads the coordinator reads it. What leaves for people writes an ID of a `real:` key as it is only for a type that a rule of the policy names, and a keyed digest otherwise (13.5); `tfbraid show` prints the others only with `-object-ids`. What an engine printed is in no report, neither in a message of a finding nor in `error` nor in the comment: an engine prints the output of a provisioner that failed, with whatever it was given, and a comment on a pull request is masked by nobody. A finding says that the apply, the rollback, or a plan of recover failed and at which addresses the engine reported it, and the text of the engine goes to standard error, where the job log is; of an error that ends a command, the report has the command of the engine and how it ended. The IDs and names in `real:` keys of types that a rule names are the exception, and a value that the plan marks sensitive never becomes part of any key (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. A private workspace that cannot be deleted is a warning that names it. A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
 | Secrets in a state that is kept when the shared state cannot be written (13.7) | By default no copy is made. One is made only in a directory that the user names, with `-keep-state` or `keep_state`: the place is the user's choice. The file is the whole private state, not encrypted, mode 0600, in a directory made with mode 0700 if it is missing; an encrypted volume is the way to protect it. tfbraid does not encrypt it and uploads it nowhere. `recover -state` removes it when the transaction has ended; a file that is not used that way stays until the user deletes it. The log has keyed digests of it, never its path or content. A place in the work tree, as a relative path is one, must not be reached through a link of the checkout: `apply` and `rollback` refuse it before they plan, and the file is written through a handle that stays in the work tree (13.7). Left: a directory outside the work tree is taken as the user named it |
 | Prompt injection through reports | Agents branch on `code`. Names from the PR (addresses with their instance keys, files, pull requests, actors) and the IDs of objects appear only in data fields, never in a message, and in a `command` only as one argument of an argv; a message is tfbraid's own wording with IDs of transactions and commits. Where recover gives a reason for each address in doubt, the reasons are numbered in the order of the addresses. In the comment every such name is a code span without a backtick in it, and the text of an error is a code block whose fence is longer than any run of backticks in the text: neither can be ended from inside, so nothing of it is markup, a mention, or an image. Left: `reason` of a footprint key and `error` are prose for people that can hold such names. `error` is in the JSON and in the code block. A reason is in the JSON, and the comment has one of them: for a plan that writes no resource and holds the whole state, the reason of `*`, which for a plan that moves objects names the first of them with both of its addresses (13.1), as one code span like every name |
@@ -4410,7 +4431,7 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
     the transaction, by position. Their counts are of the whole run.
   - *The ticket* of a run that waits in the queue under the ID.
 - **IDs of objects** are withheld unless `-object-ids` is given, because an ID
-  can be a secret: that of a `random_string` is the string.
+  can itself be a secret value.
   - In the journal the value of the ID is printed only for the types whose
     value tfbraid made: `journal_begun`, `journal_complete`, and
     `journal_settled` (an epoch or a count), `approval_checked`, and the keyed
@@ -4418,15 +4439,14 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
     type, those of the engine and any that this version does not know, the
     value is left out: in JSON `id_value` is absent and `id_withheld` is true,
     in text it is the word `(withheld)` without quotes.
-  - In a key on a real object, `real:<scope>/<type>/<id>` (13.5), the ID is
-    replaced by `(withheld)`, and the claim has `id_withheld`. Every write
-    claims its object by `id` and `arn`, so the key of an update of a
-    `random_string` holds the string. An ID that is made of natural keys or of
-    the ID of a parent is withheld with it. `real:opaque` is no ID.
+  - A key on a real object is written as a report writes it (13.5, "Keys that
+    people see"), so that a record can be matched with a report; where it is
+    not written as stored, the claim has `id_withheld`. The policy is that of
+    `HEAD`, as for the configuration, or the built-in rules alone where it
+    cannot be read, and the digest key is read and never made.
   - Addresses are printed with their instance keys, also where a change made a
-    key from a value: the reports print them too. Reasons of a footprint hold
-    addresses and names of attributes. `recover` puts no import ID in the
-    journal.
+    key from a value: the reports print them too. `recover` puts no import ID
+    in the journal.
 - **What is missing, or is not as it looks,** is said in `notes`, each with a
   code and a sentence that names nothing of a change:
   - `FORGOTTEN`: the registry no longer has the transaction, which it forgets

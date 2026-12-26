@@ -4,9 +4,9 @@
 //
 // A coordinator holds no attribute as such (13.3), but it holds the IDs of
 // objects, in the journal and in the keys on real objects, and for some types
-// the ID is the value: that of a random_string is the string. They are
-// withheld unless they are asked for (withhold.go). It also holds names that a
-// change chose: addresses with their instance keys, pull requests, actors,
+// the ID is itself a secret value. They are withheld unless they are asked for
+// (withhold.go); a key on a real object is written as a report writes it. It
+// also holds names that a change chose: addresses with their instance keys, pull requests, actors,
 // paths. The text form writes every line through package logline, so that no
 // name can end its line or begin another.
 package txrecord
@@ -25,6 +25,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
 // SchemaVersion is the version of the JSON of a Document:
@@ -80,6 +81,10 @@ type Options struct {
 	Now time.Time
 	// ObjectIDs keeps the IDs of objects, which can be secrets.
 	ObjectIDs bool
+	// Policy is that of the base branch: it says which keys on real objects
+	// are written as reports write them (verify.Shown). Without one, none
+	// is written with its ID.
+	Policy *verify.Policy
 }
 
 // Transaction is what the registry has of a transaction, or what the history
@@ -116,7 +121,8 @@ type Claim struct {
 	Mode    string   `json:"mode"` // r, c, or w
 	Changed []string `json:"changed,omitempty"`
 	Reason  string   `json:"reason,omitempty"`
-	// IDWithheld: the ID in a key on a real object is not printed.
+	// IDWithheld: the ID in a key on a real object is not printed; a digest
+	// or "(withheld)" stands for it.
 	IDWithheld bool `json:"id_withheld,omitempty"`
 }
 
@@ -189,6 +195,8 @@ type log struct {
 	attempts      []coord.Attempt
 	verifications []coord.Verification
 	opt           Options
+	// shown writes the keys of a record without -object-ids.
+	shown verify.Shown
 	// damaged are the errors of lists that could be read in part only.
 	damaged []error
 }
@@ -214,7 +222,7 @@ func (l *log) reload(ctx context.Context) (err error) {
 }
 
 func load(ctx context.Context, c coord.Coordinator, opt Options) (*log, error) {
-	l := &log{c: c, opt: opt}
+	l := &log{c: c, opt: opt, shown: verify.Shown{Policy: opt.Policy}}
 	if err := l.reload(ctx); err != nil {
 		return nil, err
 	}
@@ -229,6 +237,11 @@ func load(ctx context.Context, c coord.Coordinator, opt Options) (*log, error) {
 	l.verifications, err = c.Verifications(ctx)
 	if err = l.partly(err, "verifications"); err != nil {
 		return nil, err
+	}
+	// A command that only reads makes no key (13.6). Without one the IDs
+	// are left out.
+	if secret, err := c.DigestKey(ctx); err == nil {
+		l.shown.Secret = secret
 	}
 	return l, nil
 }
@@ -388,7 +401,7 @@ func (l *log) record(ctx context.Context, id string, kept *registry.Tx) (Record,
 	r.Notes = l.notes(r, len(writes), unshown)
 	found := r.Transaction != nil || r.Ticket != nil || len(r.Events)+len(writes)+len(r.Attempts)+len(r.Verifications)+unshown > 0
 	if !l.opt.ObjectIDs {
-		r.withhold()
+		r.withhold(l.shown)
 	}
 	if !validText(reflect.ValueOf(r)) {
 		r.Notes = append(r.Notes, Note{NoteInvalidUTF8, "A text of this record has bytes that are no UTF-8. In JSON each is written as U+FFFD; " +

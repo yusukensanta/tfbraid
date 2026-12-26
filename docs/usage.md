@@ -1784,11 +1784,12 @@ How to read it:
   about what they are. The paths of the attributes that changed are there.
 - **The IDs of objects are withheld.** The coordinator has no attributes, but
   it has the ID of each object that the engine reported, and for some types the
-  ID is the secret itself: that of a `random_string` or `random_id` is the
-  generated value. So neither the text nor the JSON prints an ID, in the
-  journal or in a key on a real object, unless you give `-object-ids`. You need
-  it to find an object that an apply created, for instance to import or delete
-  it. Do not put that output in a public place.
+  ID is itself a secret value. So neither the text nor the JSON prints an ID of
+  the journal unless you give `-object-ids`. A key on a real object reads as in
+  a report: with the ID for a type that the rules of the policy name, and with
+  a keyed digest, `hmac:...`, for any other, the same in the report and here.
+  You need `-object-ids` to find an object that an apply created, for instance
+  to import or delete it. Do not put that output in a public place.
 - Addresses are printed with their instance keys. If a change uses a generated
   value as a `for_each` key, it is in the address, as in every report.
 
@@ -1863,9 +1864,8 @@ commit to pin" under [GitHub Actions](#github-actions), and
 [Distribution](DESIGN.md#distribution) for what the two checks prove.
 
 **What is not recorded, on purpose.** No attribute of a resource: the log has
-paths and keyed digests. The ID of an object is recorded, and for some types,
-such as `random_string`, the ID is the generated value: whoever can read the
-coordinator can read it. Nothing that an
+paths and keyed digests. The ID of an object is recorded, and for some types
+the ID is itself a secret value: whoever can read the coordinator can read it. Nothing that an
 engine printed, outside the log of the job. No state and no saved plan: they
 are deleted when the command ends, unless you named a place to keep a state.
 The source of a module in the log of an apply is printed without its user
@@ -2147,8 +2147,8 @@ jobs:
 The action is given no token, so it posts nothing: it writes
 `tfbraid-plan-report.json` and `tfbraid-plan-comment.md`, which the job
 uploads. They hold names of the change (addresses, files, the pull request,
-who ran it, IDs of objects, which for some types such as `random_string` are
-the value itself) and no other attribute, and whoever can
+who ran it, IDs of objects of the types that the rules of the policy name) and
+no other attribute, and whoever can
 read the runs of the repository can download the artifact. `retention-days`
 is how long GitHub keeps it: seven days are enough for the comment, and
 longer keeps a copy of what the comment said for that time (see

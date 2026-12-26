@@ -128,7 +128,7 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	}
 	if decision.Outcome != registry.Granted {
 		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes, p.shown)...)
 	}
 	return rep, nil
 }
@@ -187,7 +187,9 @@ func (opt PlanOptions) logf(format string, args ...any) {
 
 // prepared is a change that is planned and ready to be reserved and applied.
 type prepared struct {
-	rep   report.Report // Result is not OK if the change cannot go on
+	rep report.Report // Result is not OK if the change cannot go on
+	// shown is how the keys of rep were written.
+	shown verify.Shown
 	found discover.Result
 	// shared runs in the user's directory, with the real backend; head in the
 	// private workspace, whose state file is headState.
@@ -528,8 +530,17 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(p.policy, w),
 		})
 	}
+	// Every key on a real object that gets into a report goes through shown:
+	// here and in forecast (13.5). A coordinator that has no digest key to
+	// give leaves the IDs out.
+	p.shown = verify.Shown{Policy: p.policy}
+	if opt.Coordinator != nil {
+		if secret, err := opt.Coordinator.DigestKey(ctx); err == nil {
+			p.shown.Secret = secret
+		}
+	}
 	for _, c := range found.Claims {
-		rep.Footprint = append(rep.Footprint, report.Key{Key: string(c.Key), Mode: string(c.Mode), Reason: c.Reason})
+		rep.Footprint = append(rep.Footprint, report.Key{Key: p.shown.Key(c.Key), Mode: string(c.Mode), Reason: c.Reason})
 	}
 	rep.Findings = append(rep.Findings, unfitRules(found.Unfit)...)
 	if command == "plan" && len(found.Opaque) > 0 {
@@ -610,6 +621,16 @@ const (
 	policyDir  = ".tfbraid"
 	policyFile = policyDir + "/policy.yaml"
 )
+
+// RepositoryPolicy is policyAt for the repository that dir is in: what a
+// command that only shows a record reads, to write keys as reports do.
+func RepositoryPolicy(ctx context.Context, dir, rev string) (*verify.Policy, error) {
+	repo, err := git(ctx, dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, err
+	}
+	return policyAt(ctx, repo, rev)
+}
 
 // policyAt returns the policy that holds for a change on the commit base: the
 // built-in rules, and over them the rules of the repository's file as that
@@ -838,7 +859,7 @@ func unfitRules(unfit []discover.Unfit) []report.Finding {
 // conflict on a real object is left out when it says nothing new: both
 // transactions write the address behind it, and the conflict on that address
 // is reported already, with the same way out.
-func forecast(d registry.Decision, writes []report.Write) []report.Finding {
+func forecast(d registry.Decision, writes []report.Write, shown verify.Shown) []report.Finding {
 	if d.Outcome == registry.Stale && len(d.Blockers) == 0 {
 		return []report.Finding{{
 			Code: "STALE_SNAPSHOT", Blocking: true, NextActions: []report.Action{{Action: "retry"}},
@@ -868,7 +889,7 @@ func forecast(d registry.Decision, writes []report.Write) []report.Finding {
 				f = &report.Finding{Code: string(c.Code), Blocking: true, Message: messages[c.Code]}
 				byCode[c.Code], codes = f, append(codes, c.Code)
 			}
-			if key := (report.Key{Key: string(c.Mine.Key), Mode: string(c.Mine.Mode)}); !slices.Contains(f.Keys, key) {
+			if key := (report.Key{Key: shown.Key(c.Mine.Key), Mode: string(c.Mine.Mode)}); !slices.Contains(f.Keys, key) {
 				f.Keys = append(f.Keys, key)
 			}
 			// The writes of this change behind the key: of an address, the
