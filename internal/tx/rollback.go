@@ -322,6 +322,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		if late, err = dependents(view, current, probe, tx.ID); err != nil || len(late) > 0 {
 			return reg, err
 		}
+		if err := checkLineage(reg, tx.Lineage); err != nil {
+			return reg, err
+		}
 		at := now() // one reading of the clock for both, as in apply
 		next, d, err := reserveOver(reg, tx, current, opt.Wait > 0, at, opt.Registry)
 		if err != nil {

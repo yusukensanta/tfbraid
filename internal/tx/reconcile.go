@@ -229,6 +229,9 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			return notSupported(rep, fmt.Sprintf("State format version %d is not supported.", header.Version)), nil
 		}
 	}
+	if err := checkLineage(reg, header.Lineage); err != nil {
+		return rep, err
+	}
 	summary.Serial = header.Serial
 
 	priv, err := private(ctx, opt.Engine, root, workspace, snapshot)
@@ -1026,6 +1029,9 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 		}
 		var decision registry.Decision
 		reserved, err = coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+			if err := checkLineage(reg, w.tx.Lineage); err != nil {
+				return reg, err
+			}
 			now := plan.now() // one reading of the clock for both, as in apply
 			next, d, err := registry.Reserve(reg, w.tx, false, now, opt.Registry)
 			decision = d

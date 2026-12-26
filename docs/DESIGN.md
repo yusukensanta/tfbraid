@@ -2604,6 +2604,30 @@ What each command compares its work tree with:
 - Such an old transaction that is PARTIAL is not continued by an apply, which
   refuses the change. `land -skip-outputs` and `recover -release` end it.
 
+*One state for one coordinator.* The comparisons above go by paths and files.
+The state says by itself which one it is: the engine gives it a lineage when
+it creates it, and the lineage stays when the state changes or moves. Each
+transaction in the registry has the lineage of the state that it was planned
+on. So when the state has been read, before anything is planned, `plan`,
+`apply`, `rollback`, and `reconcile`, `-dry-run` too, end with an error if any
+transaction in the registry has another lineage than the state. Reserving
+asks again, in the step that writes the registry.
+- All transactions that the registry still has count, whatever their status.
+  It is never without one after the first apply: what has ended is forgotten
+  only in the step of another reservation (13.2).
+- No state at all, where a transaction had one, is refused as well: it is a
+  state that was deleted, or a place where there never was one.
+- A transaction without a lineage was planned before there was a state, as the
+  first apply is. It says nothing, so the check begins with the second
+  transaction. A plan without a coordinator has nothing to check with.
+- `land` asks the same of its own transaction before it settles outputs, and
+  `-skip-outputs` lands without.
+- The way out for a state that was created anew on purpose is a new
+  coordinator. No option skips the check. The coordinator is named by the job
+  or by the file of the base branch, never by the change (13.10).
+- Several states that share one coordinator are therefore refused, workspaces
+  and root modules alike.
+
 *Arguments of init are not compared.* `init -backend-config` gives arguments
 that are in no block. The engine records what it was initialized with in
 `.terraform/terraform.tfstate`: the type, all arguments with their values,
@@ -4696,9 +4720,8 @@ selected workspace.
   refuses two dots in a row; a name it refuses gives no coordinator.
 - A coordinator that is given, by option, variable, or a URL in the file, is
   used as it is for every workspace. Whoever sets it gives each workspace its
-  own, or accepts that changes to different workspaces block each other where
-  their addresses are the same, and that `-pr` cannot tell their transactions
-  apart.
+  own: a state with another lineage than the transactions of the registry
+  is refused (13.7, "One state for one coordinator").
 - Earlier versions derived one coordinator for all workspaces. Transactions of
   another workspace than `default` that are still in it are not found at the
   new place: they are landed or recovered first, or afterwards with

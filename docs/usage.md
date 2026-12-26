@@ -222,9 +222,27 @@ A coordinator that you name, with `-coordinator`, `TFBRAID_COORDINATOR`, or
 `coordinator` in the file below, is used as it is, whichever workspace is
 selected. **If you use workspaces and name the coordinator, give each workspace
 its own**, for example `TFBRAID_COORDINATOR=s3://my-bucket/tfbraid/v1/app/$TF_WORKSPACE`.
-With one for all, changes to different workspaces block each other where their
-addresses are the same, and `-pr` can pick the transaction of another
-workspace.
+The same goes for several root modules.
+
+**One coordinator is for one state.** tfbraid compares the lineage of the
+state, the ID that the engine gave it when it was created, with that of the
+transactions in the coordinator. If they differ, or if there is no state where
+there was one, plan, apply, rollback, and reconcile end with "the shared state
+that this work tree reads is not the one that the coordinator is for", and
+nothing is reserved or written. Then:
+
+- Look first whether the job runs in the right directory and workspace, with
+  the right backend and coordinator. An empty state usually means that one of
+  them is wrong, or that the state was deleted: restore it.
+- **Workspaces or root modules shared one coordinator.** Earlier versions
+  allowed that. Before you upgrade, end what is in flight (`tfbraid status`
+  must list nothing), then give each state a coordinator of its own, at a new
+  place for each. The old one keeps the transactions of all of them and fits
+  none: use it with `-coordinator` to look something up. If you have upgraded
+  already, `tfbraid land <tx> -skip-outputs` ends what is applied.
+- **The state was created anew on purpose.** Give it a new coordinator, by the
+  same steps. That is for a person to do, in the settings of the job or on the
+  base branch; there is no option that skips the check.
 
 ### Changing the backend
 

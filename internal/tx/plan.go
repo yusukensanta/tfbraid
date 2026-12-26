@@ -495,6 +495,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return p, nil
 		}
 	}
+	// Reserving asks again: a transaction can have registered since.
+	if err := checkLineage(reg, header.Lineage); err != nil {
+		return p, err
+	}
 
 	refused, err = each(func(ctx context.Context, s *side) error {
 		if s.missing {

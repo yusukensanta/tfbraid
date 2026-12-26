@@ -273,7 +273,8 @@ func (opt LandOptions) forgotten(ctx context.Context, reg registry.Registry, not
 // It writes the shared state through the backend of the work tree, which has
 // to be that of the commit to land with: Base, or what is checked out. The
 // commits of the transaction do not count. A clone that lands need not have
-// them, and the state can have been moved since they were applied.
+// them, and the state can have been moved since they were applied. It must
+// be the state that the transaction was planned on, by its lineage.
 func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
 	written := writtenAddresses(tx)
 	if len(written) == 0 {
@@ -289,6 +290,17 @@ func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
 	}
 	tree := workTree{repo: at.Repo, rootDir: at.Dir, tofu: shared.Kind == engine.OpenTofu, logf: opt.plan().logf}
 	if err := tree.hasCommit(ctx, cmpOr(opt.Base, "HEAD"), opt.Dir, tx.Inputs); err != nil {
+		return err
+	}
+	current, err := pullState(ctx, shared)
+	if err != nil {
+		return err
+	}
+	lineage, err := lineageOf(current)
+	if err != nil {
+		return err
+	}
+	if err := checkLineage(registry.Registry{Txs: []registry.Tx{tx}}, lineage); err != nil {
 		return err
 	}
 	return opt.settleOutputs(ctx, written)
