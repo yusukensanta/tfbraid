@@ -24,6 +24,12 @@ fail() {
 # which runs no code of the pull request (comment.sh): see docs/usage.md.
 comment_token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
+
+# jq reads a file .jq of the home directory before each program, and what is
+# defined there replaces what the program means by a name. A job before this
+# one can have left such a file where a runner is kept. Below /dev/null there
+# is none.
+jq() { HOME=/dev/null command jq "$@"; }
 # The login that the token writes comments as: only its comments are replaced.
 comment_author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
 [[ $comment_author =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]] ||

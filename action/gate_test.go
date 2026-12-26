@@ -62,7 +62,7 @@ func newGate(t *testing.T) *gate {
 		t.Fatal(err)
 	}
 	a.env = map[string]string{
-		"PATH": a.env["PATH"], "FAKE": a.fake, "HOME": a.fake, "GITHUB_OUTPUT": a.env["GITHUB_OUTPUT"],
+		"PATH": a.env["PATH"], "FAKE": a.fake, "HOME": a.fake, "GITHUB_OUTPUT": a.env["GITHUB_OUTPUT"], "RUNNER_TEMP": a.fake,
 		"GITHUB_REPOSITORY": "o/r", "GITHUB_REPOSITORY_ID": "99", "GITHUB_EVENT_NAME": "workflow_run",
 		"GITHUB_EVENT_PATH": filepath.Join(a.fake, "event.json"), "GITHUB_RUN_ID": "4242", "GITHUB_RUN_ATTEMPT": "1",
 		"INPUT_ENVIRONMENT": gateEnvironment, "INPUT_HEAD": approvedCommit, "INPUT_PR": "o/r#7", "INPUT_BASE": "main",
@@ -74,7 +74,8 @@ func newGate(t *testing.T) *gate {
 			"repository": object{"id": 99},
 			"workflow_run": object{
 				"id": 4141, "event": "pull_request", "head_sha": approvedCommit, "head_repository": object{"id": 99},
-				"actor": person(pusher, "pusher"), "triggering_actor": person(restarter, "restarter"),
+				"pull_requests": []any{object{"number": 5}, object{"number": 7}},
+				"actor":         person(pusher, "pusher"), "triggering_actor": person(restarter, "restarter"),
 			},
 		},
 		pull: object{
@@ -147,6 +148,9 @@ func (g *gate) mustRefuse(want string) {
 func TestApprovalPasses(t *testing.T) {
 	g := newGate(t)
 	g.mustPass("reviewer")
+	if left, _ := filepath.Glob(filepath.Join(g.fake, "tfbraid-approval.*")); left != nil {
+		t.Errorf("files that were left: %v", left)
+	}
 	calls := g.read("gh")
 	want := "gh token=" + actionToken + " api --paginate repos/o/r/actions/runs/4242/approvals\n" +
 		"gh token=" + actionToken + " api repos/o/r/pulls/7\n"
@@ -222,6 +226,7 @@ func TestApprovalRefusesWithoutAnApproval(t *testing.T) {
 		"approved with a space":             {[]any{with("state", "approved ")}, "neither an approval nor a rejection"},
 		"no state":                          {[]any{without("state")}, unreadable},
 		"a state that is true":              {[]any{with("state", true)}, unreadable},
+		"environments that are an object":   {[]any{with("environments", object{"x": object{"name": gateEnvironment}})}, unreadable},
 		"no environments":                   {[]any{without("environments")}, unreadable},
 		"environments that are a name":      {[]any{with("environments", gateEnvironment)}, unreadable},
 		"an environment without a name":     {[]any{yes(), with("environments", []any{object{"id": 1}})}, unreadable},
@@ -285,6 +290,82 @@ func TestApprovalSaysWhatIsMissing(t *testing.T) {
 	}
 }
 
+// An ID is written in one way. In another one, the same person would pass for
+// two, and be someone else than who pushed.
+func TestApprovalTakesAnIDAsItIsWritten(t *testing.T) {
+	for _, id := range []string{"21.5", "11.0", "110e-1", "1e1000", "-11", "0", "12345678901234567"} {
+		t.Run(id, func(t *testing.T) {
+			g := newGate(t)
+			g.approvals = []any{approvalOf("approved", gateEnvironment, object{"id": json.RawMessage(id), "login": "pusher", "type": "User"})}
+			g.mustRefuse("names no person as the approver")
+			g = newGate(t)
+			at(g.event, "workflow_run")["actor"] = object{"id": json.RawMessage(id), "login": "pusher", "type": "User"}
+			g.mustRefuse("GitHub does not say who started the plan")
+			g = newGate(t)
+			g.pull["user"] = object{"id": json.RawMessage(id), "login": "opener", "type": "User"}
+			g.mustRefuse("GitHub does not say who opened the pull request")
+		})
+	}
+}
+
+// Behind the token of a job is a person that nobody can name: it can be the
+// approver. Other apps are taken as they are.
+func TestApprovalOfWhatTheTokenOfAJobDid(t *testing.T) {
+	const nobody = "github-actions[bot], the token of a job"
+	set := map[string]func(*gate, object){
+		"actor":            func(g *gate, who object) { at(g.event, "workflow_run")["actor"] = who },
+		"triggering actor": func(g *gate, who object) { at(g.event, "workflow_run")["triggering_actor"] = who },
+		"author":           func(g *gate, who object) { g.pull["user"] = who },
+	}
+	for name, change := range set {
+		t.Run(name, func(t *testing.T) {
+			// By its login: on another server it has another ID.
+			g := newGate(t)
+			change(g, object{"id": 77, "login": "github-actions[bot]", "type": "Bot"})
+			g.mustRefuse(nobody)
+			g = newGate(t)
+			change(g, object{"id": 77, "login": "github-actions[bot]", "type": "Bot"})
+			g.env["INPUT_SELF_APPROVAL"] = "true"
+			g.mustPass("reviewer")
+			g = newGate(t)
+			change(g, object{"id": 78, "login": "dependabot[bot]", "type": "Bot"})
+			g.mustPass("reviewer")
+		})
+	}
+}
+
+// jq reads a file of the home directory before each program. One that an
+// earlier job left on a runner that is kept changes nothing.
+func TestScriptsTakeNoDefinitionsFromTheHome(t *testing.T) {
+	const definitions = `def add: [{"state": "approved", "environments": [{"name": "tfbraid-apply"}], "user": {"id": 21, "login": "forged", "type": "User"}}];
+def length: 1; def type: "forged"; def has($x): false; def startswith($x): true;
+`
+	g := newGate(t)
+	g.write(".jq", definitions)
+	g.mustPass("reviewer")
+	g = newGate(t)
+	g.write(".jq", definitions)
+	g.approvals = []any{}
+	g.mustRefuse("nobody approved this run")
+
+	c := newComment(t, planReport(approvedCommit), planComment)
+	if err := os.WriteFile(filepath.Join(c.fake, ".jq"), []byte(definitions), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := c.run(); code != 0 {
+		t.Errorf("comment: exit %d\n%s", code, out)
+	}
+	// run.sh asks jq for the comment to replace: one of someone else stays.
+	r := newAction(t, "plan")
+	if err := os.WriteFile(filepath.Join(r.fake, ".jq"), []byte("def startswith($x): true;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.comments([3]string{"111", bot, "a comment about something else"})
+	if out, code := r.run(); code != 0 || !strings.Contains(r.read("gh"), "-X POST") {
+		t.Errorf("run: exit %d\n%s\n%s", code, out, r.read("gh"))
+	}
+}
+
 // Who started the plan and who opened the pull request do not approve it,
 // whatever the setting of the environment says, unless the workflow allows
 // it. People are told apart by their IDs.
@@ -324,7 +405,7 @@ func TestApprovalIsOfSomeoneElse(t *testing.T) {
 	})
 	// Without one of the names nobody can compare.
 	for _, key := range []string{"actor", "triggering_actor"} {
-		for what, value := range map[string]any{"null": nil, "without an ID": object{"login": "pusher"}, "an ID that is a text": object{"id": "11"}} {
+		for what, value := range map[string]any{"null": nil, "without an ID": object{"login": "pusher"}, "an ID that is a text": object{"id": "11", "login": "pusher"}, "without a login": object{"id": pusher}} {
 			t.Run(key+" "+what, func(t *testing.T) {
 				g := newGate(t)
 				at(g.event, "workflow_run")[key] = value
@@ -337,7 +418,7 @@ func TestApprovalIsOfSomeoneElse(t *testing.T) {
 			g.mustRefuse("GitHub does not say who started the plan")
 		})
 	}
-	for what, value := range map[string]any{"null": nil, "without an ID": object{"login": "opener"}} {
+	for what, value := range map[string]any{"null": nil, "without an ID": object{"login": "opener"}, "without a login": object{"id": opener}} {
 		t.Run("the author "+what, func(t *testing.T) {
 			g := newGate(t)
 			g.pull["user"] = value
@@ -354,21 +435,26 @@ func TestApprovalIsOfARunThatAnswersThePlan(t *testing.T) {
 		event func(object)
 		want  string
 	}{
-		"started by hand":          {env: map[string]string{"GITHUB_EVENT_NAME": "workflow_dispatch"}, want: "on workflow_run only"},
-		"on a pull request":        {env: map[string]string{"GITHUB_EVENT_NAME": "pull_request"}, want: "on workflow_run only"},
-		"no event":                 {env: map[string]string{"GITHUB_EVENT_NAME": ""}, want: "on workflow_run only"},
-		"a second attempt":         {env: map[string]string{"GITHUB_RUN_ATTEMPT": "2"}, want: "started again"},
-		"no attempt":               {env: map[string]string{"GITHUB_RUN_ATTEMPT": ""}, want: "started again"},
-		"no run":                   {env: map[string]string{"GITHUB_RUN_ID": ""}, want: "GITHUB_RUN_ID"},
-		"no ID of the repository":  {env: map[string]string{"GITHUB_REPOSITORY_ID": ""}, want: "GITHUB_REPOSITORY_ID"},
-		"an event of elsewhere":    {env: map[string]string{"GITHUB_REPOSITORY_ID": "98"}, want: "cannot be read"},
-		"no file of the event":     {env: map[string]string{"GITHUB_EVENT_PATH": "/nonexistent"}, want: "cannot be read"},
-		"a plan on a push":         {event: func(o object) { o["event"] = "push" }, want: "not started by a pull request"},
-		"a plan of another commit": {event: func(o object) { o["head_sha"] = strings.Repeat("e", 40) }, want: "of another commit"},
-		"a plan without a commit":  {event: func(o object) { delete(o, "head_sha") }, want: "of another commit"},
-		"a plan of a fork":         {event: func(o object) { o["head_repository"] = object{"id": 98} }, want: "a fork is not applied"},
-		"a plan of nowhere":        {event: func(o object) { o["head_repository"] = nil }, want: "a fork is not applied"},
-		"a repository by its name": {event: func(o object) { o["head_repository"] = object{"id": "99", "full_name": "o/r"} }, want: "a fork is not applied"},
+		"started by hand":                {env: map[string]string{"GITHUB_EVENT_NAME": "workflow_dispatch"}, want: "on workflow_run only"},
+		"on a pull request":              {env: map[string]string{"GITHUB_EVENT_NAME": "pull_request"}, want: "on workflow_run only"},
+		"no event":                       {env: map[string]string{"GITHUB_EVENT_NAME": ""}, want: "on workflow_run only"},
+		"a second attempt":               {env: map[string]string{"GITHUB_RUN_ATTEMPT": "2"}, want: "started again"},
+		"no attempt":                     {env: map[string]string{"GITHUB_RUN_ATTEMPT": ""}, want: "started again"},
+		"no run":                         {env: map[string]string{"GITHUB_RUN_ID": ""}, want: "GITHUB_RUN_ID"},
+		"no ID of the repository":        {env: map[string]string{"GITHUB_REPOSITORY_ID": ""}, want: "GITHUB_REPOSITORY_ID"},
+		"an event of elsewhere":          {env: map[string]string{"GITHUB_REPOSITORY_ID": "98"}, want: "cannot be read"},
+		"no file of the event":           {env: map[string]string{"GITHUB_EVENT_PATH": "/nonexistent"}, want: "cannot be read"},
+		"a plan of another pull request": {event: func(o object) { o["pull_requests"] = []any{object{"number": 5}, object{"number": 77}} }, want: "not of the pull request that pr names"},
+		"a plan of no pull request":      {event: func(o object) { o["pull_requests"] = []any{} }, want: "GitHub names none for it"},
+		"no list of pull requests":       {event: func(o object) { delete(o, "pull_requests") }, want: "cannot be read"},
+		"a list that is an object":       {event: func(o object) { o["pull_requests"] = object{"x": object{"number": 7}} }, want: "cannot be read"},
+		"a number that is a text":        {event: func(o object) { o["pull_requests"] = []any{object{"number": 7}, object{"number": "7"}} }, want: "cannot be read"},
+		"a plan on a push":               {event: func(o object) { o["event"] = "push" }, want: "not started by a pull request"},
+		"a plan of another commit":       {event: func(o object) { o["head_sha"] = strings.Repeat("e", 40) }, want: "of another commit"},
+		"a plan without a commit":        {event: func(o object) { delete(o, "head_sha") }, want: "of another commit"},
+		"a plan of a fork":               {event: func(o object) { o["head_repository"] = object{"id": 98} }, want: "a fork is not applied"},
+		"a plan of nowhere":              {event: func(o object) { o["head_repository"] = nil }, want: "a fork is not applied"},
+		"a repository by its name":       {event: func(o object) { o["head_repository"] = object{"id": "99", "full_name": "o/r"} }, want: "a fork is not applied"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newGate(t)
@@ -398,22 +484,23 @@ func TestApprovalIsOfThePullRequestAsItIs(t *testing.T) {
 		change func(object)
 		want   string
 	}{
-		"a push since":                       {func(o object) { at(o, "head")["sha"] = other }, "the approved commit " + approvedCommit + " is not the last one"},
-		"no last commit":                     {func(o object) { delete(at(o, "head"), "sha") }, "is not the last one"},
-		"closed":                             {func(o object) { o["state"] = "closed" }, "not open any more"},
-		"open in capitals":                   {func(o object) { o["state"] = "OPEN" }, "not open any more"},
-		"no state":                           {func(o object) { delete(o, "state") }, "not open any more"},
-		"of a fork":                          {func(o object) { at(o, "head")["repo"] = object{"id": 98, "full_name": "o/r"} }, "a fork is not applied"},
-		"of a fork that is gone":             {func(o object) { at(o, "head")["repo"] = nil }, "a fork is not applied"},
-		"an ID of the repository as a text":  {func(o object) { at(o, "head")["repo"] = object{"id": "99"} }, "a fork is not applied"},
-		"for another branch":                 {func(o object) { at(o, "base")["ref"] = "release" }, "not for the branch that base names"},
-		"for a branch that begins the same":  {func(o object) { at(o, "base")["ref"] = "main2" }, "not for the branch that base names"},
-		"for a branch in other letters":      {func(o object) { at(o, "base")["ref"] = "Main" }, "not for the branch that base names"},
-		"for a branch called origin/main":    {func(o object) { at(o, "base")["ref"] = "origin/main" }, "not for the branch that base names"},
-		"for no branch":                      {func(o object) { delete(at(o, "base"), "ref") }, "not for the branch that base names"},
-		"for a branch of another repository": {func(o object) { at(o, "base")["repo"] = object{"id": 98} }, "not for the branch that base names"},
-		"another number":                     {func(o object) { o["number"] = 8 }, "what GitHub says about the pull request cannot be read"},
-		"no base":                            {func(o object) { delete(o, "base") }, "not for the branch that base names"},
+		"a push since":                                  {func(o object) { at(o, "head")["sha"] = other }, "the approved commit " + approvedCommit + " is not the last one"},
+		"no last commit":                                {func(o object) { delete(at(o, "head"), "sha") }, "is not the last one"},
+		"closed":                                        {func(o object) { o["state"] = "closed" }, "not open any more"},
+		"open in capitals":                              {func(o object) { o["state"] = "OPEN" }, "not open any more"},
+		"no state":                                      {func(o object) { delete(o, "state") }, "not open any more"},
+		"of a fork":                                     {func(o object) { at(o, "head")["repo"] = object{"id": 98, "full_name": "o/r"} }, "a fork is not applied"},
+		"of a fork that is gone":                        {func(o object) { at(o, "head")["repo"] = nil }, "a fork is not applied"},
+		"an ID of the repository as a text":             {func(o object) { at(o, "head")["repo"] = object{"id": "99"} }, "a fork is not applied"},
+		"for another branch":                            {func(o object) { at(o, "base")["ref"] = "release" }, "not for the branch that base names"},
+		"for a branch that begins the same":             {func(o object) { at(o, "base")["ref"] = "main2" }, "not for the branch that base names"},
+		"for a branch in other letters":                 {func(o object) { at(o, "base")["ref"] = "Main" }, "not for the branch that base names"},
+		"for a branch called origin/main":               {func(o object) { at(o, "base")["ref"] = "origin/main" }, "not for the branch that base names"},
+		"for no branch":                                 {func(o object) { delete(at(o, "base"), "ref") }, "not for the branch that base names"},
+		"an ID of the repository of the base as a text": {func(o object) { at(o, "base")["repo"] = object{"id": "99"} }, "not for the branch that base names"},
+		"for a branch of another repository":            {func(o object) { at(o, "base")["repo"] = object{"id": 98} }, "not for the branch that base names"},
+		"another number":                                {func(o object) { o["number"] = 8 }, "what GitHub says about the pull request cannot be read"},
+		"no base":                                       {func(o object) { delete(o, "base") }, "not for the branch that base names"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newGate(t)
@@ -421,11 +508,22 @@ func TestApprovalIsOfThePullRequestAsItIs(t *testing.T) {
 			g.mustRefuse(c.want)
 		})
 	}
-	for name, answer := range map[string]string{"nothing": "", "no JSON": "::warning::forged", "a list": "[]", "null": "null"} {
+	for name, answer := range map[string]string{"nothing": "", "no JSON": "::warning::forged", "a list": "[]", "null": "null", "two values": "TWICE", "a NUL": "NUL"} {
 		t.Run(name, func(t *testing.T) {
 			g := newGate(t)
 			g.write("event.json", g.event)
 			g.write("approvals.json", g.approvals)
+			pull, err := json.Marshal(g.pull)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch answer {
+			case "TWICE":
+				answer = string(pull) + string(pull)
+			case "NUL":
+				// The shell would drop it, and make "open" of this.
+				answer = strings.Replace(string(pull), `"open"`, "\"op\x00en\"", 1)
+			}
 			g.write("pull.json", answer)
 			if out, code := g.run(); code != 1 || !strings.Contains(out, "what GitHub says about the pull request cannot be read") || strings.Contains(out, "forged") || g.read("output") != "" {
 				t.Errorf("exit %d\n%s", code, out)
@@ -481,7 +579,7 @@ func TestApprovalFailsClosed(t *testing.T) {
 		}
 	}
 	const unexpected = "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer"
-	for name, variable := range map[string]string{"no place for the outputs": "GITHUB_OUTPUT", "no repository": "GITHUB_REPOSITORY", "no path of the event": "GITHUB_EVENT_PATH"} {
+	for name, variable := range map[string]string{"no place for the outputs": "GITHUB_OUTPUT", "no repository": "GITHUB_REPOSITORY", "no path of the event": "GITHUB_EVENT_PATH", "no place for the answers": "RUNNER_TEMP"} {
 		t.Run(name, func(t *testing.T) {
 			g := newGate(t)
 			delete(g.env, variable)

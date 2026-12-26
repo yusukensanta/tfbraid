@@ -2728,14 +2728,24 @@ is certain:
 
 - the run answers a plan of a pull request of this repository, for the commit
   `head`, and is the first attempt: to try again, plan again;
-- a user approved this run for `environment`, and nobody rejected it. An app
-  does not count, and neither does an approval of another environment;
+- a user approved this run for `environment`, and GitHub has no other kind of
+  entry for that environment. A rejection, an entry that is `pending`, or one of
+  an app refuses the run, also beside a valid approval: plan again, which makes
+  a new run to approve. What was said about another environment does not
+  matter;
 - that user neither started the plan, nor started it again, nor opened the
-  pull request. `self-approval: "true"` switches this off, for a repository
-  where one person works alone. Somebody else who pushed a commit to the pull
-  request is not noticed;
-- the pull request is open, is for the branch `base`, and has `head` as its
+  pull request, and none of these three was `github-actions[bot]`, the token
+  of a job, since nobody can tell which person is behind that. Other apps, such
+  as Dependabot, may have started the plan. `self-approval: "true"` switches
+  this off, for a repository where one person works alone;
+- the pull request is among those that GitHub names for the plan, is open, is for the branch `base`, and has `head` as its
   last commit.
+
+**What the comparison of people is worth.** It stops a mistake, and the plain
+case of someone who approves their own change. It does not hold back a reviewer
+who may also push and wants to get round it: they can push a commit to a pull
+request of someone else, or let another app push for them. Whoever has to be
+held back is not made a reviewer, or is not given write access.
 
 Otherwise, and also if GitHub gives no answer, or one that it cannot read, it
 fails with exit code 1 and gives no output, and the steps after it do not
@@ -3152,9 +3162,12 @@ apply shows whether it is right. Follow the link to the commit and read it.
 `check` helps the reviewer and is not the gate. A run that was started from
 another branch has the file of that branch, with a check of its own or none,
 and what stops it is the environment. Nor is the pull request looked at again
-after the approval: if a commit is pushed in between, the one that was
-approved is applied, and the pull request then has more than that (see
+after `check`. It runs before the wait for the approval, which can take up to
+30 days, and it does not run again when the job `apply` alone is run again. What
+was pushed, closed, or merged since is not noticed: the commit that was
+approved is applied, and the pull request then can have more than that (see
 [a pull request that changed after its apply](#a-pull-request-that-changed-after-its-apply)).
+So look at the pull request before you approve an old run, or start a new one.
 A merged pull request is refused by `check`, so an unfinished apply that is
 continued after the merge is run by hand (see
 [after a failed apply](#after-a-failed-apply)).

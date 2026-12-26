@@ -129,17 +129,24 @@ certain:
 1. The event is `workflow_run`, and this is the first attempt of the run. A
    retry is a new plan and a new approval.
 2. GitHub has a recorded approval of this run for this environment, by a user.
-   No record, any rejection, an entry of a bot, or an answer that cannot be read
-   is a refusal. GitHub is not known to let an app be a reviewer, so an entry of
+   No record, any rejection, a `pending` entry, an entry of a bot, or an answer
+   that cannot be read is a refusal. GitHub is not known to let an app be a reviewer, so an entry of
    one is not understood, and what is not understood refuses.
 3. The approver is not the actor or the triggering actor of the run of the plan,
    and not the author of the pull request. This does not depend on whom
    "Prevent self-review" takes for the initiator. Accounts are compared by ID,
    since a login can be changed. If GitHub does not name one of the three, it is
-   a refusal. `self-approval: "true"` allows it, for a team of one.
-4. The pull request is open, is of this repository, and goes to the branch that
-   the workflow names as its base. A pull request to another branch would bring
-   its own `.tfbraid/` as the base.
+   a refusal. It is one, too, if one of the three is `github-actions[bot]`, the
+   token of a job: a reviewer can let a workflow of their own branch push for
+   them, and nobody can tell who is behind it. It is known by its login, since
+   its ID is another one on GitHub Enterprise Server. Other apps are allowed.
+   `self-approval: "true"` switches all of this off, for a team of one.
+4. The event of the plan lists the pull request. An empty list is a refusal:
+   the workflow takes the number from that list, so without one it has nothing
+   to apply; and what an empty list can stand for is a fork, or a pull request
+   that was closed meanwhile. The pull request is open, is of this repository,
+   and goes to the branch that the workflow names as its base. A pull request to
+   another branch would bring its own `.tfbraid/` as the base.
 5. Its last commit is the approved one.
 
 It asks for the pull request last, since its head is what can move. It fails
@@ -149,9 +156,10 @@ GitHub answers is printed, but the login of the approver after its form was
 checked. That login becomes the actor of the transaction, which otherwise would
 be whoever the run is counted to.
 
-**The limit of check 3:** it knows who started the plan and who opened the pull
-request. Somebody else who pushed a commit to the branch and is a reviewer can
-approve, and so can a person whose commits a bot pushed for them.
+**What check 3 is worth:** it stops a mistake and the plain case. It does not
+hold back a reviewer who may also push and wants to get round it, with a commit
+pushed to a pull request of someone else, or with the token of another app. Who
+must be held back is not made a reviewer, or not given write access.
 
 **After a push** the old run still waits. Approved, it is refused by check 5,
 with a text that says to approve the new one; the new plan has a run of its own.
@@ -178,7 +186,7 @@ before any code of the change has run with the credentials of the apply.
 |---|---|---|
 | Anyone with a fork | open a pull request, comment, review | get a run to approve: the event names no pull request, and the checkout refuses |
 | Someone who can push a branch | rewrite the plan workflow, upload any text and digest, edit or imitate comments, cause waiting runs | start an apply. A workflow of their branch is refused by the environment; a false digest ends in `PLAN_CHANGED`; a true digest under a false text needs a reviewer who does not read the commit |
-| A reviewer, or a stolen account of one | approve what others pushed, or a pull request of another person to which they pushed a commit, if someone else started the plan | approve a plan that they started, or a pull request that they opened, unless the workflow has `self-approval` |
+| A reviewer, or a stolen account of one | approve what others pushed, or a pull request of someone else to which they pushed a commit themselves, or through another app, if the plan is not counted to them | approve a plan that they started, or a pull request that they opened, unless the workflow has `self-approval` |
 | The approved commit | everything that the role of the apply may do | nothing holds it back: that is what approving means |
 | Someone who can change the default branch or the settings | everything | nothing here; protect both |
 
@@ -261,6 +269,8 @@ the merge needs the token of a GitHub App.
 
 - Whom "Prevent self-review" takes for the initiator of a run on `workflow_run`.
   Check 3 compares by itself, so nothing depends on it.
+- Whom GitHub names as the actor of a plan that waited for "Approve workflows to
+  run", after a push with the token of a job. Expected: `github-actions[bot]`.
 - Whether a reviewer who only comments leaves an entry with the state `pending`.
   Such an entry refuses the run, also beside an approval.
 - What the list of approvals has after a bypass by an administrator, and in a

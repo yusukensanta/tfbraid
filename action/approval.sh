@@ -18,7 +18,9 @@
 set -euo pipefail
 
 approved=no
+answer=""
 ended() {
+  [ -z "$answer" ] || rm -f "$answer"
   if [ "$approved" != yes ]; then
     [ "$approved" = refused ] || echo "::error title=tfbraid::the approval could not be checked: the script ended before it had an answer. Nothing may be applied"
     exit 1
@@ -34,6 +36,12 @@ fail() {
 
 token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
+
+# jq reads a file .jq of the home directory before each program, and what is
+# defined there replaces what the program means by a name. A job before this
+# one can have left such a file where a runner is kept. Below /dev/null there
+# is none.
+jq() { HOME=/dev/null command jq "$@"; }
 
 environment=${INPUT_ENVIRONMENT:-}
 [[ $environment =~ ^[A-Za-z0-9][A-Za-z0-9\ ._/-]{0,200}$ ]] ||
@@ -62,40 +70,56 @@ esac
 [[ ${GITHUB_REPOSITORY_ID:-} =~ ^[1-9][0-9]*$ ]] || fail "GITHUB_REPOSITORY_ID is not the ID of a repository"
 
 # The programs below answer with one line, whose first word is theirs.
-# An ID is a number above zero, and not a text that looks like one.
+# An ID is a number, and written as one is: digits, without a fraction or an
+# exponent. In another form, one ID could pass for two. IDs are compared as
+# that text.
 common='
-  def id: type == "number" and . > 0 and floor == .;
-  def person: type == "object" and (.id | id);
+  def id: type == "number" and (tostring | test("\\A[1-9][0-9]{0,15}\\z"));
+  def is($other): id and tostring == $other;
+  def person: type == "object" and (.id | id) and (.login | type) == "string";
+  def of_the_job: (.login | ascii_downcase) == "github-actions[bot]";
 '
 
 # The plan that this run answers: who pushed or opened, and who started that
-# run again if someone did. The event has both as they were when it ended.
-plan=$(jq -r --arg head "$head" --arg repo "$GITHUB_REPOSITORY_ID" "$common"'
+# run again if someone did. The event has both as they were when it ended. It
+# also lists the open pull requests with that commit or branch, and the one to
+# apply has to be among them: the author of another one is another person. An
+# empty list is a refusal. GitHub names no pull request of a fork, and none
+# that was closed by then; and a workflow that takes the number from this list,
+# as it should, never comes here without one.
+plan=$(jq -r --arg head "$head" --arg number "$number" --arg repo "$GITHUB_REPOSITORY_ID" --arg self "$self" "$common"'
   .workflow_run as $run | .repository.id as $own |
-  if ($run | type) != "object" or ($own | id | not) or ($own | tostring) != $repo then "unreadable"
+  if ($run | type) != "object" or ($own | is($repo) | not) then "unreadable"
   elif $run.event != "pull_request" then "event"
-  elif ($run.head_repository | person | not) or $run.head_repository.id != $own then "fork"
+  elif ($run.head_repository | type) != "object" or ($run.head_repository.id | is($repo) | not) then "fork"
   elif $run.head_sha != $head then "head"
+  elif ($run.pull_requests | type) != "array" or any($run.pull_requests[]; type != "object" or (.number | id | not)) then "unreadable"
+  elif any($run.pull_requests[]; .number | is($number)) | not then "number"
   elif ($run.actor | person | not) or ($run.triggering_actor | person | not) then "who"
+  elif $self != "true" and any($run.actor, $run.triggering_actor; of_the_job) then "job"
   else "ok \($run.actor.id) \($run.triggering_actor.id)" end
 ' "${GITHUB_EVENT_PATH:?}" 2>/dev/null) || plan=unreadable
+nobody="is counted to github-actions[bot], the token of a job, and nobody can tell which person is behind it: who approves could be the same one. Where one person works alone, the input self-approval: \"true\" allows it"
 case $plan in
   "ok "*) read -r _ actor triggering <<<"$plan" ;;
   event) fail "the run that this one answers was not started by a pull request" ;;
   fork) fail "the plan is of a pull request from another repository, or GitHub does not say from which: a fork is not applied" ;;
   head) fail "the plan that this run answers is of another commit than head names" ;;
+  number) fail "the plan that this run answers is not of the pull request that pr names, or GitHub names none for it" ;;
+  job) fail "the start of the plan $nobody. Otherwise push to the pull request as a person, which makes a new plan" ;;
   who) fail "GitHub does not say who started the plan, so nobody can tell whether the approver is someone else" ;;
   *) fail "the event of this run cannot be read as the end of a plan of this repository" ;;
 esac
 
-# ask PATH...: what GitHub answers, or nothing. What it says instead of an
-# answer is not shown: it is text from outside.
-ask() { GH_TOKEN=$token gh api "$@" 2>/dev/null; }
+# ask PATH...: what GitHub answers, in the file $answer, byte for byte. What it
+# says instead of an answer is not shown: it is text from outside.
+answer=$(mktemp "${RUNNER_TEMP:?}/tfbraid-approval.XXXXXX")
+ask() { GH_TOKEN=$token gh api "$@" >"$answer" 2>/dev/null; }
 
 # 2. The approvals of this run. The list has no times, so nobody can say which
 # of two entries is the later one: one rejection for the environment refuses.
 # Every page counts, and an entry of another form refuses, whatever it is of.
-approvals=$(ask --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals") ||
+ask --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" ||
   fail "GitHub did not say who approved this run (permission actions: read?)"
 said=$(jq -rs --arg environment "$environment" "$common"'
   if length == 0 or any(.[]; type != "array") then "unreadable" else
@@ -106,18 +130,18 @@ said=$(jq -rs --arg environment "$environment" "$common"'
       if length == 0 then "none"
       elif any(.[]; .state == "rejected") then "rejected"
       elif any(.[]; .state != "approved") then "undecided"
-      elif any(.[]; (.user | person | not) or .user.type != "User" or (.user.login | type) != "string"
+      elif any(.[]; (.user | person | not) or .user.type != "User" 
         or (.user.login | test("\\A[A-Za-z0-9][A-Za-z0-9_-]{0,99}\\z") | not)) then "who"
       else "ok " + (map("\(.user.id):\(.user.login)") | join(" ")) end
     end
   end
-' <<<"$approvals" 2>/dev/null) || said=unreadable
+' "$answer" 2>/dev/null) || said=unreadable
 case $said in
   "ok "*) ;;
   none) fail "nobody approved this run: GitHub started the job, and has no approval of it for the environment \"$environment\". Either the environment has no required reviewers, or it was never made and GitHub made it without any rule, or its name is written in another way here, or an administrator passed over its rules. In a private repository, required reviewers need GitHub Enterprise. Set the reviewers and plan again. Where there can be none, start the apply by hand, as docs/usage.md of tfbraid says under Apply: whoever may write to the repository can do that" ;;
   rejected) fail "this run was rejected for the environment \"$environment\"" ;;
-  undecided) fail "GitHub has an answer for the environment \"$environment\" that is neither an approval nor a rejection" ;;
-  who) fail "GitHub names no person as the approver: an app, or nobody. Only the approval of a user counts" ;;
+  undecided) fail "GitHub has an answer for the environment \"$environment\" that is neither an approval nor a rejection. It counts against the run, whatever else was said: plan again, which makes a new run to approve" ;;
+  who) fail "GitHub names no person as the approver: an app, or nobody. Only the approval of a user counts, and another entry counts against the run, whatever else was said: plan again, which makes a new run to approve" ;;
   *) fail "what GitHub says about the approvals of this run cannot be read" ;;
 esac
 
@@ -125,32 +149,36 @@ esac
 # of this repository, for the branch that the workflow names, and its last
 # commit is the approved one. Another base branch would bring a .tfbraid/ of
 # its own. The branch is compared whole: "origin/main" is another name.
-pull=$(ask "repos/$GITHUB_REPOSITORY/pulls/$number") || fail "GitHub did not say what the pull request is now (permission pull-requests: read?)"
-now=$(jq -rs --arg number "$number" --arg head "$head" --arg base "$base" --arg repo "$GITHUB_REPOSITORY_ID" "$common"'
+ask "repos/$GITHUB_REPOSITORY/pulls/$number" || fail "GitHub did not say what the pull request is now (permission pull-requests: read?)"
+now=$(jq -rs --arg number "$number" --arg head "$head" --arg base "$base" --arg repo "$GITHUB_REPOSITORY_ID" --arg self "$self" "$common"'
   if length != 1 or (.[0] | type) != "object" then "unreadable" else
     .[0] |
-    if (.number | tostring) != $number then "unreadable"
+    if (.number | is($number) | not) then "unreadable"
     elif .state != "open" then "closed"
-    elif (.head.repo | person | not) or (.head.repo.id | tostring) != $repo then "fork"
-    elif (.base.repo | person | not) or (.base.repo.id | tostring) != $repo or .base.ref != $base then "base"
+    elif (.head.repo.id | is($repo) | not) then "fork"
+    elif (.base.repo.id | is($repo) | not) or .base.ref != $base then "base"
     elif .head.sha != $head then "moved"
     elif (.user | person | not) then "who"
+    elif $self != "true" and (.user | of_the_job) then "job"
     else "ok \(.user.id)" end
   end
-' <<<"$pull" 2>/dev/null) || now=unreadable
+' "$answer" 2>/dev/null) || now=unreadable
 case $now in
   "ok "*) author=${now#ok } ;;
   closed) fail "the pull request is not open any more: there is nothing to apply before a merge" ;;
   fork) fail "the pull request is from another repository, or GitHub does not say from which: a fork is not applied" ;;
   base) fail "the pull request is not for the branch that base names. Give base the bare name of the branch, such as main" ;;
   moved) fail "the approved commit $head is not the last one of the pull request any more: approve the plan of the last commit" ;;
+  job) fail "the pull request $nobody. Otherwise close it, and let a person open one of the same branch" ;;
   who) fail "GitHub does not say who opened the pull request, so nobody can tell whether the approver is someone else" ;;
   *) fail "what GitHub says about the pull request cannot be read" ;;
 esac
 
 # Who approved is someone else than who started the plan and who opened the
 # pull request, by their IDs: a login can be changed. One such approval is
-# enough. Whoever else pushed a commit is not known here.
+# enough. This stops a mistake and the plain case. It does not hold back a
+# reviewer who may push and wants to get round it: whoever else pushed a commit
+# is not known here, nor who is behind another app.
 approver=""
 for entry in ${said#ok }; do
   who=${entry%%:*}

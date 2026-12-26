@@ -24,6 +24,12 @@ fail() {
 token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
 
+# jq reads a file .jq of the home directory before each program, and what is
+# defined there replaces what the program means by a name. A job before this
+# one can have left such a file where a runner is kept. Below /dev/null there
+# is none.
+jq() { HOME=/dev/null command jq "$@"; }
+
 about=${INPUT_ABOUT:-plan}
 case $about in
   plan | apply | land) ;;
