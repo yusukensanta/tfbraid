@@ -470,7 +470,9 @@ these commands answer `UNSUPPORTED`, also where an older version did not mind.
 Merge `lfs: leave` only when all jobs have this version: an older one refuses
 the setting. A digest that an older version made of files that a filter
 changes, or with a git configuration that writes CR LF, matches no more: the
-apply answers `PLAN_CHANGED` and shows the digest to approve. See
+apply answers `PLAN_CHANGED` and shows the digest to approve. The jobs that
+run `land` or `reconcile` need a checkout with the content (`lfs: true` for
+`actions/checkout`), or they leave the outputs as they are and say so. See
 [Rules to keep](#rules-to-keep).
 
 Upgrading from v0.2.8 or older, if you use `-keep-state`: `recover` now writes
@@ -795,6 +797,8 @@ provider.
     one could get a value made from the pointer. A note `NOT_SETTLED` says so,
     and the log names the file. Clone with the content for these two:
     `lfs: true` for `actions/checkout`, or `git lfs pull` before the command.
+    For a file below `.terraform/modules`, run `git lfs install`, delete that
+    directory, and run `init` again.
     What another filter makes is not checked there, so a file that is encrypted
     in git has to be decrypted in the work tree of these jobs, too.
 - **Give a job only what the pull request may have.** Planning runs code
@@ -901,7 +905,7 @@ provider.
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
 | 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed, or split off the addresses that the finding lists; it also names the key |
-| 3, `REAL_RESOURCE` with a key that ends in `/*` | strict mode is on, and this change and another one write resources of one type that has no rule | wait until the other has landed, or give the type a rule: see [Strict mode](#strict-mode) |
+| 3, `REAL_RESOURCE` with a key that ends in `/*` | strict mode is on, or was when the other change was reserved, and the two write resources of one type that has no rule | wait until the other has landed, or give the type a rule: see [Strict mode](#strict-mode) |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 3, `STALE_BASE`, next action `fetch` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
 | 3, `STALE_BASE`, next action `ask_human` | the base commit and the commit that a landing recorded have gone apart: a fetch does not help | find out which of the two is not the base branch; land the transaction again with `-base` and the base branch, or as the last way out `tfbraid recover -forget-base`. See [below](#a-base-branch-that-is-behind) |
@@ -2224,7 +2228,8 @@ however old, and what changed since `-since` (28 days); the first line says the
 time.
 
 **A name is no proof of identity.** `-actor` is what the job said, by default
-`human:` and `GITHUB_ACTOR` or `USER`, and whoever can write the coordinator
+`human:` and `GITHUB_ACTOR` or `USER` (the GitHub Action names a bot
+`agent:`), and whoever can write the coordinator
 can write any name. Set it in your workflows, for `apply`, `rollback`,
 `reconcile -apply`, and `recover`, and treat it as a label. For who approved
 what, take the commit and the plan digest from `approval_checked` in `show`
@@ -3094,7 +3099,7 @@ jobs:
         # The history, to check that the change is merged. In a private
         # repository leave out persist-credentials: the action then can fetch
         # the head of the pull request, which a squash leaves out.
-        with: { persist-credentials: false, fetch-depth: 0 }
+        with: { persist-credentials: false, fetch-depth: 0 } # with files in Git LFS, also lfs: true
       # ... credentials, setup-terraform, each with the same condition ...
       - if: steps.pr.outputs.number != ''
         run: terraform init

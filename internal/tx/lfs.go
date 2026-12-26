@@ -87,6 +87,7 @@ const pointerInTree = "a file of Git LFS in the work tree of which only the poin
 
 // pointerInTreeFix is what helps against that.
 const pointerInTreeFix = "Fetch the content into the work tree (git lfs pull, or lfs: true for actions/checkout) and run \"tfbraid reconcile\" there. " +
+	"For a file of a downloaded module, below .terraform/modules, run git lfs install, delete that directory, and run init again. " +
 	"Or, if neither the configuration nor a provider reads the file, name it or its directory in lfs.leave of " + config.Path + " on the base branch."
 
 // wholeWorkTree refuses a work tree that has a pointer of Git LFS where a

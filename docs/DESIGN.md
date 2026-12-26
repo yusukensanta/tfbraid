@@ -5290,6 +5290,8 @@ With such a write it is at fault if
   since the apply. That is asked once for each such transaction, and costs a
   merge in memory for each commit since its apply, up to 500.
 
+Where an address differs in both ways, the first rule decides alone.
+
 Where git cannot tell, as in a shallow clone or where the applied commit is
 gone after a squash, the transaction is not at fault: a switch for no reason
 costs more than a late one. What that costs: a change that was landed with
@@ -5504,8 +5506,8 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
     paths, and the digests before and after as they are stored. They are
     keyed digests and stand for no value that could be read from them.
   - *The attempts* (13.3) that name the ID, in the order in which they ended,
-    and *the verifications* of reconcile (13.9) that put a difference down to
-    the transaction, by position. Their counts are of the whole run.
+    and *the verifications* of reconcile (13.9) for which the transaction was at
+    fault, by position. Their counts are of the whole run.
   - *The ticket* of a run that waits in the queue under the ID.
 - **IDs of objects** are withheld unless `-object-ids` is given, because an ID
   can itself be a secret value.
@@ -5651,7 +5653,6 @@ Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 (PARTIAL, QUARANTINED, or a difference that `reconcile` found and does not
 repair, or a run of `reconcile` that switched strict mode on), 5 unsupported.
 `reconcile -apply` is blocked while its repair waits
-
 for an approval or for another transaction. 2 is unused because Terraform gives it another meaning.
 A rollback that is refused is blocked where something can be done first
 (DEPENDENT_TX, a lossy write that is not accepted, MERGE_CONFLICT, a plan that
