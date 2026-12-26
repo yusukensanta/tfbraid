@@ -894,13 +894,24 @@ func TestFootprintFiles(t *testing.T) {
 	check(t, Input{
 		Base: plan(), Head: plan(one(create)), Final: plan(one(create)), Delta: Delta{Targets: []string{"t.f"}},
 		BaseConfig: base, HeadConfig: head, ChangedFiles: []string{"main.tf", "tpl/a.txt", "README.md"},
-	}, "t.f create diff", "w addr:t.f", "r cfg:file:tpl/a.txt", "w cfg:file:tpl/a.txt", "w cfg:file:README.md", "c real:test/t/*")
+	}, "t.f create diff", "w addr:t.f", "r cfg:file:tpl/a.txt", "w cfg:file:tpl/a.txt", "w cfg:file:README.md",
+		`r cfg:attributes[""]`, `r cfg:attributes["tpl"]`, "c real:test/t/*")
+	// A change that claims nothing goes on claiming nothing.
+	check(t, Input{Base: plan(), Head: plan(), BaseConfig: base, HeadConfig: base, ChangedFiles: []string{"main.tf"}}, "")
 
 	var many []string
 	for i := range maxFiles + 1 {
 		many = append(many, fmt.Sprintf("docs/%d.md", i))
 	}
-	check(t, Input{Base: plan(), Head: plan(), BaseConfig: base, HeadConfig: base, ChangedFiles: many}, "", "w cfg:file:")
+	check(t, Input{Base: plan(), Head: plan(), BaseConfig: base, HeadConfig: base, ChangedFiles: many}, "", "w cfg:file:", `r cfg:attributes[""]`, `r cfg:attributes["docs"]`)
+	// Such a change claims the attributes that it writes one by one.
+	check(t, Input{Base: plan(), Head: plan(), BaseConfig: base, HeadConfig: base, ChangedFiles: append(many, "a/.gitattributes")}, "",
+		"w cfg:file:", `w cfg:attributes["a"]`, `r cfg:attributes[""]`, `r cfg:attributes["a"]`, `r cfg:attributes["docs"]`)
+	var deep []string
+	for i := range maxFiles + 1 {
+		deep = append(deep, fmt.Sprintf("%d/a.md", i))
+	}
+	check(t, Input{Base: plan(), Head: plan(), BaseConfig: base, HeadConfig: base, ChangedFiles: deep}, "", "w cfg:file:", "r cfg:attributes")
 }
 
 func TestOutputTargets(t *testing.T) {

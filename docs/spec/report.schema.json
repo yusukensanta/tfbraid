@@ -107,7 +107,7 @@
     },
     "transactions": {
       "type": "array",
-      "description": "For status: the transactions that hold or wait for a footprint.",
+      "description": "For status: the transactions that hold or wait for a footprint. With query, those that it asked for, the newest first, ended ones among them.",
       "items": {
         "type": "object",
         "required": ["id", "status", "since"],
@@ -117,9 +117,27 @@
           "status": { "$ref": "#/$defs/status" },
           "pr_ref": { "type": "string" },
           "actor": { "type": "string", "description": "Kind and name, such as agent:claude" },
-          "since": { "type": "string", "format": "date-time" },
-          "writes": { "type": "array", "items": { "type": "string" } }
+          "since": { "type": "string", "format": "date-time", "description": "When the transaction was created, or since when a run has waited." },
+          "writes": { "type": "array", "items": { "type": "string" } },
+          "head_sha": { "type": "string", "description": "Only with query." },
+          "updated": { "type": "string", "format": "date-time", "description": "Only with query: when the status changed last." },
+          "roles": {
+            "type": "array",
+            "items": { "enum": ["started", "ran_recover", "ran_release"] },
+            "description": "Only with query.actor: how that actor has to do with the transaction. started: it asked for it, as the last attempt did. ran_recover, ran_release: it ran recover, or recover -release, for it, which says that it ran the command and not that the command got through."
+          }
         }
+      }
+    },
+    "query": {
+      "type": "object",
+      "description": "For status with -actor or -pr: what was asked. An actor is what a job said of itself and is no proof of identity.",
+      "required": ["since"],
+      "properties": {
+        "actor": { "type": "string", "description": "kind:name" },
+        "pr_ref": { "type": "string" },
+        "since": { "type": "string", "format": "date-time", "description": "Transactions that hold nothing are listed if their status changed at this time or later." },
+        "incomplete": { "type": "boolean", "description": "Records of the history or journals could not be read, so the list may lack transactions or roles." }
       }
     }
   },

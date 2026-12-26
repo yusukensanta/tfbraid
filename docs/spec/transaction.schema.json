@@ -163,7 +163,7 @@
         "address": { "type": "string" },
         "action": { "type": "string" },
         "id_key": { "type": "string" },
-        "id_value": { "type": "string", "description": "Printed for the events whose value tfbraid made: an epoch, a count, an approval, a keyed digest. For every other type it can be the ID of an object, and is absent without -object-ids." },
+        "id_value": { "type": "string", "description": "Printed for the events whose value tfbraid made: an epoch, a count, an approval, a keyed digest, or who ran recover or recover -release (kind:name). For every other type it can be the ID of an object, and is absent without -object-ids." },
         "id_withheld": { "type": "boolean", "description": "An id_value is recorded and is not printed." },
         "approval": {
           "type": "object",

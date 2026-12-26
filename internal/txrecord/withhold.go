@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"unicode/utf8"
 
+	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
@@ -17,7 +18,7 @@ const Withheld = "(withheld)"
 // of any other type, one that a newer tfbraid writes among them, can be the
 // ID that a provider gave an object.
 var ownValues = map[string]bool{
-	"journal_begun": true, "journal_complete": true, "journal_settled": true,
+	"journal_begun": true, coord.EventRecoverRun: true, coord.EventReleaseRun: true, "journal_complete": true, "journal_settled": true,
 	"write_planned": true, "state_base": true, "state_kept": true, eventApprovalChecked: true,
 }
 

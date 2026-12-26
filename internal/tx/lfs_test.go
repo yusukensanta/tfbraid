@@ -8,8 +8,11 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/discover"
 )
 
+// lfsVersion is how a pointer of Git LFS begins.
+const lfsVersion = "version https://git-lfs.github.com/spec/v1\n"
+
 func TestLFSPointerRead(t *testing.T) {
-	const pointer = lfsPointer + "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n"
+	const pointer = lfsVersion + "oid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n"
 	checkout := func(t *testing.T, config string, files map[string]string) (string, discover.Config) {
 		t.Helper()
 		dir := t.TempDir()
@@ -42,7 +45,7 @@ func TestLFSPointerRead(t *testing.T) {
 		{"kept in LFS but not read", `resource "t" "a" { x = file("${path.module}/small.txt") }`, "",
 			map[string]string{"env/small.txt": "plain", "env/video.mp4": pointer, "docs/image.png": pointer}},
 		{"a file that only mentions LFS", `resource "t" "a" { x = file("${path.module}/notes.txt") }`, "",
-			map[string]string{"env/notes.txt": "see " + lfsPointer}},
+			map[string]string{"env/notes.txt": "see " + lfsVersion}},
 		{"a path that is computed", `resource "t" "a" { x = file(var.name) }`, "", map[string]string{"env/app.zip": pointer}},
 		{"a file that is missing", `resource "t" "a" { x = file("${path.module}/none.txt") }`, "", map[string]string{}},
 	}

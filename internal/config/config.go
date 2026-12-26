@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,6 +45,10 @@ type File struct {
 	// backend refuses it, as -keep-state takes it, or "": nothing is kept. A
 	// relative path is relative to the root module.
 	KeepState string
+	// LeaveLFS are files and directories, relative to the top of the
+	// repository, of which nothing is read by the configuration or by a
+	// provider: files of Git LFS there are not fetched and stay pointers.
+	LeaveLFS []string
 }
 
 // Defaults is the file that sets nothing.
@@ -90,6 +95,9 @@ func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
 	seen[name] = true
 	if name == "inputs" {
 		return f.setInputs(value)
+	}
+	if name == "lfs" {
+		return f.setLFS(value)
 	}
 	// A field without a value is more likely a mistake than a wish for the
 	// default.
@@ -165,7 +173,49 @@ func (f *File) setInputs(value *yaml.Node) error {
 	return nil
 }
 
-var fields = []string{"version", "engine", "coordinator", "apply_on", "mode", "proxy", "allow_untested_engine", "inputs", "keep_state"}
+// setLFS reads what is said about Git LFS, which is one list.
+func (f *File) setLFS(value *yaml.Node) error {
+	const want = "want fields, such as {leave: [docs/media]}"
+	if value.Kind != yaml.MappingNode || len(value.Content) == 0 {
+		return errors.New("lfs: " + want)
+	}
+	if name := value.Content[0].Value; name != "leave" {
+		return fmt.Errorf("lfs: unknown field %q: the field is leave", name)
+	}
+	if len(value.Content) > 2 {
+		return fmt.Errorf("lfs: line %d: only the field leave, once", value.Content[2].Line)
+	}
+	list := value.Content[1]
+	if list.Kind != yaml.SequenceNode {
+		return errors.New("lfs: leave: want a list of files and directories, such as [docs/media]")
+	}
+	for _, item := range list.Content {
+		if item.Kind != yaml.ScalarNode || item.Tag == "!!null" {
+			return fmt.Errorf("lfs: leave: line %d: want a file or directory", item.Line)
+		}
+		if err := checkLeave(item.Value); err != nil {
+			return fmt.Errorf("lfs: leave: %w", err)
+		}
+		f.LeaveLFS = append(f.LeaveLFS, path.Clean(item.Value))
+	}
+	return nil
+}
+
+// checkLeave says why a path cannot name a file or a directory of the
+// repository. What looks like a pattern is refused, because it would match
+// nothing; brackets are characters of a name.
+func checkLeave(given string) error {
+	switch {
+	case given == "" || path.IsAbs(given) || filepath.IsAbs(given) || path.Clean(given) == "." ||
+		slices.Contains(strings.Split(given, "/"), ".."):
+		return fmt.Errorf("%q: want a file or directory below the top of the repository, relative to it and without \"..\"", given)
+	case strings.ContainsAny(given, `*?\`):
+		return fmt.Errorf("%q: want the name of a file or directory, with / between its parts; patterns are not known", given)
+	}
+	return nil
+}
+
+var fields = []string{"version", "engine", "coordinator", "apply_on", "mode", "proxy", "allow_untested_engine", "inputs", "keep_state", "lfs"}
 
 func unknown(name string) error {
 	return fmt.Errorf("unknown field %q: the fields are %s", name, strings.Join(fields, ", "))
@@ -264,6 +314,9 @@ type Settings struct {
 	// when nothing is kept. That of the option is as it was given; a relative
 	// one of the file is inside root, the root module.
 	KeepState string
+	// LeaveLFS are the directories of the file, which no option names: they
+	// are a statement about the repository.
+	LeaveLFS []string
 }
 
 // Resolve decides what applies: an option, then the environment variable, then
@@ -283,6 +336,7 @@ func Resolve(f File, opt Options, root string, getenv func(string) string) Setti
 		AllowUntestedEngine: f.AllowUntestedEngine,
 		Strict:              f.Mode == "strict",
 		Inputs:              slices.Concat(f.Inputs, opt.Inputs),
+		LeaveLFS:            f.LeaveLFS,
 	}
 	if s.Engine == Auto {
 		s.Engine = ""

@@ -524,9 +524,11 @@ func (l *log) notes(r Record, written, unshown int) []Note {
 	// A transaction stores its writes and opens its journal before it is
 	// APPLYING. A repair of reconcile that only read resources again has
 	// neither, so nothing is expected of a repair that has neither.
+	// Who ran recover says nothing about what a transaction did.
+	journalled := slices.ContainsFunc(r.Events, func(e Event) bool { return !coord.Asked(e.Type) })
 	if t := r.Transaction; t != nil && t.Status != string(registry.Reserved) && t.Status != string(registry.Aborted) &&
-		(t.Kind != "repair" || len(r.Events) > 0 || written > 0) {
-		if len(r.Events) == 0 {
+		(t.Kind != "repair" || journalled || written > 0) {
+		if !journalled {
 			note(NoteIncomplete, "No journal is under this ID, which a transaction with this status has as a rule: it may have been removed from the store.")
 		}
 		if written == 0 {

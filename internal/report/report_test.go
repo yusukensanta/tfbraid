@@ -221,7 +221,7 @@ func TestNamesDoNotControlTheTerminal(t *testing.T) {
 	status := New("status", now)
 	status.Transactions = []TxInfo{{ID: "A", Status: "COMMITTED", Actor: name, Since: now}}
 	for _, md := range []string{mode.Markdown(), status.Markdown()} {
-		if !strings.Contains(md, "`human:h\\u001b[2J\\u202eé`") || strings.ContainsAny(md, "\x1b\u202e") {
+		if !strings.Contains(md, "`human:h\\x1b[2J\\u202eé`") || strings.ContainsAny(md, "\x1b\u202e") {
 			t.Errorf("%q", md)
 		}
 	}

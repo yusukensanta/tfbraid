@@ -13,7 +13,7 @@ import (
 )
 
 // ModeVersion is the version of a registry that has a record of its mode
-// (Registry.ModeChanges, DESIGN.md 13.9). tfbraid up to v0.2.7 does not know
+// (Registry.ModeChanges, DESIGN.md 13.9). tfbraid up to v0.2.8 does not know
 // the field: it would drop it whenever it writes the registry, and would not
 // obey it. It refuses this version. The first switch to strict mode raises the
 // version, and nothing lowers it: the record outlives a switch back.

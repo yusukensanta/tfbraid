@@ -184,6 +184,21 @@ func TestJournalHasTheNumbersOfTheRows(t *testing.T) {
 	}
 }
 
+// A row of the journal that does not decode is damage, and says so.
+func TestDamagedEventIsSaidToBe(t *testing.T) {
+	c := open(t, filepath.Join(t.TempDir(), "log.db"))
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if out, err := coordtest.Reserve(ctx, c, coordtest.Tx("A", "t.a"), now); err != nil || out != registry.Granted {
+		t.Fatal(out, err)
+	}
+	if _, err := c.(*store).db.Exec(`INSERT INTO tx_events (tx_id, n, at, type) VALUES ('A', 1, 'yesterday', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Events(ctx, "A"); !errors.Is(err, coord.ErrDamaged) {
+		t.Errorf("%v", err)
+	}
+}
+
 func TestOpenFileNames(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a b?c#d%20.db")
 	if err := increment(open(t, path), 1); err != nil {

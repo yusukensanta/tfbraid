@@ -566,8 +566,26 @@ git checkout -q main`)
 		!strings.Contains(text, "  note LEASE_OVER: The lease of this transaction has run out") {
 		t.Errorf("after the lease ran out: %+v", silent)
 	}
-	tfbraid(exitOK, "recover", id, "-state", filepath.Join(kept, "tfbraid-"+id+".tfstate"), "-engine", bin)
+	tfbraid(exitOK, "recover", id, "-state", filepath.Join(kept, "tfbraid-"+id+".tfstate"), "-engine", bin, "-actor", "agent:fixer")
 	recovered, text := shown(id)
+	// Who recovered it is on record, and finds it beside who applied it.
+	if !strings.Contains(text, "\"recover_run\"  id_key=\"actor\"  id_value=\"agent:fixer\"\n") {
+		t.Errorf("who recovered is not shown:\n%s", text)
+	}
+	for actor, role := range map[string]string{"agent:fixer": "ran_recover", "agent:refused": "started"} {
+		var list struct {
+			Transactions []struct {
+				ID    string
+				Roles []string
+			}
+		}
+		if err := json.Unmarshal([]byte(tfbraid(exitOK, "status", "-actor", actor, "-json")), &list); err != nil {
+			t.Fatal(err)
+		}
+		if len(list.Transactions) != 1 || list.Transactions[0].ID != id || !slices.Equal(list.Transactions[0].Roles, []string{role}) {
+			t.Errorf("the transactions of %s: %+v", actor, list.Transactions)
+		}
+	}
 	if recovered.Transaction.Status != "COMMITTED" || recovered.Transaction.Epoch != 2 || recovered.Transaction.CommittedSeq == 0 || len(recovered.Notes) != 0 ||
 		len(recovered.Events) < len(stuck.Events) || recovered.Transaction.LeaseUntil != nil {
 		t.Errorf("after the recovery: %+v", recovered)

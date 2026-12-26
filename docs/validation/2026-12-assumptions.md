@@ -999,12 +999,83 @@ and `latest` name one image for linux/amd64 and linux/arm64, and `0.2.6` still
 names the image of v0.2.6; GitHub has an attestation for the archive for Linux
 on amd64 and for the image. The release was made with short notes that name no
 detail of the security fixes; `docs/releases/v0.2.7.md` has the whole ones
-since.
+since, and so does the page of the release, by the workflow `notes` (run
+51940452117).
 
 Not checked: what the lines above leave out, as for the releases before; and
 in the checks before v0.2.7, the steps of `actions/checkout` were done with
 git and not on a self-hosted runner, and the last three changes ran with
 Terraform only in `verify.yml`.
+
+## The checks before v0.2.8
+
+26 December 2026.
+
+**The history in S3** (issue 88). Requests that list, counted by a stand-in
+for the store that answers 1000 keys at a time, for applies of five resources:
+
+| Transactions | Command | Before | With the index |
+|---|---|---|---|
+| 1000 | `export -since 28d` | 24 LIST, 21,976 keys | 3 LIST, 648 keys |
+| 5000 | `export -since 28d` | 112 LIST, 109,976 keys | 3 LIST, 648 keys |
+| 5000 | all transactions | 110 LIST, 109,976 keys | 5 LIST, 4,976 keys |
+
+The first command that may write reads and writes one object more for each
+transaction. Not measured on a real store.
+
+**Providers that only the state needs** (issue 121). With a small provider that
+the test binary serves, on OpenTofu 1.13.11 and Terraform 1.6.6, the provider
+tests also on Terraform 1.17.3 and OpenTofu 1.6.3. A change that was applied and
+not merged brings a new provider: the plan of another change ended with an error
+of the engine before, and goes on now. A provider block that is removed together
+with the last resource: the engine destroyed with a provider without settings,
+also where `required_providers` kept it installed; now each of these is
+refused. Where the settings of a provider come from was compared for 15 layouts
+of modules, aliases, and local names on eight versions of the engines, by the
+plan that each prints. The provider of the tests ignores its region: that a
+destroy hit another region was not shown, only that it ran. No real provider
+was tried.
+
+**The name of a provider in the state.** After a change of the alias the plain
+engine writes the new name, and tfbraid kept the old one. The two states were
+compared; they agree now where the change writes an instance, and not where it
+writes none (issue 126).
+
+**The queue.** Random sequences of reservations, steps, and waiting, 3,000 with
+120 steps each, against the rule of v0.2.7: never two holders in conflict, no
+change for a transaction that holds nothing, and no blocker that the old rule
+did not have. After that the rule was made a little stricter, for a retry that
+waits behind another one; that part has tests of its own only.
+
+**Readers.** Issue 88 had one reader and issue 121 two, one after the other,
+who did not write the code. A last one compared the design, the guide, and the
+schemas with everything since v0.2.7. What they found is fixed, or is issue
+126 or under "Not done yet" in the notes.
+
+Not checked: a real S3 for the index, `recover` beside a provider without
+settings beyond the choice of its version, and the race between base and head
+in a plan, which was found by reading and never seen.
+
+## The release v0.2.8
+
+26 December 2026, the tag `v0.2.8` on commit bbd855b, made by the workflow
+`tag`. Before it: `verify.yml` passed on that commit in every job (run
+51936812872), and `e2e/aws.sh` passed against a local moto with OpenTofu
+1.13.11 on the same code. The workflow without `publish` changed nothing (run
+51939071050). With `publish` it made the tag and started one release run, which
+passed (runs 51939161554 and 51939185406).
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.2.8` print `tfbraid v0.2.8`; the image tags `0.2.8`, `0.2`,
+and `latest` name one image for linux/amd64 and linux/arm64, and `0.2.7` still
+names the image of v0.2.7; GitHub has an attestation for the archive for Linux
+on amd64 and for the image; the notes are `docs/releases/v0.2.8.md`.
+
+Not checked: what the lines above leave out, as for the releases before, and
+the list under "The checks before v0.2.8". The last change of the queue ran
+with its own tests and those of retries on two engines, and with the others
+only in `verify.yml`.
 
 ## One-off checks
 

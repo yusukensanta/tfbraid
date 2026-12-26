@@ -112,12 +112,15 @@ const inputHint = ". A file that git does not track, and that the backend is mad
 // backendAt reads the backend configuration of the root module at a commit,
 // with the given inputs of the work tree dir in place. It makes a checkout in
 // the directory in for that. A job that lands need not have checked out the
-// submodules: without them, the files of the repository itself are read.
+// submodules: without them, the files of the repository itself are read. Nor
+// need it reach the server of Git LFS: its files are pointers here. Where a
+// backend is made of one, the work tree that has the content differs, which is
+// the safe side.
 func (w workTree) backendAt(ctx context.Context, commit, dir string, inputs []string, in string) ([]discover.Backend, error) {
 	checkout := filepath.Join(in, "whole")
-	if whole := extract(ctx, w.repo, commit, checkout); whole != nil {
+	if whole := extractTree(ctx, w.repo, commit, checkout, parts{submodules: true, leave: allPointers}); whole != nil {
 		checkout = filepath.Join(in, "own")
-		if err := extractTree(ctx, w.repo, commit, checkout, false); err != nil {
+		if err := extractTree(ctx, w.repo, commit, checkout, parts{leave: allPointers}); err != nil {
 			return nil, err
 		}
 		w.logf("the commit is read without its submodules: %v", whole)

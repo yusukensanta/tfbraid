@@ -591,7 +591,7 @@ func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, err
 			return nil, err
 		}
 		if e.At, err = time.Parse(time.RFC3339Nano, at); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: event %d of transaction %s: %w", coord.ErrDamaged, e.N, txID, err)
 		}
 		events = append(events, e)
 	}

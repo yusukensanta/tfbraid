@@ -213,11 +213,16 @@ func TestTypeKey(t *testing.T) {
 	if key != "real:random/random_pet/*" || !key.OfType() {
 		t.Errorf("%s", key)
 	}
-	for _, other := range []footprint.Key{footprint.All, footprint.Opaque, "real:random/random_pet/x*", "addr:a/b/*", "cfg:file:a/b/*", "real:a/*"} {
+	for _, other := range []footprint.Key{footprint.All, footprint.Opaque, "real:random/random_pet/x*", "addr:a/b/*", "cfg:file:a/b/*", "real:a/*", footprint.AllAttributes, footprint.Attributes("a/b/*")} {
 		if other.OfType() {
 			t.Errorf("%s is taken for a type", other)
 		}
 	}
+	// Those who only read the attributes of a directory go on together.
+	read := []footprint.Claim{{Key: footprint.Attributes("docs"), Mode: footprint.Read}}
+	readers, _ := reserve(t, strictly(t, New()), newTx("A", 0, read), t0, Granted)
+	reserve(t, readers, newTx("B", 0, read), t0, Granted)
+
 	reg, _ := reserve(t, New(), newTx("A", 0, adding(key)), t0, Granted)
 	reserve(t, reg, newTx("B", 0, adding(key)), t0, Granted)
 	reserve(t, strictly(t, reg), newTx("B", 0, adding(key)), t0, Blocked)

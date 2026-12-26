@@ -32,6 +32,7 @@ type RollbackOptions struct {
 	Engine string
 	// Inputs are the inputs outside git that the plan needs (PlanOptions.Inputs).
 	Inputs      []string
+	LeaveLFS    []string // PlanOptions.LeaveLFS
 	Coordinator coord.Coordinator
 	// TxID is the transaction to roll back.
 	TxID  string
@@ -65,7 +66,7 @@ type RollbackOptions struct {
 // are set for each plan.
 func (opt RollbackOptions) apply() ApplyOptions {
 	return ApplyOptions{
-		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log, Strict: opt.Strict},
+		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, LeaveLFS: opt.LeaveLFS, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log, Strict: opt.Strict},
 		Actor:       opt.Actor, Wait: opt.Wait, Registry: opt.Registry, Poll: opt.Poll, KeepState: opt.KeepState,
 	}
 }
@@ -933,7 +934,7 @@ func changeOf(ctx context.Context, c coord.Coordinator, repo string, x registry.
 		return x, fmt.Errorf("read the journal of transaction %s: %w", x.ID, err)
 	}
 	var attempts []approval
-	for _, e := range events {
+	for _, e := range attemptEvents(events) {
 		var a approval
 		if e.Type != eventApprovalChecked || json.Unmarshal([]byte(e.IDValue), &a) != nil || !fullSHA(a.Base) || !fullSHA(a.Head) {
 			continue

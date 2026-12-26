@@ -40,13 +40,18 @@ const (
 // detail is for the log of the run, where a person looks who wants to check
 // the refusal against the commit: which block, where a link points. It can
 // hold text of the change, and is in no report.
-type unsupported struct{ what, file, detail string }
+//
+// fix is what a person can do about it, in whole sentences of tfbraid's own.
+type unsupported struct{ what, file, detail, fix string }
 
 // logLine is what the log of the run says of the refusal.
 func (u unsupported) logLine() string {
 	line := u.Error()
 	if u.detail != "" {
 		line += " (" + u.detail + ")"
+	}
+	if u.fix != "" {
+		line += ". " + u.fix
 	}
 	return line
 }
@@ -65,6 +70,9 @@ func (u unsupported) finding() report.Finding {
 	if u.file != "" {
 		f.Keys = []report.Key{{Key: string(footprint.File(u.file)), Mode: string(footprint.Read)}}
 		f.Message += " The key names the file."
+	}
+	if u.fix != "" {
+		f.Message += " " + u.fix
 	}
 	return f
 }

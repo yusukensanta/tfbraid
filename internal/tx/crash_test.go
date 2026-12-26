@@ -72,7 +72,8 @@ func TestMain(m *testing.M) {
 	case "recover":
 		_, err = Recover(ctx, RecoverOptions{
 			Dir: run.Dir, Engine: run.Engine, Coordinator: c, TxID: run.TxID,
-			Now: func() time.Time { return time.Now().Add(run.Later) },
+			Actor: registry.Actor{Kind: "human", Name: "first"},
+			Now:   func() time.Time { return time.Now().Add(run.Later) },
 		})
 	}
 	fmt.Println("ended without reaching the point:", err)

@@ -195,16 +195,18 @@ const InTheLog = "what the engine printed is in the log of this run, on standard
 // output of a provisioner that failed, and text of the pull request, such as
 // the command of one; a report is published more widely than the log of a
 // job, and is not masked (DESIGN.md 13.10). Of an Error in err, the command
-// and how it ended are left. The whole text is for standard error.
+// and how it ended are left, and of any other error with the output of a
+// program what its method Brief says, such as that of a filter of git. The
+// whole text is for standard error.
 func Public(err error) string {
 	if err == nil {
 		return ""
 	}
 	text := err.Error()
-	var failed []*Error
+	var failed []withOutput
 	var walk func(error)
 	walk = func(err error) {
-		if e, ok := err.(*Error); ok {
+		if e, ok := err.(withOutput); ok {
 			failed = append(failed, e)
 			return
 		}
@@ -226,7 +228,7 @@ func Public(err error) string {
 	var briefs []string
 	whole := true
 	for _, e := range failed {
-		brief := e.brief()
+		brief := e.Brief()
 		briefs = append(briefs, brief)
 		if full := e.Error(); strings.Contains(text, full) {
 			text = strings.ReplaceAll(text, full, brief)
@@ -242,8 +244,15 @@ func Public(err error) string {
 	return text
 }
 
-// brief says which command failed and how it ended, in words of tfbraid and
+// withOutput is an error whose text has what a program printed.
+type withOutput interface {
+	error
+	// Brief is the text without that.
+	Brief() string
+}
+
+// Brief says which command failed and how it ended, in words of tfbraid and
 // of the operating system only.
-func (e *Error) brief() string {
+func (e *Error) Brief() string {
 	return fmt.Sprintf("%s: %s (%s)", e.Command, strings.Join(strings.Fields(fmt.Sprint(e.Err)), " "), InTheLog)
 }

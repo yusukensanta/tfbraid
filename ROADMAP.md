@@ -133,11 +133,15 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       ([#116](https://github.com/yusukensanta/tfbraid/issues/116))
 - [x] `land` asks git whether the base branch has the change
       ([#90](https://github.com/yusukensanta/tfbraid/issues/90))
-- [ ] The history of an S3 coordinator is read without listing every event
+- [x] The history of an S3 coordinator is read without listing every event
       ([#88](https://github.com/yusukensanta/tfbraid/issues/88))
-- [ ] A plan where the state has an object of a provider that the
+- [x] A plan where the state has an object of a provider that the
       configuration does not use
       ([#121](https://github.com/yusukensanta/tfbraid/issues/121))
+- [x] The retry of a partial apply does not wait for who waits for it
+      ([#129](https://github.com/yusukensanta/tfbraid/pull/129))
+- [ ] A change of alias that writes no instance reaches the state
+      ([#126](https://github.com/yusukensanta/tfbraid/issues/126))
 - [ ] Moves in the JSON report; a landing with a pending move; the rollback of
       a `moved` block, and of a module call that got `count`
 - [ ] The record of an update that was not begun, where only the list of

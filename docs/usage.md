@@ -422,7 +422,7 @@ refuse it. Do it when `tfbraid status` lists nothing for the workspace, after
 
 The history of the workspace is lost with it: rollback, `show`, and the rates.
 
-Upgrading from v0.2.7 or older: **before a scope can switch to
+Upgrading from v0.2.8 or older: **before a scope can switch to
 [strict mode](#strict-mode), every job that uses its coordinator should have
 this version.** Older versions do not know the mode and would not obey it. So
 the run of `tfbraid reconcile` that first switches changes the format of the
@@ -455,6 +455,11 @@ log says so. If you ever put an older `registry.json` back, take the field
 and the history then lacks transactions without a word. The next command that
 reads the history and may write puts it right. An older `registry.json` also
 has the older mode: look at `tfbraid mode` afterwards.
+
+Upgrading from v0.2.8 or older, if you use `-keep-state`: `recover` now writes
+in the journal who ran it, and `recover -state` of an older version then refuses
+the kept file as "older" than what was applied. Use this version for
+`recover -state`, on every machine that may run it.
 
 Upgrading from v0.2.1 or older: this version records, with each landing, the
 commit of the base branch that has the change, in the list of transactions. An
@@ -496,6 +501,8 @@ inputs:                                       # what -input names, for every pla
   - terraform.tfvars
 keep_state: /mnt/encrypted/tfbraid            # what -keep-state names; not set: nothing is kept
 mode: aggressive                              # or strict
+lfs:
+  leave: [docs/media, assets]                 # files of Git LFS there are not fetched
 ```
 
 - `engine`: `terraform` or `tofu`, as found in `PATH`. `auto`, the default,
@@ -521,6 +528,14 @@ mode: aggressive                              # or strict
   `cfg:file:<path>`, and the log says where it points. Without the
   field and the option nothing is kept. See
   [When the backend refuses the state](#when-the-backend-refuses-the-state).
+- `lfs`: `leave` is a list of files and directories, relative to the top of the
+  repository, without patterns. It says that **neither the configuration nor a
+  provider reads them**. Files of Git LFS there are not fetched and
+  stay pointers; submodules are part of the paths. If it is wrong, tfbraid
+  refuses a pointer that the configuration reads with `file` or the like, but it
+  cannot see one that a provider opens: that plan is made from the pointer. A
+  tfbraid that does not know the field yet ends every command with
+  `unknown field "lfs"`, so update all jobs before you merge it.
 - `mode`: `strict` turns [strict mode](#strict-mode) on and keeps it on.
   `aggressive`, the default, leaves it to the coordinator: it does not turn off
   what tfbraid has switched on.
@@ -719,11 +734,45 @@ provider.
   tfbraid reads both from the checkout of the submodule, so run
   `git submodule update --init --recursive` and do not clone submodules
   shallowly. In GitHub Actions: `submodules: recursive` beside `fetch-depth: 0`.
-- Files are planned as git stores them: line endings are not converted, and a
-  file kept in Git LFS is there as its pointer. tfbraid refuses a change whose
-  configuration reads such a file with `file`, `templatefile`, or the like. It
-  cannot see a file that only a provider reads, such as an archive named by
-  path: keep those out of Git LFS, or pass them with `-input`.
+- **Set up the filters of git where tfbraid runs.** Files are planned as a
+  `git checkout` gives them: line endings are converted where `.gitattributes`
+  asks for it, and the filters of your git configuration run. The attributes
+  come from the commit, and the command of a filter from the git configuration
+  only; give it as a program on the `PATH` or as an absolute path, not relative
+  to the repository. A filter that fails stops the command, `required` or not,
+  and it cannot ask for a password: set up a credential helper.
+  - The approval of a plan covers what your filters made of the files. So plan
+    and apply with the same git configuration, or the apply answers
+    `PLAN_CHANGED`. It does so as well when a file that a filter makes, such as
+    an encrypted one, was changed on the base branch since; the log then names
+    the files. A change of a file in Git LFS or of one whose line endings are
+    converted does not do that, but the setting does: `core.autocrlf` or
+    `core.eol` that writes CR LF has to be the same for plan and apply.
+  - A filter must not change the configuration itself (`.tf`, `.tofu`, the lock
+    file) in more than its line endings: that is `UNSUPPORTED`. A variable file
+    that a filter decrypts is fine, and the log names it.
+- **Files in Git LFS.** tfbraid fetches their content for `plan`, `apply`,
+  `rollback`, `recover`, and `reconcile`. The job needs `git lfs install` and
+  credentials that can read from the LFS server; in GitHub Actions, those that
+  `actions/checkout` leaves in the clone, with `contents: read`.
+  The image of tfbraid has git and not Git LFS: add it to your own image with
+  `apk add git-lfs` and `git lfs install --system`.
+  - If a pointer is left, the command answers `UNSUPPORTED` and names the file,
+    also for a file that the configuration does not read, because tfbraid cannot
+    see what a provider opens. So do not set `GIT_LFS_SKIP_SMUDGE` for tfbraid.
+    If the content cannot be fetched, the command ends with an error, and the
+    log names the file and has what Git LFS said.
+  - If a file or directory is one that Terraform never needs, such as videos, name
+    it in `lfs: leave` of [the settings](#settings-in-the-repository) on the base
+    branch. Its files in Git LFS are then not fetched, and a job that needs no
+    others does not need Git LFS.
+  - `.lfsconfig` of the repository is not read, because a pull request can
+    change the server in it. If your LFS server is only named there, name it in
+    the job: `git config lfs.url https://lfs.example.com/repository`.
+  - "The content of a file of Git LFS is not what its pointer in the commit
+    says": the copy in the clone was damaged or replaced. `git lfs fsck` finds
+    it; a fresh clone has it right.
+  - `land` fetches nothing.
 - **Give a job only what the pull request may have.** Planning runs code
   from the pull request, and so does applying. Whatever the job holds, that
   code can take: the cloud credentials, a token, the files of the runner. So
@@ -836,14 +885,14 @@ provider.
 | 3, `MERGED_NOT_APPLIED`, next action `wait` or `recover` | the same, and a transaction of the pull request that has not ended holds those resources | wait until it has committed and run the command again; if it is QUARANTINED, `tfbraid recover <tx>` first |
 | 3, `NOT_MERGED` or `PARTIAL_APPLY`, from `land` | the change that was applied is not in the base branch, or its apply did not finish; nothing was landed | merge or fetch, or finish the apply, then land. See [below](#a-landing-that-is-refused) |
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
-| 3, `PLAN_CHANGED` | the plan is not the one that was approved: the pull request, a provider version, or a downloaded module changed since, or the digest is of tfbraid v0.2.4 or older. Nothing was applied | review the plan of the report and approve its commit and digest |
+| 3, `PLAN_CHANGED` | the plan is not the one that was approved: the pull request, a provider version, a downloaded module, or what a filter of git makes of a file changed since, or the digest is of tfbraid v0.2.4 or older. Nothing was applied | review the plan of the report and approve its commit and digest |
 | 3, `PLAN_CHANGED`, no transaction in the report | an apply with `-digest` whose `-head` is not the ID of a commit: a branch or another name, a short ID, a tag whose name looks like an ID, or the ID of an annotated tag. Nothing was planned | pass the commit of the approved plan as `-head`: `head_sha` of its report, in the comment beside the digest |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state. The finding lists the resources at which the engine reported the failure; why it failed is in the log of the run (standard error), never in the report or the comment | read the log, fix the pull request, and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
 | 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the ID of each object that it knows, or for a type that no rule of the policy names the command that prints it, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 | 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine or a provider was killed, the apply was interrupted while something was being created, the engine could not write its state, or its output was not read to its end, while tfbraid itself lived: a change has no known end, or the state may lack something, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
-| 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
+| 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS whose content is not there, or configuration that a filter of git changes | take it out of the repository, or out of the override file; for Git LFS, set it up in the job; see [Rules to keep](#rules-to-keep) |
 | 5, `UNSUPPORTED`, "another backend configuration than its base" | the change adds, removes, or changes where the state is kept. Nothing was read or planned; the log says which block | take it out of the pull request; to change the backend, see [Changing the backend](#changing-the-backend) |
 | 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name an untracked file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
 | 5, `UNSUPPORTED` with addresses | the change destroys or replaces resources with a provider whose settings its configuration does not have any more, or of which nothing says whether it had any | keep the `provider` block until the resources are destroyed; see [Providers that come and go](#providers-that-come-and-go) |
@@ -1420,6 +1469,17 @@ right with `terraform import` and `terraform state rm`, and then end it with
 `tfbraid recover -release <tx>`, which frees what it reserved and looks at
 nothing.
 
+If recover ends with an error because the files of the change cannot be had, a
+filter of git failed or a file of Git LFS has only its pointer; the log names
+the file. Nothing was taken over, read, or written. There are two ways on:
+1. Make Git LFS reach its server from where recover runs, and run recover again.
+2. If neither the configuration nor a provider reads the file, name its
+   directory, or the file itself, in `lfs: leave` of [the settings](#settings-in-the-repository),
+   merge that, fetch, and run `tfbraid recover <tx> -base origin/main`. Recover
+   takes this setting from the commit `-base` and from the one that the
+   transaction was planned on, and not from what is checked out, so name the
+   base branch.
+
 Run recover where the backend is the one that the transaction was applied
 with. In another work tree it ends with an error and has done nothing. If the
 state was moved to another backend since, run it in an up-to-date checkout of
@@ -1995,7 +2055,7 @@ because another pull request was merged on top of it and never applied,
 although the report of reconcile still names it as the likely cause: it came
 last. Where the clone lacks the commits to tell, as a shallow one does, the
 change does not count: run reconcile in a clone with the whole history
-(`fetch-depth: 0`). Records that v0.2.7 and older made do not tell the two
+(`fetch-depth: 0`). Records that v0.2.8 and older made do not tell the two
 apart and count as they are, for 28 days after the upgrade.
 
 In strict mode two things that otherwise run together run one at a time:
@@ -2082,7 +2142,7 @@ What to know when you read the numbers:
   measurements` and names the kind and the outcome of the run: look for it in
   the logs of your jobs if the numbers seem too small.
 - Applies are counted from the version of tfbraid on that records them.
-- The drift repair rate can be lower than with v0.2.7 and older, which also
+- The drift repair rate can be lower than with v0.2.8 and older, which also
   counted a transaction whose pull request was merged, when another one was
   merged on top of it and never applied.
 - The drift repair rate says nothing without `tfbraid reconcile` on a schedule.
@@ -2121,6 +2181,47 @@ tfbraid show 01MAQBVGRQEW8DYRZNT5H5C3KE -json
 It only reads, and needs no engine. What it prints and how to read it is
 under "The coordinator" below; the other places have what the coordinator
 does not.
+
+If you do not know the transaction, ask for the transactions of an actor or of
+a pull request, those that have ended included:
+
+```bash
+tfbraid status -actor agent:claude              # started, recovered, or released by it
+tfbraid status -pr owner/repo#12 -since 90d     # of the pull request
+tfbraid status -actor human:alice -json
+```
+
+Each line has the ID for `show`, the status, the pull request, who started it,
+the head commit, when it was created and changed last, and with `-actor` the
+role: `started`, `ran_recover`, or `ran_release`. The last two say which command
+was run, not that it got through: the status says what became of it. Listed is what holds or waits,
+however old, and what changed since `-since` (28 days); the first line says the
+time.
+
+**A name is no proof of identity.** `-actor` is what the job said, by default
+`human:` and `GITHUB_ACTOR` or `USER`, and whoever can write the coordinator
+can write any name. Set it in your workflows, for `apply`, `rollback`,
+`reconcile -apply`, and `recover`, and treat it as a label. For who approved
+what, take the commit and the plan digest from `approval_checked` in `show`
+and hold them against the reviews of the pull request.
+
+Not found by name: an earlier attempt of a transaction that somebody else
+retried, a run that waits or was refused before it reserved anything, whoever
+ran `land`, a recovery by a version up to v0.2.8, which recorded nobody, and a
+`recover` that lost the race against the apply that it meant to take over, where
+that apply then committed; `show` still has that one.
+
+**Which rights on the bucket.** tfbraid has no roles of its own; give them to
+the jobs with the policy of the bucket or of their IAM roles.
+
+| Who | On the prefix of the coordinator |
+|---|---|
+| Audit: `status`, `show`, `export` | `s3:GetObject`, `s3:ListBucket` |
+| Plan, and `reconcile -dry-run` | the same; and `s3:PutObject` on `digest-key.json` alone, if a plan may create the key before anything was applied |
+| Apply, land, rollback, recover, reconcile | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket` |
+
+Reading the coordinator includes the key of the digests and the IDs of
+objects, so give the audit role to people and jobs that may see those.
 
 **The log of the job** (standard error of tfbraid). It is the only place
 that has what the engine itself printed: the output of a plan or an apply,
@@ -2334,8 +2435,9 @@ With `-pr`, a run that was blocked or refused before it reserved anything is
 not listed: the record of such a run has no pull request. Its ID is in the
 report of that run.
 
-Not in it: what the engine printed, who ran `tfbraid recover` for a
-transaction or released it, and a list by actor.
+Who ran `tfbraid recover` or `recover -release` for it is in the journal, as
+`recover_run` and `release_run` with the name. Not in it: what the engine
+printed.
 
 `tfbraid status` shows the transactions that hold or wait for something,
 `tfbraid recover -show <tx>` what the journal of one says about its

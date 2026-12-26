@@ -58,6 +58,9 @@ type PlanOptions struct {
 	// lists, and nobody named inputs for this run. A PARTIAL transaction that
 	// is continued is then planned with the inputs that it recorded.
 	DefaultInputs bool
+	// LeaveLFS are directories of the repository whose files in Git LFS stay
+	// pointers (config.File.LeaveLFS).
+	LeaveLFS []string
 	// Coordinator is asked which transactions are in the way. Nil plans without
 	// a forecast.
 	Coordinator coord.Coordinator
@@ -229,6 +232,9 @@ type prepared struct {
 	appliedDigest string
 	// bound is what the digest of the plan covers beside its writes.
 	bound bound
+	// unlike says that the commit does not show each file of the head as it
+	// is (conversions.unlike).
+	unlike bool
 	// headTree is the tree of the commit that is planned as the head, and
 	// fetchedBy what init fetched for its workspace, by name: for the record
 	// of what an apply ran with (approval), whatever the digest covers.
@@ -284,6 +290,8 @@ type side struct {
 	config               *discover.Config
 	dir                  **engine.Dir
 	strange              []string // providers that only the state needs
+	converted            conversions
+	lineEnds             []string // parts.lineEnds
 }
 
 // refuse turns the error of a configuration that tfbraid cannot work with
@@ -451,7 +459,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	tofu := shared.Kind == engine.OpenTofu
 	refused, err := each(func(ctx context.Context, s *side) error {
 		s.checkout = filepath.Join(tmp, s.name)
-		if err := extract(ctx, repo, s.tree, s.checkout); err != nil {
+		var err error // of its own: the other side runs beside this one
+		if s.converted, s.lineEnds, err = opt.extractWithLineEnds(ctx, repo, s.tree, s.checkout, s.name); err != nil {
 			return err
 		}
 		// Before anything but the commit is written there.
@@ -467,12 +476,26 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if err := supported(s.checkout, rootDir, tofu); err != nil {
 			return err
 		}
-		backend, err := backendOf(s.checkout, rootDir, tofu) // an err of its own: the other side runs beside this one
-		s.backend = backend
+		if err := s.converted.configuration(s.checkout, rootDir); err != nil {
+			return err
+		}
+		s.backend, err = backendOf(s.checkout, rootDir, tofu)
 		return err
 	})
 	if refused || err != nil {
 		return p, err
+	}
+	other, err := refiltered(files, sides[0].checkout, sides[1].checkout)
+	if err != nil {
+		return p, err
+	}
+	in.ChangedFiles = slices.Concat(files, other)
+	// What runs is what the filters gave, and the tree does not say what that
+	// is. Bound where the tree is.
+	p.unlike = len(sides[1].converted.unlike()) > 0
+	if p.bound.tree != "" {
+		p.bound.converted = sides[1].converted.digest()
+		p.bound.lineEnds = strings.Join(sides[1].lineEnds, ", ")
 	}
 	// Before the state is read, and so before anything is planned: the change
 	// keeps the backend, and the work tree has it, too. A root module that
@@ -555,7 +578,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return err
 		}
 		if file := lfsPointerRead(s.checkout, *s.config); file != "" {
-			return unsupported{file: file, what: "a file that Git LFS keeps: a plan would read its pointer in place of its content"}
+			return unsupported{file: file, what: pointerRead}
+		}
+		// Before anything of a module runs: init has only fetched.
+		if err := s.converted.configuration(s.checkout, modules(*s.config)...); err != nil {
+			return err
 		}
 		logf("planning %s", s.name)
 		*s.plan, err = planAndShow(ctx, dir, filepath.Join(tmp, s.name+".plan"), engine.PlanOptions{})
@@ -663,7 +690,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if command == "plan" && len(found.Opaque) > 0 {
 		// For whoever approves this plan. The report of an apply that was
 		// approved does not repeat it; one that is not approved does (Apply).
-		rep.Findings = append(rep.Findings, opaqueNote(found.Opaque))
+		rep.Findings = append(rep.Findings, opaqueNote(found.Opaque, p.unlike))
 	}
 	if len(read) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
