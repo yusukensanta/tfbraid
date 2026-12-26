@@ -39,7 +39,9 @@ type fake struct {
 	beforePut                      func(key string)                    // called without the lock when a PUT arrives, may be nil
 	afterPut                       func(key string)                    // called without the lock after each stored PUT, may be nil
 	ignoreIfMatch, ignoreNoneMatch bool
-	denyWrites                     bool // answer every PUT with 403
+	denyWrites                     bool                 // answer every PUT with 403
+	failGet                        func(key string) int // the status to answer a GET with, or 0; may be nil
+	beforeGet                      func(key string)     // called without the lock when a GET arrives, may be nil
 	pageSize                       int
 	modified                       map[string]time.Time // LastModified of listed objects, for those that have one
 	ignoreStart                    bool                 // list from the beginning whatever StartAfter says
@@ -71,7 +73,12 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.put(w, r, key, body)
 	case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2":
 		f.list(w, r)
+	case r.Method == http.MethodGet && f.failGet != nil && f.failGet(key) != 0:
+		fail(w, f.failGet(key), "AccessDenied")
 	case r.Method == http.MethodGet:
+		if f.beforeGet != nil {
+			f.beforeGet(key)
+		}
 		f.mu.Lock()
 		object, ok := f.objects[key]
 		f.gets = append(f.gets, key)

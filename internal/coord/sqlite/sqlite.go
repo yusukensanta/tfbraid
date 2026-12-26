@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite" // pure Go, so the binary stays static
@@ -60,13 +62,31 @@ var migrations = map[int]string{
 		)`,
 }
 
-type store struct{ db *sql.DB }
+// store is a log that is open. One that was opened only to read is at the
+// schema version that it had then, which may be an older one.
+type store struct {
+	db       *sql.DB
+	readOnly bool
+	version  int
+	made     bool // this process made the log
+}
 
 var _ coord.Coordinator = (*store)(nil)
 
 // Open opens the log at path and creates it if needed. The file must be on a
 // local disk: SQLite locking is not reliable on network file systems.
 func Open(ctx context.Context, path string) (coord.Coordinator, error) {
+	s, err := openToWrite(ctx, path, true)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// openToWrite opens the log at path, creates it if needed, and makes sure
+// that it has the key for digests. An older log is brought to the newest
+// schema only with migrate; without, it must not be used for anything else.
+func openToWrite(ctx context.Context, path string, migrate bool) (*store, error) {
 	// Create the file here to restrict its mode and to get a clear error.
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
@@ -91,19 +111,203 @@ func Open(ctx context.Context, path string) (coord.Coordinator, error) {
 			"foreign_keys(ON)",
 		},
 	}
-	dsn := "file:" + url.PathEscape(filepath.ToSlash(path)) + "?" + q.Encode()
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", dsn(path, q))
 	if err != nil {
 		return nil, err
 	}
-	s := &store{db}
-	if err := s.init(ctx); err != nil {
+	s := &store{db: db, version: schemaVersion}
+	if err := s.init(ctx, migrate); err != nil {
 		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
 	}
 	return s, nil
 }
 
-func (s *store) init(ctx context.Context) error {
+func dsn(path string, q url.Values) string {
+	return "file:" + url.PathEscape(filepath.ToSlash(path)) + "?" + q.Encode()
+}
+
+// oldestRead is the oldest schema version that a command which only reads
+// takes: the oldest that Open migrates from.
+const oldestRead = 2
+
+// OpenReadOnly opens the log at path for a command that only reads (DESIGN.md
+// 13.6). Nothing is written, by this package or by SQLite: no file is made,
+// the log keeps the schema that it has, and every call that would write
+// returns coord.ErrReadOnly.
+//
+// Where nothing was ever recorded, because there is no file or because a plan
+// made one only to hold the key for its digest, the error is coord.ErrNoLog.
+// The coordinator is returned with that error all the same, for a command
+// that goes on without a log. It reads as empty until another process
+// records something, and has that from then on.
+//
+// A log of an older schema is read as it is. What that schema does not have
+// is an error of the call that asks for it (needs).
+func OpenReadOnly(ctx context.Context, path string) (coord.Coordinator, error) {
+	s, err := openToRead(ctx, path)
+	switch {
+	case s != nil:
+		return s, err
+	case errors.Is(err, coord.ErrNoLog):
+		return &unwritten{path: path}, err
+	}
+	return nil, err
+}
+
+// openToRead returns the log at path, with coord.ErrNoLog if nothing was ever
+// recorded in it. Without a log to read, the store is nil.
+func openToRead(ctx context.Context, path string) (*store, error) {
+	_, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("open %s: %w", path, coord.ErrNoLog)
+	}
+	if err != nil {
+		return nil, err
+	}
+	q := url.Values{
+		// SQLite refuses every write on this connection, and makes no journal.
+		"mode": {"ro"},
+		// Another process may be in its commit, which locks readers out for a
+		// moment. While it only holds the log for writing, readers go on.
+		"_pragma": {"busy_timeout(10000)", "query_only(ON)"},
+	}
+	db, err := sql.Open("sqlite", dsn(path, q))
+	if err != nil {
+		return nil, err
+	}
+	s := &store{db: db, readOnly: true}
+	if err := s.look(ctx); err != nil {
+		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+	}
+	used, err := s.used(ctx)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("open %s: %w", path, err), db.Close())
+	}
+	if !used {
+		return s, fmt.Errorf("open %s: %w", path, coord.ErrNoLog)
+	}
+	return s, nil
+}
+
+// used reports whether anything was ever recorded in the log. A new log has
+// version 1 of the registry, in every schema, and every swap adds one. A run
+// that was refused, and a reconciliation that found nothing to repair, record
+// a row without a swap. None of these goes back, so where all are as in a
+// new log, nothing was recorded when the first of them was read.
+func (s *store) used(ctx context.Context) (bool, error) {
+	queries := []string{
+		"SELECT coalesce(max(version), 1) <> 1 FROM registry",
+		"SELECT EXISTS (SELECT 1 FROM verifications)",
+	}
+	if s.version >= 5 { // an older tfbraid recorded no attempts
+		queries = append(queries, "SELECT EXISTS (SELECT 1 FROM attempts)")
+	}
+	for _, q := range queries {
+		var yes bool
+		if err := s.db.QueryRowContext(ctx, q).Scan(&yes); err != nil || yes {
+			return yes, err
+		}
+	}
+	return false, nil
+}
+
+// openForKey is openToWrite; a test puts a file system in its place that
+// cannot be written.
+var openForKey = openToWrite
+
+// OpenForPlan is OpenReadOnly with the one write that a plan is allowed
+// (DESIGN.md 13.6): the key for digests, without which there is nothing to
+// approve before something was applied. A log that has none gets it, whatever
+// its schema, which stays. Where there is no log, one is made to hold the key,
+// and made says that this call made it. If the plan may not write, it goes on
+// with what OpenReadOnly returns, and DigestKey says that there is no key.
+func OpenForPlan(ctx context.Context, path string) (c coord.Coordinator, made bool, err error) {
+	c, err = OpenReadOnly(ctx, path)
+	if err != nil && !errors.Is(err, coord.ErrNoLog) {
+		return nil, false, err
+	}
+	_, keyErr := c.DigestKey(ctx)
+	if keyErr == nil {
+		return c, false, err
+	}
+	if !errors.Is(keyErr, coord.ErrReadOnly) {
+		return nil, false, errors.Join(keyErr, c.Close())
+	}
+	w, writeErr := openForKey(ctx, path, false)
+	if writeErr != nil {
+		if MayNotWrite(writeErr) {
+			return c, false, err
+		}
+		return nil, false, errors.Join(writeErr, c.Close())
+	}
+	if err := errors.Join(w.Close(), c.Close()); err != nil {
+		return nil, false, err
+	}
+	// Look again: another process may have recorded something meanwhile.
+	c, err = OpenReadOnly(ctx, path)
+	return c, w.made, err
+}
+
+// MayNotWrite reports whether a file could not be written, or not be made,
+// because this process may not: for want of a permission, or on a file system
+// that is read-only. A directory that is not there is another matter.
+func MayNotWrite(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS) || readOnlyFile(err)
+}
+
+// look finds out which schema a log has that is only read. Without a log,
+// the error is coord.ErrNoLog.
+func (s *store) look(ctx context.Context) error {
+	var tables int
+	err := s.db.QueryRowContext(ctx, "SELECT user_version, (SELECT count(*) FROM sqlite_master) FROM pragma_user_version").Scan(&s.version, &tables)
+	if err != nil {
+		return hot(err)
+	}
+	switch {
+	case s.version == 0 && tables == 0:
+		// A file without content: what Open leaves when it is stopped before
+		// its first transaction, and what a first command that writes is
+		// about to fill.
+		return coord.ErrNoLog
+	case s.version == 0:
+		return errors.New("not a tfbraid log")
+	case s.version < oldestRead || s.version > schemaVersion:
+		return fmt.Errorf("schema version %d is not supported by this tfbraid", s.version)
+	}
+	return nil
+}
+
+// hot adds what to do to the error of a log that a process left in the middle
+// of a write: the next process that opens it for writing puts it right, and
+// one that only reads may not.
+func hot(err error) error {
+	if readOnlyFile(err) {
+		return fmt.Errorf("%w. A process stopped while it wrote to the log, and a command that only reads does not repair it: "+
+			"run a command that writes, such as the one that was stopped", err)
+	}
+	return err
+}
+
+// readOnlyFile reports whether SQLite refused a write because of how the
+// file is opened or may be used: SQLITE_READONLY, the primary result code.
+func readOnlyFile(err error) bool {
+	var code interface{ Code() int }
+	return errors.As(err, &code) && code.Code()&0xff == 8
+}
+
+// needs refuses to read what came with a later schema version than a log has
+// that is only read. A log that is open for writing has all of it.
+func (s *store) needs(version int, what string) error {
+	if s.version >= version {
+		return nil
+	}
+	return fmt.Errorf("the log has schema version %d, and %s came with version %d; this tfbraid writes version %d. "+
+		"A command that only reads leaves the log as it is. To go on, run a command that writes with this version, "+
+		"which brings the log to version %d, after which an older tfbraid refuses it; or read it with the version that wrote it",
+		s.version, what, version, schemaVersion, schemaVersion)
+}
+
+func (s *store) init(ctx context.Context, migrate bool) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var version, tables int
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
@@ -111,6 +315,9 @@ func (s *store) init(ctx context.Context) error {
 		}
 		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&tables); err != nil {
 			return err
+		}
+		if !migrate && version >= oldestRead && version < schemaVersion {
+			return ensureDigestKey(ctx, tx) // every schema has the table for it
 		}
 		for ; migrations[version] != ""; version++ {
 			if _, err := tx.ExecContext(ctx, migrations[version]); err != nil {
@@ -122,7 +329,7 @@ func (s *store) init(ctx context.Context) error {
 		}
 		switch {
 		case version == schemaVersion:
-			return nil
+			return ensureDigestKey(ctx, tx)
 		case version != 0:
 			return fmt.Errorf("schema version %d is not supported by this tfbraid", version)
 		case tables != 0:
@@ -138,14 +345,30 @@ func (s *store) init(ctx context.Context) error {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO registry VALUES (1, 1, ?)", string(body)); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
-		return err
+		if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+			return err
+		}
+		s.made = true
+		return ensureDigestKey(ctx, tx)
 	})
+}
+
+// ensureDigestKey creates the key for digests if the log has none. Every
+// command that opens the log to write leaves one behind, for those after it
+// that may only read.
+func ensureDigestKey(ctx context.Context, tx *sql.Tx) error {
+	fresh := make([]byte, 32)
+	rand.Read(fresh)
+	_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO secrets VALUES ('digest_key', ?)", fresh)
+	return err
 }
 
 func (s *store) Close() error { return s.db.Close() }
 
 func (s *store) write(ctx context.Context, f func(*sql.Tx) error) error {
+	if s.readOnly {
+		return coord.ErrReadOnly
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -305,17 +528,25 @@ func (s *store) Heartbeat(ctx context.Context, txID string, epoch int64, until t
 }
 
 func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
-	fresh := make([]byte, 32)
-	rand.Read(fresh)
 	var key []byte
+	if s.readOnly {
+		// A log has no key if older versions only listed or landed with it.
+		err := s.db.QueryRowContext(ctx, digestKey).Scan(&key)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("create the digest key: %w", coord.ErrReadOnly)
+		}
+		return key, err
+	}
 	err := s.write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO secrets VALUES ('digest_key', ?)", fresh); err != nil {
+		if err := ensureDigestKey(ctx, tx); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, "SELECT value FROM secrets WHERE name = 'digest_key'").Scan(&key)
+		return tx.QueryRowContext(ctx, digestKey).Scan(&key)
 	})
 	return key, err
 }
+
+const digestKey = "SELECT value FROM secrets WHERE name = 'digest_key'"
 
 func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
@@ -328,6 +559,9 @@ func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) err
 }
 
 func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) {
+	if err := s.needs(3, "the action of an event in the journal"); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT at, type, coalesce(address, ''), coalesce(action, ''), coalesce(id_key, ''), coalesce(id_value, '')
 		FROM tx_events WHERE tx_id = ? ORDER BY n`, txID)
@@ -459,6 +693,9 @@ const verifications = `SELECT seq, serial, commit_sha, drifted, repaired, at,
 	checked, config_differences, skipped, by_transaction, by_outside, by_unknown, transactions FROM verifications`
 
 func (s *store) Verifications(ctx context.Context) ([]coord.Verification, error) {
+	if err := s.needs(4, "the counts of a verification"); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, verifications+" ORDER BY seq")
 	if err != nil {
 		return nil, err
@@ -527,6 +764,9 @@ func (s *store) RecordAttempt(ctx context.Context, a coord.Attempt) error {
 }
 
 func (s *store) Attempts(ctx context.Context, since time.Time) ([]coord.Attempt, error) {
+	if err := s.needs(5, "the record of how each run ended"); err != nil {
+		return nil, err
+	}
 	rows, err := s.db.QueryContext(ctx, attempts+" WHERE id >= ? ORDER BY id", coord.IDTime(since))
 	if err != nil {
 		return nil, err

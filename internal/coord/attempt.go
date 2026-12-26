@@ -22,8 +22,8 @@ type Attempt struct {
 	// TxID is the transaction that the run worked on, or would have made: one
 	// that was refused is not known to the registry.
 	TxID      string    `json:"tx_id"`
-	Kind      string    `json:"kind"`       // of the transaction: change, rollback, or repair
-	ActorKind string    `json:"actor_kind"` // human, agent, or system
+	Kind      string    `json:"kind"`       // of the transaction: one of Kinds
+	ActorKind string    `json:"actor_kind"` // one of ActorKinds
 	BeganAt   time.Time `json:"began_at"`
 	EndedAt   time.Time `json:"ended_at"`
 	Outcome   string    `json:"outcome"` // one of Outcomes
@@ -55,16 +55,19 @@ const (
 	AttemptError          = "error"           // ended in any other way, with nothing applied
 )
 
-// Outcomes are all values of Attempt.Outcome, and Kinds and ActorKinds those
-// of the fields of these names.
-var (
-	Outcomes = []string{
-		AttemptCommitted, AttemptPartial, AttemptNeedsAttention, AttemptBlocked,
-		AttemptPlanChanged, AttemptStale, AttemptNothingToDo, AttemptError,
-	}
-	Kinds      = []string{"change", "rollback", "repair"}
-	ActorKinds = []string{"human", "agent", "system"}
-)
+// Outcomes are all values of Attempt.Outcome, and the only list of them in
+// Go. Every constant above is in it, and tests compare with it what repeats
+// the words: the log of SQLite, the schema of the export, and what an apply
+// can record. An outcome that is added here alone is refused by every SQLite
+// log there is: DESIGN.md 13.3, "The lists of words", says what it takes.
+var Outcomes = []string{
+	AttemptCommitted, AttemptPartial, AttemptNeedsAttention, AttemptBlocked,
+	AttemptPlanChanged, AttemptStale, AttemptNothingToDo, AttemptError,
+}
+
+// Kinds and ActorKinds are all values of the fields of these names: the
+// lists of the registry, and not copies of them.
+var Kinds, ActorKinds = registry.Kinds, registry.ActorKinds
 
 var ulid = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 
