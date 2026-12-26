@@ -1006,14 +1006,18 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err != nil {
 		return rep, err
 	}
+	soFar := "No resource was read again, and the state was not written"
+	if kept != nil {
+		soFar = "No resource was read again. The state that the apply kept is committed, and its file stays"
+	}
 	cfg, err := readsPointer(checkout, rootDir, tofu)
 	if err != nil {
 		logf("%s", err)
-		return rep, fmt.Errorf("a module of the change reads %s. No resource was read again. "+
-			"Correct lfs.leave of %s on the base branch, and run recover again", pointerLeft, config.Path)
+		return rep, fmt.Errorf("transaction %s is taken over and has not ended: a module of the change reads %s. %s. "+
+			"Correct lfs.leave of %s on the base branch, and run recover again", tx.ID, pointerLeft, soFar, config.Path)
 	}
 	if err := files.configuration(checkout, modules(cfg)...); err != nil {
-		return rep, notShown("a module of the change cannot be used, and no resource was read again", tx.ID, err, logf)
+		return rep, notShown("the transaction is taken over, and a module of the change cannot be used. "+soFar, tx.ID, err, logf)
 	}
 	stateFile := statePath(root, workspace)
 	ours := func() []byte {
@@ -1368,7 +1372,7 @@ func notShown(far, id string, err error, logf func(string, ...any)) error {
 		logf("%s", why.logLine())
 		err = unsupported{what: why.what}
 	}
-	return fmt.Errorf("%s, and transaction %s has not ended: %w. The log of this run names the file. "+
+	return fmt.Errorf("%s. Transaction %s has not ended: %w. The log of this run names the file. "+
 		"Compare its resources with the state yourself (tfbraid recover -show %s), put the state right, and end it with \"tfbraid recover -release %s\"", far, id, err, id, id)
 }
 

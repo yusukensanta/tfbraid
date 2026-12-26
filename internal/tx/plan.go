@@ -284,6 +284,7 @@ type side struct {
 	dir                  **engine.Dir
 	strange              []string // providers that only the state needs
 	converted            conversions
+	lineEnds             []string // parts.lineEnds
 }
 
 // refuse turns the error of a configuration that tfbraid cannot work with
@@ -452,7 +453,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	refused, err := each(func(ctx context.Context, s *side) error {
 		s.checkout = filepath.Join(tmp, s.name)
 		var err error // of its own: the other side runs beside this one
-		if s.converted, err = opt.extract(ctx, repo, s.tree, s.checkout, s.name); err != nil {
+		if s.converted, s.lineEnds, err = opt.extractWithLineEnds(ctx, repo, s.tree, s.checkout, s.name); err != nil {
 			return err
 		}
 		// Before anything but the commit is written there.
@@ -487,6 +488,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	p.unlike = len(sides[1].converted.unlike()) > 0
 	if p.bound.tree != "" {
 		p.bound.converted = sides[1].converted.digest()
+		p.bound.lineEnds = strings.Join(sides[1].lineEnds, ", ")
 	}
 	// Before the state is read, and so before anything is planned: the change
 	// keeps the backend, and the work tree has it, too. A root module that

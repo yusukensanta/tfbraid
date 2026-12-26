@@ -43,6 +43,10 @@ type bound struct {
 	// whose content no tree fixes (conversions.digest). Empty if there are
 	// none, or if no tree is bound.
 	converted string
+	// lineEnds names the settings by which a checkout writes CR LF, which can
+	// change what a script does. Empty if there are none, or if no tree is
+	// bound. The files are not bound: the base branch may change them.
+	lineEnds string
 	// moves are the objects that the plan moves to another address
 	// (discover.Result.Moves). A move changes the state, and one that changes
 	// nothing else is among no writes: without them, the approval of a plan
@@ -79,6 +83,9 @@ func planDigest(key []byte, writes []discover.Write, more bound) string {
 	if more.converted != "" {
 		// Keyed: a filter can have decrypted a file.
 		json.NewEncoder(sum).Encode([]string{"converted", fetchedDigest(key, more.converted)})
+	}
+	if more.lineEnds != "" {
+		json.NewEncoder(sum).Encode([]string{"line ends", more.lineEnds})
 	}
 	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
 }

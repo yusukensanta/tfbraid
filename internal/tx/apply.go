@@ -199,6 +199,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			opt.logf("the approval covers files that a filter of git made and whose content the commit does not fix (the log names them above): " +
 				"another content of one of them makes the plan another one, also if the base branch changed it")
 		}
+		if p.bound.lineEnds != "" {
+			opt.logf("the approval covers that the git configuration here writes CR LF (%s): a plan that was made without that is another one", p.bound.lineEnds)
+		}
 		if len(p.found.Opaque) > 0 {
 			// This report is the plan that an approval is asked for now.
 			rep.Findings = append(rep.Findings, opaqueNote(p.found.Opaque, p.unlike))

@@ -1283,9 +1283,14 @@ made of. It binds to the plan digest, a SHA-256 over five things:
   that is not as the commit has it and whose content the commit does not fix:
   what a driver gives, `ident`, `working-tree-encoding`, and a file of Git LFS
   whose pointer has an extension. This part is keyed, since a filter can
-  decrypt. Two kinds are left out, because their blobs fix them:
+  decrypt. Two kinds are left out, so that an apply is not stopped when the
+  base branch changes such a file:
   - a file that differs from its blob in line endings only, LF against CR LF; a
-    CR anywhere else is a difference;
+    CR anywhere else is a difference. A line ending can change what a script
+    does: after a backslash, CR LF does not continue a line. So the digest has
+    the setting in place of the files: which of `core.autocrlf` and `core.eol`
+    of the git configuration makes a checkout write CR LF, for the repository
+    and for its submodules, by the rule of git, and nothing where none does;
   - a file whose blob is a pointer of Git LFS without extensions, if what was
     written has the hash and the size of the pointer. tfbraid computes both
     itself. Content that does not have them ends every command that makes a
@@ -1366,8 +1371,16 @@ jobs.
     merged into the base. So a change of such a file on the base branch makes
     the plan another one, although the base branch is trusted; the log of the
     apply says so and names the files. A change of a file of Git LFS or of line
-    endings there does not. Whether a job converts line endings is not part of
-    the digest. Repair and rollback bind no files, as they bind no tree.
+    endings there does not.
+  - A line ending can change what a script does, and two ways to change one are
+    not in the digest: a file of attributes outside of the repository
+    (`core.attributesFile`, `info/attributes`), and `eol=crlf` in a
+    `.gitattributes` that the base branch brings. The log names each file whose
+    line endings were converted.
+  - Repair and rollback bind no files and no setting, as they bind no tree. A
+    file of Git LFS that was replaced in the clone is an error for them as for
+    every command; one whose pointer has an extension cannot be checked, and
+    they do not notice.
   - What init fetched runs for the plan before the digests are compared. If a
     provider has a newer version, or the branch of a module moved, since the
     approval, that provider is started and an `external` program of that
@@ -3164,9 +3177,11 @@ it. Three ways were compared:
   shows says in its note OPAQUE_EFFECT that the commit does not show them.
 - *An encoding that fails.* Where git cannot make the encoding that
   `working-tree-encoding` names, it prints an error, gives the file as it is,
-  and ends well. So each file with that attribute is converted once by itself,
-  with every driver off, and anything that git prints then is an error of the
-  command, in whichever language it is.
+  and ends well. So the files with that attribute are converted once by
+  themselves, with every driver off, and anything that git prints then is an
+  error of the command, in whichever language it is, but for what git prints
+  about the attributes alone. One process does it for all; if it prints
+  something, halves of the files are tried until the one that fails is found.
 - *Ending together.* Git and what it starts run in a process group of their own,
   as the engine of an apply does (13.6). When the command is cancelled, or ends
   because a file was refused, a download of Git LFS ends with it. On Windows git
@@ -3213,8 +3228,8 @@ it. Three ways were compared:
   - A pointer that the configuration reads stops recover, too. The root module
     is looked at before the transaction is taken over. Which other modules
     there are is known after init, so for them it is after that, and after a
-    kept state was committed, but before a resource is read. The transaction
-    stays QUARANTINED, and recover can be run again.
+    kept state was committed, but before a resource is read; the error says so.
+    The transaction stays QUARANTINED, and recover can be run again.
 
 **Inputs outside git.** A plan can need files that git does not track, such as
 an ignored `terraform.tfvars` or an artifact that a build made. `plan`, `apply`,

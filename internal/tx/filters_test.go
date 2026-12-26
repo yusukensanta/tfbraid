@@ -20,9 +20,12 @@ import (
 	"testing"
 	"time"
 
+	tfjson "github.com/hashicorp/terraform-json"
+
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -854,6 +857,8 @@ func TestEncodingThatFails(t *testing.T) {
 		"no such encoding":               {"working-tree-encoding=nonsense", `h\n`, true},
 		"no such encoding, with ident":   {"ident working-tree-encoding=nonsense", `$Id$\n`, true},
 		"no such encoding, and a filter": {"filter=up working-tree-encoding=nonsense", `h\n`, true},
+		"a warning about the attributes": {"working-tree-encoding=UTF-16LE\n!x foo", `h\n`, false},
+		"a warning, and it fails":        {"working-tree-encoding=nonsense\n!x foo", `h\n`, true},
 		"no UTF-8":                       {"working-tree-encoding=UTF-16LE", `\377\376h\n`, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -863,6 +868,55 @@ func TestEncodingThatFails(t *testing.T) {
 				t.Errorf("%v", err)
 			}
 		})
+	}
+}
+
+// Many files with an encoding take one process, and the one that fails is
+// still found.
+func TestEncodingOfManyFiles(t *testing.T) {
+	noGitConfig(t)
+	repo := gitRepo(t, `
+i=0; while [ $i -lt 40 ]; do echo $i > $i.txt; i=$((i+1)); done
+git add -A; echo '*.txt working-tree-encoding=UTF-16LE' > .gitattributes; echo '37.txt working-tree-encoding=nonsense' >> .gitattributes; git add .gitattributes; git commit -q -m base`)
+	err := extract(ctx, repo, "main", filepath.Join(t.TempDir(), "x"))
+	if !errors.Is(err, errEncoding) || !strings.Contains(err.Error(), `"37.txt"`) {
+		t.Errorf("%v", err)
+	}
+}
+
+// By which setting a checkout writes CR LF is the rule of git.
+func TestCRLF(t *testing.T) {
+	noGitConfig(t)
+	for config, want := range map[string]string{
+		"": "", "core.autocrlf=true": "core.autocrlf", "core.autocrlf=yes": "core.autocrlf", "core.autocrlf": "core.autocrlf", "core.autocrlf=": "",
+		"core.autocrlf=input": "", "core.autocrlf=false core.eol=crlf": "core.eol", "core.eol=CRLF": "core.eol", "core.eol=lf": "", "core.eol=native": "",
+		"core.autocrlf=true core.autocrlf=false": "", "core.autocrlf=true core.eol=lf": "core.autocrlf",
+	} {
+		repo := gitRepo(t, "printf 'a\\nb\\n' > a.txt; echo '*.txt text' > .gitattributes; git add -A; git commit -q -m base")
+		for _, line := range strings.Fields(config) {
+			key, value, given := strings.Cut(strings.TrimPrefix(line, "core."), "=")
+			if given {
+				key += " = " + value
+			}
+			gitScript(t, repo, "printf '[core]\\n\\t"+key+"\\n' >> .git/config")
+		}
+		dest := filepath.Join(t.TempDir(), "x")
+		_, ends, err := PlanOptions{Log: io.Discard}.extractWithLineEnds(ctx, repo, "main", dest, "head")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && strings.Join(ends, " ") != want {
+			t.Errorf("%q: %q, want %q", config, ends, want)
+		}
+		// And git does what is said of it.
+		if got, _ := os.ReadFile(filepath.Join(dest, "a.txt")); strings.Contains(string(got), "\r\n") != (len(ends) > 0) {
+			t.Errorf("%q: %q, and a.txt is %q", config, ends, got)
+		}
+	}
+	native := map[string]setting{"core.eol": {"native", true}}
+	if crlf(nil, true) == "" || crlf(native, true) == "" || crlf(map[string]setting{"core.eol": {"lf", true}}, true) != "" ||
+		crlf(map[string]setting{"core.autocrlf": {"input", true}}, true) != "" {
+		t.Error("the rule for Windows")
 	}
 }
 
@@ -960,7 +1014,7 @@ g submodule -q add `+sub+` sub; git add -A; git commit -q -m base`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"line endings of 3 files", `changed "a.up"`, `changed "c.id"`} {
+		for _, want := range []string{`line endings of "b.crlf"`, `"sub/s.txt"`, `changed "a.up"`, `changed "c.id"`} {
 			if !strings.Contains(log.String(), want) {
 				t.Errorf("the log does not say %q:\n%s", want, log.String())
 			}
@@ -1092,6 +1146,12 @@ func TestConfigurationThatAFilterMade(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.refusedOrNot(rep, "x.tf")
+		f.commit(map[string]string{"x.tf": "", "m.tf": `module "m" { source = "./m" }`, "m/x.tf": hidden, ".gitattributes": "m/x.tf filter=tf"})
+		f.run(f.root, f.bin, "init")
+		if rep, err = Reconcile(ctx, ReconcileOptions{Dir: f.root, Base: "main", Engine: f.bin, DryRun: true, Coordinator: f.c}); err != nil {
+			t.Fatal(err)
+		}
+		f.refusedOrNot(rep, "m/x.tf")
 	})
 	t.Run("recover", func(t *testing.T) {
 		f := newApplyFixture(t)
@@ -1189,6 +1249,11 @@ func TestContentThatIsNotAsPointed(t *testing.T) {
 		}
 	}
 	writeFile(t, store, "evil")
+	// Git LFS goes by the start of a pointer, whatever follows it.
+	gitScript(t, repo, "git checkout -q -f main; git checkout -q -b padded; (printf '"+pointer+"'; head -c 1200 /dev/zero | tr '\\0' '\\n') > a.zip; git add -A; git commit -q -m padded")
+	if err := extract(ctx, repo, "padded", filepath.Join(t.TempDir(), "x")); !errors.Is(err, errNotAsPointed) {
+		t.Errorf("a pointer with many line breaks after it: %v", err)
+	}
 	if c, err := (PlanOptions{Log: io.Discard}).extract(ctx, repo, "extended", filepath.Join(t.TempDir(), "x"), "head"); err != nil || c.digest() == "" {
 		t.Errorf("with an extension: %+v, %v", c, err)
 	}
@@ -1312,5 +1377,60 @@ func TestManyFilesAndAttributes(t *testing.T) {
 		if got := conflicts(t, plans["many"], plans[other]); got == "" {
 			t.Errorf("many files and %s do not conflict", other)
 		}
+	}
+}
+
+// A line ending can change what a script does: after a backslash, CR LF does
+// not continue a line. So an approval that was given without the conversion is
+// not one of a checkout that has it.
+func TestApprovalCoversTheSettingOfLineEnds(t *testing.T) {
+	noGitConfig(t)
+	f := newApplyFixture(t)
+	touched := filepath.Join(t.TempDir(), "touched")
+	f.branch("pr", map[string]string{"run.sh": "echo would run: \\\n  touch " + touched + "\n", "new.tf": `
+resource "terraform_data" "new" {
+  provisioner "local-exec" { command = "sh ${path.module}/run.sh" }
+}`})
+	opt := f.options("pr")
+	opt.Head = f.sha("pr")
+	planned, err := Plan(ctx, opt.PlanOptions)
+	if err != nil || planned.Result != report.OK {
+		t.Fatalf("%+v, %v", planned, err)
+	}
+	opt.AutoApprove, opt.Digest = false, planned.Transaction.PlanDigest
+	gitScript(t, f.repo, "git config core.autocrlf true")
+	var log strings.Builder
+	opt.Log = &log
+	rep, err := Apply(ctx, opt)
+	if err != nil || !hasFinding(rep, "PLAN_CHANGED") || !strings.Contains(log.String(), "writes CR LF (core.autocrlf)") || !strings.Contains(log.String(), `"run.sh"`) {
+		t.Errorf("%+v, %v\n%s", rep, err, log.String())
+	}
+	gitScript(t, f.repo, "git config --unset core.autocrlf")
+	if rep, err := Apply(ctx, opt); err != nil || rep.Result != report.OK {
+		t.Errorf("as it was approved: %+v, %v", rep, err)
+	}
+	if _, err := os.Stat(touched); err == nil {
+		t.Error("the script did what the plan did not have")
+	}
+}
+
+// An approval where no filter and no setting converts anything has the digest
+// that v0.2.8 gives. The two values were made with that version.
+func TestDigestWithoutConversionsIsThatOfBefore(t *testing.T) {
+	noGitConfig(t)
+	writes := []discover.Write{{Address: "terraform_data.a", Action: "update", Changed: []string{"input"},
+		Change: &tfjson.Change{After: map[string]any{"input": "1"}, AfterUnknown: map[string]any{"output": true}}}}
+	for want, more := range map[string]bound{
+		"sha256:bf7a3ee71a6a76be6f66da05bee22d83a8b8d57d3507ec980e903f0f797151e0": {tree: "aa", fetched: "bb", moves: []discover.Move{{From: "t.x", To: "t.y"}}},
+		"sha256:131812141ad5289a8bcbd050e9e9da968fe63aeab7d0dd02a82d5d46b27c22ce": {},
+	} {
+		if got := planDigest([]byte("key"), writes, more); got != want {
+			t.Errorf("%+v: %s, want %s", more, got, want)
+		}
+	}
+	repo := gitRepo(t, "echo '*.txt text' > .gitattributes; echo a > a.txt; git add -A; git commit -q -m base")
+	c, ends, err := PlanOptions{Log: io.Discard}.extractWithLineEnds(ctx, repo, "main", filepath.Join(t.TempDir(), "x"), "head")
+	if err != nil || c.digest() != "" || runtime.GOOS != "windows" && len(ends) != 0 {
+		t.Errorf("nothing is converted: %+v, %q, %v", c, ends, err)
 	}
 }

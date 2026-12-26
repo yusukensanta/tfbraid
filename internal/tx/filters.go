@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,8 +96,14 @@ func newFilters(ctx context.Context, repo, tree string, files []treeEntry, workT
 	}
 	f := &filters{workTree: workTree, repo: repo, prefix: prefix, need: need, env: append(attributeSource(tree),
 		"GIT_DIR="+gitDir, "GIT_WORK_TREE="+workTree, requiredEnv+"=true", offEnv+"=false", emptyEnv+"=")}
-	names, err := f.drivers(ctx)
-	for _, name := range names {
+	settings, err := f.settings(ctx)
+	if ends := crlf(settings, runtime.GOOS == "windows"); ends != "" && need.lineEnds != nil {
+		if prefix != "" {
+			ends = "submodule: " + ends
+		}
+		*need.lineEnds = union(*need.lineEnds, []string{ends})
+	}
+	for _, name := range drivers(settings) {
 		set := "--config-env=filter." + name
 		f.global = append(f.global, set+".required="+requiredEnv)
 		f.disabled = append(f.disabled, set+".required="+offEnv, set+".smudge="+emptyEnv, set+".process="+emptyEnv)
@@ -104,12 +111,17 @@ func newFilters(ctx context.Context, repo, tree string, files []treeEntry, workT
 	return f, err
 }
 
-// drivers returns the names of the filter drivers that have a command for a
-// checkout. Every one is made required. Where a driver is not, git goes on
-// without it when it fails: the file would be unconverted, with no sign of it,
-// and could be so in one of base and head only.
-func (f *filters) drivers(ctx context.Context) ([]string, error) {
-	out, err := gitWith(ctx, f.workTree, f.env, "config", "-z", "--get-regexp", `^filter\..*\.(smudge|process)$`)
+// setting is a value of the git configuration. Without an equals sign it is
+// not given, which means true.
+type setting struct {
+	value string
+	given bool
+}
+
+// settings returns what the git configuration says about conversions, by key:
+// the commands of the filter drivers, core.autocrlf, and core.eol.
+func (f *filters) settings(ctx context.Context) (map[string]setting, error) {
+	out, err := gitWith(ctx, f.workTree, f.env, "config", "-z", "--get-regexp", `^(core\.(autocrlf|eol)|filter\..*\.(smudge|process))$`)
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return nil, nil // no such setting
@@ -117,19 +129,51 @@ func (f *filters) drivers(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	commands := map[string]string{} // the last value counts
-	for setting := range strings.SplitSeq(out, "\x00") {
-		key, command, _ := strings.Cut(setting, "\n")
-		commands[key] = command
+	found := map[string]setting{} // the last value counts
+	for entry := range strings.SplitSeq(strings.TrimSuffix(out, "\x00"), "\x00") {
+		key, value, given := strings.Cut(entry, "\n")
+		found[key] = setting{value, given}
 	}
+	return found, nil
+}
+
+// drivers returns the names of the filter drivers that have a command for a
+// checkout. Every one is made required. Where a driver is not, git goes on
+// without it when it fails: the file would be unconverted, with no sign of it,
+// and could be so in one of base and head only.
+func drivers(settings map[string]setting) []string {
 	var names []string
-	for key, command := range commands {
-		if command != "" { // an empty command is how a user turns a filter off
+	for key, s := range settings {
+		if strings.HasPrefix(key, "filter.") && s.value != "" { // an empty command is how a user turns a filter off
 			names = append(names, strings.TrimPrefix(key[:strings.LastIndex(key, ".")], "filter."))
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(names), nil
+	return slices.Compact(names)
+}
+
+// crlf returns the setting by which a checkout writes CR LF where a commit
+// has LF, or "" if the git configuration has none that does. It is the rule of
+// git: core.autocrlf comes first, and core.eol is the system's unless it says
+// otherwise. What .gitattributes asks for is of the commit.
+func crlf(settings map[string]setting, windows bool) string {
+	auto, set := settings["core.autocrlf"]
+	switch value := strings.ToLower(auto.value); {
+	case set && value == "input":
+		return ""
+	case set && (!auto.given || !slices.Contains([]string{"", "false", "no", "off", "0"}, value)):
+		return "core.autocrlf"
+	}
+	switch strings.ToLower(settings["core.eol"].value) {
+	case "crlf":
+		return "core.eol"
+	case "lf":
+		return ""
+	}
+	if windows {
+		return "core.eol"
+	}
+	return ""
 }
 
 // checkout calls write with every file, and records those that are not as the
@@ -159,9 +203,9 @@ func (f *filters) checkout(ctx context.Context, written *os.Root, files []treeEn
 
 // encodings refuses a file that git cannot give in the encoding that its
 // attribute working-tree-encoding names. Git then prints an error, gives the
-// file as it is, and ends well. So such a file is converted once by itself
+// file as it is, and ends well. So such files are converted once by themselves
 // with every driver off: whatever git prints then, in whichever language, is
-// about the conversion.
+// about the conversion, but for what it prints about the attributes alone.
 func (f *filters) encodings(ctx context.Context, files []treeEntry) error {
 	const attribute = "working-tree-encoding"
 	if len(files) == 0 {
@@ -173,42 +217,91 @@ func (f *filters) encodings(ctx context.Context, files []treeEntry) error {
 		names.WriteString(e.path + "\x00")
 		byPath[e.path] = e
 	}
-	cmd := config.GitCommand(ctx, f.workTree, "check-attr", "-z", "--stdin", attribute)
-	cmd.Env = append(cmd.Env, f.env...)
+	cmd, stderr := f.command(ctx, nil, "check-attr", "-z", "--stdin", attribute)
+	cmd.Env = untraced(cmd.Env)
 	cmd.Stdin = strings.NewReader(names.String())
 	out, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("git check-attr: %w", err)
+		return fmt.Errorf("git check-attr: %w", cmpErr(ctx.Err(), err))
+	}
+	said := map[string]bool{}
+	for line := range strings.Lines(stderr.String()) {
+		said[strings.TrimSpace(line)] = true
 	}
 	// <path> NUL <attribute> NUL <value> NUL
 	fields := strings.Split(string(out), "\x00")
+	var batch []treeEntry
 	for i := 0; i+2 < len(fields); i += 3 {
 		e, known := byPath[fields[i]]
 		if value := fields[i+2]; !known || value == "unspecified" || value == "unset" {
 			continue
 		}
-		if err := f.encodes(ctx, e); err != nil {
+		if !blankStart(e.path) {
+			batch = append(batch, e)
+		} else if err := f.encodes(ctx, []treeEntry{e}, said); err != nil {
 			return err
 		}
 	}
-	return nil
+	return f.encodes(ctx, batch, said)
 }
 
-func (f *filters) encodes(ctx context.Context, e treeEntry) error {
-	cmd, stderr := f.command(ctx, f.disabled, "cat-file", "--filters", "--path="+e.path, e.object)
-	// What a person traces is printed in the same place.
-	cmd.Env = slices.DeleteFunc(cmd.Env, func(v string) bool {
-		return strings.HasPrefix(v, "GIT_TRACE") || strings.HasPrefix(v, "GIT_CURL_VERBOSE")
-	})
+// encodes converts files in one process. What git prints does not say for
+// certain which file it is about, so if it prints something, each half is
+// tried by itself, down to one file.
+func (f *filters) encodes(ctx context.Context, files []treeEntry, said map[string]bool) error {
+	if len(files) == 0 {
+		return nil
+	}
+	args := []string{"cat-file", "--filters", "--path=" + files[0].path, files[0].object}
+	var requests strings.Builder
+	if len(files) > 1 {
+		args = []string{"cat-file", "--batch", "--filters", "-z"}
+		for _, e := range files {
+			requests.WriteString(e.object + " " + e.path + "\x00")
+		}
+	}
+	cmd, stderr := f.command(ctx, f.disabled, args...)
+	cmd.Env = untraced(cmd.Env)
+	cmd.Stdin = strings.NewReader(requests.String())
 	cmd.Stdout = io.Discard
 	err := cmd.Run()
-	if err == nil && stderr.Len() > 0 {
-		err = errEncoding
+	for line := range strings.Lines(stderr.String()) {
+		if line = strings.TrimSpace(line); err == nil && line != "" && !said[line] {
+			err = errEncoding
+		}
 	}
-	if err != nil {
-		return f.failed(ctx, e, err, stderr)
+	switch {
+	case err == nil:
+		return nil
+	case len(files) == 1 || ctx.Err() != nil:
+		return f.failed(ctx, files[0], err, stderr)
 	}
-	return nil
+	half := len(files) / 2
+	if err := f.encodes(ctx, files[:half], said); err != nil {
+		return err
+	}
+	return f.encodes(ctx, files[half:], said)
+}
+
+// untraced takes out of an environment what makes git print what it does,
+// which is not about a file.
+func untraced(env []string) []string {
+	return slices.DeleteFunc(env, func(v string) bool {
+		return strings.HasPrefix(v, "GIT_TRACE") || strings.HasPrefix(v, "GIT_CURL_VERBOSE")
+	})
+}
+
+func cmpErr(first, second error) error {
+	if first != nil {
+		return first
+	}
+	return second
+}
+
+// blankStart reports whether a path begins with a blank. A batch of git drops
+// those, and the attributes would be those of another name.
+func blankStart(name string) bool {
+	return strings.HasPrefix(name, " ") || strings.HasPrefix(name, "\t")
 }
 
 // heldOutput is how long a command waits for that. It is a variable for the
@@ -241,9 +334,7 @@ func (f *filters) each(ctx context.Context, files []treeEntry, write func(treeEn
 	}
 	batch, alone := make([]treeEntry, 0, len(files)), []treeEntry(nil)
 	for _, e := range files {
-		// The batch drops blanks at the start of a path, and the attributes
-		// would be those of another name.
-		if strings.HasPrefix(e.path, " ") || strings.HasPrefix(e.path, "\t") {
+		if blankStart(e.path) {
 			alone = append(alone, e)
 		} else {
 			batch = append(batch, e)

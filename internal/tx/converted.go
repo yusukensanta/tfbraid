@@ -28,18 +28,22 @@ type converted struct {
 	path     string // from the top of the whole checkout
 	sum      string // SHA-256 of what was written
 	lineEnds bool   // nothing but line endings differs
-	// follows says that the blob fixes the content: only line endings differ,
-	// or the blob is a pointer of Git LFS, which has the hash of it.
+	// follows says that the approval of a plan does not cover this content by
+	// itself. The blob is a pointer of Git LFS, which has the hash of it; or
+	// only line endings differ. Those the blob does not fix, and they can
+	// change what a script does: the setting that makes them is covered in
+	// place of the files (crlf), and what the attributes ask for is of the
+	// commits.
 	follows bool
 }
 
 // conversions are the converted files of one checkout.
 type conversions []converted
 
-// digest stands for the path and the content of each file whose blob does not
-// fix the content, in order, or is empty if there is none. The others are
-// covered by the tree, or are of the base branch, which may move on (DESIGN.md
-// 13.2). It can be of a secret, such as a file that a filter
+// digest stands for the path and the content of each file that the approval
+// of a plan covers by itself, in order, or is empty if there is none. The
+// others (converted.follows) may change with the base branch, which may move on
+// (DESIGN.md 13.2). It can be of a secret, such as a file that a filter
 // decrypted, so it is published only keyed (planDigest).
 func (c conversions) digest() string {
 	var files [][2]string
@@ -171,8 +175,9 @@ func (f *filters) record(ctx context.Context, written *os.Root, files []treeEntr
 		if err != nil {
 			return err
 		}
-		if pointer && e.size < lfsPointerSize {
-			text, err := io.ReadAll(blob)
+		if pointer {
+			// The start, like Git LFS, whatever follows it.
+			text, err := io.ReadAll(io.LimitReader(blob, lfsPointerSize))
 			if err != nil {
 				return err
 			}
@@ -239,8 +244,14 @@ func (t *unixText) next() (byte, error) {
 // logConverted names the files of a checkout that the commit does not show as
 // they are.
 func (opt PlanOptions) logConverted(what string, c conversions) {
-	if n := len(c) - len(c.unlike()); n > 0 {
-		opt.logf("%s: git converted the line endings of %d files", what, n)
+	var ends []string
+	for _, f := range c {
+		if f.lineEnds {
+			ends = append(ends, strconv.Quote(f.path))
+		}
+	}
+	for some := range slices.Chunk(ends, 20) {
+		opt.logf("%s: git converted the line endings of %s", what, strings.Join(some, ", "))
 	}
 	for _, f := range c {
 		switch {
@@ -257,14 +268,22 @@ func (opt PlanOptions) logConverted(what string, c conversions) {
 // stay pointers. what names the checkout in the log, which says how many
 // stayed and which files are not as the commit has them.
 func (opt PlanOptions) extract(ctx context.Context, repo, tree, dest, what string) (conversions, error) {
+	files, _, err := opt.extractWithLineEnds(ctx, repo, tree, dest, what)
+	return files, err
+}
+
+// extractWithLineEnds is extract and tells by which settings the checkout has
+// CR LF (parts.lineEnds).
+func (opt PlanOptions) extractWithLineEnds(ctx context.Context, repo, tree, dest, what string) (conversions, []string, error) {
 	left := 0
 	var files []converted
-	err := extractTree(ctx, repo, tree, dest, parts{submodules: true, leave: below(opt.LeaveLFS), left: &left, converted: &files})
+	var ends []string
+	err := extractTree(ctx, repo, tree, dest, parts{submodules: true, leave: below(opt.LeaveLFS), left: &left, converted: &files, lineEnds: &ends})
 	if left > 0 {
 		opt.logf("%s: %d files of Git LFS are left as pointers, as lfs.leave of %s says", what, left, config.Path)
 	}
 	opt.logConverted(what, files)
-	return files, err
+	return files, ends, err
 }
 
 // below returns a function that says whether a file is one of the names or in

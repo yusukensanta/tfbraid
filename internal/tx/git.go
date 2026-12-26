@@ -99,6 +99,9 @@ type parts struct {
 	// converted gets the files that are not as the commit has them, if it is
 	// not nil.
 	converted *[]converted
+	// lineEnds gets the settings by which the git configuration makes a
+	// checkout write CR LF (crlf), if it is not nil.
+	lineEnds *[]string
 }
 
 // allPointers leaves every file of Git LFS a pointer.

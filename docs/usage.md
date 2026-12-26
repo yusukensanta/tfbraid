@@ -722,8 +722,9 @@ provider.
     and apply with the same git configuration, or the apply answers
     `PLAN_CHANGED`. It does so as well when a file that a filter makes, such as
     an encrypted one, was changed on the base branch since; the log then names
-    the files. Line endings and files in Git LFS do not count here: the commit
-    fixes their content.
+    the files. A change of a file in Git LFS or of one whose line endings are
+    converted does not do that, but the setting does: `core.autocrlf` or
+    `core.eol` that writes CR LF has to be the same for plan and apply.
   - A filter must not change the configuration itself (`.tf`, `.tofu`, the lock
     file) in more than its line endings: that is `UNSUPPORTED`. A variable file
     that a filter decrypts is fine, and the log names it.
