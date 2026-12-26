@@ -349,7 +349,7 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 		bucket, prefix, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
 		cfg, err := awsconfig.LoadDefaultConfig(ctx)
 		if err != nil {
-			return nil, err
+			return nil, errtext.Hide("the configuration of AWS in the environment cannot be loaded, such as the profile that AWS_PROFILE names", err)
 		}
 		client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 			// Local and S3-compatible servers rarely serve a host per bucket.

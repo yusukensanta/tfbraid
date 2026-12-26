@@ -62,7 +62,7 @@ func TestLandOptions(t *testing.T) {
 		{nil, 3, []string{partial, unmerged}},
 		{[]string{"-unfinished"}, 3, []string{unmerged}},
 		{[]string{"-unmerged"}, 3, []string{partial}},
-		{[]string{"-unfinished", "-unmerged"}, exitOK, []string{"is LANDED", "**Note: PARTIAL_APPLY.**", "**Note: NOT_MERGED.**"}},
+		{[]string{"-unfinished", "-unmerged"}, exitOK, []string{"is `LANDED`", "**Note: PARTIAL_APPLY.**", "**Note: NOT_MERGED.**"}},
 	} {
 		var stdout, stderr bytes.Buffer
 		args := append([]string{"land", "-dir", dir, "-coordinator", "sqlite:" + path, "-pr", "o/r#1", "-skip-outputs"}, tt.options...)

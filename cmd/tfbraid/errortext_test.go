@@ -133,3 +133,17 @@ git add -A; git commit -q -m base`
 		}
 	}
 }
+
+// So is a profile of AWS that is not there.
+func TestErrorAboutTheProfileNamesItInTheLog(t *testing.T) {
+	plainEnvironment(t)
+	t.Setenv("AWS_PROFILE", "no-such-profile")
+	t.Setenv("AWS_CONFIG_FILE", os.DevNull)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", os.DevNull)
+	var stdout, stderr bytes.Buffer
+	run(context.Background(), []string{"status", "-dir", t.TempDir(), "-json", "-coordinator", "s3://bucket/prefix"}, &stdout, &stderr)
+	if strings.Contains(stdout.String(), "no-such-profile") || !strings.Contains(stdout.String(), "the configuration of AWS in the environment cannot be loaded") ||
+		!strings.Contains(stderr.String(), "no-such-profile") {
+		t.Errorf("%s%s", stdout.String(), stderr.String())
+	}
+}

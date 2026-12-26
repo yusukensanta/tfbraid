@@ -14,6 +14,7 @@ package errtext
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 )
@@ -97,6 +99,10 @@ func Errorf(format string, args ...any) error {
 	return &twoTexts{fmt.Errorf(format, args...), fmt.Errorf(format, report...).Error()}
 }
 
+// Hide returns err with a text for a report that says of it only what, in
+// words of tfbraid.
+func Hide(what string, err error) error { return &twoTexts{err, what + " " + reason} }
+
 // Public returns the text of err for a report: without names that a commit
 // chose and without what a program printed. The whole text is for standard
 // error.
@@ -160,6 +166,10 @@ func briefOf(err error) (string, bool) {
 		return e.Op + " an address " + Named + ": " + Public(e.Err), true
 	case *net.DNSError:
 		return "look up a host " + Named + ": " + e.Err, true
+	case *time.ParseError:
+		return "a time cannot be read " + reason, true
+	case *json.UnmarshalTypeError:
+		return "JSON has a value of another type than what belongs there " + reason, true
 	case hcl.Diagnostics, *hcl.Diagnostic:
 		return "a file of the configuration cannot be read " + Named + ", with the line and the reason", true
 	}
@@ -180,10 +190,15 @@ func requestEnd(err error) string {
 	var host *net.DNSError
 	var system syscall.Errno
 	text := ""
-	if errors.As(err, &response) {
+	if errors.As(err, &response) && response.HTTPStatusCode() > 0 { // 0: nobody answered
 		text = fmt.Sprintf(" with the HTTP status %d", response.HTTPStatusCode())
 	}
-	switch {
+	switch said := err.Error(); {
+	// The SDK has no type for these two. Its words choose a text of ours.
+	case strings.Contains(said, "get credentials: "):
+		text += ": the job has no credentials for AWS, or they cannot be read. Set them up before this step, as with aws-actions/configure-aws-credentials"
+	case strings.Contains(said, "Invalid region") || strings.Contains(said, "Missing Region"):
+		text += ": the job has no region for AWS, or one that is none. Set AWS_REGION"
 	case errors.As(err, &api) && errorCode.MatchString(api.ErrorCode()):
 		text += ", " + api.ErrorCode()
 	case errors.As(err, &host):

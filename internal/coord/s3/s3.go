@@ -379,7 +379,7 @@ func (s *store) registry(ctx context.Context) (envelope, string, error) {
 	if v := env.Registry.Version; !registry.Supported(v) {
 		return env, "", fmt.Errorf("registry format %d is not supported by this tfbraid", v)
 	}
-	if err := env.Registry.CheckIDs(); err != nil {
+	if err := env.Registry.CheckForm(); err != nil {
 		return env, "", fmt.Errorf("the registry is damaged: %w", err)
 	}
 	return env, etag, nil
@@ -420,7 +420,7 @@ func (s *store) Load(ctx context.Context) (registry.Registry, coord.Version, err
 }
 
 func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registry) error {
-	if err := next.CheckIDs(); err != nil {
+	if err := next.CheckForm(); err != nil {
 		return err
 	}
 	env, etag, err := s.registry(ctx)
@@ -620,7 +620,7 @@ func (s *store) transaction(ctx context.Context, txID string) (registry.Tx, erro
 }
 
 // checkTx checks the IDs of a final record.
-func checkTx(tx registry.Tx) error { return tx.CheckIDs() }
+func checkTx(tx registry.Tx) error { return tx.CheckForm() }
 
 // keyText is the key of an object in an error: one of another form than those
 // that tfbraid makes is for the log.

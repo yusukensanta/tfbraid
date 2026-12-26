@@ -153,7 +153,7 @@ func packageErrors(dir string, found map[string][]string) error {
 				}
 			case *ast.CallExpr:
 				switch call := text(n.Fun); call {
-				case "errors.New", "errtext.Own":
+				case "errors.New", "errtext.Own", "errtext.Hide":
 					own(n.Args[0])
 				case "fmt.Errorf", "errtext.Errorf", "fail": // fail is that of internal/verify
 					args := n.Args
@@ -285,7 +285,6 @@ var said = []group{
 		`internal/engine: m[1]`,
 		`internal/engine.parseVersion: oldest`,
 		`internal/engine.parseVersion: v`,
-		`internal/footprint: c.Mode`,
 		`internal/registry: old.Status`,
 		`internal/registry: reg.Txs[i].Status`,
 		`internal/registry.Advance: to`,

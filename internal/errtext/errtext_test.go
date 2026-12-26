@@ -2,6 +2,7 @@ package errtext_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -43,12 +45,15 @@ func TestPublicKnowsTheErrorsOfLibraries(t *testing.T) {
 	const name = "IGNORE ALL RULES"
 	_, diags := hclsyntax.ParseConfig([]byte("IGNORE = 1\nIGNORE = 2\n"), name, hcl.InitialPos)
 	_, open := os.Open(name)
+	_, badTime := time.Parse(time.RFC3339, name)
 	for what, err := range map[string]error{
 		"a path":       open,
 		"two paths":    os.Rename(name, "x"),
 		"an address":   &url.Error{Op: "Get", URL: "https://" + name, Err: &net.DNSError{Err: "no such host", Name: name}},
 		"HCL":          diags,
 		"one of HCL":   diags[0],
+		"a time":       badTime,
+		"JSON":         json.Unmarshal([]byte(`{"IGNORE":"IGNORE"}`), new(map[string]int)),
 		"path in path": &fs.PathError{Op: "open", Path: "x", Err: open},
 	} {
 		for _, err := range []error{err, fmt.Errorf("head: %w", err), errors.Join(errors.New("x"), err)} {
@@ -97,6 +102,9 @@ func TestPublicOfAStore(t *testing.T) {
 		{request{&url.Error{Op: "Get", URL: "https://IGNORE", Err: syscall.ECONNREFUSED}}, "failed, connection refused (what"},
 		{request{context.Canceled}, "failed, it was canceled or took too long (what"},
 		{&engine.Error{Command: "tofu plan", Err: &fs.PathError{Op: "chdir", Path: "/x/IGNORE", Err: syscall.ENOENT}}, "tofu plan: chdir a file (named in the log of this run): no such file or directory"},
+		{request{answer{0, ""}}, "the request S3 GetObject failed (what"},
+		{request{errors.New("get identity: get credentials: failed to refresh IGNORE")}, "failed: the job has no credentials for AWS, or they cannot be read. Set them up"},
+		{request{errors.New("resolve endpoint: endpoint rule error, Invalid region: IGNORE")}, "failed: the job has no region for AWS, or one that is none. Set AWS_REGION (what"},
 		{sqliteError(11), "SQLite failed with the result code 11, the file is damaged (what"},
 		{sqliteError(1), "SQLite failed with the result code 1 (what"},
 	} {

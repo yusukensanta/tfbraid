@@ -55,6 +55,11 @@ const (
 	Aborted     Status = "ABORTED"
 )
 
+// statuses are all of them. A store refuses a registry with another one
+// (CheckForm), so a status that is added here needs a new format of the
+// registry: a tfbraid that does not know it has to refuse the format.
+var statuses = []Status{Reserved, Applying, Applied, Committed, Partial, Quarantined, Landed, Aborted}
+
 // Holds reports whether a transaction in this status holds its footprint.
 func (s Status) Holds() bool { return s != Landed && s != Aborted }
 

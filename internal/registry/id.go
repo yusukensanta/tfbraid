@@ -34,21 +34,29 @@ func CheckIDs(ids ...string) error {
 	return nil
 }
 
-// CheckIDs says whether every ID in the record of a transaction has the form
-// of one.
-func (tx Tx) CheckIDs() error {
-	if tx.Reverts == "" {
-		return CheckIDs(tx.ID)
+// CheckForm says whether every ID in the record of a transaction has the form
+// of one, and whether its status is known.
+func (tx Tx) CheckForm() error {
+	if err := CheckIDs(tx.ID); err != nil {
+		return err
 	}
-	return CheckIDs(tx.ID, tx.Reverts)
+	if tx.Reverts != "" {
+		if err := CheckIDs(tx.Reverts); err != nil {
+			return err
+		}
+	}
+	if !slices.Contains(statuses, tx.Status) {
+		return errtext.Errorf("transaction %s has the status %s, which this tfbraid does not know", tx.ID, errtext.Name(tx.Status))
+	}
+	return nil
 }
 
-// CheckIDs says the same of a registry. A store refuses to give or to take
-// one with another ID.
-func (reg Registry) CheckIDs() error {
+// CheckForm says the same of a registry. A store refuses to give or to take
+// one that has another form.
+func (reg Registry) CheckForm() error {
 	var ids []string
 	for _, tx := range reg.Txs {
-		if err := tx.CheckIDs(); err != nil {
+		if err := tx.CheckForm(); err != nil {
 			return err
 		}
 	}

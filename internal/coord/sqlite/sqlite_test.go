@@ -1244,7 +1244,7 @@ func (stopped) Code() int     { return 8 | 1<<8 }
 func TestIDsOfAnotherForm(t *testing.T) {
 	const bad = "no ID"
 	c := open(t, filepath.Join(t.TempDir(), "log.db"))
-	for _, id := range []string{"A", "B", "C"} {
+	for _, id := range []string{"A", "B", "C", "D"} {
 		if out, err := coordtest.Reserve(ctx, c, coordtest.Tx(id, "t."+id), time.Now()); err != nil || out != registry.Granted {
 			t.Fatal(out, err)
 		}
@@ -1256,7 +1256,8 @@ func TestIDsOfAnotherForm(t *testing.T) {
 		}
 	}
 	for _, change := range []string{
-		"PRAGMA foreign_keys = OFF",
+		"PRAGMA foreign_keys = OFF", "PRAGMA ignore_check_constraints = ON",
+		"UPDATE transactions SET status = '" + bad + "' WHERE id = 'D'",
 		"UPDATE transactions SET id = '" + bad + "' WHERE id = 'B'",
 		"UPDATE transactions SET reverts = '" + bad + "' WHERE id = 'C'",
 		"UPDATE attempts SET tx_id = '" + bad + "' WHERE id = (SELECT min(id) FROM attempts)",

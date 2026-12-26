@@ -94,7 +94,7 @@ func New(claims []Claim) (*Footprint, error) {
 
 func parseClaim(c Claim) (parsedClaim, error) {
 	if !c.Mode.valid() {
-		return parsedClaim{}, errtext.Errorf("key %q: invalid mode %q", errtext.Name(c.Key), c.Mode)
+		return parsedClaim{}, errtext.Errorf("key %q: invalid mode %q", errtext.Name(c.Key), errtext.Name(c.Mode))
 	}
 	key, err := c.Key.parse()
 	if err != nil {

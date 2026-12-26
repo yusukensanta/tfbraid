@@ -205,7 +205,7 @@ func (s *store) used(ctx context.Context) (bool, error) {
 	}
 	for _, q := range queries {
 		var yes bool
-		if err := s.db.QueryRowContext(ctx, q).Scan(&yes); err != nil || yes {
+		if err := scanned(s.db.QueryRowContext(ctx, q).Scan(&yes)); err != nil || yes {
 			return yes, err
 		}
 	}
@@ -260,7 +260,7 @@ func MayNotWrite(err error) bool {
 // the error is coord.ErrNoLog.
 func (s *store) look(ctx context.Context) error {
 	var tables int
-	err := s.db.QueryRowContext(ctx, "SELECT user_version, (SELECT count(*) FROM sqlite_master) FROM pragma_user_version").Scan(&s.version, &tables)
+	err := scanned(s.db.QueryRowContext(ctx, "SELECT user_version, (SELECT count(*) FROM sqlite_master) FROM pragma_user_version").Scan(&s.version, &tables))
 	if err != nil {
 		return hot(err)
 	}
@@ -311,10 +311,10 @@ func (s *store) needs(version int, what string) error {
 func (s *store) init(ctx context.Context, migrate bool) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var version, tables int
-		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		if err := scanned(tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)); err != nil {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&tables); err != nil {
+		if err := scanned(tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&tables)); err != nil {
 			return err
 		}
 		if !migrate && version >= oldestRead && version < schemaVersion {
@@ -389,7 +389,7 @@ func decode(body string) (registry.Registry, error) {
 	if !registry.Supported(reg.Version) {
 		return reg, fmt.Errorf("registry format %d is not supported by this tfbraid", reg.Version)
 	}
-	if err := reg.CheckIDs(); err != nil {
+	if err := reg.CheckForm(); err != nil {
 		return reg, fmt.Errorf("the registry is damaged: %w", err)
 	}
 	return reg, nil
@@ -401,11 +401,11 @@ func (s *store) Load(ctx context.Context) (registry.Registry, coord.Version, err
 	// each that ever renewed: they are not read.
 	var version int64
 	var body, leasesJSON string
-	err := s.db.QueryRowContext(ctx, `
+	err := scanned(s.db.QueryRowContext(ctx, `
 		SELECT version, body, (
 			SELECT json_group_object(tx_id, json_object('epoch', epoch, 'until', until)) FROM leases
 			WHERE tx_id IN (SELECT id FROM transactions WHERE released_seq IS NULL)
-		) FROM registry`).Scan(&version, &body, &leasesJSON)
+		) FROM registry`).Scan(&version, &body, &leasesJSON))
 	if err != nil {
 		return registry.Registry{}, "", err
 	}
@@ -428,7 +428,7 @@ func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registr
 	if err != nil {
 		return fmt.Errorf("invalid version %q", v)
 	}
-	if err := next.CheckIDs(); err != nil {
+	if err := next.CheckForm(); err != nil {
 		return err
 	}
 	body, err := json.Marshal(next)
@@ -438,7 +438,7 @@ func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registr
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var current int64
 		var oldBody string
-		if err := tx.QueryRowContext(ctx, "SELECT version, body FROM registry").Scan(&current, &oldBody); err != nil {
+		if err := scanned(tx.QueryRowContext(ctx, "SELECT version, body FROM registry").Scan(&current, &oldBody)); err != nil {
 			return err
 		}
 		if current != version {
@@ -509,10 +509,10 @@ func record(ctx context.Context, tx *sql.Tx, t registry.Tx, claims bool) error {
 func (s *store) Heartbeat(ctx context.Context, txID string, epoch int64, until time.Time) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		var previous sql.NullString
-		err := tx.QueryRowContext(ctx, `
+		err := scanned(tx.QueryRowContext(ctx, `
 			SELECT l.until FROM transactions t LEFT JOIN leases l ON l.tx_id = t.id AND l.epoch = t.epoch
 			WHERE t.id = ? AND t.epoch = ? AND t.status IN ('RESERVED','APPLYING','APPLIED')`,
-			txID, epoch).Scan(&previous)
+			txID, epoch).Scan(&previous))
 		if errors.Is(err, sql.ErrNoRows) {
 			return coord.ErrStaleEpoch
 		}
@@ -540,7 +540,7 @@ func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 	var key []byte
 	if s.readOnly {
 		// A log has no key if older versions only listed or landed with it.
-		err := s.db.QueryRowContext(ctx, digestKey).Scan(&key)
+		err := scanned(s.db.QueryRowContext(ctx, digestKey).Scan(&key))
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("create the digest key: %w", coord.ErrReadOnly)
 		}
@@ -550,7 +550,7 @@ func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 		if err := ensureDigestKey(ctx, tx); err != nil {
 			return err
 		}
-		return tx.QueryRowContext(ctx, digestKey).Scan(&key)
+		return scanned(tx.QueryRowContext(ctx, digestKey).Scan(&key))
 	})
 	return key, err
 }
@@ -600,7 +600,7 @@ func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, err
 	for rows.Next() {
 		var e coord.Numbered
 		var at string
-		if err := rows.Scan(&e.N, &at, &e.Type, &e.Address, &e.Action, &e.IDKey, &e.IDValue); err != nil {
+		if err := scanned(rows.Scan(&e.N, &at, &e.Type, &e.Address, &e.Action, &e.IDKey, &e.IDValue)); err != nil {
 			return nil, err
 		}
 		if e.At, err = time.Parse(time.RFC3339Nano, at); err != nil {
@@ -623,7 +623,7 @@ func (s *store) RecordWrites(ctx context.Context, txID string, epoch int64, writ
 		// cannot get in between. The row outlives the registry's memory of the
 		// transaction, and keeps its last epoch.
 		var current int64
-		err := tx.QueryRowContext(ctx, "SELECT epoch FROM transactions WHERE id = ?", txID).Scan(&current)
+		err := scanned(tx.QueryRowContext(ctx, "SELECT epoch FROM transactions WHERE id = ?", txID).Scan(&current))
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("transaction %s is not known", txID)
 		}
@@ -672,7 +672,7 @@ func (s *store) Writes(ctx context.Context, txID string) ([]coord.Write, error) 
 	for rows.Next() {
 		var w coord.Write
 		var paths string
-		if err := rows.Scan(&w.Address, &w.Action, &w.BeforeDigest, &w.AfterDigest, &paths, &w.RollbackClass, &w.Outcome); err != nil {
+		if err := scanned(rows.Scan(&w.Address, &w.Action, &w.BeforeDigest, &w.AfterDigest, &paths, &w.RollbackClass, &w.Outcome)); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(paths), &w.ChangedPaths); err != nil {
@@ -743,8 +743,8 @@ func scanVerifications(rows *sql.Rows) ([]coord.Verification, error) {
 	for rows.Next() {
 		var v coord.Verification
 		var at, ids string
-		err := rows.Scan(&v.Seq, &v.Serial, &v.CommitSHA, &v.Drifted, &v.Repaired, &at,
-			&v.Checked, &v.ConfigDifferences, &v.Skipped, &v.ByTransaction, &v.ByOutside, &v.ByUnknown, &ids)
+		err := scanned(rows.Scan(&v.Seq, &v.Serial, &v.CommitSHA, &v.Drifted, &v.Repaired, &at,
+			&v.Checked, &v.ConfigDifferences, &v.Skipped, &v.ByTransaction, &v.ByOutside, &v.ByUnknown, &ids))
 		if err == nil {
 			v.At, err = time.Parse(time.RFC3339Nano, at)
 		}
@@ -824,8 +824,8 @@ func scanAttempts(rows *sql.Rows) ([]coord.Attempt, error) {
 	for rows.Next() {
 		var a coord.Attempt
 		var began, ended string
-		err := rows.Scan(&a.ID, &a.TxID, &a.Kind, &a.ActorKind, &began, &ended, &a.Outcome,
-			&a.Queued, &a.Replans, &a.Planning, &a.Applying, &a.Claims, &a.Writes)
+		err := scanned(rows.Scan(&a.ID, &a.TxID, &a.Kind, &a.ActorKind, &began, &ended, &a.Outcome,
+			&a.Queued, &a.Replans, &a.Planning, &a.Applying, &a.Claims, &a.Writes))
 		if err == nil {
 			a.BeganAt, err = time.Parse(time.RFC3339Nano, began)
 		}
@@ -898,9 +898,9 @@ func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 	for rows.Next() {
 		var t registry.Tx
 		var created, updated, claims string
-		err := rows.Scan(&t.ID, &t.Kind, &t.Status, &t.Epoch, &t.Actor.Kind, &t.Actor.Name, &t.PRRef, &t.BaseSHA, &t.HeadSHA, &t.Lineage,
+		err := scanned(rows.Scan(&t.ID, &t.Kind, &t.Status, &t.Epoch, &t.Actor.Kind, &t.Actor.Name, &t.PRRef, &t.BaseSHA, &t.HeadSHA, &t.Lineage,
 			&t.BaseSerial, &t.SnapshotSeq, &t.CommittedSeq, &t.ReleasedSeq, &t.PlanDigest, &t.Engine,
-			&t.Reverts, &created, &updated, &claims)
+			&t.Reverts, &created, &updated, &claims))
 		if err == nil {
 			t.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
 		}
@@ -911,7 +911,7 @@ func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 			err = json.Unmarshal([]byte(claims), &t.Claims)
 		}
 		if err == nil {
-			err = t.CheckIDs()
+			err = t.CheckForm()
 		}
 		if err != nil {
 			if damaged == nil {
@@ -930,6 +930,16 @@ func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 		return nil, err // the list is not whole for another reason
 	}
 	return out, damaged
+}
+
+// scanned is the error of reading a row. That of a value which does not fit
+// into its column has the value.
+func scanned(err error) error {
+	var code interface{ Code() int }
+	if err == nil || errors.As(err, &code) || errors.Is(err, sql.ErrNoRows) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return errtext.Hide("a row of the log has a value of another type than its column", err)
 }
 
 // idText is an ID in an error: one that has not the form is for the log.

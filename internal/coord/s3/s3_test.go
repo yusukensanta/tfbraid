@@ -1136,6 +1136,8 @@ func TestIDsOfAnotherForm(t *testing.T) {
 	put(entryAt(bad, t0), "{}")
 	put("tx/B/record.json", strings.Replace(record, `"id":"A"`, `"id":"B","reverts":"`+bad+`"`, 1))
 	put(entryAt("B", t0), "{}")
+	put("tx/C/record.json", strings.Replace(strings.Replace(record, `"id":"A"`, `"id":"C"`, 1), `"status":"ABORTED"`, `"status":"`+bad+`"`, 1))
+	put(entryAt("C", t0), "{}")
 	put("attempts/"+attempt.ID+".json", `{"id":"`+attempt.ID+`","tx_id":"`+bad+`"}`)
 	put("verifications/00000000000000000001.json", `{"seq":1,"transactions":["`+bad+`"]}`)
 	refused := func(what string, err error, left int) {
