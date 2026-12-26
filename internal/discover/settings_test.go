@@ -81,6 +81,22 @@ func TestSettingsReadRegularFilesOnly(t *testing.T) {
 	}
 }
 
+// What a path comes to is not told, and that it is of another directory is: a
+// plan goes by what is known to differ.
+func TestSettingsUnderAnotherDirectory(t *testing.T) {
+	files := map[string]string{"main.tf": "provider \"t\" { config = module.m.dir }\nmodule \"m\" { source = \"./a\" }\n",
+		"a/m.tf": "output \"dir\" { value = path.module }\n", "b/m.tf": "output \"dir\" { value = path.module }\n"}
+	told := func(dir string) map[string]string {
+		// The call says the same, as for a module that is fetched anew.
+		s := side(t, files, manifestAt, `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"`+dir+`"}]}`)
+		told, _ := s.Settings(Provider{Source: "registry.terraform.io/hashicorp/t"}, false)
+		return told
+	}
+	if a, b := told("a"), told("b"); maps.Equal(a, b) || !maps.Equal(a, told("a")) {
+		t.Errorf("%v\n%v", a, b)
+	}
+}
+
 // Files of values that the engine is told to read.
 func TestSettingsOfVarFiles(t *testing.T) {
 	files := map[string]string{"main.tf": "provider \"t\" { region = var.r }\nvariable \"r\" {}\n", "terraform.tfvars": "r = \"x\"\n", "envs/prod.tfvars": "r = \"us\"\n"}
