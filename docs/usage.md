@@ -345,7 +345,8 @@ own version, so looking at it locks nobody out.
   ends it.
 - **`registry.json was deleted`** (S3): the list of transactions is gone and
   `probe.json` shows that there was one. Every command stops, a plan too,
-  because it could not see a conflict. Restore the object.
+  because it could not see a conflict. Restore the object, without the field
+  `index` if it has one ("Upgrading from v0.2.7 or older" below says why).
 - **`the log has schema version ...`** (SQLite): an older tfbraid wrote the file
   and it does not have what the command reads. Any command of this version that
   writes, such as an apply or a land, brings the file to the new form. An older
@@ -431,8 +432,10 @@ can work with the coordinator at the same time, but each apply or landing of
 the older one makes the next reader check the index again. If the role of a job
 may write or list only some of the prefixes of the coordinator, add `records/`:
 without it everything works, the history is read as slowly as before, and the
-log says so. If you put an old `registry.json` back while jobs still use the
-older version, take the field `index` out of it.
+log says so. If you ever put an older `registry.json` back, take the field
+`index` out of it first: it can say that the index is complete when it is not,
+and the history then lacks transactions without a word. The next command that
+reads the history and may write puts it right.
 
 Upgrading from v0.2.1 or older: this version records, with each landing, the
 commit of the base branch that has the change, in the list of transactions. An

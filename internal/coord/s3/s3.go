@@ -1063,6 +1063,11 @@ type record struct {
 	modified *time.Time
 }
 
+// sameWrite is how much later than its entry a record can be written for the
+// two to be of one swap, its repeats included. A transaction is forgotten a day
+// after it ended at the earliest, so a second time is always later than that.
+const sameWrite = time.Hour
+
 // casTries is how often a change of Index is attempted while others swap.
 const casTries = 5
 
@@ -1101,8 +1106,11 @@ func (s *store) beginIndex(ctx context.Context, env envelope, etag string) strin
 		return env.Index // another process began; its token says the same for us
 	}
 	token := rand.Text()
-	if ok, err := s.setIndex(ctx, env, etag, "", token); !ok || err != nil {
+	if ok, err := s.setIndex(ctx, env, etag, "", token); err != nil {
+		s.logf("the index of the history under %s could not be begun, so reading the history takes longer: %v", indexKey, err)
 		return ""
+	} else if !ok {
+		return "" // another process began just now
 	}
 	return token
 }
@@ -1111,16 +1119,24 @@ func (s *store) beginIndex(ctx context.Context, env envelope, etag string) strin
 // that there are, and then says in the registry that the index is complete, if
 // the token is still there.
 func (s *store) completeIndex(ctx context.Context, token string, records []record) error {
-	has := map[string]bool{}
-	err := s.each(ctx, indexKey, "", func(key string, _ types.Object) {
+	has := map[string]time.Time{}
+	err := s.each(ctx, indexKey, "", func(key string, o types.Object) {
 		if id, ok := indexedID(key); ok {
-			has[id] = true
+			if at := aws.ToTime(o.LastModified); !has[id].After(at) {
+				has[id] = at
+			}
 		}
 	})
 	if err != nil {
 		return err
 	}
-	records = slices.DeleteFunc(records, func(r record) bool { return has[r.id] })
+	// An entry is written just before its record. One that is older is of a
+	// transaction that was forgotten, came back with an old registry.json, and
+	// changed again: it has another time now. Both times are of the store.
+	records = slices.DeleteFunc(records, func(r record) bool {
+		at, ok := has[r.id]
+		return ok && !at.Before(aws.ToTime(r.modified).Add(-sameWrite))
+	})
 	if len(records) >= manyRecords {
 		s.logf("making the index of the history, once, for %d transactions", len(records))
 	}

@@ -536,6 +536,80 @@ func TestEntryOfATransactionThatChangedLater(t *testing.T) {
 	}
 }
 
+// A person puts an old registry.json back: a transaction that had landed and
+// was forgotten is there again, lands again, and is forgotten again. The entry
+// of the first time says nothing about the record of the second.
+func TestTransactionThatIsForgottenTwice(t *testing.T) {
+	for name, fieldLeft := range map[string]bool{"the field was taken out": false, "the field was left in": true} {
+		t.Run(name, func(t *testing.T) {
+			f, client := newFake(t)
+			c := open(t, client)
+			end(t, c, "A", t0)
+			reserve(t, c, "X")
+			update(t, c, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(t0.Add(day))(reg), nil })
+			move := func(to registry.Status, at time.Time) {
+				update(t, c, func(reg registry.Registry) (registry.Registry, error) {
+					return registry.Advance(reg, "X", 1, to, at, registry.DefaultOptions())
+				})
+			}
+			for _, to := range []registry.Status{registry.Applying, registry.Applied, registry.Committed} {
+				move(to, t0.Add(day))
+			}
+			backup := string(f.objects[prefix+"/registry.json"])
+			move(registry.Landed, t0.Add(2*day))
+			update(t, c, func(reg registry.Registry) (registry.Registry, error) { return forgetAt(t0.Add(3 * day))(reg), nil })
+
+			const field = `"index":"complete",`
+			if !strings.Contains(backup, field) {
+				t.Fatalf("no index in %s: this tests nothing", backup)
+			}
+			if !fieldLeft {
+				backup = strings.Replace(backup, field, "", 1)
+			}
+			f.modified = map[string]time.Time{}
+			for key := range f.objects {
+				f.modified[key] = t0.Add(3 * day)
+			}
+			f.objects[prefix+"/registry.json"] = []byte(backup)
+			move(registry.Landed, t0.Add(5*day))
+			oldUpdate(t, c, forgetAt(t0.Add(6*day)))
+			f.modified[prefix+"/"+recordKey("X")] = t0.Add(6 * day)
+
+			for _, when := range []string{"while the index is completed", "with the index"} {
+				for since, want := range map[time.Duration]string{0: "A X ", 4 * day: "X ", 6 * day: ""} {
+					if got, _ := history(t, f, c, t0.Add(since)); got != want {
+						t.Errorf("%s, since %s: %q, want %q", when, since, got, want)
+					}
+				}
+			}
+			if said, entries := indexOf(t, f); said != indexComplete || len(entries) != 3 {
+				t.Errorf("the index is %q with %v", said, entries)
+			}
+		})
+	}
+}
+
+// A process that cannot begin the index says why the reading takes long.
+func TestIndexThatCannotBeBegun(t *testing.T) {
+	f, client := newFake(t)
+	end(t, open(t, client), "A", t0)
+	var log []string
+	c, err := Open(ctx, client, "bucket", prefix, Log(func(format string, args ...any) { log = append(log, fmt.Sprintf(format, args...)) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldUpdate(t, c.(*store), forgetAt(t0.Add(day)))
+	f.fault = func(key string, _ []byte) fault {
+		if strings.HasSuffix(key, "/registry.json") {
+			return loseRequest
+		}
+		return none
+	}
+	if got, _ := history(t, f, c, t0); got != "A " || len(log) != 1 || !strings.Contains(log[0], "could not be begun") {
+		t.Errorf("%q, log %q", got, log)
+	}
+}
+
 func TestIndexKeys(t *testing.T) {
 	tx := coordtest.Tx("01ARZ3NDEKTSV4RRFFQ69G5FAV", "t.a")
 	tx.Status = registry.Landed

@@ -2353,7 +2353,10 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   that only reads changes nothing. The registry format does not change, but
   the word counts: where it is `complete`, a record without an entry is a
   transaction that the history does not have. So whoever puts an old
-  `registry.json` back takes the field `index` out of it.
+  `registry.json` back takes the field `index` out of it. A transaction can be
+  forgotten a second time after that, with another end. So an entry counts for
+  a record only if it was not written more than an hour before it, by the
+  times of the store.
 - **Forgetting** stores one entry and one `record.json` for each transaction
   that leaves the registry, 16 at a time, before the swap. A swap that loses the race repeats
   that, so its number is bounded (13.2). Two processes that forget the same
