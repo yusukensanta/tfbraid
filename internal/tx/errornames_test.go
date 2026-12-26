@@ -169,6 +169,7 @@ git update-ref HEAD $(git commit-tree -m change $(printf '040000 tree %s\t..\0' 
 		"a root module behind a link": in(`ln -s "$NAME" root`, func(dir string) error { return stagedRoot(dir, "root") }),
 		"an override of the backend":  in(block+` > "${NAME}_override.tf"`, func(dir string) error { return supported(dir, ".", true) }),
 		"a backend that is not read":  in(`printf 'terraform {\n  backend "%s" {\n' x > "$NAME.tf"`, func(dir string) error { _, err := backendOf(dir, ".", true); return err }),
+		"what discover says of it":    func(*testing.T) error { return &discover.UnreadableBackend{File: hostile, Detail: "line 1"} },
 		"another backend": func(*testing.T) error {
 			return changesBackend(".", nil, []discover.Backend{{Kind: "backend", File: hostile}})
 		},
@@ -303,5 +304,48 @@ func put(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// givesTheFile checks that a recover which refuses a file of the change has it
+// as a key, since its error does not name it in a report.
+func givesTheFile(t *testing.T, rep report.Report, id, file string) {
+	t.Helper()
+	if len(rep.Findings) != 1 || rep.Findings[0].Code != "UNSUPPORTED" || len(rep.Findings[0].Keys) != 1 || rep.Findings[0].Keys[0].Key != "cfg:file:"+file ||
+		len(rep.Findings[0].NextActions) != 1 || strings.Join(rep.Findings[0].NextActions[0].Command, " ") != "tfbraid recover -show "+id {
+		t.Errorf("no finding with the file %s: %+v", file, rep.Findings)
+	}
+}
+
+// Also a file for which a filter failed, and nothing for an error about no file.
+func TestFindingOfAFileThatRecoverRefuses(t *testing.T) {
+	failed := refusedFile("TX", fmt.Errorf("head: %w", &filterError{file: hostile, err: errCutOff, output: "x"}))
+	givesTheFile(t, report.Report{Findings: failed}, "TX", hostile)
+	if strings.Contains(failed[0].Message, "IGNORE") {
+		t.Errorf("%s", failed[0].Message)
+	}
+	if got := refusedFile("TX", errors.New("x")); got != nil {
+		t.Errorf("%+v", got)
+	}
+}
+
+// Recover without a kept state stops as well where the state changed under it,
+// and gives the addresses.
+func TestRecoverGivesTheAddressesOfAForeignWrite(t *testing.T) {
+	f := newApplyFixture(t)
+	f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": changeOfD})
+	id := f.dies(f.options("pr"))
+	crashPoint = func(point string) {
+		if point == "recover:imported" {
+			f.run(f.root, f.bin, "taint", "terraform_data.d")
+		}
+	}
+	t.Cleanup(func() { crashPoint = nil })
+	rep, err := f.recover(id, 10*time.Minute)
+	if err == nil || !strings.Contains(err.Error(), "commit the recovered state: changed by someone else") || strings.Contains(errtext.Public(err), "terraform_data") {
+		t.Fatalf("%v", err)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Code != "FOREIGN_WRITE" || strings.Join(rep.Findings[0].Addresses, " ") != "terraform_data.d" {
+		t.Errorf("%+v", rep.Findings)
 	}
 }

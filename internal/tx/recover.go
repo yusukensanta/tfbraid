@@ -908,13 +908,12 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	plan.LeaveLFS = leftByBase(ctx, opt.Dir, logf, tx.BaseSHA, opt.Base)
 	files, err := plan.extract(ctx, repo, tree, checkout, "the change")
 	if err != nil {
+		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
 		return rep, noContent(tx.ID, err)
 	}
 	root := filepath.Join(checkout, rootDir)
 	refuse := func(why error) error {
-		if feature := (unsupported{}); errors.As(why, &feature) {
-			rep.Findings = append(rep.Findings, feature.finding()) // its key has the file
-		}
+		rep.Findings = append(rep.Findings, refusedFile(tx.ID, why)...)
 		return fmt.Errorf("the configuration that transaction %s applied cannot be made a private workspace: %w. "+
 			"Recover has done nothing: the transaction stays %s, nobody took it over, no resource was read, and no state was written, "+
 			"a kept state included. An engine cannot recover it. Compare the real resources of the transaction with the state yourself "+
@@ -935,9 +934,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	}
 	// Before init only the root module is known; the others follow below.
 	if _, err := readsPointer(checkout, rootDir, tofu); err != nil {
+		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
 		return rep, noContent(tx.ID, err)
 	}
 	if err := files.configuration(checkout, rootDir); err != nil {
+		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
 		return rep, convertedChange("recover has done nothing", tx.ID, err)
 	}
 	// And the state of this work tree is the one that it was applied to.
@@ -994,7 +995,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if kept != nil {
 		logf("taking %d resources from the state that was kept in %s", len(kept.written), kept.file)
 		if err := kept.commit(ctx, shared, tmp, snapshot, key, records); err != nil {
-			rep.Findings = append(rep.Findings, foreignWrite(err)...)
+			rep.Findings = append(rep.Findings, foreignWrite(err, report.Action{Action: "ask_human", Command: []string{"tfbraid", "recover", "-show", tx.ID}})...)
 			return rep, fmt.Errorf("commit the state that was kept in %s, which stays: %w", kept.file, err)
 		}
 		if snapshot, err = pullState(ctx, shared); err != nil {
@@ -1013,10 +1014,12 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	cfg, err := readsPointer(checkout, rootDir, tofu)
 	if err != nil {
 		logf("%s", err)
+		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
 		return rep, fmt.Errorf("transaction %s is taken over and has not ended: a module of the change reads %s. %s. "+
 			"Correct lfs.leave of %s on the base branch, and run recover again", tx.ID, pointerLeft, soFar, config.Path)
 	}
 	if err := files.configuration(checkout, modules(cfg)...); err != nil {
+		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
 		return rep, convertedChange("the transaction is taken over, and a module of the change cannot be used. "+soFar, tx.ID, err)
 	}
 	stateFile := statePath(root, workspace)
@@ -1251,7 +1254,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	touched = slices.DeleteFunc(touched, func(a string) bool { _, held := asFound[a]; return held || slices.Contains(cameFrom, a) })
 	if len(touched) > 0 {
 		if err := commit(ctx, shared, tmp, snapshot, ours(), touched); err != nil {
-			rep.Findings = append(rep.Findings, foreignWrite(err)...)
+			rep.Findings = append(rep.Findings, foreignWrite(err, report.Action{Action: "ask_human", Command: []string{"tfbraid", "recover", "-show", tx.ID}})...)
 			return rep, fmt.Errorf("commit the recovered state: %w", err)
 		}
 	}
@@ -1355,15 +1358,34 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 // foreignWrite is the finding for an error by which nothing was written to the
 // shared state, because someone else had changed what was to be written there.
 // The error itself does not name the resources in a report.
-func foreignWrite(err error) []report.Finding {
+func foreignWrite(err error, next report.Action) []report.Finding {
 	var foreign *state.ForeignWriteError
 	if !errors.As(err, &foreign) {
 		return nil
 	}
 	return []report.Finding{{
 		Code: "FOREIGN_WRITE", Blocking: true, Addresses: foreign.Addresses,
-		Message: "These resources changed in the shared state while this run worked with them. It wrote nothing of them there.",
+		Message:     "These resources changed in the shared state while this run worked with them. It wrote nothing of them there.",
+		NextActions: []report.Action{next},
 	}}
+}
+
+// refusedFile is the finding for the file of the change that a recover cannot
+// work with: its key names the file, which the error does not in a report.
+func refusedFile(id string, err error) []report.Finding {
+	var why unsupported
+	var failed *filterError
+	switch {
+	case errors.As(err, &why):
+		why.fix = "" // is for a plan; the error says what helps here
+	case errors.As(err, &failed):
+		why = unsupported{file: failed.file, what: "a file that git could not make as a checkout has it"}
+	default:
+		return nil
+	}
+	f := why.finding()
+	f.NextActions = []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-show", id}}}
+	return []report.Finding{f}
 }
 
 // readsPointer refuses a configuration that reads a pointer of Git LFS in the

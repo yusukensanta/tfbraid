@@ -66,3 +66,33 @@ git tag refs/remotes/origin/gone HEAD~1 && git tag origin/unfetched HEAD~1 && gi
 		"refs/remotes/origin/main": two, "refs/heads/main": two, "refs/tags/main": one, two: two, "HEAD": two, "v1": one,
 	})
 }
+
+// What is said of a name that is no commit is true whatever the reason is: it
+// does not send anyone to fetch what is there.
+func TestNoCommitOfThatName(t *testing.T) {
+	repo := t.TempDir()
+	// Four digits have 65536 values: some of 2000 objects share theirs.
+	script(t, repo, `git init -q -b main . && echo x > f && git add f && git commit -q -m one
+i=0; while [ $i -lt 2000 ]; do printf 'blob\nmark :%d\ndata <<E\n%d\nE\n\n' $((i+1)) $i; i=$((i+1)); done | git fast-import --quiet`)
+	out, err := exec.Command("git", "-C", repo, "cat-file", "--batch-check=%(objectname)", "--batch-all-objects").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, twice := map[string]bool{}, ""
+	for id := range strings.Lines(string(out)) {
+		if seen[id[:4]] {
+			twice = id[:4]
+		}
+		seen[id[:4]] = true
+	}
+	blob, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD:f").Output()
+	if err != nil || twice == "" {
+		t.Fatalf("%v, %q", err, twice)
+	}
+	for what, rev := range map[string]string{"missing": strings.Repeat("1", 40), "a blob": strings.TrimSpace(string(blob)), "a short ID of two": twice} {
+		id, err := ResolveCommit(context.Background(), repo, rev)
+		if id != "" || err == nil || !strings.Contains(err.Error(), "git cannot take \""+rev+"\" for one commit of this clone: it is not there, it is no commit, or a short ID fits more than one object") {
+			t.Errorf("%s: %q, %v", what, id, err)
+		}
+	}
+}

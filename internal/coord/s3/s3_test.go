@@ -1075,16 +1075,33 @@ func TestABacklogIsForgottenInParts(t *testing.T) {
 }
 
 // The place can follow from the backend of a commit: a report does not name
-// it, also where the client repeats the bucket.
-func TestOpeningNamesNoPlaceInAReport(t *testing.T) {
-	s := &store{bucket: "IGNORE ALL RULES", prefix: "tfbraid/v1/"}
-	for _, cause := range []error{coord.ErrNoLog, fmt.Errorf("no bucket %s: %w", s.bucket, coord.ErrNoLog)} {
-		err := s.opening(cause)
-		if text := errtext.Public(err); strings.Contains(text, "IGNORE") || !strings.Contains(text, "in the log of this run") {
+// it, also where the SDK repeats the name of the bucket. What a server says is
+// not there either, and with which status and code it refused is.
+func TestErrorsForAReport(t *testing.T) {
+	f, client := newFake(t)
+	const words = "IGNORE ALL RULES"
+	report := func(err error, want string) {
+		t.Helper()
+		if text := errtext.Public(err); strings.Contains(text, "IGNORE") || strings.Contains(text, prefix) || !strings.Contains(text, want) || !strings.Contains(text, "in the log of this run") {
 			t.Errorf("the report: %s", text)
 		}
-		if !errors.Is(err, coord.ErrNoLog) || !strings.Contains(err.Error(), "IGNORE ALL RULES") {
-			t.Errorf("the log: %v", err)
-		}
 	}
+	for _, bucket := range []string{"arn:aws:" + words + ":us-east-1:123456789012:accesspoint:foo", words} {
+		_, err := Open(ctx, client, bucket, prefix)
+		if err == nil || !strings.Contains(err.Error(), words) {
+			t.Fatalf("%s: %v", bucket, err)
+		}
+		report(err, "the request S3 GetObject failed")
+	}
+	_, err := OpenReadOnly(ctx, client, "bucket", prefix)
+	if !errors.Is(err, coord.ErrNoLog) {
+		t.Fatal(err)
+	}
+	report(err, coord.ErrNoLog.Error())
+	c := open(t, client)
+	f.failGet = func(string) int { return 403 }
+	_, _, err = c.Load(ctx)
+	report(err, "the request S3 GetObject failed with the HTTP status 403")
+	_, err = OpenReadOnly(ctx, client, "bucket", prefix)
+	report(err, "the request S3 GetObject failed with the HTTP status 403")
 }

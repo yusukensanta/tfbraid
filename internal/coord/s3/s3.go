@@ -168,12 +168,8 @@ func OpenReadOnly(ctx context.Context, client *s3.Client, bucket, prefix string,
 }
 
 // opening is the error of a coordinator that cannot be opened. Its place can
-// follow from the backend of a commit, and a client that refuses the name of
-// a bucket repeats it.
+// follow from the backend of a commit.
 func (s *store) opening(err error) error {
-	if text := errtext.Public(err); strings.Contains(text, s.bucket) || strings.Contains(text, s.prefix) {
-		err = errtext.Hide(err)
-	}
 	return errtext.Errorf("open %s: %w", errtext.Name("s3://"+s.bucket+"/"+s.prefix), err)
 }
 

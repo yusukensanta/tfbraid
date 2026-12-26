@@ -13,6 +13,7 @@
 package errtext
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -20,8 +21,10 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/hashicorp/hcl/v2"
 )
@@ -29,7 +32,7 @@ import (
 // What stands in a report in place of a name and of an output.
 const (
 	Named   = "(named in the log of this run)"
-	printed = "(what it printed is in the log of this run, on standard error)"
+	printed = "(what it said is in the log of this run, on standard error)"
 	reason  = "(the reason is in the log of this run, on standard error)"
 )
 
@@ -94,12 +97,6 @@ func Errorf(format string, args ...any) error {
 	return &twoTexts{fmt.Errorf(format, args...), fmt.Errorf(format, report...).Error()}
 }
 
-// Hide returns err with a text for a report that says nothing of it, for an
-// error of a library that repeats a name.
-func Hide(err error) error {
-	return &twoTexts{err, "an error whose text is in the log of this run, on standard error"}
-}
-
 // Public returns the text of err for a report: without names that a commit
 // chose and without what a program printed. The whole text is for standard
 // error.
@@ -148,6 +145,13 @@ func briefOf(err error) (string, bool) {
 	switch e := err.(type) {
 	case interface{ Brief() string }:
 		return e.Brief(), true
+	case interface {
+		Service() string
+		Operation() string
+	}:
+		return "the request " + e.Service() + " " + e.Operation() + " failed" + requestEnd(err) + " " + printed, true
+	case interface{ Code() int }: // of SQLite, whose text can have a name of the file's schema
+		return fmt.Sprintf("SQLite failed with the result code %d%s %s", e.Code(), sqliteCodes[e.Code()&0xff], printed), true
 	case *fs.PathError:
 		return e.Op + " a file " + Named + ": " + Public(e.Err), true
 	case *os.LinkError:
@@ -160,4 +164,41 @@ func briefOf(err error) (string, bool) {
 		return "a file of the configuration cannot be read " + Named + ", with the line and the reason", true
 	}
 	return "", false
+}
+
+// errorCode is the form of the code by which an API names an error, such as
+// AccessDenied. A server can answer with any text in its place.
+var errorCode = regexp.MustCompile(`^[A-Za-z0-9]{1,40}$`)
+
+// requestEnd says how a request of the AWS SDK failed: with which status and
+// code the server answered, or what kept the request from it. The message of
+// the server or the SDK is not in it: it can have the names of the bucket, the
+// object, the account, and the role.
+func requestEnd(err error) string {
+	var response interface{ HTTPStatusCode() int }
+	var api interface{ ErrorCode() string }
+	var host *net.DNSError
+	var system syscall.Errno
+	text := ""
+	if errors.As(err, &response) {
+		text = fmt.Sprintf(" with the HTTP status %d", response.HTTPStatusCode())
+	}
+	switch {
+	case errors.As(err, &api) && errorCode.MatchString(api.ErrorCode()):
+		text += ", " + api.ErrorCode()
+	case errors.As(err, &host):
+		text += ", " + Public(host)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		text += ", it was canceled or took too long"
+	case errors.As(err, &system):
+		text += ", " + system.Error()
+	}
+	return text
+}
+
+// sqliteCodes says what the primary result codes mean that a person can do
+// something about.
+var sqliteCodes = map[int]string{
+	5: ", another process holds the file", 8: ", the file cannot be written", 10: ", the disk could not be read or written",
+	11: ", the file is damaged", 13: ", the disk is full", 14: ", the file cannot be opened", 26: ", the file is no database",
 }

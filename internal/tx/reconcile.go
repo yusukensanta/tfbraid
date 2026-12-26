@@ -363,7 +363,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 			summary.StateRepairTx = tx.ID
 		}
 		if err != nil {
-			rep.Findings = append(rep.Findings, foreignWrite(err)...)
+			rep.Findings = append(rep.Findings, foreignWrite(err, report.Action{Action: "retry", Command: []string{"tfbraid", "reconcile"}})...)
 			return rep, err
 		}
 		for a, refs := range refused {

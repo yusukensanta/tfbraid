@@ -30,7 +30,10 @@ var verb = regexp.MustCompile(`%[-+# 0]*[0-9]*(?:\.[0-9]+)?[a-zA-Z%]`)
 // So whoever adds an error with a name in it is told here to give it as an
 // errtext.Name, or to add it to the list if a commit cannot choose it. What
 // the test cannot see is an error of a library that is passed on as it is:
-// those with a path or a piece of a file are known to Public (briefOf).
+// those with a path or a piece of a file are known to Public (briefOf). Nor
+// does it follow what is assigned to a variable of the list, or to a field of
+// an error after a Brief of the list took it; and it does not look at the
+// messages of findings, which are not errors.
 func TestErrorsSayOnlyWhatAReportMayHave(t *testing.T) {
 	found := map[string][]string{} // by the key of an expression, the places
 	for _, top := range []string{"../../internal", "../../cmd"} {
@@ -112,6 +115,16 @@ func packageErrors(dir string, found map[string][]string) error {
 			switch n := n.(type) {
 			case *ast.FuncDecl:
 				function = n.Name.Name
+				if n.Recv != nil && function == "Brief" && len(n.Recv.List[0].Names) == 1 {
+					// Whatever it takes from the error can get into a report.
+					self := n.Recv.List[0].Names[0].Name
+					ast.Inspect(n.Body, func(in ast.Node) bool {
+						if field, ok := in.(*ast.SelectorExpr); ok && text(field.X) == self {
+							add("Brief of "+text(n.Recv.List[0].Type)+" with "+field.Sel.Name, field.Pos())
+						}
+						return true
+					})
+				}
 				if n.Recv != nil && (n.Name.Name == "Error" || n.Name.Name == "Brief") {
 					typ := strings.TrimPrefix(text(n.Recv.List[0].Type), "*")
 					if n.Name.Name == "Brief" {
@@ -120,11 +133,20 @@ func packageErrors(dir string, found map[string][]string) error {
 						errs[typ] = n.Pos()
 					}
 				}
+			case *ast.AssignStmt:
+				for i, to := range n.Lhs {
+					if field, ok := to.(*ast.SelectorExpr); ok && (field.Sel.Name == "what" || field.Sel.Name == "fix") && i < len(n.Rhs) {
+						own(n.Rhs[i])
+					}
+				}
 			case *ast.CompositeLit:
 				if n.Type == nil || text(n.Type) != "unsupported" {
 					break
 				}
 				for _, e := range n.Elts {
+					if _, named := e.(*ast.KeyValueExpr); !named {
+						add("unsupported{} without the names of its fields", e.Pos())
+					}
 					if field, ok := e.(*ast.KeyValueExpr); ok && (text(field.Key) == "what" || text(field.Key) == "fix") {
 						own(field.Value)
 					}
@@ -139,6 +161,9 @@ func packageErrors(dir string, found map[string][]string) error {
 						args = args[2:]
 					}
 					own(args[0])
+					if strings.Contains(text(args[0]), "%[") {
+						add("a format that numbers its arguments", args[0].Pos()) // not followed here
+					}
 					verbs := slices.DeleteFunc(verb.FindAllString(text(args[0]), -1), func(v string) bool { return v == "%%" })
 					for i, a := range args[1:] {
 						_, fixed := a.(*ast.BasicLit)
@@ -341,6 +366,16 @@ var said = []group{
 	}},
 	{"the summary of a diagnostic of HCL, which has the names of the blocks that tfbraid asked for and no others", []string{
 		`internal/config: diags[0].Summary`,
+	}},
+	{"what a Brief takes: words of tfbraid, whether there is a file, a command, and an error that goes through Public", []string{
+		`internal/engine: Brief of *Error with Command`,
+		`internal/engine: Brief of *Error with Err`,
+		`internal/errtext: Brief of *twoTexts with report`,
+		`internal/tx: Brief of *filterError with err`,
+		`internal/tx: Brief of *filterError with lfs`,
+		`internal/tx: Brief of unsupported with file`,
+		`internal/tx: Brief of unsupported with fix`,
+		`internal/tx: Brief of unsupported with what`,
 	}},
 	{"one character", []string{
 		`internal/footprint.tokenize: c`,

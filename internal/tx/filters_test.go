@@ -626,7 +626,7 @@ func TestRecoverNeedsTheContent(t *testing.T) {
 			events, _ := f.c.Events(ctx, id)
 			state := f.state()
 			var log strings.Builder
-			_, err = Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Base: base, Log: &log,
+			rep, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Base: base, Log: &log,
 				Actor: registry.Actor{Kind: "human", Name: "t"},
 				Now:   func() time.Time { return time.Now().Add(10 * time.Minute) }})
 			if err == nil {
@@ -637,6 +637,7 @@ func TestRecoverNeedsTheContent(t *testing.T) {
 					t.Errorf("the error does not say %q: %v", part, err)
 				}
 			}
+			givesTheFile(t, rep, id, "media/a.mp4")
 			// The command writes the whole error to the log.
 			if strings.Contains(errtext.Public(err), "a.mp4") || !strings.Contains(err.Error(), `"media/a.mp4"`) || strings.Contains(err.Error(), "There are two ways out") {
 				t.Errorf("the file belongs into the log alone, and one advice: %v\n%s", err, log.String())
@@ -1168,11 +1169,12 @@ func TestConfigurationThatAFilterMade(t *testing.T) {
 			tx := f.retarget(id, f.sha(branch))
 			state := f.state()
 			before, _ := f.c.Events(ctx, id)
-			_, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Actor: registry.Actor{Kind: "human", Name: "t"},
+			rep, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Actor: registry.Actor{Kind: "human", Name: "t"},
 				Now: func() time.Time { return time.Now().Add(10 * time.Minute) }})
 			if after, _ := f.c.Events(ctx, id); (len(after) != len(before)) != (branch == "module") {
 				t.Errorf("%s: the journal went from %d to %d events", branch, len(before), len(after))
 			}
+			givesTheFile(t, rep, id, map[string]string{"root": "x.tf", "module": "m/x.tf"}[branch])
 			if err == nil || !strings.Contains(err.Error(), convertedConfig) || !strings.Contains(err.Error(), "x.tf") || strings.Contains(errtext.Public(err), "x.tf") {
 				t.Errorf("%s: %v", branch, err)
 			}
