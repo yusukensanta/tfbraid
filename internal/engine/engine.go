@@ -23,6 +23,8 @@ import (
 
 	"github.com/hashicorp/go-version"
 	tfjson "github.com/hashicorp/terraform-json"
+
+	"github.com/yusukensanta/tfbraid/internal/isolate"
 )
 
 // Kind is the program behind a binary.
@@ -73,6 +75,18 @@ type Dir struct {
 	// to it.
 	apply *applyRun
 	warn  func(string)
+	// isolated runs every command apart from the job (package isolate), and
+	// seen is what of the private workspaces its engine sees.
+	isolated *isolate.Settings
+	seen     []isolate.Bind
+}
+
+// Isolated is how and with what an engine is run apart from the job.
+type Isolated struct {
+	Settings *isolate.Settings
+	// Tree is the directory that the engine may write to: the checkout that
+	// the root module is in.
+	Tree string
 }
 
 // applyRun is what is known of an apply while it runs.
@@ -96,11 +110,20 @@ func (d *Dir) Warning(warn func(string)) *Dir {
 // that tfbraid does not allow, or that contradict each other: see checkArgs and
 // planValues.
 func Open(ctx context.Context, binary, path string, env ...string) (*Dir, error) {
+	return OpenIsolated(ctx, binary, path, nil, env...)
+}
+
+// OpenIsolated is Open for an engine that is run apart, from its first
+// command on. Without settings it is Open.
+func OpenIsolated(ctx context.Context, binary, path string, apart *Isolated, env ...string) (*Dir, error) {
 	found, err := Find(binary)
 	if err != nil {
 		return nil, err
 	}
 	d := &Dir{Path: path, binary: found, env: env}
+	if apart != nil {
+		d.isolated, d.seen = apart.Settings, []isolate.Bind{{Path: apart.Tree, Write: true}}
+	}
 	// Not version -json: OpenTofu calls itself terraform there.
 	out, err := d.run(ctx, "version")
 	if err != nil {
@@ -158,6 +181,14 @@ func parseVersion(out string) (Kind, *version.Version, error) {
 func (d *Dir) With(env ...string) *Dir {
 	c := *d
 	c.env = slices.Concat(d.env, env)
+	return &c
+}
+
+// showing returns a copy of d whose engine also sees a file, if it is run
+// apart. Otherwise it sees everything anyway.
+func (d *Dir) showing(file string, write bool) *Dir {
+	c := *d
+	c.seen = append(slices.Clone(d.seen), isolate.Bind{Path: file, Write: write})
 	return &c
 }
 
@@ -229,7 +260,7 @@ func (d *Dir) Plan(ctx context.Context, out string, opt PlanOptions) error {
 	for _, t := range opt.Targets {
 		args = append(args, "-target="+t)
 	}
-	if _, err = d.run(ctx, "plan", args...); err != nil {
+	if _, err = d.showing(out, true).run(ctx, "plan", args...); err != nil {
 		return err
 	}
 	return takePlan(f, out)
@@ -276,7 +307,7 @@ func (d *Dir) Show(ctx context.Context, plan string) (*tfjson.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, err := d.run(ctx, "show", "-json", plan)
+	out, err := d.showing(plan, false).run(ctx, "show", "-json", plan)
 	if err != nil {
 		return nil, err
 	}
@@ -516,6 +547,20 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 			own.release()
 		}
 	}()
+	started := func(err error) error { return err }
+	if d.isolated != nil {
+		if d.apply != nil {
+			return nil, errors.New("-isolate: an apply cannot be run apart yet")
+		}
+		phase := isolate.Run
+		if command == "init" {
+			phase = isolate.Init
+		}
+		var err error
+		if started, err = d.isolated.Command(cmd, phase, d.seen); err != nil {
+			return nil, err
+		}
+	}
 	outRead, outWrite, err := os.Pipe()
 	if err != nil {
 		return nil, newError(name, err, nil, nil)
@@ -527,12 +572,18 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		return nil, newError(name, err, nil, nil)
 	}
 	cmd.Stdout, cmd.Stderr = outWrite, errWrite
-	err = cmd.Start()
+	err = started(cmd.Start())
 	outWrite.Close()
 	errWrite.Close()
 	if err != nil {
 		outRead.Close()
 		errRead.Close()
+		if d.isolated != nil {
+			if cmd.Process != nil {
+				cmd.Wait() // it has said why, and ends
+			}
+			return nil, err
+		}
 		return nil, newError(name, err, nil, nil)
 	}
 	var forced atomic.Bool

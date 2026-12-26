@@ -27,6 +27,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/isolate"
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/regular"
@@ -72,6 +73,10 @@ type PlanOptions struct {
 	// Strict says that the configuration of the base branch asks for strict
 	// mode, whatever mode the coordinator has stored (DESIGN.md 13.9).
 	Strict bool
+	// Isolate runs the engines of the private workspaces apart from the job
+	// (DESIGN.md 13.10). The engine in Dir, which reads the shared state and
+	// starts nothing of the change, stays where it is. Only for Plan.
+	Isolate *isolate.Settings
 
 	// retry is the ID of the PARTIAL transaction that an apply was told to
 	// continue. Without it, the PARTIAL transaction of PRRef is the one.
@@ -304,6 +309,33 @@ type side struct {
 	lineEnds             []string // parts.lineEnds
 }
 
+// isolation is how the engines of the private workspaces in tmp are run
+// apart, and says in the log what they are not given.
+func (opt PlanOptions) isolation(tmp string) (*isolate.Settings, error) {
+	apart := *opt.Isolate
+	if err := apart.CheckFiles(tmp); err != nil {
+		return nil, err
+	}
+	apart.Mount = filepath.Join(tmp, "root")
+	if err := os.Mkdir(apart.Mount, 0o700); err != nil {
+		return nil, err
+	}
+	env := os.Environ()
+	_, left := apart.Variables(env, isolate.Run)
+	_, never := apart.Variables(env, isolate.Init)
+	if fetching := without(left, never); len(fetching) > 0 {
+		opt.logf("-isolate: only init is given these variables, and not the engine that plans: %s", strings.Join(fetching, ", "))
+	}
+	if left = never; len(left) > 0 {
+		opt.logf("-isolate: the engine is not given these variables of the job: %s. If a provider needs one, name it with -isolate-env", strings.Join(left, ", "))
+	}
+	there := func(path string) bool { _, err := os.Stat(path); return err == nil }
+	if unseen := apart.Unseen(env, there); len(unseen) > 0 {
+		opt.logf("-isolate: warning: these variables name a file or a directory that the engine cannot see: %s. If a provider needs it, name its path with -isolate-file", strings.Join(unseen, ", "))
+	}
+	return &apart, nil
+}
+
 // refuse turns the error of a configuration that tfbraid cannot work with
 // into the result of the report, and says so. Any other error it returns.
 func refuse(rep *report.Report, err error, logf func(string, ...any)) (refused bool, _ error) {
@@ -321,6 +353,13 @@ func refuse(rep *report.Report, err error, logf func(string, ...any)) (refused b
 func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepared, error) {
 	p := &prepared{rep: report.New(command, opt.now())}
 	rep, logf := &p.rep, opt.logf
+	var apart *isolate.Settings
+	if opt.Isolate != nil {
+		var err error
+		if apart, err = opt.isolation(tmp); err != nil {
+			return p, err
+		}
+	}
 	// Copy the inputs once, so that base and head get the same content even
 	// if a file changes while they are planned.
 	inputs, err := findInputs(ctx, opt.Dir, opt.Inputs)
@@ -575,7 +614,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return nil
 		}
 		root := filepath.Join(s.checkout, rootDir)
-		dir, strange, err := private(ctx, opt.Engine, root, workspace, state,
+		var alone *engine.Isolated
+		if apart != nil {
+			alone = &engine.Isolated{Settings: apart, Tree: s.checkout}
+		}
+		dir, strange, err := privateApart(ctx, alone, opt.Engine, root, workspace, state,
 			selections{side: s.name, others: []selection{locks[s.name], used}, logf: logf})
 		if err != nil {
 			return err
@@ -951,6 +994,12 @@ func readState(root, file string) ([]byte, error) {
 // install, since nothing in the configuration uses them. They are installed
 // then, in the versions that from has, and returned (selections.provide).
 func private(ctx context.Context, binary, root, workspace string, state []byte, from selections) (dir *engine.Dir, strange []string, err error) {
+	return privateApart(ctx, nil, binary, root, workspace, state, from)
+}
+
+// privateApart is private for engines that are run apart from the job, if
+// apart is not nil.
+func privateApart(ctx context.Context, apart *engine.Isolated, binary, root, workspace string, state []byte, from selections) (dir *engine.Dir, strange []string, err error) {
 	files, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, nil, err
@@ -965,7 +1014,7 @@ func private(ctx context.Context, binary, root, workspace string, state []byte, 
 	}
 	// Init first, and without the workspace: it would try to migrate a state
 	// that is already there.
-	if dir, err = engine.Open(ctx, binary, root, "TF_WORKSPACE=default"); err != nil {
+	if dir, err = engine.OpenIsolated(ctx, binary, root, apart, "TF_WORKSPACE=default"); err != nil {
 		return nil, nil, err
 	}
 	if err := dir.Init(ctx); err != nil {
