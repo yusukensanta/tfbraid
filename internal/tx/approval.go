@@ -21,6 +21,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -108,6 +109,10 @@ func (opt ApplyOptions) RefuseHead(ctx context.Context) (report.Report, bool) {
 	if refused {
 		// What was given, for whoever looks into it: in the log, as text.
 		opt.logf("the head of an apply with -digest has to be the whole ID of a commit, and %q is none", opt.Head)
+	} else if _, err := config.Locate(ctx, opt.Dir); err != nil {
+		// Git is not asked for a commit there. Whatever comes next ends with
+		// this error.
+		return report.Report{}, false
 	} else if resolved, err := git(ctx, opt.Dir, "rev-parse", "--verify", opt.Head+"^{commit}"); err == nil && resolved != opt.Head {
 		refused = true
 		opt.logf("the head of an apply with -digest has to be the ID of a commit, and git resolves %s to another object, the commit %s: "+

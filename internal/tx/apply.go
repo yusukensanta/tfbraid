@@ -241,6 +241,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			// pull request failed part way, its plan is from before what that
 			// one wrote, and Reserve says to plan again.
 			tx = p.continues.retryOf(tx)
+			if err := checkLineage(reg, tx.Lineage); err != nil {
+				return reg, err
+			}
 			// One reading of the clock for both: what expires in this step
 			// must not be old enough to be forgotten in it.
 			now := opt.now()

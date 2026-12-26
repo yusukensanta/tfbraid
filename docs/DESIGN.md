@@ -2415,7 +2415,7 @@ version warns on `plan` and is refused on `apply` unless
 `-allow-untested-engine` is given or the file (13.11) sets `allow_untested_engine`. Merging refuses any state whose `version` is not
 4. HCP Terraform remote execution is not supported in v1: the plan must run where
 tfbraid runs. A configuration with a `cloud` block is refused as unsupported, and
-so is one with an OpenTofu `encryption` block (7).
+so is one with an OpenTofu `encryption` block (7), in JSON syntax as well.
 
 **Running the engine.** `TF_DATA_DIR` is ignored, because workspaces run in
 parallel. Engines write plan files with mode 0644, so tfbraid creates the file
@@ -2569,7 +2569,8 @@ and head, for the one of reconcile, and for the one of recover:
   engine runs and whether another file hides it. A file that the engines skip
   is not read: a name that starts with a dot, ends with a tilde, or starts
   and ends with a number sign. A backend block in an ordinary file is what
-  the file of tfbraid replaces, and such a change is planned as before.
+  the file of tfbraid replaces; a change of it is refused for another reason
+  ("The backend of a change", below).
 - **The backend after init.** When init has run and before a state is put
   into the workspace or anything is planned, tfbraid reads the record of the
   backend that init left (`.terraform/terraform.tfstate`). Unless it says the
@@ -2605,6 +2606,206 @@ looks at nothing. The backend after init is checked later, when the
 transaction is taken over; nothing is planned or applied by then either. What is not covered: code of a
 commit that runs, in a plan job or once its plan was approved, runs as the
 user of the job and can write wherever that user can.
+
+**Which root module.** Every command, and the reading of the settings
+(13.11), finds the repository and the root module of `-dir` in one place
+(`config.Locate`). The directory must be the one that it was named as. Git
+resolves links and answers for the innermost repository, so tfbraid ends with
+an error if a symbolic link in the work tree of a repository is on the way to
+the directory, wherever it leads, or if the directory is in a submodule. A
+commit decides where both lead.
+- The way is followed part by part, through links to links. A link that is
+  outside of every repository, as to a home or a temporary directory, is the
+  user's own and works.
+- For a relative `-dir`, the way begins at `PWD` where that names the
+  directory of the process. A process that was started in the resolved
+  directory, as by `working-directory` of a workflow step, cannot see the
+  link. The GitHub Action passes its input `working-directory` on as `-dir`
+  as it was given.
+- tfbraid uses the repository that the checkout belongs to: the nearest
+  directory with a `.git` entry, which is a name that no commit can have. Git
+  also takes a directory for a repository by the files in it. So a root module
+  directory that git takes for a repository of its own, or one that is below
+  such a directory, is refused, in two ways that do not need each other:
+  - Every git command of tfbraid and of the script of the action runs with
+    `safe.bareRepository=explicit`, which git knows from 2.38 on. An older git
+    ignores it.
+  - Before git is asked for anything, the directories from the root module up
+    to the top are looked at, and one that has `HEAD` together with
+    `objects`, `refs`, or `commondir` is refused. Then the top of the work
+    tree that git names for the root module must be that of the `.git` entry,
+    and the git directory must be the same from both. So a clone whose
+    `core.worktree` is another directory is refused as well. A linked work
+    tree and a clone with a separate git directory work.
+  - The same is asked of a submodule before its files are read (below).
+  - `GIT_DIR` in the environment names the repository, and git looks for none:
+    it is taken as the choice of whoever set it. A relative one is refused,
+    because git reads it from the directory that it runs in. `GIT_WORK_TREE`
+    alone has to name the same top.
+- These checks come before any setting, commit, or tracked file is read, in
+  every command. The script of the action fetches the base branch before it
+  starts tfbraid, and makes the same checks before that, links and submodules
+  included; it looks at the links in the path as it was given, and tfbraid
+  follows links to links as well.
+- The way on is the directory of the root module itself, or a clone of its own
+  for a repository that is a submodule elsewhere. Submodules below the root
+  module's repository, for modules, are not concerned.
+
+**The backend of a change and of the work tree.** The shared state is read and
+written through the backend that was initialized in the work tree, and the
+coordinator is that of the base branch (13.11). In a job the work tree is often
+a checkout of the change. Up to v0.2.6 a change of the backend block was then
+planned against another state and applied to it, with a reservation in a
+coordinator that has nothing to do with that state; this was seen with both
+engines, with two paths of the local backend. So two comparisons are made
+after the checkouts are staged and before a state is read:
+
+1. *The change against its base.* If the root module of the merged head has
+   another backend configuration than that of the base commit, plan, apply,
+   and rollback end as `unsupported`, with the finding UNSUPPORTED and the
+   file as a key; the log says which kind of block, at which line, and which
+   side has it, and no value of it.
+2. *The work tree against a commit.* If the root module of the work tree has
+   another backend configuration than the commit that the command works with,
+   the command ends with an error that says what to do: check out the base
+   branch, or a commit with the same backend configuration, and run init
+   there. It is an error and no finding, because no commit is at fault. The
+   log names the file. The error names nothing of either side.
+
+*Backend configuration* is every `backend`, `cloud`, and `state_store` block
+in a `terraform` block of the files that the engine in use reads: `.tf` and
+`.tf.json`, and under OpenTofu `.tofu` and `.tofu.json`, which hide the files
+that they replace. It is read statically, before init.
+- Two configurations are the same if they have the same blocks, each as
+  often. Of a block, the type, the labels, the arguments, and the nested
+  blocks count. The file, the place in it, formatting, comments, and the
+  order of arguments do not. So a block can move to another file. A value that
+  is written out counts as the value: a block that is rewritten in JSON
+  syntax is the same if it has no nested block and no template. With either,
+  it counts as another one, which is the safe side.
+- OpenTofu evaluates variables, locals, and functions in these blocks, so the
+  block can stay as it is and name another state. What an argument refers to
+  is therefore part of the content: the definitions of the variables and
+  locals behind it, directly or through others; the values of those variables
+  in `terraform.tfvars` and `*.auto.tfvars`, with the `.json` forms; the
+  content of a file that is read with `file` and the like. An unrelated
+  definition or value does not count. Where the block is the same and
+  something behind it is not, the finding has the file of that as its key,
+  and the log names it.
+- What cannot be read or followed is refused: a file that does not parse, a
+  block with a wrong number of labels; and behind an argument a variable or
+  local that is defined in JSON syntax, twice (as by an override file), or
+  not at all, a file whose path cannot be told without evaluating the
+  configuration, `templatefile`, `templatestring`, `fileset`, a function of a
+  provider, and a template as the name of a nested argument in JSON. A backend
+  whose arguments are written out has none of these.
+- Only a digest of each block is kept in memory after reading, because a block
+  can hold credentials. It is stored and printed nowhere.
+- The inputs outside git are in place on both sides of the first comparison,
+  and on the side of the commit in the second. A job that writes the backend
+  into a file that git does not track names that file with `-input`; if it
+  does not, the work tree differs from the commit.
+- A change that adds the root module has no base to compare with, and is
+  planned as before. The work tree must have the backend configuration of
+  the change then. Which state that is, whoever approves the change reads in it;
+  the coordinator does not follow from the base branch in this case (13.11).
+
+What each command compares its work tree with:
+
+| Command | The work tree must have the backend configuration of | If not |
+|---|---|---|
+| `plan`, `apply` | the base commit | error, nothing is read or reserved |
+| `rollback` | the base commit of its plan. That is the base branch, or the base branch with the change if the change was never merged; by the first comparison both sides of the plan have the same | error, the same. A rollback of a change that brought its own backend is `unsupported` |
+| `reconcile`, `-dry-run` and `-apply` too | the commit `-base` | error, the same |
+| `land` | the commit `-base`, else `HEAD` | error before the outputs are settled; the transaction keeps its reservation. `-skip-outputs` lands without the comparison, since it touches no state |
+| `recover`, `-state` too | the commits of the transaction, or see below | error; nothing is taken over, no resource is read, and nothing is written |
+| `recover -show`, `recover -release`, `status`, `export` | nothing: they touch no state | |
+
+- *Land* does not ask the commits of the transaction. The clone of a job that
+  lands often does not have them, and the state can have been moved to
+  another backend since the apply. Without `-base` it compares the work tree
+  with its own commit, which finds a file that was changed, or that the job
+  wrote; a landing in a checkout of another branch is not found by it. The
+  inputs that the transaction recorded are put beside the commit where they
+  are there. Submodules that are checked out are read, since the block can be
+  behind a link into one. If one is not checked out, the commit is read
+  without them, so a job that lands does not need them.
+- *Recover* must stay possible for a transaction whose commits have another
+  backend than the base branch of today. The state can
+  have been moved since with `init -migrate-state`. That keeps the lineage,
+  but so does any copy of a state, and a serial that is not lower proves
+  nothing. So nothing in a work tree tells a move from a checkout that points
+  at a copy, and a person says which commit is the base branch, with `-base`.
+  - Without `-base` the work tree must have the configuration of the
+    transaction. With it, the work tree must have that of the named commit,
+    whatever the transaction has: that finds a checkout from before a move as
+    well. Without `-base`, recover cannot know of a move, and in such a
+    checkout it works on the state that was left behind.
+  - Either way the state must have the lineage that the transaction recorded,
+    if it recorded one.
+  - Where the named commit has another configuration than the transaction,
+    three more things are asked: the transaction recorded a lineage; the
+    state has no lower serial than the one it was planned on; and the
+    configuration is not that of the base commit of the transaction. The last
+    is for a transaction of v0.2.6 or older whose own change brought the
+    backend: recover belongs into a checkout of that change then, without
+    `-base`.
+  - The settings (13.11) are read from the named commit, else from `HEAD`.
+- Such an old transaction that is PARTIAL is not continued by an apply, which
+  refuses the change. `land -skip-outputs` and `recover -release` end it.
+
+*One state for one coordinator.* The comparisons above go by paths and files.
+The state says by itself which one it is: the engine gives it a lineage when
+it creates it, and the lineage stays when the state changes or moves. Each
+transaction in the registry has the lineage of the state that it was planned
+on. So when the state has been read, before anything is planned, `plan`,
+`apply`, `rollback`, and `reconcile`, `-dry-run` too, end with an error if any
+transaction in the registry has another lineage than the state. Reserving
+asks again, in the step that writes the registry.
+- All transactions that the registry still has count, whatever their status.
+  It is never without one after the first apply: what has ended is forgotten
+  only in the step of another reservation (13.2).
+- No state at all, where a transaction had one, is refused as well: it is a
+  state that was deleted, or a place where there never was one.
+- A transaction without a lineage was planned before there was a state, as the
+  first apply is. It says nothing, so the check begins with the second
+  transaction. A plan without a coordinator has nothing to check with.
+- `land` asks the same of its own transaction before it settles outputs, and
+  `-skip-outputs` lands without.
+- The way out for a state that was created anew on purpose is a new
+  coordinator. No option skips the check. The coordinator is named by the job
+  or by the file of the base branch, never by the change (13.10).
+- Several states that share one coordinator, workspaces and root modules
+  alike, therefore stop `plan`, `apply`, `rollback`, and `reconcile` for all
+  of them, as soon as two of them have a transaction in it. `land` and
+  `recover` ask for the lineage of their own transaction alone and go on, so
+  what is in flight can be ended. `status`, `show`, and `export` read no
+  state.
+- A workspace that is deleted and created again under its name is another
+  state, and its derived coordinator has the same place as before. Whoever
+  deletes a workspace deletes its coordinator as well
+  ([usage.md](usage.md#what-can-be-deleted)).
+
+*Arguments of init are not compared.* `init -backend-config` gives arguments
+that are in no block. The engine records what it was initialized with in
+`.terraform/terraform.tfstate`: the type, all arguments with their values,
+and a hash of the block. The hash is why the comparison of the blocks is
+enough without that option: the engines refuse every command that reads the
+state when the block of the work tree is not the one that was initialized.
+For the option, the record could be read without printing a value, but there
+is nothing to compare it with. It does not say which arguments came from the
+option or from which file. Where the block leaves an argument out, no commit
+says what it should be. Where the block has it, a job may give another value
+on purpose. A digest of it in the coordinator could be compared from one job
+to the next, which would be a new record. So it is a limit: a job that gives
+`-backend-config`, or a variable of the backend with `-var`, `-var-file`, or
+`TF_VAR_…`, chooses the state itself, and if it takes the values from a file
+of the checkout, the change chooses it. A plan or an apply of a change that
+touches a file whose name looks like one (`*.tfbackend`, or `backend` in the
+name with `.hcl`, `.tfvars`, `.conf`, or `.config`) has a warning in the log,
+and is not refused: what the job does with the file is not known. usage.md
+says to take such a file from the base branch. The check of the lineage, above,
+does not depend on any of this.
 
 **Checkout.** The files come from the objects of git, never from the work tree:
 tfbraid reads the tree (`git ls-tree`) and its files (`git cat-file --batch`)
@@ -3024,7 +3225,8 @@ ends like a crash, and recover does the looking.
   the end of an update or a delete, and before it wrote its state, leaves a
   state that is behind; the next plan reads those objects again.
 
-**Landing.** After the PR merges, if any output's dependencies include an
+**Landing.** (What the work tree must have as its backend is above, "The
+backend of a change and of the work tree".) After the PR merges, if any output's dependencies include an
 address in W, plan the base branch with `-refresh=false`, targeting that
 output's dependencies. If the plan changes no resource, apply it to settle the
 output **[A8b, A8c]**. If it would change one, another transaction is still in
@@ -4561,7 +4763,8 @@ Limits of the rates:
 |---|---|
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval. An apply plans as well, with its own credentials: with `-digest` it plans the commit that was approved and no other, because the head is given as the full ID of that commit and a name that can move is refused before an engine starts (13.2). Left: what init fetches for that commit can be newer than at the approval, and runs once for the plan before the digest says so; a lock file in the commit, and modules named by a commit or an exact version, close it. With `-auto-approve` whatever the head stands for is planned and applied |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role. The digest covers the writes, the tree of the head commit, and what init fetched for it (the versions of the providers, the downloaded modules), so what a provisioner, an external program, or an action runs cannot change after the approval and keep the digest (13.2). A plan that runs such code says so in a note. Left: of a provider the version is bound and not the content, unless the commit has the lock file; `.git` of a downloaded module, a module outside the repository, the inputs outside git, and what code fetches while it runs are not bound; the tree ID is SHA-1 unless the repository uses SHA-256. A digest of v0.2.4 or older matches no plan of a change |
-| A change points the private workspace at the real backend, and its apply writes the shared state outside the commit protocol | An override file with a `backend`, `cloud`, or `state_store` block, in any form that an engine reads, is refused before init, and so is any entry under a name that begins with `tfbraid_override.`; after init the recorded backend must be the local one of tfbraid, or nothing is planned (13.7). The options of `TF_CLI_ARGS` that choose a backend are refused (13.6). Left: a way to choose a backend that a later engine adds and that neither check knows; the backend of the work tree itself is that of whoever ran init there |
+| A change points the private workspace at the real backend, and its apply writes the shared state outside the commit protocol | An override file with a `backend`, `cloud`, or `state_store` block, in any form that an engine reads, is refused before init, and so is any entry under a name that begins with `tfbraid_override.`; after init the recorded backend must be the local one of tfbraid, or nothing is planned (13.7). The options of `TF_CLI_ARGS` that choose a backend are refused (13.6). Left: a way to choose a backend that a later engine adds and that neither check knows |
+| A change points the shared state at another backend: in a checkout of the change that is initialized there, tfbraid would plan against and write a state that the coordinator does not belong to | A change whose root module has another `backend`, `cloud`, or `state_store` block than its base is refused before a state is read, by content, with what OpenTofu makes an argument of; and the work tree must have the blocks of the commit that the command works with (13.7, "The backend of a change and of the work tree"). Whatever a path or a block says, the state must have the lineage that the transactions of the coordinator have (13.7, "One state for one coordinator"), and the root module must be the directory that was named (13.7, "Which root module"). Left: `-backend-config` and variables that the job gives to init, which are in no block, above all from a file of the checkout; a change that adds the root module, which has no base; a coordinator without a transaction that has a lineage, as before the second apply, and a copy of the state, which has the same lineage: there the comparison of the blocks stands alone; a landing or a recover without `-base` in a checkout of another branch or of an old commit; code of the change that rewrites the work tree and its `.terraform` while it is planned |
 | A change makes tfbraid or the engine write outside the private workspace: a link under the name of the state leaves a copy of the state where it points | The names that a private workspace makes itself are refused in a commit, as file, directory, or link; the root module must not be reached through a link; tfbraid creates its files as new ones through a handle that cannot leave the root module (13.7). Left: code of a commit that runs can write wherever the user of the job can; names that a file system folds otherwise than by case |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
 | Secrets in log or reports | No attributes stored; paths and keyed digests only. The IDs of objects are stored, and for some types the ID is itself a secret value: whoever reads the coordinator reads it. What leaves for people writes an ID of a `real:` key as it is only for a type that a rule of the policy names, and a keyed digest otherwise (13.5); `tfbraid show` prints the others only with `-object-ids`. What an engine printed is in no report, neither in a message of a finding nor in `error` nor in the comment: an engine prints the output of a provisioner that failed, with whatever it was given, and a comment on a pull request is masked by nobody. A finding says that the apply, the rollback, or a plan of recover failed and at which addresses the engine reported it, and the text of the engine goes to standard error, where the job log is; of an error that ends a command, the report has the command of the engine and how it ended. The IDs and names in `real:` keys of types that a rule names are the exception, and a value that the plan marks sensitive never becomes part of any key (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
@@ -4626,10 +4829,11 @@ is certainly not in the base branch without `-unmerged`; `-skip-outputs` makes
 it release without settling the outputs (13.7, "Landing"). Run again for a transaction that has landed, it corrects
 that record and does nothing else. `tfbraid recover <tx>` brings the
 state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
-the inputs that the transaction recorded, `-show` only reports what the journal knows, and
+the inputs that the transaction recorded, `-base` names the base branch where the
+state was moved to another backend since (13.7), `-show` only reports what the journal knows, and
 `-release` ends the transaction once a person has made sure that the state
 matches reality. `tfbraid recover -forget-base`, without a transaction and
-with none of the other three, recovers nothing: it removes every commit that a
+with none of `-show`, `-release`, `-state`, and `-base`, recovers nothing: it removes every commit that a
 landing recorded (13.1), for a person, when `STALE_BASE` cannot be mended
 otherwise. Its report is `ok` with `STALE_BASE` as a note that lists the
 transactions. `-state file` takes what the transaction wrote from the state
@@ -5030,6 +5234,12 @@ that the commit does not have, and a local backend whose state is not in the
 directory of the root module. With none, `apply`, `land`, `recover`,
 `status`, `export`, and `show` stop and say to set `coordinator`; `plan` goes on without a forecast.
 
+A derived coordinator follows the backend block of the base branch, so it is
+another one from the commit on that changes the block, with an empty registry
+and a new digest key. Nothing is moved. A pull request cannot make that change
+through tfbraid (13.7, "The backend of a change and of the work tree"); usage.md,
+"Changing the backend", says how a person does, with nothing in flight.
+
 **Workspaces.** A workspace has a state of its own, and a coordinator is for
 one state (3.8). So with `auto`, every workspace but `default` gets its own
 coordinator, and `default` keeps the place of the table:
@@ -5056,9 +5266,8 @@ selected workspace.
   refuses two dots in a row; a name it refuses gives no coordinator.
 - A coordinator that is given, by option, variable, or a URL in the file, is
   used as it is for every workspace. Whoever sets it gives each workspace its
-  own, or accepts that changes to different workspaces block each other where
-  their addresses are the same, and that `-pr` cannot tell their transactions
-  apart.
+  own: a state with another lineage than the transactions of the registry
+  is refused (13.7, "One state for one coordinator").
 - Earlier versions derived one coordinator for all workspaces. Transactions of
   another workspace than `default` that are still in it are not found at the
   new place: they are landed or recovered first, or afterwards with

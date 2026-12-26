@@ -25,6 +25,16 @@ func findInputs(ctx context.Context, dir string, paths []string) ([]string, erro
 	if len(paths) == 0 {
 		return nil, nil
 	}
+	for _, given := range paths {
+		// The form of a path, as for the paths of .tfbraid/config.yaml.
+		if err := config.CheckInput(given); err != nil {
+			return nil, err
+		}
+	}
+	// Which files are tracked is asked of git: of the right repository.
+	if _, err := config.Locate(ctx, dir); err != nil {
+		return nil, err
+	}
 	// A root refuses a path that leaves the root module, also through a link.
 	src, err := os.OpenRoot(dir)
 	if err != nil {
@@ -33,10 +43,6 @@ func findInputs(ctx context.Context, dir string, paths []string) ([]string, erro
 	defer src.Close()
 	var files []string
 	for _, given := range paths {
-		// The form of a path, as for the paths of .tfbraid/config.yaml.
-		if err := config.CheckInput(given); err != nil {
-			return nil, err
-		}
 		name := filepath.ToSlash(filepath.Clean(given))
 		// Tracked files come from the commits of the plan. Copied from the
 		// work tree, a change of the pull request would be in both plans and

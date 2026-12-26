@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/yusukensanta/tfbraid/internal/config"
 )
 
 // keepPlace is the directory that a state may be kept in, and how it is
@@ -43,10 +45,12 @@ func keepStatePlace(ctx context.Context, workDir, keep string) (keepPlace, error
 	place := keepPlace{dir: dir}
 	tree := ""
 	if workDir != "" {
-		if top, err := git(ctx, workDir, "rev-parse", "--show-toplevel"); err == nil {
-			if tree, err = filepath.EvalSymlinks(top); err != nil {
-				return place, err
-			}
+		at, err := config.Locate(ctx, workDir)
+		if err == nil {
+			tree, err = filepath.EvalSymlinks(at.Repo)
+		}
+		if err != nil && !errors.Is(err, config.ErrNoRepository) {
+			return place, err
 		}
 	}
 	if tree == "" {

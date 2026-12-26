@@ -16,6 +16,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -142,15 +143,11 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		last, lastTime = verified[n-1].Seq, verified[n-1].At.Add(-clockSkew)
 		summary.LastVerifiedSeq = &last
 	}
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return rep, err
 	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
-	if err != nil {
-		return rep, err
-	}
-	rootDir = filepath.Clean(rootDir)
+	repo, rootDir := at.Repo, at.Dir
 	if rep.BaseSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Base+"^{commit}"); err != nil {
 		return rep, err
 	}
@@ -175,25 +172,6 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	if err != nil {
 		return rep, err
 	}
-	snapshot, err := pullState(ctx, shared)
-	if err != nil {
-		return rep, fmt.Errorf("read the state (is the directory initialized?): %w", err)
-	}
-	var header struct {
-		Version int
-		Serial  int64
-		Lineage string
-	}
-	if len(snapshot) > 0 {
-		if err := json.Unmarshal(snapshot, &header); err != nil {
-			return rep, fmt.Errorf("decode the state: %w", err)
-		}
-		if header.Version != 4 {
-			return notSupported(rep, fmt.Sprintf("State format version %d is not supported.", header.Version)), nil
-		}
-	}
-	summary.Serial = header.Serial
-
 	// The state holds secrets: keep it in a directory of our own and delete it.
 	tmp, err := os.MkdirTemp("", "tfbraid-")
 	if err != nil {
@@ -225,6 +203,39 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	} else if err != nil {
 		return rep, err
 	}
+	// Before the state is read, as for a plan: the work tree has the backend
+	// of the commit that is compared.
+	backend, err := backendOf(checkout, rootDir, tofu)
+	if refused, err := refuse(&rep, err, logf); refused || err != nil {
+		return rep, err
+	}
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).has(backend, "the commit to compare"); errors.As(err, new(otherBackendError)) {
+		return rep, fmt.Errorf("%w%s", err, inputHint)
+	} else if err != nil {
+		return rep, err
+	}
+	snapshot, err := pullState(ctx, shared)
+	if err != nil {
+		return rep, fmt.Errorf("read the state (is the directory initialized?): %w", err)
+	}
+	var header struct {
+		Version int
+		Serial  int64
+		Lineage string
+	}
+	if len(snapshot) > 0 {
+		if err := json.Unmarshal(snapshot, &header); err != nil {
+			return rep, fmt.Errorf("decode the state: %w", err)
+		}
+		if header.Version != 4 {
+			return notSupported(rep, fmt.Sprintf("State format version %d is not supported.", header.Version)), nil
+		}
+	}
+	if err := checkLineage(reg, header.Lineage); err != nil {
+		return rep, err
+	}
+	summary.Serial = header.Serial
+
 	priv, err := private(ctx, opt.Engine, root, workspace, snapshot)
 	if err != nil {
 		return rep, err
@@ -1020,6 +1031,9 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 		}
 		var decision registry.Decision
 		reserved, err = coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
+			if err := checkLineage(reg, w.tx.Lineage); err != nil {
+				return reg, err
+			}
 			now := plan.now() // one reading of the clock for both, as in apply
 			next, d, err := registry.Reserve(reg, w.tx, false, now, opt.Registry)
 			decision = d

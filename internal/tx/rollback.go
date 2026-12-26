@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -209,10 +210,11 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 
 	// 3. The configuration without the change of the transaction.
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return rep, false, err
 	}
+	repo := at.Repo
 	asIs := earlier != nil && earlier.BaseSHA == earlier.HeadSHA // as its first attempt applied
 	change, err := changeOf(ctx, c, repo, x)
 	if err != nil {
@@ -327,6 +329,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			return reg, err
 		}
 		if late, err = dependents(view, current, probe, tx.ID); err != nil || len(late) > 0 {
+			return reg, err
+		}
+		if err := checkLineage(reg, tx.Lineage); err != nil {
 			return reg, err
 		}
 		at := now() // one reading of the clock for both, as in apply
@@ -1085,8 +1090,8 @@ type objects struct {
 }
 
 func (o objects) run(ctx context.Context, input string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", o.repo}, args...)...)
-	cmd.Env = append(slices.Concat(os.Environ(), gitEnv),
+	cmd := config.GitCommand(ctx, o.repo, args...)
+	cmd.Env = append(cmd.Env,
 		"GIT_AUTHOR_NAME=tfbraid", "GIT_AUTHOR_EMAIL=noreply@tfbraid.invalid", "GIT_AUTHOR_DATE="+o.date,
 		"GIT_COMMITTER_NAME=tfbraid", "GIT_COMMITTER_EMAIL=noreply@tfbraid.invalid", "GIT_COMMITTER_DATE="+o.date)
 	cmd.Stdin = strings.NewReader(input)

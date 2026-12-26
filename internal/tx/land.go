@@ -14,6 +14,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -87,6 +88,13 @@ func txReport(command string, now time.Time, tx registry.Tx) report.Report {
 // that has the change. For a transaction that has landed already, it only
 // puts that record right, if this run would record another commit.
 func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
+	// The commit that is recorded is one of this repository. Without one, a
+	// landing that touches no state goes on (landedCommit).
+	if opt.Dir != "" {
+		if _, err := config.Locate(ctx, opt.Dir); err != nil && !errors.Is(err, config.ErrNoRepository) {
+			return report.Report{}, err
+		}
+	}
 	reg, _, err := opt.Coordinator.Load(ctx)
 	if err != nil {
 		return report.Report{}, fmt.Errorf("read the coordinator: %w", err)
@@ -315,8 +323,41 @@ func (opt LandOptions) forgotten(ctx context.Context, reg registry.Registry, not
 // settle applies a plan that changes outputs only. Two transactions that ran
 // in parallel each left the outputs as they were; whoever lands when all
 // inputs of an output are applied writes it.
+//
+// It writes the shared state through the backend of the work tree, which has
+// to be that of the commit to land with: Base, or what is checked out. The
+// commits of the transaction do not count. A clone that lands need not have
+// them, and the state can have been moved since they were applied. It must
+// be the state that the transaction was planned on, by its lineage.
 func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
-	return opt.settleOutputs(ctx, writtenAddresses(tx))
+	written := writtenAddresses(tx)
+	if len(written) == 0 {
+		return nil
+	}
+	at, err := config.Locate(ctx, opt.Dir)
+	if err != nil {
+		return err
+	}
+	shared, err := engine.Open(ctx, opt.Engine, opt.Dir)
+	if err != nil {
+		return err
+	}
+	tree := workTree{repo: at.Repo, rootDir: at.Dir, tofu: shared.Kind == engine.OpenTofu, logf: opt.plan().logf}
+	if err := tree.hasCommit(ctx, cmpOr(opt.Base, "HEAD"), opt.Dir, tx.Inputs); err != nil {
+		return err
+	}
+	current, err := pullState(ctx, shared)
+	if err != nil {
+		return err
+	}
+	lineage, err := lineageOf(current)
+	if err != nil {
+		return err
+	}
+	if err := checkLineage(registry.Registry{Txs: []registry.Tx{tx}}, lineage); err != nil {
+		return err
+	}
+	return opt.settleOutputs(ctx, written)
 }
 
 // settleOutputs brings the outputs that read the written addresses up to
@@ -327,11 +368,7 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	if len(written) == 0 {
 		return nil
 	}
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return err
-	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return err
 	}
@@ -339,7 +376,7 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	if err != nil {
 		return err
 	}
-	cfg, err := discover.Load(repo, filepath.Clean(rootDir), shared.Kind == engine.OpenTofu)
+	cfg, err := discover.Load(at.Repo, at.Dir, shared.Kind == engine.OpenTofu)
 	if err != nil {
 		return err
 	}
