@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	tfjson "github.com/hashicorp/terraform-json"
+
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -419,6 +421,11 @@ func TestCreationsUnknownToTheState(t *testing.T) {
 		return engine.ApplyEvent{Type: "apply_complete", Address: address, Action: "create", IDKey: key, IDValue: value}
 	}
 	killed := errors.New("signal: killed")
+	// An engine that failed by itself says why at its end, and its process
+	// ends with a status of its own.
+	said := []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError, Summary: "local-exec provisioner error"}}
+	failed := &engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: said}
+	bad := []engine.ApplyEvent{e("apply_start", "t.bad", "create", ""), e("apply_errored", "t.bad", "create", "")}
 	// The state of the engine has t.a, t.b, and t.old, each under the ID
 	// "id-" and its name. Before the apply it had t.b and t.old.
 	ours := tfstate(3, "a=a1", "b=b1", "old=o1")
@@ -451,7 +458,25 @@ func TestCreationsUnknownToTheState(t *testing.T) {
 		{"a creation named by another attribute that the state has", []engine.ApplyEvent{named("t.a", "secret", "a1"), named("t.b", "secret", "other")}, killed, []string{"t.b"}},
 		// An error is an end, and the state of an engine that ended by itself
 		// has what it left.
-		{"a creation that failed", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_errored", "t.new", "create", "")}, errors.New("exit status 1"), nil},
+		{"a creation that failed", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_errored", "t.new", "create", "")}, failed, nil},
+		{"a creation that failed beside a delete that ended", append(slices.Clone(bad), e("apply_start", "t.b", "delete", "id-b"), e("apply_complete", "t.b", "delete", "")), failed, nil},
+		// The engine did not end by itself, and no creation shows it: a
+		// delete or an update has no end, a signal ended the process, the
+		// engine failed without saying why, or its output was cut. Its state
+		// can be from before what the failed creation left, and for a retry
+		// it then has the marked object of the attempt before.
+		{"a creation that failed, and a delete without an end", append(slices.Clone(bad), e("apply_start", "t.b", "delete", "id-b")), failed, []string{"t.bad"}},
+		{"a creation that failed, and an update without an end", append(slices.Clone(bad), e("apply_start", "t.b", "update", "id-b")), failed, []string{"t.bad"}},
+		{"a creation that failed, and a delete that began twice and ended once",
+			append(slices.Clone(bad), e("apply_start", "t.b", "delete", "id-b"), e("apply_complete", "t.b", "delete", ""), e("apply_start", "t.b", "delete", "id-b")), failed, []string{"t.bad"}},
+		{"a creation that failed, in an engine that a signal ended", bad, &engine.Error{Command: "tofu apply", Err: killed, Diagnostics: said, Signaled: true}, []string{"t.bad"}},
+		{"a creation that failed, in an engine that did not say why it failed", bad, &engine.Error{Command: "tofu apply", Err: errors.New("exit status 1")}, []string{"t.bad"}},
+		{"a creation that failed, in an engine whose output was cut", bad,
+			&engine.Error{Command: "tofu apply", Err: errors.Join(errors.New("exit status 1"), engine.ErrOutputCut), Diagnostics: said}, []string{"t.bad"}},
+		{"a creation that failed, and an error that is not of an engine", bad, killed, []string{"t.bad"}},
+		// Without a creation there is nothing whose object the state could
+		// lack: the delete without an end is in doubt by its own record.
+		{"a delete without an end, and no creation", []engine.ApplyEvent{e("apply_start", "t.b", "delete", "id-b")}, killed, nil},
 		// Of an engine that did not end by itself, the state can be from
 		// before what a creation that failed left.
 		{

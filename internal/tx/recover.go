@@ -604,10 +604,14 @@ func journalAndState(records []coord.Write, events []coord.Event, digests, objec
 //   - Or the attempt itself recorded the creation as failed, with the digest
 //     of what the state has. An apply records when its engine has ended and
 //     its state is pushed, from the state of the engine, and what it planned
-//     had no outcome before; an engine that did not end by itself gets
-//     "in_doubt" there (creations.unknownTo). So the state has what the
-//     engine left, also where that is what the attempt found: the creation
-//     failed and left nothing new.
+//     had no outcome before. It records a creation that failed as "failed"
+//     only if its engine ended by itself, by everything that can show that
+//     it did not (creations.stopped): otherwise the creation is left out of
+//     the commit and recorded as "in_doubt" (creations.unknownTo). So the
+//     state has what the engine left, also where that is what the attempt
+//     found: the creation failed and left nothing new. Recover records
+//     "failed" for a creation only where it leaves no doubt about it
+//     (recovered).
 //   - Without a record nothing says what was there, and the mark decides
 //     alone, as it always did.
 //

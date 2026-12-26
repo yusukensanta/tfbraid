@@ -307,11 +307,22 @@ type creations struct {
 	// error.
 	open, failed map[string]bool
 	ended        map[string]engine.ApplyEvent
+	// running are the addresses at which a change of any kind began and has
+	// no end: a creation, an update, or a delete.
+	running map[string]int
 }
 
 func (c *creations) note(e engine.ApplyEvent) {
 	if c.open == nil {
-		c.open, c.failed, c.ended = map[string]bool{}, map[string]bool{}, map[string]engine.ApplyEvent{}
+		c.open, c.failed, c.ended, c.running = map[string]bool{}, map[string]bool{}, map[string]engine.ApplyEvent{}, map[string]int{}
+	}
+	switch e.Type {
+	case "apply_start":
+		c.running[e.Address]++
+	case "apply_complete", "apply_errored":
+		if c.running[e.Address]--; c.running[e.Address] <= 0 {
+			delete(c.running, e.Address)
+		}
 	}
 	switch {
 	case e.Action != "create":
@@ -346,15 +357,18 @@ func (c *creations) note(e engine.ApplyEvent) {
 //     at an address that had none before is the new one, and one at an
 //     address that had an object before says nothing: that counts as not
 //     having it, which is the safe side and leaves the apply to recover.
-//   - If there is one of either kind, a creation that failed as well. An
-//     error is an end, and the state of an engine that ended by itself has
-//     what the creation left. But this engine did not end by itself, and its
-//     file can be from before that.
+//   - A creation that failed, if the engine did not end by itself (stopped).
+//     An error is an end, and the state of an engine that ended by itself has
+//     what the creation left: nothing, or an object that is marked. One that
+//     was stopped can have a file from before that. For a retry that replaces
+//     the marked object of an earlier attempt, the file then still has that
+//     object, marked, and recover would take it for what this creation left
+//     (ownMark), with the new object in no state.
 //
-// An engine that ended without an error has written everything. One that
-// ended with an error by itself has, too: the first two lists are empty then,
-// and that is how the two are told apart from an engine that was killed, on
-// every system.
+// An engine that ended without an error has written everything, and so has
+// one that failed by itself: the first list is empty then, and the second
+// has at most a replacement that the engine did not name, at an address
+// where one object says nothing (above).
 //
 // At these addresses the apply commits nothing, and records the write as in
 // doubt, whatever events it saw. What the file has there is not what is real,
@@ -385,11 +399,42 @@ func (c creations) unknownTo(ours []byte, before map[string]string, applyErr err
 			out = append(out, address)
 		}
 	}
-	if len(out) > 0 {
+	if len(c.stopped(applyErr)) > 0 || len(out) > 0 {
 		out = slices.AppendSeq(out, maps.Keys(c.failed))
 	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
+}
+
+// stopped says what shows that the engine of an apply that ended with
+// applyErr did not end by itself: it was killed, or what it printed was not
+// read to its end. It returns nothing for an engine that ended by itself. The
+// words are for the log of the run, and name addresses, which a report may
+// not (DESIGN.md 13.10). Every witness counts, because none is there in
+// every case:
+//
+//   - a change of any kind that began and has no end, a creation, an update,
+//     or a delete: an engine that ends by itself ends what it began;
+//   - an output that was cut, or a process that a signal ended, or an engine
+//     that failed without saying why (engine.EndedByItself). The last is the
+//     only one that shows an engine which was killed with nothing under way,
+//     after the last end that it reported, when it ran behind a wrapper or
+//     on a system that does not tell how a process ended.
+//
+// An engine that was killed after it had said why it failed, and so after it
+// had written its state, shows none of them unless its own process took the
+// signal. Its state is the one of an engine that ended.
+func (c creations) stopped(applyErr error) (why []string) {
+	if applyErr == nil {
+		return nil
+	}
+	if len(c.running) > 0 {
+		why = append(why, "it reported no end of what it began at "+strings.Join(slices.Sorted(maps.Keys(c.running)), ", "))
+	}
+	if how := engine.Stopped(applyErr); how != "" {
+		why = append(why, how)
+	}
+	return why
 }
 
 // without returns the addresses that are not among those to leave out.

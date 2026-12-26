@@ -450,7 +450,10 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		if cut {
 			err = errors.Join(err, ErrOutputCut)
 		}
-		return nil, newError(name, err, stdout.Bytes(), stderr.Bytes())
+		failed := newError(name, err, stdout.Bytes(), stderr.Bytes())
+		// Exited is false for a process that a signal ended.
+		failed.Signaled = cmd.ProcessState != nil && !cmd.ProcessState.Exited()
+		return nil, failed
 	}
 	return stdout.Bytes(), nil
 }

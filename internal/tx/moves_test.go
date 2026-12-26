@@ -158,8 +158,9 @@ func TestToCommit(t *testing.T) {
 		t.Errorf("open at %q, committed %q, %v; want t.new left out with t.old, and t.a and t.kept committed", open, written, err)
 	}
 	// The log says what was left out, with the address that the object came
-	// from.
+	// from, and what showed that the engine did not end by itself.
 	if want := []string{
+		"the engine did not end by itself: the error is not one of a command of the engine",
 		"nothing is committed at t.new, t.old: the state of the engine does not say what a creation left there",
 	}; !slices.Equal(log, want) {
 		t.Errorf("the log:\n%s", strings.Join(log, "\n"))

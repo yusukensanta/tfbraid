@@ -568,3 +568,161 @@ func (f *applyFixture) asAnOlderApplyLeftIt(id string) {
 		f.t.Fatal(err)
 	}
 }
+
+// A creation that failed in an engine that did not end by itself is in doubt
+// like one without an end, whatever else shows that the engine was stopped.
+// Here no creation is open: a retry replaces the marked object that its first
+// attempt left, its creation fails again, after it made a second object, and
+// the engine is killed while only a delete of another resource is under way.
+// The state file that it leaves is the one from before the apply, with the
+// first marked object in it.
+//
+// Recorded as failed with the digest of that file, the creation would be
+// settled for recover by the marked object of the first attempt (ownMark):
+// the second object would be in no state and no report, and the next retry
+// would make a third.
+func TestApplyWhoseEngineWasKilledAfterACreationFailed(t *testing.T) {
+	engineBinary(t)
+	f := newApplyFixture(t)
+	dir := t.TempDir()
+	gate, begun, armed, fail1, marker := filepath.Join(dir, "gate"), filepath.Join(dir, "begun"), filepath.Join(dir, "armed"), filepath.Join(dir, "fail1"), filepath.Join(dir, "marker")
+	gone := func(count string) string {
+		return "resource \"terraform_data\" \"gone\" {\n  count = " + count + "\n  input = \"g\"\n  provisioner \"local-exec\" {\n    when    = destroy\n" +
+			"    command = \"if [ -e '" + fail1 + "' ]; then exit 1; fi; if [ -e '" + armed + "' ]; then touch '" + begun + "'; while [ ! -e '" + gate + "' ]; do sleep 0.1; done; fi\"\n  }\n}\n"
+	}
+	f.branch("before", map[string]string{"gone.tf": gone("1")})
+	f.appliedAndLanded("before")
+	f.branch("pr", map[string]string{"gone.tf": gone("0"),
+		"t.tf": "resource \"terraform_data\" \"t\" {\n  input = \"t1\"\n  provisioner \"local-exec\" {\n    command = \"echo made >> '" + marker + "'; exit 1\"\n  }\n}\n"})
+	// The first attempt: the creation of t fails and leaves a marked object,
+	// and the delete of gone fails.
+	if err := os.WriteFile(fail1, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first := f.apply(f.options("pr"))
+	if first.Transaction == nil || first.Transaction.Status != "PARTIAL" || !f.marked("t") {
+		t.Fatalf("the first attempt: %+v %+v", first, first.Findings)
+	}
+	os.Remove(fail1)
+	id, old, found := first.Transaction.ID, f.attribute("t", "id"), f.digest("t")
+
+	// The retry. Its engine is killed when the creation of t has failed and
+	// the delete of gone is under way, and its state file is then the one
+	// from before the apply: it had not written it since.
+	real := f.bin
+	script := "#!/bin/sh\nif [ -e '" + armed + "' ] && [ \"$1\" = apply ]; then\n  case \" $* \" in\n  *' -refresh-only '*) ;;\n  *)\n" +
+		"    cp terraform.tfstate '" + dir + "/saved'\n" +
+		"    '" + real + "' \"$@\" &\n    pid=$!\n" +
+		"    while { [ ! -e '" + begun + "' ] || [ \"$(grep -c made '" + marker + "')\" -lt 2 ]; } && kill -0 $pid 2>/dev/null; do sleep 0.05; done\n    sleep 1\n" +
+		"    kill -9 $pid 2>/dev/null\n    wait $pid 2>/dev/null\n    cp '" + dir + "/saved' terraform.tfstate\n    exit 1 ;;\n  esac\nfi\nexec '" + real + "' \"$@\"\n"
+	f.bin = filepath.Join(t.TempDir(), "engine")
+	if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(armed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opt, said := f.options("pr"), strings.Builder{}
+	opt.Log = &said
+	rep := f.apply(opt)
+	if err := os.WriteFile(gate, nil, 0o600); err != nil { // what the engine had started ends
+		t.Fatal(err)
+	}
+	os.Remove(armed)
+	f.bin = real
+	events, err := f.c.Events(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, _ := lastAttempt(events)
+	if made, _ := os.ReadFile(marker); strings.Count(string(made), "made") != 2 || !strings.Contains(eventsOf(own, "terraform_data.t"), "apply_errored create") ||
+		strings.Contains(eventsOf(own, "terraform_data.gone[0]"), "apply_complete") {
+		t.Fatalf("the retry did not get to where the test needs it: the provisioner of t ran %q; its journal: %s", made, eventsOf(own, ""))
+	}
+	// The report names the creation that failed beside the delete without an
+	// end, and the record says of it what it says of every address that is
+	// left out of the commit: in doubt, and the state has what it had.
+	f.leftToRecoverBy(rep, "terraform_data.gone[0]", "terraform_data.t")
+	// The log of the run says what showed that the engine was stopped, and
+	// where nothing was committed because of it.
+	for _, want := range []string{
+		"the engine did not end by itself: it reported no end of what it began at terraform_data.gone[0]; it failed and printed no error of its own",
+		"nothing is committed at terraform_data.t: the state of the engine does not say what a creation left there",
+	} {
+		if !strings.Contains(said.String(), want) {
+			t.Errorf("the log does not say %q:\n%s", want, said.String())
+		}
+	}
+	if w := f.recorded(id)["t"]; w.Action != "replace" || w.Outcome != "in_doubt" || w.AfterDigest != found || f.attribute("t", "id") != old || !f.marked("t") {
+		t.Errorf("recorded %+v; the state has ID %q for t, marked %t, and had %q with the digest %q", w, f.attribute("t", "id"), f.marked("t"), old, found)
+	}
+	// Recover does not take the marked object that the retry found, and
+	// destroyed, for what the creation of the retry left.
+	rec, log := f.recoverLogged(id)
+	why, doubt := doubtAbout(rec, "terraform_data.t")
+	if !doubt || !strings.HasPrefix(why, "its creation was reported as failed, and the state does not have what it left") || f.status(id) != registry.Quarantined {
+		t.Fatalf("recover: in doubt: %t (%s), transaction %s\n%+v\n%s", doubt, why, f.status(id), rec.Findings, log)
+	}
+}
+
+// The same with nothing under way: every change that the engine began has an
+// end, the creation among them, which failed, and then the engine is stopped
+// before it writes its state and before it says why it failed. Nothing has a
+// start without an end, and behind a wrapper no signal shows either. What
+// shows it is that an engine which fails by itself says why at its end, and
+// this one said nothing.
+//
+// The stand-in lets the engine run to its end, takes the errors of the
+// engine out of what it printed, and puts the state file back as it was
+// before the apply.
+func TestApplyWhoseEngineWasStoppedWithNothingUnderWay(t *testing.T) {
+	engineBinary(t)
+	f := newApplyFixture(t)
+	dir := t.TempDir()
+	armed, marker := filepath.Join(dir, "armed"), filepath.Join(dir, "marker")
+	f.branch("pr", map[string]string{
+		"t.tf": "resource \"terraform_data\" \"t\" {\n  input = \"t1\"\n  provisioner \"local-exec\" {\n    command = \"echo made >> '" + marker + "'; exit 1\"\n  }\n}\n"})
+	real := f.bin
+	script := "#!/bin/sh\nif [ -e '" + armed + "' ] && [ \"$1\" = apply ]; then\n  case \" $* \" in\n  *' -refresh-only '*) ;;\n  *)\n" +
+		"    cp terraform.tfstate '" + dir + "/saved'\n" +
+		"    '" + real + "' \"$@\" | grep -v '\"type\":\"diagnostic\"'\n" +
+		"    cp '" + dir + "/saved' terraform.tfstate\n    exit 1 ;;\n  esac\nfi\nexec '" + real + "' \"$@\"\n"
+	f.bin = filepath.Join(t.TempDir(), "engine")
+	if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(armed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := f.state()
+	opt, said := f.options("pr"), strings.Builder{}
+	opt.Log = &said
+	rep := f.apply(opt)
+	os.Remove(armed)
+	f.bin = real
+	id := rep.Transaction.ID
+	events, err := f.c.Events(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The journal is complete, and has the start and the error of the
+	// creation: nothing in it says that the engine was stopped.
+	if _, complete := lastAttempt(events); !complete || eventsOf(events, "terraform_data.t") != "apply_start create, apply_errored create" {
+		t.Fatalf("the journal, complete %t: %s", complete, eventsOf(events, ""))
+	}
+	if made, _ := os.ReadFile(marker); strings.Count(string(made), "made") != 1 {
+		t.Fatalf("the provisioner of t ran %q", made)
+	}
+	f.leftToRecoverBy(rep, "terraform_data.t")
+	if want := "the engine did not end by itself: it failed and printed no error of its own"; !strings.Contains(said.String(), want) {
+		t.Errorf("the log does not say %q:\n%s", want, said.String())
+	}
+	if w := f.recorded(id)["t"]; w.Action != "create" || w.Outcome != "in_doubt" || w.AfterDigest != "" || f.digest("t") != "" || f.state() != before {
+		t.Errorf("recorded %+v; the state has %s", w, f.state())
+	}
+	rec, log := f.recoverLogged(id)
+	why, doubt := doubtAbout(rec, "terraform_data.t")
+	if !doubt || !strings.HasPrefix(why, "its creation was reported as failed, and the state does not have what it left") || f.status(id) != registry.Quarantined {
+		t.Fatalf("recover: in doubt: %t (%s), transaction %s\n%+v\n%s", doubt, why, f.status(id), rec.Findings, log)
+	}
+}

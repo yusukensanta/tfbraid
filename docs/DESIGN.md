@@ -2601,18 +2601,54 @@ ends like a crash, and recover does the looking.
     1.13.11, where the state of an engine that was killed in a later creation
     lacked an object that it had reported as created a moment earlier.
   - The output of the engine was not read to its end, whatever was read.
+  - A creation failed, and the engine did not end by itself. An error is an
+    end, and the state of an engine that ended by itself has what the
+    creation left: nothing, or an object that is marked. The state of one
+    that was stopped can be from before that. For a retry that replaces the
+    marked object of an earlier attempt, it then still has that object,
+    marked, with the new one in no state. A test makes that sequence with
+    the engines: such a retry makes a second object, its creation fails, and
+    the engine is killed while only a delete of another resource is under
+    way, with its state file as it was before the apply. Recorded as failed,
+    the creation would be settled for recover by the first marked object
+    ("A creation that was reported as failed", below), and the next retry
+    would make a third.
+
+    Nothing shows in every case that an engine did not end by itself, so
+    everything that can show it counts:
+    - a change of any kind, a creation, an update, or a delete, that began
+      and has no end: an engine that ends by itself ends what it began;
+    - a creation that ended and whose object the state does not have, as
+      above;
+    - an output that was not read to its end;
+    - a process that a signal ended, which Unix tells and Windows does not;
+    - an engine that failed and printed no error of its own. An engine that
+      fails by itself says why at its very end, after it has ended what was
+      under way and written its state: Terraform 1.6.6 and 1.17.3 and
+      OpenTofu 1.13.11 had the object of a failed creation in their state
+      whenever the first of those errors had been read. One that was stopped
+      says nothing. This is what is left when an engine is killed with
+      nothing under way, after the last end that it reported, behind a
+      wrapper, whose own end hides how the engine ended, or on a system that
+      does not tell how a process ended.
+
+    An engine that was killed after it had said why it failed, and so after
+    it had written its state, shows none of them unless its own process took
+    the signal, and its state is that of an engine that ended.
 
   An engine that ended with an error by itself meets none of them: every
-  creation has an end, and the state has every object. That is how the two
-  are told apart, on every system, without asking how the engine died. A
-  creation that failed with an error of the provider is PARTIAL with the
-  retry as the next action, as before.
+  change that it began has an end, it said why it failed, and its state has
+  every object and what every failed creation left. A creation that failed
+  with an error of the provider is PARTIAL with the retry as the next action,
+  as before. One case is left to recover although the engine may have ended
+  by itself: the replacement of a resource that the engine names by nothing
+  ("Whether the state has the object", below).
 - *What is committed.* The state of the engine, as after any apply, except at
-  the addresses of two kinds of creation: one that began and has no end, and
-  one that ended and whose object the state of the engine does not have. If
-  there is one of either kind, the engine did not end by itself, and a
-  creation that failed is left out as well: the file can be from before what
-  it left. At those addresses the shared state keeps what it had. What the
+  the addresses of three kinds of creation: one that began and has no end,
+  one that ended and whose object the state of the engine does not have,
+  and, where the engine did not end by itself, one that failed: the file can
+  be from before what it left. At those addresses the shared state keeps what
+  it had. What the
   file has there is not what is real, and for a replacement it can be the old
   object set aside for a new one that the file does not have: another
   content than before the attempt with no new object in it, which recover
@@ -2655,7 +2691,10 @@ ends like a crash, and recover does the looking.
   is `needs_attention`, exit code 4, with IN_DOUBT for the addresses whose
   write is in doubt and of the creations that the state lacks, and `recover`
   as the next action. The journal is marked complete unless the output was
-  cut: the engine has ended, and what has no start in it was not begun.
+  cut: the engine has ended, and what has no start in it was not begun. The
+  log of the run says what showed that the engine did not end by itself, in
+  tfbraid's words, and at which addresses nothing was committed; the report
+  has the addresses in its list and gives no reason for each (13.10).
 - *Recover* then does what it does after the death of a process, with the
   process that held the transaction gone by itself. It imports a creation
   that ended by the ID in the journal, looks for one without an end by its
@@ -3047,15 +3086,16 @@ These stay IN_DOUBT:
   the process that died. One thing stands in for another object: the record
   of the attempt itself. An attempt records how its writes went when its
   engine has ended and its state is pushed, from the state of the engine;
-  what it planned had no outcome before, and an engine that did not end by
-  itself gets `in_doubt` there. So a row `failed` with the after-digest that
-  the state has says that the state has what the creation left, also where
-  that is the object that the attempt found: the creation failed and made
-  nothing. Up to v0.2.5 recover took any marked object for
-  what the failed creation left, and reported nothing in doubt there, while
-  the same death beside an object without a mark, or with no event stored,
-  was IN_DOUBT. A transaction without rows in `tx_writes` has no digest to
-  compare with, and the mark decides alone, as it did.
+  what it planned had no outcome before, and a creation that failed in an
+  engine that did not end by itself gets `in_doubt` there, by whatever shows
+  that it did not ("An engine that ends without an end", above). So a row
+  `failed` with the after-digest that the state has says that the state has
+  what the creation left, also where that is the object that the attempt
+  found: the creation failed and made nothing. Up to v0.2.5 recover took any
+  marked object for what the failed creation left, and reported nothing in
+  doubt there, while the same death beside an object without a mark, or with
+  no event stored, was IN_DOUBT. A transaction without rows in `tx_writes` has
+  no digest to compare with, and the mark decides alone, as it did.
 - An end in the journal that tells no ID, for an object that is then not
   found. The journal says that it exists, so recover is looking in the wrong
   place, such as another account or region.

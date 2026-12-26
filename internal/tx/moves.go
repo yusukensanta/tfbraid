@@ -68,13 +68,17 @@ func movedBefore(before map[string]string, moves []discover.Move) map[string]str
 // If the state of the engine cannot be read, the error says so, nothing is
 // left out, and the caller commits nothing.
 //
-// The log of the run says at which addresses nothing is committed, with
-// those that moved objects came from. A report names the addresses of the
-// writes in a list.
+// The log of the run gets what the report cannot have: at which addresses
+// nothing is committed, and what showed that the engine did not end by
+// itself. A report names the addresses in a list and gives no reason for
+// each.
 func (p *prepared) toCommit(created creations, ours []byte, private map[string]string, applyErr error, logf func(string, ...any)) (open, written []string, err error) {
 	written = p.found.Touched()
 	if open, err = created.unknownTo(ours, movedBefore(private, p.found.Moves), applyErr); err != nil {
 		return nil, written, err
+	}
+	if why := created.stopped(applyErr); len(why) > 0 {
+		logf("the engine did not end by itself: %s", strings.Join(why, "; "))
 	}
 	out := withOrigins(open, p.found.Moves)
 	if len(out) > 0 {

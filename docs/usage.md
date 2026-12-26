@@ -983,13 +983,26 @@ The same holds when only the engine dies and tfbraid lives: the kernel kills
 the engine for its memory, or something that the engine started keeps its
 output open. The apply then cannot say how a change ended that the engine had
 begun, and the state that the engine last wrote can lack an object that it
-had just created. Such an apply does not end PARTIAL. It writes to the state
-what the engine's state has, except where that state does not say what a
-creation left, and ends with exit code 4, `IN_DOUBT` for those resources, the
-transaction QUARANTINED, and `tfbraid recover <tx>` as the next action. Run
-recover; there is no lease to wait for. An apply that fails because a
-provider reports an error is another matter: every change has an end then,
-the transaction is PARTIAL, and applying again goes on.
+had just created, or what a creation left that failed a moment before. Such
+an apply does not end PARTIAL. It writes to the state what the engine's
+state has, except where that state does not say what a creation left, and
+ends with exit code 4, `IN_DOUBT` for those resources, the transaction
+QUARANTINED, and `tfbraid recover <tx>` as the next action. Run recover;
+there is no lease to wait for. An apply that fails because a provider
+reports an error is another matter: every change has an end then, the engine
+says at its end why it failed, the transaction is PARTIAL, and applying
+again goes on.
+
+tfbraid takes an engine for killed if anything shows it: a change that began
+and has no end, an output that was cut, a signal that ended the process, or
+an engine that failed and printed no error of its own. The log of the run
+says which it was ("the engine did not end by itself: ..."), and at which
+resources nothing was written to the state. The last of the four matters if
+you run the engine through a wrapper script. A wrapper that ends with a
+status of its own when the engine behind it is killed hides the signal, and
+a wrapper that swallows the errors of the engine makes every failed creation
+look like one of a killed engine: the apply then ends with `IN_DOUBT` where
+PARTIAL would do, and recover has to look.
 
 Two things to know about such an apply. The resources that its report lists
 are recorded as in doubt, whatever the engine had said about them: where the
