@@ -30,7 +30,9 @@ func checkLineage(reg registry.Registry, lineage string) error {
 		return fmt.Errorf("the shared state that this work tree reads is not the one that the coordinator is for: %s "+
 			"the state that transaction %s was planned on. Nothing was reserved or written. "+
 			"Look first whether this is the right directory, backend, and workspace, and the right coordinator: one coordinator is for one state. "+
-			"If the state was created anew on purpose, or root modules share the coordinator, give the state a new coordinator of its own", what, tx.ID)
+			"If the state was created anew on purpose, as with a workspace that was deleted, or if states share the coordinator, "+
+			"the state needs a new coordinator of its own: where the coordinator is derived from the backend, remove the old one when nothing is in flight; "+
+			"where it is named, name another, for each workspace its own (TFBRAID_COORDINATOR in the job)", what, tx.ID)
 	}
 	return nil
 }

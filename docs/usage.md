@@ -239,10 +239,19 @@ nothing is reserved or written. Then:
   must list nothing), then give each state a coordinator of its own, at a new
   place for each. The old one keeps the transactions of all of them and fits
   none: use it with `-coordinator` to look something up. If you have upgraded
-  already, `tfbraid land <tx> -skip-outputs` ends what is applied.
-- **The state was created anew on purpose.** Give it a new coordinator, by the
-  same steps. That is for a person to do, in the settings of the job or on the
-  base branch; there is no option that skips the check.
+  already, `tfbraid land` and `tfbraid recover` still work in the shared one
+  and end what is in flight.
+- **The state was created anew on purpose**, as with a workspace that was
+  deleted and has the same name again. With nothing in flight:
+  - Where tfbraid derives the coordinator, delete the old one: see
+    [what can be deleted](#what-can-be-deleted). The next command makes a new
+    one in its place.
+  - Where you name it, name another. `coordinator` in the file is one for all
+    workspaces, so with workspaces set `TFBRAID_COORDINATOR` in the job, with
+    a place for each.
+
+  That is for a person or a job of yours to do; there is no option that skips
+  the check.
 
 ### Changing the backend
 
@@ -381,6 +390,29 @@ than it. Afterwards:
   that they were longer.
 
 With SQLite, all of this is in one file: keep it.
+
+**When you delete a workspace, delete its coordinator.** It is the one case in
+which `registry.json` goes, and then all of it goes. A coordinator is for one
+state, and a workspace that is created again under the same name, as a preview
+environment is, has a new one: with the old coordinator, plan and apply
+refuse it. Do it when `tfbraid status` lists nothing for the workspace, after
+`terraform workspace delete`, with the place that the tables under
+[Workspaces](#the-coordinator) give:
+
+- S3: every object below the prefix of that workspace,
+  `<prefix of default>/workspaces/<name>/`, with the slash at the end:
+
+  ```bash
+  aws s3 rm --recursive "s3://my-bucket/tfbraid/v1/prod/terraform/workspaces/preview-12/"
+  ```
+
+  Never do this with the prefix of `default`: the coordinators of all other
+  workspaces are below it. Deleting `registry.json` alone does not work:
+  tfbraid then says that it was deleted.
+- SQLite: the file `.terraform/tfbraid-<name>.db` of the root module, while no
+  command runs, and `tfbraid-<name>.db-journal` if it is there.
+
+The history of the workspace is lost with it: rollback, `show`, and the rates.
 
 Upgrading from v0.2.1 or older: this version records, with each landing, the
 commit of the base branch that has the change, in the list of transactions. An
@@ -684,7 +716,11 @@ provider.
   symbolic link of the repository is on the way to `-dir`
   (`working-directory` of the action), or if the directory is in a submodule:
   the commit that is checked out decides where these lead. Name the real
-  directory, or clone the repository of the submodule by itself. Links outside
+  directory, or clone the repository of the submodule by itself. It also stops if git takes
+  the directory, or one above it in the checkout, for a repository of its own,
+  because it has files such as `HEAD` with `objects` or `refs`: tfbraid uses
+  the repository that the checkout belongs to. The GitHub Action checks the
+  same before it fetches. Links outside
   of the repository, as in the path of a home directory, are fine. In a
   workflow step, give the directory with `-dir` and not with the
   `working-directory` of the step, which resolves links before tfbraid starts.

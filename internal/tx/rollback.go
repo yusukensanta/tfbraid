@@ -1006,8 +1006,8 @@ type objects struct {
 }
 
 func (o objects) run(ctx context.Context, input string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", o.repo}, args...)...)
-	cmd.Env = append(slices.Concat(os.Environ(), gitEnv),
+	cmd := config.GitCommand(ctx, o.repo, args...)
+	cmd.Env = append(cmd.Env,
 		"GIT_AUTHOR_NAME=tfbraid", "GIT_AUTHOR_EMAIL=noreply@tfbraid.invalid", "GIT_AUTHOR_DATE="+o.date,
 		"GIT_COMMITTER_NAME=tfbraid", "GIT_COMMITTER_EMAIL=noreply@tfbraid.invalid", "GIT_COMMITTER_DATE="+o.date)
 	cmd.Stdin = strings.NewReader(input)

@@ -44,6 +44,69 @@ fi
 dir=$INPUT_WORKING_DIRECTORY
 [ -d "$dir" ] || fail "working-directory does not exist"
 
+# Every git command of this script that is about the repository. Only a .git
+# entry makes one, not the files of a directory (git 2.38 and newer).
+git_in_dir() { git -c safe.bareRepository=explicit -C "$dir" "$@"; }
+
+# The nearest directory with a .git entry, from $1 up, or nothing.
+repository_around() {
+  local at=$1
+  while [ ! -e "$at/.git" ] && [ ! -L "$at/.git" ]; do
+    [ "$at" != "$(dirname "$at")" ] || return 0
+    at=$(dirname "$at")
+  done
+  printf '%s\n' "$at"
+}
+
+# tfbraid checks that the directory belongs to the repository that the
+# checkout is of, and is not reached through a link of it. This script asks
+# git before tfbraid does, so it checks the same first.
+own_repository() {
+  local part at rest top real here there around
+  # Where the path as it was given goes through a link.
+  case $dir in
+    /*) at="" rest=$dir ;;
+    *) at=$PWD rest=$dir ;;
+  esac
+  while [ -n "$rest" ]; do
+    part=${rest%%/*}
+    if [ "$part" = "$rest" ]; then rest=""; else rest=${rest#*/}; fi
+    [ -n "$part" ] || continue
+    if [ -L "$at/$part" ] && [ -n "$(repository_around "$(cd "$at/" && pwd -P)")" ]; then
+      fail "the way to working-directory goes through a symbolic link in the work tree of a repository: name the directory of the root module itself, without the link"
+    fi
+    at=$at/$part
+  done
+  if [ -n "${GIT_DIR:-}" ]; then
+    case $GIT_DIR in
+      /* | [A-Za-z]:*) return 0 ;; # the user names the repository
+    esac
+    fail "GIT_DIR is set to a relative path, which is another place for every directory that git runs in: set it to an absolute path, or unset it"
+  fi
+  real=$(cd "$dir" && pwd -P)
+  top=$(repository_around "$real")
+  # Without a repository or git, tfbraid says what it needs them for.
+  if [ -z "$top" ] || ! command -v git >/dev/null; then return 0; fi
+  local own="git takes working-directory, or a directory above it in the checkout, for a repository of its own: take the files that a repository consists of (HEAD with config, objects, or refs) out of it"
+  at=$real
+  while [ "$at" != "$top" ]; do
+    if [ -e "$at/HEAD" ] || [ -L "$at/HEAD" ]; then
+      for part in objects refs commondir; do
+        if [ -e "$at/$part" ] || [ -L "$at/$part" ]; then fail "$own"; fi
+      done
+    fi
+    at=$(dirname "$at")
+  done
+  here=$(git_in_dir rev-parse --show-toplevel) || fail "git cannot read the repository of working-directory: see its message above"
+  [ "$(cd "$here" && pwd -P)" = "$top" ] || fail "$own"
+  here=$(git_in_dir rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
+  there=$(git -c safe.bareRepository=explicit -C "$top" rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
+  [ "$(cd "$here" && pwd -P)" = "$(cd "$there" && pwd -P)" ] || fail "$own"
+  around=$(git_in_dir rev-parse --show-superproject-working-tree) || fail "git cannot read the repository of working-directory: see its message above"
+  [ -z "$around" ] || fail "working-directory is in a submodule of another repository: run tfbraid in a clone of the repository of the root module itself"
+}
+own_repository
+
 # Without the input, tfbraid chooses the engine: TFBRAID_ENGINE, then "engine"
 # in .tfbraid/config.yaml of the base branch, then whichever is installed. It
 # also goes around the wrapper script that hashicorp/setup-terraform and
@@ -115,7 +178,7 @@ fetch_base() {
     origin/?*)
       branch=${1#origin/}
       if git check-ref-format "refs/heads/$branch" &&
-        ! fetched=$(git -C "$dir" fetch --quiet --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
+        ! fetched=$(git_in_dir fetch --quiet --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
         printf '%s\n' "$fetched" | sed 's/^/  git: /'
         # A landing records the commit that it is given. One from before the
         # merge would be recorded as the commit that has the change.
@@ -131,7 +194,7 @@ case $cmd in
     base=$INPUT_BASE
     if [ -z "$base" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then base="origin/$GITHUB_BASE_REF"; fi
     [ -n "$base" ] || fail "set base: the commit of the base branch, such as origin/main"
-    if [ "$(git -C "$dir" rev-parse --is-shallow-repository)" = true ]; then
+    if [ "$(git_in_dir rev-parse --is-shallow-repository)" = true ]; then
       fail "the checkout is shallow, so the base branch is missing: set fetch-depth: 0 on actions/checkout"
     fi
     fetch_base "$base"

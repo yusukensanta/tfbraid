@@ -2553,6 +2553,31 @@ commit decides where both lead.
   directory, as by `working-directory` of a workflow step, cannot see the
   link. The GitHub Action passes its input `working-directory` on as `-dir`
   as it was given.
+- tfbraid uses the repository that the checkout belongs to: the nearest
+  directory with a `.git` entry, which is a name that no commit can have. Git
+  also takes a directory for a repository by the files in it. So a root module
+  directory that git takes for a repository of its own, or one that is below
+  such a directory, is refused, in two ways that do not need each other:
+  - Every git command of tfbraid and of the script of the action runs with
+    `safe.bareRepository=explicit`, which git knows from 2.38 on. An older git
+    ignores it.
+  - Before git is asked for anything, the directories from the root module up
+    to the top are looked at, and one that has `HEAD` together with
+    `objects`, `refs`, or `commondir` is refused. Then the top of the work
+    tree that git names for the root module must be that of the `.git` entry,
+    and the git directory must be the same from both. So a clone whose
+    `core.worktree` is another directory is refused as well. A linked work
+    tree and a clone with a separate git directory work.
+  - The same is asked of a submodule before its files are read (below).
+  - `GIT_DIR` in the environment names the repository, and git looks for none:
+    it is taken as the choice of whoever set it. A relative one is refused,
+    because git reads it from the directory that it runs in. `GIT_WORK_TREE`
+    alone has to name the same top.
+- These checks come before any setting, commit, or tracked file is read, in
+  every command. The script of the action fetches the base branch before it
+  starts tfbraid, and makes the same checks before that, links and submodules
+  included; it looks at the links in the path as it was given, and tfbraid
+  follows links to links as well.
 - The way on is the directory of the root module itself, or a clone of its own
   for a repository that is a submodule elsewhere. Submodules below the root
   module's repository, for modules, are not concerned.
@@ -2681,8 +2706,16 @@ asks again, in the step that writes the registry.
 - The way out for a state that was created anew on purpose is a new
   coordinator. No option skips the check. The coordinator is named by the job
   or by the file of the base branch, never by the change (13.10).
-- Several states that share one coordinator are therefore refused, workspaces
-  and root modules alike.
+- Several states that share one coordinator, workspaces and root modules
+  alike, therefore stop `plan`, `apply`, `rollback`, and `reconcile` for all
+  of them, as soon as two of them have a transaction in it. `land` and
+  `recover` ask for the lineage of their own transaction alone and go on, so
+  what is in flight can be ended. `status`, `show`, and `export` read no
+  state.
+- A workspace that is deleted and created again under its name is another
+  state, and its derived coordinator has the same place as before. Whoever
+  deletes a workspace deletes its coordinator as well
+  ([usage.md](usage.md#what-can-be-deleted)).
 
 *Arguments of init are not compared.* `init -backend-config` gives arguments
 that are in no block. The engine records what it was initialized with in

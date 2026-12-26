@@ -32,18 +32,30 @@ type Location struct {
 //
 // Outside of a repository the error is ErrNoRepository.
 func Locate(ctx context.Context, dir string) (Location, error) {
-	if err := checkLinks(ctx, dir); err != nil {
-		return Location{}, err
-	}
-	top, err := git(ctx, dir, "rev-parse", "--show-toplevel")
+	real, links, err := follow(dir)
 	if err != nil {
 		return Location{}, err
 	}
-	prefix, err := git(ctx, dir, "rev-parse", "--show-prefix")
+	for _, link := range links {
+		if repositoryAround(filepath.Dir(link)) != "" {
+			return Location{}, throughALink(link)
+		}
+	}
+	top, err := OwnRepository(ctx, real)
 	if err != nil {
 		return Location{}, err
 	}
-	around, err := git(ctx, dir, "rev-parse", "--show-superproject-working-tree")
+	for _, link := range links {
+		// The work tree of a GIT_DIR has no .git entry.
+		if rel, err := filepath.Rel(top, link); err == nil && filepath.IsLocal(rel) {
+			return Location{}, throughALink(link)
+		}
+	}
+	prefix, err := git(ctx, real, "rev-parse", "--show-prefix")
+	if err != nil {
+		return Location{}, err
+	}
+	around, err := git(ctx, real, "rev-parse", "--show-superproject-working-tree")
 	if err != nil {
 		return Location{}, err
 	}
@@ -52,12 +64,17 @@ func Locate(ctx context.Context, dir string) (Location, error) {
 			"Which commit of it is checked out is the choice of the repository around it, and tfbraid compares the commits of one repository. " +
 			"Run tfbraid in a clone of the repository of the root module itself")
 	}
-	return Location{Repo: strings.TrimSuffix(top, "\n"), Dir: filepath.Clean(strings.TrimSuffix(prefix, "\n"))}, nil
+	return Location{Repo: top, Dir: filepath.Clean(strings.TrimSuffix(prefix, "\n"))}, nil
 }
 
-// checkLinks follows dir part by part, as the system does, and refuses a link
-// that is in the work tree of a repository.
-func checkLinks(ctx context.Context, dir string) error {
+func throughALink(link string) error {
+	return fmt.Errorf("the way to the root module goes through a symbolic link in the work tree of a repository, %q. "+
+		"A commit decides where such a link leads. Name the directory of the root module itself, without the link", link)
+}
+
+// follow goes to dir part by part, as the system does. It returns where that
+// is, and the links on the way.
+func follow(dir string) (real string, links []string, err error) {
 	const sep = string(filepath.Separator)
 	path := filepath.FromSlash(dir)
 	if !filepath.IsAbs(path) {
@@ -65,13 +82,14 @@ func checkLinks(ctx context.Context, dir string) error {
 		// "link/.." is not where the link is.
 		wd, err := os.Getwd()
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 		path = wd + sep + path
 	}
 	volume := filepath.VolumeName(path)
-	real, rest := volume+sep, strings.Split(path[len(volume):], sep)
-	for links := 0; len(rest) > 0; {
+	rest := strings.Split(path[len(volume):], sep)
+	real = volume + sep
+	for len(rest) > 0 {
 		part := rest[0]
 		rest = rest[1:]
 		switch part {
@@ -84,25 +102,18 @@ func checkLinks(ctx context.Context, dir string) error {
 		at := filepath.Join(real, part)
 		info, err := os.Lstat(at)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
 			real = at
 			continue
 		}
-		if links++; links > 255 {
-			return fmt.Errorf("too many links on the way to %q", dir)
-		}
-		switch _, err := git(ctx, real, "rev-parse", "--show-toplevel"); {
-		case err == nil:
-			return fmt.Errorf("the way to the root module goes through a symbolic link in the work tree of a repository, %q. "+
-				"A commit decides where such a link leads. Name the directory of the root module itself, without the link", at)
-		case !errors.Is(err, ErrNoRepository):
-			return err
+		if links = append(links, at); len(links) > 255 {
+			return "", nil, fmt.Errorf("too many links on the way to %q", dir)
 		}
 		target, err := os.Readlink(at)
 		if err != nil {
-			return err
+			return "", nil, err
 		}
 		if filepath.IsAbs(target) {
 			volume = filepath.VolumeName(target)
@@ -110,7 +121,7 @@ func checkLinks(ctx context.Context, dir string) error {
 		}
 		rest = append(strings.Split(filepath.FromSlash(target), sep), rest...)
 	}
-	return nil
+	return real, links, nil
 }
 
 // prefix is Dir as git writes the directory of a path: "" or "a/b/".

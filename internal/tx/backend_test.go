@@ -404,7 +404,10 @@ func TestRecoverAfterTheStateMoved(t *testing.T) {
 	write(lineage, "another")
 	_, err = f.recoverOn("main", id)
 	still("another lineage", err, "another lineage")
-	serial := regexp.MustCompile(`"serial": \d+`).FindString(string(data))
+	serial := regexp.MustCompile(`"serial": ?\d+`).FindString(string(data))
+	if serial == "" {
+		t.Fatal("the state has no serial")
+	}
 	write(serial, `"serial": 0`)
 	_, err = f.recoverOn("main", id)
 	still("an older state", err, "not known to be the one")
