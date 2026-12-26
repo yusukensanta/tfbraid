@@ -8,6 +8,7 @@
 | [adr/](adr/) | The decisions that shaped the design, one record each |
 | [spec/](spec/) | The formats of the JSON report, of `tfbraid export`, and of `tfbraid show`, as schemas with examples |
 | [validation/](validation/) | What was checked, how to repeat it, and what was not checked |
+| [images/](images/) | The logo and the mark alone, for light and for dark ground. Two lanes are changes that run side by side; the trunk that they pass is the one state |
 | [research.md](research.md) | Prior art, market notes, and research questions |
 
 At the top of the repository: [README](../README.md), [ROADMAP](../ROADMAP.md)
