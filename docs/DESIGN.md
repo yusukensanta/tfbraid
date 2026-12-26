@@ -4247,7 +4247,9 @@ branch as it is.
   (`credentials = "key.json"`). Where a variable of the root module is read, its
   value in the files of values that the engine reads, the last one that has it:
   `terraform.tfvars`, `*.auto.tfvars`, their JSON forms, and those that
-  `-var-file` in `TF_CLI_ARGS` names. The rest of such a file does not count,
+  `-var-file` names in `TF_CLI_ARGS_plan`, `TF_CLI_ARGS_apply`, and
+  `TF_CLI_ARGS_import`. A text in the value, in a list or an object as well, can
+  name a file like any other. The rest of such a file does not count,
   unless it cannot be parsed.
 - *What counts as other settings.* Any difference in that. Which argument says
   where a provider looks is not known for every provider, so `default_tags`
@@ -4260,8 +4262,11 @@ branch as it is.
   and its like outside the path of a function that reads a file; the function of a
   provider; a file that is not a regular one, is larger than 4 MiB, or is reached
   by a link out of the checkout, none of which is read; a `-var-file` with an
-  absolute path or in quotes, or one that plans have and applies have not, since
-  the engine then reads objects again without it; a file in JSON syntax in a module on the way; two local names of a module for one source;
+  absolute path or in quotes, and files that a plan, an apply, and an import are
+  not all given alike, since each of them reads objects
+  ([#155](https://github.com/yusukensanta/tfbraid/issues/155)); a value given with
+  `-var`, where a variable of the root module is read; a file in JSON syntax in a
+  module on the way; two local names of a module for one source;
   an earlier configuration of which the log does not have the commits, or that
   cannot be checked out or initialized; a run of recover with other inputs
   than the transaction recorded; an attempt, of the transaction or of the one

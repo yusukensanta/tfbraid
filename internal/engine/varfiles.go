@@ -6,45 +6,52 @@ import (
 )
 
 // VarFiles returns the files of values that the environment tells the engine
-// to read, by -var-file in TF_CLI_ARGS or in one of the variables for a
-// command, as they are written and in order. all is false if there is one that
-// this does not tell: the engine splits the options as a shell does, and
-// nothing here takes quotes and escapes apart. Nor is it told where a plan and
-// an apply are given different ones: Refresh is an apply to the engine, and
-// then reads the objects with other values than a plan has.
+// to read, by -var-file in the variables for its commands, as they are written
+// and in the order in which they count: the last one that has a variable gives
+// it its value.
+//
+// A plan, an import, and an apply read objects: Refresh is an apply to the
+// engine. all is false where nothing here says with which values they do that:
+//   - the three are not given the same;
+//   - a value is given by itself, with -var. It is of this run, and may not be
+//     the one that an object was made with;
+//   - a file is named in quotes or with an escape. The engine takes those apart
+//     as a shell does, and nothing here does;
+//   - TF_CLI_ARGS has such an option. It goes to every command, and the first
+//     one that is run refuses it.
 func VarFiles(env []string) (files []string, all bool) {
 	all = true
-	ofPlan, ofApply := "", ""
+	given := map[string][]string{}
 	for _, v := range env {
 		name, value, _ := strings.Cut(v, "=")
-		if upper := strings.ToUpper(name); upper != "TF_CLI_ARGS" && !strings.HasPrefix(upper, "TF_CLI_ARGS_") || !strings.Contains(value, "var-file") {
+		name = strings.ToUpper(name)
+		if !slices.Contains([]string{"TF_CLI_ARGS", "TF_CLI_ARGS_PLAN", "TF_CLI_ARGS_APPLY", "TF_CLI_ARGS_IMPORT"}, name) || !strings.Contains(value, "-var") {
 			continue
 		}
-		if strings.ContainsAny(value, "\"'\\$`") {
+		if name == "TF_CLI_ARGS" || strings.ContainsAny(value, "\"'\\$`") {
 			all = false
 			continue
 		}
 		words := strings.Fields(value)
 		for i, word := range words {
-			option, file, given := strings.Cut(word, "=")
-			if strings.TrimLeft(option, "-") != "var-file" || option == "var-file" {
-				continue
-			}
-			if !given && i+1 < len(words) {
-				file = words[i+1]
-			}
-			if file == "" {
+			option, file, there := strings.Cut(word, "=")
+			switch {
+			case option == "-var", option == "--var":
 				all = false
-			} else if !slices.Contains(files, file) {
-				files = append(files, file)
-			}
-			switch strings.ToUpper(name) {
-			case "TF_CLI_ARGS_PLAN":
-				ofPlan += file + "\n"
-			case "TF_CLI_ARGS_APPLY":
-				ofApply += file + "\n"
+			case option != "-var-file" && option != "--var-file":
+			default:
+				if !there && i+1 < len(words) {
+					file = words[i+1]
+				}
+				if file == "" {
+					all = false
+					continue
+				}
+				// Named twice, the later one counts.
+				given[name] = append(slices.DeleteFunc(given[name], func(f string) bool { return f == file }), file)
 			}
 		}
 	}
-	return files, all && ofPlan == ofApply
+	files = given["TF_CLI_ARGS_PLAN"]
+	return files, all && slices.Equal(files, given["TF_CLI_ARGS_APPLY"]) && slices.Equal(files, given["TF_CLI_ARGS_IMPORT"])
 }

@@ -756,9 +756,10 @@ provider.
   from such a file, it then looks with the default of the variable, or stops
   because there is none. Values that every command reads are safe: `TF_VAR_...`,
   or a file `*.auto.tfvars`, in the repository or as an `-input`. If you do use
-  `-var-file`, give the same to `apply` (`TF_CLI_ARGS_apply`) and `import`. That
-  works with OpenTofu 1.13; Terraform 1.6 refuses it beside a saved plan, so that
-  no apply gets through.
+  `-var-file`, give the same to `apply` (`TF_CLI_ARGS_apply`) and `import`, if
+  your version takes it there: Terraform 1.17.3 and OpenTofu 1.13.11 do, and
+  Terraform 1.6.6 and OpenTofu 1.6.3 refuse it beside a saved plan, so that no
+  apply gets through ([#155](https://github.com/yusukensanta/tfbraid/issues/155)).
 - **Check out submodules, with their history.** A module in a submodule is
   planned at the commits that the base branch and the pull request record.
   tfbraid reads both from the checkout of the submodule, so run
@@ -1456,9 +1457,12 @@ the last resource of a provider. What to know:
   `recover` takes out of the state what the new settings do not find
   ([#152](https://github.com/yusukensanta/tfbraid/issues/152)). A rollback that
   does not find what the pull request created leaves it and names it in
-  `NOT_RESTORED`: destroy it yourself. If it finds another object with the same ID
-  in the old place, it stops with `NOT_REVERSIBLE`: look which object that is
-  before you name the resource with `-accept-loss`.
+  `NOT_RESTORED`: destroy it yourself. If it finds something else in the old place
+  than the state has, it stops with `NOT_REVERSIBLE`, for that may be another object
+  with the same ID: look which object it is before you name the resource with
+  `-accept-loss`. The rollback also stops with `NOT_REVERSIBLE`, before it has looked
+  at anything, for what the pull request created in the new place in place of an
+  old object: that alone does not say that another object was found.
 - **`reconcile -apply` is all or nothing here.** While one resource would be
   destroyed with a provider that nothing in the configuration uses any more, it
   is refused for the others, too. Plain `reconcile` goes on.

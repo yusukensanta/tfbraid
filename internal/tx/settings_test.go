@@ -72,6 +72,8 @@ func TestRecoverKeepsWhatOtherSettingsDoNotFind(t *testing.T) {
 			"envs/us/e.tf": "output \"dir\" { value = path.module }\n", "envs/far/e.tf": "output \"dir\" { value = path.module }\n"},
 			map[string]string{"l.tf": "module \"e\" { source = \"./envs/far\" }\n", "p.tf": p2}, "stub_object.p", false, false},
 		{"a file that the provider reads", stubUSWith(`"config"`), map[string]string{"config": "us"}, map[string]string{"config": "far", "p.tf": p2}, "stub_object.p", false, true},
+		{"such a file in a list of values", stubUSWith("var.r[0]"), map[string]string{"l.tf": "variable \"r\" {}\n", "config": "us", "terraform.tfvars": "r = [\"config\"]\n"}, map[string]string{"config": "far", "p.tf": p2}, "stub_object.p", false, true},
+		{"such a file in an object of values", stubUSWith("var.r.path"), map[string]string{"l.tf": "variable \"r\" {}\n", "config": "us", "terraform.tfvars.json": `{"r": {"path": "config"}}`}, map[string]string{"config": "far", "p.tf": p2}, "stub_object.p", false, true},
 		{"such a file under a path", stubUSWith(`"${path.module}/config"`), map[string]string{"config": "us"}, map[string]string{"config": "far", "p.tf": p2}, "stub_object.p", false, true},
 		// The provider looked where it looked before: what is not found is gone.
 		{"the same settings", stubUS, nil, map[string]string{"p.tf": p2}, "stub_object.p", true, false},

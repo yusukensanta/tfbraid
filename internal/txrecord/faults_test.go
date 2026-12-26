@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -371,6 +372,25 @@ func TestApprovalIsDecodedOnlyInItsForm(t *testing.T) {
 		r := of(t, stub{journal: journal}, Options{})
 		if got := r.Events[0].Approval != nil; got != (field == "") || r.Events[0].IDValue != string(text) {
 			t.Errorf("broken %q: decoded %t, %q", field, got, r.Events[0].IDValue)
+		}
+	}
+}
+
+// An attempt that ran with no inputs is told apart from one that does not say.
+func TestApprovalSaysWhetherItHadInputs(t *testing.T) {
+	const rest = `{"epoch":1,"by":"digest","base":"%[1]s","head":"%[1]s","tree":"%[1]s","plan_digest":"sha256:%[1]s%[2]s"%[3]s}`
+	id := strings.Repeat("a", 40)
+	for stored, want := range map[string]string{"": "", `,"inputs":[]`: `"inputs":[]`, `,"inputs":["x"]`: `"inputs":["x"]`} {
+		journal := events("approval_checked")
+		journal[0].IDValue = fmt.Sprintf(rest, id, strings.Repeat("a", 24), stored)
+		a := of(t, stub{journal: journal}, Options{}).Events[0].Approval
+		if a == nil {
+			t.Fatalf("%q is not decoded", journal[0].IDValue)
+		}
+		text, err := json.Marshal(a)
+		must(t, err)
+		if got := string(text); !strings.Contains(got, want) || strings.Contains(got, "inputs") != (want != "") {
+			t.Errorf("%q: %s", stored, got)
 		}
 	}
 }

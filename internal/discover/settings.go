@@ -295,13 +295,13 @@ func (r *settingsReader) value(variable string) {
 			r.all = false
 			continue
 		}
-		digest, text, has, parsed := valueIn(content, file, variable)
+		digest, texts, has, parsed := valueIn(content, file, variable)
 		switch {
 		case !parsed:
 			r.file(name)
 		case has:
 			r.told[key] = digest
-			if text != "" {
+			for _, text := range texts {
 				r.text(text)
 			}
 		}
@@ -309,27 +309,54 @@ func (r *settingsReader) value(variable string) {
 }
 
 // valueIn returns a digest of the value that a file of values has for a
-// variable, and the value itself if it is a text.
-func valueIn(content []byte, file, variable string) (digest, text string, has, parsed bool) {
+// variable, and every text in the value, in a list or an object as well.
+func valueIn(content []byte, file, variable string) (digest string, texts []string, has, parsed bool) {
 	if strings.HasSuffix(file, ".json") {
 		var values map[string]json.RawMessage
 		if json.Unmarshal(content, &values) != nil {
-			return "", "", false, false
+			return "", nil, false, false
 		}
 		raw, has := values[variable]
-		json.Unmarshal(raw, &text)
-		return hash(string(raw)), text, has, true
+		var value any
+		if has && json.Unmarshal(raw, &value) != nil {
+			return "", nil, false, false
+		}
+		return hash(string(raw)), textsIn(value, nil), has, true
 	}
 	parsedFile, diags := hclsyntax.ParseConfig(content, file, hcl.InitialPos)
 	if diags.HasErrors() {
-		return "", "", false, false
+		return "", nil, false, false
 	}
 	attr := parsedFile.Body.(*hclsyntax.Body).Attributes[variable]
 	if attr == nil {
-		return "", "", false, true
+		return "", nil, false, true
 	}
-	if v, diags := attr.Expr.Value(nil); !diags.HasErrors() && v.IsWhollyKnown() && !v.IsNull() && v.Type() == cty.String {
-		text = v.AsString()
+	v, diags := attr.Expr.Value(nil)
+	if diags.HasErrors() {
+		return "", nil, false, false // no value that an engine takes
 	}
-	return hash(constant(attr.Expr, content)), text, true, true
+	cty.Walk(v, func(_ cty.Path, part cty.Value) (bool, error) {
+		if part.Type() == cty.String && part.IsKnown() && !part.IsNull() {
+			texts = append(texts, part.AsString())
+		}
+		return true, nil
+	})
+	return hash(constant(attr.Expr, content)), texts, true, true
+}
+
+// textsIn adds the texts in a value from JSON.
+func textsIn(value any, texts []string) []string {
+	switch v := value.(type) {
+	case string:
+		texts = append(texts, v)
+	case []any:
+		for _, part := range v {
+			texts = textsIn(part, texts)
+		}
+	case map[string]any:
+		for _, part := range v {
+			texts = textsIn(part, texts)
+		}
+	}
+	return texts
 }
