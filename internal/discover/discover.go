@@ -205,6 +205,9 @@ type Input struct {
 	// the head has them at (DESIGN.md 13.1, "Another provider"). No plan shows
 	// that by itself.
 	Rebound []string
+	// Resettled reports that the change gives a provider other settings
+	// (SettingsDiffer).
+	Resettled bool
 	// Policy says which real objects a type touches (DESIGN.md 13.4). It must
 	// come from the base commit, never from the change. Nil has no rules: a
 	// write then claims its own object only.
@@ -393,6 +396,11 @@ func exclusive(in Input) string {
 				return typ + " block changed"
 			}
 		}
+	}
+	if in.Resettled {
+		// The block of the provider is the same, and what it reads is not: any
+		// resource can be somewhere else, as with another block.
+		return "what a provider block reads changed"
 	}
 	if root := in.HeadConfig[""]; root != nil && slices.Contains(in.ChangedFiles, path.Join(root.Dir, ".terraform.lock.hcl")) {
 		return "provider lock file changed"

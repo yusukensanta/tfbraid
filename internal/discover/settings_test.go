@@ -137,6 +137,38 @@ func TestSettingsOfVarFiles(t *testing.T) {
 	}
 }
 
+// A change of what a block reads is one of the block. What cannot be told is
+// none, and neither is what no block reads.
+func TestSettingsDiffer(t *testing.T) {
+	files := map[string]string{
+		"main.tf": "provider \"t\" { region = local.r }\nlocals {\n  r = \"us\"\n  n = 1\n}\nresource \"t_x\" \"x\" { n = 1 }\n" +
+			"provider \"u\" {\n  alias = \"a\"\n  key = t_x.x.key\n  region = local.s\n}\nlocals { s = 1 }\n",
+	}
+	change := func(from, to string) Side {
+		return side(t, files, "main.tf", strings.Replace(files["main.tf"], from, to, 1))
+	}
+	base := side(t, files)
+	for name, tt := range map[string]struct {
+		head Side
+		want bool
+	}{
+		"nothing":                            {side(t, files), false},
+		"a local that a block reads":         {change(`r = "us"`, `r = "eu"`), true},
+		"a local that no block reads":        {change("n = 1\n}", "n = 2\n}"), false},
+		"the resource that a block reads":    {change("{ n = 1 }", "{ n = 2 }"), false},
+		"what is told beside what is not":    {change("s = 1", "s = 2"), true},
+		"a block that is gone":               {change("provider \"t\" { region = local.r }", ""), true},
+		"a module that is new, with a block": {side(t, files, "m/m.tf", "provider \"t\" { region = \"x\" }\n"), false},
+	} {
+		if got := SettingsDiffer(base, tt.head, false); got != tt.want {
+			t.Errorf("%s: %t", name, got)
+		}
+		if got := exclusive(Input{BaseConfig: base.Config, HeadConfig: tt.head.Config, Resettled: tt.want}); (got != "") != tt.want {
+			t.Errorf("%s: exclusive for %q", name, got)
+		}
+	}
+}
+
 // What counts as other settings of a provider, and what cannot be told.
 func TestSettings(t *testing.T) {
 	const (

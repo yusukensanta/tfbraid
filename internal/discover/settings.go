@@ -3,6 +3,7 @@ package discover
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -63,6 +64,31 @@ func (s Side) Settings(p Provider, tofu bool) (told map[string]string, all bool)
 		r.add(p.Module, "provider", blocks[0])
 	}
 	return r.told, r.all
+}
+
+// SettingsDiffer reports whether two sides are known to give a provider other
+// settings, whether or not a resource uses it: the block of any provider, in a
+// module that both have, or something that the block reads. What cannot be told
+// does not count (DESIGN.md 13.1, "Another provider").
+func SettingsDiffer(base, head Side, tofu bool) bool {
+	for path, module := range base.Config {
+		after := head.Config[path]
+		if after == nil {
+			continue
+		}
+		for ref := range union(module.Settings, after.Settings) {
+			local, alias, _ := strings.Cut(ref, ".")
+			for _, source := range []string{module.source(local, tofu), after.source(local, tofu)} {
+				p := Provider{Module: path, Source: source, Alias: alias}
+				was, _ := base.Settings(p, tofu)
+				is, _ := head.Settings(p, tofu)
+				if !maps.Equal(was, is) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // settings notes what a provider block says. The alias names the block, and a

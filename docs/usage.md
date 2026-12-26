@@ -1479,12 +1479,22 @@ the last resource of a provider. What to know:
 - **Other settings of a provider**, such as another region or role in its block:
   tfbraid reads every resource with them. Where an object is not found, the plan
   creates another, with the note `DRIFT_IN_RANGE` and the class `lossy`, and the
-  old object stays and is in no state any more: to keep it, do not apply. If the
-  region comes from a local or a variable and only that is changed, the plan
-  shows the resources that the change alters otherwise and no others: look
-  yourself at what else uses the provider, before `tfbraid reconcile` or a later
-  `recover` takes out of the state what the new settings do not find
-  ([#152](https://github.com/yusukensanta/tfbraid/issues/152)). A rollback that
+  old object stays and is in no state any more: to keep it, do not apply. The same
+  holds where only a local, a variable, or an argument of a module is changed that
+  the block reads.
+  - Such a change takes the whole state, so it waits for every other change, and
+    they for it. tfbraid does not know which argument is a place: a local that only
+    `default_tags` reads counts, too. To change tags without that, put them at the
+    resources, or into a local that no `provider` block reads.
+  - Where the provider gets a value from a resource, a data source, or `-var`,
+    tfbraid cannot compare it. The plan then shows the resources that the change
+    alters otherwise and no others: look yourself at what else uses the provider.
+  - Apply it before the merge. Merged without an apply, nothing has looked for the
+    resources with the new settings, and `tfbraid reconcile` or a later `recover`
+    takes out of the state what they do not find
+    ([#152](https://github.com/yusukensanta/tfbraid/issues/152)).
+
+  A rollback that
   does not find what the pull request created leaves it and names it in
   `NOT_RESTORED`: destroy it yourself. If it finds something else in the old place
   than the state has, it stops with `NOT_REVERSIBLE`, for that may be another object
@@ -1584,10 +1594,9 @@ What is in no file of the repository, tfbraid cannot compare. Run recover with t
 credentials, the region, the variables, and the inputs that the apply had: with
 those of another account it finds nothing and takes the entries out. Nor does it
 see settings that the base branch had changed before the pull request, where the
-state still has a resource from before that. If a local or a variable that the
-provider reads was changed lately, also by a pull request that was applied and
-landed, look for the objects under the old settings before you recover
-([#152](https://github.com/yusukensanta/tfbraid/issues/152)).
+state still has a resource from before that. If the settings of a provider were
+changed lately by a pull request that was merged without an apply, look for the
+objects under the old settings before you recover.
 
 A recover that could not plan the change again, or whose import failed, says
 so without the words of the engine: those are in the log of the run.

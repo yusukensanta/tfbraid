@@ -1082,7 +1082,8 @@ not seen if neither names a file of the other.
 
 **Whole-state changes.** These get the exclusive key `*`:
 `moved` blocks (while one is pending, unrelated targeted plans fail **[A9]**),
-provider configuration or version changes, lock file changes, and
+provider configuration or version changes, a change of what a provider block
+reads ("Another provider", below), lock file changes, and
 engine version changes. `removed` and `import` blocks are ordinary writes. The
 same holds for what is not analysed: a changed `terraform` block, a block type
 that tfbraid does not know, such as `action`, and configuration in JSON syntax.
@@ -1210,7 +1211,11 @@ region or account, where the object need not be. So tfbraid looks itself.
 - *Other settings of the same provider*, such as another region in its block, are
   not another provider, and the state does not name them. A change of a
   `provider` block holds the whole state and reads every resource with the new
-  settings. Where they do not find an object, the plan creates it, as that of the
+  settings. So does a change of anything that a block reads: a local, a variable
+  and its value in a file, the argument of a module call, the output of a module,
+  a file. The settings of base and head are compared for the block of every
+  provider in every module that both have, whether or not a resource uses it, as
+  for the block itself. Where they do not find an object, the plan creates it, as that of the
   engine alone would, and the old object stays where it is, in no state. So the
   settings of base and head are compared (13.7, "The settings of the provider"),
   and where they differ, the note `DRIFT_IN_RANGE` says so in words of its own,
@@ -1225,12 +1230,19 @@ region or account, where the object need not be. So tfbraid looks itself.
     refused: whoever approves the plan sees both.
   - An object that the change drops as well, and that the new settings do not
     find, is not destroyed. The state keeps its entry, and the note names it.
-  - Limit: where only something differs that the block reads, such as a local,
-    the block itself does not. The change then does not hold the whole state, and
-    nothing is read but what it changes otherwise. A resource that it does not
-    change keeps its entry and is named nowhere. When the change is merged,
-    reconcile reads that resource with the new settings, and takes an entry out
-    whose object they do not find (13.9).
+  - The cost: which argument says where a provider looks is not known, so a local
+    that only `default_tags` reads counts like one that `region` reads, and such a
+    change waits for every other one and the other way round. A local that no
+    provider block reads costs nothing.
+  - Limit: what the configurations do not say does not count (13.7, "What cannot be
+    told"). A provider can get its endpoint or role from a resource, a data source,
+    or `-var`. If each change of such a configuration took the whole state, many
+    would wait for nothing. So the change holds what it changes otherwise, and where
+    the value turns out to be another one, only that is read with it. What is told
+    beside such a value is compared all the same.
+  - Limit: a change that is merged and was not applied. The plan of its pull request
+    is made without reading the objects then, shows nothing, and ends `ok`
+    ("A head that the base has already", above).
 
 ### 13.2 Transaction model
 
@@ -4383,14 +4395,11 @@ branch as it is.
     taken to have had the inputs that the registry has. One that had others is not
     told apart.
   - A difference that is not of the transaction is not seen: settings that the
-    base branch had already at its base commit. That needs no mistake. A change of
-    a local that the block reads can be applied and landed without a word about a
-    resource that uses the provider (13.1, "Other settings of the same provider"),
-    and the entry is then from before the settings of the base. If a later change
-    of that resource dies, recover does not find the object and takes the entry
-    out. The same follows from a merge without an apply. That such a change goes
-    unseen is the cause
-    ([#152](https://github.com/yusukensanta/tfbraid/issues/152)).
+    base branch had already at its base commit, as after a merge without an apply, or
+    after a change of a value that no configuration says (13.1, "Other settings of the
+    same provider"). The entry is then from before the settings of the base. If a
+    later change of that resource dies, recover does not find the object and takes the
+    entry out.
 
 **The last attempt.** The journal of a retried transaction has the events of
 every attempt, and only the last attempt is the one that died. Recover reads

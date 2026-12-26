@@ -26,10 +26,17 @@ import (
 // settingsOn returns what one side says about the settings of a provider that
 // a state names.
 func settingsOn(s discover.Side, made state.Provider, tofu bool) (told map[string]string, all bool) {
-	files, vars, known := engine.VarFiles(os.Environ())
-	s.VarFiles, s.GivenVars, s.UnreadVars = files, vars, !known
+	s = withValues(s)
 	source := inRegistry(made.Source, tofu, func(name string) bool { return s.Config.Requires(name, tofu) })
 	return s.Settings(discover.Provider{Module: made.Module, Source: source, Alias: made.Alias}, tofu)
+}
+
+// withValues returns the side with the values that the environment names to the
+// engine.
+func withValues(s discover.Side) discover.Side {
+	files, vars, known := engine.VarFiles(os.Environ())
+	s.VarFiles, s.GivenVars, s.UnreadVars = files, vars, !known
+	return s
 }
 
 // sameSettings reports whether two configurations are known to give a provider

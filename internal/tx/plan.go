@@ -645,6 +645,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 		return len(without) > 0, err
 	}
+	side := func(s *side, cfg discover.Config) discover.Side {
+		return discover.Side{Config: cfg, Checkout: s.checkout, Root: rootDir}
+	}
+	in.Resettled = !sides[0].missing &&
+		discover.SettingsDiffer(withValues(side(sides[0], in.BaseConfig)), withValues(side(sides[1], in.HeadConfig)), tofu)
 	delta, err := discover.Diff(in)
 	if err != nil {
 		return p, err
@@ -692,9 +697,6 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 
 	var resettled []string // what was read with other settings of its provider
 	if !sides[0].missing {
-		side := func(s *side, cfg discover.Config) discover.Side {
-			return discover.Side{Config: cfg, Checkout: s.checkout, Root: rootDir}
-		}
 		if resettled, err = withOtherSettings(&found, side(sides[0], in.BaseConfig), side(sides[1], in.HeadConfig), state, read, tofu, command == "rollback"); err != nil {
 			return p, err
 		}
