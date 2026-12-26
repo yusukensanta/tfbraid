@@ -337,9 +337,16 @@ func (f *applyFixture) interrupted(p plugin, how string, times int) (output stri
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
 	f.t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
-	for start := time.Now(); !begun(); time.Sleep(20 * time.Millisecond) {
+	for start := time.Now(); !begun(); {
+		select {
+		case err := <-ended:
+			f.t.Fatalf("the apply ended before the creation: %v\n%s", err, out.String())
+		case <-time.After(20 * time.Millisecond):
+		}
 		if time.Since(start) > 30*time.Second {
-			f.t.Fatal("the apply never got to the creation")
+			syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-ended
+			f.t.Fatalf("the apply never got to the creation:\n%s", out.String())
 		}
 	}
 	time.Sleep(300 * time.Millisecond) // the engine waits for the provider
