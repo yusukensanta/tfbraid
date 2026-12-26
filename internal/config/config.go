@@ -35,7 +35,7 @@ type File struct {
 	Engine              string // "terraform", "tofu", or Auto
 	Coordinator         string // as -coordinator takes it, or Auto
 	ApplyOn             string // "pr"
-	Mode                string // "aggressive"
+	Mode                string // "aggressive" or "strict"
 	Proxy               string // "off"
 	AllowUntestedEngine bool
 	// Inputs are files and directories that git does not track and every plan
@@ -128,7 +128,10 @@ func (f *File) set(name string, value *yaml.Node, seen map[string]bool) error {
 	case "apply_on":
 		return built(name, v, "pr", "merge")
 	case "mode":
-		return built(name, v, "aggressive", "strict")
+		if err := oneOf(name, v, "aggressive", "strict"); err != nil {
+			return err
+		}
+		f.Mode = v
 	case "proxy":
 		return built(name, v, "off", "observe", "enforce")
 	case "allow_untested_engine":
@@ -302,6 +305,9 @@ type Settings struct {
 	// backend of the root module: see Derive.
 	Coordinator         string
 	AllowUntestedEngine bool
+	// Strict is "mode: strict" of the file. There is no option and no variable
+	// for it: a job must not choose how careful it is.
+	Strict bool
 	// Inputs are those of the file, then those of the option.
 	Inputs []string
 	// KeepState is the directory for the state that a backend refused, or ""
@@ -328,6 +334,7 @@ func Resolve(f File, opt Options, root string, getenv func(string) string) Setti
 		Engine:              cmp.Or(opt.Engine, getenv("TFBRAID_ENGINE"), f.Engine),
 		Coordinator:         cmp.Or(opt.Coordinator, getenv("TFBRAID_COORDINATOR"), f.Coordinator),
 		AllowUntestedEngine: f.AllowUntestedEngine,
+		Strict:              f.Mode == "strict",
 		Inputs:              slices.Concat(f.Inputs, opt.Inputs),
 		LeaveLFS:            f.LeaveLFS,
 	}

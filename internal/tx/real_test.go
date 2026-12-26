@@ -288,6 +288,9 @@ rules:
 	f.branch("update", data("balancer", `input = "b1"`))
 	f.branch("listener", data("listener", "input = terraform_data.balancer.id"))
 
+	// No rule is for load_balancer itself, so each write claims that type, too,
+	// under the one name.
+	const kind = "c real:terraform/load_balancer/*"
 	plans := map[string]report.Report{}
 	for _, name := range []string{"create", "update", "listener"} {
 		plans[name] = f.plan(name, nil)
@@ -297,16 +300,16 @@ rules:
 	}
 	// A create makes a new object: it needs no key for an ID that nobody can
 	// name yet, and so it does not take the whole state.
-	if p := plans["create"]; has(p, "w", "*") || !slices.Equal(realKeys(p), []string{"c real:terraform/load_balancer/s0"}) {
+	if p := plans["create"]; has(p, "w", "*") || !slices.Equal(realKeys(p), []string{kind, "c real:terraform/load_balancer/s0"}) {
 		t.Errorf("a create of the second type: %+v", p.Footprint)
 	}
 	// The object is claimed under the one type, and under no other.
 	got := realKeys(plans["update"])
 	slices.Sort(got)
-	if want := []string{"c real:terraform/load_balancer/b0", "c real:terraform/load_balancer/b1", "w " + balancer}; !slices.Equal(got, want) {
+	if want := []string{kind, "c real:terraform/load_balancer/b0", "c real:terraform/load_balancer/b1", "w " + balancer}; !slices.Equal(got, want) {
 		t.Errorf("an update of the second type: %q, want %q", got, want)
 	}
-	if got := realKeys(plans["listener"]); !slices.Equal(got, []string{"c " + balancer}) {
+	if got := realKeys(plans["listener"]); !slices.Equal(got, []string{kind, "c " + balancer}) {
 		t.Errorf("a listener: %q", got)
 	}
 	for pair, want := range map[string]string{

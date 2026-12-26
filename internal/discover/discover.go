@@ -777,6 +777,9 @@ func realKeys(in Input, w *walker, writes []Write, claims claimSet) (string, []U
 		for _, c := range found {
 			claims.add(c)
 		}
+		if c, ok := in.Policy.TypeKey(change); ok {
+			claims.add(c) // once for the type, whatever the number of its writes
+		}
 	}
 	if len(whole) == 0 {
 		return "", nil

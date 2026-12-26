@@ -57,6 +57,8 @@ type ReconcileOptions struct {
 	Registry registry.Options
 	Now      func() time.Time
 	Log      io.Writer
+	// Strict is PlanOptions.Strict.
+	Strict bool
 
 	// fake is for tests. The built-in resources, which are all that the tests
 	// have, are no real objects: nothing can differ from their state.
@@ -496,25 +498,26 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		rep.Result = repair.Result
 	}
 	rep.Reconciliation = summary
-	if opt.DryRun {
-		return rep, nil
-	}
-
 	v := coord.Verification{
 		Seq: seq, Serial: header.Serial, CommitSHA: rep.BaseSHA, At: rep.GeneratedAt,
 		Checked: summary.Checked, Drifted: summary.Drifted, Repaired: summary.Repaired,
 		ConfigDifferences: summary.ConfigDifferences, Skipped: summary.Skipped,
 	}
-	for _, cause := range causes {
-		switch cause.Kind {
-		case "transaction":
+	atFault := opt.atFault(ctx, repo, rep.BaseSHA, causes, drifted, candidates)
+	for a, cause := range causes {
+		switch {
+		case cause.Kind == "transaction" && atFault[a]:
 			v.ByTransaction++
 			v.Transactions = union(v.Transactions, []string{cause.Tx})
-		case "outside":
+		case cause.Kind == "outside":
 			v.ByOutside++
 		default:
 			v.ByUnknown++
 		}
+	}
+	if opt.DryRun {
+		err = opt.judge(ctx, &rep, plan.now(), verified, v)
+		return rep, err
 	}
 	if summary.Recorded, err = recordVerification(ctx, c, v); err != nil {
 		return rep, fmt.Errorf("record the verification: %w", err)
@@ -522,7 +525,8 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	if !summary.Recorded {
 		logf("position %d of the log was verified before; this run is not recorded", seq)
 	}
-	return rep, nil
+	err = opt.judge(ctx, &rep, plan.now(), verified, v)
+	return rep, err
 }
 
 func notSupported(rep report.Report, message string) report.Report {
@@ -603,7 +607,7 @@ func (opt ReconcileOptions) settleOutputs(ctx context.Context, plan PlanOptions,
 func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresses []string) (report.Report, error) {
 	plan := PlanOptions{
 		Dir: opt.Dir, Base: base, Head: base, Engine: opt.Engine, Inputs: opt.Inputs, Coordinator: opt.Coordinator,
-		LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log, repair: addresses,
+		LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log, Strict: opt.Strict, repair: addresses,
 	}
 	plan.logf("planning the base branch for %d resources that are not as it wants them", len(addresses))
 	rep, err := Apply(ctx, ApplyOptions{

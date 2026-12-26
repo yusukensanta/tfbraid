@@ -150,9 +150,10 @@ func TestFootprintRealKeys(t *testing.T) {
 			t.Errorf("%q, want %q", got, want)
 		}
 	})
-	t.Run("without a policy a write claims itself only", func(t *testing.T) {
+	t.Run("without a rule a write claims itself, and its type once", func(t *testing.T) {
 		update := change("t.rule", values(attrs{"id": "r-1", "input": "g-1"}), values(attrs{"id": "r-1", "input": "g-2"}))
-		if got := realClaims(t, realInput(t, "", group, update)); !slices.Equal(got, []string{"w real:test/t/r-1"}) {
+		another := change("t.other", values(attrs{"id": "r-2", "input": "g-1"}), values(attrs{"id": "r-2", "input": "g-2"}))
+		if got := realClaims(t, realInput(t, "", group, update, another)); !slices.Equal(got, []string{"c real:test/t/*", "w real:test/t/r-1", "w real:test/t/r-2"}) {
 			t.Errorf("%q", got)
 		}
 	})

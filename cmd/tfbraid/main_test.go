@@ -664,14 +664,14 @@ echo 'checks: none' > .tfbraid/config.yaml`)
 	})
 	t.Run("the file of the base is refused", func(t *testing.T) {
 		f := setup(t)
-		gitScript(t, f.repo, `git checkout -q -f main && git checkout -q -b strict
-printf 'mode: strict\n' > .tfbraid/config.yaml && git commit -q -a -m strict && git checkout -q pr`)
+		gitScript(t, f.repo, `git checkout -q -f main && git checkout -q -b merging
+printf 'apply_on: merge\n' > .tfbraid/config.yaml && git commit -q -a -m merging && git checkout -q pr`)
 		for _, args := range [][]string{
-			{"plan", "-dir", f.repo, "-base", "strict"},
-			{"apply", "-dir", f.repo, "-base", "strict", "-auto-approve"},
+			{"plan", "-dir", f.repo, "-base", "merging"},
+			{"apply", "-dir", f.repo, "-base", "merging", "-auto-approve"},
 		} {
 			got := tfbraid(t, exitError, args...)
-			if !strings.Contains(got, `.tfbraid/config.yaml at strict: line 1: mode: "strict" is not built yet`) {
+			if !strings.Contains(got, `.tfbraid/config.yaml at merging: line 1: apply_on: "merge" is not built yet`) {
 				t.Errorf("%s: %s", args[0], got)
 			}
 		}

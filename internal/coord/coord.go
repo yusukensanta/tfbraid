@@ -156,12 +156,15 @@ type Verification struct {
 	ConfigDifferences int `json:"config_differences"`
 	Skipped           int `json:"skipped"`
 	// The instances with a difference of either kind, by what it was put down
-	// to: a transaction, a change from outside, or nothing that can be told.
+	// to: a transaction that is at fault, a change from outside, or nothing
+	// that can be told. A transaction that only touched an address last, and
+	// whose change the base branch has, is not at fault for a configuration
+	// that differs there: that counts among ByUnknown (DESIGN.md 13.9).
 	ByTransaction int `json:"by_transaction"`
 	ByOutside     int `json:"by_outside"`
 	ByUnknown     int `json:"by_unknown"`
-	// Transactions are the IDs of the transactions that differences were put
-	// down to, sorted and once each. No address is recorded with them.
+	// Transactions are the IDs of the transactions that ByTransaction is
+	// about, sorted and once each. No address is recorded with them.
 	Transactions []string  `json:"transactions,omitempty"`
 	At           time.Time `json:"at"`
 }

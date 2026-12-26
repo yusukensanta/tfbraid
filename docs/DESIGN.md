@@ -16,8 +16,8 @@ This document describes the design, and not all of it is built. As of December
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
 | Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. Tested with the built-in resource only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. Not built: dependents by real object, undoing side effects, the action |
-| Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`. Not built: opening a repair pull request, strict mode |
-| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, and `allow_untested_engine`, read from the base commit. `apply_on: merge`, strict mode, and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus |
+| Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`. Strict mode is built: `reconcile` switches it on when the drift repair rate passes the threshold, and a person switches it off with `tfbraid mode aggressive`. Not built: opening a repair pull request |
+| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, `mode`, and `allow_untested_engine`, read from the base commit. `apply_on: merge` and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus |
 | Log tables `tx_writes`, `tx_api_calls`, `verifications`, `attempts` | 13.3 | Both coordinators store all but `tx_api_calls`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`, with what the drift repair rate is computed from. Every apply and rollback leaves one row in `attempts` when it ends (SQLite schema version 5). `tx_api_calls` needs the proxy. Transactions leave the registry a day after they end, and the history keeps them |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
@@ -1150,6 +1150,32 @@ instance write conflicts with one only if the write changes that attribute or
 leaves it unknown until apply. Two writes to one instance always conflict, even on
 different attributes, because many provider updates send the whole object.
 
+**Strict mode** (13.9 says when it is on) reserves `c` as `w`. The step that
+grants a reservation does it, inside the compare-and-swap: it reads the stored
+mode from the registry that it decides on, and is told whether the file of the
+base branch asks for strict mode. The claim is stored as `w`.
+- One strict side is enough, because `w` conflicts with `c`. So two commands
+  that see another mode at one moment, for the file or for a switch in
+  between, are safe in either order. Two transactions that both reserved `c`
+  before a switch go on together, as they were allowed to.
+- What was reserved in strict mode stays `w` until it lands, also after a
+  switch back.
+- A key that a transaction holds as `c` stays `c` when it reserves that key
+  again, for a retry of a PARTIAL transaction, and when a rollback takes the
+  reservation over (13.8). Two transactions that hold one key together from
+  before the switch, and both failed part way, would otherwise each ask for a
+  `w` that the other one's `c` refuses, and neither could finish. A key that is
+  new to the transaction becomes `w`. A rollback of a transaction that has
+  landed takes nothing over, holds nothing while it waits, and gets `w`.
+  Recover reserves nothing, so no mode stands in its way.
+- That does not help two PARTIAL transactions from before the switch which were
+  both amended since, each to touch what the other holds as `c`. Aggressive mode
+  grants both; in strict mode each waits for the other. The rule stays, since
+  the key is new to each. A person ends it: roll one of the two back, take
+  what is new out of one, or switch back.
+- The footprint of a report has the modes that the change needs, so `c`; the
+  keys of a conflict and `tfbraid show` have what is reserved.
+
 **Reserve, then apply.** Reservation registers the entire footprint in one
 compare-and-swap, checking it against:
 1. active reservations, and
@@ -1256,9 +1282,22 @@ holds is never taken out.
   supported"). A registry in which no landing has recorded a commit stays at
   version 1 or 2, and older versions go on with it: a landing by an older
   version records nothing, and nothing is lost by it. Version 3 says nothing
-  about forgetting; `floor` does. This version reads 1, 2, and 3. The fields
+  about forgetting; `floor` does. The fields
   are in the registry value only: no table of the SQLite log has them, and its
   schema version is not changed by them.
+- **Version 4.** The stored mode (`mode_changes`, 13.9) is a field of the
+  registry value that tfbraid up to v0.2.8 does not know. Such a version would
+  drop it with its next swap, and would reserve as if there were no strict
+  mode. So the swap that first switches to strict mode raises the version to
+  4, and those versions refuse the registry from then on ("registry format 4
+  is not supported"). A registry that never switched stays at its version. A
+  switch back does not lower it: the record of who switched and where the
+  count begins must survive. Version 4 and a record of a switch go together,
+  in one value and one swap; a registry with one and without the other was not
+  written by tfbraid, and nothing is reserved in it. The trick of the field
+  `index` (13.6), which an older version takes back by leaving it out, does
+  not work here: a missing `index` means the slow and safe way, and a missing
+  mode would mean the unsafe one. This version reads 1 to 4.
 
 **Approval.** An approval is of a plan and of the commit that the plan was
 made of. It binds to the plan digest, a SHA-256 over five things:
@@ -1886,6 +1925,26 @@ read from the base branch, never from the PR it would affect. The rules for AWS
 are written and listed, type by type, in [policy-aws.md](policy-aws.md); there
 are none for GCP and Azure yet.
 
+**A type without a rule.** The last row of the table says what is known of such
+a type: nothing but the object itself. So every write of it also claims the
+type as a whole, with the key `real:<scope>/<type>/*` in mode `c`: one claim for
+the type, however many instances the transaction writes. In aggressive mode it
+is in nobody's way. In strict mode it is reserved as `w` like every `c` (13.2),
+and changes to resources of the type run one at a time.
+- A type has no rule if neither the built-in rules nor those of the repository
+  name it with `type`. A type whose `same_as` names one without a rule claims
+  that one. A rule with nothing but `type` is a rule: whoever writes it says
+  that the objects of the type touch nothing else. It also lets reports show the
+  IDs of the type (13.5).
+- The claim is made in aggressive mode too, because what is reserved then must
+  be met by a transaction that comes after a switch, and a create has no other
+  key on a real object.
+- The key has the form of the key of an object with the ID `*`. If there were
+  such an object, it would block more and not less.
+- Not covered: a transaction that tfbraid v0.2.8 or older reserved, and that
+  still holds at the switch, lacks the claim. Its addresses and the IDs of its
+  objects protect it as before.
+
 **The opaque domain** does not come from the policy file but from the
 configuration. Its key is `real:opaque`, in mode `w`. No real object can have
 this key, because the key of a real object has slashes. Nobody can tell from a
@@ -2098,7 +2157,8 @@ report of that coordinator, so that a conflict can be matched. Where there is
 no key, as without a coordinator or with a role that may not create one, it
 reads `real:<scope>/<type>/(withheld)`. Keys of other forms hold no value and
 are written as they are: an `addr:` key has an address, with the instance keys
-that every report has, a `cfg:` key names a symbol or a file. A reason of a
+that every report has, a `cfg:` key names a symbol or a file. The key of a type
+without a rule, `real:<scope>/<type>/*`, has no ID in it either. A reason of a
 claim has addresses and names of attributes. One function does it
 (`verify.Shown`), called where the keys get into a report. A repository that
 wants the IDs of a further type in reports names the type in
@@ -2462,8 +2522,8 @@ layout gets a version of its own is decided with the format freeze for 1.0:
 of another pull request. The history of both stores has those of the last
 reservation, as the registry does.
 
-**Commands that only read.** `plan`, `status`, `export`, `show`,
-`reconcile -dry-run`, and `recover -show` reserve nothing and record nothing. The same rules hold for
+**Commands that only read.** `plan`, `status`, `export`, `show`, `mode` without
+a mode to switch to, `reconcile -dry-run`, and `recover -show` reserve nothing and record nothing. The same rules hold for
 both stores:
 - *Nothing is written* to the coordinator, with one exception. A SQLite log is
   opened read-only: no file and no directory is made, no journal appears beside
@@ -2499,7 +2559,7 @@ both stores:
   records nothing, such as `recover -forget-base` at a new place, leaves such
   a file as well.
   Either nothing happened yet, or it is not the place that was meant. `status`,
-  `export`, `show`, and `recover -show` end with exit code 1 and an error that names
+  `export`, `show`, `mode`, and `recover -show` end with exit code 1 and an error that names
   the place: an empty list, or rates of nothing, would tell a job that watches
   them that nothing happened, for ever. `plan` and `reconcile -dry-run` have an
   answer without a log and go on, with one line on standard error, each time.
@@ -2514,7 +2574,8 @@ both stores:
   has, which one this tfbraid writes, and what can go on: a command of this
   version that writes, which migrates the log, or the version that wrote it.
   `status` and `plan` read every supported schema. `export` and `show` need version 5
-  (attempts), `reconcile -dry-run` version 4 (the counts of a verification),
+  (attempts), `reconcile -dry-run`
+  and `mode` version 4 (the counts of a verification),
   and `recover -show` version 3 (the action of an event). A log of a newer
   schema is refused by every command.
 - *A process that was stopped in the middle of a write* to a SQLite log leaves
@@ -5021,7 +5082,7 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    those not in the state as they really are and those repaired, the
    configuration differences as found, before any `-apply`, the instances
    skipped, the differences by cause, and the IDs of the transactions that
-   differences were put down to. A run that found nothing records, too. The
+   are at fault for one (below, "At fault"). A run that found nothing records, too. The
    report has the counts, and how many configuration differences `-apply`
    repaired. Instances of representation only are among those compared and in
    no other number of the record; the report has how many there were.
@@ -5114,9 +5175,64 @@ Metrics, all computed from the log:
 These are starting values to be revised with trial data, not measured results.
 This sets the threshold ADR 0002 left open: if the drift repair rate is 1% or
 more over the last 28 days with at least 100 landed transactions, tfbraid
-switches to `mode: strict` and reports it. Strict mode makes `c` behave as `w`
-and unknown types exclusive per type. A person switches it back. None of
-that is built: `tfbraid export` prints the rates and judges nothing.
+switches to strict mode and reports it. Strict mode makes `c` behave as `w`
+and unknown types exclusive per type (13.2, 13.4). A person switches it back.
+`tfbraid export` prints the rates and judges nothing.
+
+**Strict mode** is on if the coordinator or the file of the base branch
+(`mode: strict`, 13.11) says so. `mode: aggressive` in the file does not lift
+what is stored: a merge would then undo a switch without a word about it.
+- *Where it is stored.* In the registry value, as the list of the last 20
+  switches (`mode_changes`): to which mode, when, at which log position, by
+  whom, and why, which is the numbers for a switch to strict and the words of a
+  person for one back. The newest entry is the mode, and none means aggressive.
+  The registry format is 4 from the first switch on (13.2). A value that is no
+  mode is an error of every command that reserves or reports the mode, and
+  never taken for aggressive.
+- *Who switches.* `reconcile`, as the last step of a run that is no dry run,
+  after what it repaired is done and its verification is recorded: only a
+  verification names a new cause. It also asks when the position was verified
+  before, because the window moves on. A run that ends early asks nothing. The
+  rate is that of the export, over transactions of kind `change`, and is
+  compared in whole numbers. The swap is made only if nobody has switched
+  since the registry was read. The run that switches has the finding
+  `STRICT_MODE` and the result `needs_attention` (exit code 4), unless it has
+  another result already, so that a scheduled job shows it; later runs have a
+  note. `-dry-run` says that a run would switch.
+- *What it costs.* Nothing where strict mode is stored already, or where the
+  log has fewer than 100 positions in the time that counts, since each landing
+  takes one: the history is not read then, but for one more reading of the
+  registry. Otherwise the transactions of the window are read. In object
+  storage that is one request for each that the registry has forgotten, 16 at
+  a time, one for each 1,000 names of the index, and two for the registry:
+  about 100 requests at 100 landings in 28 days and about 1,000 at 1,000, for
+  each run. Rollbacks, repairs, and transactions that were given up count like
+  landings here.
+- *What the history has lost* is in neither number: a log position without a
+  transaction (13.2) and a record that cannot be decoded say nothing about how
+  a change ended. The record says how many positions are missing. So history
+  that was deleted can hold a switch back. If it counted as landed, a few
+  changes after a long pause would pass for 100. If the store cannot be read at
+  all, the run ends with an error, with its own work done and recorded, and the
+  next one asks again.
+- *Switching back.* `tfbraid mode aggressive -actor human:<name> -reason <why>` is for a person who
+  has looked at the transactions that the record names. The reason is one line
+  of at most 200 printable characters. An actor of another kind than `human`
+  is refused; that is a statement and no proof, and what protects the mode is
+  who may write the coordinator (13.10). Where the stored mode is aggressive
+  already, nothing is written.
+- *The count starts anew* at the position of the switch back: only transactions
+  that released after it count, in both numbers. So the old causes, which the
+  person has seen, do not switch it on again. The price is that nothing
+  switches it on before 100 more changes have landed. `tfbraid mode` shows
+  the numbers since then, and `mode: strict` in the file is the way to stay
+  strict.
+- *Records of older versions.* A verification that tfbraid up to v0.2.8 made
+  names every transaction that came last at a difference, also one that was not
+  at fault (below), and nothing in it tells the two apart. So in the first 28
+  days after an upgrade such records count as they are.
+- *Not judged:* whether strict mode helps. What two transactions do to one
+  object that no rule relates shows as `outside` (below) and is in no rate.
 
 `tfbraid export` (13.11) computes the rates over a window of time, by default the
 last 28 days, from the attempts, the transactions, and the verifications of 13.3.
@@ -5132,19 +5248,46 @@ refused for its digest. Exactly:
   request or a change from outside, so its number is also given on its own,
   among the outcomes.
 - **Drift repair rate:** transactions that landed in the window and that a
-  verification names as the cause of a difference / transactions that landed in
-  the window. The verification may be of any time, and the transaction may have
+  verification names as at fault for a difference (below) / transactions that
+  landed in the window. The verification may be of any time, and the transaction may have
   begun before the window. Every transaction that ended LANDED counts, also one
   that ended after a partial apply or was taken over by a rollback. A
   difference of representation only has no cause (step 6), so no transaction is
   named for it: a resource that reads back as an empty collection where its
   creation left null does not count against the transaction that created it.
 
+**At fault** is less than the likely cause of step 6. The report names the
+transaction that came last at an address. That is no fault of its own where its
+pull request was merged, and another one was merged on top of it and never
+applied: the object is as the transaction left it, and the configuration has
+moved on. For the record of step 7, and so for the rate and for strict mode, a
+transaction that a difference is put down to is at fault only where the log has
+a write of its own at the address: one that read the address, or whose
+footprint merely contains it, as with the whole state, changed nothing there.
+With such a write it is at fault if
+- the state was not as the real object is (`STATE_DRIFT`), unless the write was
+  never started; or
+- the configuration differs, and the log has its write at the address as
+  failed, not started, or in doubt, as after `land -unfinished`; or
+- the configuration differs, and the commit that was compared certainly never
+  had the change that was applied, as after `land -unmerged`. Git is asked the
+  way a landing asks (13.7, "The merge"), about the history of the base branch
+  since the apply. That is asked once for each such transaction, and costs a
+  merge in memory for each commit since its apply, up to 500.
+
+Where git cannot tell, as in a shallow clone or where the applied commit is
+gone after a squash, the transaction is not at fault: a switch for no reason
+costs more than a late one. What that costs: a change that was landed with
+`-unmerged` and whose commit the clone lacks is not counted, and neither is a
+change that was merged and whose resource never becomes what the configuration
+says. A difference whose transaction is not at fault counts in the record among
+those with an unknown cause. The report goes on naming the transaction.
+
 The three are over transactions of kind `change`. The export has the same
 numbers for `rollback` and `repair` apart; the landed repairs include those that
 only brought the state up to date, which cannot cause a difference. A rate
 comes with its numerator and denominator, and there is none, neither 0 nor 1,
-if the denominator is 0. The window begins after its first moment and includes
+if the denominator is 0. The export also says which mode there is now. The window begins after its first moment and includes
 its last, so windows that follow each other count nothing twice.
 
 Limits of the rates:
@@ -5191,6 +5334,9 @@ Limits of the rates:
 | What a job reports about a pull request whose code it ran | A plan is made by running code of the change: its providers, its `external` programs, its modules. Such code, or a process that it leaves behind, can rewrite the report and the comment file after tfbraid wrote them. So the job that speaks for the workflow runs none of that code: `command: comment` of the action takes the two files as text, never runs or sources them and passes nothing of them to a shell or to a command of the runner, reads each up to a bound, and refuses a path with a symbolic link in it, as the file or as a directory on the way, so that a link in what was downloaded cannot make it post a file of the runner. It takes the commit from the workflow (the event of the run of the plan, or the input of an apply), never from the files. It posts only a report of tfbraid for the command that the workflow names whose `head_sha` is exactly that commit, and fails, with both commits in its log, otherwise; a report without a commit is posted with a note that it names none. It writes the first paragraph of the comment itself: the commit, that everything below the line comes from a job that ran the code of that commit, and what to read before approving. The paragraph comes first, has no bracket or HTML that later text could give a meaning to, and a rule that the job writes ends it, so the files can neither remove nor alter it. Its outputs `digest` and `commit` come from a report that passed the check, and its output `report` is the report as it read it, written out again: a file that gives a key twice reads differently in another reader, and no later step is to see another commit than the one that was compared. Only a comment that the token of the job wrote is replaced (`comment-author`, by default `github-actions[bot]`): the marker of a comment is predictable, and in a comment of anyone else the paragraph of the workflow would stand where its author can edit it; the script that comments from the job of a plan follows the same rule. What remains is the approver's reading of the commit: the content of the comment below the line, a second paragraph that imitates the first included, and a provider of the change that lies in its plan, are only as true as the code of that commit lets them be. So whoever approves reads the commit that the first paragraph names, and above all whether the change adds or alters anything that runs at plan time: an `external` data source, a provider, a module. What holds without that: the digest and the commit bind what is applied to what tfbraid plans for that commit in the job of the apply, and a forged digest or commit in a comment makes that apply answer PLAN_CHANGED or apply exactly what the named commit plans to. Where one job plans and comments with a token of its own, the whole comment is from the job that ran the code; the action then reads both files once, right after tfbraid ends, which narrows the moment and does not remove it |
 | Finding out afterwards what was applied and why | Each place has what can be checked against the commit, and none has the attributes of a resource; the coordinator has the IDs of objects, which for some types are values (13.3). The log of the job has what the engine printed, which is nowhere else, and, before the engine applies anything, what an apply, a rollback, or a repair runs with: the head commit and its tree, the base commit, the digest given and the digest of the plan, the engine and its version, the providers that init selected and the modules that it downloaded; of a module source the user information of its address, its fragment, and its query are left out, but for `ref` where it has the form of a branch, a tag, or a commit. The journal of the transaction has the event `approval_checked` (13.3) for each attempt, stored before anything is applied or nothing is applied: whether a digest was approved or `-auto-approve` was given, the commits, the tree, the plan digest, and the keyed digest of what init fetched. A refusal for content of a commit names the rule and the file in the report (`cfg:file:` key: an override file, a reserved name, a link on the way to the root module or to the directory of a kept state), and the log has the detail (which block, where a link points); a head that is not the ID of a commit is said in the log as it was given, and in the report only as a rule. The comment command logs the commit that it was given and the one that the report names when it refuses. The record of a transaction is never deleted by tfbraid (13.6). `tfbraid show` prints the whole record of one transaction, or of each transaction of a pull request (13.11): what the registry or the history has of it, the journal event by event, the writes, the attempts, and the verifications that name it. It prints what is stored, but for the IDs of objects, which it withholds unless `-object-ids` asks for them, and a name of the change stays on its line as in the log; docs/usage.md, "Finding out what happened", says how to read it, and how to read the store without tfbraid. `tfbraid status -actor` and `-pr` list the transactions of one actor or pull request, and `recover` records who ran it. Left: an actor is only what a job said; a log of the job lives as long as the CI keeps it. And the limit of all of it: the job that applies writes the journal with its own credentials, and the code of the approved commit runs in that job with the same credentials, as the same user. So the journal and the log are evidence against mistakes and against a job that only plans, whose role cannot write the coordinator; they are not evidence against the approved commit itself, nor against whoever holds the role of the applies |
 | Text of a change passes for a line of tfbraid in the log | Every message of the log is written by one function (`internal/logline`). A message of tfbraid is one line that begins with `tfbraid:` or `tfbraid <command>:`. tfbraid reads all output of an engine through pipes and prints none of it as it comes: what an engine, a program that it started, or git printed reaches the log only inside an error, and every line of an error after the first is written behind a mark of its own, two spaces and a bar, which no message begins with. A name that a change chose (a file, an address, a module and its source, a provider) is an argument of a message and stays on its line: every character that is not printable is written as an escape, which covers line breaks, carriage returns, the escape sequences of a terminal, the line and paragraph separators and the next-line character of Unicode, and the controls of the direction of text; the names of files, modules, sources, and providers are quoted as well, so that it shows where they end. Left: this holds for what goes through tfbraid. Code of the change that runs in the job is a process of the same user and can write to the output of the job by itself |
+| A pull request brings strict mode about, to slow down everyone else | A plan writes neither a landing nor a verification, so a pull request that is not applied has no part in it. One that is merged and never applied has none either: the transaction before it is not at fault (13.9). One that is approved, applied, and landed can cause drift, and at 100 to 199 landings in 28 days one or two such changes are enough. What it gains is fewer changes side by side, not one check less. The record names the transactions, and a person switches back (13.9) |
+| A pull request keeps strict mode from coming, or takes it away | The stored mode is in no file: nothing that is merged lifts it. `mode` and the rules of `.tfbraid/` count from the base branch (13.11), so a change to them counts after its merge: one that is merged can take `mode: strict` out of the file, or give a type a rule and so end that its changes run one at a time. Review `.tfbraid/` like the workflows. Left: many small changes that land make the rate smaller; a pull request whose applied commit is gone from the clone is not at fault for what it left (13.9); drift that shows as `outside`, as through a second address of one object, is in no rate (13.9); and the code of an approved commit runs with the credentials of the apply, which may write the registry |
+| Who switched strict mode off is not who the record says | The name and the kind of an actor are what the command was given. The record is evidence against mistakes. Who may switch is who may write the coordinator: give that right to the role of the applies and to people who may decide this, and to no job that plans |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | A name that is not who it says | The actor of a transaction, and of a recovery, is what `-actor` or the environment of the job said. It is a record for people, and nothing is allowed or refused by it. Who may do what is decided by the roles of the store and of the backend; what was approved is in `approval_checked`. Left: tfbraid authenticates nobody |
 | Forged reservations | Coordinator prefix writable only by the apply role |
@@ -5208,6 +5354,7 @@ Limits of the rates:
 | `tfbraid status` | Active reservations and queue; with `-actor` or `-pr`, the transactions of an actor or a pull request, ended ones included |
 | `tfbraid show <tx>` | Everything that the coordinator has about one transaction, or with `-pr` about each one of a pull request |
 | `tfbraid export` | The rates of 13.9, as JSON or for Prometheus |
+| `tfbraid mode [aggressive -actor human:<name> -reason <why>]` | Whether strict mode is on, its last switches, and the numbers that the next one is decided by; or switch it off, for a person (13.9) |
 
 `tfbraid plan` plans the commit `-head` merged into `-base`, in the root module
 `-dir`, which must be initialized because the state is read through its backend.
@@ -5563,7 +5710,13 @@ note on a plan whose change holds the whole state because a rule of the
 policy names an attribute that the planned objects of its type do not have
 (13.5). No new code was added for the note: it says why the change is
 exclusive, which is what the code is about, and `blocking` tells the two
-apart. `CONFIG_DRIFT`
+apart. `STRICT_MODE` is a note on every plan, apply, rollback, and status in strict
+mode, and blocks nothing itself: the conflicts that come of it have findings of
+their own. A conflict on a type as a whole (13.4) is a `REAL_RESOURCE` with a
+finding and a message of its own, because a rule for the type ends it.
+`STRICT_MODE` with `blocking` is the run of reconcile that switched. The
+property `mode` of the report says who or what made it strict (13.9); the
+reason that a person gave is in it as data, and in no message. `CONFIG_DRIFT`
 is a difference that `reconcile` found, and a note on a rollback that is
 applied while the base branch still has the change (13.8).
 
@@ -5604,8 +5757,11 @@ lfs:
 **The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
 that tfbraid does not know is an error that names it, and so is a `version`
 other than 1: whoever wrote the field expects something of it. `apply_on:
-merge`, `mode: strict`, and `proxy: observe` or `enforce` are refused as not
-built yet, for the same reason. A link in place of the file is refused.
+merge` and `proxy: observe` or `enforce` are refused as not
+built yet, for the same reason. `mode: strict` turns strict mode on for every
+command that plans or reserves on this base commit, whatever the coordinator has stored
+(13.9); there is no option and no variable for it. tfbraid up to v0.2.8
+refuses the value. A link in place of the file is refused.
 
 **Which commit.** The file is read from a commit with git, never from the work
 tree (13.10). For `plan`, `apply`, `rollback`, and `reconcile` the commit is
@@ -5613,13 +5769,13 @@ tree (13.10). For `plan`, `apply`, `rollback`, and `reconcile` the commit is
 the pull request that makes it. `land` and `recover` read it from `-base` too
 where that is given, else from `HEAD` of the repository that `-dir` is in.
 Of `lfs.leave`, recover takes nothing from `HEAD` (13.7, "Filters").
-`status`, `export`, and `show` have no base and read `HEAD`: run them in a
+`status`, `export`, `mode`, and `show` have no base and read `HEAD`: run them in a
 checkout of the base branch, as `land` and `recover` without `-base`. In a
 checkout of a pull request they read the file of that pull request.
 A pull request that changes `coordinator` is still applied with the old one, and
 lands with the new one after its merge, where its transaction is not: land it
 with `-coordinator` and the old value. Outside a git repository there is no
-file, and `status`, `export`, and `show` also work without git.
+file, and `status`, `export`, `mode`, and `show` also work without git.
 
 **Precedence.** An option, then the environment variable (`TFBRAID_ENGINE`,
 `TFBRAID_COORDINATOR`), then the file, then the default. `auto` is a value at

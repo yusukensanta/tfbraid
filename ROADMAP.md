@@ -17,7 +17,7 @@ the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/
 |---|---|---|
 | [v0.1.0](#v010-first-release) | plan, apply, land, and recover changes in parallel; conflicts by address, symbol, and file | in v0.1.0 |
 | [v0.2.0](#v020-conflicts-on-real-resources) | rely on conflicts being found on real objects, such as two rules of one security group | built for AWS; in v0.1.0 |
-| [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0, the rates in v0.2.0; strict mode is planned |
+| [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0, the rates in v0.2.0; strict mode is built and not released |
 | [v0.4.0](#v040-rollback) | roll a transaction back | in v0.1.0 |
 | [v0.5.0](#v050-workflow-and-configuration) | configure by file, apply on merge, approve in the pull request; start faster | the config file is in v0.1.0, the faster start of the action in v0.2.0, the rest is planned |
 | [v0.6.0](#v060-more-clouds-and-coordinators) | use GCP and Azure, and a coordinator in GCS, Azure Blob, or Postgres | planned |
@@ -146,7 +146,7 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       a `moved` block, and of a module call that got `count`
 - [ ] The record of an update that was not begun, where only the list of
       dependencies changed; a rollback after a retry that did not begin
-- [ ] Strict mode when the drift repair rate passes the threshold
+- [x] Strict mode when the drift repair rate passes the threshold
       ([#23](https://github.com/yusukensanta/tfbraid/issues/23))
 - [x] Copy refreshed data source instances at commit ([#24](https://github.com/yusukensanta/tfbraid/issues/24))
 

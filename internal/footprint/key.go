@@ -16,6 +16,7 @@ import (
 //     cfg:file:templates/app.tpl             a file or directory that the configuration reads
 //     cfg:attributes["docs/img"]             the .gitattributes of a directory
 //     real:aws/aws_vpc/vpc-1                 a real object
+//     real:random/random_pet/*               a type without a rule (Type)
 //     real:opaque                            what no plan shows (Opaque)
 type Key string
 
@@ -88,6 +89,20 @@ func SplitAddress(address string) ([]string, error) {
 // can only block more.
 func Real(scope, typ, id string) Key {
 	return Key("real:" + escape(scope, "/%") + "/" + escape(typ, "/%") + "/" + escape(id, ""))
+}
+
+// Type is the key of all objects of a type for which the policy has no rule
+// (DESIGN.md 13.4). It has the form of the key of an object whose ID is an
+// asterisk, and like any such key it matches itself only: every write of such
+// a type claims it beside the objects that it knows of.
+func Type(scope, typ string) Key { return Real(scope, typ, allOfType) }
+
+const allOfType = "*"
+
+// OfType reports whether the key is one that Type returns.
+func (k Key) OfType() bool {
+	parts := strings.SplitN(string(k), "/", 3)
+	return len(parts) == 3 && strings.HasPrefix(parts[0], "real:") && parts[2] == allOfType
 }
 
 // escape percent-encodes the control characters in s and the bytes in also.

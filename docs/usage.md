@@ -4,7 +4,7 @@ tfbraid lets several pull requests apply to one Terraform or OpenTofu state at
 the same time, as long as they do not touch or depend on the same things. It
 runs the unmodified `terraform` or `tofu` binary and keeps your backend.
 
-Status: plan, apply, land, status, show, recover, reconcile, rollback, and export work.
+Status: plan, apply, land, status, show, recover, reconcile, rollback, mode, and export work.
 Tested with the built-in `terraform_data` resource on Terraform 1.6 to 1.17 and
 OpenTofu 1.6 to 1.13, and once with the AWS provider against an emulator, not
 yet with a real cloud account; rollback with the built-in resource only. Try it
@@ -324,7 +324,7 @@ coordinator would be empty in every job. Apply, land, recover, rollback, and
 reconcile refuse it there; the commands that only read (below) warn. If one job runs every tfbraid command, set
 `TFBRAID_ALLOW_LOCAL_COORDINATOR=1`.
 
-**Commands that only read.** Plan, status, export, show, `reconcile -dry-run`,
+**Commands that only read.** Plan, status, export, show, `mode` alone, `reconcile -dry-run`,
 and `recover -show` reserve nothing and record nothing, and leave the coordinator
 as it is. With S3, read access is enough. With SQLite, the file is opened
 read-only: they do not bring a file of an older tfbraid to the form of their
@@ -337,7 +337,7 @@ own version, so looking at it locks nobody out.
   `there was no log at sqlite:..., and this plan made one`. A plan that may not
   write goes on without a digest.
 - **Where nothing was ever recorded**, also where only a plan ever was,
-  `status`, `export`, `show`, and `recover -show` end with exit code 1 and name the
+  `status`, `export`, `show`, `mode`, and `recover -show` end with exit code 1 and name the
   place, instead of an empty list or rates of nothing. Plan and
   `reconcile -dry-run` go on and say it on standard error: `nothing was ever
   recorded at the coordinator ...`. If you see that where changes were applied
@@ -422,6 +422,24 @@ refuse it. Do it when `tfbraid status` lists nothing for the workspace, after
 
 The history of the workspace is lost with it: rollback, `show`, and the rates.
 
+Upgrading from v0.2.8 or older: **before a scope can switch to
+[strict mode](#strict-mode), every job that uses its coordinator should have
+this version.** Older versions do not know the mode and would not obey it. So
+the run of `tfbraid reconcile` that first switches changes the format of the
+list of transactions, by itself and at a time that nobody chose, and every
+older version then stops with "registry format 4 is not supported" (only its
+`export` from a SQLite file goes on). An apply
+of an older version that is running at that moment still changes its resources
+and the state, can no longer write to the list, and is left QUARANTINED:
+`tfbraid recover <tx>` of this version ends it. Until the first switch both
+versions work with the coordinator. After it there is no way back to an older
+version, also when strict mode is off again. An older version also refuses
+`mode: strict` in `.tfbraid/config.yaml`. If one of the first runs of reconcile
+after the upgrade switches, look at the causes that `tfbraid mode` names, with
+`tfbraid show <tx>`: if the pull request of such a transaction was merged, and
+another one was merged on top of it without an apply, that is how older versions
+counted and nothing went wrong, so switch back with `tfbraid mode aggressive`.
+
 Upgrading from v0.2.7 or older, with a coordinator in S3: this version keeps an
 index of the transactions, so that reading the history no longer lists every
 event that was ever written. The first command that reads the history and may
@@ -435,7 +453,8 @@ without it everything works, the history is read as slowly as before, and the
 log says so. If you ever put an older `registry.json` back, take the field
 `index` out of it first: it can say that the index is complete when it is not,
 and the history then lacks transactions without a word. The next command that
-reads the history and may write puts it right.
+reads the history and may write puts it right. An older `registry.json` also
+has the older mode: look at `tfbraid mode` afterwards.
 
 Upgrading from v0.2.8 or older, if you use `-keep-state`: `recover` now writes
 in the journal who ran it, and `recover -state` of an older version then refuses
@@ -481,6 +500,7 @@ allow_untested_engine: false
 inputs:                                       # what -input names, for every plan
   - terraform.tfvars
 keep_state: /mnt/encrypted/tfbraid            # what -keep-state names; not set: nothing is kept
+mode: aggressive                              # or strict
 lfs:
   leave: [docs/media, assets]                 # files of Git LFS there are not fetched
 ```
@@ -516,15 +536,18 @@ lfs:
   cannot see one that a provider opens: that plan is made from the pointer. A
   tfbraid that does not know the field yet ends every command with
   `unknown field "lfs"`, so update all jobs before you merge it.
-- `apply_on`, `mode`, and `proxy` exist with one value each (`pr`, `aggressive`,
-  `off`). Their other values are refused as not built yet.
+- `mode`: `strict` turns [strict mode](#strict-mode) on and keeps it on.
+  `aggressive`, the default, leaves it to the coordinator: it does not turn off
+  what tfbraid has switched on.
+- `apply_on` and `proxy` exist with one value each (`pr`, `off`). Their other
+  values are refused as not built yet.
 
 An unknown field or another `version` is an error.
 
 **The file counts as it is on the base branch.** Plan and apply read it from
 the commit `-base`, never from the pull request or the work tree, so a pull
 request cannot change the checks that apply to itself. A change to the file
-takes effect when it is merged. Land, status, show, recover, and export read it from
+takes effect when it is merged. Land, status, show, recover, mode, and export read it from
 `HEAD`, and reconcile from its `-base`, which is `HEAD` unless you say otherwise:
 run them in a checkout of the base branch. One consequence: a pull request that
 changes `coordinator` is applied with the old one, so land it with
@@ -854,6 +877,7 @@ provider.
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
 | 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed, or split off the addresses that the finding lists; it also names the key |
+| 3, `REAL_RESOURCE` with a key that ends in `/*` | strict mode is on, and this change and another one write resources of one type that has no rule | wait until the other has landed, or give the type a rule: see [Strict mode](#strict-mode) |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 3, `STALE_BASE`, next action `fetch` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
 | 3, `STALE_BASE`, next action `ask_human` | the base commit and the commit that a landing recorded have gone apart: a fetch does not help | find out which of the two is not the base branch; land the transaction again with `-base` and the base branch, or as the last way out `tfbraid recover -forget-base`. See [below](#a-base-branch-that-is-behind) |
@@ -873,6 +897,7 @@ provider.
 | 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name an untracked file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
 | 5, `UNSUPPORTED` with addresses | the change destroys or replaces resources with a provider whose settings its configuration does not have any more, or of which nothing says whether it had any | keep the `provider` block until the resources are destroyed; see [Providers that come and go](#providers-that-come-and-go) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
+| 4, `STRICT_MODE` from reconcile | this run switched strict mode on: too many of the changes that landed caused drift | look at the transactions that `tfbraid mode` names, then switch back: see [Strict mode](#strict-mode) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
 | 3 or 5, `NOT_REVERSIBLE` | a rollback: a write cannot be undone (5), or only with a loss (3) | for a loss, `-accept-loss <address>`; else decide by hand what puts things right |
@@ -2013,6 +2038,74 @@ base branch. To undo it, change the configuration.
 
 With `-apply`, reconcile needs credentials that may change resources.
 
+## Strict mode
+
+tfbraid lets changes run side by side unless it knows that they are in each
+other's way, and `tfbraid reconcile` finds out how often that was wrong. If it
+was wrong too often, tfbraid gets stricter by itself: when 1% or more of the
+changes that landed in the last 28 days were at fault for a
+difference, and at least 100 landed, the run of reconcile that finds this
+switches strict mode on. It ends with exit code 4 and the finding
+`STRICT_MODE`, once. Without reconcile on a schedule nothing switches.
+
+At fault is a change that wrote the resource and left the state other than it,
+did not finish the write, or was landed without being merged. A change is not at
+fault because it only read a resource that somebody changed in the console, nor
+because another pull request was merged on top of it and never applied,
+although the report of reconcile still names it as the likely cause: it came
+last. Where the clone lacks the commits to tell, as a shallow one does, the
+change does not count: run reconcile in a clone with the whole history
+(`fetch-depth: 0`). Records that v0.2.8 and older made do not tell the two
+apart and count as they are, for 28 days after the upgrade.
+
+In strict mode two things that otherwise run together run one at a time:
+
+- changes that only add to one shared object, such as two rules of one
+  security group (mode `c` in the [rules](#rules-for-resource-types));
+- changes to resources of one type for which there is no rule. Those of
+  `terraform_data` or `random_pet` are among them. A rule ends that, also one
+  that has only `type:`, if you know that the objects of the type touch nothing
+  else. It also makes reports show the IDs of that type: do not write one for a
+  type whose ID is a secret.
+
+Everything else is as before. What was applied before the switch can be
+retried, rolled back, recovered, and landed. One case needs you: two changes
+that both failed part way before the switch, and that were both amended to
+touch what the other one holds, such as one security group each. Each is then
+blocked by the other. Roll one of them back, take what is new out of one, or
+switch strict mode off. Every plan, apply, and rollback has
+a note while strict mode is on.
+
+```bash
+tfbraid mode                               # is it on, since when, and why
+tfbraid mode aggressive -actor human:alice -reason "both ran one script"   # switch it off
+```
+
+`tfbraid mode` lists the last switches, with the transactions that were named as
+causes. Look at them first (`tfbraid show <tx>`): they usually have in common a
+type that needs a rule, or a script. Switching back is for a person: `-actor`
+has to be `human:<name>`. In GitHub Actions it is by default who started the
+workflow, and anywhere else it has to be given. `-reason`,
+one line, is kept in the coordinator and shown in reports. The role of the
+command needs the right to write the coordinator, so it can be run by hand
+or in a job like the one that lands.
+
+After a switch back only changes that land from then on count, so strict mode
+does not come back for the same causes. It cannot come back at all before 100
+more have landed. `tfbraid mode` shows the numbers since then: if they rise
+again, or if you want to stay strict whatever the numbers say, put
+`mode: strict` into `.tfbraid/config.yaml`. The stricter of the file and the
+coordinator counts. The numbers themselves cannot be set.
+
+Records of the history that were deleted, or that cannot be read, are not
+counted, and `tfbraid mode` says how many positions of the log are missing. So a
+lifecycle rule that deletes the history of the last 28 days can hold the switch
+back: see [what can be deleted](#what-can-be-deleted).
+
+With S3, a run of reconcile reads one object for each transaction of the last
+28 days, if there were enough of them for a switch: about 1,000 requests at
+1,000 landings. The GitHub Action has no command for `mode`.
+
 ## Measuring
 
 ```bash
@@ -2027,13 +2120,14 @@ other's way:
 |---|---|
 | block | the applies that waited for another transaction or were refused for one |
 | conflict | the applies whose plan was invalidated after it was made: another transaction landed first, or the plan no longer had the approved digest |
-| drift repair | the transactions that landed and that `tfbraid reconcile` later named as the cause of a difference |
+| drift repair | the transactions that landed and that `tfbraid reconcile` later found [at fault](#strict-mode) for a difference |
 
 Each comes with its numerator and denominator, and is `null` in JSON and absent
 for Prometheus when there was nothing to count. The three are over ordinary
 changes; `kinds` has the same for rollbacks and for repairs, with the number of
 runs by how they ended and by the kind of who asked, and how long they waited,
-planned, and applied ([example](spec/examples/export.json),
+planned, and applied, and `mode` (for Prometheus `tfbraid_strict_mode`, 0 or 1)
+says whether [strict mode](#strict-mode) is on now ([example](spec/examples/export.json),
 [schema](spec/export.schema.json)). It prints no resource name, pull request,
 person, or ID.
 
@@ -2048,6 +2142,9 @@ What to know when you read the numbers:
   measurements` and names the kind and the outcome of the run: look for it in
   the logs of your jobs if the numbers seem too small.
 - Applies are counted from the version of tfbraid on that records them.
+- The drift repair rate can be lower than with v0.2.8 and older, which also
+  counted a transaction whose pull request was merged, when another one was
+  merged on top of it and never applied.
 - The drift repair rate says nothing without `tfbraid reconcile` on a schedule.
   `not_reconciled` is how many of the landed transactions no run has looked at
   yet. The cause that reconcile names is the likely one. A resource that only
@@ -3062,7 +3159,9 @@ jobs:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
       # The default branch: its HEAD is compared. With its history: reconcile
-      # checks that it has what landed.
+      # checks that it has what landed, and which change is at fault for a
+      # difference: in a shallow clone it cannot tell, and strict mode may not
+      # come when it should.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
       # ... credentials that may read the resources and write the state and
