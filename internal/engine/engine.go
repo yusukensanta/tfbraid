@@ -550,7 +550,7 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 	started := func(err error) error { return err }
 	if d.isolated != nil {
 		if d.apply != nil {
-			return nil, errors.New("-isolate: an apply cannot be run apart yet")
+			return nil, errors.New("-isolate: only a plan is run apart, and not an apply")
 		}
 		phase := isolate.Run
 		if command == "init" {
