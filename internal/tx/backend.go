@@ -118,9 +118,9 @@ const inputHint = ". A file that git does not track, and that the backend is mad
 // the safe side.
 func (w workTree) backendAt(ctx context.Context, commit, dir string, inputs []string, in string) ([]discover.Backend, error) {
 	checkout := filepath.Join(in, "whole")
-	if whole := extractTree(ctx, w.repo, commit, checkout, parts{submodules: true}); whole != nil {
+	if whole := extractTree(ctx, w.repo, commit, checkout, parts{submodules: true, leave: allPointers}); whole != nil {
 		checkout = filepath.Join(in, "own")
-		if err := extractTree(ctx, w.repo, commit, checkout, parts{}); err != nil {
+		if err := extractTree(ctx, w.repo, commit, checkout, parts{leave: allPointers}); err != nil {
 			return nil, err
 		}
 		w.logf("the commit is read without its submodules: %v", whole)

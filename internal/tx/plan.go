@@ -58,6 +58,9 @@ type PlanOptions struct {
 	// lists, and nobody named inputs for this run. A PARTIAL transaction that
 	// is continued is then planned with the inputs that it recorded.
 	DefaultInputs bool
+	// LeaveLFS are directories of the repository whose files in Git LFS stay
+	// pointers (config.File.LeaveLFS).
+	LeaveLFS []string
 	// Coordinator is asked which transactions are in the way. Nil plans without
 	// a forecast.
 	Coordinator coord.Coordinator
@@ -442,7 +445,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	tofu := shared.Kind == engine.OpenTofu
 	refused, err := each(func(ctx context.Context, s *side) error {
 		s.checkout = filepath.Join(tmp, s.name)
-		if err := extract(ctx, repo, s.tree, s.checkout); err != nil {
+		if err := opt.extract(ctx, repo, s.tree, s.checkout, s.name); err != nil {
 			return err
 		}
 		// Before anything but the commit is written there.
@@ -533,7 +536,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return err
 		}
 		if file := lfsPointerRead(s.checkout, *s.config); file != "" {
-			return unsupported{file: file, what: pointerLeft}
+			return unsupported{file: file, what: pointerRead}
 		}
 		logf("planning %s", s.name)
 		*s.plan, err = planAndShow(ctx, dir, filepath.Join(tmp, s.name+".plan"), engine.PlanOptions{})

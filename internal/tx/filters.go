@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,11 +39,14 @@ type filters struct {
 	env      []string
 	// global are options that stand before the command of git.
 	global []string
-	// pointers says that a file of Git LFS may stay a pointer and that its
-	// content is not to be fetched.
-	pointers bool
-	// prefix is where the tree is in the checkout, for the names in errors.
-	prefix string
+	repo   string
+	prefix string // where the tree is in the checkout
+	need   parts
+}
+
+// leaves says whether a file stays a pointer if it is one.
+func (f *filters) leaves(e treeEntry) bool {
+	return f.need.leave != nil && f.need.leave(path.Join(f.prefix, e.path))
 }
 
 // attributeSource is a variable for the test of a git that does not know it.
@@ -54,7 +58,7 @@ const requiredEnv = "TFBRAID_FILTER_REQUIRED"
 
 // newFilters prepares the directory workTree, which is empty, for the tree of
 // the repository.
-func newFilters(ctx context.Context, repo, tree string, files []treeEntry, workTree, prefix string, pointers bool) (*filters, error) {
+func newFilters(ctx context.Context, repo, tree string, files []treeEntry, workTree, prefix string, need parts) (*filters, error) {
 	gitDir, err := git(ctx, repo, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return nil, err
@@ -76,11 +80,8 @@ func newFilters(ctx context.Context, repo, tree string, files []treeEntry, workT
 	if err := writeNew(root, ".lfsconfig", nil); err != nil {
 		return nil, err
 	}
-	f := &filters{workTree: workTree, prefix: prefix, pointers: pointers, env: append(attributeSource(tree),
+	f := &filters{workTree: workTree, repo: repo, prefix: prefix, need: need, env: append(attributeSource(tree),
 		"GIT_DIR="+gitDir, "GIT_WORK_TREE="+workTree, requiredEnv+"=true")}
-	if pointers {
-		f.env = append(f.env, "GIT_LFS_SKIP_SMUDGE=1")
-	}
 	f.global, err = f.required(ctx)
 	return f, err
 }
@@ -137,6 +138,10 @@ func (f *filters) command(ctx context.Context, args ...string) (*exec.Cmd, *byte
 // random name, and its answer, that there is none, marks the end. No content
 // can have the mark: it is made after the commit was.
 func (f *filters) each(ctx context.Context, files []treeEntry, write func(treeEntry, io.Reader) error) error {
+	files, err := f.leavePointers(ctx, files, write)
+	if err != nil {
+		return err
+	}
 	batch, alone := make([]treeEntry, 0, len(files)), []treeEntry(nil)
 	for _, e := range files {
 		// The batch drops blanks at the start of a path, and the attributes
@@ -161,6 +166,35 @@ func (f *filters) each(ctx context.Context, files []treeEntry, write func(treeEn
 		}
 	}
 	return nil
+}
+
+// leavePointers writes the pointers that are to stay as git stores them, and
+// returns the files that are left for the filters. No filter sees such a
+// pointer, so it stays one with Git LFS and without, in base and head alike.
+func (f *filters) leavePointers(ctx context.Context, files []treeEntry, write func(treeEntry, io.Reader) error) (rest []treeEntry, err error) {
+	var small []treeEntry
+	for _, e := range files {
+		if e.size < lfsPointerSize && f.leaves(e) {
+			small = append(small, e)
+		} else {
+			rest = append(rest, e)
+		}
+	}
+	err = catFiles(ctx, f.repo, small, func(e treeEntry, content io.Reader) error {
+		data, err := io.ReadAll(content)
+		if err != nil {
+			return err
+		}
+		if !isLFSPointer(data) {
+			rest = append(rest, e)
+			return nil
+		}
+		if f.need.left != nil {
+			*f.need.left++
+		}
+		return write(e, bytes.NewReader(data))
+	})
+	return rest, err
 }
 
 func (f *filters) batch(ctx context.Context, files []treeEntry, write func(treeEntry, io.Reader) error) error {
@@ -190,7 +224,7 @@ func (f *filters) batch(ctx context.Context, files []treeEntry, write func(treeE
 		header, readErr := out.ReadString('\n')
 		content := &untilMark{in: out, mark: mark}
 		if fields := strings.Fields(header); readErr == nil && (len(fields) != 3 || fields[1] != "blob") {
-			err = fmt.Errorf("git cat-file: %s: %s", e.path, strings.TrimSpace(header))
+			err = &filterError{file: path.Join(f.prefix, e.path), err: errNoObject}
 		} else if readErr != nil {
 			err = errCutOff
 		} else if err = f.pass(e, content, write); err == nil {
@@ -222,14 +256,17 @@ func (f *filters) pass(e treeEntry, content io.Reader, write func(treeEntry, io.
 	if err != nil && err != io.EOF {
 		return err
 	}
-	if !f.pointers && isLFSPointer(start) {
-		return unsupported{file: path.Join(f.prefix, e.path), what: pointerLeft}
+	if !f.leaves(e) && isLFSPointer(start) {
+		return unsupported{file: path.Join(f.prefix, e.path), what: pointerLeft, fix: pointerFix}
 	}
 	return write(e, in)
 }
 
 // errCutOff says that the output of git ended before the mark.
 var errCutOff = errors.New("git ended before it gave the whole file")
+
+// errNoObject says that git does not have the object of a file.
+var errNoObject = errors.New("the repository lacks the object")
 
 // untilMark reads up to a mark and takes the mark out of the input.
 type untilMark struct {
@@ -264,11 +301,12 @@ func (r *untilMark) Read(p []byte) (int, error) {
 
 // filterError is the error of a file that git could not convert. What git and
 // the filter printed can hold anything, the address of a server with its
-// credentials included: it is for the log, and Brief is for a report
-// (engine.Public).
+// credentials included, and the name of the file is one that the author of a
+// commit chose, who can also make the fetch fail: both are for the log. Brief
+// is for a report (engine.Public) and has words of tfbraid only.
 type filterError struct {
 	file   string
-	err    error
+	err    error // how git ended: never what it printed
 	output string
 }
 
@@ -284,13 +322,17 @@ func (f *filters) failed(ctx context.Context, e treeEntry, err error, stderr *by
 
 func (e *filterError) Unwrap() error { return e.err }
 
-func (e *filterError) Error() string { return e.Brief() + "\n" + e.output }
+// Error has the name and the output on lines of their own, which the log marks
+// as text that tfbraid passes on (logline).
+func (e *filterError) Error() string {
+	return e.Brief() + "\nthe file: " + strconv.Quote(e.file) + "\n" + e.output
+}
 
 func (e *filterError) Brief() string {
-	return fmt.Sprintf("git could not make the file %q as a checkout has it: a filter of the git configuration failed, "+
+	return fmt.Sprintf("git could not make a file of the commit as a checkout has it: a filter of the git configuration failed, "+
 		"or Git LFS could not fetch the content (git cat-file: %v). Git LFS asks the server that the git configuration names, "+
 		"by lfs.url or the URL of the remote, and never one that .lfsconfig of a commit names. "+
-		"What git printed is in the log of this run, on standard error, and not in this report", e.file, e.err)
+		"Which file it is, and what git printed, is in the log of this run, on standard error, and not in this report", e.err)
 }
 
 // refiltered returns the files that have the same content in the commits of

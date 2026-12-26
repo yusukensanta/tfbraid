@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -85,15 +86,40 @@ func changedFiles(ctx context.Context, repo, from, to string) ([]string, error) 
 // the tree records. repo is the work tree: the repositories of the submodules
 // are found in it.
 func extract(ctx context.Context, repo, tree, dest string) error {
-	return extractTree(ctx, repo, tree, dest, parts{submodules: true, content: true})
+	return extractTree(ctx, repo, tree, dest, parts{submodules: true})
+}
+
+// extract is the function of that name for a command: files of Git LFS below
+// LeaveLFS stay pointers, and the log says how many. what names the checkout.
+func (opt PlanOptions) extract(ctx context.Context, repo, tree, dest, what string) error {
+	left := 0
+	err := extractTree(ctx, repo, tree, dest, parts{submodules: true, leave: below(opt.LeaveLFS), left: &left})
+	if left > 0 {
+		opt.logf("%s: %d files of Git LFS are left as pointers, as lfs.leave of %s says", what, left, config.Path)
+	}
+	return err
+}
+
+// below returns a function that says whether a file is in one of the
+// directories. Both are named from the top of the checkout.
+func below(dirs []string) func(file string) bool {
+	return func(file string) bool {
+		return slices.ContainsFunc(dirs, func(dir string) bool { return strings.HasPrefix(file, dir+"/") })
+	}
 }
 
 // parts says what a checkout needs. A job that lands need not have checked
 // out the submodules, and need not reach the server of Git LFS.
 type parts struct {
 	submodules bool
-	content    bool // of the files of Git LFS; else they are pointers
+	// leave says of a file, by its path in the whole checkout, that it stays
+	// as it is if it is a pointer of Git LFS. Nil: none does.
+	leave func(file string) bool
+	left  *int // counts those, if it is not nil
 }
+
+// allPointers leaves every file of Git LFS a pointer.
+func allPointers(string) bool { return true }
 
 func extractTree(ctx context.Context, repo, tree, dest string, need parts) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
@@ -111,11 +137,12 @@ func extractTree(ctx context.Context, repo, tree, dest string, need parts) error
 // treeEntry is a file, a link, or a submodule in a tree.
 type treeEntry struct {
 	mode, kind, object, path string
+	size                     int64 // of a blob, as git stores it
 }
 
 // listTree returns what a tree holds, with the trees below it resolved.
 func listTree(ctx context.Context, repo, tree string) ([]treeEntry, error) {
-	out, err := git(ctx, repo, "ls-tree", "-r", "-z", "--full-tree", tree)
+	out, err := git(ctx, repo, "ls-tree", "-r", "-l", "-z", "--full-tree", tree)
 	if err != nil {
 		return nil, err
 	}
@@ -124,15 +151,20 @@ func listTree(ctx context.Context, repo, tree string) ([]treeEntry, error) {
 		if line == "" {
 			continue
 		}
-		// <mode> SP <type> SP <object> TAB <path>
+		// <mode> SP <type> SP <object> SP <size> TAB <path>, with "-" for the
+		// size of what is no blob
 		meta, name, _ := strings.Cut(line, "\t")
 		fields := strings.Fields(meta)
 		// Git itself refuses to create such paths, but a tree can be written
 		// by other means.
-		if len(fields) != 3 || !fs.ValidPath(name) || name == "." {
+		if len(fields) != 4 || !fs.ValidPath(name) || name == "." {
 			return nil, fmt.Errorf("git ls-tree %s: unexpected entry %q", tree, line)
 		}
-		entries = append(entries, treeEntry{mode: fields[0], kind: fields[1], object: fields[2], path: name})
+		size, err := strconv.ParseInt(fields[3], 10, 64)
+		if err != nil && fields[1] == "blob" {
+			return nil, fmt.Errorf("git ls-tree %s: unexpected entry %q", tree, line)
+		}
+		entries = append(entries, treeEntry{mode: fields[0], kind: fields[1], object: fields[2], path: name, size: size})
 	}
 	return entries, nil
 }
@@ -164,7 +196,7 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 		}
 		return nil
 	}
-	if err := writeFiltered(ctx, repo, tree, files, root, prefix, !need.content, write); err != nil {
+	if err := writeFiltered(ctx, repo, tree, files, root, prefix, need, write); err != nil {
 		return err
 	}
 	// The filters are for files: a link has the name that it was given.
@@ -200,7 +232,7 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 
 // writeFiltered calls write with the files of a tree as a checkout has them.
 // The work tree that git is told of is made beside the checkout and not in it.
-func writeFiltered(ctx context.Context, repo, tree string, files []treeEntry, checkout *os.Root, prefix string, pointers bool, write func(treeEntry, io.Reader) error) error {
+func writeFiltered(ctx context.Context, repo, tree string, files []treeEntry, checkout *os.Root, prefix string, need parts, write func(treeEntry, io.Reader) error) error {
 	at, err := filepath.Abs(checkout.Name())
 	if err != nil {
 		return err
@@ -210,7 +242,7 @@ func writeFiltered(ctx context.Context, repo, tree string, files []treeEntry, ch
 		return err
 	}
 	defer os.RemoveAll(workTree)
-	f, err := newFilters(ctx, repo, tree, files, workTree, prefix, pointers)
+	f, err := newFilters(ctx, repo, tree, files, workTree, prefix, need)
 	if err != nil {
 		return err
 	}

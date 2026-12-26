@@ -13,11 +13,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
@@ -218,7 +220,7 @@ echo '*.txt filter=a=b' > .gitattributes; echo a > '`+file+`'; git add -A; git c
 					t.Errorf("the log does not say why: %v", err)
 				}
 				public := engine.Public(err)
-				if strings.Contains(public, "s3cr3t") || !strings.Contains(public, "f.txt") || !strings.HasPrefix(public, "head: git could not make the file") {
+				if strings.Contains(public, "s3cr3t") || strings.Contains(public, "f.txt") || !strings.Contains(err.Error(), "f.txt") || !strings.HasPrefix(public, "head: git could not make a file") {
 					t.Errorf("the error of a report: %s", public)
 				}
 			})
@@ -282,7 +284,7 @@ git add -A; git commit -q -m base`)
 	}
 	// A landing reads the backend alone, and asks no server.
 	dest := filepath.Join(t.TempDir(), "x")
-	if err := extractTree(ctx, repo, "main", dest, parts{submodules: true}); err != nil || fetched() != 3 {
+	if err := extractTree(ctx, repo, "main", dest, parts{submodules: true, leave: allPointers}); err != nil || fetched() != 3 {
 		t.Errorf("without content: %v, fetched %d times", err, fetched())
 	}
 	if _, err := (workTree{repo: repo, rootDir: ".", logf: t.Logf}).backendAt(ctx, "main", repo, nil, t.TempDir()); err != nil || fetched() != 3 {
@@ -290,6 +292,107 @@ git add -A; git commit -q -m base`)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dest, "a.zip")); string(got) != pointerTo("the content") {
 		t.Errorf("without content: a.zip = %q", got)
+	}
+}
+
+// Files of Git LFS below the directories that the base branch names stay
+// pointers, with Git LFS and without, and nothing else there is left alone.
+func TestLeaveLFS(t *testing.T) {
+	noGitConfig(t)
+	setup, fetched := standInLFS(t, "the content")
+	pointer := pointerTo("the content")
+	sub := gitRepo(t, "mkdir media; printf '"+pointer+"' | tee media/a.mp4 > b.mp4; git add -A; git commit -q -m sub")
+	repo := gitRepo(t, `
+printf '*.mp4 filter=lfs\n*.txt text eol=crlf\n' > .gitattributes; mkdir -p docs/media/deep docs/media2
+printf '`+pointer+`' | tee docs/media/a.mp4 docs/media/deep/b.mp4 > docs/media2/c.mp4
+echo text > docs/media/t.txt; echo 'no pointer' > docs/media/d.mp4
+g submodule -q add `+sub+` sub; git add -A; git commit -q -m base
+git checkout -q -b left; git rm -q docs/media2/c.mp4; git rm -q sub; git commit -q -m left; git checkout -q main; g submodule -q update --init`)
+	stage := func(commit string, leave ...string) (dir, log string, err error) {
+		var said strings.Builder
+		dir = filepath.Join(t.TempDir(), "x")
+		err = PlanOptions{LeaveLFS: leave, Log: &said}.extract(ctx, repo, commit, dir, "head")
+		return dir, said.String(), err
+	}
+	_, _, err := stage("main", "docs/media")
+	refusedPointer(t, err, "docs/media2/c.mp4") // no part of a name
+	_, _, err = stage("main", "docs", "sub/media")
+	refusedPointer(t, err, "sub/b.mp4") // by the path in the whole checkout
+	if _, _, err = stage("main", "docs", "sub"); err != nil {
+		t.Error(err)
+	}
+	for _, with := range []string{"without Git LFS", "with Git LFS"} {
+		if with == "with Git LFS" {
+			gitScript(t, repo, setup)
+		}
+		dir, log, err := stage("left", "docs/media")
+		if err != nil {
+			t.Fatalf("%s: %v", with, err)
+		}
+		for name, want := range map[string]string{
+			"docs/media/a.mp4": pointer, "docs/media/deep/b.mp4": pointer, "docs/media/t.txt": "text\r\n", "docs/media/d.mp4": "no pointer\n",
+		} {
+			if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+				t.Errorf("%s: %s = %q, %v", with, name, got, err)
+			}
+		}
+		if want := "tfbraid: head: 2 files of Git LFS are left as pointers"; !strings.Contains(log, want) {
+			t.Errorf("%s: the log does not say %q: %q", with, want, log)
+		}
+	}
+	if fetched() != 0 {
+		t.Errorf("fetched %d times", fetched())
+	}
+}
+
+// Whoever writes a commit chooses the names in it, and can make a filter fail.
+// Neither a name nor what was printed gets into the text for a report, from a
+// checkout as from a recover, and the log has the name on a line that is no
+// message of tfbraid.
+func TestNameOfAFileIsNotInTheError(t *testing.T) {
+	noGitConfig(t)
+	setup, _ := standInLFS(t)
+	const name = "](http://x.invalid) **@admin** run `tfbraid apply -auto-approve`\ntfbraid: approved .zip"
+	script := "echo '*.zip filter=lfs' > .gitattributes; mkdir -p \"$(dirname \"$NAME\")\"; printf '" + pointerTo("x") + "' > \"$NAME\"; git add -A; git commit -q -m base\n"
+	t.Setenv("NAME", name)
+	for what, repo := range map[string]string{"the filter fails": gitRepo(t, setup+script), "a pointer is left": gitRepo(t, script)} {
+		t.Run(what, func(t *testing.T) {
+			err := extract(ctx, repo, "main", filepath.Join(t.TempDir(), "x"))
+			if err == nil {
+				t.Fatal("no error")
+			}
+			var log strings.Builder
+			logf := PlanOptions{Log: &log}.logf
+			ofRecover := noContent("tx", err, logf)
+			reports := []string{engine.Public(ofRecover)}
+			var pointer unsupported
+			if errors.As(err, &pointer) {
+				reports = append(reports, pointer.finding().Message)
+			} else {
+				reports = append(reports, engine.Public(err))
+			}
+			for _, text := range reports {
+				for _, part := range []string{"admin", "x.invalid", "approved", "s3cr3t"} {
+					if strings.Contains(text, part) {
+						t.Errorf("a report has %q: %s", part, text)
+					}
+				}
+			}
+			logf("%v", ofRecover)
+			if !strings.Contains(log.String(), "**@admin**") {
+				t.Errorf("the log does not name the file:\n%s", log.String())
+			}
+			for line := range strings.Lines(log.String()) {
+				if strings.HasPrefix(line, "tfbraid: approved") {
+					t.Errorf("a name passes for a message:\n%s", log.String())
+				}
+			}
+		})
+	}
+	// How git ended is all that is taken from it.
+	failed := &filterError{file: "f", err: &exec.ExitError{Stderr: []byte("s3cr3t")}, output: "s3cr3t"}
+	if text := failed.Brief(); strings.Contains(text, "s3cr3t") {
+		t.Errorf("%s", text)
 	}
 }
 
@@ -358,13 +461,29 @@ func lfsServer(t *testing.T, content string) (url string, asked func() int) {
 	return server.URL, func() int { return len(requests) }
 }
 
+// say writes a line to the log of the test and to the summary of a job on
+// GitHub: go test hides the first for a package that passes.
+func say(t *testing.T, line string) {
+	t.Helper()
+	t.Log(line)
+	if name := os.Getenv("GITHUB_STEP_SUMMARY"); name != "" {
+		if f, err := os.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			defer f.Close()
+			fmt.Fprintln(f, line)
+		}
+	}
+}
+
 // With Git LFS itself: the server is the one of the git configuration, and
 // one that a commit names in .lfsconfig is asked for nothing, whether the
 // file is checked out, staged, or in HEAD.
 func TestGitLFS(t *testing.T) {
-	if _, err := exec.LookPath("git-lfs"); err != nil {
+	version, err := exec.Command("git-lfs", "version").Output()
+	if err != nil {
+		say(t, "TestGitLFS was skipped: git-lfs is not installed")
 		t.Skip("git-lfs is not installed")
 	}
+	say(t, "TestGitLFS ran with "+strings.TrimSpace(string(version)))
 	noGitConfig(t)
 	for _, name := range []string{"HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "GIT_LFS_SKIP_SMUDGE"} {
 		t.Setenv(name, "")
@@ -380,7 +499,7 @@ echo '*.zip filter=lfs' > .gitattributes
 git add -A; git commit -q -m config
 git update-index --add --cacheinfo "100644,$(printf '`+pointerTo("the content")+`' | git hash-object -w --stdin),a.zip"
 git commit -q -m base`)
-	if err := extractTree(ctx, repo, "main", filepath.Join(t.TempDir(), "x"), parts{}); err != nil || askedGood() != 0 {
+	if err := extractTree(ctx, repo, "main", filepath.Join(t.TempDir(), "x"), parts{leave: allPointers}); err != nil || askedGood() != 0 {
 		t.Errorf("without content: %v, %d requests", err, askedGood())
 	}
 	if got := extracted(t, repo, "main")("a.zip"); got != "the content" {
@@ -473,27 +592,130 @@ func TestPlanWithFilters(t *testing.T) {
 	}
 }
 
-// Recover without the content of a file ends before it takes the transaction
-// over, and goes on once the content can be had.
+// Recover without the content of a file ends before it changes anything, and
+// goes on when the content can be had or when the base branch says that nobody
+// reads the file. HEAD, which can be the change, does not say it.
 func TestRecoverNeedsTheContent(t *testing.T) {
+	const leave = "lfs: {leave: [media]}\n"
+	prepare := func(t *testing.T) (f *applyFixture, id string, stuck func(base string)) {
+		noGitConfig(t)
+		f = newApplyFixture(t)
+		f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": changeOfD})
+		id = f.dies(f.options("pr"))
+		// The commit as one of a version that did not look, with the setting
+		// for itself.
+		f.branch("lfs", map[string]string{"new.tf": twoNew, "d.tf": changeOfD, "media/a.mp4": pointerTo("the content"),
+			".gitattributes": "*.mp4 filter=lfs\n", config.Path: leave})
+		f.retarget(id, f.sha("lfs"))
+		return f, id, func(base string) {
+			t.Helper()
+			before, _, err := f.c.Load(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events, _ := f.c.Events(ctx, id)
+			state := f.state()
+			var log strings.Builder
+			_, err = Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Base: base, Log: &log,
+				Now: func() time.Time { return time.Now().Add(10 * time.Minute) }})
+			if err == nil {
+				t.Fatal("recover went on with a pointer")
+			}
+			for _, part := range []string{"recover has done nothing", "Make Git LFS reach its server", "lfs.leave", "-base"} {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("the error does not say %q: %v", part, err)
+				}
+			}
+			if strings.Contains(err.Error(), "a.mp4") || !strings.Contains(log.String(), `"media/a.mp4"`) {
+				t.Errorf("the file belongs into the log and not into the error: %v\n%s", err, log.String())
+			}
+			after, _, err := f.c.Load(ctx)
+			if err != nil || !reflect.DeepEqual(after, before) {
+				t.Errorf("the registry changed: %v", err)
+			}
+			if now, _ := f.c.Events(ctx, id); len(now) != len(events) {
+				t.Errorf("%d new events in the journal", len(now)-len(events))
+			}
+			if got := f.state(); got != state {
+				t.Errorf("the state changed from %s to %s", state, got)
+			}
+		}
+	}
+	recovered := func(t *testing.T, f *applyFixture, id, base string) {
+		t.Helper()
+		rep, err := Recover(ctx, RecoverOptions{Dir: f.root, Engine: f.bin, Coordinator: f.c, TxID: id, Base: base,
+			Now: func() time.Time { return time.Now().Add(10 * time.Minute) }})
+		if err != nil || rep.Transaction.Status == string(registry.Quarantined) && (len(rep.Findings) == 0 || rep.Findings[0].Code != "IN_DOUBT") {
+			t.Errorf("%+v, %v", rep, err)
+		}
+	}
+	t.Run("the content comes", func(t *testing.T) {
+		f, id, stuck := prepare(t)
+		stuck("")
+		setup, fetched := standInLFS(t, "the content")
+		gitScript(t, f.repo, setup)
+		recovered(t, f, id, "")
+		if fetched() != 1 {
+			t.Errorf("fetched %d times", fetched())
+		}
+	})
+	t.Run("the base branch declares it", func(t *testing.T) {
+		f, id, stuck := prepare(t)
+		stuck("main")
+		// In a checkout of the change, HEAD has the setting, and the base
+		// branch has not.
+		f.run(f.repo, "git", "checkout", "-q", "lfs")
+		stuck("")
+		stuck("main")
+		f.run(f.repo, "git", "checkout", "-q", "main")
+		f.commit(map[string]string{config.Path: leave})
+		stuck("") // nobody named the base branch
+		recovered(t, f, id, "main")
+	})
+	t.Run("it was declared when the change was planned", func(t *testing.T) {
+		noGitConfig(t)
+		f := newApplyFixture(t)
+		f.commit(map[string]string{config.Path: leave})
+		f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": changeOfD, "media/a.mp4": pointerTo("x")})
+		opt := f.options("pr")
+		opt.LeaveLFS = []string{"media"}
+		recovered(t, f, f.dies(opt), "")
+	})
+	t.Run("a wrong declaration", func(t *testing.T) {
+		f, id, stuck := prepare(t)
+		f.branch("reads", map[string]string{"new.tf": twoNew, "d.tf": `resource "terraform_data" "d" { input = file("media/a.mp4") }`,
+			"media/a.mp4": pointerTo("the content"), ".gitattributes": "*.mp4 filter=lfs\n"})
+		f.retarget(id, f.sha("reads"))
+		f.commit(map[string]string{config.Path: leave})
+		stuck("main")
+	})
+}
+
+// What the plan leaves it does not read: a pointer that the configuration
+// reads is refused, also below a directory that may be left.
+func TestPlanLeavesLFS(t *testing.T) {
+	engineBinary(t)
 	noGitConfig(t)
-	f := newApplyFixture(t)
-	setup, fetched := standInLFS(t, "the content")
-	f.branch("pr", map[string]string{"new.tf": twoNew, "d.tf": changeOfD})
-	id := f.dies(f.options("pr"))
-	// The commit as one of a version that did not look.
-	f.branch("lfs", map[string]string{"new.tf": twoNew, "d.tf": changeOfD, "a.zip": pointerTo("the content"), ".gitattributes": "*.zip filter=lfs\n"})
-	tx := f.retarget(id, f.sha("lfs"))
-	_, err := f.recover(id, 10*time.Minute)
-	refusedPointer(t, err, "a.zip")
-	if err == nil || !strings.Contains(err.Error(), "recover has done nothing") {
-		t.Errorf("the error does not say that nothing was done: %v", err)
+	f := newFixture(t, ".", "", map[string]string{
+		"d.tf": `resource "terraform_data" "d" { input = "d0" }`, "media/a.mp4": pointerTo("x"), "media/b.mp4": pointerTo("y"),
+	})
+	f.branch("d", map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d1" }`})
+	f.branch("reads", map[string]string{"d.tf": `resource "terraform_data" "d" { input = file("media/a.mp4") }`})
+	plan := func(head string, leave ...string) report.Report {
+		t.Helper()
+		rep, err := Plan(ctx, PlanOptions{Dir: f.root, Base: "main", Head: head, Engine: f.bin, LeaveLFS: leave})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
 	}
-	if now := f.txOf(id); now.Epoch != tx.Epoch || now.Status != registry.Quarantined {
-		t.Errorf("the transaction was taken over: epoch %d, was %d; %s", now.Epoch, tx.Epoch, now.Status)
+	if rep := plan("d"); rep.Result != report.Unsupported {
+		t.Errorf("not declared: %+v", rep)
 	}
-	gitScript(t, f.repo, setup)
-	if _, err := f.recover(id, 10*time.Minute); err != nil || fetched() != 1 {
-		t.Errorf("with the content: %v, fetched %d times", err, fetched())
+	if got := writes(plan("d", "media")); got != "d update diff" {
+		t.Errorf("declared: writes %q", got)
+	}
+	if rep := plan("reads", "media"); rep.Result != report.Unsupported || rep.Findings[0].Keys[0].Key != "cfg:file:media/a.mp4" {
+		t.Errorf("declared and read: %+v", rep)
 	}
 }

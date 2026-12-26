@@ -37,6 +37,7 @@ type ReconcileOptions struct {
 	Engine string
 	// Inputs are the inputs outside git that the plan needs (PlanOptions.Inputs).
 	Inputs      []string
+	LeaveLFS    []string // PlanOptions.LeaveLFS
 	Coordinator coord.Coordinator
 	// DryRun reports what a run would do. Nothing is reserved, written to the
 	// state, or recorded.
@@ -103,7 +104,7 @@ var reconcileActor = registry.Actor{Kind: "system", Name: "tfbraid reconcile"}
 // position of the log, else to a change from outside. At the end the position
 // that was read first is recorded as verified, with what was found.
 func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error) {
-	plan := PlanOptions{Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log}
+	plan := PlanOptions{Coordinator: opt.Coordinator, LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log}
 	logf, c := plan.logf, opt.Coordinator
 	rep := report.New("reconcile", plan.now())
 	switch {
@@ -179,7 +180,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	}
 	defer removeWorkspace(tmp, logf)
 	checkout := filepath.Join(tmp, "base")
-	if refused, err := refuse(&rep, extract(ctx, repo, rep.BaseSHA, checkout), logf); refused || err != nil {
+	if refused, err := refuse(&rep, plan.extract(ctx, repo, rep.BaseSHA, checkout, "the base branch"), logf); refused || err != nil {
 		return rep, err
 	}
 	root := filepath.Join(checkout, rootDir)
@@ -245,7 +246,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, err
 	}
 	if file := lfsPointerRead(checkout, cfg); file != "" {
-		feature = unsupported{file: file, what: pointerLeft}
+		feature = unsupported{file: file, what: pointerRead}
 		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
 		return rep, nil
 	}
@@ -573,7 +574,7 @@ func (opt ReconcileOptions) settleOutputs(ctx context.Context, plan PlanOptions,
 func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresses []string) (report.Report, error) {
 	plan := PlanOptions{
 		Dir: opt.Dir, Base: base, Head: base, Engine: opt.Engine, Inputs: opt.Inputs, Coordinator: opt.Coordinator,
-		Now: opt.Now, Log: opt.Log, repair: addresses,
+		LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log, repair: addresses,
 	}
 	plan.logf("planning the base branch for %d resources that are not as it wants them", len(addresses))
 	rep, err := Apply(ctx, ApplyOptions{

@@ -476,6 +476,8 @@ allow_untested_engine: false
 inputs:                                       # what -input names, for every plan
   - terraform.tfvars
 keep_state: /mnt/encrypted/tfbraid            # what -keep-state names; not set: nothing is kept
+lfs:
+  leave: [docs/media, assets]                 # files of Git LFS there are not fetched
 ```
 
 - `engine`: `terraform` or `tofu`, as found in `PATH`. `auto`, the default,
@@ -501,6 +503,14 @@ keep_state: /mnt/encrypted/tfbraid            # what -keep-state names; not set:
   `cfg:file:<path>`, and the log says where it points. Without the
   field and the option nothing is kept. See
   [When the backend refuses the state](#when-the-backend-refuses-the-state).
+- `lfs`: `leave` is a list of directories, relative to the top of the
+  repository, without patterns. It says that **neither the configuration nor a
+  provider reads a file in them**. Files of Git LFS there are not fetched and
+  stay pointers; submodules are part of the paths. If it is wrong, tfbraid
+  refuses a pointer that the configuration reads with `file` or the like, but it
+  cannot see one that a provider opens: that plan is made from the pointer. A
+  tfbraid that does not know the field yet ends every command with
+  `unknown field "lfs"`, so update all jobs before you merge it.
 - `apply_on`, `mode`, and `proxy` exist with one value each (`pr`, `aggressive`,
   `off`). Their other values are refused as not built yet.
 
@@ -709,9 +719,14 @@ provider.
   The image of tfbraid has git and not Git LFS: add it to your own image with
   `apk add git-lfs` and `git lfs install --system`.
   - If a pointer is left, the command answers `UNSUPPORTED` and names the file,
-    also for a file that the configuration does not read. So do not set
-    `GIT_LFS_SKIP_SMUDGE` for tfbraid. If the content cannot be fetched, the
-    command ends with an error, and the log has what Git LFS said.
+    also for a file that the configuration does not read, because tfbraid cannot
+    see what a provider opens. So do not set `GIT_LFS_SKIP_SMUDGE` for tfbraid.
+    If the content cannot be fetched, the command ends with an error, and the
+    log names the file and has what Git LFS said.
+  - If a directory has files that Terraform never needs, such as videos, name it
+    in `lfs: leave` of [the settings](#settings-in-the-repository) on the base
+    branch. Its files in Git LFS are then not fetched, and a job that needs no
+    others does not need Git LFS.
   - `.lfsconfig` of the repository is not read, because a pull request can
     change the server in it. If your LFS server is only named there, name it in
     the job: `git config lfs.url https://lfs.example.com/repository`.
@@ -1356,6 +1371,17 @@ such a transaction. Compare its resources with the state yourself
 right with `terraform import` and `terraform state rm`, and then end it with
 `tfbraid recover -release <tx>`, which frees what it reserved and looks at
 nothing.
+
+If recover ends with an error because the files of the change cannot be had, a
+filter of git failed or a file of Git LFS has only its pointer; the log names
+the file. Nothing was taken over, read, or written. There are two ways on:
+1. Make Git LFS reach its server from where recover runs, and run recover again.
+2. If neither the configuration nor a provider reads the file, name its
+   directory in `lfs: leave` of [the settings](#settings-in-the-repository),
+   merge that, fetch, and run `tfbraid recover <tx> -base origin/main`. Recover
+   takes this setting from the commit `-base` and from the one that the
+   transaction was planned on, and not from what is checked out, so name the
+   base branch.
 
 Run recover where the backend is the one that the transaction was applied
 with. In another work tree it ends with an error and has done nothing. If the

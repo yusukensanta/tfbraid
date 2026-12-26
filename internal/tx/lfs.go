@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"context"
 	"io"
 	"io/fs"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 )
 
@@ -22,17 +24,25 @@ var lfsVersions = []string{
 }
 
 // pointerLeft is what is wrong with a pointer in a checkout.
-const pointerLeft = "a file that Git LFS keeps and whose content is not there, only its pointer " +
-	"(Git LFS is not set up where tfbraid runs: git lfs install; or the settings there leave the content out: " +
-	"GIT_LFS_SKIP_SMUDGE, --skip, lfs.fetchexclude; or .gitattributes of the commit does not name the file)"
+const pointerLeft = "a file that Git LFS keeps and whose content is not there, only its pointer"
+
+// pointerFix is what helps against that, for a plan.
+const pointerFix = "There are two ways out. Set up Git LFS where tfbraid runs: git lfs install, no setting that leaves content out " +
+	"(GIT_LFS_SKIP_SMUDGE, --skip, lfs.fetchexclude), and the file named in .gitattributes. " +
+	"Or, if neither the configuration nor a provider reads the file, name its directory in lfs.leave of " + config.Path + " on the base branch."
+
+// pointerRead is what is wrong with one that the configuration reads.
+const pointerRead = "a file that Git LFS keeps, that the configuration reads, and of which only the pointer is there, " +
+	"because it is an input that was copied as a pointer, or is in a directory that lfs.leave of " + config.Path + " on the base branch names"
 
 // lfsPointerRead returns a file that the configuration reads and that is a
 // pointer file of Git LFS in the checkout, or "".
 //
 // The files of a commit are no pointers any more when they are written
-// (filters). What can still be one is an input, a file that git does not track
-// and that was copied from the work tree. Paths that cannot be told without
-// evaluating the configuration are not checked.
+// (filters). What can still be one is a file that lfs.leave names, and an
+// input, which git does not track and which was copied from the work tree.
+// Paths that cannot be told without evaluating the configuration are not
+// checked.
 func lfsPointerRead(checkout string, cfg discover.Config) string {
 	var read []string
 	var collect func(sym *discover.Symbol)
@@ -70,6 +80,25 @@ func lfsPointerRead(checkout string, cfg discover.Config) string {
 		}
 	}
 	return ""
+}
+
+// leftByBase returns the directories that lfs.leave names in the file of the
+// given commits of the base branch, together. Nothing else is taken from
+// them. A file that cannot be read says nothing: then a pointer is refused.
+func leftByBase(ctx context.Context, dir string, logf func(string, ...any), commits ...string) []string {
+	var dirs []string
+	for _, commit := range commits {
+		if commit == "" {
+			continue
+		}
+		file, _, err := config.Load(ctx, dir, commit)
+		if err != nil {
+			logf("warning: lfs.leave of the commit %s does not count: %v", commit, err)
+			continue
+		}
+		dirs = union(dirs, file.LeaveLFS)
+	}
+	return dirs
 }
 
 func hasLFSPointer(path string) bool {

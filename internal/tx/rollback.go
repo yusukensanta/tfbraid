@@ -32,6 +32,7 @@ type RollbackOptions struct {
 	Engine string
 	// Inputs are the inputs outside git that the plan needs (PlanOptions.Inputs).
 	Inputs      []string
+	LeaveLFS    []string // PlanOptions.LeaveLFS
 	Coordinator coord.Coordinator
 	// TxID is the transaction to roll back.
 	TxID  string
@@ -63,7 +64,7 @@ type RollbackOptions struct {
 // are set for each plan.
 func (opt RollbackOptions) apply() ApplyOptions {
 	return ApplyOptions{
-		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log},
+		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, LeaveLFS: opt.LeaveLFS, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log},
 		Actor:       opt.Actor, Wait: opt.Wait, Registry: opt.Registry, Poll: opt.Poll, KeepState: opt.KeepState,
 	}
 }

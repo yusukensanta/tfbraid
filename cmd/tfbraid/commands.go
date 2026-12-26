@@ -47,6 +47,9 @@ type command struct {
 	inputsByDefault *bool
 	// keepState is the option -keep-state of a command that has it.
 	keepState *string
+	// leaveLFS takes lfs.leave of the file. Recover has none: it reads the
+	// setting itself, and not from HEAD (tx.Recover).
+	leaveLFS *[]string
 }
 
 func newCommand(name, usage string, stdout, stderr io.Writer) *command {
@@ -82,6 +85,7 @@ func (c *command) change(opt *tx.PlanOptions) {
 	c.engine(&opt.Engine)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "pull request of the change, such as owner/repo#12")
 	c.inputs(&opt.Inputs, &opt.DefaultInputs)
+	c.leaveLFS = &opt.LeaveLFS
 	opt.Log = c.stderr
 }
 
@@ -192,6 +196,9 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	}
 	if c.keepState != nil {
 		*c.keepState = set.KeepState
+	}
+	if c.leaveLFS != nil {
+		*c.leaveLFS = set.LeaveLFS
 	}
 	return nil
 }
@@ -575,7 +582,8 @@ next landing, a base commit that is older than what has landed is not noticed.`,
 	c.flags.BoolVar(&opt.Release, "release", false, "end the transaction and free what it reserved, without looking at anything; only after the state is known to match the real resources")
 	c.flags.StringVar(&opt.State, "state", "", "take what the transaction wrote from this `file`, the state that its apply kept with -keep-state, instead of reading the resources again")
 	c.flags.StringVar(&opt.Base, "base", "", "the `commit` of the base branch, such as origin/main after a fetch: needed if the state was moved to another backend since the transaction was applied. "+
-		"The work tree must have its backend configuration, and "+config.Path+" is read from it (default: HEAD, for the file alone)")
+		"The work tree must have its backend configuration, and "+config.Path+" is read from it (default: HEAD, for the file alone). "+
+		"Of the file, \"lfs: leave\" counts only as this commit and the base commit of the transaction have it, and never from HEAD")
 	forgetBase := c.flags.Bool("forget-base", false, "remove every commit of the base branch that a landing recorded, and recover no transaction; for a person, only when STALE_BASE cannot be mended otherwise")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if *forgetBase {
@@ -637,6 +645,7 @@ in the repository.`, stdout, stderr)
 	c.flags.StringVar(&opt.Base, "base", "HEAD", "`commit` of the base branch as it is now")
 	c.engine(&opt.Engine)
 	c.inputs(&opt.Inputs, nil)
+	c.leaveLFS = &opt.LeaveLFS
 	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan of the rollback has this `digest`, as an earlier run printed it: the plan that was approved")
 	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan of the rollback is now")
 	c.flags.Func("accept-loss", "undo the write of this resource `address` although that loses something, such as the data or the ID of an object "+
@@ -700,6 +709,7 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 	c.flags.StringVar(&opt.Base, "base", "HEAD", "`commit` of the base branch, whose configuration is compared")
 	c.engine(&opt.Engine)
 	c.inputs(&opt.Inputs, nil)
+	c.leaveLFS = &opt.LeaveLFS
 	c.flags.BoolVar(&opt.DryRun, "dry-run", false, "only report: reserve nothing, leave the state as it is, and record nothing")
 	c.flags.BoolVar(&opt.Apply, "apply", false, "apply the base branch where a resource is not as its configuration wants it; "+
 		"without -digest and -auto-approve, only plan that and print the digest")
