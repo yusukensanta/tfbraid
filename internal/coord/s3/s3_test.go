@@ -1105,3 +1105,65 @@ func TestErrorsForAReport(t *testing.T) {
 	_, err = OpenReadOnly(ctx, client, "bucket", prefix)
 	report(err, "the request S3 GetObject failed with the HTTP status 403")
 }
+
+// Objects of a store in which the ID of a transaction has another form: a
+// registry is refused, and a record of the history is damaged, which takes
+// nothing else along.
+func TestIDsOfAnotherForm(t *testing.T) {
+	const bad = "no ID"
+	attempt := coordtest.Attempt(t0, 1)
+	f, client := newFake(t)
+	a := open(t, client)
+	reserve(t, a, "A")
+	update(t, a, func(reg registry.Registry) (registry.Registry, error) {
+		return registry.Advance(reg, "A", 1, registry.Aborted, t0, registry.DefaultOptions())
+	})
+	update(t, a, func(reg registry.Registry) (registry.Registry, error) {
+		return registry.Prune(reg, t0.Add(48*time.Hour), registry.DefaultOptions()), nil
+	})
+	for i, x := range []coord.Attempt{attempt, coordtest.Attempt(t0, 2)} {
+		if err := errors.Join(a.RecordAttempt(ctx, x), a.RecordVerification(ctx, coord.Verification{Seq: int64(i + 1), CommitSHA: "c", At: t0})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := string(f.objects[prefix+"/tx/A/record.json"])
+	put := func(key, body string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.objects[prefix+"/"+key] = []byte(body)
+	}
+	put("tx/"+bad+"/record.json", strings.Replace(record, `"id":"A"`, `"id":"`+bad+`"`, 1))
+	put(entryAt(bad, t0), "{}")
+	put("tx/B/record.json", strings.Replace(record, `"id":"A"`, `"id":"B","reverts":"`+bad+`"`, 1))
+	put(entryAt("B", t0), "{}")
+	put("attempts/"+attempt.ID+".json", `{"id":"`+attempt.ID+`","tx_id":"`+bad+`"}`)
+	put("verifications/00000000000000000001.json", `{"seq":1,"transactions":["`+bad+`"]}`)
+	refused := func(what string, err error, left int) {
+		t.Helper()
+		if !errors.Is(err, coord.ErrDamaged) || left != 1 || !strings.Contains(err.Error(), bad) || strings.Contains(errtext.Public(err), bad) {
+			t.Errorf("%s: %d are left, %v; the report: %s", what, left, err, errtext.Public(err))
+		}
+	}
+	for what, index := range map[string]string{"with the index": indexComplete, "without": ""} {
+		env, _, err := a.registry(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.Index = index
+		body, _ := json.Marshal(env)
+		put("registry.json", string(body))
+		txs, err := a.Transactions(ctx, time.Time{})
+		refused("transactions "+what, err, len(txs))
+	}
+	if _, err := a.Transaction(ctx, "B"); !errors.Is(err, coord.ErrDamaged) || strings.Contains(errtext.Public(err), bad) {
+		t.Errorf("one transaction: %v", err)
+	}
+	attempts, err := a.Attempts(ctx, time.Time{})
+	refused("attempts", err, len(attempts))
+	verifications, err := a.Verifications(ctx)
+	refused("verifications", err, len(verifications))
+	put("registry.json", `{"registry":{"version":1,"txs":[{"id":"`+bad+`"}]}}`)
+	if _, _, err := a.Load(ctx); err == nil || !strings.Contains(err.Error(), bad) || strings.Contains(errtext.Public(err), bad) {
+		t.Errorf("the registry: %v", err)
+	}
+}

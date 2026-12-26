@@ -72,6 +72,39 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		}
 	}
 
+	t.Run("what is no ID of a transaction", func(t *testing.T) {
+		c := newStore(t)()
+		defer c.Close()
+		for _, id := range []string{"no ID", "../A", "A/B", "A\n", ""} {
+			if _, err := c.Transaction(ctx, id); !errors.Is(err, registry.ErrNotFound) {
+				t.Errorf("%q: %v", id, err)
+			}
+			journal, err := c.Journal(ctx, id)
+			check(t, err)
+			writes, err := c.Writes(ctx, id)
+			check(t, err)
+			if len(journal)+len(writes) != 0 {
+				t.Errorf("%q: %v, %v", id, journal, writes)
+			}
+			if c.AppendEvent(ctx, id, coord.Event{At: t0, Type: "x"}) == nil || c.RecordWrites(ctx, id, 1, nil) == nil || c.Heartbeat(ctx, id, 1, t0) == nil {
+				t.Errorf("%q: something was recorded for it", id)
+			}
+			reg, v, err := c.Load(ctx)
+			check(t, err)
+			if id == "" {
+				continue // no transaction can be made of it
+			}
+			reg, _, err = registry.Reserve(reg, Tx(id, "t.x"), false, t0, registry.DefaultOptions())
+			check(t, err)
+			if err := c.Swap(ctx, v, reg); err == nil || errors.Is(err, coord.ErrConflict) {
+				t.Errorf("%q: stored in the registry: %v", id, err)
+			}
+			if reg, _, err := c.Load(ctx); err != nil || len(reg.Txs) != 0 {
+				t.Errorf("%q: %+v, %v", id, reg, err)
+			}
+		}
+	})
+
 	t.Run("new store is empty", func(t *testing.T) {
 		reg, _, err := newStore(t)().Load(ctx)
 		check(t, err)

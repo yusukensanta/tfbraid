@@ -389,6 +389,9 @@ func decode(body string) (registry.Registry, error) {
 	if !registry.Supported(reg.Version) {
 		return reg, fmt.Errorf("registry format %d is not supported by this tfbraid", reg.Version)
 	}
+	if err := reg.CheckIDs(); err != nil {
+		return reg, fmt.Errorf("the registry is damaged: %w", err)
+	}
 	return reg, nil
 }
 
@@ -424,6 +427,9 @@ func (s *store) Swap(ctx context.Context, v coord.Version, next registry.Registr
 	version, err := strconv.ParseInt(string(v), 10, 64)
 	if err != nil {
 		return fmt.Errorf("invalid version %q", v)
+	}
+	if err := next.CheckIDs(); err != nil {
+		return err
 	}
 	body, err := json.Marshal(next)
 	if err != nil {
@@ -552,6 +558,9 @@ func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 const digestKey = "SELECT value FROM secrets WHERE name = 'digest_key'"
 
 func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) error {
+	if err := registry.CheckIDs(txID); err != nil {
+		return err
+	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO tx_events (tx_id, n, at, type, address, action, id_key, id_value)
@@ -576,6 +585,9 @@ func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) 
 func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, error) {
 	if err := s.needs(3, "the action of an event in the journal"); err != nil {
 		return nil, err
+	}
+	if !registry.ValidID(txID) {
+		return nil, nil // nothing was recorded for what is no ID
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT n, at, type, coalesce(address, ''), coalesce(action, ''), coalesce(id_key, ''), coalesce(id_value, '')
@@ -602,6 +614,9 @@ func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, err
 func (s *store) RecordWrites(ctx context.Context, txID string, epoch int64, writes []coord.Write) error {
 	if err := coord.CheckWrites(writes); err != nil {
 		return fmt.Errorf("record the writes of transaction %s: %w", txID, err)
+	}
+	if err := registry.CheckIDs(txID); err != nil {
+		return err
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		// The epoch is compared in the transaction that writes, so a take-over
@@ -643,6 +658,9 @@ func (s *store) RecordWrites(ctx context.Context, txID string, epoch int64, writ
 }
 
 func (s *store) Writes(ctx context.Context, txID string) ([]coord.Write, error) {
+	if !registry.ValidID(txID) {
+		return nil, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT address, action, coalesce(before_digest, ''), coalesce(after_digest, ''), changed_paths, rollback_class, coalesce(outcome, '')
 		FROM tx_writes WHERE tx_id = ? ORDER BY address`, txID)
@@ -721,6 +739,7 @@ func (s *store) Verifications(ctx context.Context) ([]coord.Verification, error)
 func scanVerifications(rows *sql.Rows) ([]coord.Verification, error) {
 	defer rows.Close()
 	var out []coord.Verification
+	var damaged error // the first one: the others are returned with it
 	for rows.Next() {
 		var v coord.Verification
 		var at, ids string
@@ -732,15 +751,24 @@ func scanVerifications(rows *sql.Rows) ([]coord.Verification, error) {
 		if err == nil {
 			err = json.Unmarshal([]byte(ids), &v.Transactions)
 		}
+		if err == nil {
+			err = registry.CheckIDs(v.Transactions...)
+		}
 		if err != nil {
-			return nil, fmt.Errorf("decode the verification of position %d: %w", v.Seq, err)
+			if damaged == nil {
+				damaged = fmt.Errorf("%w: decode the verification of position %d: %w", coord.ErrDamaged, v.Seq, err)
+			}
+			continue
 		}
 		if len(v.Transactions) == 0 {
 			v.Transactions = nil
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, damaged
 }
 
 const attempts = `SELECT id, tx_id, kind, actor_kind, began_at, ended_at, outcome,
@@ -792,6 +820,7 @@ func (s *store) Attempts(ctx context.Context, since time.Time) ([]coord.Attempt,
 func scanAttempts(rows *sql.Rows) ([]coord.Attempt, error) {
 	defer rows.Close()
 	var out []coord.Attempt
+	var damaged error
 	for rows.Next() {
 		var a coord.Attempt
 		var began, ended string
@@ -803,12 +832,21 @@ func scanAttempts(rows *sql.Rows) ([]coord.Attempt, error) {
 		if err == nil {
 			a.EndedAt, err = time.Parse(time.RFC3339Nano, ended)
 		}
+		if err == nil {
+			err = registry.CheckIDs(a.ID, a.TxID)
+		}
 		if err != nil {
-			return nil, fmt.Errorf("decode the attempt %s: %w", a.ID, err)
+			if damaged == nil {
+				damaged = errtext.Errorf("%w: decode the attempt %s: %w", coord.ErrDamaged, idText(a.ID), err)
+			}
+			continue
 		}
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, damaged
 }
 
 // transactions selects from the history tables: they have every transaction,
@@ -834,6 +872,9 @@ func (s *store) Transactions(ctx context.Context, since time.Time) ([]registry.T
 }
 
 func (s *store) Transaction(ctx context.Context, txID string) (registry.Tx, error) {
+	if !registry.ValidID(txID) {
+		return registry.Tx{}, fmt.Errorf("transaction %q: %w", txID, registry.ErrNotFound)
+	}
 	rows, err := s.db.QueryContext(ctx, transactions+" WHERE id = ?", txID)
 	if err != nil {
 		return registry.Tx{}, err
@@ -869,9 +910,12 @@ func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 		if err == nil {
 			err = json.Unmarshal([]byte(claims), &t.Claims)
 		}
+		if err == nil {
+			err = t.CheckIDs()
+		}
 		if err != nil {
 			if damaged == nil {
-				damaged = fmt.Errorf("%w: decode transaction %s: %w", coord.ErrDamaged, t.ID, err)
+				damaged = errtext.Errorf("%w: decode transaction %s: %w", coord.ErrDamaged, idText(t.ID), err)
 			}
 			continue
 		}
@@ -886,6 +930,14 @@ func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 		return nil, err // the list is not whole for another reason
 	}
 	return out, damaged
+}
+
+// idText is an ID in an error: one that has not the form is for the log.
+func idText(id string) errtext.Text {
+	if registry.ValidID(id) {
+		return errtext.Own(id)
+	}
+	return errtext.Name(id)
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }

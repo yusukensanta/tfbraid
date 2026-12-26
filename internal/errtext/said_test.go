@@ -233,13 +233,10 @@ var said = []group{
 		`internal/tx.Reconcile: rootDir`,
 		`internal/tx.linkedRoot: rootDir`,
 	}},
-	{"IDs of transactions, attempts, commits, and trees, and what a store calls their records", []string{
+	{"IDs of transactions and attempts, whose form the stores check (registry.ValidID), and of commits and trees", []string{
+		`internal/coord/s3.keyText: key`,
+		`internal/coord/sqlite.idText: id`,
 		`internal/coord/s3: a.ID`,
-		`internal/coord/s3.Journal: key`,
-		`internal/coord/s3.get: key`,
-		`internal/coord/s3.getJSON: key`,
-		`internal/coord/s3.patiently: key`,
-		`internal/coord/s3.readAll: key`,
 		`internal/coord/s3.look: probeKey`,
 		`internal/coord/s3.RecordWrites: txID`,
 		`internal/coord/s3.Transaction: txID`,
@@ -381,6 +378,9 @@ var said = []group{
 		`internal/footprint.tokenize: c`,
 	}},
 	{"a Text already, or what Public made", []string{
+		`internal/coord/s3: keyText(key)`,
+		`internal/coord/sqlite: idText(a.ID)`,
+		`internal/coord/sqlite: idText(t.ID)`,
 		`cmd/tfbraid: errtext.Public(err)`,
 		`internal/errtext: Public(a)`,
 		`internal/errtext.Errorf: args`,

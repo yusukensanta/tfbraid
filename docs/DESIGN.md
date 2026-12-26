@@ -2551,6 +2551,12 @@ both stores:
   `reconcile -dry-run` does not create the key: without one it names causes by
   position alone (13.9). A command that opens a SQLite log to write makes sure
   that it has the key, so that plans which may only read find it.
+- *The form of the IDs.* The ID of a transaction is letters and digits, at most
+  40; tfbraid makes 26. Both stores check the form of transaction IDs that are
+  read from a store. A registry with another one is refused. A record of the
+  history with one (a transaction, a verification, an attempt) counts as one
+  that does not decode: it is left out, and said. Nothing is asked of a store,
+  or put there, for a text that is no ID.
 - *No log.* A place counts as without a log where nothing was ever recorded. In
   object storage that is a prefix with neither `registry.json` nor
   `probe.json`; a digest key alone is no log. In SQLite it is a file that is

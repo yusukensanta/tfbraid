@@ -1239,3 +1239,49 @@ type stopped struct{}
 
 func (stopped) Error() string { return "attempt to write a readonly database IGNORE" }
 func (stopped) Code() int     { return 8 | 1<<8 }
+
+// The same as for S3: rows with an ID of another form.
+func TestIDsOfAnotherForm(t *testing.T) {
+	const bad = "no ID"
+	c := open(t, filepath.Join(t.TempDir(), "log.db"))
+	for _, id := range []string{"A", "B", "C"} {
+		if out, err := coordtest.Reserve(ctx, c, coordtest.Tx(id, "t."+id), time.Now()); err != nil || out != registry.Granted {
+			t.Fatal(out, err)
+		}
+	}
+	now := time.Now()
+	for i := range 2 {
+		if err := errors.Join(c.RecordAttempt(ctx, coordtest.Attempt(now, i)), c.RecordVerification(ctx, coord.Verification{Seq: int64(i + 1), CommitSHA: "c", At: now})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, change := range []string{
+		"PRAGMA foreign_keys = OFF",
+		"UPDATE transactions SET id = '" + bad + "' WHERE id = 'B'",
+		"UPDATE transactions SET reverts = '" + bad + "' WHERE id = 'C'",
+		"UPDATE attempts SET tx_id = '" + bad + "' WHERE id = (SELECT min(id) FROM attempts)",
+		"UPDATE verifications SET transactions = '[\"" + bad + "\"]' WHERE seq = 1",
+	} {
+		if _, err := c.(*store).db.Exec(change); err != nil {
+			t.Fatalf("%s: %v", change, err)
+		}
+	}
+	refused := func(what string, err error, left int) {
+		t.Helper()
+		if !errors.Is(err, coord.ErrDamaged) || left != 1 || !strings.Contains(err.Error(), bad) || strings.Contains(errtext.Public(err), bad) {
+			t.Errorf("%s: %d are left, %v; the report: %s", what, left, err, errtext.Public(err))
+		}
+	}
+	txs, err := c.Transactions(ctx, time.Time{})
+	refused("transactions", err, len(txs))
+	attempts, err := c.Attempts(ctx, time.Time{})
+	refused("attempts", err, len(attempts))
+	verifications, err := c.Verifications(ctx)
+	refused("verifications", err, len(verifications))
+	if _, err := c.(*store).db.Exec(`UPDATE registry SET body = replace(body, '"id":"A"', '"id":"` + bad + `"')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Load(ctx); err == nil || !strings.Contains(err.Error(), bad) || strings.Contains(errtext.Public(err), bad) {
+		t.Errorf("the registry: %v", err)
+	}
+}
