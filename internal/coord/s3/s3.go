@@ -654,12 +654,26 @@ func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) 
 
 // Journal gives each event the number in the name of its object. An object
 // under another name is read like the others, as Events always did, and has
-// the number 0: tfbraid wrote no such name.
+// the number 0: tfbraid wrote no such name. Those come first. A mark of
+// recover counts events from the start of the journal (13.7), so an event that
+// is appended later must go behind every event that was counted: after a name
+// that sorts last it would not.
 func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, error) {
 	keys, err := s.list(ctx, eventsKey(txID))
 	if err != nil || len(keys) == 0 {
 		return nil, err
 	}
+	slices.SortStableFunc(keys, func(a, b string) int {
+		_, ours := eventNumber(txID, a)
+		_, theirs := eventNumber(txID, b)
+		switch {
+		case ours == theirs:
+			return 0
+		case ours:
+			return 1
+		}
+		return -1
+	})
 	events := make([]coord.Numbered, len(keys))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(parallel)

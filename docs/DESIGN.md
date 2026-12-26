@@ -1480,7 +1480,7 @@ normative schema. Its principles:
     v0.2.2 and v0.2.7 were run against a journal that has them, in recover
     without `-state`, land, rollback, reconcile, and export, with the same
     results as without them. **One thing they cannot do:** `recover -state` of
-    v0.2.2 to v0.2.7 wants `state_kept` to be the last event, and refuses a
+    v0.2.2 to v0.2.8 wants `state_kept` to be the last event, and refuses a
     kept file as "older" once a recover of this version has run for the
     transaction. Use this version, or a newer one, for `recover -state`.
 
@@ -1497,7 +1497,9 @@ normative schema. Its principles:
   gives the journal with them (`Journal`, 13.6) to `tfbraid show` (13.11), so
   that a person finds in the store what the command printed. An object in the
   directory of the events whose name is no number of tfbraid is read as an
-  event all the same, as before, and has the number 0.
+  event all the same, as before, has the number 0, and comes before the
+  numbered ones: a mark of recover counts events from the start of a journal
+  (13.7), so what is appended later has to come after all that was counted.
 - `released_seq` orders transactions; state serials do not. A push can advance
   the serial by more than one, and outside writers advance it too.
 
@@ -5283,6 +5285,9 @@ and `export` holds counts only and no name, which a list would end.
   can be told are given, `query.incomplete` is true, and standard error names
   it. A store that cannot be reached is an error. `-actor` or `-pr` given with
   an empty value is refused, and not answered with everybody's list.
+- **A SQLite log of schema 2** has no action of an event, which came with
+  schema 3, so `status -actor` ends with an error there where a transaction
+  that it has to list was never committed: its journal is read for the roles.
 - **It only reads**, as `status` does, so the role that plans is enough. A
   record of the history that cannot be read is left out, `query.incomplete` is
   true, and standard error names it.

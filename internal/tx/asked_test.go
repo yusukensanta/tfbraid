@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -103,7 +104,15 @@ func TestAskedEventsChangeNoConclusion(t *testing.T) {
 	if got := k.conclusions(refused); !strings.HasPrefix(got, "[t.a t.b] map[t.a:d1 t.b:d2]\ntrue\n") {
 		t.Fatalf("the kept state of the fixture: %s", got)
 	}
-	for name, events := range map[string][]coord.Event{"one attempt": first, "a retry after a recover": retried, "no marks": first[3:], "empty": nil,
+	// A mark that names more events than are before it counts for nothing, and
+	// must go on counting for nothing: to take it for one that names them all
+	// would settle what nobody read.
+	tooLarge := append(slices.Clone(first), coord.Event{Type: eventJournalSettled, IDKey: eventsKey, IDValue: "100"})
+	tooLarge = append(tooLarge, retried[len(first)+1:]...)
+	if n := settledEvents(attemptEvents(with(tooLarge, 0, coord.EventRecoverRun))); n != 0 {
+		t.Errorf("a mark of 100 events settles %d", n)
+	}
+	for name, events := range map[string][]coord.Event{"a mark too large": tooLarge, "one attempt": first, "a retry after a recover": retried, "no marks": first[3:], "empty": nil,
 		"a kept state": refused} {
 		want := k.conclusions(events)
 		for p := range len(events) + 1 {
@@ -117,6 +126,32 @@ func TestAskedEventsChangeNoConclusion(t *testing.T) {
 					t.Errorf("%s: two events at %d change what is concluded", name, p)
 				}
 			}
+		}
+	}
+}
+
+// Random journals against the plain statement of what a mark means: of the
+// events that it settles as they are stored, those that are left are settled.
+func TestAskedEventsAndMarksAtRandom(t *testing.T) {
+	types := []string{eventJournalBegun, "apply_start", "apply_complete", eventJournalSettled, coord.EventRecoverRun, coord.EventReleaseRun}
+	random := rand.New(rand.NewPCG(42, 7))
+	for range 20000 {
+		all := make([]coord.Event, random.IntN(12))
+		for i := range all {
+			all[i] = coord.Event{Type: types[random.IntN(len(types))]}
+			if all[i].Type == eventJournalSettled {
+				all[i].IDKey, all[i].IDValue = eventsKey, strconv.Itoa(random.IntN(16)-2)
+			}
+		}
+		kept := 0
+		for _, e := range all[:max(0, settledEvents(all))] {
+			if !coord.Asked(e.Type) {
+				kept++
+			}
+		}
+		got := attemptEvents(all)
+		if n := settledEvents(got); n != kept || slices.ContainsFunc(got, isAsked) {
+			t.Fatalf("%v: %d settled of %v, want %d", all, n, got, kept)
 		}
 	}
 }
@@ -226,9 +261,25 @@ func TestAskedAndNotDone(t *testing.T) {
 
 				// Another one gets it through, and both are found. Recover
 				// leaves no attempt: the rates are of runs that apply.
+				stored, err := f.c.Events(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
 				opts.Actor.Name = "second"
 				if _, err := Recover(ctx, opts); err != nil {
 					t.Fatal(err)
+				}
+				// The mark counts the events as they are stored, the record of
+				// the run before among them: every version reads it so.
+				if !release {
+					after, err := f.c.Events(ctx, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					i := slices.IndexFunc(after, func(e coord.Event) bool { return e.Type == eventJournalSettled })
+					if i < 0 || after[i].IDValue != strconv.Itoa(len(stored)) {
+						t.Errorf("%d events were stored when recover read them; the mark: %+v of %+v", len(stored), i, after)
+					}
 				}
 				for _, who := range []string{"human:first", "human:second"} {
 					if got := f.rolesOf(id, who); !slices.Equal(got, []string{role}) {

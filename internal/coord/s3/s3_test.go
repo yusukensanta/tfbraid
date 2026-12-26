@@ -247,7 +247,7 @@ func TestJournalHasTheNumbersOfTheObjects(t *testing.T) {
 	for _, e := range got {
 		have = append(have, fmt.Sprint(e.N, " ", e.Type))
 	}
-	if want := []string{"1 first", "2 second", "7 later", "0 by hand"}; !slices.Equal(have, want) {
+	if want := []string{"0 by hand", "1 first", "2 second", "7 later"}; !slices.Equal(have, want) {
 		t.Errorf("journal = %q, want %q", have, want)
 	}
 }
@@ -295,6 +295,33 @@ func TestDamagedObjectsAreLeftOut(t *testing.T) {
 	}
 }
 
+// Recover counts the events that it has read, from the first, and marks them
+// settled. An event that a dying apply appends afterwards must not be among the
+// ones counted, whatever else lies under events/.
+func TestALateEventIsBehindWhatWasCounted(t *testing.T) {
+	f, client := newFake(t)
+	a := open(t, client)
+	reserve(t, a, "A")
+	if err := a.AppendEvent(ctx, "A", coord.Event{At: t0, Type: "journal_begun"}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.objects[prefix+"/tx/A/events/zz.json"] = []byte(`{"write":"w","at":"2026-01-01T00:00:00Z","type":"by hand"}`)
+	f.mu.Unlock()
+	read, err := a.Events(ctx, "A")
+	if err != nil || len(read) != 2 {
+		t.Fatalf("%+v, %v", read, err)
+	}
+	late := coord.Event{At: t0, Type: "apply_start", Address: "t.a", Action: "create"}
+	if err := a.AppendEvent(ctx, "A", late); err != nil {
+		t.Fatal(err)
+	}
+	after, err := a.Events(ctx, "A")
+	if err != nil || len(after) != 3 || !slices.Equal(after[:len(read)], read) || after[len(read)] != late {
+		t.Errorf("read %+v, then %+v, %v", read, after, err)
+	}
+}
+
 // An object under events/ that tfbraid did not name stops no event from being
 // appended, and one that does not decode is damage, not an outage.
 func TestForeignAndDamagedEventObjects(t *testing.T) {
@@ -312,7 +339,7 @@ func TestForeignAndDamagedEventObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := b.Journal(ctx, "A")
-	if err != nil || len(got) != 3 || got[1].Type != "second" || got[1].N != 2 {
+	if err != nil || len(got) != 3 || got[0].N != 0 || got[2].Type != "second" || got[2].N != 2 {
 		t.Fatalf("%+v, %v", got, err)
 	}
 	f.mu.Lock()
