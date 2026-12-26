@@ -1267,6 +1267,29 @@ Not checked: a real AWS account, a change of source with another schema version,
 Windows and macOS beyond the unit tests, and the list under "The checks before
 v0.3.0".
 
+## The release v0.3.2
+
+26 December 2026, the tag `v0.3.2` on commit 04a7655, made by the workflow
+`tag`. Before it: `verify.yml` passed on that commit in every job (run
+51978648303), and the workflow `tag` without `publish` changed nothing (run
+51980965797). The release run (51981140274) tested the commit again and
+published.
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.3.2` print `tfbraid v0.3.2`; the image tags `0.3.2`, `0.3`,
+and `latest` name one image; GitHub has an attestation for the archive for Linux
+on amd64 and for the image; the notes are `docs/releases/v0.3.2.md`.
+
+Found after the tag, while the work on issue 143 was read, with tests on
+OpenTofu 1.13.11 and Terraform 1.6.6: a creation that fails, where the provider
+of a resource changed and does not find the old object, takes the entry of that
+object out of the state. The notes were given this limit, and the one of issue
+152, after the release.
+
+Not checked: what the lines above leave out, and the list under "The checks
+before v0.3.2".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
