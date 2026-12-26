@@ -178,9 +178,8 @@ resource "terraform_data" "never" { input = terraform_data.bad.output }`)
 	t.Run("import", func(t *testing.T) {
 		write(config + `resource "terraform_data" "found" {}`)
 		defer write(config)
-		// An import evaluates the configuration, and the options of a plan
-		// are not passed to it.
-		t.Setenv("TF_CLI_ARGS_import", "-var=n=1")
+		// An import evaluates the configuration, and the variable has no
+		// default: it gets its value from the options of the plan.
 		// The built-in resource has no real object: whatever ID is asked for
 		// is found.
 		if err := d.Import(ctx, "terraform_data.found", "some-id"); err != nil {

@@ -24,10 +24,12 @@ type Side struct {
 	Config         Config
 	Checkout, Root string
 	// VarFiles are the files of values that the engine is told to read beside
-	// those that it reads by itself, relative to Root and in order. UnreadVars
-	// reports that it is told of one that cannot be named here.
-	VarFiles   []string
-	UnreadVars bool
+	// those that it reads by itself, relative to Root and in order. GivenVars
+	// are the variables that it is told the value of by itself: that value is
+	// of one run, and nothing says that an earlier one had it. UnreadVars
+	// reports that there is more of either than is named here.
+	VarFiles, GivenVars []string
+	UnreadVars          bool
 }
 
 // Settings returns what the configuration says about the settings of a
@@ -275,7 +277,7 @@ func (r *settingsReader) outputs(path string, module *Module, name string, ref [
 // counts as a whole.
 func (r *settingsReader) value(variable string) {
 	entries, err := os.ReadDir(filepath.Join(r.side.Checkout, r.side.Root))
-	if err != nil || r.side.UnreadVars {
+	if err != nil || r.side.UnreadVars || slices.Contains(r.side.GivenVars, variable) {
 		r.all = false
 	}
 	files, auto := []string{}, []string{}
