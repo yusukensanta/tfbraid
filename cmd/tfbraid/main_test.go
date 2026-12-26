@@ -67,6 +67,8 @@ func TestRun(t *testing.T) {
 		{"recover -forget-base with a kept state", []string{"recover", "-state", "x.tfstate", "-forget-base"}, exitError, "", "-forget-base is about no transaction"},
 		{"recover -forget-base without a coordinator", []string{"recover", "-forget-base"}, exitError, "", "-coordinator is required"},
 		{"land help has the commit to record", []string{"land", "-help"}, exitOK, "", "-base commit"},
+		{"land help has the word about the apply", []string{"land", "-help"}, exitOK, "", "-unfinished"},
+		{"land help has the word about the merge", []string{"land", "-help"}, exitOK, "", "-unmerged"},
 		{"apply help has the place for a refused state", []string{"apply", "-help"}, exitOK, "", "-keep-state directory"},
 		{"rollback help has the place for a refused state", []string{"rollback", "-help"}, exitOK, "", "-keep-state directory"},
 		{"plan keeps no state", []string{"plan", "-base", "main", "-keep-state", "x"}, exitError, "", "not defined: -keep-state"},
@@ -703,6 +705,32 @@ printf 'mode: strict\n' > .tfbraid/config.yaml && git commit -q -a -m strict && 
 			}
 		}
 		check(t, f, "", true, false)
+	})
+	t.Run("land and recover with -base read the file of that commit", func(t *testing.T) {
+		for _, cmd := range []string{"land", "recover"} {
+			f := setup(t) // HEAD is the change
+			if got := tfbraid(t, exitError, cmd, "-dir", f.repo, "-base", "main", "01ARZ3NDEKTSV4RRFFQ69G5FAV"); !strings.Contains(got, "transaction not found") {
+				t.Errorf("%s: %s", cmd, got)
+			}
+			check(t, f, "", true, false)
+		}
+	})
+	t.Run("a tag with the name of the base branch is refused", func(t *testing.T) {
+		f := setup(t)
+		gitScript(t, f.repo, "git update-ref refs/remotes/origin/main main && git tag origin/main HEAD")
+		for _, args := range [][]string{{"plan"}, {"reconcile", "-dry-run"}, {"land", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {"recover", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}, {"rollback", "01ARZ3NDEKTSV4RRFFQ69G5FAV"}} {
+			args = slices.Insert(args, 1, "-dir", f.repo, "-base", "origin/main")
+			if got := tfbraid(t, exitError, args...); !strings.Contains(got, "which are different commits") {
+				t.Errorf("%s: %s", args[0], got)
+			}
+		}
+		check(t, f, "", false, false)
+		// The base of the pull request in GitHub Actions is the branch.
+		t.Setenv("GITHUB_BASE_REF", "main")
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo); strings.Contains(got, "different commits") {
+			t.Error(got)
+		}
+		check(t, f, "tofu", true, false)
 	})
 
 	// Precedence: an option, the environment, the file.

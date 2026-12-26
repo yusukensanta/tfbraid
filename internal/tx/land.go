@@ -9,11 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -35,13 +35,17 @@ type LandOptions struct {
 	TxID, PRRef string
 	// Base names the commit to record as the one of the base branch that has
 	// the change, for a landing that does not run in a checkout of the base
-	// branch. Empty records what is checked out. Outputs are settled with
-	// what is checked out either way.
+	// branch. Empty records what is checked out. Outputs are settled only if
+	// what is checked out has the files of that commit.
 	Base string
 	// SkipOutputs releases without bringing outputs up to date.
 	SkipOutputs bool
-	Now         func() time.Time
-	Log         io.Writer
+	// Unfinished lands a PARTIAL transaction as it is, and Unmerged one whose
+	// change the base branch does not have. Each is the word of a person who
+	// knows it: without, the landing is refused (check).
+	Unfinished, Unmerged bool
+	Now                  func() time.Time
+	Log                  io.Writer
 }
 
 func (opt LandOptions) plan() PlanOptions { return PlanOptions{Now: opt.Now, Log: opt.Log} }
@@ -78,10 +82,18 @@ func txReport(command string, now time.Time, tx registry.Tx) report.Report {
 
 // Land ends a transaction after its change is merged: it brings the outputs
 // that depend on its writes up to date, and releases the footprint
-// (DESIGN.md 13.7). With the release it records the commit of the base branch
+// (DESIGN.md 13.7). It refuses a transaction whose apply is not finished, and
+// one whose change is certainly not in the base branch (check). With the release it records the commit of the base branch
 // that has the change. For a transaction that has landed already, it only
 // puts that record right, if this run would record another commit.
 func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
+	// The commit that is recorded is one of this repository. Without one, a
+	// landing that touches no state goes on (landedCommit).
+	if opt.Dir != "" {
+		if _, err := config.Locate(ctx, opt.Dir); err != nil && !errors.Is(err, config.ErrNoRepository) {
+			return report.Report{}, err
+		}
+	}
 	reg, _, err := opt.Coordinator.Load(ctx)
 	if err != nil {
 		return report.Report{}, fmt.Errorf("read the coordinator: %w", err)
@@ -111,9 +123,29 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		opt.plan().logf("warning: %s is no checkout of a git repository, so the landing records no commit of the base branch: "+
 			"a plan on a base commit from before this landing cannot be refused for it", cmpOr(opt.Dir, "the directory"))
 	}
+	// Before the outputs are settled: that would be with a configuration that
+	// does not have the change.
+	if refused, err := opt.check(ctx, &rep, tx, commit); err != nil {
+		return rep, err
+	} else if refused {
+		rep.Result = report.Blocked
+		return rep, nil
+	}
 	if !opt.SkipOutputs {
-		if err := opt.settle(ctx, tx); err != nil {
+		apart, err := opt.apart(ctx, commit)
+		if err == nil && !apart {
+			err = opt.settle(ctx, tx)
+		}
+		if err != nil {
 			return rep, fmt.Errorf("settle outputs (-skip-outputs lands without): %w", err)
+		}
+		if apart {
+			rep.Findings = append(rep.Findings, report.Finding{
+				Code: "NOT_SETTLED",
+				Message: fmt.Sprintf("The outputs were not brought up to date: the landing records commit %.12s, and another one with other files is checked out. "+
+					"Settled with those, an output that was changed since would go back to its old value. "+
+					"\"tfbraid reconcile\", in a checkout of the base branch, brings the outputs up to date.", commit),
+			})
 		}
 	}
 	crash("land:settled")
@@ -136,8 +168,8 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 // commit that does not contain it (DESIGN.md 13.1, "Snapshot order").
 //
 // A landing runs in a checkout of the base branch after the merge, so the
-// commit is the one that is checked out, unless Base names it. That it has
-// the change is not checked (13.7, "Landing"). A repair applied a commit of
+// commit is the one that is checked out, unless Base names it. Whether it has
+// the change is for check to say. A repair applied a commit of
 // the base branch, and without Base that is the one, wherever its landing
 // runs.
 //
@@ -146,9 +178,9 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 // recorded.
 func (opt LandOptions) landedCommit(ctx context.Context, tx registry.Tx) (string, error) {
 	if opt.Base != "" {
-		commit, err := "", errors.New("it begins like an option")
-		if !strings.HasPrefix(opt.Base, "-") {
-			commit, err = git(ctx, opt.Dir, "rev-parse", "--verify", "--quiet", opt.Base+"^{commit}")
+		commit, err := config.ResolveCommit(ctx, opt.Dir, opt.Base)
+		if errors.Is(err, config.ErrAmbiguous) {
+			return "", err
 		}
 		if err != nil || !fullSHA(commit) {
 			return "", fmt.Errorf("-base %q names no commit in the repository of %s: the landing records the commit of the base branch "+
@@ -208,6 +240,20 @@ func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx re
 			return nil
 		}
 	}
+	if opt.Base == "" && !opt.Unmerged {
+		// The transaction has ended, so nothing is refused. But a commit that
+		// certainly lacks the change is no better record than the one that is
+		// there, or none.
+		answer, _, err := opt.mergeOf(ctx, tx, commit)
+		if err != nil {
+			return err
+		}
+		if answer == mergeAbsent || answer == mergeOlder {
+			logf("transaction %s has landed, and its record stays as it is: this checkout is at %s, which does not have its change. "+
+				"To record that commit all the same, name it with -base", tx.ID, commit)
+			return nil
+		}
+	}
 	was, changed := tx.LandedSHA, false
 	_, err = coord.Update(ctx, opt.Coordinator, func(reg registry.Registry) (registry.Registry, error) {
 		// If it is gone, the registry has forgotten it since. If another run
@@ -228,6 +274,21 @@ func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx re
 		logf("transaction %s had landed with commit %s recorded as that of the base branch: it is now recorded with commit %s", tx.ID, was, commit)
 	}
 	return nil
+}
+
+// apart reports whether the checkout has other files than the commit that the
+// landing records. What an output reads can be anywhere in the repository, as
+// in a local module or a file that it reads, so all of it counts.
+func (opt LandOptions) apart(ctx context.Context, commit string) (bool, error) {
+	if commit == "" {
+		return false, nil // nothing to compare with; settling says what is wrong
+	}
+	recorded, err := git(ctx, opt.Dir, "rev-parse", "--verify", commit+"^{tree}")
+	if err != nil {
+		return false, err
+	}
+	here, err := git(ctx, opt.Dir, "rev-parse", "--verify", "HEAD^{tree}")
+	return here != recorded, err
 }
 
 // landedWindow is how far back a landing by pull request looks in the history.
@@ -261,8 +322,41 @@ func (opt LandOptions) forgotten(ctx context.Context, reg registry.Registry, not
 // settle applies a plan that changes outputs only. Two transactions that ran
 // in parallel each left the outputs as they were; whoever lands when all
 // inputs of an output are applied writes it.
+//
+// It writes the shared state through the backend of the work tree, which has
+// to be that of the commit to land with: Base, or what is checked out. The
+// commits of the transaction do not count. A clone that lands need not have
+// them, and the state can have been moved since they were applied. It must
+// be the state that the transaction was planned on, by its lineage.
 func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
-	return opt.settleOutputs(ctx, writtenAddresses(tx))
+	written := writtenAddresses(tx)
+	if len(written) == 0 {
+		return nil
+	}
+	at, err := config.Locate(ctx, opt.Dir)
+	if err != nil {
+		return err
+	}
+	shared, err := engine.Open(ctx, opt.Engine, opt.Dir)
+	if err != nil {
+		return err
+	}
+	tree := workTree{repo: at.Repo, rootDir: at.Dir, tofu: shared.Kind == engine.OpenTofu, logf: opt.plan().logf}
+	if err := tree.hasCommit(ctx, cmpOr(opt.Base, "HEAD"), opt.Dir, tx.Inputs); err != nil {
+		return err
+	}
+	current, err := pullState(ctx, shared)
+	if err != nil {
+		return err
+	}
+	lineage, err := lineageOf(current)
+	if err != nil {
+		return err
+	}
+	if err := checkLineage(registry.Registry{Txs: []registry.Tx{tx}}, lineage); err != nil {
+		return err
+	}
+	return opt.settleOutputs(ctx, written)
 }
 
 // settleOutputs brings the outputs that read the written addresses up to
@@ -273,11 +367,7 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	if len(written) == 0 {
 		return nil
 	}
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return err
-	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return err
 	}
@@ -285,7 +375,7 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	if err != nil {
 		return err
 	}
-	cfg, err := discover.Load(repo, filepath.Clean(rootDir), shared.Kind == engine.OpenTofu)
+	cfg, err := discover.Load(at.Repo, at.Dir, shared.Kind == engine.OpenTofu)
 	if err != nil {
 		return err
 	}

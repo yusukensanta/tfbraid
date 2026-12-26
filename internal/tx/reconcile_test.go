@@ -535,7 +535,7 @@ func TestReconcileReportsWhatTheConfigurationLacks(t *testing.T) {
 	// A change of d was applied and its transaction ended, and the pull
 	// request was never merged.
 	applied := f.apply(f.options("d")).Transaction.ID
-	f.land(LandOptions{TxID: applied, SkipOutputs: true})
+	f.land(LandOptions{TxID: applied, SkipOutputs: true, Unmerged: true})
 	// Someone applied a change of e with the engine alone.
 	f.write(map[string]string{"e.tf": `resource "terraform_data" "e" { input = "e9" }`})
 	f.run(f.root, f.bin, "apply", "-auto-approve", "-target=terraform_data.e")
@@ -922,7 +922,7 @@ func TestReconcileSettlesOutputs(t *testing.T) {
 	// merged yet. While the configuration differs there, the output stays
 	// behind: the plan that settles it would change the resource.
 	landed := f.apply(f.options("e")).Transaction.ID
-	f.land(LandOptions{TxID: landed, SkipOutputs: true})
+	f.land(LandOptions{TxID: landed, SkipOutputs: true, Unmerged: true})
 	var log strings.Builder
 	rep = f.reconcile(ReconcileOptions{Engine: f.bin, Log: &log, fake: &fakeReality{drifted: []string{"terraform_data.e"}, refreshed: seen("seen-outside", "e")}})
 	if rep.Result != report.NeedsAttention || codes(rep) != "CONFIG_DRIFT e; STATE_DRIFT e" || !strings.Contains(log.String(), "outputs are left as they are: terraform_data.e") {
@@ -976,7 +976,7 @@ func TestReconcileTellsTheCauseByDigest(t *testing.T) {
 	ids := map[string]string{}
 	for _, name := range []string{"d", "e", "g"} {
 		ids[name] = f.apply(f.options(name)).Transaction.ID
-		f.land(LandOptions{TxID: ids[name], SkipOutputs: true})
+		f.land(LandOptions{TxID: ids[name], SkipOutputs: true, Unmerged: true})
 	}
 	// Afterwards someone wrote g with the engine alone: the state has what no
 	// transaction left there.

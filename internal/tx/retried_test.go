@@ -791,7 +791,7 @@ func TestRecoverDoesNotTakeAMarkedObjectFromBeforeTheTransaction(t *testing.T) {
 		t.Fatalf("the earlier transaction: %+v %+v, marked %t", first, first.Findings, f.marked("t"))
 	}
 	f.run(f.repo, "git", "merge", "-q", "--no-edit", "first")
-	f.land(LandOptions{TxID: first.Transaction.ID})
+	f.land(LandOptions{TxID: first.Transaction.ID, Unfinished: true})
 	old, before := f.attribute("t", "id"), f.digest("t")
 
 	f.branch("pr", config("t2"))

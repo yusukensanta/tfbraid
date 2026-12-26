@@ -17,6 +17,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -34,6 +35,10 @@ type RecoverOptions struct {
 	Engine      string
 	Coordinator coord.Coordinator
 	TxID        string
+	// Base names the commit of the base branch. It is needed where the state
+	// was moved to another backend since the transaction was applied: the
+	// work tree must then have the backend of that commit.
+	Base string
 	// Show only reports what the journal knows.
 	Show bool
 	// Release ends the transaction and frees its footprint without looking at
@@ -780,7 +785,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, fmt.Errorf("transaction %s has ended, it is %s: there is nothing to recover", tx.ID, tx.Status)
 	case tx.Status == registry.Quarantined, tx.Status == registry.Partial && (opt.Release || opt.Show):
 	case tx.Status == registry.Partial:
-		return rep, fmt.Errorf("transaction %s is PARTIAL: what it did is in the state already. Apply its change again, or land it", tx.ID)
+		return rep, fmt.Errorf("transaction %s is PARTIAL: what it did is in the state already. Apply its change again, or end it as it is with \"tfbraid land -unfinished -base origin/main\"", tx.ID)
 	default:
 		return rep, fmt.Errorf("transaction %s is %s: there is nothing to recover. "+
 			"One that stops being renewed becomes QUARANTINED when its lease runs out, at %s",
@@ -827,15 +832,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			"Going on without it, from the log and the real resources; the file is then yours to delete", tx.ID)
 	}
 
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return rep, err
 	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
-	if err != nil {
-		return rep, err
-	}
-	rootDir = filepath.Clean(rootDir)
+	repo, rootDir := at.Repo, at.Dir
 	// The configuration that was applied: it has the blocks of what was created.
 	tree, err := mergedTree(ctx, repo, tx.BaseSHA, tx.HeadSHA)
 	if err != nil {
@@ -885,8 +886,19 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err := copyInputs(opt.Dir, root, inputs); err != nil {
 		return rep, err
 	}
-	if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
+	tofu := shared.Kind == engine.OpenTofu
+	if err := supported(checkout, rootDir, tofu); err != nil {
 		return rep, refuse(err)
+	}
+	// And the state of this work tree is the one that it was applied to.
+	applied, err := backendOf(checkout, rootDir, tofu)
+	if err != nil {
+		return rep, refuse(err)
+	}
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).hasStateOf(ctx, tx, applied, opt.Base, shared, inputs, tmp); err != nil {
+		return rep, fmt.Errorf("recover has done nothing, and transaction %s stays %s: %w. "+
+			"Where the real resources and the state are known to agree, \"tfbraid recover -release %s\" ends the transaction and looks at neither",
+			tx.ID, tx.Status, err, tx.ID)
 	}
 
 	// Shut out the process that held it, should it still run.
