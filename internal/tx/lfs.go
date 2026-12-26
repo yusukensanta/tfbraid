@@ -11,6 +11,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/regular"
 )
 
 // lfsPointerSize is what a pointer file of Git LFS is shorter than.
@@ -135,7 +136,7 @@ func leftByBase(ctx context.Context, dir string, logf func(string, ...any), comm
 }
 
 func hasLFSPointer(path string) bool {
-	f, err := os.Open(path)
+	f, err := regular.FollowedPath(path)
 	if err != nil {
 		return false
 	}

@@ -382,7 +382,7 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	if err != nil {
 		return err
 	}
-	cfg, err := discover.Load(at.Repo, at.Dir, shared.Kind == engine.OpenTofu)
+	cfg, err := discover.LoadWorkTree(at.Repo, at.Dir, shared.Kind == engine.OpenTofu)
 	if err != nil {
 		return err
 	}

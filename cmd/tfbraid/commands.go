@@ -24,6 +24,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/errtext"
+	"github.com/yusukensanta/tfbraid/internal/isolate"
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -116,6 +117,38 @@ func (c *command) keep(dir *string) {
 	c.flags.StringVar(dir, "keep-state", "", "if the changes are applied and the backend does not take the state, keep the state of the transaction in this `directory`, "+
 		"for \"recover -state\". The file has every attribute, secrets included, and is not encrypted: name a place that is protected "+
 		"(default: \"keep_state\" in "+config.Path+" of the base branch, else nothing is kept)")
+}
+
+// isolate adds the options of running the engine apart from the job. The
+// function that it returns gives the settings, or nil without the option, and
+// an error if this machine cannot do it.
+func (c *command) isolate() func() (*isolate.Settings, error) {
+	var set isolate.Settings
+	on := c.flags.Bool("isolate", false, "run the engine, and the code of the change that it starts, apart from the job: without its processes, files, and variables. "+
+		"Linux only; an error where it cannot be done. For a plan only: an apply that misses a file would stop half way. It does not protect what the engine itself is given, which are the state and the credentials of the cloud, "+
+		"nor the network, and it does not make a plan true: code of the change can still falsify what this command reports about it")
+	c.flags.Func("isolate-env", "with -isolate: also give the engine the variable of this `name`, may be given more than once. "+
+		"It has PATH, HOME, those of proxies and certificates, and TF_*, AWS_*, GOOGLE_*, CLOUDSDK_*, ARM_*, and AZURE_*; the log names the others", func(name string) error {
+		if name == "" || strings.ContainsAny(name, "=*") {
+			return errors.New("not the name of a variable")
+		}
+		set.Env = append(set.Env, name)
+		return nil
+	})
+	c.flags.Func("isolate-file", "with -isolate: let the engine read this file or directory outside of the root module, by its absolute `path`, "+
+		"such as a file of credentials; may be given more than once", func(path string) error {
+		set.Files = append(set.Files, path)
+		return nil
+	})
+	return func() (*isolate.Settings, error) {
+		if !*on {
+			if len(set.Env)+len(set.Files) > 0 {
+				return nil, errors.New("-isolate-env and -isolate-file are only for -isolate")
+			}
+			return nil, nil
+		}
+		return &set, set.Ready()
+	}
 }
 
 func (c *command) engine(binary *string) {
@@ -418,7 +451,13 @@ The change is the commit -head, merged into -base. Uncommitted changes are not
 part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 	var opt tx.PlanOptions
 	c.change(&opt)
+	apart := c.isolate()
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
+		// Before anything else: nothing of this runs without what was asked for.
+		var err error
+		if opt.Isolate, err = apart(); err != nil {
+			return report.Report{}, err
+		}
 		if err := checkChange(&opt); err != nil {
 			return report.Report{}, err
 		}

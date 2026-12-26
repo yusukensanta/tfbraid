@@ -19,6 +19,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
+	"github.com/yusukensanta/tfbraid/internal/isolate"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -37,6 +38,10 @@ type crashRun struct {
 }
 
 func TestMain(m *testing.M) {
+	isolate.Inside()
+	if raw, ok := os.LookupEnv("TFBRAID_TEST_ATTACK"); ok {
+		attack(raw)
+	}
 	if dir, ok := os.LookupEnv(pluginEnv); ok {
 		servePlugin(dir)
 	}
