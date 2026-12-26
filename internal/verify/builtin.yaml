@@ -31,6 +31,12 @@
 #   object. It is used where a second create of the same thing succeeds in
 #   silence, or replaces the first.
 #
+# - No attribute that can hold a secret or personal data is part of an entry
+#   or a natural key: keys are in reports and in the coordinator, and a value
+#   that is sensitive makes the change take the whole state. Nor is one that an
+#   ordinary configuration takes from a value that changes with every deploy,
+#   such as the version of a function: it is unknown then, with the same result.
+#
 # - `natural_key` is for names that AWS keeps unique and that are the `id` of
 #   the type. It applies only when the values are known, so a name that the
 #   provider generates collides with nothing.
@@ -173,7 +179,11 @@ rules:
   - type: aws_iam_access_key
     touches:
       - { attribute: user, as: aws_iam_user, mode: c }
+  # A user has one password, and a second create is refused.
   - type: aws_iam_user_login_profile
+    natural_key: [user]
+    import_id: "{user}"
+    # An import cannot read the password back.
     touches:
       - { attribute: user, as: aws_iam_user, mode: c }
   - type: aws_iam_user_ssh_key
@@ -193,23 +203,40 @@ rules:
   # unreadable. So the classes are those of a type that stores data.
   - type: aws_kms_key
     stores_data: true
+  # Another name: KMS has one kind of key. CreateKey makes the external one,
+  # with other key material, and ReplicateKey the replicas, and every other
+  # action takes any key by its ID. So an alias, a grant, or a policy of any
+  # key meets a change of it. A replica has the ID of its primary key, in
+  # another Region, so changes to the two wait for each other.
   - type: aws_kms_external_key
+    same_as: aws_kms_key
     stores_data: true
+  # ReplicateKey is a call to the primary key, which cannot be deleted while
+  # it has replicas.
   - type: aws_kms_replica_key
+    same_as: aws_kms_key
     stores_data: true
+    touches:
+      - { attribute: primary_key_arn, as: aws_kms_key, mode: c }
   - type: aws_kms_replica_external_key
+    same_as: aws_kms_key
     stores_data: true
-  # `target_key_id` and `key_id` hold the ID or the ARN of the key; a key is
-  # claimed by both. Aliases and grants are calls of their own. The key
+    touches:
+      - { attribute: primary_key_arn, as: aws_kms_key, mode: c }
+  # `target_key_id` and `key_id` hold the ID or the ARN of the key, and either
+  # meets a change of the key, which claims both. Aliases and grants are calls of their own. The key
   # policy is one document of the key, which aws_kms_key writes as well.
   - type: aws_kms_alias
     natural_key: [name]
     import_id: "{name}@{region}"
     touches:
       - { attribute: target_key_id, as: aws_kms_key, mode: c }
+  # CreateGrant with a name returns the grant that is there, if the rest is the
+  # same: key and name are a domain. A grant without a name is always new.
   - type: aws_kms_grant
     touches:
       - { attribute: key_id, as: aws_kms_key, mode: c }
+      - { attributes: [key_id, name], as: aws_kms_grant, mode: w }
   - type: aws_kms_key_policy
     touches:
       - { attribute: key_id, as: aws_kms_key, mode: w }
@@ -222,15 +249,25 @@ rules:
   - type: aws_route_table
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+  # `subnet_ids` sets the one network ACL of each subnet, as
+  # aws_network_acl_association does (ReplaceNetworkAclAssociation), and the
+  # last one wins in silence. It is filled in when the configuration leaves it
+  # out or empty, so a create without a subnet takes the whole state.
   - type: aws_network_acl
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: subnet_ids, as: aws_subnet, mode: c }
+      - { attribute: subnet_ids, as: aws_network_acl_association, mode: w }
   - type: aws_egress_only_internet_gateway
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
   - type: aws_vpc_endpoint
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+  # An endpoint has one policy, which aws_vpc_endpoint can set as well.
+  - type: aws_vpc_endpoint_policy
+    touches:
+      - { attribute: vpc_endpoint_id, as: aws_vpc_endpoint, mode: w }
   - type: aws_vpc_ipv4_cidr_block_association
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
@@ -242,6 +279,15 @@ rules:
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
       - { attribute: peer_vpc_id, as: aws_vpc, mode: c }
+  # AttachInternetGateway and AttachVpnGateway are calls to the VPC as well.
+  # `vpc_id` is filled in when the configuration leaves it out, so a create
+  # without it takes the whole state: the exception to the rule at the top.
+  - type: aws_internet_gateway
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
+  - type: aws_vpn_gateway
+    touches:
+      - { attribute: vpc_id, as: aws_vpc, mode: c }
   # A gateway is attached to one VPC at a time: the attachment sets the one
   # value that the gateway has. To the VPC it is one more thing attached.
   - type: aws_internet_gateway_attachment
@@ -278,26 +324,42 @@ rules:
   # ---- Route tables ------------------------------------------------------
   # A route is a call of its own for one destination (CreateRoute). The routes
   # that aws_route_table lists itself are covered by the table being w.
+  # DeleteRoute names a route by its table and its destination, whoever made
+  # it, so table and destination are a domain. A route has one of the three
+  # kinds of destination; an entry whose attribute is not set claims nothing.
   - type: aws_route
     touches:
       - { attribute: route_table_id, as: aws_route_table, mode: c }
-  # A subnet has one route table. The last entry is that place: two
-  # associations of one subnet never run together, whichever tables they name.
+      - { attributes: [route_table_id, destination_cidr_block], as: aws_route, mode: w }
+      - { attributes: [route_table_id, destination_ipv6_cidr_block], as: aws_route, mode: w }
+      - { attributes: [route_table_id, destination_prefix_list_id], as: aws_route, mode: w }
+  # A subnet has one route table, and so has a gateway. The entries under the
+  # name of the type are that place: two associations of one subnet never run
+  # together, whichever tables they name. `gateway_id` holds a gateway of
+  # either type. It is claimed under both, and the one that it is not names
+  # nothing.
   - type: aws_route_table_association
     touches:
       - { attribute: route_table_id, as: aws_route_table, mode: c }
       - { attribute: subnet_id, as: aws_subnet, mode: c }
       - { attribute: subnet_id, as: aws_route_table_association, mode: w }
+      - { attribute: gateway_id, as: aws_internet_gateway, mode: c }
+      - { attribute: gateway_id, as: aws_vpn_gateway, mode: c }
+      - { attribute: gateway_id, as: aws_route_table_association, mode: w }
+  # The pair is on or off, and turning it on twice is one: a domain.
   - type: aws_vpn_gateway_route_propagation
     touches:
       - { attribute: route_table_id, as: aws_route_table, mode: c }
       - { attribute: vpn_gateway_id, as: aws_vpn_gateway, mode: c }
+      - { attributes: [route_table_id, vpn_gateway_id], as: aws_vpn_gateway_route_propagation, mode: w }
   # Adds the table to the endpoint, and a route to the table, in one call
-  # that names only what is added (ModifyVpcEndpoint, AddRouteTableIds).
+  # that names only what is added (ModifyVpcEndpoint, AddRouteTableIds). The
+  # endpoint has a table once: a domain.
   - type: aws_vpc_endpoint_route_table_association
     touches:
       - { attribute: route_table_id, as: aws_route_table, mode: c }
       - { attribute: vpc_endpoint_id, as: aws_vpc_endpoint, mode: c }
+      - { attributes: [route_table_id, vpc_endpoint_id], as: aws_vpc_endpoint_route_table_association, mode: w }
   # The route table that a VPC is born with. The provider never creates it:
   # a create adopts the table and removes every route that the resource does
   # not list. The configuration must name the table, so the plan of a create
@@ -328,6 +390,8 @@ rules:
   - type: aws_default_network_acl
     touches:
       - { attribute: default_network_acl_id, as: aws_network_acl, mode: w }
+      - { attribute: subnet_ids, as: aws_subnet, mode: c }
+      - { attribute: subnet_ids, as: aws_network_acl_association, mode: w }
 
   # ---- Security groups ---------------------------------------------------
   # The VPC is not touched: `vpc_id` is filled in by the provider when it is
@@ -376,7 +440,12 @@ rules:
   - type: aws_lb_target_group
     natural_key: [name]
     # no import_id: imported by its ARN, a part of which AWS makes
+  # A load balancer has one listener on a port. CreateListener with the same
+  # settings succeeds and returns the one that is there. The listener of a
+  # Gateway Load Balancer has no port, and so no natural key.
   - type: aws_lb_listener
+    natural_key: [load_balancer_arn, port]
+    # no import_id: imported by its ARN, a part of which AWS makes
     touches:
       - { attribute: load_balancer_arn, as: aws_lb, mode: c }
   # A rule is a call of its own (CreateRule). Two rules of one listener
@@ -387,9 +456,12 @@ rules:
     # no import_id: imported by its ARN, a part of which AWS makes
     touches:
       - { attribute: listener_arn, as: aws_lb_listener, mode: c }
+  # AddListenerCertificates succeeds for a certificate that is in the list
+  # already, so listener and certificate are a domain.
   - type: aws_lb_listener_certificate
     touches:
       - { attribute: listener_arn, as: aws_lb_listener, mode: c }
+      - { attributes: [listener_arn, certificate_arn], as: aws_lb_listener_certificate, mode: w }
   # Registering a target twice succeeds, so group and target are a domain.
   # The port is left out of it, because it may be empty: the same target on
   # two ports of one group waits, which is more than is needed.
@@ -413,9 +485,13 @@ rules:
     # no import_id: imported by its ARN, a part of which AWS makes
   - type: aws_alb_listener
     same_as: aws_lb_listener
+    natural_key: [load_balancer_arn, port]
+    # no import_id: imported by its ARN, a part of which AWS makes
     touches:
       - { attribute: load_balancer_arn, as: aws_lb, mode: c }
+  # The priority is unique in the listener, whichever type the rule has.
   - type: aws_alb_listener_rule
+    same_as: aws_lb_listener_rule
     natural_key: [listener_arn, priority]
     # no import_id: imported by its ARN, a part of which AWS makes
     touches:
@@ -423,6 +499,7 @@ rules:
   - type: aws_alb_listener_certificate
     touches:
       - { attribute: listener_arn, as: aws_lb_listener, mode: c }
+      - { attributes: [listener_arn, certificate_arn], as: aws_lb_listener_certificate, mode: w }
   - type: aws_alb_target_group_attachment
     touches:
       - { attribute: target_group_arn, as: aws_lb_target_group, mode: c }
@@ -443,17 +520,23 @@ rules:
   - type: aws_route53_records_exclusive
     touches:
       - { attribute: zone_id, as: aws_route53_zone, mode: w }
+  # A VPC is associated with a zone or it is not: the pair is a domain.
   - type: aws_route53_zone_association
     touches:
       - { attribute: zone_id, as: aws_route53_zone, mode: c }
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attributes: [zone_id, vpc_id], as: aws_route53_zone_association, mode: w }
   # The VPC belongs to another account and is not changed by this.
   - type: aws_route53_vpc_association_authorization
     touches:
       - { attribute: zone_id, as: aws_route53_zone, mode: c }
+      - { attributes: [zone_id, vpc_id], as: aws_route53_vpc_association_authorization, mode: w }
+  # A zone has one configuration for query logging: the last entry is that
+  # place.
   - type: aws_route53_query_log
     touches:
       - { attribute: zone_id, as: aws_route53_zone, mode: c }
+      - { attribute: zone_id, as: aws_route53_query_log, mode: w }
   # Signing is a state of the whole zone, and a key takes part in it.
   - type: aws_route53_hosted_zone_dnssec
     touches:
@@ -588,6 +671,8 @@ rules:
     natural_key: [db_cluster_snapshot_identifier]
     import_id: "{db_cluster_snapshot_identifier}@{region}"
     stores_data: true
+    touches:
+      - { attribute: db_cluster_identifier, as: aws_rds_cluster, mode: c }
   - type: aws_docdb_cluster
     natural_key: [cluster_identifier]
     import_id: "{cluster_identifier}@{region}"
@@ -648,10 +733,17 @@ rules:
     stores_data: true
   - type: aws_fsx_ontap_volume
     stores_data: true
+    touches:
+      - { attribute: storage_virtual_machine_id, as: aws_fsx_ontap_storage_virtual_machine, mode: c }
   - type: aws_fsx_openzfs_file_system
     stores_data: true
+  # The parent is a volume itself. Mode w keeps two new volumes under one
+  # parent apart, which is more than is needed: under its own type a rule
+  # names a place, and a place is always w.
   - type: aws_fsx_openzfs_volume
     stores_data: true
+    touches:
+      - { attribute: parent_volume_id, as: aws_fsx_openzfs_volume, mode: w }
   - type: aws_backup_vault
     natural_key: [name]
     import_id: "{name}@{region}"
@@ -696,10 +788,15 @@ rules:
     natural_key: [keyspace_name, table_name]
     import_id: "{keyspace_name}/{table_name}@{region}"
     stores_data: true
+    touches:
+      - { attribute: keyspace_name, as: aws_keyspaces_keyspace, mode: c }
+  # A database cannot be deleted while it has a table.
   - type: aws_timestreamwrite_table
     natural_key: [database_name, table_name]
     import_id: "{table_name}:{database_name}@{region}"
     stores_data: true
+    touches:
+      - { attribute: database_name, as: aws_timestreamwrite_database, mode: c }
   - type: aws_qldb_ledger
     natural_key: [name]
     import_id: "{name}@{region}"
@@ -757,9 +854,17 @@ rules:
   - type: aws_ssm_parameter
     natural_key: [name]
     import_id: "{name}@{region}"
+  # Another name: CreateDBInstance makes it, with the cluster that it joins,
+  # and AWS keeps one name for all DB instances.
   - type: aws_rds_cluster_instance
+    same_as: aws_db_instance
     natural_key: [identifier]
     import_id: "{identifier}@{region}"
+    touches:
+      - { attribute: cluster_identifier, as: aws_rds_cluster, mode: c }
+  - type: aws_timestreamwrite_database
+    natural_key: [database_name]
+    import_id: "{database_name}@{region}"
   - type: aws_db_subnet_group
     natural_key: [name]
     import_id: "{name}@{region}"
@@ -778,3 +883,117 @@ rules:
   - type: aws_elasticache_parameter_group
     natural_key: [name]
     import_id: "{name}@{region}"
+
+  # ---- Parts of a queue, a topic, and a secret ---------------------------
+  # Each sets an attribute that the queue has once, and that aws_sqs_queue can
+  # set as well (SetQueueAttributes). `queue_url` is the `id` of the queue.
+  - type: aws_sqs_queue_policy
+    touches:
+      - { attribute: queue_url, as: aws_sqs_queue, mode: w }
+  - type: aws_sqs_queue_redrive_policy
+    touches:
+      - { attribute: queue_url, as: aws_sqs_queue, mode: w }
+  - type: aws_sqs_queue_redrive_allow_policy
+    touches:
+      - { attribute: queue_url, as: aws_sqs_queue, mode: w }
+  # The same for a topic, which `arn` names (SetTopicAttributes,
+  # PutDataProtectionPolicy).
+  - type: aws_sns_topic_policy
+    touches:
+      - { attribute: arn, as: aws_sns_topic, mode: w }
+  - type: aws_sns_topic_data_protection_policy
+    touches:
+      - { attribute: arn, as: aws_sns_topic, mode: w }
+  # A subscription is a call of its own. Topic, protocol, and endpoint say
+  # which one it is, but the endpoint is no part of a key: it can be an email
+  # address, a phone number, or a URL with a token, and keys are published.
+  - type: aws_sns_topic_subscription
+    touches:
+      - { attribute: topic_arn, as: aws_sns_topic, mode: c }
+  # A new version takes the label AWSCURRENT from the version that has it, and
+  # a secret has one resource policy and one configuration of its rotation,
+  # which RotateSecret sets.
+  - type: aws_secretsmanager_secret_version
+    touches:
+      - { attribute: secret_id, as: aws_secretsmanager_secret, mode: w }
+  - type: aws_secretsmanager_secret_policy
+    touches:
+      - { attribute: secret_arn, as: aws_secretsmanager_secret, mode: w }
+  - type: aws_secretsmanager_secret_rotation
+    touches:
+      - { attribute: secret_id, as: aws_secretsmanager_secret, mode: w }
+
+  # ---- Parts of a Lambda function ----------------------------------------
+  # `function_name` holds the name or the ARN, and either meets a change of
+  # the function, which claims both. Two parts that name one function in two
+  # forms do not meet each other in a domain. Each part is a call of its own and leaves the others alone. The
+  # qualifier is left out of the domains, because it may be empty: what
+  # belongs to two aliases of one function waits, which is more than needed.
+  - type: aws_lambda_permission
+    natural_key: [function_name, statement_id]
+    # no import_id: imported by another ID if it has a qualifier, which a template cannot leave out
+    touches:
+      - { attribute: function_name, as: aws_lambda_function, mode: c }
+  - type: aws_lambda_alias
+    natural_key: [function_name, name]
+    import_id: "{function_name}/{name}@{region}"
+    touches:
+      - { attribute: function_name, as: aws_lambda_function, mode: c }
+  - type: aws_lambda_function_url
+    touches:
+      - { attribute: function_name, as: aws_lambda_function, mode: c }
+      - { attribute: function_name, as: aws_lambda_function_url, mode: w }
+  # PutFunctionEventInvokeConfig overwrites what is there.
+  - type: aws_lambda_function_event_invoke_config
+    touches:
+      - { attribute: function_name, as: aws_lambda_function, mode: c }
+      - { attribute: function_name, as: aws_lambda_function_event_invoke_config, mode: w }
+  # The qualifier is always set here, and usually to the version that the
+  # function publishes, which every deploy makes unknown: with it in the domain
+  # every deploy would take the whole state.
+  - type: aws_lambda_provisioned_concurrency_config
+    touches:
+      - { attribute: function_name, as: aws_lambda_function, mode: c }
+      - { attribute: function_name, as: aws_lambda_provisioned_concurrency_config, mode: w }
+  # Writes the whole policy that aws_lambda_permission adds statements to
+  # (PutResourcePolicy).
+  - type: aws_lambda_resource_policy
+    touches:
+      - { attribute: resource_arn, as: aws_lambda_function, mode: w }
+  - type: aws_lambda_event_source_mapping
+    touches:
+      - { attribute: function_name, as: aws_lambda_function, mode: c }
+
+  # ---- Parts of a log group ----------------------------------------------
+  # PutSubscriptionFilter and PutMetricFilter create or update by the name in
+  # the group: writing one name twice replaces the first in silence.
+  - type: aws_cloudwatch_log_subscription_filter
+    natural_key: [log_group_name, name]
+    import_id: "{log_group_name}|{name}@{region}"
+    touches:
+      - { attribute: log_group_name, as: aws_cloudwatch_log_group, mode: c }
+  - type: aws_cloudwatch_log_metric_filter
+    natural_key: [log_group_name, name]
+    import_id: "{log_group_name}:{name}@{region}"
+    touches:
+      - { attribute: log_group_name, as: aws_cloudwatch_log_group, mode: c }
+  - type: aws_cloudwatch_log_stream
+    natural_key: [log_group_name, name]
+    import_id: "{log_group_name}:{name}@{region}"
+    touches:
+      - { attribute: log_group_name, as: aws_cloudwatch_log_group, mode: c }
+  # A group has one data protection policy.
+  - type: aws_cloudwatch_log_data_protection_policy
+    touches:
+      - { attribute: log_group_name, as: aws_cloudwatch_log_group, mode: w }
+
+  # ---- ECS ---------------------------------------------------------------
+  # The name of a service is unique in its cluster. `cluster` holds the ARN,
+  # which is the `id` of the cluster, or the name, which meets nothing here.
+  # Left out, it is the cluster "default", which the plan does not tell: such
+  # a create takes the whole state.
+  - type: aws_ecs_service
+    natural_key: [cluster, name]
+    # no import_id: imported by the name of the cluster, and `cluster` can hold its ARN
+    touches:
+      - { attribute: cluster, as: aws_ecs_cluster, mode: c }

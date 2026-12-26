@@ -1,0 +1,992 @@
+# What the actions of the AWS API change.
+#
+# This is written from the reference of each API ("API_CreateRoute" and so on
+# at docs.aws.amazon.com; the models that botocore ships have the same text),
+# and NOT from the policy of tfbraid: it is what the policy is measured by. An
+# action that is not here fails the run. Actions whose name begins with
+# Describe, Get, Head, or List change nothing and need no entry.
+#
+# service <name>      the actions below are of this service
+# kind <type> <type>  the second type is another resource type for the kind of
+#                     object that the first one stands for: one API for both
+# adopts <type> ...   the type manages an object that AWS has already: its
+#                     create makes none
+#
+# <Action> [<Action> ...], and below it, indented, what each of them does:
+#   path <pattern>    where the parameters are in the path, for REST services
+#   reads             changes nothing
+#   new               makes an object under an ID that AWS chooses, so that
+#                     nobody else can refer to it yet
+#   on <type> <mode> <parameter>
+#                     changes the object that the parameter names. Mode c: it
+#                     adds, changes, or removes one thing of that object by
+#                     its name or ID and leaves the others alone, so that two
+#                     such calls for different things give one result in
+#                     either order. Mode w: anything else, and where the
+#                     documentation leaves it open. The type * is any object
+#                     that has the ID or ARN
+#   name <type> <parameter> ...
+#                     takes, changes, or gives up what the parameters name
+#                     together, of which AWS has at most one
+#   only <type>       changes the one object of the type that an account has. The
+#                     call has no parameter for it
+# A parameter is written with dots and without the places in lists. A question
+# mark behind it says that a call can lack it. "if <parameter>" at the end of
+# a line: only for a call that has the parameter. Association.SubnetId,
+# Association.GatewayId, and Association.MainVpcId are not in a request: they
+# are what an earlier answer said about its AssociationId (answers.go).
+
+kind aws_vpc aws_default_vpc
+kind aws_subnet aws_default_subnet
+kind aws_security_group aws_default_security_group
+kind aws_route_table aws_default_route_table
+kind aws_network_acl aws_default_network_acl
+# A VPC comes with a main route table, a default network ACL, and a default
+# security group, and an account has a default VPC with default subnets in each
+# Region.
+adopts aws_default_vpc aws_default_subnet aws_default_security_group aws_default_route_table aws_default_network_acl
+kind aws_lb aws_alb
+kind aws_lb_listener aws_alb_listener
+kind aws_lb_listener_rule aws_alb_listener_rule
+kind aws_lb_target_group aws_alb_target_group
+kind aws_s3_bucket aws_s3_directory_bucket
+kind aws_s3_object aws_s3_object_copy aws_s3_bucket_object
+# CreateDBInstance: "The new DB instance can be an RDS DB instance, or it can be
+# a DB instance in an Aurora DB cluster."
+kind aws_db_instance aws_rds_cluster_instance
+# The API has one kind of KMS key. CreateKey makes one with Origin EXTERNAL,
+# and ReplicateKey makes a replica; every other action takes any of them.
+kind aws_kms_key aws_kms_external_key aws_kms_replica_key aws_kms_replica_external_key
+
+service EC2
+
+CreateTags DeleteTags
+  on * w ResourceId
+
+CreateVpc CreateDhcpOptions CreateInternetGateway CreateVpnGateway CreateVolume
+  new
+ModifyVpcAttribute DeleteVpc
+  on aws_vpc w VpcId
+# "Associates a CIDR block with your VPC": one more beside the others.
+AssociateVpcCidrBlock
+  on aws_vpc c VpcId
+DisassociateVpcCidrBlock
+  on * w AssociationId
+# A VPC has one set of DHCP options.
+AssociateDhcpOptions
+  on aws_vpc w VpcId
+DeleteDhcpOptions
+  on aws_vpc_dhcp_options w DhcpOptionsId
+
+CreateManagedPrefixList
+  new
+DeleteManagedPrefixList ModifyManagedPrefixList
+  on aws_ec2_managed_prefix_list w PrefixListId
+
+CreateDefaultVpc CreateDefaultSubnet
+  new
+CreateSubnet
+  on aws_vpc c VpcId
+ModifySubnetAttribute DeleteSubnet
+  on aws_subnet w SubnetId
+
+# Attached to one VPC at a time.
+AttachInternetGateway DetachInternetGateway
+  on aws_internet_gateway w InternetGatewayId
+  on aws_vpc c VpcId
+DeleteInternetGateway
+  on aws_internet_gateway w InternetGatewayId
+AttachVpnGateway DetachVpnGateway
+  on aws_vpn_gateway w VpnGatewayId
+  on aws_vpc c VpcId
+DeleteVpnGateway
+  on aws_vpn_gateway w VpnGatewayId
+CreateEgressOnlyInternetGateway
+  on aws_vpc c VpcId
+DeleteEgressOnlyInternetGateway
+  on aws_egress_only_internet_gateway w EgressOnlyInternetGatewayId
+
+CreateVpcPeeringConnection
+  on aws_vpc c VpcId
+  on aws_vpc c PeerVpcId
+AcceptVpcPeeringConnection DeleteVpcPeeringConnection ModifyVpcPeeringConnectionOptions
+  on aws_vpc_peering_connection w VpcPeeringConnectionId
+
+CreateRouteTable
+  on aws_vpc c VpcId
+DeleteRouteTable
+  on aws_route_table w RouteTableId
+# A route is named by its table and its destination: DeleteRoute takes these,
+# and CreateRoute answers RouteAlreadyExists for a second one.
+CreateRoute DeleteRoute ReplaceRoute
+  on aws_route_table c RouteTableId
+  name aws_route RouteTableId DestinationCidrBlock?
+  name aws_route RouteTableId DestinationIpv6CidrBlock?
+  name aws_route RouteTableId DestinationPrefixListId?
+# "Associates a subnet in your VPC or an internet gateway or virtual private
+# gateway attached to your VPC with a route table". Each has one table.
+AssociateRouteTable
+  on aws_route_table c RouteTableId
+  on aws_subnet c SubnetId?
+  on * c GatewayId?
+  name aws_route_table_association SubnetId?
+  name aws_route_table_association GatewayId?
+# "You can also use this operation to change which table is the main route
+# table in the VPC."
+ReplaceRouteTableAssociation
+  on aws_route_table c RouteTableId
+  on aws_subnet c Association.SubnetId?
+  on * c Association.GatewayId?
+  on aws_vpc w Association.MainVpcId?
+  name aws_route_table_association Association.SubnetId?
+  name aws_route_table_association Association.GatewayId?
+DisassociateRouteTable
+  on aws_subnet c Association.SubnetId?
+  on * c Association.GatewayId?
+  name aws_route_table_association Association.SubnetId?
+  name aws_route_table_association Association.GatewayId?
+# "Enables a virtual private gateway (VGW) to propagate routes to the
+# specified route table": a table propagates from a gateway or does not.
+EnableVgwRoutePropagation DisableVgwRoutePropagation
+  on aws_route_table c RouteTableId
+  on aws_vpn_gateway c GatewayId
+  name aws_vpn_gateway_route_propagation RouteTableId GatewayId
+
+CreateNetworkAcl
+  on aws_vpc c VpcId
+DeleteNetworkAcl
+  on aws_network_acl w NetworkAclId
+# "Each network ACL has a set of numbered ingress rules and a separate set of
+# numbered egress rules."
+CreateNetworkAclEntry DeleteNetworkAclEntry ReplaceNetworkAclEntry
+  on aws_network_acl c NetworkAclId
+  name aws_network_acl_rule NetworkAclId Egress RuleNumber
+# "Changes which network ACL a subnet is associated with."
+ReplaceNetworkAclAssociation
+  on aws_network_acl c NetworkAclId
+  on aws_subnet c Association.SubnetId
+  name aws_network_acl_association Association.SubnetId
+
+# "You can't have two security groups for the same VPC with the same name."
+CreateSecurityGroup
+  on aws_vpc c VpcId?
+  name aws_security_group VpcId GroupName
+DeleteSecurityGroup
+  on aws_security_group w GroupId
+# Each names the rules that it adds, changes, or removes. Not compared: AWS
+# keeps one rule for one permission, and the permission is a set of values
+# that a rule of the policy cannot name.
+AuthorizeSecurityGroupIngress AuthorizeSecurityGroupEgress
+  on aws_security_group c GroupId
+RevokeSecurityGroupIngress RevokeSecurityGroupEgress ModifySecurityGroupRules
+  on aws_security_group c GroupId
+UpdateSecurityGroupRuleDescriptionsIngress UpdateSecurityGroupRuleDescriptionsEgress
+  on aws_security_group c GroupId
+
+CreateNetworkInterface
+  on aws_subnet c SubnetId
+# Its groups are one list: "Changes the security groups for the network
+# interface. The new set of groups you specify replaces the current set."
+ModifyNetworkInterfaceAttribute DeleteNetworkInterface
+  on aws_network_interface w NetworkInterfaceId
+
+# For a gateway endpoint, the route tables get a route to it. An interface
+# endpoint has a network interface in each subnet.
+CreateVpcEndpoint
+  on aws_vpc c VpcId
+  on aws_subnet c SubnetId?
+  on aws_route_table c RouteTableId?
+# What the Add and Remove parameters name; anything else sets a value.
+ModifyVpcEndpoint
+  on aws_vpc_endpoint c VpcEndpointId
+  on aws_vpc_endpoint w VpcEndpointId if PolicyDocument
+  on aws_vpc_endpoint w VpcEndpointId if ResetPolicy
+  on aws_vpc_endpoint w VpcEndpointId if PrivateDnsEnabled
+  on aws_vpc_endpoint w VpcEndpointId if IpAddressType
+  on aws_vpc_endpoint w VpcEndpointId if DnsOptions.DnsRecordIpType
+  on aws_vpc_endpoint w VpcEndpointId if DnsOptions.PrivateDnsOnlyForInboundResolverEndpoint
+  on aws_vpc_endpoint w VpcEndpointId if DnsOptions.PrivateDnsPreference
+  on aws_vpc_endpoint w VpcEndpointId if DnsOptions.PrivateDnsSpecifiedDomains
+  on aws_subnet c AddSubnetId?
+  on aws_subnet c RemoveSubnetId?
+  on aws_route_table c AddRouteTableId?
+  on aws_route_table c RemoveRouteTableId?
+  name aws_vpc_endpoint_route_table_association VpcEndpointId AddRouteTableId?
+  name aws_vpc_endpoint_route_table_association VpcEndpointId RemoveRouteTableId?
+DeleteVpcEndpoints
+  on aws_vpc_endpoint w VpcEndpointId
+
+# The volume stays as it is.
+CreateSnapshot
+  new
+DeleteSnapshot
+  on aws_ebs_snapshot w SnapshotId
+DeleteVolume ModifyVolume
+  on aws_ebs_volume w VolumeId
+
+CreateLaunchTemplate
+  name aws_launch_template LaunchTemplateName
+CreateLaunchTemplateVersion ModifyLaunchTemplate DeleteLaunchTemplate
+  on aws_launch_template w LaunchTemplateId
+ImportKeyPair
+  name aws_key_pair KeyName
+DeleteKeyPair
+  on aws_key_pair w KeyName
+
+service IAM
+
+# "IAM user, group, role, and policy names must be unique within the account."
+CreateRole
+  name aws_iam_role RoleName
+UpdateRole UpdateRoleDescription UpdateAssumeRolePolicy TagRole UntagRole DeleteRole
+  on aws_iam_role w RoleName
+CreateUser
+  name aws_iam_user UserName
+UpdateUser TagUser UntagUser DeleteUser
+  on aws_iam_user w UserName
+CreateGroup
+  name aws_iam_group GroupName
+UpdateGroup DeleteGroup
+  on aws_iam_group w GroupName
+CreatePolicy
+  name aws_iam_policy PolicyName
+CreatePolicyVersion DeletePolicyVersion SetDefaultPolicyVersion TagPolicy UntagPolicy DeletePolicy
+  on aws_iam_policy w PolicyArn
+
+# "Attaches the specified managed policy to the specified IAM role": one pair.
+AttachRolePolicy DetachRolePolicy
+  on aws_iam_role c RoleName
+  on aws_iam_policy c PolicyArn
+  name aws_iam_role_policy_attachment RoleName PolicyArn
+AttachUserPolicy DetachUserPolicy
+  on aws_iam_user c UserName
+  on aws_iam_policy c PolicyArn
+  name aws_iam_user_policy_attachment UserName PolicyArn
+AttachGroupPolicy DetachGroupPolicy
+  on aws_iam_group c GroupName
+  on aws_iam_policy c PolicyArn
+  name aws_iam_group_policy_attachment GroupName PolicyArn
+# "Adds or updates an inline policy document that is embedded in the
+# specified IAM role", by its name.
+PutRolePolicy DeleteRolePolicy
+  on aws_iam_role c RoleName
+  name aws_iam_role_policy RoleName PolicyName
+PutUserPolicy DeleteUserPolicy
+  on aws_iam_user c UserName
+  name aws_iam_user_policy UserName PolicyName
+PutGroupPolicy DeleteGroupPolicy
+  on aws_iam_group c GroupName
+  name aws_iam_group_policy GroupName PolicyName
+AddUserToGroup RemoveUserFromGroup
+  on aws_iam_group c GroupName
+  on aws_iam_user c UserName
+  name aws_iam_user_group_membership UserName GroupName
+
+CreateInstanceProfile
+  name aws_iam_instance_profile InstanceProfileName
+# "An instance profile can contain only one role."
+AddRoleToInstanceProfile RemoveRoleFromInstanceProfile
+  on aws_iam_instance_profile w InstanceProfileName
+  on aws_iam_role c RoleName
+DeleteInstanceProfile
+  on aws_iam_instance_profile w InstanceProfileName
+CreateOpenIDConnectProvider
+  name aws_iam_openid_connect_provider Url
+AddClientIDToOpenIDConnectProvider RemoveClientIDFromOpenIDConnectProvider UpdateOpenIDConnectProviderThumbprint DeleteOpenIDConnectProvider
+  on aws_iam_openid_connect_provider w OpenIDConnectProviderArn
+CreateSAMLProvider
+  name aws_iam_saml_provider Name
+UpdateSAMLProvider DeleteSAMLProvider
+  on aws_iam_saml_provider w SAMLProviderArn
+UploadServerCertificate
+  name aws_iam_server_certificate ServerCertificateName
+UpdateServerCertificate DeleteServerCertificate
+  on aws_iam_server_certificate w ServerCertificateName
+
+# What a user has under an ID that AWS chooses.
+CreateAccessKey UploadSSHPublicKey CreateServiceSpecificCredential UploadSigningCertificate
+  on aws_iam_user c UserName
+UpdateAccessKey DeleteAccessKey
+  on aws_iam_user c UserName
+  on aws_iam_access_key w AccessKeyId
+UpdateSSHPublicKey DeleteSSHPublicKey
+  on aws_iam_user c UserName
+  on aws_iam_user_ssh_key w SSHPublicKeyId
+UpdateServiceSpecificCredential DeleteServiceSpecificCredential
+  on aws_iam_user c UserName
+  on aws_iam_service_specific_credential w ServiceSpecificCredentialId
+UpdateSigningCertificate DeleteSigningCertificate
+  on aws_iam_user c UserName
+  on aws_iam_signing_certificate w CertificateId
+# A user has one password.
+CreateLoginProfile UpdateLoginProfile DeleteLoginProfile
+  on aws_iam_user c UserName
+  name aws_iam_user_login_profile UserName
+
+service KMS
+
+CreateKey
+  new
+EnableKeyRotation DisableKeyRotation UpdateKeyDescription EnableKey DisableKey PutKeyPolicy TagResource UntagResource ScheduleKeyDeletion
+  on aws_kms_key w KeyId
+# "Replicates a multi-Region key into the specified Region": the primary key
+# has the list of its replicas, and cannot be deleted before them.
+ReplicateKey
+  on aws_kms_key c KeyId
+CreateAlias
+  on aws_kms_key c TargetKeyId
+  name aws_kms_alias AliasName
+UpdateAlias
+  on aws_kms_key c TargetKeyId
+  on aws_kms_alias w AliasName
+DeleteAlias
+  on aws_kms_alias w AliasName
+# "Adds a grant to a KMS key", under an ID that KMS chooses. With a name: "if the
+# grant already exists, the original GrantId is returned without creating a new
+# grant."
+CreateGrant
+  on aws_kms_key c KeyId
+  name aws_kms_grant KeyId Name?
+RevokeGrant RetireGrant
+  on aws_kms_key c KeyId
+
+service Elastic Load Balancing v2
+
+AddTags RemoveTags
+  on * w ResourceArns
+# A load balancer has a network interface in each subnet.
+CreateLoadBalancer
+  name aws_lb Name
+  on aws_subnet c Subnets?
+  on aws_subnet c SubnetMappings.SubnetId?
+ModifyLoadBalancerAttributes SetSecurityGroups SetSubnets SetIpAddressType DeleteLoadBalancer
+  on aws_lb w LoadBalancerArn
+CreateTargetGroup
+  name aws_lb_target_group Name
+ModifyTargetGroup ModifyTargetGroupAttributes DeleteTargetGroup
+  on aws_lb_target_group w TargetGroupArn
+# "If you attempt to create multiple listeners with the same settings, each
+# call succeeds"; with other settings, DuplicateListener: "A listener with the
+# specified port already exists."
+CreateListener
+  on aws_lb c LoadBalancerArn
+  name aws_lb_listener LoadBalancerArn Port
+ModifyListener ModifyListenerAttributes DeleteListener
+  on aws_lb_listener w ListenerArn
+# PriorityInUse: "The specified priority is in use."
+CreateRule
+  on aws_lb_listener c ListenerArn
+  name aws_lb_listener_rule ListenerArn Priority
+ModifyRule DeleteRule
+  on aws_lb_listener_rule w RuleArn
+SetRulePriorities
+  on aws_lb_listener_rule w RulePriorities.RuleArn
+# For a certificate that is in the list already, "the call is successful but the
+# certificate is not added again".
+AddListenerCertificates RemoveListenerCertificates
+  on aws_lb_listener c ListenerArn
+  name aws_lb_listener_certificate ListenerArn Certificates.CertificateArn
+# "You can register each EC2 instance or IP address with the same target
+# group multiple times using different ports."
+RegisterTargets DeregisterTargets
+  on aws_lb_target_group c TargetGroupArn
+  name aws_lb_target_group_attachment TargetGroupArn Targets.Id Targets.Port
+
+service ACM
+
+ImportCertificate
+  new
+AddTagsToCertificate RemoveTagsFromCertificate DeleteCertificate
+  on aws_acm_certificate w CertificateArn
+
+service Route 53
+
+CreateHostedZone
+  on aws_vpc c VPC.VPCId?
+UpdateHostedZoneComment DeleteHostedZone
+  path /2013-04-01/hostedzone/{Id}
+  on aws_route53_zone w Id
+ChangeTagsForResource
+  path /2013-04-01/tags/{ResourceType}/{ResourceId}
+  on * w ResourceId
+# "Creates, changes, or deletes a resource record set", each by its name and
+# type.
+ChangeResourceRecordSets
+  path /2013-04-01/hostedzone/{Id}/rrset
+  on aws_route53_zone c Id
+  name aws_route53_record Id ChangeBatch.Changes.Change.ResourceRecordSet.Name ChangeBatch.Changes.Change.ResourceRecordSet.Type
+AssociateVPCWithHostedZone
+  path /2013-04-01/hostedzone/{Id}/associatevpc
+  on aws_route53_zone c Id
+  on aws_vpc c VPC.VPCId
+  name aws_route53_zone_association Id VPC.VPCId
+DisassociateVPCFromHostedZone
+  path /2013-04-01/hostedzone/{Id}/disassociatevpc
+  on aws_route53_zone c Id
+  on aws_vpc c VPC.VPCId
+  name aws_route53_zone_association Id VPC.VPCId
+CreateVPCAssociationAuthorization
+  path /2013-04-01/hostedzone/{Id}/authorizevpcassociation
+  on aws_route53_zone c Id
+  name aws_route53_vpc_association_authorization Id VPC.VPCId
+DeleteVPCAssociationAuthorization
+  path /2013-04-01/hostedzone/{Id}/deauthorizevpcassociation
+  on aws_route53_zone c Id
+  name aws_route53_vpc_association_authorization Id VPC.VPCId
+# "You can create only one query logging configuration for a hosted zone."
+CreateQueryLoggingConfig
+  on aws_route53_zone c HostedZoneId
+  name aws_route53_query_log HostedZoneId
+DeleteQueryLoggingConfig
+  path /2013-04-01/queryloggingconfig/{Id}
+  on aws_route53_query_log w Id
+CreateKeySigningKey
+  on aws_route53_zone w HostedZoneId
+ActivateKeySigningKey DeactivateKeySigningKey
+  path /2013-04-01/keysigningkey/{HostedZoneId}
+  on aws_route53_zone w HostedZoneId
+DeleteKeySigningKey
+  path /2013-04-01/keysigningkey/{HostedZoneId}
+  on aws_route53_zone w HostedZoneId
+EnableHostedZoneDNSSEC DisableHostedZoneDNSSEC
+  path /2013-04-01/hostedzone/{Id}
+  on aws_route53_zone w Id
+
+service S3
+
+# "Creates a session that establishes temporary security credentials."
+CreateSession
+  reads
+CreateBucket
+  path /{Bucket}
+  name aws_s3_bucket Bucket
+# Each sets a part of the configuration that the bucket has once, and
+# replaces what was there.
+PutBucketAccelerateConfiguration PutBucketAcl PutBucketCors PutBucketEncryption PutBucketLogging PutBucketNotificationConfiguration
+  path /{Bucket}
+  on aws_s3_bucket w Bucket
+PutBucketLifecycleConfiguration PutBucketOwnershipControls PutBucketPolicy PutBucketReplication PutBucketRequestPayment
+  path /{Bucket}
+  on aws_s3_bucket w Bucket
+PutBucketTagging PutBucketVersioning PutBucketWebsite PutObjectLockConfiguration PutPublicAccessBlock PutBucketAbac CreateBucketMetadataConfiguration DeleteBucketMetadataConfiguration
+  path /{Bucket}
+  on aws_s3_bucket w Bucket
+# These have a name within the bucket, and there can be several. DESIGN.md
+# 13.4 has every part of the configuration as w.
+PutBucketAnalyticsConfiguration PutBucketIntelligentTieringConfiguration PutBucketInventoryConfiguration PutBucketMetricsConfiguration
+  path /{Bucket}
+  on aws_s3_bucket w Bucket
+DeleteBucketAnalyticsConfiguration DeleteBucketIntelligentTieringConfiguration DeleteBucketInventoryConfiguration DeleteBucketMetricsConfiguration
+  path /{Bucket}
+  on aws_s3_bucket w Bucket
+DeleteBucket DeleteBucketCors DeleteBucketEncryption DeleteBucketLifecycle DeleteBucketOwnershipControls DeleteBucketPolicy
+  path /{Bucket}
+  on aws_s3_bucket w Bucket
+DeleteBucketReplication DeleteBucketTagging DeleteBucketWebsite DeletePublicAccessBlock
+  path /{Bucket}
+  on aws_s3_bucket w Bucket
+PutObject CopyObject PutObjectTagging DeleteObjectTagging DeleteObject PutObjectAcl
+  path /{Bucket}/{Key+}
+  on aws_s3_bucket c Bucket
+  name aws_s3_object Bucket Key
+DeleteObjects
+  path /{Bucket}
+  on aws_s3_bucket c Bucket
+  name aws_s3_object Bucket Object.Key
+
+service S3 Control
+
+TagResource UntagResource
+  path /v20180820/tags/{ResourceArn+}
+  on * w ResourceArn
+
+service RDS
+
+AddTagsToResource RemoveTagsFromResource
+  on * w ResourceName
+CreateDBInstance
+  name aws_db_instance DBInstanceIdentifier
+  on aws_rds_cluster c DBClusterIdentifier?
+ModifyDBInstance DeleteDBInstance RebootDBInstance
+  on aws_db_instance w DBInstanceIdentifier
+CreateDBCluster
+  name aws_rds_cluster DBClusterIdentifier
+ModifyDBCluster DeleteDBCluster
+  on aws_rds_cluster w DBClusterIdentifier
+CreateDBSnapshot
+  on aws_db_instance c DBInstanceIdentifier
+  name aws_db_snapshot DBSnapshotIdentifier
+DeleteDBSnapshot
+  on aws_db_snapshot w DBSnapshotIdentifier
+CreateDBClusterSnapshot
+  on aws_rds_cluster c DBClusterIdentifier
+  name aws_db_cluster_snapshot DBClusterSnapshotIdentifier
+DeleteDBClusterSnapshot
+  on aws_db_cluster_snapshot w DBClusterSnapshotIdentifier
+CreateDBSubnetGroup
+  name aws_db_subnet_group DBSubnetGroupName
+ModifyDBSubnetGroup DeleteDBSubnetGroup
+  on aws_db_subnet_group w DBSubnetGroupName
+CreateDBParameterGroup
+  name aws_db_parameter_group DBParameterGroupName
+ModifyDBParameterGroup ResetDBParameterGroup DeleteDBParameterGroup
+  on aws_db_parameter_group w DBParameterGroupName
+CreateOptionGroup
+  name aws_db_option_group OptionGroupName
+ModifyOptionGroup DeleteOptionGroup
+  on aws_db_option_group w OptionGroupName
+CreateDBClusterParameterGroup
+  name aws_rds_cluster_parameter_group DBClusterParameterGroupName
+ModifyDBClusterParameterGroup ResetDBClusterParameterGroup DeleteDBClusterParameterGroup
+  on aws_rds_cluster_parameter_group w DBClusterParameterGroupName
+
+# DocumentDB and Neptune answer to the actions of RDS, each with a client of
+# its own.
+service DocDB
+
+AddTagsToResource RemoveTagsFromResource
+  on * w ResourceName
+CreateDBCluster
+  name aws_docdb_cluster DBClusterIdentifier
+ModifyDBCluster DeleteDBCluster
+  on aws_docdb_cluster w DBClusterIdentifier
+
+service Neptune
+
+AddTagsToResource RemoveTagsFromResource
+  on * w ResourceName
+CreateDBCluster
+  name aws_neptune_cluster DBClusterIdentifier
+ModifyDBCluster DeleteDBCluster
+  on aws_neptune_cluster w DBClusterIdentifier
+
+service Redshift
+
+CreateCluster
+  name aws_redshift_cluster ClusterIdentifier
+ModifyCluster DeleteCluster
+  on aws_redshift_cluster w ClusterIdentifier
+CreateTags DeleteTags
+  on * w ResourceName
+
+service DynamoDB
+
+CreateTable
+  name aws_dynamodb_table TableName
+UpdateTable UpdateContinuousBackups UpdateTimeToLive DeleteTable
+  on aws_dynamodb_table w TableName
+TagResource UntagResource
+  on * w ResourceArn
+
+service OpenSearch
+
+CreateDomain
+  name aws_opensearch_domain DomainName
+UpdateDomainConfig DeleteDomain
+  path /2021-01-01/opensearch/domain/{DomainName}
+  on aws_opensearch_domain w DomainName
+AddTags RemoveTags
+  on * w ARN
+
+service Elasticsearch Service
+
+CreateElasticsearchDomain
+  name aws_elasticsearch_domain DomainName
+UpdateElasticsearchDomainConfig
+  path /2015-01-01/es/domain/{DomainName}/config
+  on aws_elasticsearch_domain w DomainName
+DeleteElasticsearchDomain
+  path /2015-01-01/es/domain/{DomainName}
+  on aws_elasticsearch_domain w DomainName
+AddTags RemoveTags
+  on * w ARN
+
+service Timestream Write
+
+CreateDatabase
+  name aws_timestreamwrite_database DatabaseName
+DeleteDatabase
+  on aws_timestreamwrite_database w DatabaseName
+CreateTable
+  name aws_timestreamwrite_table DatabaseName TableName
+  on aws_timestreamwrite_database c DatabaseName
+UpdateTable DeleteTable
+  name aws_timestreamwrite_table DatabaseName TableName
+TagResource UntagResource
+  on * w ResourceARN
+
+service ElastiCache
+
+AddTagsToResource RemoveTagsFromResource
+  on * w ResourceName
+CreateCacheSubnetGroup
+  name aws_elasticache_subnet_group CacheSubnetGroupName
+ModifyCacheSubnetGroup DeleteCacheSubnetGroup
+  on aws_elasticache_subnet_group w CacheSubnetGroupName
+CreateCacheParameterGroup
+  name aws_elasticache_parameter_group CacheParameterGroupName
+ModifyCacheParameterGroup ResetCacheParameterGroup DeleteCacheParameterGroup
+  on aws_elasticache_parameter_group w CacheParameterGroupName
+CreateReplicationGroup
+  name aws_elasticache_replication_group ReplicationGroupId
+ModifyReplicationGroup DeleteReplicationGroup
+  on aws_elasticache_replication_group w ReplicationGroupId
+# The cluster can join a replication group.
+CreateCacheCluster
+  name aws_elasticache_cluster CacheClusterId
+  on aws_elasticache_replication_group c ReplicationGroupId?
+ModifyCacheCluster DeleteCacheCluster
+  on aws_elasticache_cluster w CacheClusterId
+CreateServerlessCache
+  name aws_elasticache_serverless_cache ServerlessCacheName
+ModifyServerlessCache DeleteServerlessCache
+  on aws_elasticache_serverless_cache w ServerlessCacheName
+
+service MemoryDB
+
+CreateCluster
+  name aws_memorydb_cluster ClusterName
+UpdateCluster DeleteCluster
+  on aws_memorydb_cluster w ClusterName
+TagResource UntagResource
+  on * w ResourceArn
+
+service EFS
+
+# "A string of up to 64 ASCII characters. Amazon EFS uses this to ensure
+# idempotent creation."
+CreateFileSystem
+  name aws_efs_file_system CreationToken
+UpdateFileSystem DeleteFileSystem
+  path /2015-02-01/file-systems/{FileSystemId}
+  on aws_efs_file_system w FileSystemId
+PutLifecycleConfiguration
+  path /2015-02-01/file-systems/{FileSystemId}/lifecycle-configuration
+  on aws_efs_file_system w FileSystemId
+TagResource UntagResource
+  path /2015-02-01/resource-tags/{ResourceId}
+  on * w ResourceId
+
+service Backup
+
+CreateBackupVault
+  path /backup-vaults/{BackupVaultName}
+  name aws_backup_vault BackupVaultName
+DeleteBackupVault
+  path /backup-vaults/{BackupVaultName}
+  on aws_backup_vault w BackupVaultName
+TagResource
+  path /tags/{ResourceArn+}
+  on * w ResourceArn
+UntagResource
+  path /untag/{ResourceArn+}
+  on * w ResourceArn
+
+service Glacier
+
+CreateVault
+  path /{accountId}/vaults/{vaultName}
+  name aws_glacier_vault vaultName
+AddTagsToVault RemoveTagsFromVault DeleteVault
+  path /{accountId}/vaults/{vaultName}
+  on aws_glacier_vault w vaultName
+
+service ECR
+
+CreateRepository
+  name aws_ecr_repository repositoryName
+PutImageTagMutability PutImageScanningConfiguration DeleteRepository
+  on aws_ecr_repository w repositoryName
+TagResource UntagResource
+  on * w resourceArn
+
+service FSx
+
+CreateFileSystem
+  new
+# "The ID of the volume to use as the parent volume of the volume that you are
+# creating."
+CreateVolume
+  on aws_fsx_ontap_storage_virtual_machine c OntapConfiguration.StorageVirtualMachineId?
+  on aws_fsx_openzfs_volume c OpenZFSConfiguration.ParentVolumeId?
+
+service Keyspaces
+
+CreateTable
+  on aws_keyspaces_keyspace c keyspaceName
+  name aws_keyspaces_table keyspaceName tableName
+
+service QLDB
+
+CreateLedger
+  name aws_qldb_ledger Name
+
+service SQS
+
+CreateQueue
+  name aws_sqs_queue QueueName
+# "Sets the value of one or more queue attributes, like a policy."
+SetQueueAttributes TagQueue UntagQueue DeleteQueue
+  on aws_sqs_queue w QueueUrl
+
+service SNS
+
+CreateTopic
+  name aws_sns_topic Name
+SetTopicAttributes DeleteTopic
+  on aws_sns_topic w TopicArn
+TagResource UntagResource PutDataProtectionPolicy
+  on * w ResourceArn
+# Which subscription it is follows from the topic, the protocol, and the
+# endpoint, and nothing in the reference says that a second is refused.
+Subscribe
+  on aws_sns_topic c TopicArn
+  name aws_sns_topic_subscription TopicArn Protocol Endpoint
+SetSubscriptionAttributes Unsubscribe
+  on aws_sns_topic_subscription w SubscriptionArn
+
+service Lambda
+
+CreateFunction
+  name aws_lambda_function FunctionName
+UpdateFunctionConfiguration
+  path /2015-03-31/functions/{FunctionName}/configuration
+  on aws_lambda_function w FunctionName
+UpdateFunctionCode
+  path /2015-03-31/functions/{FunctionName}/code
+  on aws_lambda_function w FunctionName
+PublishVersion
+  path /2015-03-31/functions/{FunctionName}/versions
+  on aws_lambda_function w FunctionName
+DeleteFunction
+  path /2015-03-31/functions/{FunctionName}
+  on aws_lambda_function w FunctionName
+TagResource UntagResource
+  path /2017-03-31/tags/{Resource+}
+  on * w Resource
+# "A statement identifier that differentiates the statement from others in the
+# same policy."
+AddPermission
+  path /2015-03-31/functions/{FunctionName}/policy
+  on aws_lambda_function c FunctionName
+  name aws_lambda_permission FunctionName StatementId
+RemovePermission
+  path /2015-03-31/functions/{FunctionName}/policy/{StatementId}
+  on aws_lambda_function c FunctionName
+  name aws_lambda_permission FunctionName StatementId
+# The policy as a whole, with the statements that AddPermission added.
+PutResourcePolicy DeleteResourcePolicy
+  path /2026-07-09/resource-policy/{ResourceArn}
+  on aws_lambda_function w ResourceArn
+CreateAlias
+  path /2015-03-31/functions/{FunctionName}/aliases
+  on aws_lambda_function c FunctionName
+  name aws_lambda_alias FunctionName Name
+UpdateAlias DeleteAlias
+  path /2015-03-31/functions/{FunctionName}/aliases/{Name}
+  on aws_lambda_function c FunctionName
+  name aws_lambda_alias FunctionName Name
+CreateFunctionUrlConfig UpdateFunctionUrlConfig DeleteFunctionUrlConfig
+  path /2021-10-31/functions/{FunctionName}/url
+  on aws_lambda_function c FunctionName
+  name aws_lambda_function_url FunctionName
+# "If a configuration already exists for a function, version, or alias, this
+# operation overwrites it."
+PutFunctionEventInvokeConfig UpdateFunctionEventInvokeConfig DeleteFunctionEventInvokeConfig
+  path /2019-09-25/functions/{FunctionName}/event-invoke-config
+  on aws_lambda_function c FunctionName
+  name aws_lambda_function_event_invoke_config FunctionName
+PutProvisionedConcurrencyConfig DeleteProvisionedConcurrencyConfig
+  path /2019-09-30/functions/{FunctionName}/provisioned-concurrency
+  on aws_lambda_function c FunctionName
+  name aws_lambda_provisioned_concurrency_config FunctionName Qualifier
+# A mapping of an event source to the function, under an ID that Lambda
+# chooses.
+CreateEventSourceMapping
+  on aws_lambda_function c FunctionName
+UpdateEventSourceMapping DeleteEventSourceMapping
+  path /2015-03-31/event-source-mappings/{UUID}
+  on aws_lambda_event_source_mapping w UUID
+
+service ECS
+
+CreateCluster
+  name aws_ecs_cluster clusterName
+UpdateCluster UpdateClusterSettings DeleteCluster
+  on aws_ecs_cluster w cluster
+# "You must specify all existing capacity providers in addition to any new
+# ones you want to add."
+PutClusterCapacityProviders
+  on aws_ecs_cluster w cluster
+# "Service names must be unique within a cluster."
+CreateService
+  on aws_ecs_cluster c cluster
+  name aws_ecs_service cluster serviceName
+UpdateService DeleteService
+  on aws_ecs_cluster c cluster
+  on aws_ecs_service w service
+RegisterTaskDefinition
+  new
+DeregisterTaskDefinition
+  on aws_ecs_task_definition w taskDefinition
+CreateCapacityProvider
+  name aws_ecs_capacity_provider name
+DeleteCapacityProvider
+  on aws_ecs_capacity_provider w capacityProvider
+UpdateCapacityProvider
+  on aws_ecs_capacity_provider w name
+TagResource UntagResource
+  on * w resourceArn
+
+service EKS
+
+CreateCluster
+  name aws_eks_cluster name
+UpdateClusterConfig UpdateClusterVersion DeleteCluster
+  path /clusters/{name}
+  on aws_eks_cluster w name
+TagResource UntagResource
+  path /tags/{resourceArn}
+  on * w resourceArn
+
+service Auto Scaling
+
+CreateAutoScalingGroup
+  name aws_autoscaling_group AutoScalingGroupName
+UpdateAutoScalingGroup DeleteAutoScalingGroup
+  on aws_autoscaling_group w AutoScalingGroupName
+CreateOrUpdateTags DeleteTags
+  on aws_autoscaling_group w Tags.ResourceId
+
+service CloudWatch Logs
+
+CreateLogGroup
+  name aws_cloudwatch_log_group logGroupName
+PutRetentionPolicy DeleteRetentionPolicy DeleteLogGroup
+  on aws_cloudwatch_log_group w logGroupName
+TagResource UntagResource
+  on * w resourceArn
+# "Creates or updates a subscription filter and associates it with the
+# specified log group."
+PutSubscriptionFilter DeleteSubscriptionFilter
+  on aws_cloudwatch_log_group c logGroupName
+  name aws_cloudwatch_log_subscription_filter logGroupName filterName
+PutMetricFilter DeleteMetricFilter
+  on aws_cloudwatch_log_group c logGroupName
+  name aws_cloudwatch_log_metric_filter logGroupName filterName
+# "Log stream names must be unique within the log group."
+CreateLogStream DeleteLogStream
+  on aws_cloudwatch_log_group c logGroupName
+  name aws_cloudwatch_log_stream logGroupName logStreamName
+# "Creates a data protection policy for the specified log group": it has one.
+PutDataProtectionPolicy DeleteDataProtectionPolicy
+  on aws_cloudwatch_log_group w logGroupIdentifier
+
+service Kinesis
+
+CreateStream
+  name aws_kinesis_stream StreamName
+IncreaseStreamRetentionPeriod DecreaseStreamRetentionPeriod UpdateShardCount DeleteStream
+  on aws_kinesis_stream w StreamName
+AddTagsToStream RemoveTagsFromStream
+  on aws_kinesis_stream w StreamName
+
+service Kafka
+
+CreateCluster
+  name aws_msk_cluster clusterName
+DeleteCluster
+  path /v1/clusters/{ClusterArn}
+  on aws_msk_cluster w ClusterArn
+TagResource UntagResource
+  path /v1/tags/{ResourceArn}
+  on * w ResourceArn
+
+service mq
+
+CreateBroker
+  name aws_mq_broker brokerName
+UpdateBroker DeleteBroker
+  path /v1/brokers/{BrokerId}
+  on aws_mq_broker w BrokerId
+RebootBroker
+  path /v1/brokers/{BrokerId}/reboot
+  on aws_mq_broker w BrokerId
+CreateTags DeleteTags
+  path /v1/tags/{ResourceArn}
+  on * w ResourceArn
+
+service Secrets Manager
+
+CreateSecret
+  name aws_secretsmanager_secret Name
+UpdateSecret TagResource UntagResource DeleteSecret
+  on aws_secretsmanager_secret w SecretId
+# A new version takes the label AWSCURRENT from the one that had it.
+PutSecretValue UpdateSecretVersionStage
+  on aws_secretsmanager_secret w SecretId
+# A secret has one resource policy.
+PutResourcePolicy DeleteResourcePolicy
+  on aws_secretsmanager_secret w SecretId
+# "If you include the configuration parameters, the operation sets the values for
+# the secret and then immediately starts a rotation."
+RotateSecret CancelRotateSecret
+  on aws_secretsmanager_secret w SecretId
+
+service SFN
+
+ValidateStateMachineDefinition
+  reads
+CreateStateMachine
+  name aws_sfn_state_machine name
+UpdateStateMachine DeleteStateMachine
+  on aws_sfn_state_machine w stateMachineArn
+TagResource UntagResource
+  on * w resourceArn
+
+service CloudFormation
+
+CreateStack
+  name aws_cloudformation_stack StackName
+UpdateStack DeleteStack
+  on aws_cloudformation_stack w StackName
+
+service CloudWatch
+
+PutMetricAlarm
+  name aws_cloudwatch_metric_alarm AlarmName
+DeleteAlarms
+  on aws_cloudwatch_metric_alarm w AlarmNames
+TagResource UntagResource
+  on * w ResourceARN
+
+service SSM
+
+PutParameter
+  name aws_ssm_parameter Name
+DeleteParameter
+  on aws_ssm_parameter w Name
+AddTagsToResource RemoveTagsFromResource
+  on * w ResourceId
+
+service Cognito Identity Provider
+
+CreateUserPool
+  new
+UpdateUserPool SetUserPoolMfaConfig DeleteUserPool
+  on aws_cognito_user_pool w UserPoolId
+TagResource UntagResource
+  on * w ResourceArn
+
+service Organizations
+
+CreateOrganization
+  new
+DeleteOrganization
+  only aws_organizations_organization
+CreateAccount
+  new
+TagResource UntagResource
+  on * w ResourceId
+RemoveAccountFromOrganization CloseAccount
+  on aws_organizations_account w AccountId

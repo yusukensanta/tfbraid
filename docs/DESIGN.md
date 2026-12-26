@@ -222,7 +222,7 @@ are in [validation/2026-12-assumptions.md](validation/2026-12-assumptions.md):
 | Footprint accuracy | Replay commit pairs from public modules; compare predicted writes with the full-plan result | 0 missed writes; extra writes reported | Not done |
 | Conflict detection | Random change pairs over a generated graph; apply in parallel, then full-plan | 0 residual changes for pairs judged disjoint | Passes: 153 of 400 pairs applied in parallel, none with residual changes. Runs on eight engines before every release |
 | Commit protocol | Kill the process at every state transition; run `recover` | No lost instance, no duplicate create | Passes with built-in resources: the process and its engine are killed at 16 points of apply, land, and recover. With a real provider, one kill during a create in the end-to-end test |
-| Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types | Not done: the keys are derived (13.5), but nothing compares them with observed calls |
+| Real-ID prediction | AWS provider against moto, comparing predicted with observed calls | Every write call predicted for the shipped types | Passes with listed exceptions: `e2e/predicted` compares the calls with the keys (13.5). `types.txt` there has the types that the emulator cannot run, and the calls that no rule can predict |
 | End to end | Two agent PRs on a non-production AWS state: apply, roll one back, reconcile | Clean full plan at the end | Partly: apply, land, recover, and reconcile against moto before every release, and on a real AWS account with each engine (docs/validation). What v0.2.1 to v0.2.3 fixed ran on the real account once, with OpenTofu. Rollback is tested with built-in resources only |
 
 The second row is the design's central claim. A small model of the rule passes
@@ -2245,7 +2245,10 @@ ships, and [policy-aws.md](policy-aws.md) gives the reasons by type:
   uses mode `r`: references come from the configuration (13.1).
 - An attribute that the provider fills in when the configuration leaves it out
   gets no entry. Its value is unknown in a plan although no transaction creates
-  the parent, so nothing could be claimed for it but everything.
+  the parent, so nothing could be claimed for it but everything. The exceptions
+  are few and named in policy-aws.md: where a call of the resource changes the
+  parent, a change that nobody finds weighs more than a creation that runs
+  alone, as long as most configurations set the attribute.
 - A type that is another name for a kind of object, such as `aws_alb` for
   `aws_lb`, says so with `same_as`. Its create makes a new object, and is a
   create like any other.
@@ -2491,6 +2494,44 @@ from the ID of the new object. The same holds for the new object of a
 replacement, whose attributes that the provider fills in are unknown in the
 plan although some of them will name what they named before. Layer 3 and
 reconciliation are what find it.
+
+**How the prediction is checked.** `e2e/predicted` applies configurations of the
+types that have a built-in rule, with the real provider against moto, an
+emulator, and compares what the provider sends with the keys of the plan.
+- **The calls.** The provider talks to a small HTTP proxy in front of the
+  emulator, which keeps every request. The log of the provider has the same ID
+  for a call and says for which action and which type of resource it was. A
+  request that the log does not explain fails the run, and so does one in the log
+  that the proxy did not see.
+- **What a call changes** is in a file of its own, `api.txt`: for each action,
+  the objects and the names that it changes, and whether it leaves alone what
+  others add to the object (`c`) or not (`w`). It is written from the reference
+  of the AWS API and not from the policy, which it measures. An action that it
+  does not have fails the run.
+- **What counts as predicted.** The claims are those of the writes of the type
+  that made the call, and of no other type in the same plan. For an object that
+  exists, the claim must be on a key that a write of the object itself claims,
+  in the mode that the action needs: this is what makes two changes meet. For a
+  name, some key must be made of nothing but values that make the name at AWS.
+  An object that the same apply created needs no key.
+- **The order.** Parents are applied first and children after them, in a plan
+  that knows the IDs of the parents. Then all are updated, the children
+  destroyed, and the parents. In one plan every parent would be new, and no
+  missing claim would show.
+- **What each rule is for.** The run takes each part of each rule out in turn,
+  and compares the same calls again. A part whose absence makes no difference
+  is listed, and so is a mode `w` that could as well be `c`.
+- **Claims are compared by type.** The log names the type of the resource that a
+  call was made for and not its address. Two resources of one type in one apply
+  can therefore cover for each other: a missing claim of the one is not found
+  where the other makes it. A case has one resource of a type for one parent
+  where it can.
+- **What else is not covered** is in `types.txt`, with the reason: types that the
+  emulator cannot run, calls that no rule can predict, parts of rules that no
+  call shows. The run fails when a line there is no longer true.
+
+The emulator is not AWS. The run shows what the provider asks for, and not
+what AWS does with it, and it shows the calls of these configurations only.
 
 **Provider scope.** The design is account, project, or subscription plus
 region, and the provider configuration address if those are unknown. Built is

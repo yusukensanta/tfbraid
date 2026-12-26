@@ -255,7 +255,56 @@ func TestBuiltinAWSClasses(t *testing.T) {
 		{"aws_kms_grant", "aws_kms_key_policy", "aws_kms_key", conflict},
 		{"aws_kms_key_policy", "aws_kms_key", "aws_kms_key", conflict},
 
+		// KMS has one kind of key: the other types meet what belongs to it.
+		{"aws_kms_alias", "aws_kms_external_key", "aws_kms_key", conflict},
+		{"aws_kms_grant", "aws_kms_replica_key", "aws_kms_key", conflict},
+		{"aws_kms_key_policy", "aws_kms_replica_external_key", "aws_kms_key", conflict},
+
+		// Queues, topics, and secrets: what sets a part of one is w.
+		{"aws_sqs_queue_policy", "aws_sqs_queue", "aws_sqs_queue", conflict},
+		{"aws_sqs_queue_policy", "aws_sqs_queue_redrive_policy", "aws_sqs_queue", conflict},
+		{"aws_sqs_queue_redrive_allow_policy", "aws_sqs_queue", "aws_sqs_queue", conflict},
+		{"aws_sns_topic_policy", "aws_sns_topic", "aws_sns_topic", conflict},
+		{"aws_sns_topic_data_protection_policy", "aws_sns_topic", "aws_sns_topic", conflict},
+		{"aws_sns_topic_subscription", "aws_sns_topic", "aws_sns_topic", conflict},
+		{"aws_sns_topic_subscription", "aws_sns_topic_subscription", "aws_sns_topic", together},
+		{"aws_secretsmanager_secret_version", "aws_secretsmanager_secret", "aws_secretsmanager_secret", conflict},
+		{"aws_secretsmanager_secret_policy", "aws_secretsmanager_secret_version", "aws_secretsmanager_secret", conflict},
+		{"aws_secretsmanager_secret_rotation", "aws_secretsmanager_secret", "aws_secretsmanager_secret", conflict},
+
+		// Lambda, log groups, ECS: each part is a call of its own.
+		{"aws_lambda_permission", "aws_lambda_permission", "aws_lambda_function", together},
+		{"aws_lambda_permission", "aws_lambda_alias", "aws_lambda_function", together},
+		{"aws_lambda_permission", "aws_lambda_resource_policy", "aws_lambda_function", conflict},
+		{"aws_lambda_permission", "aws_lambda_function", "aws_lambda_function", conflict},
+		{"aws_lambda_alias", "aws_lambda_function", "aws_lambda_function", conflict},
+		{"aws_lambda_function_url", "aws_lambda_function", "aws_lambda_function", conflict},
+		{"aws_lambda_function_event_invoke_config", "aws_lambda_function", "aws_lambda_function", conflict},
+		{"aws_lambda_provisioned_concurrency_config", "aws_lambda_function", "aws_lambda_function", conflict},
+		{"aws_lambda_event_source_mapping", "aws_lambda_function", "aws_lambda_function", conflict},
+		{"aws_cloudwatch_log_subscription_filter", "aws_cloudwatch_log_metric_filter", "aws_cloudwatch_log_group", together},
+		{"aws_cloudwatch_log_subscription_filter", "aws_cloudwatch_log_group", "aws_cloudwatch_log_group", conflict},
+		{"aws_cloudwatch_log_stream", "aws_cloudwatch_log_group", "aws_cloudwatch_log_group", conflict},
+		{"aws_cloudwatch_log_metric_filter", "aws_cloudwatch_log_data_protection_policy", "aws_cloudwatch_log_group", conflict},
+		{"aws_ecs_service", "aws_ecs_service", "aws_ecs_cluster", together},
+		{"aws_ecs_service", "aws_ecs_cluster", "aws_ecs_cluster", conflict},
+
+		// A cluster and what it contains.
+		{"aws_rds_cluster_instance", "aws_rds_cluster_instance", "aws_rds_cluster", together},
+		{"aws_rds_cluster_instance", "aws_rds_cluster", "aws_rds_cluster", conflict},
+		{"aws_db_cluster_snapshot", "aws_rds_cluster", "aws_rds_cluster", conflict},
+		{"aws_rds_cluster_instance", "aws_db_instance", "aws_db_instance", conflict},
+		{"aws_fsx_ontap_volume", "aws_fsx_ontap_volume", "aws_fsx_ontap_storage_virtual_machine", together},
+		{"aws_fsx_ontap_volume", "aws_fsx_ontap_storage_virtual_machine", "aws_fsx_ontap_storage_virtual_machine", conflict},
+		{"aws_keyspaces_table", "aws_keyspaces_keyspace", "aws_keyspaces_keyspace", conflict},
+		{"aws_timestreamwrite_table", "aws_timestreamwrite_database", "aws_timestreamwrite_database", conflict},
+
 		// VPC: what it contains commutes; a change of the VPC waits.
+		{"aws_vpc_endpoint_policy", "aws_vpc_endpoint", "aws_vpc_endpoint", conflict},
+		{"aws_vpc_endpoint_policy", "aws_vpc_endpoint_route_table_association", "aws_vpc_endpoint", conflict},
+		{"aws_internet_gateway", "aws_vpc", "aws_vpc", conflict},
+		{"aws_vpn_gateway", "aws_vpc", "aws_vpc", conflict},
+		{"aws_internet_gateway", "aws_subnet", "aws_vpc", together},
 		{"aws_subnet", "aws_subnet", "aws_vpc", together},
 		{"aws_subnet", "aws_route_table", "aws_vpc", together},
 		{"aws_network_acl", "aws_vpc_endpoint", "aws_vpc", together},
@@ -274,6 +323,14 @@ func TestBuiltinAWSClasses(t *testing.T) {
 		{"aws_route", "aws_default_route_table", "aws_route_table", conflict},
 		{"aws_route_table_association", "aws_network_acl_association", "aws_subnet", together},
 		{"aws_route_table_association", "aws_subnet", "aws_subnet", conflict},
+		{"aws_route_table_association", "aws_internet_gateway", "aws_internet_gateway", conflict},
+		{"aws_route_table_association", "aws_vpn_gateway", "aws_vpn_gateway", conflict},
+		{"aws_network_acl", "aws_subnet", "aws_subnet", conflict},
+		{"aws_network_acl", "aws_network_acl_association", "aws_subnet", together},
+		// They set the one network ACL of the subnet, all three.
+		{"aws_network_acl", "aws_network_acl_association", "aws_network_acl_association", conflict},
+		{"aws_network_acl", "aws_default_network_acl", "aws_network_acl_association", conflict},
+		{"aws_default_network_acl", "aws_subnet", "aws_subnet", conflict},
 		{"aws_network_acl_rule", "aws_network_acl_rule", "aws_network_acl", together},
 		{"aws_network_acl_rule", "aws_network_acl_association", "aws_network_acl", together},
 		{"aws_network_acl_rule", "aws_network_acl", "aws_network_acl", conflict},
@@ -356,20 +413,38 @@ func TestBuiltinAWSClasses(t *testing.T) {
 // Each is exclusive, and types that write the same kind of thing share one.
 func TestBuiltinAWSDomains(t *testing.T) {
 	policy := builtinPolicy(t)
-	want := map[string]string{
-		"aws_iam_role_policy_attachment":  "aws_iam_role_policy_attachment: role policy_arn",
-		"aws_iam_user_policy_attachment":  "aws_iam_user_policy_attachment: user policy_arn",
-		"aws_iam_group_policy_attachment": "aws_iam_group_policy_attachment: group policy_arn",
-		"aws_route_table_association":     "aws_route_table_association: subnet_id",
-		"aws_network_acl_association":     "aws_network_acl_association: subnet_id",
-		"aws_lb_target_group_attachment":  "aws_lb_target_group_attachment: target_group_arn target_id",
-		"aws_alb_target_group_attachment": "aws_lb_target_group_attachment: target_group_arn target_id",
-		"aws_route53_record":              "aws_route53_record: zone_id name type",
-		"aws_s3_object":                   "aws_s3_object: bucket key",
-		"aws_s3_object_copy":              "aws_s3_object: bucket key",
-		"aws_s3_bucket_object":            "aws_s3_object: bucket key",
+	want := map[string][]string{
+		"aws_iam_role_policy_attachment":            {"aws_iam_role_policy_attachment: role policy_arn"},
+		"aws_iam_user_policy_attachment":            {"aws_iam_user_policy_attachment: user policy_arn"},
+		"aws_iam_group_policy_attachment":           {"aws_iam_group_policy_attachment: group policy_arn"},
+		"aws_route_table_association":               {"aws_route_table_association: subnet_id", "aws_route_table_association: gateway_id"},
+		"aws_network_acl_association":               {"aws_network_acl_association: subnet_id"},
+		"aws_lb_target_group_attachment":            {"aws_lb_target_group_attachment: target_group_arn target_id"},
+		"aws_alb_target_group_attachment":           {"aws_lb_target_group_attachment: target_group_arn target_id"},
+		"aws_lb_listener_certificate":               {"aws_lb_listener_certificate: listener_arn certificate_arn"},
+		"aws_alb_listener_certificate":              {"aws_lb_listener_certificate: listener_arn certificate_arn"},
+		"aws_vpn_gateway_route_propagation":         {"aws_vpn_gateway_route_propagation: route_table_id vpn_gateway_id"},
+		"aws_vpc_endpoint_route_table_association":  {"aws_vpc_endpoint_route_table_association: route_table_id vpc_endpoint_id"},
+		"aws_kms_grant":                             {"aws_kms_grant: key_id name"},
+		"aws_route53_record":                        {"aws_route53_record: zone_id name type"},
+		"aws_route53_zone_association":              {"aws_route53_zone_association: zone_id vpc_id"},
+		"aws_route53_vpc_association_authorization": {"aws_route53_vpc_association_authorization: zone_id vpc_id"},
+		"aws_route53_query_log":                     {"aws_route53_query_log: zone_id"},
+		"aws_s3_object":                             {"aws_s3_object: bucket key"},
+		"aws_s3_object_copy":                        {"aws_s3_object: bucket key"},
+		"aws_s3_bucket_object":                      {"aws_s3_object: bucket key"},
+		"aws_fsx_openzfs_volume":                    {"aws_fsx_openzfs_volume: parent_volume_id"},
+		"aws_lambda_function_url":                   {"aws_lambda_function_url: function_name"},
+		"aws_lambda_function_event_invoke_config":   {"aws_lambda_function_event_invoke_config: function_name"},
+		"aws_lambda_provisioned_concurrency_config": {"aws_lambda_provisioned_concurrency_config: function_name"},
+		// A route has one of three kinds of destination.
+		"aws_route": {
+			"aws_route: route_table_id destination_cidr_block",
+			"aws_route: route_table_id destination_ipv6_cidr_block",
+			"aws_route: route_table_id destination_prefix_list_id",
+		},
 	}
-	got := map[string]string{}
+	got := map[string][]string{}
 	for _, typ := range policy.Types() {
 		rule, _ := policy.Rule(typ)
 		for _, touch := range rule.Touches {
@@ -381,20 +456,17 @@ func TestBuiltinAWSDomains(t *testing.T) {
 			if touch.Mode != footprint.Write {
 				t.Errorf("%s: the domain %s is in mode %q; a domain names one thing, and two writes of one thing never commute", typ, touch.As, touch.Mode)
 			}
-			if got[typ] != "" {
-				t.Errorf("%s has two domains", typ)
-			}
-			got[typ] = touch.As + ": " + strings.Join(touch.Attributes, " ")
+			got[typ] = append(got[typ], touch.As+": "+strings.Join(touch.Attributes, " "))
 		}
 	}
 	for typ, w := range want {
-		if got[typ] != w {
-			t.Errorf("%s: domain %q, want %q", typ, got[typ], w)
+		if !slices.Equal(got[typ], w) {
+			t.Errorf("%s: domains %q, want %q", typ, got[typ], w)
 		}
 	}
 	for typ, g := range got {
-		if want[typ] == "" {
-			t.Errorf("%s has the domain %q, which this test does not expect: add it here if it is meant", typ, g)
+		if want[typ] == nil {
+			t.Errorf("%s has the domains %q, which this test does not expect: add them here if they are meant", typ, g)
 		}
 	}
 }
@@ -417,6 +489,17 @@ func TestBuiltinAWSNaturalKeys(t *testing.T) {
 		"aws_network_acl_rule":     "network_acl_id egress rule_number",
 		"aws_lb_listener_rule":     "listener_arn priority",
 		"aws_lambda_function":      "function_name",
+		// CreateListener returns the listener that is there, and the filters
+		// of a log group are created or updated by their name.
+		"aws_lb_listener":                        "load_balancer_arn port",
+		"aws_lambda_permission":                  "function_name statement_id",
+		"aws_lambda_alias":                       "function_name name",
+		"aws_cloudwatch_log_subscription_filter": "log_group_name name",
+		"aws_cloudwatch_log_metric_filter":       "log_group_name name",
+		"aws_cloudwatch_log_stream":              "log_group_name name",
+		"aws_ecs_service":                        "cluster name",
+		"aws_iam_user_login_profile":             "user",
+		"aws_timestreamwrite_database":           "database_name",
 		// Not unique at AWS, or named by the provider only.
 		"aws_route53_zone": "",
 		"aws_vpc":          "",
@@ -664,7 +747,8 @@ func docRow(rule Rule) string {
 // the template, or "none" and the reason that builtin.yaml gives.
 func docImportRow(rule Rule, reason string) string {
 	if rule.ImportID != "" {
-		return fmt.Sprintf("| `%s` | `%s` |  |", rule.Type, rule.ImportID)
+		// A bar would end the cell, in code as well.
+		return fmt.Sprintf("| `%s` | `%s` |  |", rule.Type, strings.ReplaceAll(rule.ImportID, "|", `\|`))
 	}
 	return fmt.Sprintf("| `%s` | none | %s |", rule.Type, reason)
 }
@@ -789,10 +873,11 @@ func withoutImportID(t *testing.T) map[string]string {
 // or under other names than the attributes have. Each entry holds for the
 // template beside it, without the Region, and for no other.
 var importIDReadByAPerson = map[string]struct{ says, id string }{
-	"aws_iam_group_policy":    {"using the `group_name:group_policy_name`", "{group}:{name}"},
-	"aws_db_snapshot":         {"using the snapshot identifier", "{db_snapshot_identifier}"},
-	"aws_db_cluster_snapshot": {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
-	"aws_neptune_cluster":     {"using the cluster identifier", "{cluster_identifier}"},
+	"aws_iam_group_policy":       {"using the `group_name:group_policy_name`", "{group}:{name}"},
+	"aws_db_snapshot":            {"using the snapshot identifier", "{db_snapshot_identifier}"},
+	"aws_db_cluster_snapshot":    {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
+	"aws_iam_user_login_profile": {"via the IAM User name", "{user}"},
+	"aws_neptune_cluster":        {"using the cluster identifier", "{cluster_identifier}"},
 	// The page's example of the identity is of another bucket than its
 	// example of the ID, so the two cannot be compared.
 	"aws_s3_directory_bucket": {"import S3 bucket using `bucket`", "{bucket}"},
@@ -1050,6 +1135,29 @@ func TestImportIDProblems(t *testing.T) {
 	}
 }
 
+// What a rule names gets into keys, which are published, and a value that is
+// not known at an ordinary change makes that change take the whole state.
+func TestBuiltinAWSNamesNothingToKeepOut(t *testing.T) {
+	policy := builtinPolicy(t)
+	never := map[string]string{
+		"endpoint":  "an email address, a phone number, or a URL with a token",
+		"qualifier": "usually the version that a function publishes at every deploy",
+		"password":  "a secret", "secret_string": "a secret", "policy": "a document",
+	}
+	for _, typ := range policy.Types() {
+		rule, _ := policy.Rule(typ)
+		paths := slices.Clone(rule.NaturalKey)
+		for _, touch := range rule.Touches {
+			paths = append(paths, touch.Attributes...)
+		}
+		for _, path := range paths {
+			if why := never[path]; why != "" {
+				t.Errorf("%s: the rule names %q, which can hold %s", typ, path, why)
+			}
+		}
+	}
+}
+
 // The types that are another name for a kind of object, and the types that
 // adopt an object which exists (DESIGN.md 13.4, 13.5): what a plan of each
 // claims under the rules that ship.
@@ -1111,7 +1219,7 @@ func TestBuiltinAWSOtherNames(t *testing.T) {
 			t.Error("two creates of one name, as aws_alb and as aws_lb, do not collide")
 		}
 		for _, typ := range []string{"aws_lb_listener", "aws_alb_listener"} {
-			listener := Change{Address: typ + ".l", Type: typ, After: object{"load_balancer_arn": lbARN}, AfterUnknown: created}
+			listener := Change{Address: typ + ".l", Type: typ, After: object{"load_balancer_arn": lbARN, "port": nil}, AfterUnknown: created}
 			if !conflict(t, listener, update) {
 				t.Errorf("a new %s and an update of its aws_alb do not meet", typ)
 			}
@@ -1119,14 +1227,21 @@ func TestBuiltinAWSOtherNames(t *testing.T) {
 	})
 	t.Run("the other aws_alb types", func(t *testing.T) {
 		const listenerARN = "arn:aws:elasticloadbalancing:eu-west-1:123456789012:listener/app/web/50dc6c495c0c9188/f2f7dc8efc522ab2"
-		listener := object{"id": listenerARN, "arn": listenerARN, "load_balancer_arn": lbARN}
+		listener := object{"id": listenerARN, "arn": listenerARN, "load_balancer_arn": lbARN, "port": json.Number("443")}
 		update := Change{Address: "aws_alb_listener.l", Type: "aws_alb_listener", Before: listener, After: listener}
-		if got := keys(t, update); !slices.Equal(got, []string{"c real:aws/aws_lb/" + lbARN, "w real:aws/aws_lb_listener/" + listenerARN}) {
+		if got := keys(t, update); !slices.Equal(got, []string{"c real:aws/aws_lb/" + lbARN, "w real:aws/aws_lb_listener/" + listenerARN, "w real:aws/aws_lb_listener/load_balancer_arn=" + strings.ReplaceAll(lbARN, "/", "%2F") + ",port=443"}) {
 			t.Errorf("an update of a listener: %q", got)
 		}
 		rule := Change{Address: "aws_lb_listener_rule.r", Type: "aws_lb_listener_rule", After: object{"listener_arn": listenerARN, "priority": nil}, AfterUnknown: created}
 		if !conflict(t, rule, update) {
 			t.Error("a new rule and an update of its aws_alb_listener do not meet")
+		}
+		// A priority is unique in the listener, under either name.
+		at := object{"listener_arn": listenerARN, "priority": json.Number("10")}
+		one := Change{Address: "aws_lb_listener_rule.r", Type: "aws_lb_listener_rule", After: at, AfterUnknown: created}
+		two := Change{Address: "aws_alb_listener_rule.r", Type: "aws_alb_listener_rule", After: at, AfterUnknown: created}
+		if !conflict(t, one, two) {
+			t.Error("two new rules with one priority, as aws_alb_listener_rule and as aws_lb_listener_rule, do not collide")
 		}
 		create := Change{Address: "aws_alb_target_group.g", Type: "aws_alb_target_group", After: object{"name": "web"}, AfterUnknown: created}
 		if got := keys(t, create); !slices.Equal(got, []string{"w real:aws/aws_lb_target_group/name=web"}) {
@@ -1173,11 +1288,11 @@ func TestBuiltinAWSOtherNames(t *testing.T) {
 		if got := keys(t, table); !slices.Equal(got, []string{"w real:aws/aws_route_table/rtb-1"}) {
 			t.Errorf("the default route table: %q", got)
 		}
-		route := Change{Address: "aws_route.r", Type: "aws_route", After: object{"route_table_id": "rtb-1"}, AfterUnknown: object{"id": true}}
+		route := Change{Address: "aws_route.r", Type: "aws_route", After: object{"route_table_id": "rtb-1", "destination_cidr_block": "10.0.0.0/8", "destination_ipv6_cidr_block": nil, "destination_prefix_list_id": nil}, AfterUnknown: object{"id": true}}
 		if !conflict(t, route, table) {
 			t.Error("a new route and the adoption of its table do not meet")
 		}
-		acl := Change{Address: "aws_default_network_acl.d", Type: "aws_default_network_acl", After: object{"default_network_acl_id": "acl-1"}, AfterUnknown: created}
+		acl := Change{Address: "aws_default_network_acl.d", Type: "aws_default_network_acl", After: object{"default_network_acl_id": "acl-1", "subnet_ids": nil}, AfterUnknown: created}
 		if got := keys(t, acl); !slices.Equal(got, []string{"w real:aws/aws_network_acl/acl-1"}) {
 			t.Errorf("the default network ACL: %q", got)
 		}

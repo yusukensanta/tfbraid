@@ -427,6 +427,23 @@ refuse it. Do it when `tfbraid status` lists nothing for the workspace, after
 
 The history of the workspace is lost with it: rollback, `show`, and the rates.
 
+Upgrading from v0.3.2 or older, if you use the AWS provider: **before you
+upgrade, end what is in flight**: land or recover every transaction that
+`tfbraid status` shows. The objects of five resource types have other keys now:
+`aws_rds_cluster_instance`, `aws_kms_external_key`, `aws_kms_replica_key`,
+`aws_kms_replica_external_key`, and `aws_alb_listener_rule`. A transaction that
+an older version reserved and that still holds has the old keys. A change that
+this version plans for the same object is found to conflict with it under the
+same address, and **not under another address**, where the older version would
+have found it. For the same reason, jobs that share a coordinator should all
+have one version. What an older version reserved also lacks the claims that are
+new in this version, such as that of a queue policy on its queue, and is
+protected as it was before. In strict mode it does not meet this version at all
+where a type has gained a rule, such as two policies of one queue: this version
+no longer claims the type as a whole for it. All of this is over when the last
+such transaction has ended.
+[policy-aws.md](policy-aws.md) has the keys of every type.
+
 Upgrading from v0.2.8 or older: **before a scope can switch to
 [strict mode](#strict-mode), every job that uses its coordinator should have
 this version.** Older versions do not know the mode and would not obey it. So

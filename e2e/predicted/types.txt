@@ -1,0 +1,96 @@
+# What the run finds and what is meant to be so, with the reason. A line that
+# the run no longer needs fails it, as does anything that it finds and that has
+# no line here.
+#
+# attempt <type>: <reason>
+#     moto or the provider cannot run the type. attempts/<type>/ tries it, and
+#     what the provider sent before it failed is compared like any other call,
+#     so the reason says how far that is. When the attempt runs to its end one
+#     day, the run fails: move it to cases/.
+# exclusive <type>: <reason>
+#     the plan takes the whole state, so no key is compared.
+# unpredicted <type> <action> <touched type>: <reason>
+#     a write that the keys do not predict.
+# unseen <type> <part of the rule>: <reason>
+#     without this part of its rule the run finds nothing: no call shows that
+#     the part is right. ":w" stands for its mode, tried as c.
+
+# ---- Types that moto or the provider cannot run ----------------------------
+# "Refuses the call" is an action that moto does not have. The call that makes
+# the object was sent and compared; what would follow was not.
+attempt aws_cloudwatch_log_data_protection_policy: moto refuses the call (PutDataProtectionPolicy)
+attempt aws_elasticache_cluster: moto gives a cluster no engine version, and has no replication group that this one could join
+attempt aws_elasticache_parameter_group: moto refuses the call (CreateCacheParameterGroup)
+attempt aws_elasticache_replication_group: created, but moto does not know its member clusters, and the provider stops there
+attempt aws_elasticache_serverless_cache: moto refuses the call (CreateServerlessCache)
+attempt aws_elasticache_subnet_group: created and updated in the state; moto refuses the call that deletes it (DeleteCacheSubnetGroup)
+attempt aws_elasticsearch_domain: created, but moto gives a status that the provider does not know
+attempt aws_fsx_lustre_file_system: created, but moto gives no lifecycle, and the provider stops there
+attempt aws_fsx_ontap_file_system: created, but moto gives no lifecycle, and the provider stops there
+attempt aws_fsx_ontap_volume: moto has no storage virtual machines, so the call names one that does not exist
+attempt aws_fsx_openzfs_file_system: created, but moto gives no lifecycle, and the provider stops there
+attempt aws_fsx_openzfs_volume: the volume that a file system comes with is missing in moto, so the call names one that does not exist
+attempt aws_fsx_windows_file_system: created, but moto gives no lifecycle, and the provider stops there
+attempt aws_glacier_vault: created, but moto does not find the action that the provider sets the tags with (AddTagsToVault)
+attempt aws_iam_service_specific_credential: moto refuses the call (CreateServiceSpecificCredential)
+attempt aws_keyspaces_table: moto refuses the call (CreateTable of Keyspaces)
+attempt aws_kms_replica_external_key: the replica is enabled at once in moto, and the provider waits for one without key material
+attempt aws_lambda_provisioned_concurrency_config: moto refuses the call (PutProvisionedConcurrencyConfig)
+attempt aws_lambda_resource_policy: moto refuses the call (PutResourcePolicy)
+attempt aws_msk_cluster: created, but the cluster never becomes active in moto, and the provider waits
+attempt aws_opensearch_domain: created, but the provider waits for ten minutes before it looks at the domain again
+attempt aws_qldb_ledger: moto refuses the call (CreateLedger); AWS has ended the service
+attempt aws_redshift_cluster: created, but moto writes its status in another way, and the provider stops there
+attempt aws_route53_hosted_zone_dnssec: moto refuses the call (EnableHostedZoneDNSSEC)
+attempt aws_route53_key_signing_key: moto refuses the call (CreateKeySigningKey)
+attempt aws_route53_query_log: moto does not find the log group, which exists, and refuses the call
+attempt aws_route53_vpc_association_authorization: moto refuses the call (CreateVPCAssociationAuthorization)
+attempt aws_route53_zone_association: moto takes the private zone for a public one, and refuses the call
+attempt aws_s3_bucket_metadata_configuration: moto refuses the call (CreateBucketMetadataConfiguration)
+attempt aws_s3_directory_bucket: moto has no sessions for directory buckets (CreateSession), and the provider asks for one first, so no call that writes is sent
+attempt aws_sfn_state_machine: the provider has the definition checked while it plans (ValidateStateMachineDefinition), which moto refuses, so no call that writes is sent
+attempt aws_sns_topic_data_protection_policy: moto refuses the call (PutDataProtectionPolicy)
+attempt aws_sqs_queue_redrive_allow_policy: set, but moto does not give the attribute back, and the provider waits for it
+attempt aws_timestreamwrite_database: moto names an address of AWS to send the calls to, which the run refuses, so no call that writes is sent
+attempt aws_timestreamwrite_table: as for aws_timestreamwrite_database
+attempt aws_vpn_gateway_route_propagation: moto refuses the call (EnableVgwRoutePropagation)
+
+# ---- Creations that take the whole state -----------------------------------
+exclusive aws_default_vpc: its create adopts a VPC that the plan cannot name
+exclusive aws_default_subnet: its create adopts a subnet that the plan cannot name
+exclusive aws_default_security_group: its create adopts a group that the plan cannot name
+exclusive aws_internet_gateway: the case creates one without a VPC, for the type that attaches it
+exclusive aws_vpn_gateway: as for aws_internet_gateway
+
+# ---- Writes that no rule predicts ------------------------------------------
+# docs/policy-aws.md, "What is left out", has these for users.
+unpredicted aws_security_group CreateSecurityGroup aws_vpc: DESIGN.md 13.4 gives a group the object only; the provider fills vpc_id in
+unpredicted aws_vpc_endpoint CreateVpcEndpoint aws_route_table: the provider fills route_table_ids in, so an entry would make every creation of an interface endpoint take the whole state
+unpredicted aws_vpc_endpoint CreateVpcEndpoint aws_subnet: what lives in a subnet refers to it, and the reference is found in the configuration (docs/policy-aws.md)
+unpredicted aws_lb CreateLoadBalancer aws_subnet: as for aws_vpc_endpoint
+unpredicted aws_alb CreateLoadBalancer aws_subnet: as for aws_vpc_endpoint
+unpredicted aws_elasticache_cluster CreateCacheCluster aws_elasticache_replication_group: the provider fills replication_group_id in, so an entry would make every other creation take the whole state
+unpredicted aws_sns_topic_subscription Subscribe aws_sns_topic_subscription: the endpoint can be an email address, a phone number, or a URL with a token, and keys are published
+unpredicted aws_ecs_cluster_capacity_providers PutClusterCapacityProviders aws_ecs_cluster: cluster_name holds the name, and the id of a cluster is its ARN
+unpredicted aws_db_snapshot CreateDBSnapshot aws_db_instance: db_instance_identifier holds the identifier, and the id of an instance is another one that AWS makes
+unpredicted aws_route53_zone CreateHostedZone aws_vpc: the VPC is in a list of blocks, and a path cannot name every block of a list
+unpredicted aws_iam_user_group_membership AddUserToGroup aws_iam_user_group_membership: a pair of one value and each element of a list; the format has none
+unpredicted aws_iam_user_group_membership RemoveUserFromGroup aws_iam_user_group_membership: as for AddUserToGroup
+unpredicted aws_iam_role_policy_attachments_exclusive DetachRolePolicy aws_iam_policy: it detaches policies that are not in the configuration, which only AWS knows; the role is claimed as a whole
+unpredicted aws_iam_user_policy_attachments_exclusive DetachUserPolicy aws_iam_policy: as for roles
+unpredicted aws_iam_group_policy_attachments_exclusive DetachGroupPolicy aws_iam_policy: as for roles
+unpredicted aws_lambda_function_url AddPermission aws_lambda_permission: with the authorization type NONE the provider adds two statements with fixed names; a rule cannot name a constant
+unpredicted aws_main_route_table_association ReplaceRouteTableAssociation aws_route_table: a destroy gives the VPC the table back that it had, which a plan of the create does not know; the VPC is claimed as a whole
+unpredicted aws_network_acl_association ReplaceNetworkAclAssociation aws_network_acl: a destroy gives the subnet back to the default ACL of its VPC, which only AWS knows; the place of the subnet is claimed
+unpredicted aws_network_acl ReplaceNetworkAclAssociation aws_network_acl: as for aws_network_acl_association
+
+# ---- Parts of rules that no call shows -------------------------------------
+unseen aws_fsx_openzfs_volume parent_volume_id=aws_fsx_openzfs_volume:w: c would do; under the type of its own rule an entry is always w (docs/policy-aws.md)
+unseen aws_kms_replica_external_key same_as: moto cannot run the type to its end, and same_as shows when something belongs to the key
+unseen aws_s3_directory_bucket same_as: the provider sends no call that writes to moto
+unseen aws_s3_directory_bucket natural_key: the provider sends no call that writes to moto
+unseen aws_sfn_state_machine natural_key: the provider sends no call that writes to moto
+unseen aws_timestreamwrite_database natural_key: the provider sends no call that writes to moto
+unseen aws_timestreamwrite_table natural_key: the provider sends no call that writes to moto
+unseen aws_timestreamwrite_table database_name=aws_timestreamwrite_database: the provider sends no call that writes to moto
+unseen aws_vpc_security_group_rules_exclusive security_group_id=aws_security_group:w: each call removes one rule by its ID, as c allows; it is w because the resource removes what others add

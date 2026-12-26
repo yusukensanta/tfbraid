@@ -223,7 +223,7 @@ func lineWith(text, part string) string {
 // importSection reads the section "Import" of the page of a type.
 func importSection(page, typ string) (entry, error) {
 	var e entry
-	in, identity := false, false
+	in, identity, block := false, false, ""
 	for _, l := range strings.Split(page, "\n") {
 		if strings.HasPrefix(l, "## ") {
 			in = strings.TrimSpace(l) == "## Import"
@@ -236,6 +236,9 @@ func importSection(page, typ string) (entry, error) {
 		switch {
 		case strings.HasPrefix(l, "Using `terraform import`") && e.Says == "":
 			e.Says = l
+		case strings.HasPrefix(l, "In Terraform ") && strings.Contains(l, " to import ") && block == "":
+			// Some pages say what the ID is made of only here.
+			block = l
 		case strings.HasPrefix(l, "% terraform import "):
 			example := strings.TrimPrefix(l, "% ")
 			// terraform import <address> <ID>, and the address is of the type.
@@ -254,6 +257,9 @@ func importSection(page, typ string) (entry, error) {
 			}
 			e.Identity[unquote(name)] = unquote(value)
 		}
+	}
+	if e.Says == "" {
+		e.Says = block
 	}
 	if e.Says == "" || len(e.Import) == 0 {
 		return e, errors.New("its page has no section \"Import\" with an example of `terraform import`")
