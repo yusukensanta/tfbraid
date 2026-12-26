@@ -14,6 +14,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -82,6 +83,13 @@ func txReport(command string, now time.Time, tx registry.Tx) report.Report {
 // that has the change. For a transaction that has landed already, it only
 // puts that record right, if this run would record another commit.
 func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
+	// The commit that is recorded is one of this repository. Without one, a
+	// landing that touches no state goes on (landedCommit).
+	if opt.Dir != "" {
+		if _, err := config.Locate(ctx, opt.Dir); err != nil && !errors.Is(err, config.ErrNoRepository) {
+			return report.Report{}, err
+		}
+	}
 	reg, _, err := opt.Coordinator.Load(ctx)
 	if err != nil {
 		return report.Report{}, fmt.Errorf("read the coordinator: %w", err)
@@ -271,11 +279,7 @@ func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
 	if len(written) == 0 {
 		return nil
 	}
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return err
-	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return err
 	}
@@ -283,7 +287,7 @@ func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
 	if err != nil {
 		return err
 	}
-	tree := workTree{repo: repo, rootDir: filepath.Clean(rootDir), tofu: shared.Kind == engine.OpenTofu, logf: opt.plan().logf}
+	tree := workTree{repo: at.Repo, rootDir: at.Dir, tofu: shared.Kind == engine.OpenTofu, logf: opt.plan().logf}
 	if err := tree.hasCommit(ctx, cmpOr(opt.Base, "HEAD"), opt.Dir, tx.Inputs); err != nil {
 		return err
 	}
@@ -298,11 +302,7 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	if len(written) == 0 {
 		return nil
 	}
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return err
-	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return err
 	}
@@ -310,7 +310,7 @@ func (opt LandOptions) settleOutputs(ctx context.Context, written []string) erro
 	if err != nil {
 		return err
 	}
-	cfg, err := discover.Load(repo, filepath.Clean(rootDir), shared.Kind == engine.OpenTofu)
+	cfg, err := discover.Load(at.Repo, at.Dir, shared.Kind == engine.OpenTofu)
 	if err != nil {
 		return err
 	}

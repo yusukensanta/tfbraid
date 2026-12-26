@@ -17,6 +17,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -827,15 +828,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			"Going on without it, from the log and the real resources; the file is then yours to delete", tx.ID)
 	}
 
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return rep, err
 	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
-	if err != nil {
-		return rep, err
-	}
-	rootDir = filepath.Clean(rootDir)
+	repo, rootDir := at.Repo, at.Dir
 	// The configuration that was applied: it has the blocks of what was created.
 	tree, err := mergedTree(ctx, repo, tx.BaseSHA, tx.HeadSHA)
 	if err != nil {

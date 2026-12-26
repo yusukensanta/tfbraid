@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -208,10 +209,11 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 
 	// 3. The configuration without the change of the transaction.
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return rep, false, err
 	}
+	repo := at.Repo
 	asIs := earlier != nil && earlier.BaseSHA == earlier.HeadSHA // as its first attempt applied
 	target, err := revertTarget(ctx, repo, opt.Base, x, asIs)
 	if err != nil {

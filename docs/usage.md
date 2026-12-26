@@ -654,6 +654,14 @@ provider.
   for the variables, locals, and files that such a block is made of. Moving the
   block to another file or formatting it is fine. How to change it:
   [Changing the backend](#changing-the-backend).
+- **Name the directory of the root module itself.** tfbraid stops if a
+  symbolic link of the repository is on the way to `-dir`
+  (`working-directory` of the action), or if the directory is in a submodule:
+  the commit that is checked out decides where these lead. Name the real
+  directory, or clone the repository of the submodule by itself. Links outside
+  of the repository, as in the path of a home directory, are fine. In a
+  workflow step, give the directory with `-dir` and not with the
+  `working-directory` of the step, which resolves links before tfbraid starts.
 - **Run tfbraid where the backend is that of the base branch.** tfbraid reads
   and writes the state through the backend that you initialized in the work
   tree. If the block there is not that of the commit `-base` (for `land`

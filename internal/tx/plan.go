@@ -21,6 +21,7 @@ import (
 	tfjson "github.com/hashicorp/terraform-json"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -318,15 +319,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return p, err
 		}
 	}
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return p, err
 	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
-	if err != nil {
-		return p, err
-	}
-	rootDir = filepath.Clean(rootDir) // "." for a root module at the top
+	repo, rootDir := at.Repo, at.Dir
 	if rep.BaseSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Base+"^{commit}"); err != nil {
 		return p, err
 	}

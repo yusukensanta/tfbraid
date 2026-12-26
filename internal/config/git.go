@@ -29,7 +29,7 @@ type Commit struct {
 // the root module dir is in. A commit without the file gives the defaults.
 // With ErrNoRepository the defaults are returned, too, and no Commit.
 func Load(ctx context.Context, dir, rev string) (File, *Commit, error) {
-	prefix, err := git(ctx, dir, "rev-parse", "--show-prefix")
+	at, err := Locate(ctx, dir)
 	if err != nil {
 		return Defaults(), nil, err
 	}
@@ -44,7 +44,7 @@ func Load(ctx context.Context, dir, rev string) (File, *Commit, error) {
 	case err != nil || id == "":
 		return Defaults(), nil, fmt.Errorf("%s is read from the commit %q, which is not in the repository", Path, rev)
 	}
-	c := &Commit{dir: dir, id: strings.TrimSpace(id), prefix: strings.TrimSuffix(prefix, "\n")}
+	c := &Commit{dir: dir, id: strings.TrimSpace(id), prefix: at.prefix()}
 	files, err := c.files(ctx, Path, func(string) bool { return true })
 	if err != nil {
 		return Defaults(), c, fmt.Errorf("%s at %s: %w", Path, rev, err)

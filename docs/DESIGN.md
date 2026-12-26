@@ -2498,6 +2498,25 @@ transaction is taken over; nothing is planned or applied by then either. What is
 commit that runs, in a plan job or once its plan was approved, runs as the
 user of the job and can write wherever that user can.
 
+**Which root module.** Every command, and the reading of the settings
+(13.11), finds the repository and the root module of `-dir` in one place
+(`config.Locate`). The directory must be the one that it was named as. Git
+resolves links and answers for the innermost repository, so tfbraid ends with
+an error if a symbolic link in the work tree of a repository is on the way to
+the directory, wherever it leads, or if the directory is in a submodule. A
+commit decides where both lead.
+- The way is followed part by part, through links to links. A link that is
+  outside of every repository, as to a home or a temporary directory, is the
+  user's own and works.
+- For a relative `-dir`, the way begins at `PWD` where that names the
+  directory of the process. A process that was started in the resolved
+  directory, as by `working-directory` of a workflow step, cannot see the
+  link. The GitHub Action passes its input `working-directory` on as `-dir`
+  as it was given.
+- The way on is the directory of the root module itself, or a clone of its own
+  for a repository that is a submodule elsewhere. Submodules below the root
+  module's repository, for modules, are not concerned.
+
 **The backend of a change and of the work tree.** The shared state is read and
 written through the backend that was initialized in the work tree, and the
 coordinator is that of the base branch (13.11). In a job the work tree is often

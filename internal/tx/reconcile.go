@@ -16,6 +16,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -142,15 +143,11 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		last, lastTime = verified[n-1].Seq, verified[n-1].At.Add(-clockSkew)
 		summary.LastVerifiedSeq = &last
 	}
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return rep, err
 	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
-	if err != nil {
-		return rep, err
-	}
-	rootDir = filepath.Clean(rootDir)
+	repo, rootDir := at.Repo, at.Dir
 	if rep.BaseSHA, err = git(ctx, repo, "rev-parse", "--verify", opt.Base+"^{commit}"); err != nil {
 		return rep, err
 	}
