@@ -1,6 +1,6 @@
 //go:build !windows
 
-// Package release holds the script that makes the tag of a release. This
+// Package release holds the scripts that make a release. This
 // tests tag.sh with a stand-in for gh, which is all that reaches the network.
 package release
 

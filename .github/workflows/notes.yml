@@ -1,0 +1,40 @@
+name: notes
+
+# Puts docs/releases/vX.Y.Z.md of main on the page of that release, where the
+# notes were changed after the release was made. It changes the text of a
+# release that exists and nothing else: no tag, no file, no other release. It
+# starts only by hand. What it checks is in release/notes.sh.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The release whose text is replaced, as vX.Y.Z, by docs/releases/vX.Y.Z.md on main"
+        required: true
+        type: string
+      publish:
+        description: "Replace the text. Without it, only the difference is shown"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: notes
+
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # change the text of a release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show the difference, and with "publish" replace the text
+        env:
+          VERSION: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+        run: release/notes.sh
