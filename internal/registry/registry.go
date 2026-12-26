@@ -340,7 +340,8 @@ func against(mine *footprint.Footprint, id string, claims []footprint.Claim) ([]
 // continues, or of the transaction that it takes over. A ticket that waits for
 // them cannot be granted before id has ended, and neither can one that waits
 // behind such a ticket. To overtake those costs them nothing, and to wait for
-// them would be to wait for itself.
+// them would be to wait for itself. One that is behind and holds something
+// itself keeps its place: what is before it waits for that one, too.
 func (reg Registry) ahead(id string, mine *footprint.Footprint, held []footprint.Claim, now time.Time, opt Options) ([]Blocker, error) {
 	own := Ticket{TxID: id, Since: now}
 	for _, t := range reg.Tickets {
@@ -357,7 +358,11 @@ func (reg Registry) ahead(id string, mine *footprint.Footprint, held []footprint
 	var out []Blocker
 	for _, t := range old {
 		if len(held) > 0 {
-			first, err := footprint.New(waited)
+			by := waited
+			if tx, ok := reg.Find(t.TxID); ok && tx.Status.Holds() {
+				by = held
+			}
+			first, err := footprint.New(by)
 			if err != nil {
 				return nil, err
 			}

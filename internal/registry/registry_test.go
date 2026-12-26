@@ -282,6 +282,7 @@ func TestHolderOvertakesWhoWaitsForIt(t *testing.T) {
 				reg, _ = reserve(t, reg, newTx("W2", reg.Seq, write("b", "c")), now.Add(2*time.Second), Blocked)
 			}
 		}
+		slices.Reverse(reg.Tickets) // the order is that of their time
 		return reg
 	}
 	late = late.Add(3 * time.Second)
@@ -320,6 +321,26 @@ func TestHolderOvertakesWhoWaitsForIt(t *testing.T) {
 			t.Errorf("%+v", r)
 		}
 	})
+}
+
+// Two retries want x, and W waits for both. That W stands before B in the
+// queue is no reason to overtake B, which waits for x and not for A.
+func TestRetryDoesNotOvertakeAnotherRetry(t *testing.T) {
+	reg := New()
+	for _, name := range []string{"a", "b", "x"} {
+		reg, _ = reserve(t, reg, newTx("HAS-"+name, reg.Seq, write(name)), t0, Granted)
+		reg = advance(t, reg, "HAS-"+name, t0, Applying, Partial)
+	}
+	now := t0
+	for ; now.Sub(t0) <= 2*opt.OvertakeTime; now = now.Add(time.Minute) {
+		reg, _ = reserve(t, reg, newTx("W", reg.Seq, write("a", "b")), now, Blocked)
+		reg, _ = reserve(t, reg, after(reg, newTx("HAS-b", reg.Seq, write("x"))), now.Add(time.Second), Blocked)
+	}
+	reg = advance(t, reg, "HAS-x", now, Landed)
+	if _, d := reserve(t, reg, after(reg, newTx("HAS-a", reg.Seq, write("x"))), now, Blocked); len(d.Blockers) != 1 || d.Blockers[0].TxID != "HAS-b" {
+		t.Errorf("%+v", d)
+	}
+	reserve(t, reg, after(reg, newTx("HAS-b", reg.Seq, write("x"))), now, Granted)
 }
 
 func TestSilentTicketLosesItsPlace(t *testing.T) {

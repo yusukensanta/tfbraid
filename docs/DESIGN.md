@@ -1149,7 +1149,8 @@ each other. The retry of a PARTIAL transaction and the rollback of one that is
 not landed are the exceptions: what they start from is held already. Such a one
 can still have to wait for another that holds what is new in its plan. If that
 one is PARTIAL as well and wants what the first holds, both wait until one of
-them is planned with less, landed, or rolled back.
+them is planned with less, landed, or rolled back. The same can go through a
+third one that waits in the queue between them; that ends when it gives up.
 
 **Fairness.** Waiting transactions hold a ticket. A new transaction may overtake
 a waiting one only until that ticket reaches the age limit (default 10 minutes);
@@ -1157,8 +1158,8 @@ after that, anything conflicting with it queues behind. A ticket not renewed for
 2 minutes is dropped, so that a cancelled job does not hold up the queue. Without this, a stream
 of small changes would starve an exclusive one. A retry, and a rollback that
 takes over what another transaction holds, do not queue behind a ticket that
-waits for what they hold, nor behind one that waits behind that one: neither
-can start before they have ended. Up to v0.2.7 they did, and both sides waited
+waits for what they hold, nor behind one that holds nothing and waits behind
+that one: neither can start before they have ended. Up to v0.2.7 they did, and both sides waited
 for each other until the ticket gave up.
 
 **Leases.** The holder renews a lease (default 5 minutes). Expiry in RESERVED
