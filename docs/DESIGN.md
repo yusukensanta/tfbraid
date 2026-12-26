@@ -2927,7 +2927,7 @@ and head, of a retry, a rollback, a repair, recover, and reconcile.
     of the environment it can find nothing, and the state would lose an object
     that exists; or find another object of the same name, and destroy it. So a
     plan that destroys or replaces an object is refused as `unsupported`,
-    before a real object is read, in two cases:
+    before a real object is read where the change itself does it, in two cases:
     - The provider configuration of the object has settings in the base and
       none in the head. It is the one that the resource uses, by alias and by
       module; for an object that the configuration does not have, the one that
@@ -2944,7 +2944,10 @@ and head, of a retry, a rollback, a repair, recover, and reconcile.
     one, and `reconcile -apply` where the base branch lost the provider
     before. A provider that has a block in neither goes by the environment
     before and after, and is no reason to refuse; nor is an object that the
-    change does not destroy, or that a transaction of another change holds. The
+    change does not destroy. Where a change of the whole state would destroy
+    what the state has from others, that is known only after the objects were
+    read, and an object that a transaction of another change holds is no reason
+    then: the reservation answers `blocked`. The
     way on is to keep the block, or to put it into the base branch, until the
     objects are gone.
   - *Limits.* Whether there are settings is read from the configuration in the
@@ -5199,7 +5202,8 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
   as to a full disk, is exit code 1.
 - **Cost.** There is no index by transaction for attempts and verifications,
   so both lists are read whole, in object storage one object each; `-pr` reads
-  the history, which in object storage lists every object under `tx/`. That is
+  the history, which in object storage lists every object under `tx/` as long
+  as the index of 13.6 is not complete or may not be read. That is
   fine for a command that a person runs now and then, and is not for a
   schedule.
 - **Not there.** What the engine printed, which is in the log of the job and
