@@ -1146,13 +1146,23 @@ compare-and-swap, checking it against:
    stale: re-snapshot and re-plan.
 
 All keys are taken at once and never extended, because the saved plan is fixed.
-No transaction waits while holding, so deadlock cannot occur.
+So a transaction holds nothing while it waits, and no two of them can wait for
+each other. The retry of a PARTIAL transaction and the rollback of one that is
+not landed are the exceptions: what they start from is held already. Such a one
+can still have to wait for another that holds what is new in its plan. If that
+one is PARTIAL as well and wants what the first holds, both wait until one of
+them is planned with less, landed, or rolled back. The same can go through a
+third one that waits in the queue between them; that ends when it gives up.
 
 **Fairness.** Waiting transactions hold a ticket. A new transaction may overtake
 a waiting one only until that ticket reaches the age limit (default 10 minutes);
 after that, anything conflicting with it queues behind. A ticket not renewed for
 2 minutes is dropped, so that a cancelled job does not hold up the queue. Without this, a stream
-of small changes would starve an exclusive one.
+of small changes would starve an exclusive one. A retry, and a rollback that
+takes over what another transaction holds, do not queue behind a ticket that
+waits for what they hold, nor behind one that holds nothing and waits behind
+that one: neither can start before they have ended. Up to v0.2.7 they did, and both sides waited
+for each other until the ticket gave up.
 
 **Leases.** The holder renews a lease (default 5 minutes). Expiry in RESERVED
 releases the footprint: nothing has happened yet. Expiry in APPLYING or later
@@ -1262,7 +1272,8 @@ made of. It binds to the plan digest, a SHA-256 over four things:
   content. A provider that is released, or the branch or tag of a module that
   moves, between an approval and its apply makes the plan another one. This
   part is keyed like the values, because the source of a module can hold a
-  token. Without providers in the lock file and without downloaded modules
+  token. Providers that only the state needs are among them (13.7,
+  "Providers of the state"). Without providers in the lock file and without downloaded modules
   there is nothing to add.
 
 Apply re-plans and compares. Same digest: proceed, even if unrelated state
@@ -2870,6 +2881,120 @@ and is not refused: what the job does with the file is not known. usage.md
 says to take such a file from the base branch. The check of the lineage, above,
 does not depend on any of this.
 
+**Providers of the state.** A state can have an object of a provider that the
+configuration at hand does not use: a pull request that is applied and not
+merged brought the first resource of it, or the change at hand removes the last
+one. The engine cannot plan without that provider, and `init` ran before the
+state was there. So when the state is in place, tfbraid compares the providers
+that it names with the lock file that `init` left, which has every provider of
+the configuration. Only if one is missing, `init` runs a second time, with
+`-get=false`, and installs it. This holds for every private workspace: of base
+and head, of a retry, a rollback, a repair, recover, and reconcile.
+- *Why a second init.* Tried on Terraform 1.6.6 and 1.17.3 and OpenTofu 1.6.0
+  and 1.13.11, in the default workspace and in another one: with the backend
+  recorded by the first `init`, the second migrates nothing, says nothing of a
+  migration, and leaves the state as it is. No engine runs anything but `init`
+  before the backend is known to be the private one, and the backend is checked
+  again afterwards. Two other ways were tried and dropped:
+  - `init -backend=false` would not touch the backend at all. OpenTofu 1.13.11
+    then does not look at the state and installs nothing.
+  - A file of tfbraid that names the provider in `required_providers`. In an
+    ordinary file, a second such block is an error. In an override file it
+    replaces the entry of the change if that has the same local name, and with
+    it the version constraint: 3.7.2 was selected where the change asked for
+    3.6.3.
+- *Cost.* Nothing where no provider is missing: the state is read, and no
+  command runs.
+- *The version.* A state does not name one. The first of these that has the
+  provider counts, each a lock file: that of the commit of the workspace; that
+  of the other side, so that base and head plan with the same version (recover
+  has no other side, and takes the base commit of its transaction); that of the
+  directory that tfbraid runs in, where the `init` of the user looked at the
+  same state. The entry is put back into the lock file of the private
+  workspace, because the first `init` takes out what the configuration does not
+  use, and the engine checks its hashes. Without any, `init` takes the newest
+  version. That is what it does in the directory of the user, and no older
+  version could be told to read an object that a newer one wrote. The log of
+  the run names the provider and where the version is from. Which version wrote
+  the object is not looked up in the journal of its transaction.
+- *An approval* covers the version, as that of every provider of the head
+  (13.2). So a version that nothing pins and that changes between plan and
+  apply ends in PLAN_CHANGED. So does an approval that was given before
+  another change brought the provider: what `init` fetches is no longer the
+  same, although the change itself is.
+- *Settings.* The engine configures such a provider with nothing, since no
+  `provider` block is there for it. Many need none, or take them from the
+  environment. For the others:
+  - *The provider refuses to work.* If a transaction of another change holds
+    the whole state, as every change with a new `provider` block does (13.1),
+    the answer is `blocked` with EXCLUSIVE_CHANGE and that transaction to wait
+    for: whatever this change turned out to be, it would have to wait. An
+    apply with `-wait` does not queue then, since it has no footprint to queue
+    with. A rollback and `reconcile -apply` end with the error in place of
+    `blocked`: the transaction that holds the whole state can be the one that
+    is rolled back. Otherwise the command ends with an error that says what the matter
+    can be. An error of the engine that is all about places in the
+    configuration is not put down to the provider.
+  - *The provider works, but looks elsewhere.* With the region or the account
+    of the environment it can find nothing, and the state would lose an object
+    that exists; or find another object of the same name, and destroy it. So a
+    plan that destroys or replaces an object is refused as `unsupported`,
+    before a real object is read where the change itself does it, in two cases:
+    - The provider configuration of the object has settings in the base and
+      none in the head. It is the one that the resource uses, by alias and by
+      module; for an object that the configuration does not have, the one that
+      the state names. A module without a block has that of the nearest module
+      above it, by the source of the provider, as in the engine. The base is
+      asked for a moved object where it was. It does not matter whether the
+      provider is still named in `required_providers`, which keeps it installed.
+    - The head does not use the provider at all, and the base does not either,
+      or has settings for it somewhere: nobody knows whether the object needs
+      them.
+
+    That covers a change that removes the `provider` block with the last
+    resource, the rollback of a change that is not merged and that brought
+    one, and `reconcile -apply` where the base branch lost the provider
+    before. A provider that has a block in neither goes by the environment
+    before and after, and is no reason to refuse; nor is an object that the
+    change does not destroy. Where a change of the whole state would destroy
+    what the state has from others, that is known only after the objects were
+    read, and an object that a transaction of another change holds is no reason
+    then: the reservation answers `blocked`. The
+    way on is to keep the block, or to put it into the base branch, until the
+    objects are gone.
+  - *Limits.* Whether there are settings is read from the configuration in the
+    plans (`provider_config`). A block whose only content is a `dynamic` block
+    may not show there, and an empty block in a module, which has nothing from
+    the module above, looks like no block. Only that there are settings is compared, not which:
+    a base branch that has the provider again, with another region than the
+    object was made with, is not noticed, and neither is a change of the
+    region itself. An update in place with settings that are gone is not
+    refused. And where the block is gone from the base branch already while
+    `required_providers` has the provider, `reconcile -apply` destroys what it
+    finds without settings, on the approval of its digest. It is not refused,
+    because a provider that needs no settings, or has them from the
+    environment, looks the same; the finding says it to whoever approves.
+- *Reconcile* does not believe what a provider without settings says of an
+  object that the configuration does not have, whether or not the provider is
+  in the lock file: the state keeps the object, and it is no drift. The
+  built-in provider is believed. That the configuration lacks the object is
+  certain, so it is reported as CONFIG_DRIFT, or as NOT_SETTLED while a
+  transaction holds it. The cost: an object that is really gone stays in the
+  state and is reported by every run. `reconcile -apply` finds nothing to
+  destroy and changes nothing. A person takes it out of the state
+  (`state rm`), or puts the provider block with its settings into the base
+  branch, and then reconcile believes the provider.
+- *A change of source.* The base branch can take a provider from another
+  source while the state still names the old one. The engine reads a resource
+  that the configuration has with the provider of the configuration, so what
+  it says there is believed, and the old name is no difference.
+- *Landing* settles outputs in the directory of the user, where tfbraid never
+  runs `init`. If the provider is not installed there, the error says to run
+  `init` again.
+- *A provider that cannot be installed*, because the registry or the mirror
+  does not have it, ends the command with an error that says so. The name is
+  in the log only.
+
 **Checkout.** The files come from the objects of git, never from the work tree:
 tfbraid reads the tree (`git ls-tree`), has git give the content of its files
 (`git cat-file --batch --filters`), and writes them itself, so that the private
@@ -3071,7 +3196,18 @@ loop:
 log COMMITTED
 ```
 - Instances are keyed by module, mode, type, name, index key, and deposed key,
-  and copied whole.
+  and copied whole. The state names the provider once for the whole resource.
+  Where an instance is copied, that name is copied as well, as the engine
+  writes it with every instance; up to v0.2.7 the old one stayed after a change
+  of the alias or the source of a provider. OpenTofu can name the provider at
+  the instance. Two cases are left, in which the name in the state stays behind
+  that of the configuration. A change that gives a resource another alias and
+  writes no instance of it does not touch the resource in the state, where the
+  engine alone would write the new name. And where a change moves a resource to
+  a provider with `for_each` and writes only some of its instances, the others
+  keep the old name. A later change that removes such a resource can be refused,
+  or end with an error of the engine, and nothing is destroyed: the block that
+  the state names has to be there for it.
 - **Moves.** W is more than the addresses of the writes. For every object
   that the plan moves (13.1) it has both addresses: the one that the object
   leaves, where ours has nothing, and the one that it comes to. The rule: after
@@ -3681,8 +3817,8 @@ The forecast of that plan is the forecast of the retry as well. The PARTIAL
 transaction still holds its footprint, and the retry reserves under its ID
 (13.2): so the plan asks the registry under that ID, too. The transaction is
 then its own and not in its way, and the footprint that it kept is asked for
-together with the new one, so that a transaction which waits for a part of it
-and may no longer be overtaken blocks the plan as it will block the retry.
+together with the new one. A transaction that waits for a part of what is kept
+does not block the plan, as it will not block the retry (13.2, "Fairness").
 Every other transaction is in the way as for any plan, the PARTIAL one of
 another pull request included. Only a PARTIAL transaction is continued: any
 other transaction of the pull request that still holds its footprint is in
@@ -4938,6 +5074,7 @@ Limits of the rates:
 | Threat | Measure |
 |---|---|
 | Planning runs PR-supplied code (providers, `external`) | Plan job uses read-only credentials; fork PRs are not planned without approval. An apply plans as well, with its own credentials: with `-digest` it plans the commit that was approved and no other, because the head is given as the full ID of that commit and a name that can move is refused before an engine starts (13.2). Left: what init fetches for that commit can be newer than at the approval, and runs once for the plan before the digest says so; a lock file in the commit, and modules named by a commit or an exact version, close it. With `-auto-approve` whatever the head stands for is planned and applied |
+| The state names a provider that no configuration names, and tfbraid installs and starts it (13.7, "Providers of the state") | Whoever can write the state can name any source address there. That is no new way in: `init` in the directory of the user fetches the same provider for the same state, by the same rules (`provider_installation`, signatures, the hashes of a lock file), and who can write the state can already have real objects changed or destroyed. tfbraid fetches it with `init` of the engine and in no other way, names it in the log, and has its version in the digest and in the record of what an apply ran with. Limit: a plan job starts it before anyone approved anything. A mirror or `include` and `exclude` in the CLI configuration of the engine limit which providers can be installed at all |
 | Unreviewed apply | Apply needs approval bound to the plan digest; separate role. The digest covers the writes, the tree of the head commit, and what init fetched for it (the versions of the providers, the downloaded modules), so what a provisioner, an external program, or an action runs cannot change after the approval and keep the digest (13.2). A plan that runs such code says so in a note. Left: of a provider the version is bound and not the content, unless the commit has the lock file; `.git` of a downloaded module, a module outside the repository, the inputs outside git, and what code fetches while it runs are not bound; the tree ID is SHA-1 unless the repository uses SHA-256. A digest of v0.2.4 or older matches no plan of a change |
 | A change points the private workspace at the real backend, and its apply writes the shared state outside the commit protocol | An override file with a `backend`, `cloud`, or `state_store` block, in any form that an engine reads, is refused before init, and so is any entry under a name that begins with `tfbraid_override.`; after init the recorded backend must be the local one of tfbraid, or nothing is planned (13.7). The options of `TF_CLI_ARGS` that choose a backend are refused (13.6). Left: a way to choose a backend that a later engine adds and that neither check knows |
 | A change points the shared state at another backend: in a checkout of the change that is initialized there, tfbraid would plan against and write a state that the coordinator does not belong to | A change whose root module has another `backend`, `cloud`, or `state_store` block than its base is refused before a state is read, by content, with what OpenTofu makes an argument of; and the work tree must have the blocks of the commit that the command works with (13.7, "The backend of a change and of the work tree"). Whatever a path or a block says, the state must have the lineage that the transactions of the coordinator have (13.7, "One state for one coordinator"), and the root module must be the directory that was named (13.7, "Which root module"). Left: `-backend-config` and variables that the job gives to init, which are in no block, above all from a file of the checkout; a change that adds the root module, which has no base; a coordinator without a transaction that has a lineage, as before the second apply, and a copy of the state, which has the same lineage: there the comparison of the blocks stands alone; a landing or a recover without `-base` in a checkout of another branch or of an old commit; code of the change that rewrites the work tree and its `.terraform` while it is planned |
@@ -5188,7 +5325,8 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
   as to a full disk, is exit code 1.
 - **Cost.** There is no index by transaction for attempts and verifications,
   so both lists are read whole, in object storage one object each; `-pr` reads
-  the history, which in object storage lists every object under `tx/`. That is
+  the history, which in object storage lists every object under `tx/` as long
+  as the index of 13.6 is not complete or may not be read. That is
   fine for a command that a person runs now and then, and is not for a
   schedule.
 - **Not there.** What the engine printed, which is in the log of the job and

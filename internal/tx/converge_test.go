@@ -278,7 +278,7 @@ func (f *fixture) applyBoth(plans []report.Report, pending bool) []string {
 		if err := extract(ctx, f.repo, tree, dir); err != nil {
 			f.t.Fatal(err)
 		}
-		d, err := private(ctx, f.bin, dir, "default", st)
+		d, _, err := private(ctx, f.bin, dir, "default", st, selections{})
 		if err != nil {
 			f.t.Fatal(err)
 		}
