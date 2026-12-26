@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	tfjson "github.com/hashicorp/terraform-json"
@@ -23,6 +24,65 @@ type Error struct {
 	// Unix only: elsewhere a process that was killed looks like one that
 	// ended with a status of its own.
 	Signaled bool
+	// Forced says that the engine was interrupted again after it had been
+	// told to stop. It then does not wait for what is under way.
+	Forced bool
+	// StateDumped says that the engine printed its whole state, which it does
+	// when it could write it nowhere. The state itself is in no field: it has
+	// every secret.
+	StateDumped bool
+	// Halted says that the engine was told to stop, and that neither tfbraid
+	// told it nor the engine said when: it is known only from its errors.
+	Halted bool
+}
+
+// What the engines call the errors by which they say that a request to a
+// provider has no answer, or that they gave up. These are the summaries of
+// their diagnostics, compared as a whole. Seen with Terraform 1.6.6 and
+// 1.17.3 and with OpenTofu 1.6.0 and 1.13.11, which have them alike, by a
+// provider whose process was killed, one that answered with an error of the
+// protocol in place of a result, and an engine that was interrupted twice.
+// An engine that calls them otherwise is not recognized: the failure then
+// counts as one that the provider reported (DESIGN.md 13.7).
+const (
+	noAnswer      = "Plugin did not respond" // the process of the provider is gone
+	wrongAnswer   = "Plugin error"           // an answer that is none, such as one that is too large
+	takenBack     = "Request cancelled"      // the engine did not wait for the answer
+	gaveUpSummary = "operation canceled"     // of the whole apply: interrupted twice
+	halted        = "execution halted"       // of the whole apply: interrupted
+	notSaved      = "Failed to persist state to backend"
+)
+
+// says reports whether the engine printed an error with the summary that is
+// about no resource.
+func (e *Error) says(summary string) bool {
+	return slices.ContainsFunc(e.Diagnostics, func(d tfjson.Diagnostic) bool { return d.Summary == summary && d.Address == "" })
+}
+
+// NotSaved reports whether the engine says that it could not write its state.
+// It then left it in the file for errors, or printed it (StateDumped).
+func (e *Error) NotSaved() bool { return e.StateDumped || e.says(notSaved) }
+
+// Unanswered returns the addresses at which a command that ended with err
+// failed because a provider did not answer: it may have done what it was
+// asked for or not, and the state of the engine has nothing of it. all is
+// true if there is such an error that names no address, so that it can be
+// about any.
+func Unanswered(err error) (addresses []string, all bool) {
+	var failed *Error
+	if !errors.As(err, &failed) {
+		return nil, false
+	}
+	for _, d := range failed.Diagnostics {
+		switch {
+		case d.Summary != noAnswer && d.Summary != wrongAnswer && d.Summary != takenBack:
+		case d.Address == "":
+			all = true
+		default:
+			addresses = append(addresses, d.Address)
+		}
+	}
+	return addresses, all
 }
 
 // EndedByItself reports whether a command that returned err ran to its end:
@@ -34,9 +94,13 @@ type Error struct {
 //   - a signal ended its process (Error.Signaled), or
 //   - its output was not read to its end (ErrOutputCut), or
 //   - it failed and its output has no error of its own: it was stopped, or a
-//     program that stands before it was, before it could say anything.
+//     program that stands before it was, before it could say anything, or
+//   - it was interrupted more than once, which makes it exit without waiting
+//     for what is under way: tfbraid passed the interrupts on (Error.Forced),
+//     or the engine says that it gave up, or
+//   - it printed its state because it could not write it (Error.StateDumped).
 //
-// The last holds on every system, and for an engine that runs behind a
+// The third holds on every system, and for an engine that runs behind a
 // wrapper, whose own end hides how the engine ended. An error that is not of
 // a command of the engine says nothing about one, and counts as not ended.
 func EndedByItself(err error) bool { return Stopped(err) == "" }
@@ -58,6 +122,12 @@ func Stopped(err error) string {
 		return "its output was not read to its end"
 	case len(failed.Diagnostics) == 0:
 		return "it failed and printed no error of its own"
+	case failed.Forced:
+		return "it was interrupted again before it had finished what was under way"
+	case failed.says(gaveUpSummary):
+		return "it says that it gave up what was under way"
+	case failed.StateDumped:
+		return "it could write its state nowhere"
 	}
 	return ""
 }
@@ -84,20 +154,34 @@ func (e *Error) Error() string {
 }
 
 // newError separates the messages of the machine-readable UI from other output.
+//
+// What begins like JSON and is no such message can be a state that was cut
+// off, or data of a command that failed, and has secrets: it is left out, up
+// to the next message, and the output says that something was.
 func newError(command string, err error, stdout, stderr []byte) *Error {
 	e := &Error{Command: command, Err: err}
 	var other []string
+	dropping := false
 	for line := range bytes.Lines(stdout) {
 		var message struct {
 			Type       string            `json:"type"`
 			Diagnostic tfjson.Diagnostic `json:"diagnostic"`
+			State      json.RawMessage   `json:"state"`
 		}
+		noMessage := json.Unmarshal(line, &message) != nil || message.Type == ""
 		switch {
-		case json.Unmarshal(line, &message) != nil || message.Type == "":
+		case noMessage && !dropping && bytes.HasPrefix(bytes.TrimSpace(line), []byte("{")):
+			dropping = true
+			other = append(other, "(tfbraid left out output that begins like JSON and is no message: it can hold secrets)\n")
+		case noMessage && dropping:
+		case noMessage:
 			other = append(other, string(line))
 		case message.Type == "diagnostic" && message.Diagnostic.Severity == tfjson.DiagnosticSeverityError:
 			e.Diagnostics = append(e.Diagnostics, message.Diagnostic)
+		case message.Type == "log" && len(message.State) > 0:
+			e.StateDumped = true
 		}
+		dropping = dropping && noMessage
 	}
 	e.Output = strings.TrimSpace(strings.Join(other, "") + string(stderr))
 	return e
