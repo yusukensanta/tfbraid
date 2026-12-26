@@ -1340,6 +1340,24 @@ with the suites on eight engines, `e2e/aws.sh` in full, and `e2e/predicted`.
 Not checked: a real AWS account, Windows and macOS beyond the unit tests, and
 the list under "The checks before v0.3.0".
 
+## The release v0.3.3
+
+26 December 2026, the tag `v0.3.3` on commit e3632d8, made by the workflow
+`tag`. Before it: `verify.yml` passed on that commit in every job (run
+52002479576), and the workflow `tag` without `publish` changed nothing (run
+52004880951). The release run (52005052601) tested the commit again and
+published.
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.3.3` print `tfbraid v0.3.3`; the image tags `0.3.3`, `0.3`,
+and `latest` name one image; GitHub has an attestation for the archive for Linux
+on amd64 and for the image; the notes are `docs/releases/v0.3.3.md`. What the
+error about an option showed before was put into them after the release.
+
+Not checked: what the lines above leave out, and the list under "The checks
+before v0.3.3".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
