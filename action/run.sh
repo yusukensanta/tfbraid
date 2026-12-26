@@ -126,6 +126,38 @@ fetch_base() {
   esac
 }
 
+# A landing looks whether the base branch has the commit that was applied, and
+# for that the commit has to be in the clone. After a squash whose branch was
+# deleted, no branch brings it: GitHub keeps it under a ref of the pull
+# request. Without it, as after a fetch that fails, tfbraid lands and says that
+# it could not check. So nothing is said here, and nothing fails. In a shallow
+# clone the commit alone shows nothing, and could bring a long history along.
+fetch_head() {
+  [ -n "$PR_NUMBER" ] || return 0
+  [ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
+  git -C "$dir" fetch --quiet --no-tags origin "refs/pull/$PR_NUMBER/head" >/dev/null 2>&1 || true
+}
+
+# A job that is run again checks out the commit of its first run. If the
+# transaction was finished from the base branch since, that commit is older
+# than what was applied, and tfbraid refuses to record it. The branch that was
+# pushed is the base branch: as it is now, it is the commit to record, if it
+# has the one that is checked out in its history. Where the fetch fails, as
+# without the credentials of the checkout, nothing is passed and tfbraid says
+# what to do.
+newer_base() {
+  local branch=${GITHUB_REF:-}
+  [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ] && [[ $branch == refs/heads/?* ]] || return 0
+  branch=${branch#refs/heads/}
+  git check-ref-format "refs/heads/$branch" || return 0
+  [ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
+  git -C "$dir" fetch --quiet --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 || return 0
+  git -C "$dir" merge-base --is-ancestor HEAD "refs/remotes/origin/$branch" 2>/dev/null ||
+    fail "the job is run again, and the branch that was pushed no longer has the commit that is checked out: its history was rewritten since. A landing would record a commit that the base branch lacks. Land by hand, with base set to the base branch"
+  echo "tfbraid: the job is run again: the landing records the base branch as it is now"
+  args+=(-base "refs/remotes/origin/$branch")
+}
+
 case $cmd in
   plan | apply)
     base=$INPUT_BASE
@@ -161,10 +193,21 @@ case $cmd in
     ;;
   land)
     args+=(-dir "$dir")
+    # The checkout of a pull request that is not merged: the ref of the event
+    # says so, which is that of the base branch once it is merged. It contains
+    # the head of the pull request, so tfbraid would take it for merged.
+    if [ -z "$INPUT_BASE" ] && [[ ${GITHUB_REF:-} == refs/pull/* ]]; then
+      checked_out=$(git -C "$dir" rev-parse HEAD 2>/dev/null) || checked_out=""
+      if [ -n "$checked_out" ] && { [ "$checked_out" = "${GITHUB_SHA:-}" ] || [ "$checked_out" = "${PR_HEAD_SHA:-}" ]; }; then
+        fail "this is the checkout of a pull request, not of the base branch: land after the merge, on the push to the base branch, or name the base branch with base"
+      fi
+    fi
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -n "$pr" ] || fail "set pr: the pull request whose transaction lands, as owner/repo#number"
     args+=(-pr "$pr")
     [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
+    [ "${INPUT_UNFINISHED:-false}" != true ] || args+=(-unfinished)
+    [ "${INPUT_UNMERGED:-false}" != true ] || args+=(-unmerged)
     # The commit that is recorded as the one of the base branch that has the
     # change is what is checked out, unless base names it: for a job whose
     # checkout is not the base branch.
@@ -172,6 +215,8 @@ case $cmd in
       fetch_base "$INPUT_BASE" must
       args+=(-base "$INPUT_BASE")
     fi
+    if [ -z "$INPUT_BASE" ]; then newer_base; fi
+    fetch_head
     ;;
   status | export)
     # Without a coordinator, tfbraid takes it from the backend of the root module.
@@ -310,7 +355,11 @@ if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi
 if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
-  echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"
+  if [ "$cmd" = land ]; then
+    echo "tfbraid: blocked: the change is not merged, or its apply is not finished; see the report"
+  else
+    echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"
+  fi
   exit 0
 fi
 exit "$code"

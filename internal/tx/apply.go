@@ -209,6 +209,10 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	}
 	if len(tx.Claims) == 0 {
 		rep.Transaction = nil
+		if p.continues.id != "" {
+			opt.logf("nothing is left to do for transaction %s, which stays PARTIAL and keeps its reservation: "+
+				"\"tfbraid land -unfinished -base origin/main\" ends it, after the merge and a fetch", p.continues.id)
+		}
 		return rep, false, nil // nothing to reserve, nothing to apply
 	}
 
@@ -274,7 +278,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			// A retry goes on under the ID of the transaction that it continues.
 			rep.Transaction.ID = tx.ID
 			rep.Result, rep.Transaction.Status = report.Blocked, opt.gaveUp(tx.ID, reserved)
-			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes, p.shown)...)
+			rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
 			return rep, false, err
 		}
 	}
@@ -286,7 +290,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			return rep, true, nil
 		}
 		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes, p.shown)...)
+		rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
 		return rep, false, nil
 	}
 

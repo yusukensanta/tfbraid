@@ -128,7 +128,7 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 	}
 	if decision.Outcome != registry.Granted {
 		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes, p.shown)...)
+		rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
 	}
 	return rep, nil
 }
@@ -849,6 +849,50 @@ func unfitRules(unfit []discover.Unfit) []report.Finding {
 		})
 	}
 	return out
+}
+
+// refusedBy is forecast for a change that may be in its own way: an earlier
+// commit of the pull request was applied, and its transaction, which is
+// COMMITTED, holds what this one writes. Only a PARTIAL one is continued. To
+// wait for it is no way out, because it ends when the pull request is merged,
+// which is to follow this apply. Both ways out cost something, so a person
+// chooses.
+func (opt PlanOptions) refusedBy(d registry.Decision, writes []report.Write, shown verify.Shown) []report.Finding {
+	findings := forecast(d, writes, shown)
+	if opt.PRRef == "" || d.Outcome == registry.Stale {
+		return findings
+	}
+	for i := range findings {
+		f := &findings[i]
+		own := slices.IndexFunc(f.ConflictsWith, func(ref report.TxRef) bool {
+			return ref.PRRef == opt.PRRef && ref.Status == string(registry.Committed)
+		})
+		if own < 0 {
+			continue
+		}
+		id := f.ConflictsWith[own].Tx
+		next := []report.Action{{Action: "ask_human"}}
+		for _, a := range f.NextActions {
+			if a.Action == "wait" {
+				a.AfterTx = filter(a.AfterTx, func(tx string) bool { return tx != id })
+				if len(a.AfterTx) == 0 {
+					continue
+				}
+			}
+			if len(f.ConflictsWith) > 1 { // else splitting is no way either: the rest waits for the merge
+				next = append(next, a)
+			}
+		}
+		f.NextActions = next
+		f.Message += " Transaction " + id + " is of this pull request: it applied an earlier commit of it and holds what it wrote until that is merged, so waiting for it does not help. " +
+			"Fetch the base branch first; where it is not origin/main, name it in its place. " +
+			"If this commit keeps what was applied, run \"tfbraid land -unmerged -base origin/main " + id + "\" and apply this commit right after it. " +
+			"Between the two nothing holds those resources, and a plan from the base branch can undo them; and what the earlier commit created and this one no longer has stays, " +
+			"until \"tfbraid reconcile\" shows it. Otherwise \"tfbraid rollback -base origin/main " + id + "\" undoes the earlier commit first, with the loss that its plan shows; " +
+			"\"tfbraid land -base origin/main <rollback>\" ends the rollback, and then this commit is applied. " +
+			"Without -base both take what is checked out for the base branch, and after a landing in the checkout of a pull request every plan is refused."
+	}
+	return findings
 }
 
 // forecast turns a refused reservation into findings, one for each kind of

@@ -272,7 +272,7 @@ stateDiagram-v2
     QUARANTINED --> COMMITTED: recover, all done
     QUARANTINED --> PARTIAL: recover, some missing, or recover -release
     PARTIAL --> RESERVED: retry
-    PARTIAL --> LANDED: land, recover -release, or superseded by rollback
+    PARTIAL --> LANDED: land -unfinished, recover -release, or superseded by rollback
     COMMITTED --> LANDED: land, or superseded by rollback
     LANDED --> [*]
     ABORTED --> [*]
@@ -308,8 +308,10 @@ and the status PLANNED, and gives up its place in the same way if it can.
 `recover -release` ends a QUARANTINED transaction by way of PARTIAL: it goes
 QUARANTINED, PARTIAL, LANDED in one write of the registry, so nothing sees it
 as PARTIAL, and a PARTIAL transaction goes to LANDED directly (13.7). `land`
-is meant for after the merge of the pull request and does not check it; it
-ends a PARTIAL transaction the same way as a COMMITTED one (13.7, "Landing").
+is for after the merge of the pull request. It refuses a PARTIAL transaction
+unless `-unfinished` is given, and any transaction whose change is certainly
+not in the base branch unless `-unmerged` is given. A repair of reconcile
+that recover left PARTIAL lands without either (13.7, "Landing").
 
 ### 8.2 Parallel plan/apply (disjoint footprints)
 
@@ -643,9 +645,10 @@ changes to one resource the old base also hides that they do not merge. So:
   is forgotten either, and what is forgotten leaves its commit behind (13.2).
   1. The base branch gets the commit: by a merge, also one that takes nothing
      of it (`git merge -s ours`).
-  2. `land` is run again for the transaction, in a checkout of the base
-     branch or with `-base`: it records that commit in place of the other
-     (13.7, "Landing"). This is the way for a transaction that the registry
+  2. `land` is run again for the transaction with `-base` and the base branch
+     that was fetched: it records that commit in place of the other, whatever
+     it is. Without `-base`, the commit that is checked out is recorded only if
+     it does not certainly lack the change (13.7, "Landing again"). This is the way for a transaction that the registry
      still has.
   3. `tfbraid recover -forget-base` removes every recorded commit from the
      registry in one swap, that of the forgotten landings included, and
@@ -681,10 +684,13 @@ Limits:
   one that an older tfbraid made, one outside a git checkout, and the releases
   that are no landing of a change (13.7, "Landing"). A base from before such a
   landing is planned on as it was before this check existed.
-- The commit is the one that was checked out where `land` ran. `land` does not
-  check that it has the change (13.7). Landed in a checkout from before the
-  merge, a transaction records a commit that is too old, and a base without
-  the change passes. Landed in a checkout of something that the base branch
+- The commit is the one that was checked out where `land` ran. `land` refuses
+  one that certainly does not have the change (13.7, "The merge"), such as a
+  checkout from before the merge. Where the clone cannot tell, or with
+  `-unmerged`, it records it all the same: a commit that is too old, and a
+  base without the change passes. Nor does the check know which commits are
+  of the base branch: the branch of the pull request has the change, too.
+  Landed in a checkout of something that the base branch
   never gets, such as the branch of a pull request that is then squashed, it
   records a commit that no base commit will contain, and every plan is refused
   until one of the ways out above is taken.
@@ -1348,10 +1354,10 @@ held until `land` releases it, and `land` is to run when the PR has merged;
 otherwise another PR, whose configuration does not have the change yet, could
 plan to undo it. After the release, what keeps such a plan out is the commit
 that the landing recorded: a base commit without it is refused (13.1,
-"Snapshot order"). `land` itself does not look for the change in the base
-branch or at the pull request: it trusts its caller that the change is merged
-and that the checkout has it, records the commit that is checked out, and
-releases the reservation either way (13.7, "Landing"). tfbraid merges the PR right after
+"Snapshot order"). `land` asks git, and no hosting service, whether the commit
+that it records has the change. If it certainly does not, nothing is released,
+unless `-unmerged` says that the person knows; if the clone cannot tell, it
+lands with a note (13.7, "The merge"). tfbraid merges the PR right after
 commit if permitted. `apply_on: merge` applies from the base branch instead, and
 landing directly follows commit.
 
@@ -3030,14 +3036,36 @@ What `land` does with the transaction that it is given:
 - **Which one.** By ID, the transaction of that ID. With `-pr`, the one of
   the pull request that changed last among those that are COMMITTED, PARTIAL,
   or LANDED.
-- **By status.** A COMMITTED or a PARTIAL transaction is settled and
-  released, and ends LANDED. For one that is LANDED already nothing is settled
+- **By status.** A COMMITTED transaction is settled and released, and ends
+  LANDED, if its change is not missing in the base branch ("The merge",
+  below). A PARTIAL one needs a word more (next). For one that is LANDED already nothing is settled
   or released and the result is `ok`, so that a job can be run again; only
   the recorded commit can change, see "Landing again" below. Any other status
   is an error, and nothing changes.
-- **PARTIAL.** `land` asks no more of a PARTIAL transaction than of a
-  COMMITTED one. What its apply did not finish stays as it is, and a later
-  apply of the pull request begins a new transaction.
+- **PARTIAL.** `land` refuses a PARTIAL transaction: the result is `blocked`,
+  exit code 3, with `PARTIAL_APPLY`, the addresses for which the log has no
+  write with the outcome `applied` (13.3), and `retry` as the next action.
+  Landed, nothing would hold or go on with what is left. The refusal is no
+  dead end:
+  - *The retry works after the merge as well.* An apply with `-tx`, or with
+    the pull request, goes on with the transaction from the base branch
+    (13.1, "A head that the base has already", case 2). Its head has to merge
+    into the base. The head of the pull request may not any more, once later
+    commits changed the same lines, or may be gone; so the finding says to
+    name the fetched base branch for both `-base` and `-head`, which has the
+    change however it was merged. The transaction then records that commit as
+    its base and head, and "The merge" below is asked of that one.
+  - *`-unfinished`* lands it as it is, with the same finding as a note. What
+    its apply did not finish stays undone, a later apply of the pull request
+    begins a new transaction, and reconcile shows what differs from the base
+    branch. It is also the way out if a retry finds nothing left to do: a
+    plan without writes reserves nothing, so the transaction stays PARTIAL,
+    and a line in the log of the retry names the option.
+  - *A rollback* that is PARTIAL is gone on with by running the rollback
+    again (13.8), which is what its finding names.
+  - *A repair* of reconcile lands without the option, as before. It is PARTIAL
+    only after recover. No command goes on with it, and reconcile itself lands
+    a repair that failed part way: the next run finds what is left (13.9).
 - **The commit.** `land` runs in a checkout of the base branch after the
   merge, and records the commit that is checked out there (`HEAD`) with the
   transaction, as the commit of the base branch that has the change. From
@@ -3046,8 +3074,7 @@ What `land` does with the transaction that it is given:
   is the one whose configuration they are settled with.
   - `-base <ref>` names the commit to record, for a landing whose checkout is
     not the base branch: the commit that the ref stands for in the clone,
-    which tfbraid does not fetch. The outputs are settled with what is
-    checked out all the same. A ref that names no commit is an error, and
+    which tfbraid does not fetch. A ref that names no commit is an error, and
     nothing is released or recorded.
   - Where `-dir` is no checkout of a git repository, the landing records no
     commit, with a warning. With `-skip-outputs` it releases all the same;
@@ -3071,9 +3098,12 @@ What `land` does with the transaction that it is given:
   checkout from before the landing, or in a clone that does not have the
   recorded commit, keeps the record and says so in the log: an older commit
   in its place would let a plan on a base from before the change pass again.
-  A run in a wrong checkout, such as a branch of the pull request, still
-  makes a right record wrong; the next plan is then refused, which is the
-  safe side. With `-base` the commit that is named is recorded, whatever it
+  A run in a checkout that certainly does not have the change ("The merge")
+  keeps the record as well, or leaves the transaction without one, and says so
+  in the log: the transaction has ended, so the run is `ok` and refuses
+  nothing. A run on the branch of the pull request, which has the change,
+  still makes a right record wrong; the next plan is then refused, which is
+  the safe side. With `-base` the commit that is named is recorded, whatever it
   is.
   A transaction that the registry has forgotten has no record of its own;
   if its commit is the one that stands for the forgotten landings, a line of
@@ -3083,19 +3113,132 @@ What `land` does with the transaction that it is given:
     reservation of the transaction that it undoes, and the repair of the
     state by reconcile, which applies no configuration. The rollback itself
     lands like a change, in a checkout of the base branch.
-- **The merge is not checked.** `land` does not look whether the commit that
-  it records has the change, and it does not read the pull request. The plan
-  that settles the outputs is of the configuration
-  that is checked out in `-dir`, whatever commit that is. That the change is
-  merged, and that the checkout has it, is for the caller to make sure. For a
-  change that is not merged the reservation is released all the same, and the
-  commit that is recorded is one without the change: a plan on it is not
-  refused. The
-  plan of the outputs is then of a configuration without the change. Where it
-  would change a resource, as it does when an output reads a resource that
-  the change wrote and the base branch has otherwise, the outputs are left as
-  they are, as if another transaction were in flight; where it would not,
-  they are written from that configuration.
+- **The merge.** Before anything is settled or released, `land` asks whether
+  the commit that it would record has the change that the transaction applied.
+  Git alone answers. No hosting service is asked, and no message of a commit
+  or name of a branch is read. There are three answers:
+  1. *Merged.* The commit contains the head commit of the transaction (a merge
+     commit or a fast-forward), or merging that head into it changes no file
+     (a squash or a rebase; 13.1, "A head that the base has already"). A
+     commit from before the base commit of the apply is asked for the first
+     only: a change that only removes something changes nothing where the
+     thing does not exist yet, and that proves nothing. The
+     base branch may have changed the same lines since, and the merge with its
+     newest commit then changes a file or conflicts although the change was
+     merged. So the second question is also asked of the commits before it:
+     the base commit of the apply, which has the change if the apply was a
+     retry after the merge, and the first-parent history from there on, the
+     oldest first, 500 at most. One commit that has the change is proof. A
+     change that was merged and then reverted counts as merged: the base
+     branch had it, and what it says now is what counts.
+
+     A commit can contain the head although the base branch never had what it
+     changed: a later commit of the pull request took it out again, and a
+     merge commit brought in both. So where the head is contained, the change
+     itself, from the base commit of the apply to what was applied, is looked
+     for in the same commits. If none has it, the transaction lands, because
+     its pull request is merged, with `NOT_MERGED` as a note that does not
+     block. Mostly a later commit, or the merge, only touched the same or
+     neighbouring lines, which git cannot tell from taking the change out. If
+     it was taken out, the resources are not as the base branch wants them,
+     and reconcile shows it. Nothing is said in a shallow clone, or of a
+     commit that does not contain the base commit of the apply.
+  2. *Not merged, and certain.* The clone is not shallow, it has the head
+     commit and the base commit of the apply, every commit in question was
+     compared, and none has the change. The landing is refused: `blocked`, exit
+     code 3, with `NOT_MERGED`. The message says what can be the case, the most
+     common first. The pull request is merged, and a later commit of it, or
+     whoever merged it, touched the same or neighbouring lines: a comment, a
+     block added to the same new file, a rename, formatting, a conflict that
+     was resolved. Git cannot tell that from a change that is missing. It is
+     mostly harmless, and `-unmerged` is the way. The
+     checkout is from before the merge: fetch. The pull request is not merged:
+     merge it. The change is given up: `tfbraid rollback`, which undoes it in
+     the resources and ends the transaction. It is offered only where it can
+     find the change (13.8, "The configuration"). (`recover -release` is no way for
+     a COMMITTED transaction, and undoes nothing.) *`-unmerged`* lands it,
+     with the same finding as a note, and reconcile shows what is left to
+     apply.
+
+     A commit that is an ancestor of the base commit of the apply, and does
+     not contain the head, gets the same finding with its own message: the
+     checkout is older than what the transaction was applied on. That is a
+     landing job that is run again, on the commit of its first run, after the
+     transaction was finished from the base branch. The next actions are
+     `fetch` and `retry`, and the message names `land` with `-base`. The
+     action does it by itself: in a job for a push that is run again, without
+     `base`, it fetches the branch that was pushed and passes it as `-base`,
+     if that contains the checkout. If it does not, the branch was rewritten,
+     and the job fails: the landing would record a commit that the base branch
+     lacks. A landing job at a squash that was merged while its apply ran is
+     refused as older, too, if the apply was made on a newer base; run again,
+     it passes.
+  3. *Cannot tell.* The head commit is not in the clone, as when a branch is
+     deleted after a squash; the clone is shallow; the base commit is missing;
+     the bound is reached; git failed to compare; the transaction names no
+     head; or `-dir` is no checkout. The landing goes on, with `NOT_MERGED` as
+     a note that does not block, and a line of the log that says what is
+     missing and which fetch brings it. A commit that is missing is never
+     read as "not merged". A shallow clone can still prove a merge.
+
+  *For a rollback* the change is the commit that takes the change of the other
+  transaction out of the base branch (13.8): its transaction has that commit
+  as its head, so the same question is asked. While the base branch lacks it,
+  the landing is refused, and the next action pushes the commit. The commit is
+  on no branch, so a clone that never got it cannot tell. A rollback that
+  applied the base branch as it was has the same commit as base and head, and
+  is merged by itself. *A repair* of reconcile applied a commit of the base
+  branch: there is no merge, and nothing is asked.
+
+  The action fetches `refs/pull/<number>/head` before it lands, because GitHub
+  keeps the head there when the branch is gone. That fetch is quiet and never
+  fails the job; it is left out in a shallow clone, where the head alone shows
+  nothing. `NOT_MERGED` is a code of its own: `STALE_BASE` says that a base
+  lacks what has landed, and `MERGED_NOT_APPLIED` the opposite.
+
+  Limits:
+  - That the commit is of the base branch is not checked. A checkout of the
+    branch of the pull request contains the head, and passes. So does the
+    merge commit that CI tests a pull request on: the action refuses to land
+    from the checkout of a pull request that is not merged, which it knows by
+    the ref of the event, unless `base` is set. Without `-base`, and with a
+    checkout that contains the head, `land` looks whether the default branch
+    of `origin`, if the clone tracks it (`refs/remotes/origin/HEAD`), contains
+    the checkout. If it does not, the log has a warning and no more: the base
+    branch can be another one, or the clone old. With `-unmerged` such a
+    landing is refused, also if no default branch is tracked: the option says
+    that the base branch does not have the change, and the checkout has the
+    very commit. Recorded, that commit would have every plan refused.
+  - A commit that neither contains the base commit of the apply nor comes
+    before it, as on a release branch, is asked by its own content and by the
+    first-parent history that it does not share. A change that was
+    cherry-picked there is found, unless the same lines were changed in the
+    picked commit itself. A change that only removes something passes on a
+    branch that never had the thing.
+  - The first-parent history is that of the base branch if pull requests are
+    merged into it. Where the base branch was merged into another and moved
+    there by a fast-forward, a squash before that can be missed if the same
+    lines changed since, and the landing is refused until `-unmerged` is given.
+    The same goes for a branch such as `develop` that is merged into the
+    branch that is landed on: the squash is behind the second parent, only the
+    merge commit is looked at, and it has the change unless the same lines
+    were changed on `develop` before that merge.
+  - With `-unmerged`, or where the clone cannot tell, the reservation of a
+    change that is not merged is released, and a plan on the recorded commit
+    is not refused. The plan of the outputs is then of a configuration without
+    the change. Where it would change a resource, as it does when an output
+    reads a resource that the change wrote and the base branch has otherwise,
+    the outputs are left as they are, as if another transaction were in
+    flight; where it would not, they are written from that configuration.
+- **Another checkout.** The outputs are settled with the files that are
+  checked out. If these are not the files of the commit that is recorded, as
+  with `-base` or in a job that is run again, an output that was changed since
+  would go back to its old value. So nothing is settled then: the landing goes
+  on with the note `NOT_SETTLED`, and reconcile settles the outputs. The trees
+  of the two commits are compared as a whole, because what an output reads can
+  be in a local module or a file anywhere in the repository. That is the safe
+  side: in a repository with much else in it, a commit that has nothing to do
+  with the root module leaves the outputs to reconcile as well.
 - **A failure to settle** is an error, and the transaction is not released.
   `land` is run again, or with `-skip-outputs`. One failure is of the state
   and does not pass by itself: the base branch moves an object that the
@@ -3935,9 +4078,21 @@ not enter.
   anything is reserved, with `MERGE_CONFLICT` and the files as keys
   (`cfg:file:`): a person or an agent writes the revert as a pull request,
   which is then an ordinary change.
-- A transaction whose head adds nothing to its base commit has no diff to take
-  out, and is refused with an error: a rollback that applied the base branch
-  as it was. To undo that one, the change that it took away is applied again.
+- A transaction whose head adds nothing to its base commit may be one that
+  failed part way and was finished from the base branch after its merge (13.7,
+  "Landing"). Its change is then that of the last attempt that adds something,
+  by the commits in the event `approval_checked` of each attempt (13.3). If
+  attempts had different heads, the last one stands for all if it contains
+  the others: a retry goes on with every address that was written before it,
+  so what only an earlier head had is brought back already. Heads that do not
+  follow each other, as after a history that was rewritten, are refused with
+  an error: taking each out in turn could take out twice what they share.
+  A conflict stops such a rollback also while the transaction holds its
+  reservation, because the base branch is known to have had the change.
+- Without such an attempt there is no diff to take out, and the rollback is
+  refused with an error: X is a rollback that applied the base branch
+  as it was, or its attempts are from before the event was written. To undo
+  such a rollback, the change that it took away is applied again.
 
 **The transaction.** From there on a rollback is an apply (3.0): plan
 difference, verification, plan digest, approval, reservation, private
@@ -3972,8 +4127,8 @@ Nothing is compared while the rollback is PARTIAL or not committed.
 **A rollback that failed part way** is PARTIAL and holds its footprint.
 Running the rollback of X again goes on with the same transaction, as an apply
 does for its pull request, with the configuration built again from `-base`.
-If nothing is left to plan, nothing is reserved and the transaction ends when
-it lands.
+If nothing is left to plan, nothing is reserved, and the transaction ends when
+it lands with `-unfinished` (13.7, "Landing").
 
 **A rollback whose state the backend refuses** ends as an apply does (13.7):
 STATE_NOT_COMMITTED, with its state kept only where `-keep-state` or
@@ -4465,10 +4620,10 @@ approved. `-keep-state directory` names where the state of the transaction is
 kept if the backend refuses it (13.7); without it and without `keep_state` in
 the file, nothing is kept. `tfbraid land` takes a transaction or `-pr`, and runs in the root
 module at the base branch after the merge. It records the commit that is
-checked out as the one that has the change, or the one that `-base` names,
-does not check that the change
-is merged, and `-skip-outputs` makes it release without settling the outputs
-(13.7, "Landing"). Run again for a transaction that has landed, it corrects
+checked out as the one that has the change, or the one that `-base` names.
+It refuses a PARTIAL transaction without `-unfinished`, and one whose change
+is certainly not in the base branch without `-unmerged`; `-skip-outputs` makes
+it release without settling the outputs (13.7, "Landing"). Run again for a transaction that has landed, it corrects
 that record and does nothing else. `tfbraid recover <tx>` brings the
 state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
 the inputs that the transaction recorded, `-show` only reports what the journal knows, and
@@ -4698,6 +4853,30 @@ that transaction is QUARANTINED. Approving a new digest or applying the pull
 request again does not help in any of them, so the code is not
 `PLAN_CHANGED`.
 
+`NOT_MERGED` is the answer of `land` to a transaction whose change the base
+branch does not have (13.7, "The merge"). It is `blocked`, exit code 3, and
+nothing was landed. The next actions are `fetch`, if the merge is only not in
+this checkout, and `ask_human`, or `retry` where the checkout is certainly
+older than what was applied; for a rollback, `repair_config` with the push
+of the commit that the base branch needs stands in place of the second. With
+`blocking` false it is the note of a landing that went on without proof of
+the merge: the clone could not tell, `-unmerged` was given, or the base branch
+contains the commit and never had its change in that form. `NOT_SETTLED` from
+`land` is a note, too: the outputs were left, because another commit than the
+recorded one is checked out. `land` also has
+`PARTIAL_APPLY`, blocking for a PARTIAL transaction, and as a note with
+`-unfinished`. A report can have both, so that one run says all that is in the
+way.
+
+A conflict with a COMMITTED transaction of the same pull request has the next
+action `ask_human` in place of `wait`. An earlier commit of the pull request
+was applied, and its transaction ends with the merge that this apply is to
+come before. Only a PARTIAL transaction is continued. The message has the two
+ways out: `land -unmerged` for the earlier transaction and this apply right
+after it, which leaves the resources unprotected in between, and what only the
+earlier commit had unmanaged by any transaction; or a rollback of it first,
+with the loss that its plan shows. tfbraid takes neither by itself.
+
 A finding blocks or does not (`blocking`). `OPAQUE_EFFECT` is both: the
 conflict of two changes that run what no plan shows (13.4), and a note on a
 plan, and on an apply that ends with `PLAN_CHANGED`, that the change runs
@@ -4724,6 +4903,7 @@ Every command but `export` and `show`, whose output is no report, takes
 [blocked](spec/examples/blocked.json),
 [a stale base](spec/examples/stale-base.json),
 [a merged pull request](spec/examples/merged-not-applied.json),
+[a refused landing](spec/examples/land-refused.json),
 [reconcile](spec/examples/reconcile.json),
 [reconcile -apply](spec/examples/reconcile-apply.json),
 [rollback](spec/examples/rollback.json)). A blocked report names the
