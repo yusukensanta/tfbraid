@@ -1088,6 +1088,10 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	// of the same without the keys of the instances, by which an object that
 	// a plan moved is known again (settledByState).
 	var digests, objects map[string]string
+	// The entries that reading again found no object for, although nothing was
+	// begun there: the state names another provider than the change, which can
+	// have looked in another region. They stay (elsewhere).
+	keep := map[string]string{}
 	if kept == nil {
 		if digests, err = state.Digests(snapshot, key, written); err != nil {
 			return rep, err
@@ -1107,10 +1111,17 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			return rep, err
 		}
 		left := slices.Collect(maps.Values(moved))
+		if keep, err = opt.elsewhere(ctx, head, filepath.Join(tmp, "providers.plan"), snapshot, key, events, moved,
+			filter(touched, func(a string) bool { return !slices.Contains(stillThere, a) && !slices.Contains(left, a) }), tofu, logf); err != nil {
+			return rep, err
+		}
 		for _, a := range touched {
 			switch from, came := moved[a]; {
 			case slices.Contains(stillThere, a), slices.Contains(left, a):
 				// It is there, or it is the address that a moved object left.
+			case keeps(keep, a):
+				logf("%s: read through the provider that the change gives it, no object was found, and the change had not begun there: "+
+					"its entry stays in the state, for the provider that the state names may still have the object", a)
 			case came:
 				logf("%s: reading again found no object, and its entry, %s, goes out of the state", a, from)
 			default:
@@ -1251,6 +1262,12 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	}
 	asFound := heldBack(doubt, inState, after, digests)
 	cameFrom := heldBackMoved(asFound, doubt, after, moved, digests)
+	for a, digest := range keep {
+		asFound[a] = digest
+		if from, came := moved[a]; came {
+			cameFrom = append(cameFrom, from)
+		}
+	}
 	touched = slices.DeleteFunc(touched, func(a string) bool { _, held := asFound[a]; return held || slices.Contains(cameFrom, a) })
 	if len(touched) > 0 {
 		if err := commit(ctx, shared, tmp, snapshot, ours(), touched); err != nil {
@@ -1305,6 +1322,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			Code: "IN_DOUBT", Blocking: true, Addresses: doubt, Keys: entries, Message: message,
 			NextActions: []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-release", tx.ID}}},
 		}}
+		if len(keep) > 0 {
+			rep.Findings = append(rep.Findings, keptEntries(slices.Sorted(maps.Keys(keep))))
+		}
 		return rep, nil
 	}
 
@@ -1340,6 +1360,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			Code: "PARTIAL_APPLY", Blocking: true, Addresses: pending, NextActions: retry,
 			Message: "The state follows the real resources again. The change was not applied completely: these are left.",
 		}}
+	}
+	if len(keep) > 0 {
+		rep.Findings = append(rep.Findings, keptEntries(slices.Sorted(maps.Keys(keep))))
 	}
 	if err := opt.finish(ctx, &rep, tx, final); err != nil {
 		return rep, err
@@ -1386,6 +1409,58 @@ func refusedFile(id string, err error) []report.Finding {
 	f := why.finding()
 	f.NextActions = []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-show", id}}}
 	return []report.Finding{f}
+
+func keeps(keep map[string]string, address string) bool { _, ok := keep[address]; return ok }
+
+// elsewhere returns those of the addresses at which nothing says that the
+// object is gone, with the digest of what the state has there: reading again
+// found none (gone), the last attempt had not begun there, and the
+// configuration of the change has another provider for the resource than the
+// state names. That one can look in another region or account, so the entry is
+// all that is known of an object that may be alive (DESIGN.md 13.7, "Recover").
+//
+// Where the change cannot be planned, or its plan does not say which provider
+// a module inherits, the entry counts as such a one: an entry too many is
+// found by the next plan, and one that is lost by nobody.
+func (opt RecoverOptions) elsewhere(ctx context.Context, head *engine.Dir, file string, snapshot, key []byte, events []coord.Event, moved map[string]string, gone []string, tofu bool, logf func(string, ...any)) (map[string]string, error) {
+	own, _ := lastAttempt(events)
+	gone = filter(gone, func(a string) bool {
+		return !slices.ContainsFunc(own, func(e coord.Event) bool { return e.Address == a && strings.HasPrefix(e.Type, "apply_") })
+	})
+	if len(gone) == 0 {
+		return nil, nil
+	}
+	made, _, err := state.Providers(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	plan, planErr := planAndShow(ctx, head, file, engine.PlanOptions{})
+	if planErr != nil {
+		logf("warning: could not plan the change to learn which providers it uses: %v", planErr)
+	}
+	var out []string
+	for _, a := range gone {
+		other := planErr != nil
+		if !other {
+			if other, err = otherProvider(plan, a, made[cmpOr(moved[a], a)], tofu); err != nil {
+				return nil, err
+			}
+		}
+		if other {
+			out = append(out, a)
+		}
+	}
+	return state.Digests(snapshot, key, out)
+}
+
+// keptEntries is the note for what elsewhere returns.
+func keptEntries(addresses []string) report.Finding {
+	return report.Finding{
+		Code: "DRIFT_IN_RANGE", Addresses: addresses,
+		Message: "The change gives these resources another provider configuration than the state names, such as another alias. Read through it, " +
+			"their objects were not found, and the change had not begun there. The state keeps its entries: the provider that it names may still have the objects. " +
+			"A retry of the change goes on as its plan says, and what it creates takes the place of such an entry.",
+	}
 }
 
 // readsPointer refuses a configuration that reads a pointer of Git LFS in the
