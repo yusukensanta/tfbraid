@@ -106,18 +106,37 @@ own_repository() {
   here=$(git_in_dir rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
   there=$(git -c safe.bareRepository=explicit -C "$top" rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
   [ "$(cd "$here" && pwd -P)" = "$(cd "$there" && pwd -P)" ] || fail "$own"
-  local inside="working-directory is in a submodule of another repository: run tfbraid in a clone of the repository of the root module itself"
+  local tab=$'\t' common inside="working-directory is in a submodule of another repository: run tfbraid in a clone of the repository of the root module itself. If it is in no submodule now, one of an earlier checkout was left there: remove that directory and check out again"
   around=$(git_in_dir rev-parse --show-superproject-working-tree) || fail "git cannot read the repository of working-directory: see its message above"
   [ -z "$around" ] || fail "$inside"
-  # The answer is empty also where git could not tell. So the index of the
-  # repository around this one is read, too.
+  # The answer is empty also where git could not tell, and where the submodule
+  # is of a commit that was checked out before: git leaves its work tree there.
   around=$(repository_around "$(dirname "$top")")
   [ -n "$around" ] && [ "$around" != "$top" ] || return 0
-  # Asked twice: the exit code of the second one is lost.
+  # Git keeps the repository of a submodule in that of the one around it.
+  for part in --absolute-git-dir --git-common-dir; do
+    common=$(git -c safe.bareRepository=explicit -C "$around" rev-parse "$part") || fail "git cannot read the repository around the one of working-directory: see its message above"
+    case $common in
+      /* | [A-Za-z]:*) ;;
+      *) common=$around/$common ;;
+    esac
+    [ -d "$common/modules" ] || continue
+    there=$(cd "$here" && pwd -P)
+    while [ "$there" != "$(dirname "$there")" ]; do
+      if [ "$there" -ef "$common/modules" ]; then fail "$inside"; fi
+      there=$(dirname "$there")
+    done
+  done
+  # Whatever is tracked at the place of the top or below it. Asked twice: the
+  # exit code of the second one is lost.
   git -c safe.bareRepository=explicit -C "$around" ls-files --stage >/dev/null || fail "git cannot read the repository around the one of working-directory: see its message above"
   while IFS= read -r -d '' part; do
-    if [[ $part == 160000\ * ]] && [ "$around/${part#*$'\t'}" -ef "$top" ]; then fail "$inside"; fi
+    if [[ $part == 160000\ * ]] && [ "$around/${part#*"$tab"}" -ef "$top" ]; then fail "$inside"; fi
   done < <(git -c safe.bareRepository=explicit -C "$around" ls-files --stage -z)
+  # tfbraid looks at this again, also where the case of a letter is another.
+  part=${top#"$around"}
+  part=$(git -c safe.bareRepository=explicit -C "$around" --literal-pathspecs ls-files -- "${part#/}" | head -c 1) || true
+  [ -z "$part" ] || fail "$inside"
 }
 own_repository
 

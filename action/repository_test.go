@@ -73,13 +73,14 @@ put() {
 func TestRunUsesTheRepositoryOfTheCheckout(t *testing.T) {
 	const own, link = "for a repository of its own", "goes through a symbolic link in the work tree of a repository"
 	for name, tt := range map[string]struct{ text, want string }{
-		"the directory":                 {"put env/prod", own},
-		"with a work tree":              {"put env/prod .", own},
-		"with the work tree of the top": {`put env/prod "$PWD"`, own},
-		"a directory above it":          {"put env", own},
-		"above it, with the top":        {`put env "$PWD"`, own},
-		"a link":                        {"mv env/prod env/new && ln -s new env/prod", link},
-		"a link above it":               {"mv env other && ln -s other env", link},
+		"the directory":                               {"put env/prod", own},
+		"with a work tree":                            {"put env/prod .", own},
+		"with the work tree of the top":               {`put env/prod "$PWD"`, own},
+		"a directory above it":                        {"put env", own},
+		"above it, with the top":                      {`put env "$PWD"`, own},
+		"a link":                                      {"mv env/prod env/new && ln -s new env/prod", link},
+		"a link above it":                             {"mv env other && ln -s other env", link},
+		"a submodule of an earlier checkout":          {`git init -q -b main ../sub-$$ && git -C ../sub-$$ commit -q --allow-empty -m s && git checkout -q -b with && rm -r env/prod && git add -A && git -c protocol.file.allow=always submodule --quiet add "$PWD/../sub-$$" env/prod && git commit -qm with && git checkout -q -f - 2>/dev/null && test -e env/prod/.git`, "in a submodule of another repository"},
 		"a submodule below the files of a repository": {`git init -q -b main ../sub-$$ && git -C ../sub-$$ commit -q --allow-empty -m s && rm -r env/prod && git add -A && git -c protocol.file.allow=always submodule --quiet add "$PWD/../sub-$$" env/prod && mkdir env/objects env/refs && echo 'ref: refs/heads/x' > env/HEAD && printf '[core]\n repositoryformatversion = 0\n' > env/config`, "in a submodule of another repository"},
 		"a repository inside, a submodule":            {`git init -q -b main ../sub-$$ && git -C ../sub-$$ commit -q --allow-empty -m s && rm -r env/prod && git add -A && git -c protocol.file.allow=always submodule --quiet add "$PWD/../sub-$$" env/prod`, "in a submodule of another repository"},
 	} {

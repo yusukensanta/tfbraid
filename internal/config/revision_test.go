@@ -51,7 +51,7 @@ git update-ref refs/remotes/origin/release/1 HEAD`)
 		"HEAD": two, "@": two, "HEAD~1": one, "main": two, "main^": one, "origin/main": two, "origin/main~1": one, "origin/feature": one,
 		"origin/release/1": two, "refs/remotes/origin/main": two, "remotes/origin/main": two, "heads/main": two, "v1": one, "annotated": two,
 		two: two, two[:10]: two, "main@{0}": two,
-		"origin/none": "none", "none": "none", "": "none", "-h": "none", "--all": "none", strings.Repeat("1", 40): "none",
+		"origin/none": "none", "none": "none", "": "none", "-h": "none", "--all": "none", "^main": "none", ":/one": "none", ":x": "none", strings.Repeat("1", 40): "none",
 	})
 	// The same commit under two names is no question.
 	script(t, repo, "git tag origin/main refs/remotes/origin/main && git tag -a -m x origin/release/1 HEAD")

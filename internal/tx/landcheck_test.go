@@ -619,8 +619,8 @@ func TestLandInTheCheckoutOfThePullRequest(t *testing.T) {
 		applied(t, c, s.tx(id))
 	}
 	opt := LandOptions{Dir: s.repo, TxID: "A", SkipOutputs: true, Unmerged: true}
-	const command = "tfbraid land -unmerged -skip-outputs -base origin/main A"
-	if f := refusedLanding(t, c, opt, "NOT_MERGED"); !strings.Contains(f.Message, `"`+command+`"`) || len(f.NextActions) != 2 || strings.Join(f.NextActions[1].Command, " ") != command {
+	// Which branch the pull request is for is not known, so no command names one.
+	if f := refusedLanding(t, c, opt, "NOT_MERGED"); !strings.Contains(f.Message, `"tfbraid land -unmerged -base origin/BRANCH A"`) || len(f.NextActions) != 2 || len(f.NextActions[1].Command) != 0 {
 		t.Errorf("%+v", f)
 	}
 	s.script("git update-ref refs/remotes/origin/main main; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main")

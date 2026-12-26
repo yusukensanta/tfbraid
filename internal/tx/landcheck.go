@@ -141,20 +141,15 @@ func (opt LandOptions) elsewhere(ctx context.Context, tx registry.Tx, commit str
 	if !contains {
 		why = "is not in the default branch of origin as this clone has it"
 	}
-	command := []string{"tfbraid", "land", "-unmerged"}
-	if opt.Unfinished {
-		command = append(command, "-unfinished")
-	}
-	if opt.SkipOutputs {
-		command = append(command, "-skip-outputs")
-	}
-	command = append(command, "-base", "origin/main", tx.ID)
+	// No command: which branch it is, only the reader knows. One that names
+	// another branch would land, and have every later plan refused.
 	return &report.Finding{
-		Code: "NOT_MERGED", Blocking: true, NextActions: []report.Action{{Action: "fetch"}, {Action: "retry", Command: command}},
+		Code: "NOT_MERGED", Blocking: true, NextActions: []report.Action{{Action: "fetch"}, {Action: "retry"}},
 		Message: fmt.Sprintf("-unmerged says that the base branch does not have the change of transaction %s, and commit %.12s, which is checked out, "+
-			"%s: this looks like the checkout of the pull request. Recorded as the commit of the base branch, it would "+
-			"have every later plan refused. Nothing was landed. Fetch the base branch and name it, as in \"%s\".",
-			tx.ID, commit, why, strings.Join(command, " ")),
+			"%s: this can be the checkout of the pull request. Recorded as the commit of the base branch, it would "+
+			"have every later plan refused. Nothing was landed. Fetch the branch that the pull request is for and add it to the command, "+
+			"as in \"tfbraid land -unmerged -base origin/BRANCH %s\" with its name for BRANCH.",
+			tx.ID, commit, why, tx.ID),
 	}, nil
 }
 

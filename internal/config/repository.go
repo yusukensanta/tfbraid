@@ -85,8 +85,10 @@ func OwnRepository(ctx context.Context, dir string) (string, error) {
 }
 
 // inSubmodule reports whether the work tree with the top is a submodule of a
-// repository around it, by the index of that one. The answer of git itself
-// (--show-superproject-working-tree) is empty also where git could not tell.
+// repository around it, or is where that one has files of its own. The answer
+// of git (--show-superproject-working-tree) is empty also where git could not
+// tell, and where the submodule is of a commit that was checked out before:
+// git leaves its work tree there.
 func inSubmodule(ctx context.Context, top string) (bool, error) {
 	above := filepath.Dir(top)
 	if above == top {
@@ -96,13 +98,52 @@ func inSubmodule(ctx context.Context, top string) (bool, error) {
 	if around == "" {
 		return false, nil
 	}
-	out, err := git(ctx, around, "ls-files", "--stage", "-z")
+	// Not ErrNoRepository, which would read as: there are no settings.
+	unread := func(err error) error {
+		return fmt.Errorf("the repository around the one of the root module, %s, cannot be read: %v", around, err)
+	}
+	// Git keeps the repository of a submodule in that of the one around it.
+	own, err := git(ctx, top, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return false, err
 	}
-	for entry := range strings.SplitSeq(out, "\x00") {
-		// <mode> SP <object> SP <stage> TAB <path>
-		if _, name, _ := strings.Cut(entry, "\t"); strings.HasPrefix(entry, "160000 ") && sameFile(filepath.Join(around, filepath.FromSlash(name)), top) {
+	for _, which := range []string{"--absolute-git-dir", "--git-common-dir"} {
+		dir, err := git(ctx, around, "rev-parse", which)
+		if err != nil {
+			return false, unread(err)
+		}
+		if dir = strings.TrimSuffix(dir, "\n"); !filepath.IsAbs(dir) {
+			dir = filepath.Join(around, dir)
+		}
+		modules := filepath.Join(dir, "modules")
+		for d := strings.TrimSuffix(own, "\n"); filepath.Dir(d) != d; d = filepath.Dir(d) {
+			if sameFile(d, modules) {
+				return true, nil
+			}
+		}
+	}
+	// Whatever is tracked at the place of the top or below it.
+	rel, err := filepath.Rel(around, top)
+	if err != nil {
+		return false, err
+	}
+	depth := strings.Count(filepath.ToSlash(rel), "/") + 1
+	out, err := git(ctx, around, "ls-files", "-z")
+	if err != nil {
+		return false, unread(err)
+	}
+	seen := map[string]bool{}
+	for name := range strings.SplitSeq(out, "\x00") {
+		parts := strings.SplitN(name, "/", depth+1)
+		if len(parts) < depth || name == "" {
+			continue
+		}
+		place := strings.Join(parts[:depth], "/")
+		if seen[place] {
+			continue
+		}
+		seen[place] = true
+		if sameFile(filepath.Join(around, filepath.FromSlash(place)), top) {
 			return true, nil
 		}
 	}

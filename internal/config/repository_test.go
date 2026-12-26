@@ -100,6 +100,52 @@ git add -A && git commit -qm change && git clone -q ../sub env/clone`)
 	}
 }
 
+// Git leaves the work tree of a submodule where it is when another commit is
+// checked out. git clean removes it with -ff, unless files are tracked there.
+func TestSubmoduleOfAnEarlierCheckout(t *testing.T) {
+	const start = `
+git init -q -b main sub && (cd sub && echo sub > main.tf && git add -A && git commit -qm sub)
+git init -q -b main repo && cd repo && mkdir -p env/prod && echo x > x && echo base > env/prod/main.tf && git add -A && git commit -qm base
+git branch gone && git checkout -q -b pr && git rm -q -r env/prod && git commit -qm none && git branch -f gone
+`
+	const end = `
+git add -A && git commit -qm change
+git checkout -q -f $BRANCH 2>/dev/null; git clean $CLEAN; git reset -q --hard; test -e env/prod/.git`
+	const added = `git -c protocol.file.allow=always submodule --quiet add "$PWD/../sub" env/prod`
+	// One that has its repository inside, as old versions of git made them.
+	const inside = `git clone -q ../sub env/prod && git add env/prod 2>/dev/null`
+	for name, tt := range map[string]struct{ add, branch, clean string }{
+		"files are there now":                        {added, "main", "-ffdxq"},
+		"nothing is there now":                       {added, "gone", "-fdxq"},
+		"files are there now, with a .git directory": {inside, "main", "-ffdxq"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outer, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			script(t, outer, "CLEAN="+tt.clean+" BRANCH="+tt.branch+start+tt.add+end)
+			dir := filepath.Join(outer, "repo", "env", "prod")
+			if at, err := Locate(context.Background(), dir); err == nil || !strings.Contains(err.Error(), "of an earlier checkout was left there") {
+				t.Errorf("%+v, %v", at, err)
+			}
+			if _, _, err := Load(context.Background(), dir, "HEAD"); err == nil || errors.Is(err, ErrNoRepository) {
+				t.Errorf("settings: %v", err)
+			}
+		})
+	}
+}
+
+// A repository around the one of the root module that cannot be read is an
+// error, and not the answer that there is no repository.
+func TestRepositoryAroundIsDamaged(t *testing.T) {
+	outer := t.TempDir()
+	script(t, outer, "mkdir .git && git init -q -b main repo && git -C repo commit -q --allow-empty -m one")
+	if at, err := Locate(context.Background(), filepath.Join(outer, "repo")); err == nil || errors.Is(err, ErrNoRepository) || !strings.Contains(err.Error(), "cannot be read") {
+		t.Errorf("%+v, %v", at, err)
+	}
+}
+
 // The option alone, on a git that knows it: no command works with such a
 // directory.
 func TestGitCommandTakesNoFilesForARepository(t *testing.T) {

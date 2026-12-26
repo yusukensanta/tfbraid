@@ -20,8 +20,9 @@ var ErrAmbiguous = errors.New("the name of the commit is not clear")
 // its own and only warns. A name of a commit has to be clear here, so one that
 // fits refs on different commits is refused.
 func ResolveCommit(ctx context.Context, dir, rev string) (string, error) {
-	// git would take a name with a dash for an option.
-	if rev == "" || strings.HasPrefix(rev, "-") {
+	// git would take a name with a dash for an option, ^ for "without this
+	// commit", and : for a path, or for a search in every message.
+	if rev == "" || strings.ContainsRune("-^:", rune(rev[0])) {
 		return "", fmt.Errorf("%q is no name of a commit", rev)
 	}
 	if err := unambiguous(ctx, dir, rev); err != nil {
