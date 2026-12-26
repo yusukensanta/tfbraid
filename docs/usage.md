@@ -519,7 +519,8 @@ lfs:
 - `apply_on`, `mode`, and `proxy` exist with one value each (`pr`, `aggressive`,
   `off`). Their other values are refused as not built yet.
 
-An unknown field or another `version` is an error.
+An unknown field or another `version` is an error with the number of the line;
+the log of the run names the field.
 
 **The file counts as it is on the base branch.** Plan and apply read it from
 the commit `-base`, never from the pull request or the work tree, so a pull
@@ -1759,7 +1760,8 @@ and the file is removed.
   file of another transaction, and a file that is older than a later attempt
   of the transaction are refused, with nothing changed.
 - If someone else wrote one of the resources of the transaction to the state
-  since the apply, recover stops with an error that names them, and the file
+  since the apply, recover stops with an error and a finding
+  `FOREIGN_WRITE` that lists them, and the file
   stays. Nothing of the file is committed then. Look at what happened; the way
   on is the one without the file, or `tfbraid recover -release <tx>` once the
   state is right.

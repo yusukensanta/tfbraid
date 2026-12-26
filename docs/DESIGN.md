@@ -2499,8 +2499,8 @@ both stores:
   records nothing, such as `recover -forget-base` at a new place, leaves such
   a file as well.
   Either nothing happened yet, or it is not the place that was meant. `status`,
-  `export`, `show`, and `recover -show` end with exit code 1 and an error that names
-  the place: an empty list, or rates of nothing, would tell a job that watches
+  `export`, `show`, and `recover -show` end with exit code 1 and an error, and the
+  log names the place: an empty list, or rates of nothing, would tell a job that watches
   them that nothing happened, for ever. `plan` and `reconcile -dry-run` have an
   answer without a log and go on, with one line on standard error, each time.
   They read the coordinator more than once, and every read looks again: what
@@ -3077,7 +3077,8 @@ workspace has what an ordinary checkout has.
   submodules in it likewise. Their objects are read from the checkout of the
   submodule in the work tree, at the same path. A submodule that is not checked
   out there, or whose repository lacks the commit, stops the command with an
-  error that names the path and `git submodule update --init --recursive`. Base
+  error that names `git submodule update --init --recursive`; the log has the
+  path (13.10). Base
   and head can record different commits: the work tree needs both.
 - No entry of a tree can be written outside the checkout, whatever its path is
   and whatever links the tree has.
@@ -4553,7 +4554,7 @@ STATE_NOT_COMMITTED names the file and the command
   through after all; or what `tx_writes` records as left there by this
   transaction, which is the case after a recover without the file committed
   what it read. Anything else is the write of someone else. Recover then
-  stops with an error that names the addresses, as for a foreign write at any
+  stops with an error and a finding `FOREIGN_WRITE` with the addresses, as for a foreign write at any
   commit, nothing of the file is pushed, the transaction stays QUARANTINED,
   and the file stays. From that check on, the merge is against the shared
   state as recover read it, so a write during the merge is found as well.
@@ -5602,7 +5603,7 @@ lfs:
 ```
 
 **The file.** `.tfbraid/config.yaml` is at the top of the repository. A field
-that tfbraid does not know is an error that names it, and so is a `version`
+that tfbraid does not know is an error with its line, and the log names it (13.10), and so is a `version`
 other than 1: whoever wrote the field expects something of it. `apply_on:
 merge`, `mode: strict`, and `proxy: observe` or `enforce` are refused as not
 built yet, for the same reason. A link in place of the file is refused.
