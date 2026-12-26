@@ -169,7 +169,8 @@ Less to set up and less to wait for in CI.
 - [x] Action: download the release binary instead of building
       ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
 - Not planned: a cache of the plan of the base branch. Measured, it would save
-  1 to 3 seconds of about 20, and a hit could be wrong without a sign
+  1 to 2 seconds of about 20 on four processors and 3 to 8 of 22 to 32 on two,
+  and a hit could be wrong without a sign
   ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
 - [x] A command that prints the whole record of one transaction, `tfbraid show`
 - [x] Per-agent audit trail: the transactions of one actor
