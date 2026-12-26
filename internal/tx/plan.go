@@ -459,7 +459,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if err := supported(s.checkout, rootDir, tofu); err != nil {
 			return err
 		}
-		s.backend, err = backendOf(s.checkout, rootDir, tofu)
+		backend, err := backendOf(s.checkout, rootDir, tofu) // an err of its own: the other side runs beside this one
+		s.backend = backend
 		return err
 	})
 	if refused || err != nil {

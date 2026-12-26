@@ -638,3 +638,23 @@ func TestNewID(t *testing.T) {
 		t.Errorf("%s: the first ten characters are the time", id)
 	}
 }
+
+// Base and head are staged and read at the same time, and neither touches
+// what the other has. Only the race detector sees it if one does, so this
+// needs no engine: the one here has no state to give, and the plan ends
+// there, after both sides were read.
+func TestPlanReadsBothSidesApart(t *testing.T) {
+	repo := gitRepo(t, `
+echo 'resource "terraform_data" "a" {}' > main.tf; git add -A; git commit -q -m base
+git checkout -q -b change; echo 'resource "terraform_data" "b" {}' > b.tf; git add -A; git commit -q -m change
+git checkout -q main`)
+	bin := filepath.Join(t.TempDir(), "engine")
+	script := "#!/bin/sh\ncase $1 in\nversion) echo 'OpenTofu v1.13.11';;\nworkspace) echo default;;\n*) exit 1;;\nesac\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Plan(ctx, PlanOptions{Dir: repo, Base: "main", Head: "change", Engine: bin})
+	if err == nil || !strings.HasPrefix(err.Error(), "read the state") {
+		t.Fatalf("the plan did not get as far as the state: %v", err)
+	}
+}
