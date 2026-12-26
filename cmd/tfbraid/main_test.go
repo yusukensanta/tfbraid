@@ -215,6 +215,16 @@ git commit -q -a -m change`)
 	if err := json.Unmarshal([]byte(tfbraid(exitOK, "plan", "-dir", dir, "-base", "main", "-json", "-markdown", comment)), &planned); err != nil {
 		t.Fatal(err)
 	}
+	// It is the first command at this place. It makes the log to hold the key
+	// for its digest, and says so, once: the next plan finds the log and has
+	// the same digest.
+	const made = "this plan made one, to hold the key for its digest"
+	if !strings.Contains(stderr.String(), "tfbraid plan: warning: there was no log at "+log+", and "+made) || planned.Transaction.PlanDigest == "" {
+		t.Errorf("the first plan: digest %q\n%s", planned.Transaction.PlanDigest, stderr.String())
+	}
+	if again := tfbraid(exitOK, "plan", "-dir", dir, "-base", "main", "-json"); !strings.Contains(again, planned.Transaction.PlanDigest) || strings.Contains(stderr.String(), made) {
+		t.Errorf("the second plan: %s%s", again, stderr.String())
+	}
 	// The plan says what an approval of it is: the commit and the digest, in
 	// the report and in the comment, as the apply takes them.
 	approval := []string{"tfbraid", "apply", "-head", planned.HeadSHA, "-digest", planned.Transaction.PlanDigest}
@@ -291,6 +301,14 @@ git commit -q -a -m change`)
 	if err := json.Unmarshal([]byte(tfbraid(exitOK, "reconcile", "-dir", dir, "-json", "-dry-run")), &reconciled); err != nil ||
 		reconciled.Result != "ok" || !reconciled.Reconciliation.DryRun || reconciled.Reconciliation.Recorded {
 		t.Errorf("reconcile -dry-run: %v\n%s", err, stdout.String())
+	}
+	// Without a log it compares all the same, says so, and makes none.
+	nowhere := filepath.Join(t.TempDir(), "nowhere.db")
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(context.Background(), []string{"reconcile", "-dir", dir, "-dry-run", "-coordinator", "sqlite:" + nowhere}, &stdout, &stderr); code != exitOK ||
+		!strings.Contains(stderr.String(), "nothing was ever recorded at the coordinator sqlite:"+nowhere) || exists(nowhere) {
+		t.Errorf("reconcile -dry-run without a log: exit code %d, made one: %t\n%s%s", code, exists(nowhere), stdout.String(), stderr.String())
 	}
 	if err := json.Unmarshal([]byte(tfbraid(exitOK, "reconcile", "-dir", dir, "-json")), &reconciled); err != nil ||
 		reconciled.Result != "ok" || reconciled.Reconciliation.Checked != 1 || reconciled.Reconciliation.Seq != 2 || !reconciled.Reconciliation.Recorded {
@@ -669,16 +687,15 @@ printf 'mode: strict\n' > .tfbraid/config.yaml && git commit -q -a -m strict && 
 	// land, status, and recover have no base: HEAD is read.
 	t.Run("status, land, and recover read the file of HEAD", func(t *testing.T) {
 		f := setup(t)
-		if got := tfbraid(t, exitOK, "status", "-dir", f.repo); !strings.Contains(got, "No transaction holds") {
-			t.Error(got)
+		// A list makes no log: it names the place that has none.
+		if got := tfbraid(t, exitError, "status", "-dir", f.repo); !strings.Contains(got, "nothing was ever recorded at the coordinator sqlite:"+f.b) {
+			t.Error(got) // HEAD is the change here
 		}
-		check(t, f, "", false, true) // HEAD is the change here
 		gitScript(t, f.repo, "git checkout -q -f main && echo 'checks: none' > .tfbraid/config.yaml")
-		if got := tfbraid(t, exitOK, "status", "-dir", f.repo); !strings.Contains(got, "No transaction holds") {
+		if got := tfbraid(t, exitError, "status", "-dir", f.repo); !strings.Contains(got, "nothing was ever recorded at the coordinator sqlite:"+f.a) {
 			t.Error(got)
 		}
-		check(t, f, "", true, true)
-		os.Remove(f.b)
+		check(t, f, "", false, false)
 		for _, cmd := range []string{"land", "recover"} {
 			// It gets as far as the coordinator, which has no such transaction.
 			if got := tfbraid(t, exitError, cmd, "-dir", f.repo, "01ARZ3NDEKTSV4RRFFQ69G5FAV"); !strings.Contains(got, "transaction not found") {
@@ -747,11 +764,11 @@ printf 'mode: strict\n' > .tfbraid/config.yaml && git commit -q -a -m strict && 
 		check(t, f, "", true, false)
 		// A path is the file that is meant, and an engine without such a
 		// neighbour is itself.
-		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", filepath.Join(f.bin, "tofu")); ran() || strings.Contains(got, "wrapper") {
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", filepath.Join(f.bin, "tofu")); ran() || strings.Contains(got, "behind the wrapper script") {
 			t.Errorf("by a path: the engine behind ran, or was named: %s", got)
 		}
 		check(t, f, "tofu", true, false)
-		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", "auto"); ran() || strings.Contains(got, "wrapper") {
+		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main", "-engine", "auto"); ran() || strings.Contains(got, "behind the wrapper script") {
 			t.Errorf("terraform, which has none: %s", got)
 		}
 		check(t, f, "terraform,tofu", true, false)
@@ -834,8 +851,9 @@ printf 'inputs: [../shared.tfvars]\n' > .tfbraid/config.yaml && git commit -q -a
 		}
 		check(t, f, "", false, false)
 
-		// A plan and a list go on, with a warning.
-		if got := tfbraid(t, exitOK, "status", "-dir", f.repo, "-coordinator", "sqlite:"+f.a); !strings.Contains(got, "tfbraid status: warning: a SQLite coordinator") || !strings.Contains(got, "No transaction holds") {
+		// A plan and a list go on, with a warning. The list then finds no
+		// log, as on every new machine, and says that, too.
+		if got := tfbraid(t, exitError, "status", "-dir", f.repo, "-coordinator", "sqlite:"+f.a); !strings.Contains(got, "tfbraid status: warning: a SQLite coordinator") || !strings.Contains(got, "nothing was ever recorded") {
 			t.Errorf("status: %s", got)
 		}
 		if got := tfbraid(t, exitError, "plan", "-dir", f.repo, "-base", "main"); !strings.Contains(got, "tfbraid plan: warning: a SQLite coordinator") {
@@ -1012,14 +1030,15 @@ git commit -q -a -m change`)
 		}
 		// The variable wins over the file, as for the engines.
 		t.Setenv("TF_WORKSPACE", "prod")
-		if got := tfbraid(t, exitOK, "status", "-dir", repo); !strings.Contains(got, "No transaction holds") {
-			t.Error(got)
+		tfbraid(t, exitError, "plan", "-dir", repo, "-base", "main")
+		if got := tfbraid(t, exitError, "status", "-dir", repo); !strings.Contains(got, "tfbraid-prod.db, so there is nothing to read") {
+			t.Error(got) // only a plan was ever there
 		}
 		if got := databases(t, repo); got != "tfbraid-prod.db,tfbraid-stage.db" {
 			t.Errorf("coordinators beside the state: %s, want one more for prod", got)
 		}
 		t.Setenv("TF_WORKSPACE", "default")
-		tfbraid(t, exitOK, "status", "-dir", repo)
+		tfbraid(t, exitError, "plan", "-dir", repo, "-base", "main")
 		if got := databases(t, repo); got != "tfbraid-prod.db,tfbraid-stage.db,tfbraid.db" {
 			t.Errorf("coordinators beside the state: %s, want the one of default as before", got)
 		}
@@ -1064,6 +1083,8 @@ git commit -q -a -m change`)
 		repo, _ := setup(t, backend("local"), backend("local")+"\n# a change")
 		given := filepath.Join(t.TempDir(), "given.db")
 		selectWorkspace(t, repo, "stage")
+		tfbraid(t, exitError, "plan", "-dir", repo, "-base", "main", "-coordinator", "sqlite:"+given)
+		aLog(t, given)
 		tfbraid(t, exitOK, "status", "-dir", repo, "-coordinator", "sqlite:"+given)
 		t.Setenv("TFBRAID_COORDINATOR", "sqlite:"+given)
 		t.Setenv("TF_WORKSPACE", "prod")

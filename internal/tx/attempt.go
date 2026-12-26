@@ -63,7 +63,9 @@ func (m *measured) planned(tx registry.Tx, writes int, digest string, approved b
 }
 
 // record stores the attempt when the run has ended. The run is over by then,
-// so a failure is a warning.
+// and a measurement must not fail it, so a failure is a warning. The warning
+// is the only trace of the run: the export cannot know of an attempt that no
+// log has. So it says what is lost and that the numbers will be too small.
 func (m *measured) record(ctx context.Context, rep report.Report, err error) {
 	if !m.asked {
 		return
@@ -81,9 +83,14 @@ func (m *measured) record(ctx context.Context, rep report.Report, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if err := m.opt.Coordinator.RecordAttempt(ctx, m.a); err != nil {
-		m.opt.logf("warning: this run is missing in the measurements: %v", err)
+		m.opt.logf(attemptLost, m.a.Kind, m.a.Outcome, err)
 	}
 }
+
+// attemptLost is the warning of a run whose attempt no log has. The kind and
+// the outcome are words of tfbraid; no name of the change is in it.
+const attemptLost = "warning: this run is missing in the measurements. Its attempt, of kind %s with the outcome %s, could not be recorded: " +
+	"tfbraid export counts one attempt less than there was, and its block rate and conflict rate are computed without this run: %v"
 
 // attemptOutcome says how a run ended that asked for its reservation. The
 // status of the transaction comes before the error: a rollback that is

@@ -62,6 +62,10 @@ type store struct {
 	bucket, prefix string
 
 	readOnly bool
+	makesKey bool // DigestKey may create the key although readOnly
+	// unwritten says that the place had neither a registry nor a probe when it
+	// was opened to be read: a registry that is missing reads as empty then.
+	unwritten bool
 
 	mu       sync.Mutex
 	journals map[string]int // number of the last event, for transactions known to exist
@@ -104,39 +108,79 @@ func Open(ctx context.Context, client *s3.Client, bucket, prefix string) (coord.
 	return s, nil
 }
 
-// OpenReadOnly opens the coordinator for a process that may only read, such as
-// a plan job (DESIGN.md 13.10). A coordinator that does not exist yet reads as
-// empty. The one thing it tries to write is the digest key, if there is none. Nothing shows whether the store honors conditional writes; processes
-// that write find that out.
-func OpenReadOnly(client *s3.Client, bucket, prefix string) (coord.Coordinator, error) {
-	if strings.Trim(prefix, "/") == "" {
+// OpenReadOnly opens the coordinator for a command that only reads, such as
+// a plan (DESIGN.md 13.6, 13.10). It sends no write. Nothing shows whether the
+// store honors conditional writes; processes that write find that out.
+//
+// Whether there is a log to read is told by what the store has: a registry
+// that is missing where probe.json says that the place was written was
+// deleted, and that is an error, because the reservations went with it. Where
+// neither is there, nothing was ever written, and the error is coord.ErrNoLog.
+// The coordinator is returned with that error all the same, for a command
+// that goes on without a log: it reads as empty until a command that writes
+// has created the registry.
+func OpenReadOnly(ctx context.Context, client *s3.Client, bucket, prefix string) (coord.Coordinator, error) {
+	s := &store{client: client, bucket: bucket, prefix: strings.Trim(prefix, "/") + "/", readOnly: true}
+	if s.prefix == "/" {
 		return nil, errors.New("open S3 coordinator: empty prefix")
 	}
-	return &store{client: client, bucket: bucket, prefix: strings.Trim(prefix, "/") + "/", readOnly: true}, nil
+	err := s.look(ctx)
+	if errors.Is(err, coord.ErrNoLog) {
+		s.unwritten = true
+		return s, fmt.Errorf("open s3://%s/%s: %w", bucket, s.prefix, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open s3://%s/%s: %w", bucket, s.prefix, err)
+	}
+	return s, nil
 }
 
-const probeKey = "probe.json"
+// OpenForPlan is OpenReadOnly with the one write that a plan is allowed
+// (DESIGN.md 13.6): DigestKey creates the key for digests if there is none and
+// the role may, because without it there is nothing to approve before
+// something was applied.
+func OpenForPlan(ctx context.Context, client *s3.Client, bucket, prefix string) (coord.Coordinator, error) {
+	c, err := OpenReadOnly(ctx, client, bucket, prefix)
+	if s, ok := c.(*store); ok {
+		s.makesKey = true
+	}
+	return c, err
+}
 
-func (s *store) init(ctx context.Context) error {
+// look tells a place that has a registry from one that lost it and from one
+// that never had any, without a write.
+func (s *store) look(ctx context.Context) error {
 	_, _, err := s.get(ctx, "registry.json")
 	if !errors.Is(err, errMissing) {
 		return err
 	}
-	// The probe is only written after the registry. If it exists, the registry
-	// was deleted. Starting empty would forget who holds what.
+	// The probe is only written after the registry.
 	_, _, err = s.get(ctx, probeKey)
-	if err == nil {
-		// Look again: another process may have created both in the meantime.
-		if _, _, err = s.get(ctx, "registry.json"); errors.Is(err, errMissing) {
-			return errors.New("registry.json was deleted; restore it, or delete " + probeKey +
-				" to start empty when no transaction is active")
-		}
+	if errors.Is(err, errMissing) {
+		return coord.ErrNoLog
+	}
+	if err != nil {
 		return err
 	}
-	if !errors.Is(err, errMissing) {
+	// Look again: another process may have created both in the meantime.
+	if _, _, err = s.get(ctx, "registry.json"); errors.Is(err, errMissing) {
+		return errDeleted
+	}
+	return err
+}
+
+var errDeleted = errors.New("registry.json was deleted; restore it, or delete " + probeKey +
+	" to start empty when no transaction is active")
+
+const probeKey = "probe.json"
+
+func (s *store) init(ctx context.Context) error {
+	// If the probe exists without the registry, the registry was deleted.
+	// Starting empty would forget who holds what.
+	if err := s.look(ctx); !errors.Is(err, coord.ErrNoLog) {
 		return err
 	}
-	err = s.put(ctx, "registry.json", envelope{Writes: []string{rand.Text()}, Registry: registry.New()}, "")
+	err := s.put(ctx, "registry.json", envelope{Writes: []string{rand.Text()}, Registry: registry.New()}, "")
 	if errors.Is(err, errCondition) {
 		return nil // another process created it
 	}
@@ -275,8 +319,12 @@ func isNoSuchBucket(err error) bool {
 func (s *store) registry(ctx context.Context) (envelope, string, error) {
 	var env envelope
 	etag, err := s.getJSON(ctx, "registry.json", &env)
-	if s.readOnly && errors.Is(err, errMissing) {
+	if s.unwritten && errors.Is(err, errMissing) {
 		return envelope{Registry: registry.New()}, "", nil
+	}
+	if s.readOnly && errors.Is(err, errMissing) {
+		// It was there when the coordinator was opened.
+		return env, "", errDeleted
 	}
 	if err != nil {
 		return env, "", err
@@ -400,9 +448,12 @@ func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 		if !errors.Is(err, errMissing) {
 			return stored.Key, err
 		}
+		if s.readOnly && !s.makesKey {
+			return nil, fmt.Errorf("create the digest key: %w", coord.ErrReadOnly)
+		}
 		stored.Key = make([]byte, 32)
 		rand.Read(stored.Key)
-		// Even a process that only reads tries this one write: without the key
+		// Even a plan, which only reads, tries this one write: without the key
 		// the first plans of a new coordinator would have no digest to approve.
 		// The key is created once and never changed, so the attempt is harmless.
 		err = s.write(ctx, "digest-key.json", stored, &s3.PutObjectInput{IfNoneMatch: aws.String("*")})

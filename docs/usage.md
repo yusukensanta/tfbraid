@@ -288,26 +288,40 @@ found at the new place: pass the old one, as in the first table, with
 
 On a runner that GitHub hosts, every job is a new machine, so a SQLite
 coordinator would be empty in every job. Apply, land, recover, rollback, and
-reconcile, with `-dry-run` too, refuse it there, and plan, status, and export
-warn. If one job runs every tfbraid command, set
+reconcile refuse it there; the commands that only read (below) warn. If one job runs every tfbraid command, set
 `TFBRAID_ALLOW_LOCAL_COORDINATOR=1`.
 
-**Commands that only read.** Plan, status, export, and `reconcile -dry-run`
-reserve nothing and record nothing. What they do to the coordinator depends on
-where it is:
+**Commands that only read.** Plan, status, export, `reconcile -dry-run`, and
+`recover -show` reserve nothing and record nothing, and leave the coordinator
+as it is. With S3, read access is enough. With SQLite, the file is opened
+read-only: they do not bring a file of an older tfbraid to the form of their
+own version, so looking at it locks nobody out.
 
-- With S3, read access is enough. The one object that they write is
-  `digest-key.json`, which a plan creates if it is not there and its role may:
-  without it a plan has no digest to approve. They do not test, as an apply
-  does, that the bucket refuses a write whose condition fails. If
-  `registry.json` is not there, they take the list of transactions for empty:
-  a plan shows no conflict and status shows nothing, also when the file was
-  deleted and an apply would stop and say so.
-- With SQLite, every command opens the file for writing. These commands, too,
-  create it if it is not there, and bring a file that an older tfbraid made to
-  the form of their own version. An older tfbraid refuses the file from then
-  on. So upgrade every job that uses one file together, whichever command it
-  runs.
+- **The one exception** is the key for digests, which a plan creates if there
+  is none and it may: without it a plan has no digest to approve. With S3 that
+  is the object `digest-key.json`. With SQLite, a plan makes the file if it is
+  not there, with the key and no transaction, and says so on standard error:
+  `there was no log at sqlite:..., and this plan made one`. A plan that may not
+  write goes on without a digest.
+- **Where nothing was ever recorded**, also where only a plan ever was,
+  `status`, `export`, and `recover -show` end with exit code 1 and name the
+  place, instead of an empty list or rates of nothing. Plan and
+  `reconcile -dry-run` go on and say it on standard error: `nothing was ever
+  recorded at the coordinator ...`. If you see that where changes were applied
+  before, the path or the prefix is wrong. For a new place, the first apply
+  ends it.
+- **`registry.json was deleted`** (S3): the list of transactions is gone and
+  `probe.json` shows that there was one. Every command stops, a plan too,
+  because it could not see a conflict. Restore the object.
+- **`the log has schema version ...`** (SQLite): an older tfbraid wrote the file
+  and it does not have what the command reads. Any command of this version that
+  writes, such as an apply or a land, brings the file to the new form. An older
+  tfbraid refuses it from then on, so upgrade every job that uses the file
+  first. Status and plan read the older form as it is.
+- **`A process stopped while it wrote to the log`** (SQLite): run a command that
+  writes, such as `tfbraid recover <tx>` for the transaction that was stopped.
+- They do not test, as an apply does, that the bucket refuses a write whose
+  condition fails.
 
 ### What can be deleted
 
@@ -1621,6 +1635,11 @@ What to know when you read the numbers:
 - An apply counts when it asks for its reservation or is refused for its
   digest. One whose plan fails or changes nothing does not count. A retried job
   counts each time, and one that was killed is missing.
+- An apply whose attempt the coordinator did not take is missing, too, and the
+  export cannot know of it. The apply itself is not affected. Its log has a
+  line that begins with `tfbraid: warning: this run is missing in the
+  measurements` and names the kind and the outcome of the run: look for it in
+  the logs of your jobs if the numbers seem too small.
 - Applies are counted from the version of tfbraid on that records them.
 - The drift repair rate says nothing without `tfbraid reconcile` on a schedule.
   `not_reconciled` is how many of the landed transactions no run has looked at
@@ -1635,9 +1654,9 @@ for `tfbraid status`. Export only reads, so with S3 read access to the
 coordinator is enough, and it needs no engine. tfbraid sends the numbers
 nowhere: for
 Prometheus, write them to a file of the textfile collector or push them
-yourself. With SQLite, every tfbraid that uses the file must be at least the
-version that last opened it: this version adds a table, and an older one then
-refuses the file.
+yourself. For a place without a log, export prints nothing on standard output
+and ends with 1. With SQLite it needs a file that a command of v0.2.0 or later
+has written to: see "Commands that only read" above.
 
 ## Finding out what happened
 

@@ -1632,16 +1632,25 @@ func TestReleaseRecordsWhatIsNotResolved(t *testing.T) {
 	}
 	later := func() time.Time { return time.Now().Add(10 * time.Minute) }
 
-	// Looking records nothing.
-	if _, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id, Show: true, Now: later}); err != nil {
+	// Looking records nothing, not even that the lease has run out: it says so,
+	// and leaves the record to the next command that writes.
+	reg, version, err := f.c.Load(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.recorded(id); !reflect.DeepEqual(got, planned) || f.status(id) != registry.Quarantined {
-		t.Errorf("after -show: status %s, recorded %+v", f.status(id), got)
+	looked, err := Recover(ctx, RecoverOptions{Coordinator: f.c, TxID: id, Show: true, Now: later})
+	if err != nil || looked.Transaction.Status != string(registry.Quarantined) {
+		t.Fatalf("-show: %+v, %v", looked.Transaction, err)
+	}
+	if got, v, err := f.c.Load(ctx); err != nil || v != version || !reflect.DeepEqual(got, reg) {
+		t.Errorf("-show changed the registry, version %s to %s: %+v, %v", version, v, got, err)
+	}
+	if got := f.recorded(id); !reflect.DeepEqual(got, planned) {
+		t.Errorf("after -show: recorded %+v", got)
 	}
 
 	// Without the record, the transaction is not released.
-	_, err := Recover(ctx, RecoverOptions{Coordinator: &forgetful{Coordinator: f.c, fails: []int{1}}, TxID: id, Release: true, Now: later})
+	_, err = Recover(ctx, RecoverOptions{Coordinator: &forgetful{Coordinator: f.c, fails: []int{1}}, TxID: id, Release: true, Now: later})
 	if err == nil || !strings.Contains(err.Error(), "not released") || f.status(id) != registry.Quarantined {
 		t.Fatalf("a release without a log for the writes: %v, status %s", err, f.status(id))
 	}
