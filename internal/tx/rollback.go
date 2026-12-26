@@ -393,7 +393,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 
 	// What will be written goes to the log first, as for any apply: the
 	// rollback can be rolled back by it.
-	planned, private, err := apply.recordPlanned(ctx, key, tx.ID, held.epoch, p)
+	planned, private, before, err := apply.recordPlanned(ctx, key, tx.ID, held.epoch, p)
 	if err != nil {
 		held.giveUp()
 		status()
@@ -415,6 +415,11 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		status()
 		return rep, false, fmt.Errorf("record what the rollback was approved for: %w", err)
 	}
+	if err := log.planned(ctx, p.found.Writes, p.plannedBefore(before)); err != nil {
+		held.giveUp()
+		status()
+		return rep, false, fmt.Errorf("say in the journal what the rollback is about to write: %w", err)
+	}
 	// From here on, cloud APIs are called. Whatever happens, the log and the
 	// state must follow reality, so nothing below stops for a cancelled ctx.
 	took, err := opt.start(held, x.ID)
@@ -427,7 +432,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	summary.TookOver = took
 	status()
 	var failed []string
-	seen := map[string]progress{}
+	seen, created := map[string]progress{}, creations{}
 	var applyErr error
 	if p.planFile != "" {
 		logf("applying %d changes as transaction %s, the rollback of %s", len(p.found.Writes), tx.ID, x.ID)
@@ -437,6 +442,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 				failed = append(failed, e.Address)
 			}
 			seen[e.Address] = seen[e.Address].with(e.Type)
+			created.note(e)
 			log.record(context.WithoutCancel(ctx), e)
 		})
 		applied()
@@ -447,16 +453,22 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		logf("the apply of the rollback failed: %v", applyErr) // here, and in no report (failedApply)
 	}
 
-	written := addresses(p.found.Writes)
+	// As for any apply: nothing is committed where the state of the engine
+	// does not say what a creation left.
+	var open []string
+	written, cut := p.found.Touched(), errors.Is(applyErr, engine.ErrOutputCut)
 	ours, readErr := os.ReadFile(p.headState)
 	if errors.Is(readErr, os.ErrNotExist) {
 		readErr = nil
 	}
 	commitErr := readErr
+	if commitErr == nil {
+		open, written, commitErr = p.toCommit(created, ours, private, applyErr, logf)
+	}
 	if commitErr == nil && len(written) > 0 {
 		commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 	}
-	apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, private, seen, applyErr == nil, errors.Is(applyErr, engine.ErrOutputCut))
+	doubt := apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, private, seen, applyErr == nil, cut, open, before)
 
 	again := []string{"tfbraid", "rollback", x.ID}
 	var foreign *state.ForeignWriteError
@@ -478,7 +490,14 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			held.advance(registry.Applied)
 		}
 		rep.Result = report.NeedsAttention
-		rep.Findings = append(rep.Findings, apply.notCommitted(after, key, tx.ID, p.snapshot, ours, written, commitErr))
+		rep.Findings = append(rep.Findings, apply.notCommitted(after, key, tx.ID, p.snapshot, ours, written, open, commitErr))
+	case cut || len(doubt)+len(open) > 0:
+		// The engine did not say how something ended that it had begun, or
+		// its state does not have what it created: the rollback is left to
+		// recover, as an apply is.
+		err = held.advance(registry.Applied, registry.Quarantined)
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, leftToRecover("rollback", tx.ID, slices.Concat(doubt, open)))
 	case applyErr != nil:
 		// What did happen is committed. The rest needs another run.
 		err = held.advance(registry.Partial)
@@ -508,6 +527,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	if target.revert != "" {
 		// As after any apply before its merge: the base branch does not have
 		// what was applied. Here nobody has made the commit yet.
+		// With both addresses of an object that the rollback moved back:
+		// the base branch wants it under the one that it left, and wants
+		// nothing under the one that has it now.
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "CONFIG_DRIFT", Addresses: written,
 			Message: "The base branch still has the change of transaction " + x.ID + ", and these resources are no longer as it wants them. " +
@@ -584,7 +606,7 @@ func (opt RollbackOptions) start(held *holder, reverts string) (took bool, err e
 func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coord.Write, current []byte) error {
 	var written []string
 	for _, r := range records {
-		if r.Outcome != "not_started" {
+		if !untouched(r) {
 			written = append(written, r.Address)
 		}
 	}
@@ -622,12 +644,35 @@ func continued(reg registry.Registry, id string) *registry.Tx {
 	return nil
 }
 
+// untouched reports whether a record says that the transaction left its
+// address alone: the write was not begun, and the state has no object there
+// that it did not have before the transaction. Only then is there nothing to
+// undo, nothing that another transaction can have built on, and nothing to
+// compare.
+//
+// "Not begun" alone does not say that. It is about the last attempt, and
+// about what the engine does to an object. An object can be at the address
+// all the same, where the state had none before the transaction: the plan
+// moved it there, which is in the state whether the change of the object
+// began or not, and which a rollback undoes by destroying it there, if a
+// moved block brought it (DESIGN.md 13.8). Or an earlier attempt created it,
+// and the retry planned the address again and did not get to it. Either way
+// the transaction put it there.
+//
+// Where the state had an object before, another digest does not tell as
+// much, and is not asked: reading an object again changes what the state has
+// of it (DESIGN.md 13.1 step 5, and recover), and that is no write.
+func untouched(r coord.Write) bool {
+	appeared := r.BeforeDigest == "" && r.AfterDigest != ""
+	return r.Outcome == "not_started" && !appeared
+}
+
 // writeProbe returns a footprint that claims every recorded write of a
 // transaction, as the transaction claimed it.
 func writeProbe(records []coord.Write) (*footprint.Footprint, error) {
 	var claims []footprint.Claim
 	for _, r := range records {
-		if r.Outcome == "not_started" {
+		if untouched(r) {
 			continue // nothing was written there
 		}
 		claims = append(claims, footprint.Claim{Key: footprint.Addr(r.Address), Mode: footprint.Write, Changed: r.ChangedPaths})
@@ -735,13 +780,14 @@ func dependentTx(id string, deps []dependent) report.Finding {
 // lossOf sorts the recorded writes of a transaction by what undoing them
 // costs (DESIGN.md 13.8): irreversible are those that nothing can undo, and
 // lossy those that can be undone only with a loss that nobody has accepted.
-// A write that never started needs no undoing. An accepted address that is no
+// A write that never started, at an address that the transaction left alone
+// (untouched), needs no undoing. An accepted address that is no
 // lossy write of the transaction is an error: it is a slip of the pen, and
 // consent to a loss has to name what is lost.
 func lossOf(id string, records []coord.Write, accepted []string) (irreversible, lossy []string, err error) {
 	classes := map[string]string{}
 	for _, r := range records {
-		if r.Outcome == "not_started" {
+		if untouched(r) {
 			continue
 		}
 		classes[r.Address] = r.RollbackClass

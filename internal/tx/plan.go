@@ -223,6 +223,15 @@ type prepared struct {
 	// of what an apply ran with (approval), whatever the digest covers.
 	headTree  string
 	fetchedBy fetchedSet
+	// movedObjects has, for each address to which the plan moves an object,
+	// the digest of that object as the snapshot has it under the address
+	// that it comes from, without the key of its instance. recordPlanned
+	// sets it.
+	movedObjects map[string]string
+	// movedPrivate is the same of the private state as it is before the
+	// apply, where planning may have read the object again: what tells
+	// afterwards whether the apply changed a moved object (recordOutcomes).
+	movedPrivate map[string]string
 }
 
 // attemptOf names one attempt of a transaction: the epoch grows with each.
@@ -548,6 +557,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			len(form))
 	}
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
+	// An approval is of the moves of the plan as well (bound).
+	p.bound.moves = found.Moves
 	if in.Final != nil {
 		p.planFile = filepath.Join(tmp, "final.plan")
 	}
@@ -744,7 +755,8 @@ func planAndShow(ctx context.Context, dir *engine.Dir, file string, opt engine.P
 // rollbackClass is the class of DESIGN.md 13.8 for one write: what the action
 // gives, with what the rule of the type says about data, one-way attributes,
 // and classes of its own. A type without a rule gets what the action alone
-// tells.
+// tells. A write to an object that a moved block brought to its address is
+// never reversible.
 func rollbackClass(policy *verify.Policy, w discover.Write) string {
 	if w.Opaque {
 		// What a provisioner or an action did is in no state, so nothing can
@@ -752,7 +764,15 @@ func rollbackClass(policy *verify.Policy, w discover.Write) string {
 		return string(verify.Irreversible)
 	}
 	rule, _ := policy.Rule(w.Type)
-	return string(rule.RollbackClass(w.Action, w.Changed))
+	class := rule.RollbackClass(w.Action, w.Changed)
+	if class == verify.Reversible && w.Previous != "" && !(discover.Move{From: w.Previous, To: w.Address}).Implied() {
+		// A moved block brought the object to this address. The rollback
+		// applies the configuration without the change, which need not have
+		// a block that moves the object back: the engine then destroys it
+		// here and creates another under the old address (DESIGN.md 13.8).
+		return string(verify.Lossy)
+	}
+	return string(class)
 }
 
 // newID returns a ULID: 48 bits of time and 80 random bits, so that IDs sort by

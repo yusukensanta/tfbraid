@@ -118,7 +118,7 @@ func aLog(t *testing.T, c coord.Coordinator) {
 	for i, e := range []coord.Event{
 		{Type: "journal_begun", IDKey: "epoch", IDValue: "1"},
 		{Type: "approval_checked", IDKey: "approval", IDValue: approval},
-		{Type: "write_planned", Address: `aws_instance.web["a"]`, Action: "update"}, // of a newer tfbraid
+		{Type: "write_planned", Address: `aws_instance.web["a"]`, Action: "update", IDKey: "before@1", IDValue: digest("1")},
 		{Type: "apply_start", Address: `aws_instance.web["a"]`, Action: "update"},
 		{Type: "apply_complete", Address: `aws_instance.web["a"]`, Action: "update", IDKey: "id", IDValue: "i-0abc"},
 		{Type: "journal_complete", IDKey: "epoch", IDValue: "1"},
@@ -218,8 +218,7 @@ func TestRecord(t *testing.T) {
 		tx.Footprint[1].Key != want[1].Key || tx.Footprint[1].Mode != "r" || tx.Footprint[1].Reason != want[1].Reason {
 		t.Errorf("the footprint: %+v", tx.Footprint)
 	}
-	// The journal in its order, with the numbers of the store, and a type of
-	// a newer version as it is stored.
+	// The journal in its order, with the numbers of the store.
 	if want := []string{"journal_begun", "approval_checked", "write_planned", "apply_start", "apply_complete", "journal_complete"}; !slices.Equal(types(r), want) {
 		t.Errorf("the journal: %q", types(r))
 	}
@@ -459,5 +458,26 @@ func TestDocumentFollowsTheSchema(t *testing.T) {
 		if !strings.Contains(string(example), name) {
 			t.Errorf("the example has no %s", name)
 		}
+	}
+}
+
+// A newer tfbraid may write an event of a type that this one does not know.
+// It is printed like any other.
+func TestRecordWithAnEventOfAnUnknownType(t *testing.T) {
+	c := open(t)
+	aLog(t, c)
+	must(t, c.AppendEvent(ctx, failed, coord.Event{At: t0, Type: "from_a_newer_version", IDKey: "k", IDValue: "v"}))
+	d, err := Read(ctx, c, failed, t0)
+	must(t, err)
+	if e := d.Transactions[0].Events; len(e) != 5 || e[4].Type != "from_a_newer_version" || e[4].Approval != nil {
+		t.Errorf("the journal: %+v", e)
+	}
+	if err := validate(t, marshal(t, d)); err != nil {
+		t.Error(err)
+	}
+	var text bytes.Buffer
+	d.Text(&text)
+	if !strings.Contains(text.String(), "\n    5  2026-12-24T03:00:00Z  \"from_a_newer_version\"  id_key=\"k\"  id_value=\"v\"\n") {
+		t.Errorf("%s", text.String())
 	}
 }

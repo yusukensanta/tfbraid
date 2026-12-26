@@ -130,6 +130,18 @@ func TestMerge(t *testing.T) {
 		{"nothing written", snapshot, st(6, "t.a=a1"), "",
 			`module.m["x"].t.r=r0 t.a=a0 t.b=b0 t.c["k"]=c0 t.c[0]=c0 t.gone=g0`},
 		{"an earlier push got through", st(6, "t.a=a1", "t.b=b0"), st(6, "t.a=a1", "t.b=b0"), "t.a", "t.a=a1 t.b=b0"},
+		// An object that the engine moved is taken from both of its addresses
+		// (DESIGN.md 13.7, "Moves"): with the new one alone it would stay under
+		// the old one as well.
+		{"moved to an instance of the same resource", snapshot, st(6, "t.a[0]=a0", "t.b=b0"), "t.a t.a[0]",
+			`module.m["x"].t.r=r0 t.a[0]=a0 t.b=b0 t.c["k"]=c0 t.c[0]=c0 t.gone=g0`},
+		{"moved and changed", snapshot, st(6, "t.a=a0", "t.b=b0", "t.c=c1", `t.c["k"]=c0`), "t.c t.c[0]",
+			`module.m["x"].t.r=r0 t.a=a0 t.b=b0 t.c=c1 t.c["k"]=c0 t.gone=g0`},
+		{"moved to another resource, and deleted there", snapshot, st(6, "t.a=a0", "t.b=b0"), "t.gone t.renamed",
+			`module.m["x"].t.r=r0 t.a=a0 t.b=b0 t.c["k"]=c0 t.c[0]=c0`},
+		{"moved into a module", snapshot, st(6, "t.b=b0", "module.n.t.a=a1"), "t.a module.n.t.a",
+			`module.m["x"].t.r=r0 module.n.t.a=a1 t.b=b0 t.c["k"]=c0 t.c[0]=c0 t.gone=g0`},
+		{"a push of a move got through", st(6, "t.a[0]=a0", "t.b=b0"), st(6, "t.a[0]=a0", "t.b=b0"), "t.a t.a[0]", "t.a[0]=a0 t.b=b0"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,6 +182,35 @@ func TestMergeRefusesForeignWrites(t *testing.T) {
 	}
 	if _, err := Merge(snapshot, st(6, "t.a=a0", "t.b=bX"), ours, []string{"t.a"}); err != nil {
 		t.Errorf("a change outside the written addresses is not ours to judge: %v", err)
+	}
+}
+
+// The old address of a moved object is one that the transaction writes: what
+// someone else did there or at the new address since the snapshot is a
+// foreign write, and nothing is merged.
+func TestMergeRefusesForeignWritesWhereAnObjectMoved(t *testing.T) {
+	snapshot := st(5, "t.a=a0", "t.b=b0")
+	ours := st(6, "t.a[0]=a1", "t.b=b0")
+	for name, tt := range map[string]struct {
+		theirs []byte
+		want   string
+	}{
+		"the old address was changed":   {st(6, "t.a=aX", "t.b=b0"), "t.a"},
+		"the old address was emptied":   {st(6, "t.b=b0"), ""}, // as ours has it: nothing to refuse there
+		"the new address was taken":     {st(6, "t.a=a0", "t.a[0]=aX", "t.b=b0"), "t.a[0]"},
+		"both were written":             {st(6, "t.a=aX", "t.a[0]=aX", "t.b=b0"), "t.a t.a[0]"},
+		"moved by someone else as well": {st(6, "t.a[0]=a0", "t.b=b0"), "t.a[0]"},
+	} {
+		merged, err := Merge(snapshot, tt.theirs, ours, []string{"t.a", "t.a[0]"})
+		var foreign *ForeignWriteError
+		switch {
+		case tt.want == "" && err == nil:
+			if got := show(t, merged); got != "t.a[0]=a1 t.b=b0" {
+				t.Errorf("%s: merged %s", name, got)
+			}
+		case tt.want == "" || !errors.As(err, &foreign) || strings.Join(foreign.Addresses, " ") != tt.want:
+			t.Errorf("%s: err = %v, want a foreign write at %q", name, err, tt.want)
+		}
 	}
 }
 
@@ -415,6 +456,42 @@ func TestDigests(t *testing.T) {
 
 // An engine writes the whole state again when it saves it. An instance that it
 // did not touch must keep its digest, however the engine orders its keys.
+// The digest of an object without the key of its instance is the same
+// wherever the object is: under another key, without one, under another name,
+// or in a module.
+func TestObjectDigests(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	state := st(5, "t.a=x", "t.b[0]=x", `t.c["k"]=x`, "module.m.t.a=x", "t.other[0]=y", "t.dep=x+old", "t.dep2[1]=x+old", "t.none=-")
+	all := []string{"t.a", "t.b[0]", `t.c["k"]`, "module.m.t.a", "t.other[0]", "t.dep", "t.dep2[1]", "t.none", "t.missing"}
+	objects, err := ObjectDigests(state, key, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAddress, err := Digests(state, key, all)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range all[1:4] {
+		if objects[a] != objects["t.a"] || objects[a] == "" {
+			t.Errorf("the object at %s has the digest %q, and at t.a %q", a, objects[a], objects["t.a"])
+		}
+	}
+	if objects["t.other[0]"] == objects["t.a"] || objects["t.dep"] == objects["t.a"] || objects["t.dep"] != objects["t.dep2[1]"] {
+		t.Errorf("other objects: %v", objects)
+	}
+	if objects["t.none"] != "" || objects["t.missing"] != "" {
+		t.Errorf("no object: %q, %q", objects["t.none"], objects["t.missing"])
+	}
+	// Without a key there is nothing to leave out, and with one the digest by
+	// address is another.
+	if objects["t.a"] != byAddress["t.a"] || objects["t.b[0]"] == byAddress["t.b[0]"] || byAddress["t.b[0]"] == byAddress[`t.c["k"]`] {
+		t.Errorf("by address: %v", byAddress)
+	}
+	if _, err := ObjectDigests(state, nil, all); err == nil {
+		t.Error("no key")
+	}
+}
+
 func TestDigestsAreOfTheContent(t *testing.T) {
 	key := []byte("0123456789abcdef0123456789abcdef")
 	state := func(instance string) []byte {

@@ -10,9 +10,9 @@ This document describes the design, and not all of it is built. As of December
 | Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. A null value that reads back as an empty collection repeats the plan and is not called drift (seen with the AWS provider, on an emulator and on a real account). Not built: the cache of the base plan. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. Not followed: the `depends_on` of a module call |
 | Reservation, fairness, leases, approval by digest | 13.2 | Built. The digest covers what the plan writes, the tree of the head commit, and what init fetched for it; an apply with a digest takes the head only as the full ID of a commit. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. Not built: a fetch inside tfbraid, and `land` checking that the commit has the change. A plan or apply of a head that the base has already asks the log and then the plan of the base, and answers `MERGED_NOT_APPLIED` where the state lacks what the base branch says (13.1) |
 | Coordinator | 13.6 | SQLite and S3 are built. GCS, Azure Blob, and Postgres are not |
-| Private workspace, journal, commit, landing | 3.4, 13.7 | Built. A checkout is refused before init for a name that a private workspace makes itself, for an override file that sets a backend, and for a root module behind a link; the backend is checked after init. Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
-| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 49 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, a replacement on a first attempt only; recover writes nothing at an address that it leaves in doubt while the object there still exists. Not built: a digest of what identifies an object, and the state at the start of each attempt of a retry |
-| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
+| Private workspace, journal, commit, landing | 3.4, 13.7 | Built. An object that a plan moves, by a `moved` block or by `count` or `for_each` put on or taken off, is committed under both addresses, a move alone too; a landing whose outputs read a resource with a pending move stops with an error of the engine (`-skip-outputs`). A checkout is refused before init for a name that a private workspace makes itself, for an override file that sets a backend, and for a root module behind a link; the backend is checked after init. Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
+| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 49 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, and that object is another one than the attempt itself found there: an attempt records in the journal what it is about to write and what the state had (`write_planned`), so a retry has a "before" of its own. What is open is read from the last attempt and from what no recover has settled (`journal_settled`). An apply whose engine ended with a creation that has no end, or whose output was cut, is left to recover (QUARANTINED) and not ended PARTIAL. An object that the change moves is read and committed under both addresses, and a replacement of a moved object is compared with the digest of that object in the journal. Recover writes nothing at an address that it leaves in doubt while the object there still exists. Not built: a digest of what identifies an object; a way to tell recover that a person looked and found nothing, short of `recover -release`. Not tested: a moved replacement whose old object is gone |
+| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`. The comment of a plan without writes that holds the whole state says so; not built: moves in the JSON report. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
 | Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. Tested with the built-in resource only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. Not built: dependents by real object, undoing side effects, the action |
@@ -266,7 +266,7 @@ stateDiagram-v2
     RESERVED --> APPLYING: apply starts
     APPLYING --> APPLIED: all resources done
     APPLYING --> PARTIAL: some failed, state merged
-    APPLYING --> QUARANTINED: process lost
+    APPLYING --> QUARANTINED: process lost, or its engine ended with a change open
     APPLIED --> COMMITTED: state pushed
     APPLIED --> QUARANTINED: foreign write in range
     QUARANTINED --> COMMITTED: recover, all done
@@ -280,6 +280,16 @@ stateDiagram-v2
 
 A reservation is held in RESERVED, APPLYING, APPLIED, COMMITTED, PARTIAL, and
 QUARANTINED. It is released only by LANDED or ABORTED.
+
+The diagram draws one arrow from APPLYING to QUARANTINED. Where the lease
+runs out, that is one step. Where the process of the apply itself gives the
+transaction up, because its engine ended with a change open (13.7), it is
+two swaps of the registry, APPLYING to APPLIED and APPLIED to QUARANTINED, as
+after a foreign write: whoever reads the registry between them sees APPLIED
+for a moment, although the apply did not succeed. If the second swap fails,
+or the process dies between the two, the transaction stands APPLIED with a
+lease and becomes QUARANTINED when the lease runs out; the apply then ends
+with an error that says that the log could not be updated.
 
 A transaction that is PLANNED or WAITING has reserved nothing. The registry has
 at most a ticket of it in the queue, and when its wait time is over or it is
@@ -1041,6 +1051,44 @@ that tfbraid does not know, such as `action`, and configuration in JSON syntax.
 A change also gets `*` when the plan does not tell which real object one of its
 writes touches (13.5): a missing key would be a conflict that nobody finds.
 
+**Moves.** A plan moves an object when it has the object under another address
+than the state has it: `previous_address` of a resource change in the plan
+JSON. A `moved` block does that, and the engine does it by itself between a
+resource without `count` and the first instance of the same resource with
+`count`, in either direction: `count = 0` on a resource without count moves
+the object to `[0]` and deletes it there. Terraform 1.6.6 and 1.17.3 and
+OpenTofu 1.13.11 name the previous address for every action, and for a move
+that changes nothing else as well. OpenTofu 1.11.14, 1.12.13, and 1.13.11 do
+the same by themselves for a module call that gets or loses `count`, for
+every resource in it; Terraform 1.6.6, 1.15.9, 1.16.7, and 1.17.3 and
+OpenTofu 1.6.3 destroy and create there, and move only with a `moved` block.
+tfbraid goes by the plan, so the move is one for it wherever the engine
+makes it. A `for_each` in place of a `count` is no
+move: the engine destroys the instances of the one and creates those of the
+other, unless a `moved` block says which becomes which.
+- Every plan with a move holds the whole state, whatever made the move: the
+  head plan shows it, and plans limited by `-target` fail while it is pending
+  **[A9]**. Should the plan that is applied move an object that the head plan
+  did not show as moved, the change holds the whole state all the same.
+- So a transaction that reads or writes the old address of a moved object
+  conflicts with the one that moves it, as every transaction does. No key is
+  claimed for the old address beside `*`, and none for a move that changes
+  nothing else: `*` overlaps every key. The addresses that are kept beside
+  `*` are those of the writes, as for any change of the whole state, and a
+  moved object that is changed is written under its new address. Recover
+  does not learn the moves from the footprint: it plans the change again
+  (13.7, "Moves").
+- The reason on `*` names the first move, by its new address, and says how
+  many more objects move. A plan that only moves has no writes, and its
+  comment says so in place of "No changes to apply": no resource is changed,
+  and the change is one of the whole state, with that reason, which is
+  applied and landed like any other. That is the text for every change of
+  the whole state without a write. The report itself lists no moves: that
+  needs a field of its own in the schema of the report (13.11), which is not
+  built.
+- The moves are part of what an approval covers (13.2), and of what a commit
+  takes from the state of the engine (13.7, "Moves").
+
 ### 13.2 Transaction model
 
 A footprint is a set of (key, mode) pairs:
@@ -1184,9 +1232,13 @@ holds is never taken out.
   schema version is not changed by them.
 
 **Approval.** An approval is of a plan and of the commit that the plan was
-made of. It binds to the plan digest, a SHA-256 over three things:
+made of. It binds to the plan digest, a SHA-256 over four things:
 - **The writes:** sorted addresses, actions, changed paths, and keyed digests
   of planned values.
+- **The moves:** the two addresses of every object that the plan moves
+  (13.1). A move changes the state, and one that changes nothing else is
+  among no writes. A plan without a move has the digest that it had before
+  moves were part of it.
 - **The content of the change:** the ID of the tree of the head commit. No
   plan shows what a provisioner, an `external` data source, or an action of a
   provider runs, nor the scripts and files that those read, so two commits can
@@ -1332,7 +1384,7 @@ normative schema. Its principles:
   journal has, and does not read its silence as "not begun": a create that
   has no event in it counts as not begun only if the journal is known to be
   complete (13.7).
-  Five kinds of event describe no action.
+  Seven kinds of event describe no action.
   - `journal_begun` and `journal_complete` are what the journal says about
     itself. An attempt is one run of the engine under one reservation, and it
     is named by the epoch at which it holds the transaction (13.2). Before
@@ -1354,15 +1406,47 @@ normative schema. Its principles:
     `head`, `tree` (the tree of the head commit), `plan_digest`, and
     `fetched`, the keyed digest of what init fetched, as the plan digest
     covers it, absent if init fetched nothing. An apply, a rollback, and a
-    repair of reconcile write it. Recover reads the journal by address and
-    by the two marks, and passes it over.
+    repair of reconcile write it. Recover passes it over: it reads the
+    journal by the types of its events, and this one is no event of the
+    engine and no part of what an attempt says that it is about to write. It
+    is an event like any other where events are counted (`journal_settled`,
+    below).
+  - `write_planned` is what an attempt says that it is about to write. After
+    `journal_begun` and `approval_checked` and before APPLYING, the apply
+    appends one for each
+    address of its plan: the address, the planned action, in the column of
+    the ID key `before@` and the epoch of the attempt, as `journal_begun` has
+    it, and in the column of the ID the keyed digest of what the snapshot of
+    the attempt has at the address, or nothing where the snapshot has no
+    object. The snapshot is the shared state as the attempt found it, not the
+    state of its own in which it read objects again. For an address to which
+    the plan moves an object (13.1), where the snapshot has nothing, the
+    digest is that of the object as the snapshot has it under the address
+    that it comes from, without the key of its instance (below, "A digest"):
+    what the attempt is about to change there is that object. The epoch is there so
+    that an event which a process that had lost the transaction appends late
+    is not taken for one of a later attempt. If the log does not take one of them, nothing is
+    applied and the reservation is given up, as for `journal_begun`. For a
+    first attempt the digest is the before-digest of the row in `tx_writes`,
+    below; for a retry it is not, and only the journal has it. Recover reads
+    from these events which addresses the last attempt planned, and what the
+    state had there when that attempt began (13.7, "The last attempt").
+  - `journal_settled` is what recover says about the journal. When a run
+    ends with nothing in doubt, and has stored how each write went, it
+    appends the event: no address, `events` in the column of the ID key, and
+    in the column of the ID the number of events that the journal had when
+    the run read it, which is the journal as it was when the run began. A
+    later run reads nothing of those events for what is open (13.7). If the
+    log does not take the event, that is a warning.
   - `state_base` and `state_kept` tie a state that was kept after a refused
     push to its transaction (13.7). They are written after the file, and
     their value is a keyed digest, in the column of the ID.
 
   The type of an event is free text in both coordinators, so these kinds
   needed no new schema version. A journal that an older tfbraid wrote has
-  neither of the first two, and is never known to be complete.
+  neither `journal_begun` nor `journal_complete`, and is never known to be
+  complete; one from before `write_planned` and `journal_settled` is read as
+  it was before them (13.7).
 
   An event has a number in its store: `n` of `tx_events`, and in object
   storage the name of its object, `tx/<id>/events/<number>.json`. tfbraid
@@ -1386,8 +1470,27 @@ holder stores the whole list twice, and each time replaces what is there:
 - After the commit and before the final status, with the after-digests from the
   private state and an outcome for each address: `applied`; `failed` if the
   engine reported an error for it, or ran only one half of a replacement;
-  `not_started`; `in_doubt` if it began and no end was seen. If this cannot be
-  stored, the apply is done all the same: it warns, and the outcome stays empty.
+  `not_started` if the engine reported no start of it and its state has at
+  the address what it had before the apply; `in_doubt` if it began and no end
+  was seen. If this cannot be stored, the apply is done all the same: it
+  warns, and the outcome stays empty.
+  A write without a start whose address the state of the engine has changed
+  is `applied`, or `failed` for a replacement. That is how a write shows of
+  which the engine reports no events, such as an object that is taken out of
+  the state; and it is what an update gets that was not begun when the
+  engine wrote a new list of dependencies to the instance all the same. For
+  an address to which the plan moves an object (13.1), what the state had is
+  the object under the address that it came from, by its digest without the
+  key of the instance ("A digest", below): the engine has the object under
+  the new address from the start of its apply, and the move alone is no
+  change of the object. Compared by address, every such write looked changed,
+  and one that was not begun was recorded as `applied`.
+  An apply that records `in_doubt` does not end PARTIAL: its engine ended
+  without an end, and the transaction is left to recover (13.7, "An engine
+  that ends without an end"). Where such an apply commits nothing at an
+  address, the outcome is `in_doubt` whatever was seen, and the after-digest
+  is that of what the state had: `applied` with that digest would read as
+  settled.
 
 A digest is `hmac-sha256:` and the hex HMAC-SHA-256, with the digest key of the
 coordinator (13.10), over the objects that the state has at the address: each
@@ -1404,6 +1507,16 @@ empty digest. So a digest in the log equals the digest of an address in any
 later state exactly if the objects have the same content in that form.
 The coordinator refuses anything else in a digest column.
 
+The key of an instance (`index_key`) is part of its object in a state file, so
+the digest of an address changes when an engine moves the object to an
+instance with another key, or to one without. Where an object has to be known
+again after a move, the digest is taken without that key: the same form, with
+`index_key` left out of each object. An object under `w`, under `w[0]`, and
+under `module.m.v["k"]` has one such digest as long as nothing but its place
+changes, and for an instance without a key it is the digest of the address.
+Only the journal has such digests, in `write_planned` (above), and recover
+compares the state with them (13.7, "The state decides first").
+
 The address under which an instance of a state is looked up is built from the
 state file, and has to be the address that the engine writes into a plan. For
 an instance with a string key that means the quoting of HCL, not that of JSON
@@ -1415,11 +1528,42 @@ reference in the configuration to one instance, by a constant key, is written
 in the same way: it reads the address that a plan gives the write of that
 instance, and with another spelling the read would meet no write.
 
+A write to an object that the plan moves (13.1) has its row under the new
+address, where the engine reports it, and the digests are of that address:
+before the transaction the state had nothing there. The address that the
+object left has no row, and a move that changes nothing else has none at all.
+A row says what an engine did to an object, and the actions that it can name
+are part of the stored format; a move is none of them. So no row says what
+the state had under the old address, and a rollback does not compare it
+(13.8). The journal of the attempt says what the moved object was, for a
+write to it (`write_planned`, above).
+
+`not_started` says that the change of the last attempt was not begun. It does
+not say that the transaction left the address alone. A plan that moves an
+object puts it under the new address whether the change of it began or not,
+and an earlier attempt can have created an object at an address that the
+retry planned again and did not get to. The digests of the row say so: there
+was nothing before the transaction, and there is an object now. A rollback
+counts such a row like one whose write started (13.8). Where the state had an
+object before, another after-digest tells less, and is not read in this way:
+reading an object again changes what the state has of it (13.1 step 5, and
+recover), and that is no write of the transaction. So one case is passed
+over as before: an earlier attempt changed or deleted an object, and the
+retry planned the address again and did not begin.
+
 An address has one row, with the action of the current object if a deposed one
 is written beside it. A retry of a PARTIAL transaction continues the list: an
 address keeps the before-digest of the first attempt, which is what was there
 before the transaction, and a row that the new plan no longer changes stays as
-it is.
+it is. What the state had at an address when a later attempt began is not in
+the row: the journal of that attempt has it (`write_planned`, above). A row
+that the new plan changes again gets the action and the changed paths of that
+plan, and the stricter rollback class of the two, unless the earlier attempt
+left the address alone (`not_started`, and no object there that was not there
+before): the class says what undoing the transaction costs there (13.8), and
+that includes what the earlier attempt did. An object that a `moved` block
+brought to an address is found there by the retry, whose plan of it is a plain
+change; the row stays lossy.
 
 **After a crash.** A process that dies during the apply leaves the rows without
 an outcome. `recover` (13.7) stores the list again, after it has committed what
@@ -1463,7 +1607,12 @@ outcomes, as it does when the backend refuses the push. So an outcome that is
 on record as `applied`, `failed`, or `in_doubt` is not replaced by
 `not_started` because the journal has no event. Only where recover looked for
 the object and the provider said that there is none does `not_started` stand,
-whatever was recorded. A row has an outcome when recover reads it only if the
+whatever was recorded. Nor is a creation that is on record as `in_doubt`
+replaced by `failed`, which says that the state has what happened, unless
+recover looked or the journal has the end of the creation with its ID. That
+matters with the state that the apply kept (`recover -state`, 13.7): the file
+has what the engine knew, and of a creation that the engine never ended it
+knows nothing. A row has an outcome when recover reads it only if the
 last attempt recorded it, an earlier run of recover did, or no attempt planned
 the address again since: an apply clears the outcome of every address that it
 plans (above).
@@ -1471,8 +1620,11 @@ plans (above).
 If the plan cannot be made, the journal decides alone, as it does for an apply:
 a start without an end is then `in_doubt`. The journal of a retried transaction
 has the events of every attempt, so an error of an earlier attempt counts as
-long as the plan has something left to do. A transaction without rows gets
-none: nothing knows what was there before it.
+long as the plan has something left to do. That is how the outcome of a row
+is told, which is about the whole transaction. Whether something is open, so
+that an address is IN_DOUBT, is read from the last attempt and from what no
+run of recover has settled (13.7, "The last attempt"). A transaction without
+rows gets none: nothing knows what was there before it.
 
 If the list cannot be stored, recover stops with an error and leaves the
 transaction QUARANTINED, so that no transaction looks finished while the log is
@@ -1539,7 +1691,8 @@ anything from it, and the registry does not know it.
   commit, or name (13.10). The coordinator refuses anything else in the fields
   that hold text.
 - **Outcomes:** `committed`; `partial`; `needs_attention`, applied but not
-  committed; `blocked`, another transaction was in the way; `plan_changed`, the
+  committed, or left to recover because the engine ended without an end
+  (13.7); `blocked`, another transaction was in the way; `plan_changed`, the
   digest was not the approved one; `stale`, the run gave up after three plans
   that were all out of date; `nothing_to_do`, the run planned again and what
   had landed left nothing to change; and `error`, the run ended in any other
@@ -2331,9 +2484,11 @@ to that list (13.11).
 **Journal.** `apply -json` reports the start and end of each resource, including
 its new ID. Both are appended to the log as they happen: one after the other,
 in the order of the engine, while the engine goes on. The journal of an
-attempt begins with `journal_begun`, written before the engine starts, and
-ends with `journal_complete` if the engine has ended and every event was
-stored (13.3).
+attempt begins with `journal_begun`, with what the attempt was approved for
+(`approval_checked`, 13.10), and with what the attempt is about to write, one
+`write_planned` for each address, in that order and all written before the
+engine starts, and ends with `journal_complete` if the engine has ended and
+every event was stored (13.3).
 
 **Commit.**
 ```
@@ -2349,44 +2504,254 @@ log COMMITTED
 ```
 - Instances are keyed by module, mode, type, name, index key, and deposed key,
   and copied whole.
-- Data source instances that this plan read again are copied whole, like
-  written instances. They are the instances of mode `data` whose object in the
-  private state after the apply differs from the one in the snapshot, or that
-  the snapshot did not have. One that equals the snapshot was not read again,
-  or was read with the same result, and stays as theirs. With a plan limited by
-  `-target`, the engines read the data sources that the targets depend on, at
-  plan time; the others keep the object of the snapshot.
-  - They are never a conflict. A data source instance is a cache of what the
-    data source returned: every plan reads it again, nobody reserves it, and no
-    check depends on it. If theirs changed such an instance since the snapshot,
-    ours replaces it all the same. The last commit wins, also when it carries
-    the older result of two.
-  - An instance that the private state has no more is removed only if theirs
-    still has it exactly as in the snapshot. If someone changed it since, it
-    stays. The private state loses an instance in two cases: the configuration
-    dropped the data source, which the engines act on only in a plan without
-    `-target`; or its read had to wait for a resource whose apply then failed.
-    In both, an apply without tfbraid leaves the state without the instance,
-    too, and the next plan reads the data source again.
-  - There is no commit for data sources alone. If W is empty, or theirs has
-    every instance of W as ours has it, nothing is pushed, whatever was read
-    again: a cache is not worth a new serial of the shared state. After a
-    refused push, too, only the instances of W decide whether ours is there.
-  - They are not writes: the footprint reserves nothing for them, and
-    `tx_writes` does not list them.
-  - The comparison is of the object as the engine wrote it. An engine that
-    writes instances in another form than the snapshot has them makes every
-    data source instance count as read again. That is harmless for the same
-    reason: the last commit wins.
+- **Moves.** W is more than the addresses of the writes. For every object
+  that the plan moves (13.1) it has both addresses: the one that the object
+  leaves, where ours has nothing, and the one that it comes to. The rule: after
+  a commit the shared state has, at the old address and at the new address of
+  every object that the transaction wrote or moved, what the state of the
+  engine has there.
+  - With the new address alone, theirs would keep the object under the old
+    address as well. An object that was destroyed would still be in the state.
+    One that was changed, replaced, or only moved would be there twice, and
+    the next plan cannot move what is in its own way: it plans to destroy the
+    object under one of the two addresses, which for an object that was
+    changed or only moved is the one real object. Up to v0.2.5 a commit took
+    the new address alone, and took nothing for a move that changed nothing
+    else.
+  - A move that changes nothing else is committed like any other. It is the
+    one commit without a write: W is then the two addresses of each move.
+  - Both addresses go through the check for a foreign write. An old address
+    that someone else changed since the snapshot stops the commit like a
+    written one. That theirs has nothing there is no foreign write if ours has
+    nothing there either: it is what the commit is about to make of it, or a
+    push that got through before.
+  - Where the apply commits nothing at the new address, because the state of
+    its engine does not say what a creation left there ("An engine that ends
+    without an end", below), it commits nothing at the old address either.
+    The shared state then keeps the object where it had it. Taken out there
+    alone, the object would be under neither address, and recover would find
+    nothing that says there ever was one.
+  - A state that is kept after a refused push is tied to the same addresses,
+    so `recover -state` commits both from the file.
+  - A rollback commits in the same way, and so does the repair of the state by
+    reconcile (13.9).
+  - *Recover* without a kept state learns the moves from a plan of its own.
+    Its private workspace has the configuration of the change and the shared
+    state, so a plan there, without reading a real object, names every
+    object that the state still has under the address that it is to leave.
+    Recover makes that plan for a transaction that holds the whole state,
+    which every plan with a move does (13.1), and for a repair of the state
+    by reconcile, which holds both addresses of what it moves (13.9).
+    - It reads both addresses of every such object again, with those of the
+      writes that the state knows: the engine reads a moved object only if it
+      is told both, and nothing else while one is left out. Its own state
+      then has each object under the new address, as reading again found it,
+      or under neither if the object is gone.
+    - It commits both addresses, with what it read and imported: the object
+      under the new address, nothing under the old one. That holds for a
+      move that changes nothing else as well. From there on a moved address
+      is like any other: an update or a delete was read again, a creation
+      that ended is imported by its ID in place of the object that it
+      replaced if that one is gone, and a plan of the writes says what is
+      left.
+    - Where it leaves the write at the new address in doubt, and reading
+      again found that the object still exists, it writes nothing at either
+      address ("Recover writes nothing where it leaves doubt", below): the
+      state keeps the object under the old address. That address is the
+      entry that a person takes out when the new object is put into the
+      state. It is a name of the change, so the finding has it as a key,
+      `addr:` and the address with the mode `w`, and the log of the run
+      names it beside the new address; the reason in the message says that
+      the keys are those entries, and names none (13.10).
+    - The record of the write is by the new address (13.3). What the state
+      had there before the transaction is nothing, and the digest of the
+      object that was moved there is in the journal of the attempt, without
+      the key of its instance. A replacement of a moved object is settled
+      by the state only against that digest ("The state decides first").
+    - If the plan cannot be made, recover does not know whether anything
+      moves. It goes on as for a change that moves nothing, and if reading
+      again then fails, the error says so and names `recover -show` and
+      `recover -release` as the way on. What the engine printed for the plan
+      and for the reading is in the log of the run, as for every error of an
+      engine (13.10).
+    - Up to v0.2.5, and in this version until recover knew moves, a recover
+      of a transaction that had moved an object ended with the error of the
+      engine ("Moved resource instances excluded by targeting") where the
+      state had anything else that it wrote, and the transaction stayed
+      QUARANTINED until a person released it; otherwise it committed no
+      move, recorded an update or a delete as `applied` with a state that
+      had the object under the old address as before, and imported the new
+      object of a replacement beside the entry of the old one.
 - `check_results` are taken from theirs. Reconciliation recomputes them in its
   private workspace only: nothing writes them to the shared state yet (13.9).
 - Outputs are left as theirs.
 - A failed apply commits what did happen, tainted instances included, then
-  becomes PARTIAL. State must always follow reality.
+  becomes PARTIAL. State must always follow reality. That is so for an engine
+  that ended with an error by itself: every change that it began has an end,
+  and its state has what each left. An engine that ended otherwise leaves its
+  transaction to recover ("An engine that ends without an end", below).
 - A crash between push and log write is harmless: `recover` finds the instances
   already equal to ours and records COMMITTED.
 - A process that is quarantined because its lease ran out, but is alive and
   was not taken over, finishes: it commits and records COMMITTED or PARTIAL.
+
+**An engine that ends without an end.** The engine of an apply can end
+while the process of the apply lives: the kernel kills it for its memory, a
+person does, or something that it started holds its output so that the output
+is not read to its end. The process could commit what the state of the engine
+has and call the transaction PARTIAL, as after an error of a provider, and up
+to v0.2.5 it did. But an error of a provider is an end, and the state of the
+engine has what it left. Here a retry would plan again what nobody knows the
+end of, and create a second object where a first exists. So such an apply
+ends like a crash, and recover does the looking.
+- *When.* The engine ended with an error, and one of these holds.
+  - The write of a row would be recorded as `in_doubt` (13.3): a change began
+    and no end was seen.
+  - The state of the engine does not have the object of a creation that the
+    engine reported as ended. An engine writes its state to disk now and then
+    and when it ends, so one that is killed leaves the file as it last wrote
+    it, which can be from before an object that it created. A retry on that
+    state would create the object a second time; this was seen with OpenTofu
+    1.13.11, where the state of an engine that was killed in a later creation
+    lacked an object that it had reported as created a moment earlier.
+  - The output of the engine was not read to its end, whatever was read.
+  - A creation failed, and the engine did not end by itself. An error is an
+    end, and the state of an engine that ended by itself has what the
+    creation left: nothing, or an object that is marked. The state of one
+    that was stopped can be from before that. For a retry that replaces the
+    marked object of an earlier attempt, it then still has that object,
+    marked, with the new one in no state. A test makes that sequence with
+    the engines: such a retry makes a second object, its creation fails, and
+    the engine is killed while only a delete of another resource is under
+    way, with its state file as it was before the apply. Recorded as failed,
+    the creation would be settled for recover by the first marked object
+    ("A creation that was reported as failed", below), and the next retry
+    would make a third.
+
+    Nothing shows in every case that an engine did not end by itself, so
+    everything that can show it counts:
+    - a change of any kind, a creation, an update, or a delete, that began
+      and has no end: an engine that ends by itself ends what it began;
+    - a creation that ended and whose object the state does not have, as
+      above;
+    - an output that was not read to its end;
+    - a process that a signal ended, which Unix tells and Windows does not;
+    - an engine that failed and printed no error of its own. An engine that
+      fails by itself says why at its very end, after it has ended what was
+      under way and written its state: Terraform 1.6.6 and 1.17.3 and
+      OpenTofu 1.13.11 had the object of a failed creation in their state
+      whenever the first of those errors had been read. One that was stopped
+      says nothing. This is what is left when an engine is killed with
+      nothing under way, after the last end that it reported, behind a
+      wrapper, whose own end hides how the engine ended, or on a system that
+      does not tell how a process ended.
+
+    An engine that was killed after it had said why it failed, and so after
+    it had written its state, shows none of them unless its own process took
+    the signal, and its state is that of an engine that ended.
+
+    Three ways are known in which an engine ends by itself, says why, and
+    its state still lacks what a failed creation left. They are older than
+    these rules, none of the above shows them, and the creation is recorded
+    as failed, with a retry that can make a second object (not built: to
+    tell them):
+    - the engine could not write its state, as on a full disk: it says so
+      and leaves the file `errored.tfstate`, which would tell;
+    - the process of the provider was killed, not the engine: the engine
+      reports the creation as failed, with an error of the plugin;
+    - an interrupt reached the engine twice, as one Ctrl-C at a terminal
+      can, because the engine is in the process group of tfbraid and
+      tfbraid passes the interrupt on as well: Terraform 1.6.6 and 1.17.3
+      then cancelled the request of a creation that was under way in about
+      half of the runs. An interrupt that reaches the engine once ends it
+      in order.
+
+  An engine that ended with an error by itself meets none of them: every
+  change that it began has an end, it said why it failed, and its state has
+  every object and what every failed creation left. A creation that failed
+  with an error of the provider is PARTIAL with the retry as the next action,
+  as before. One case is left to recover although the engine may have ended
+  by itself: the replacement of a resource that the engine names by nothing
+  ("Whether the state has the object", below).
+- *What is committed.* The state of the engine, as after any apply, except at
+  the addresses of three kinds of creation: one that began and has no end,
+  one that ended and whose object the state of the engine does not have,
+  and, where the engine did not end by itself, one that failed: the file can
+  be from before what it left. At those addresses the shared state keeps what
+  it had. What the
+  file has there is not what is real, and for a replacement it can be the old
+  object set aside for a new one that the file does not have: another
+  content than before the attempt with no new object in it, which recover
+  would take for the new object ("The state decides first"). So recover
+  finds the address as it finds it after the death of a process: with what
+  the state had when the attempt began. For an object that the plan moved to
+  such an address, that is the object under the address that it came from:
+  nothing is committed there either ("Moves", above).
+- *What is recorded.* The write at such an address is recorded as `in_doubt`,
+  with the after-digest of what the state had, whatever events the apply
+  saw of it. An end that the apply saw is no reason for `applied`: the state
+  does not have the object, and the journal can lack the events of that very
+  creation. A row `applied` whose after-digest the state has is settled for
+  recover ("What the apply recorded stands in for the events"), so `applied`
+  there, with the digest of a state that has nothing, would take away a
+  doubt that the death of the same process leaves, and the retry would
+  create the object again. Recorded as `in_doubt`, the creation is imported
+  by the ID in the journal where the journal has its end, and is in doubt
+  where it has not. Every address that the report of the apply names is
+  recorded so. For a moved object both are the new address, which has the
+  row (13.3), and the after-digest says that the state has nothing there;
+  the address that the object came from has no row and is not named.
+- *Whether the state has the object* of a creation that ended is asked by the
+  attribute that the engine named it by, with the value that the engine
+  told. Two kinds of type have no such answer: one whose objects have nothing
+  that the engine takes for an ID, and one that the engine names by
+  something that the state does not have as a string of its own, such as a
+  name in its tags. For those, an object at an address that had none before
+  the apply is the new one. At an address that had an object before, as for
+  a replacement, one object says nothing, the old one set aside or not, and
+  the state counts as not having the new one. An address to which the plan
+  moved an object had an object before in this sense, although the state had
+  it under another address: the engine has the old object under the new
+  address from the start of its apply. That is the safe side, and it
+  has a price: after any failure of an engine that replaced such a resource,
+  the apply is left to recover, although the engine may have ended by
+  itself.
+- *How it ends.* The transaction becomes QUARANTINED at once, by way of
+  APPLIED as after a foreign write, with no lease left to run out. The report
+  is `needs_attention`, exit code 4, with IN_DOUBT for the addresses whose
+  write is in doubt and of the creations that the state lacks, and `recover`
+  as the next action. The journal is marked complete unless the output was
+  cut: the engine has ended, and what has no start in it was not begun. The
+  log of the run says what showed that the engine did not end by itself, in
+  tfbraid's words, and at which addresses nothing was committed; the report
+  has the addresses in its list and gives no reason for each (13.10).
+- *Recover* then does what it does after the death of a process, with the
+  process that held the transaction gone by itself. It imports a creation
+  that ended by the ID in the journal, looks for one without an end by its
+  natural key, and leaves it to a person otherwise. An update or a delete
+  that has no end is read again. After a cut output, the state has what the
+  engine did, if the engine ended by itself and could write it. If the engine applied
+  everything, recover finds it there and ends the transaction. If the engine
+  had also failed part way, the creations that it never got to have no
+  event, are recorded as `in_doubt` like every write of which nothing was
+  read, and are not in the state: recover looks for each by its natural
+  key, and without one leaves it to a person, who finds nothing and
+  releases. Up to v0.2.5 that case was PARTIAL with a retry. It is the safe
+  side: after a cut, nothing tells a creation that never began from one whose
+  events were not read.
+- *With a push that is refused as well* the transaction stays as after any
+  refused push, and no state is kept on disk where the state of the engine
+  does not say what a creation left, whatever place the user named: recover
+  with such a file would commit it and look for nothing. Recover without a
+  file works from the journal and reality.
+- *A rollback* ends the same way, and so does the apply of reconcile, which
+  is an apply.
+- *What is left.* A file that a tfbraid up to v0.2.5 kept after its engine
+  was killed, taken by `recover -state`, is still committed as it is, with
+  nothing looked for. The row of the creation then stays `in_doubt` (13.3),
+  and nothing else says so. And an engine that is killed after it reported
+  the end of an update or a delete, and before it wrote its state, leaves a
+  state that is behind; the next plan reads those objects again.
 
 **Landing.** After the PR merges, if any output's dependencies include an
 address in W, plan the base branch with `-refresh=false`, targeting that
@@ -2467,7 +2832,16 @@ What `land` does with the transaction that it is given:
   they are, as if another transaction were in flight; where it would not,
   they are written from that configuration.
 - **A failure to settle** is an error, and the transaction is not released.
-  `land` is run again, or with `-skip-outputs`.
+  `land` is run again, or with `-skip-outputs`. One failure is of the state
+  and does not pass by itself: the base branch moves an object that the
+  state still has under its old address (13.1), as after an apply by tfbraid
+  up to v0.2.5, and an output reads that object. The plan of the outputs is
+  limited by `-target`, and the engine makes none while a move is left out.
+  The error names `-skip-outputs`; the engine's words ("Moved resource
+  instances excluded by targeting") are in the log of the run, and in no
+  report (13.10). The next apply
+  of any change moves the object; the output is settled by the landing of a
+  transaction that wrote what it reads, or by reconciliation.
 - **`-skip-outputs`**, `skip-outputs` of the action, releases without
   settling. Nothing is planned or applied, and the engine is not run. The
   outputs that depend on what the transaction wrote stay as they are until
@@ -2533,7 +2907,9 @@ from the journal and from reality, and changes no real resource: it reads
 objects again and imports them, and an import only reads. In a private
 workspace with the configuration that was applied, it reads the written
 instances that the state knows again, which covers updates and deletes whether
-they finished or not; imports each object whose creation ended; and commits
+they finished or not, and with them both addresses of every object that the
+change moves and that the state still has under its old address (above,
+"Moves"); imports each object whose creation ended; and commits
 the result like an apply, except at an address that it leaves in doubt while
 the object that the state has there still exists: there it writes nothing
 ("The state decides first", below). A creation without a recorded end that
@@ -2564,8 +2940,142 @@ That ID is the provider's own name for the object that was created, so it
 cannot lead to another object of the type; for a type that is imported by
 something else the import fails, and the object is IN_DOUBT.
 
+**The last attempt.** The journal of a retried transaction has the events of
+every attempt, and only the last attempt is the one that died. Recover reads
+the journal by attempts: what is open is what the last attempt began and did
+not end, and of the attempts before it only what nobody has settled.
+
+- *Which events are its journal.* The last `journal_begun` is of the last
+  attempt that can have changed anything, because no attempt starts its
+  engine without that event, and what follows it is the journal of that
+  attempt. That journal is known to be complete if a `journal_complete` with
+  the same epoch follows. The mark of an earlier attempt comes before the
+  event and does not count for the retry, whatever the retry got into the
+  journal, nothing included. A process that lost the transaction and still
+  writes its mark later names its own epoch, which is not the one of the
+  last attempt. If such a process opens its journal late, after the retry
+  did, the last `journal_begun` names an attempt that applied nothing and has
+  no mark: the journal then counts as not complete, which is the safe side.
+- *What it planned.* After `journal_begun` the attempt says what it is about
+  to write: one `write_planned` for each address of its plan, with the action
+  and a digest of what its snapshot of the state has there (13.3). All of
+  them are stored before the engine starts, or nothing is applied. Recover
+  concludes two things from the list.
+  - The engine of the last attempt did nothing at an address that is not on
+    it. A list that ends early is of an attempt that died before its engine
+    started, so that holds for a list of any length.
+  - For an address on it, the digest is what the state had when the attempt
+    began. For a retry that is not what the row of `tx_writes` keeps, which
+    is from before the first attempt (13.3).
+
+  The list counts only if the `journal_begun` before it names a later epoch
+  than every `journal_begun` before that one. If it does not, a process that
+  had lost the transaction opened its journal late, the list that follows is
+  its own, and the attempt that applied last may have planned more: nothing
+  is concluded then. Each event of the list names the epoch of its attempt,
+  and only those of the last attempt are read: what such a process writes
+  late, into the journal of the retry, puts no address on the list of the
+  retry and gives it no digest. So an address that the last attempt did not
+  plan has no digest, whatever else the journal has. An attempt of a tfbraid
+  from before `write_planned` has no list,
+  and recover goes on as it did before the event: every row counts as one
+  that the last attempt may have planned, and no retry has a digest of its
+  own.
+- *The attempts before it.* An attempt begins only on a transaction that is
+  PARTIAL (13.2), and a transaction becomes PARTIAL in these ways.
+  - The process of an attempt ends it by itself, after its engine has ended
+    and the state of that engine is committed (above, "Commit"). What the
+    engine created, or failed to create, is in the state as the engine left
+    it. A process whose lease ran out, and that nobody took over, does the
+    same: the lease that runs out makes the transaction QUARANTINED and
+    leaves its epoch, so the process still holds it, and it moves it to
+    PARTIAL only after its commit.
+  - Recover ends it, and only with nothing in doubt: every object whose
+    creation ended is in the state by then, imported where that was needed.
+  - No engine ran. A retry that gave up its reservation, or whose lease ran
+    out before it began, goes back to PARTIAL with nothing applied. And the
+    repair of the state by reconcile (13.9), which reads again and applies
+    nothing, goes from APPLYING to PARTIAL and on to LANDED when its commit
+    fails.
+
+  So two attempts never die one after the other without a run of recover in
+  between that left nothing in doubt: a transaction whose attempt died is
+  QUARANTINED, and no apply goes on with it. And what an earlier attempt
+  *ended* is not read again. The ID in the end of a creation is not imported
+  a second time, and a creation that failed is not a doubt a second time. An
+  object of an earlier attempt that the state has no more was deleted since,
+  outside tfbraid, or taken out of the state by hand: reading again finds it
+  gone and takes it out of the state, and the plan of the change says that
+  it is to be created. That is drift, and no doubt about the apply that
+  died.
+
+  None of these ways settles a creation that an earlier attempt *began and
+  never ended*. That is what an attempt left, before an apply ended like a
+  crash in that case ("An engine that ends without an end", above), whose engine was killed
+  while its own process lived: the process committed what the engine left,
+  recorded the write as `in_doubt`, and the transaction was PARTIAL with no
+  run of recover. Nobody has looked for that object. So of the attempts
+  before the last one, recover reads this: the start of a creation that no
+  end follows in the journal of its own attempt. Such a creation is open
+  like one of the last attempt, whatever the last attempt planned at the
+  address, until one of two things ends it.
+  - A run of recover settles it ("What recover settled", below).
+  - A later attempt creates at the address and the journal has the end of
+    that creation with its ID. That ID says which object is the new one, as
+    it always did.
+
+  A later creation that failed, or that ended without an ID, ends its own
+  start and no earlier one: an attempt that failed its creation after an
+  earlier attempt had left one open has said nothing about what the earlier
+  one left. An update or a delete of a later attempt says nothing about a
+  creation either.
+
+  One more thing is read of these attempts: the end of a creation that has
+  no start in the journal of the attempt in which it stands. Nothing says
+  that this attempt made it. Events name no epoch, and a process that had
+  lost the transaction can append the end of what it began at any time. Such
+  an end is read as that of a process which never committed its state: with
+  its ID the object is imported if the state does not have it, and an error
+  is a creation that failed.
+- *What recover settled.* When a run of recover ends with nothing in doubt,
+  it appends `journal_settled` with the number of events that the journal had
+  when the run read it (13.3). The run went through those events, looked for
+  what they left open, and stored how each write went. A later run reads
+  nothing of them for what is open, of the last attempt either if the run
+  that wrote the mark did not get to end the transaction: the rows that it
+  stored stand in for them ("What the apply recorded stands in for the
+  events", below). So a doubt that was settled stays
+  settled: a creation that the first attempt began, that a person imported,
+  and that recover settled by the state is not in doubt again when the retry,
+  which plans the address as an update, dies in turn.
+  - The number says what is settled, not the place of the mark. An event
+    that a process which had lost the transaction appended while recover
+    worked, or after it, is not among the events that recover read. What
+    stands between the settled events and the next `journal_begun` is such
+    events and nothing else, because every attempt begins with
+    `journal_begun`, and the next run reads all of it: a start, an end with
+    its ID, an error. Where the end of a creation comes in after recover had
+    settled its start, the start is read with it, so that an ID is taken
+    for a creation that ended and an error for one that failed. Once a later
+    attempt has begun, an event that such a process still appends stands in
+    the journal of that attempt and is read as one of it; if that attempt is
+    not the last, it is read as described above for the attempts before the
+    last one.
+  - There is no mark from a run that leaves something in doubt, from
+    `recover -state`, which looks at no event, or from `recover -release`.
+  - A mark that the log does not take is a warning. A later run then reads
+    the open creations of the earlier attempts once more, as it does after a
+    recover by a tfbraid from before the mark: an address that such a run
+    settled can be IN_DOUBT again after a retry that died, until the
+    transaction is released.
+- *A journal without `journal_begun`* is from before that event, and nothing
+  tells its attempts apart. All of it is read as the journal of one attempt,
+  as before.
+
 **A creation without a recorded end** may have left an object, and nothing
-knows its ID. The state decides first, as for a creation without an event
+knows its ID: one that the last attempt began, or one that an attempt before
+it left open ("The last attempt"). The state decides first, as for a
+creation without an event
 (below): an object at an address where the state had none before the
 transaction is the one that was created, and nothing is looked for. Otherwise
 recover looks for it if the rule of the type has both a
@@ -2597,7 +3107,25 @@ These stay IN_DOUBT:
 - A creation that was reported as failed, unless the state has its object:
   marked, as the apply pushed it, or put there since. Such an object can be
   incomplete. The engine marks it for replacement in its own state, and an
-  import by recover would bring it back without the mark.
+  import by recover would bring it back without the mark. The marked object
+  counts only if it is another one than the attempt found at the address
+  ("The digest of the attempt", below). A retry that replaces the marked
+  object of an earlier attempt, fails its own creation, and dies before it
+  pushes leaves the state with the object that it found. Its mark is of the
+  earlier creation; what the creation of the retry left was in the state of
+  the process that died. One thing stands in for another object: the record
+  of the attempt itself. An attempt records how its writes went when its
+  engine has ended and its state is pushed, from the state of the engine;
+  what it planned had no outcome before, and a creation that failed in an
+  engine that did not end by itself gets `in_doubt` there, by whatever shows
+  that it did not ("An engine that ends without an end", above). So a row
+  `failed` with the after-digest that the state has says that the state has
+  what the creation left, also where that is the object that the attempt
+  found: the creation failed and made nothing. Up to v0.2.5 recover took any
+  marked object for what the failed creation left, and reported nothing in
+  doubt there, while the same death beside an object without a mark, or with
+  no event stored, was IN_DOUBT. A transaction without rows in `tx_writes` has
+  no digest to compare with, and the mark decides alone, as it did.
 - An end in the journal that tells no ID, for an object that is then not
   found. The journal says that it exists, so recover is looking in the wrong
   place, such as another account or region.
@@ -2627,18 +3155,8 @@ recover does not take it for "not begun".
   last attempt has neither a start nor an end of a create at the address. The
   error of a create without its start does not count as one: it can leave an
   object, as any create that failed.
-- *The last attempt.* The journal of a retried transaction has the events of
-  every attempt. The last `journal_begun` in it is of the last attempt that
-  can have changed anything, because no attempt starts its engine without
-  that event, and what follows it is the journal of that attempt. That
-  journal is known to be complete if a `journal_complete` with the same epoch
-  follows. The mark of an earlier attempt comes before the event and does not
-  count for the retry, whatever the retry got into the journal, nothing
-  included. A process that lost the transaction and still writes its mark
-  later names its own epoch, which is not the one of the last attempt. If
-  such a process opens its journal late, after the retry did, the last
-  `journal_begun` names an attempt that applied nothing and has no mark: the
-  journal then counts as not complete, which is the safe side.
+- *The last attempt,* and whether its journal is known to be complete: as
+  above, "The last attempt".
 - *Known to be complete:* a creation without an event was not begun. It is
   left to the retry, as before, and recover does not look for it.
 - *Not known to be complete:* the creation may have begun. Recover treats it
@@ -2664,20 +3182,62 @@ recover does not take it for "not begun".
   the old entry until something is committed. That entry settles nothing:
   reading again finds the object gone, takes it out, and the creation that
   the retry began is in doubt. An object that is still there was put there
-  by an attempt, by recover, or by a person. One case is left
-  out, on the safe side. A retry that finds the object in the state plans the
-  address as an update, and the row says so from then on. If that retry dies
-  as well, the start that the first attempt left in the journal still reads
-  as a creation without an end, the row is no creation any more, and the
-  address is IN_DOUBT again until the transaction is released. Not built:
-  taking the creations that are open from the journal of the last attempt
-  only.
+  by an attempt, by recover, or by a person. A retry that finds the object
+  in the state plans the address as an update, and the row says so from then
+  on. If that retry dies as well, the start that the first attempt left in
+  the journal is not read again: recover has settled it ("The last
+  attempt"), and an update is read again like any other.
+
+  A second condition for a retry: the object must not be the entry that the
+  retry itself found. A retry plans a creation where its own reading finds
+  no object. If the state had an entry there, the retry had read that object
+  and was told that there is none, and its journal says both: the digest of
+  the entry, and that a creation was planned (`write_planned`). If recover
+  then reads the object after all, because the cloud answered late, the
+  error was passing, or the credentials differ, the state has an object
+  where it had none before the transaction, and that object exists. But it
+  is the one from before the retry, and says nothing about the creation that
+  the retry began. So a creation of a retry that found an entry is settled
+  only by another object than that entry, as a replacement is. One that
+  found nothing is settled by any object. One at an address that the retry
+  did not plan is settled by any object as well: the doubt is older than
+  the retry, which did nothing there. And where the journal of the retry
+  does not say what the retry found, because a tfbraid up to v0.2.5 made
+  the retry or its list does not count, the state settles no creation of
+  the retried transaction: it stays IN_DOUBT, and the release is the way
+  on, as the report says for every creation in doubt. Up to v0.2.5 any
+  object that still existed settled it.
+
+  What this cannot do, here and for a creation that failed beside a marked
+  object ("A creation without a recorded end"): learn that no second object
+  exists. A person who looks and finds none, or deletes the one that is
+  there, leaves the state as it is, and a state that is as it was shows
+  nothing. Recover lists the address again on every run, and
+  `recover -release` is the way to say "I looked": the report says so. Not
+  built: a way to tell recover that for one address, short of releasing the
+  transaction.
 
   At an address at which the state had an object before, an object in the
   state says nothing by itself. For a replacement, recover compares what the
-  state has with the
-  digest from before the transaction, which the row of `tx_writes` keeps
-  (13.3). This holds for every replacement whose creation the journal leaves
+  state has with the digest of what it had when the attempt that died began.
+  For a first attempt that is the digest from before the transaction, which
+  the row of `tx_writes` keeps (13.3); for a retry it is the digest that the
+  journal of the retry keeps ("The digest of the attempt", below). For the
+  replacement of an object that the plan of the attempt moved to the address
+  ("Moves", above), neither is of that address: the state had nothing there,
+  the row says so, and "nothing before" is what makes it such a replacement.
+  What the attempt found is the object from the other address, and the
+  journal of the attempt has its digest without the key of its instance
+  (13.3), for a first attempt as for a retry. The state is compared with
+  that digest, by the address and without the key: the object that was
+  moved, under its new address, is "the content from before" whoever put it
+  there, the engine of an apply that ended before it replaced anything, or a
+  person with `terraform state mv`; and only another object is "another
+  content". While the state has the object under the old address there is
+  nothing to compare: the new address is empty. Where the journal has no
+  such digest, because a tfbraid up to v0.2.5 wrote it, the state settles no
+  replacement at such an address, as for a retry without a digest. This
+  holds for every replacement whose creation the journal leaves
   open: without an event in a journal that is not known to be complete, with
   a start and no end, and with an end that tells no ID.
   - *Another content than before:* the state has the new object. Nobody
@@ -2687,7 +3247,8 @@ recover does not take it for "not begun".
     the place of the old one (`terraform state rm`, then `terraform import`).
     Reconciliation leaves such an address alone (13.9). Nothing is in doubt
     then, and the object counts as the create of the replacement (13.3).
-  - *The content from before:* the state still has the old object. Whether
+  - *The content from before:* the state still has the object that the
+    attempt found. Whether
     a new one exists beside it, as it can with `create_before_destroy`, or
     in its place while the state does not know that the old one is gone,
     nobody knows. It stays IN_DOUBT, by the rules above, and the report says
@@ -2710,18 +3271,33 @@ recover does not take it for "not begun".
     record leaves no trace of having written. So at an address that recover
     leaves in doubt, of whatever kind, the state keeps what it has as long as
     reading again finds that the object still exists, and the after-digest in
-    the log is the one of what the state has. What was read is committed by
-    the run that settles the doubt. An object that reading again found gone
+    the log is the one of what the state has. For an object that the change
+    moves, the state has it under the address that it is to leave: nothing
+    is written there or at the new address, and the after-digest of the row,
+    which is by the new address, is that of nothing. What was read is
+    committed by the run that settles the doubt. An object that reading again found gone
     is taken out of the state as before. A row that an earlier tfbraid
     recorded as `in_doubt` after it had committed what it read is not taken
     for news either: the state then has the after-digest of that row.
-  - *Only a first attempt.* The before-digest of a retried transaction is
-    from before its first attempt (13.3), and the state has what the
-    attempts before the last one left, such as the marked object of a
-    creation that failed, which the retry replaces. Nothing in the log says
-    what the state had when the last attempt began. So for a transaction
-    that was retried, the state settles no replacement: it stays IN_DOUBT
-    whatever the state has, and `recover -release` is the way on. Whether
+  - *The digest of the attempt.* The before-digest in the row of a retried
+    transaction is from before its first attempt (13.3), and the state has
+    what the attempts before the last one left, such as the marked object of
+    a creation that failed, which the retry replaces. Another content than
+    that digest says nothing about the retry. So a retry is compared with
+    its own digest: the one that its journal keeps for the address
+    (`write_planned`, "The last attempt"), which is of the state as the
+    retry found it. Nobody but the retry itself, recover, and a person
+    writes the address from then on, as for a first attempt, so another
+    content than that is taken for the new object, and the same content for
+    the object that the retry found. Where the journal has no such digest,
+    the state settles no replacement of a retried transaction: it stays
+    IN_DOUBT whatever the state has, and `recover -release` is the way on.
+    That is the case for a retry by a tfbraid from before the event, for an
+    address that the last attempt did not plan, and where the list of the
+    last attempt does not count. The same digest says of a creation that
+    failed whether a marked object in the state is its own ("A creation
+    without a recorded end", above), and of a creation of a retry whether an
+    object in the state is the entry that the retry found (above). Whether
     an attempt continued an earlier one is in the registry (13.2).
 
   A journal that is known to be complete and has no event of a replacement
@@ -2735,7 +3311,10 @@ recover does not take it for "not begun".
   records an address without a start as `in_doubt`. A row that it recorded as
   `not_started` was not begun.
   A row recorded as `applied` or `failed` is settled if the state has at the
-  address what the row says was left there (the after-digest). If it has not,
+  address what the row says was left there (the after-digest). An apply
+  records neither for an address at which it committed nothing because its
+  engine did not say what was left there; that write is `in_doubt` ("An
+  engine that ends without an end"). If it has not,
   as after a push that the backend refused, the object exists, or may exist,
   without the state knowing it: `applied` counts as an end of the create that
   tells no ID, and `failed` as a create that failed, each handled as below.
@@ -2744,6 +3323,20 @@ recover does not take it for "not begun".
   the retry. A row recorded as `in_doubt` stays in doubt until its object is
   found or is in the state. What an earlier run of recover recorded is read
   in the same way: it was recorded by these rules.
+
+  One kind of row is read otherwise: `applied` or `failed` at an address that
+  the last attempt did not plan, which its journal says ("The last attempt").
+  The last attempt recorded nothing there and did nothing there. The row is
+  as an earlier attempt or a run of recover left it, and the transaction was
+  PARTIAL in between, so the state had what the row says. If the state has
+  not what the row says now, the object was deleted outside since, or the
+  state was written by hand. Nothing is in doubt because of the attempt that
+  died: recover takes an object that is gone out of the state, the plan of
+  the change says that it is to be created, and the outcome of the row
+  stays, with the digest of what the state has now. A row recorded as
+  `in_doubt` is not read this way: nobody has looked. Nor is any row where
+  the journal of the last attempt has no list: the attempt may have planned
+  the address, recorded the creation, and lost its state.
 - *The price.* A process that is killed while its engine runs leaves a
   journal without the mark. Every creation that it planned and that has no
   event by then is looked for, or, for a type without a natural key and an
@@ -2818,16 +3411,45 @@ What this relies on, and where it ends:
   delete without an event is not in doubt in any case: the object is in the
   state and is read again.
 - `journal_begun` is one more write that must succeed before an apply
-  starts. A coordinator that takes the reservation and the list of writes
-  and then not this event stops the apply, with nothing done.
+  starts, and so is each `write_planned` after it: as many as the plan has
+  addresses, one after the other. A coordinator that takes the reservation
+  and the list of writes and then not these events stops the apply, with
+  nothing done.
 - Every process that applies in a scope must write these events. A tfbraid
   from before them opens no journal for its attempt. If it retries a
   transaction whose earlier attempt, by a newer tfbraid, left a complete
   journal, and dies while its engine runs, the journal still reads as
   complete, and what the retry created without an event is taken for not
-  begun, as it was before the events existed. Nothing refuses such a
-  process: the events need no new schema version. So the jobs of a scope
-  are upgraded together.
+  begun, as it was before the events existed. The list of that earlier
+  attempt reads as the list of the retry in the same way, and an address
+  that only the retry planned as one that the last attempt did not plan.
+  Nothing refuses such a process: the events need no new schema version. So
+  the jobs of a scope are upgraded together. A tfbraid that writes
+  `journal_begun` and no `write_planned`, which is v0.2.2 to v0.2.5, does
+  no such harm: its attempt has no list, and nothing is concluded from one.
+- A transaction is PARTIAL only after its engine ended and its state was
+  committed, or after recover left nothing in doubt ("The last attempt").
+  That is believed of every tfbraid that wrote the journal, and it was not
+  true of one up to v0.2.5 whose engine was killed while its own process
+  lived: that apply committed the state that the engine left, recorded a
+  creation that had begun as `in_doubt` (13.3), and called the transaction
+  PARTIAL. No run of recover looked for the object, and the retry planned
+  the creation again. An apply now ends like a crash there ("An engine that
+  ends without an end"). For a journal of the older kind, recover keeps the
+  start of such a creation open if a later attempt dies, which is all that
+  it can do: the retry did not ask it.
+- An object of an earlier attempt that reading again does not find is taken
+  for deleted, as every object is that the state has and the provider does
+  not find. With other credentials or another region than the apply had,
+  recover is told that it is gone, takes it out of the state, and the retry
+  creates it again; the natural key is what stops a second one. The same
+  holds for an object that the transaction was to update, and for a retry
+  that plans without any recover.
+- The digest of a retry is of the state as the retry found it, and what was
+  said above of a refresh from outside holds for it as for a first attempt:
+  the object that the retry found, read again outside tfbraid and written
+  while the transaction is QUARANTINED, has another content, and recover
+  takes it for the new object. A digest of content cannot close that.
 - The template is believed, too. For an object whose creation ended, recover
   does not compare what the template finds with the ID in the journal: a
   wrong template that finds another object puts that one into the state.
@@ -2938,10 +3560,14 @@ doubt, and then releases; `recover -show` only reads.
 | Crash during apply | lease expiry | QUARANTINED; `recover` reads the written instances again, imports what was created, commits, then records how each write went |
 | Create started, no result journalled | `recover` | Settled if the state has an object where it had none before the transaction. Otherwise looked for by the import ID of its type, if the type has a natural key too: imported if it exists, left to a retry if it does not. Without a certain answer IN_DOUBT, and a human decides. Never re-create blindly |
 | Create planned, no event journalled | `recover` | Not begun if the journal of the attempt has `journal_complete`. Otherwise, as after a kill while the engine ran or an event that the log refused: handled like a create that started, so looked for or IN_DOUBT. A create that the apply itself recorded as `applied` and that the state lacks: the same |
-| Replacement, no end of its creation journalled | `recover` | IN_DOUBT while the state has the object from before the transaction, or none and no natural key to look by; recover writes nothing at the address meanwhile. Settled when the state has another object there than before, for a first attempt. A retried transaction: IN_DOUBT until it is released |
+| Replacement, no end of its creation journalled | `recover` | IN_DOUBT while the state has the object that the attempt found when it began, or none and no natural key to look by; recover writes nothing at the address meanwhile. Settled when the state has another object there than then: for a first attempt than before the transaction, for a retry than the digest in its journal says. A retry whose journal has no such digest: IN_DOUBT until it is released |
+| A retry dies, and an earlier attempt left a creation open | `recover` | Not in doubt again if a run of recover settled it since (`journal_settled`), or a later attempt created there and recorded the ID. Open still otherwise, as after an engine that was killed while its process lived |
+| A retry dies in a creation, and the state has what the retry found there | `recover` | IN_DOUBT: the entry of an object that the retry had read as gone, or the marked object of an earlier attempt beside a creation of the retry that failed, says nothing about what the retry made. Settled by another object than that |
+| A retry dies, and an object of an earlier attempt is gone | `recover` | Not in doubt if the retry did not plan the address, which its journal says, or planned the creation anew and its complete journal has no event of it: the entry goes out of the state, and the plan says what is left. IN_DOUBT if the retry planned the creation and may have begun it, and if its journal does not say what it planned |
 | `journal_begun` not stored | the apply | nothing is applied; the reservation is given up |
 | `approval_checked` not stored | the apply | nothing is applied; the reservation is given up |
 | Provider error | exit status | PARTIAL; retry, which keeps what the first attempt wrote, or roll back |
+| Engine killed, or its output cut, and the process of the apply lives | a change without an end, a creation that the state of the engine lacks, or the cut | QUARANTINED at once, IN_DOUBT with `recover` as the next action; nothing is committed where the state of the engine does not say what a creation left; `recover` as after a crash |
 | Outside write in range | commit check | FOREIGN_WRITE, quarantined |
 | Coordinator unreachable | any call | before apply: stop. During: finish the apply, retry the log, quarantine if it stays down |
 | State backend unreachable at commit | push error | STATE_NOT_COMMITTED: stays APPLIED and reserved, or APPLYING if the apply failed as well. Without a place for it, no copy of the private state is kept (13.10), and when the lease has run out, `recover` brings the state up to date as after a crash. With `-keep-state` or `keep_state`, the private state is kept there, and `recover -state` commits what the apply wrote from it |
@@ -2979,7 +3605,9 @@ transaction depends on X if a claim of its footprint conflicts with a write of
 a recorded address of X, with the changed paths that X recorded: any write
 there, a read of the instance, a read of an attribute that X changed, a claim
 on a module or block that holds the address, or the whole state. Writes of X
-that never started do not count. Not counted either:
+that never started do not count, unless the row says that an object is at
+the address now and none was before X: X moved it there, or created it in an
+earlier attempt (13.3). Not counted either:
 - a transaction that is ABORTED: it did nothing;
 - a repair of the state by reconciliation (13.9): it changes no resource, and
   writes to the state what a real object has become. What an outside change
@@ -3068,13 +3696,13 @@ has a process: X is at rest, and a retry of X would have to reserve against
 the rollback, which holds all that X holds. Releasing X first would leave what
 it wrote unprotected if the rollback then did not start.
 
-**After the apply.** For each recorded address of X whose write started, the
-digest of what the state of the rollback has there is compared with X's
-before-digest (13.3). Where they differ, the report has the note
-`NOT_RESTORED` with the addresses; the rollback is done all the same. That is
-the case for an object that was created again, which has a new ID, and for an
-address that the configuration of the base branch keeps. Nothing is compared
-while the rollback is PARTIAL or not committed.
+**After the apply.** For each recorded address of X whose write started, or at
+which X left an object without it (13.3), the digest of what the state of the
+rollback has there is compared with X's before-digest. Where they differ, the
+report has the note `NOT_RESTORED` with the addresses; the rollback is done
+all the same. That is the case for an object that was created again, which has
+a new ID, and for an address that the configuration of the base branch keeps.
+Nothing is compared while the rollback is PARTIAL or not committed.
 
 **A rollback that failed part way** is PARTIAL and holds its footprint.
 Running the rollback of X again goes on with the same transaction, as an apply
@@ -3110,6 +3738,39 @@ trigger, or a delete beside a `removed` block with a provisioner (13.4): what
 the program did is in no state, so the write is irreversible whatever the rule
 of its type says.
 
+A write to an object that a `moved` block brought to its address (13.1) is
+lossy where its action alone would make it reversible. The rollback applies
+the configuration without the change, and that configuration need not have a
+block that moves the object back: the engine then destroys the object under
+the new address and creates another under the old one. A move that the engine
+makes by itself, between a resource without `count` and its first instance,
+goes back by itself when the configuration does, and changes no class; the
+rollback of such a change holds the whole state, as the change did, and
+commits both addresses (13.7). A module call that gets or loses `count` is
+not among them: OpenTofu from 1.11 on moves its resources by itself, and
+back, while Terraform and OpenTofu 1.6 destroy and create (13.1). The record
+of a write does not know which engine will undo it, so a write to an object
+that moved between `module.m` and `module.m[0]` is lossy with every engine,
+and with OpenTofu the rollback asks for a loss that it then does not cause.
+
+The class of such a write does not depend on how far the change got. If the
+engine moved the object and did not begin to change it, the row is
+`not_started`, and the object is under the new address all the same: the
+rollback counts the row, because the state has an object there and had none
+before the transaction (13.3), and asks for the loss. And a retry that then
+changes the object keeps the class, although its own plan finds the object
+in place. Without the two, the rollback of a change that was applied in two
+attempts, or of one that recover committed the move of, destroyed the object
+with no loss accepted. Two limits follow from what the log records
+(13.3). The comparison of step 5 is by address, and the old address has no
+row: for a write that was moved, it says that the new address is empty again
+and nothing about what came back under the old one. And a move that changes
+nothing else has no row. A transaction that only moved is refused for want of
+a record. One that moved an object by a block, left it as it was, and wrote
+something else is rolled back by its other writes, with a plan that destroys
+the moved object and creates it again: the plan of the rollback shows both
+before anything is applied, and nothing else warns.
+
 The class is shown before the apply, when it can still change the decision: as
 `rollback_class` of each write in the report and in the column "Rollback" of
 the plan comment. The apply stores it in `tx_writes` (13.3). Like every rule,
@@ -3119,11 +3780,12 @@ says what the plan does, and a rule that changes on the base branch between
 approval and apply changes what is recorded, not what is applied.
 
 A rollback decides by the class that the log recorded for each write of X that
-started. `irreversible` is refused always: no option stands for consent to
-something that cannot be given back. `lossy` needs `--accept-loss <address>`
-for each address, and a class that this version does not know counts as lossy.
-An accepted address that is no lossy write of X is an error, so that a slip of
-the pen does not pass for consent.
+started, and for each address at which X left an object without the write
+having started (above). `irreversible` is refused always: no option stands for
+consent to something that cannot be given back. `lossy` needs `--accept-loss
+<address>` for each address, and a class that this version does not know
+counts as lossy. An accepted address that is no lossy write of X is an error,
+so that a slip of the pen does not pass for consent.
 
 ### 13.9 Reconciliation and measurement
 
@@ -3203,6 +3865,16 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    - If the reservation is refused for some addresses, because a transaction
      came in between or a waiting one may not be overtaken (13.2), those are
      `NOT_SETTLED`, and the rest is repaired.
+   - The base branch can move an object that the state still has under its
+     old address (13.1): its change was merged and not applied, or an apply
+     by tfbraid up to v0.2.5 left it so. The plan names such an object by
+     its new address. The repair then reserves, reads, and commits both
+     addresses: the engine reads a moved object only if it is told both, and
+     writes it under the new one. Committed there alone, the object would be
+     in the state twice. If one of the two addresses is refused, the object is
+     left alone. An object that is not moved cannot be read alone while a move
+     is pending, whatever its address: the engine refuses, and the run ends
+     with its error until an apply has moved the object.
    - If the push fails, the run ends with an error and its transaction is
      released by way of PARTIAL: nothing was changed. A run that is killed while
      it pushes leaves its transaction APPLYING and then QUARANTINED;
@@ -3470,7 +4142,7 @@ Limits of the rates:
 | Secrets in log or reports | No attribute values stored; paths and keyed digests only. What an engine printed is in no report, neither in a message of a finding nor in `error` nor in the comment: an engine prints the output of a provisioner that failed, with whatever it was given, and a comment on a pull request is masked by nobody. A finding says that the apply, the rollback, or a plan of recover failed and at which addresses the engine reported it, and the text of the engine goes to standard error, where the job log is; of an error that ends a command, the report has the command of the engine and how it ended. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. A private workspace that cannot be deleted is a warning that names it. A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
 | Secrets in a state that is kept when the shared state cannot be written (13.7) | By default no copy is made. One is made only in a directory that the user names, with `-keep-state` or `keep_state`: the place is the user's choice. The file is the whole private state, not encrypted, mode 0600, in a directory made with mode 0700 if it is missing; an encrypted volume is the way to protect it. tfbraid does not encrypt it and uploads it nowhere. `recover -state` removes it when the transaction has ended; a file that is not used that way stays until the user deletes it. The log has keyed digests of it, never its path or content. A place in the work tree, as a relative path is one, must not be reached through a link of the checkout: `apply` and `rollback` refuse it before they plan, and the file is written through a handle that stays in the work tree (13.7). Left: a directory outside the work tree is taken as the user named it |
-| Prompt injection through reports | Agents branch on `code`. Names from the PR (addresses with their instance keys, files, pull requests, actors) and the IDs of objects appear only in data fields, never in a message, and in a `command` only as one argument of an argv; a message is tfbraid's own wording with IDs of transactions and commits. Where recover gives a reason for each address in doubt, the reasons are numbered in the order of the addresses. In the comment every such name is a code span without a backtick in it, and the text of an error is a code block whose fence is longer than any run of backticks in the text: neither can be ended from inside, so nothing of it is markup, a mention, or an image. Left: `reason` of a footprint key and `error` are prose for people that can hold such names, in the JSON only and in the code block |
+| Prompt injection through reports | Agents branch on `code`. Names from the PR (addresses with their instance keys, files, pull requests, actors) and the IDs of objects appear only in data fields, never in a message, and in a `command` only as one argument of an argv; a message is tfbraid's own wording with IDs of transactions and commits. Where recover gives a reason for each address in doubt, the reasons are numbered in the order of the addresses. In the comment every such name is a code span without a backtick in it, and the text of an error is a code block whose fence is longer than any run of backticks in the text: neither can be ended from inside, so nothing of it is markup, a mention, or an image. Left: `reason` of a footprint key and `error` are prose for people that can hold such names. `error` is in the JSON and in the code block. A reason is in the JSON, and the comment has one of them: for a plan that writes no resource and holds the whole state, the reason of `*`, which for a plan that moves objects names the first of them with both of its addresses (13.1), as one code span like every name |
 | The code of a change takes what its job holds: the token of the GitHub Action, credentials, the files of the runner | The model: a job that runs the code of a change is given as little as it can be, and the job that speaks for the workflow runs none of that code. The action has no token unless the user gives one (the input is empty by default), so a job that plans or applies with it holds no token that can write to a pull request; the one use of the token of the job by the action itself is to read the attestation of a release while it installs, before any code of a change runs. Such a job is given `contents: read`, a role that can only read for a plan, and for an apply the credentials that the approved commit is meant to run with. The comment is written by a job that checks nothing out and runs neither an engine nor tfbraid (`command: comment`, below). A token that the user does give to plan, apply, or land is the less safe convenience, for repositories where only trusted people can open pull requests: the script of the action takes it out of its environment and gives it to the calls of `gh` alone, so tfbraid, the engine, and the code of a change do not inherit it, and the step is given it only when a comment is asked for; that stops inheritance and nothing more, since a process of the same user can read what the script was started with (`/proc/<pid>/environ`), and code of the change can write `$GITHUB_ENV` and `$GITHUB_PATH` or leave a process behind for a later step. A variable that the job itself sets stays, since a provider may need it. Left: whatever the job of a plan or an apply does hold, the code of the change can take, the cloud credentials above all. Not built: running the engine as another user, or in a sandbox of its own, so that the code of a change could not reach the processes and files of the job |
 | A pull request changes the workflow that handles it; someone who may push a branch runs a workflow of their own | Not closable by tfbraid: these are properties of GitHub Actions, and the measures are settings outside of the repository's files, which docs/usage.md names ("Whom a workflow can trust"). On `pull_request`, for a branch of the same repository, the workflow file is the one of the pull request, with the permissions that it asks for. So (1) the workflow of a plan is taken as untrusted as a whole and may hold nothing beyond reading: `contents: read` and a role that can only read. (2) A cloud role that can write the state, the coordinator, or resources never trusts the subject of pull requests, which any workflow of any pull request presents, nor a pattern over branches; it trusts exactly the subject of an environment whose rules admit only the default branch, and for applies require reviewers. Landing and reconciling write as well, and run on a push to the default branch or a schedule, through such an environment; not on an event of the pull request. (3) The comment of a plan is posted by a workflow on `workflow_run`, which runs the file of the default branch, takes the commit from its event and the files of the plan as an artifact, as text. (4) The default branch is protected, since its workflow files and its code are what (2) and (3) run. Left: anyone who may push a branch can run a workflow with the token of the repository and post a comment that looks like tfbraid's, first paragraph included; the comment is sound against the code of a change and against pull requests from forks, not against someone who can change workflow files. What decides an apply is therefore not the comment but the reviewers of the environment and the trust of the role. The example workflows were written and not run on GitHub |
 | What a job reports about a pull request whose code it ran | A plan is made by running code of the change: its providers, its `external` programs, its modules. Such code, or a process that it leaves behind, can rewrite the report and the comment file after tfbraid wrote them. So the job that speaks for the workflow runs none of that code: `command: comment` of the action takes the two files as text, never runs or sources them and passes nothing of them to a shell or to a command of the runner, reads each up to a bound, and refuses a path with a symbolic link in it, as the file or as a directory on the way, so that a link in what was downloaded cannot make it post a file of the runner. It takes the commit from the workflow (the event of the run of the plan, or the input of an apply), never from the files. It posts only a report of tfbraid for the command that the workflow names whose `head_sha` is exactly that commit, and fails, with both commits in its log, otherwise; a report without a commit is posted with a note that it names none. It writes the first paragraph of the comment itself: the commit, that everything below the line comes from a job that ran the code of that commit, and what to read before approving. The paragraph comes first, has no bracket or HTML that later text could give a meaning to, and a rule that the job writes ends it, so the files can neither remove nor alter it. Its outputs `digest` and `commit` come from a report that passed the check, and its output `report` is the report as it read it, written out again: a file that gives a key twice reads differently in another reader, and no later step is to see another commit than the one that was compared. Only a comment that the token of the job wrote is replaced (`comment-author`, by default `github-actions[bot]`): the marker of a comment is predictable, and in a comment of anyone else the paragraph of the workflow would stand where its author can edit it; the script that comments from the job of a plan follows the same rule. What remains is the approver's reading of the commit: the content of the comment below the line, a second paragraph that imitates the first included, and a provider of the change that lies in its plan, are only as true as the code of that commit lets them be. So whoever approves reads the commit that the first paragraph names, and above all whether the change adds or alters anything that runs at plan time: an `external` data source, a provider, a module. What holds without that: the digest and the commit bind what is applied to what tfbraid plans for that commit in the job of the apply, and a forged digest or commit in a comment makes that apply answer PLAN_CHANGED or apply exactly what the named commit plans to. Where one job plans and comments with a token of its own, the whole comment is from the job that ran the code; the action then reads both files once, right after tfbraid ends, which narrows the moment and does not remove it |
@@ -3612,9 +4284,9 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
   - *The journal* in its order (13.3): every event with its number in the
     store, time, type, address, action, and the key and the value of the ID,
     as they are stored. No type is special: `journal_begun`,
-    `journal_complete`, `state_base`, `state_kept`, and a type that this
-    version does not know, as a newer one may write it, are printed like the
-    events of an action. For `approval_checked` the value is printed as it is
+    `journal_complete`, `write_planned`, `journal_settled`, `state_base`,
+    `state_kept`, and a type that this version does not know, as a newer one
+    may write it, are printed like the events of an action. For `approval_checked` the value is printed as it is
     and once more decoded: digest or `-auto-approve`, attempt, base, head,
     tree, plan digest, and the keyed digest of what init fetched. A value
     there that is not the JSON of tfbraid is printed as it is and not decoded.

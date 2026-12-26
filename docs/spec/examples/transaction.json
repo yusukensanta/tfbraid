@@ -73,7 +73,9 @@
           "at": "2026-12-24T03:00:02Z",
           "type": "write_planned",
           "address": "aws_instance.web[\"a\"]",
-          "action": "update"
+          "action": "update",
+          "id_key": "before@1",
+          "id_value": "hmac-sha256:1111111111111111111111111111111111111111111111111111111111111111"
         },
         {
           "n": 4,

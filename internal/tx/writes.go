@@ -3,12 +3,14 @@ package tx
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"strings"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/state"
 	"github.com/yusukensanta/tfbraid/internal/verify"
@@ -25,6 +27,15 @@ import (
 // that this plan no longer changes keeps its whole record. What an earlier
 // attempt says about an address that is planned again is dropped, since this
 // attempt is about to change it. The policy gives the rollback classes.
+//
+// One thing of an earlier attempt stays: its rollback class, where it is the
+// stricter one and that attempt did not leave the address alone (untouched).
+// The class says what undoing the transaction costs at
+// the address, and that is the cost of undoing everything that it did there.
+// An attempt that moved an object to the address with a moved block is the
+// case: the retry finds the object there and plans a plain change of it,
+// which can be undone, while the rollback still destroys the object there and
+// creates another under the old address (DESIGN.md 13.8).
 func planned(policy *verify.Policy, earlier []coord.Write, writes []discover.Write, before map[string]string) []coord.Write {
 	var out []coord.Write
 	for _, w := range writes {
@@ -40,6 +51,9 @@ func planned(policy *verify.Policy, earlier []coord.Write, writes []discover.Wri
 		}
 		if i := slices.IndexFunc(earlier, func(e coord.Write) bool { return e.Address == w.Address }); i >= 0 {
 			r.BeforeDigest = earlier[i].BeforeDigest
+			if !untouched(earlier[i]) {
+				r.RollbackClass = stricter(earlier[i].RollbackClass, r.RollbackClass)
+			}
 		}
 		out = append(out, r)
 	}
@@ -50,6 +64,26 @@ func planned(policy *verify.Policy, earlier []coord.Write, writes []discover.Wri
 	}
 	slices.SortFunc(out, func(a, b coord.Write) int { return strings.Compare(a.Address, b.Address) })
 	return out
+}
+
+// stricter returns the one of two rollback classes that asks for more:
+// irreversible before any class that is a loss, and that before reversible.
+// A class that this version does not know is a loss (lossOf). Of two that
+// ask for the same, it is the later one.
+func stricter(earlier, later string) string {
+	rank := func(class string) int {
+		switch verify.Class(class) {
+		case verify.Irreversible:
+			return 2
+		case verify.Reversible:
+			return 0
+		}
+		return 1
+	}
+	if rank(earlier) > rank(later) {
+		return earlier
+	}
+	return later
 }
 
 // progress is what the events of an apply say about one address.
@@ -144,7 +178,11 @@ func outcome(action string, p progress, left rest, changed bool) string {
 // The journal can lack events, and what an earlier record says of an address
 // is then more than the journal knows. So an outcome that is on record as
 // "applied", "failed", or "in_doubt" is never replaced by "not_started",
-// except where recover looked and found that there is no object. The state
+// except where recover looked and found that there is no object. Nor is a
+// creation that is on record as "in_doubt" replaced by "failed" where nothing
+// looked and the journal does not have the end of the creation with its ID:
+// only the object ends that doubt, found or named. An update or a delete in
+// doubt is read again, and "failed" is then what was read. The state
 // can know more than the journal, too: an object at an address where there
 // was none before the transaction is a create that ended, whether the
 // journal has its end or not.
@@ -164,6 +202,7 @@ func recovered(records []coord.Write, events []coord.Event, after map[string]str
 		}
 		seen[address] = p
 	}
+	said := journal(events)
 	out := slices.Clone(records)
 	for i, r := range out {
 		p := seen[r.Address]
@@ -172,9 +211,18 @@ func recovered(records []coord.Write, events []coord.Event, after map[string]str
 		}
 		out[i].AfterDigest = after[r.Address]
 		out[i].Outcome = outcome(r.Action, p, left[r.Address], after[r.Address] != r.BeforeDigest)
-		if _, looked := found[r.Address]; out[i].Outcome == "not_started" && !looked &&
-			slices.Contains([]string{"applied", "failed", "in_doubt"}, r.Outcome) {
+		_, looked := found[r.Address]
+		if out[i].Outcome == "not_started" && !looked && slices.Contains([]string{"applied", "failed", "in_doubt"}, r.Outcome) {
 			out[i].Outcome = r.Outcome
+		}
+		creates, ended := r.Action == "create" || r.Action == "replace", said[r.Address].created && !said[r.Address].doubt
+		if out[i].Outcome == "failed" && r.Outcome == "in_doubt" && creates && !looked && !ended {
+			// "failed" says that the state has what happened. For a creation
+			// that is on record as in doubt it has not, unless the journal
+			// has its end with the ID of the object: the object may exist,
+			// and nothing has looked. That is the case with the state that
+			// the apply kept, which has what the engine knew and no more.
+			out[i].Outcome = "in_doubt"
 		}
 		if slices.Contains(doubt, r.Address) {
 			// The real object may exist without the state knowing it.
@@ -213,30 +261,190 @@ func addresses(writes []discover.Write) []string {
 // private are the digests of the same addresses in the private state as it is
 // now, before the apply. They differ from the before-digests where planning
 // read an object again (DESIGN.md 13.1 step 5), and they are what tells
-// afterwards whether the apply changed anything.
-func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string, epoch int64, p *prepared) (records []coord.Write, private map[string]string, err error) {
+// afterwards whether the apply changed anything. For an object that the plan
+// moves, they say that its new address had nothing; what the object was is
+// stored on p (movedPrivate), by the digest that it keeps under the new
+// address.
+//
+// before are the digests of the snapshot of this attempt. For a retry they
+// are not the before-digests of the records, which are from before the first
+// attempt: the journal of the attempt keeps them (attemptJournal.begin), with
+// the digests of the objects that the plan moves, which are stored on p
+// (plannedBefore).
+func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string, epoch int64, p *prepared) (records []coord.Write, private, before map[string]string, err error) {
 	earlier, err := opt.Coordinator.Writes(ctx, id)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	written := addresses(p.found.Writes)
-	before, err := state.Digests(p.snapshot, key, written)
-	if err != nil {
-		return nil, nil, err
+	// With the addresses that a move leaves: what the state had there tells
+	// what a moved object was (movedBefore). They get no record.
+	written := p.found.Touched()
+	if before, err = state.Digests(p.snapshot, key, written); err != nil {
+		return nil, nil, nil, err
 	}
 	ours, err := os.ReadFile(p.headState)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if private, err = state.Digests(ours, key, written); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	if p.movedObjects, err = movedObjects(p.snapshot, key, p.found.Moves); err != nil {
+		return nil, nil, nil, err
+	}
+	if p.movedPrivate, err = movedObjects(ours, key, p.found.Moves); err != nil {
+		return nil, nil, nil, err
 	}
 	records = planned(p.policy, earlier, p.found.Writes, before)
-	return records, private, opt.Coordinator.RecordWrites(ctx, id, epoch, records)
+	return records, private, before, opt.Coordinator.RecordWrites(ctx, id, epoch, records)
+}
+
+// creations follows the creations of an engine, and the creations of its
+// replacements, by the events that its apply saw.
+type creations struct {
+	// open began and have no end; ended have an end without an error, which
+	// tells the ID of the object if the engine knows one; failed have an
+	// error.
+	open, failed map[string]bool
+	ended        map[string]engine.ApplyEvent
+	// running are the addresses at which a change of any kind began and has
+	// no end: a creation, an update, or a delete.
+	running map[string]int
+}
+
+func (c *creations) note(e engine.ApplyEvent) {
+	if c.open == nil {
+		c.open, c.failed, c.ended, c.running = map[string]bool{}, map[string]bool{}, map[string]engine.ApplyEvent{}, map[string]int{}
+	}
+	switch e.Type {
+	case "apply_start":
+		c.running[e.Address]++
+	case "apply_complete", "apply_errored":
+		if c.running[e.Address]--; c.running[e.Address] <= 0 {
+			delete(c.running, e.Address)
+		}
+	}
+	switch {
+	case e.Action != "create":
+	case e.Type == "apply_start":
+		c.open[e.Address] = true
+		delete(c.ended, e.Address)
+		delete(c.failed, e.Address)
+	case e.Type == "apply_complete":
+		delete(c.open, e.Address)
+		c.ended[e.Address] = e
+	case e.Type == "apply_errored":
+		delete(c.open, e.Address)
+		c.failed[e.Address] = true
+	}
+}
+
+// unknownTo returns the addresses at which the state of an engine that ended
+// with applyErr does not say what its creations left (DESIGN.md 13.7, "An
+// engine that ends without an end"). ours is that state, and before has the
+// digests of what it had at each address before the apply.
+//
+//   - A creation that began and has no end. The engine was killed in it, and
+//     its state has nothing there, or the object that was to be replaced, set
+//     aside for a new one that it does not have.
+//   - A creation that ended, and whose object the state does not have. An
+//     engine writes its state to disk now and then and when it ends; one that
+//     is killed leaves the file as it last wrote it, which can be from before
+//     an object that it had reported as created. The state has the object if
+//     the attribute that the engine named it by has the value that the engine
+//     told. Where the engine told none, or the state does not have that
+//     attribute as a string of its own, as for a name in the tags, an object
+//     at an address that had none before is the new one, and one at an
+//     address that had an object before says nothing: that counts as not
+//     having it, which is the safe side and leaves the apply to recover.
+//   - A creation that failed, if the engine did not end by itself (stopped).
+//     An error is an end, and the state of an engine that ended by itself has
+//     what the creation left: nothing, or an object that is marked. One that
+//     was stopped can have a file from before that. For a retry that replaces
+//     the marked object of an earlier attempt, the file then still has that
+//     object, marked, and recover would take it for what this creation left
+//     (ownMark), with the new object in no state.
+//
+// An engine that ended without an error has written everything, and so has
+// one that failed by itself: the first list is empty then, and the second
+// has at most a replacement that the engine did not name, at an address
+// where one object says nothing (above).
+//
+// At these addresses the apply commits nothing, and records the write as in
+// doubt, whatever events it saw. What the file has there is not what is real,
+// and for a replacement it can be another content than before the attempt
+// with no new object in it, which recover would take for the new object
+// (settledByState). The state keeps what it had, as after a process that
+// died, and recover finds each creation as it finds one of such a process: by
+// the ID in the journal, by its natural key, or not at all.
+func (c creations) unknownTo(ours []byte, before map[string]string, applyErr error) ([]string, error) {
+	if applyErr == nil {
+		return nil, nil
+	}
+	out := slices.Collect(maps.Keys(c.open))
+	in, err := state.Addresses(ours)
+	if err != nil {
+		return nil, err
+	}
+	for address, e := range c.ended {
+		id, named, err := state.Attribute(ours, address, e.IDKey)
+		if err != nil {
+			return nil, err
+		}
+		has := slices.Contains(in, address) && before[address] == ""
+		if e.IDValue != "" && named {
+			has = id == e.IDValue
+		}
+		if !has {
+			out = append(out, address)
+		}
+	}
+	if len(c.stopped(applyErr)) > 0 || len(out) > 0 {
+		out = slices.AppendSeq(out, maps.Keys(c.failed))
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// stopped says what shows that the engine of an apply that ended with
+// applyErr did not end by itself: it was killed, or what it printed was not
+// read to its end. It returns nothing for an engine that ended by itself. The
+// words are for the log of the run, and name addresses, which a report may
+// not (DESIGN.md 13.10). Every witness counts, because none is there in
+// every case:
+//
+//   - a change of any kind that began and has no end, a creation, an update,
+//     or a delete: an engine that ends by itself ends what it began;
+//   - an output that was cut, or a process that a signal ended, or an engine
+//     that failed without saying why (engine.EndedByItself). The last is the
+//     only one that shows an engine which was killed with nothing under way,
+//     after the last end that it reported, when it ran behind a wrapper or
+//     on a system that does not tell how a process ended.
+//
+// An engine that was killed after it had said why it failed, and so after it
+// had written its state, shows none of them unless its own process took the
+// signal. Its state is the one of an engine that ended.
+func (c creations) stopped(applyErr error) (why []string) {
+	if applyErr == nil {
+		return nil
+	}
+	if len(c.running) > 0 {
+		why = append(why, "it reported no end of what it began at "+strings.Join(slices.Sorted(maps.Keys(c.running)), ", "))
+	}
+	if how := engine.Stopped(applyErr); how != "" {
+		why = append(why, how)
+	}
+	return why
+}
+
+// without returns the addresses that are not among those to leave out.
+func without(addresses, out []string) []string {
+	return slices.DeleteFunc(slices.Clone(addresses), func(a string) bool { return slices.Contains(out, a) })
 }
 
 // recordOutcomes completes the records when the apply has ended, from the
-// private state and the events that were seen. The apply is done whatever
+// private state and the events that were seen, and returns the addresses of
+// this attempt whose write it records as in doubt. The apply is done whatever
 // happens here, so a failure is only a warning: the records then keep their
 // before-digests and have no outcome. That is also how it ends for a process
 // that lost the transaction: the epoch shuts it out, and recover records.
@@ -244,33 +452,61 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 // cut: the output of the engine was not read to its end, so seen may lack
 // events. An address without a start is then in doubt and not "not started":
 // it may have begun, and recover keeps what is recorded here.
-func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, epoch int64, p *prepared, records []coord.Write, private map[string]string, seen map[string]progress, succeeded, cut bool) {
+//
+// open are the addresses at which the apply committed nothing
+// (creations.unknownTo), and before has the digests of its snapshot. There
+// the state has what it had, and the record says that and no more: the write
+// is in doubt, whatever events were seen. An end that the apply saw is no
+// reason to call it applied. The state does not have the object, the journal
+// can lack the events, and recover reads "applied, and the state has what
+// the record says was left" as settled (unjournalled): the record would take
+// away a doubt that the death of the same process leaves.
+func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, epoch int64, p *prepared, records []coord.Write, private map[string]string, seen map[string]progress, succeeded, cut bool, open []string, before map[string]string) (doubt []string) {
+	written := addresses(p.found.Writes)
+	left := restUnknown
+	if succeeded {
+		left = restNone
+	}
 	err := func() error {
 		ours, err := os.ReadFile(p.headState)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		written := addresses(p.found.Writes)
 		after, err := state.Digests(ours, key, written)
 		if err != nil {
 			return err
 		}
-		left := restUnknown
-		if succeeded {
-			left = restNone
+		objects, err := state.ObjectDigests(ours, key, written)
+		if err != nil {
+			return err
 		}
 		for i, r := range records {
 			if !slices.Contains(written, r.Address) {
 				continue // of an earlier attempt, and not touched by this one
 			}
-			records[i].AfterDigest = after[r.Address]
-			records[i].Outcome = seenOutcome(r.Action, seen[r.Address], left, after[r.Address] != private[r.Address], cut)
+			records[i].Outcome = seenOutcome(r.Action, seen[r.Address], left, p.changedAt(r.Address, private, after, objects), cut)
+			if records[i].AfterDigest = after[r.Address]; slices.Contains(open, r.Address) {
+				records[i].Outcome, records[i].AfterDigest = "in_doubt", before[r.Address]
+			}
+			if records[i].Outcome == "in_doubt" {
+				doubt = append(doubt, r.Address)
+			}
 		}
 		return opt.Coordinator.RecordWrites(ctx, id, epoch, records)
 	}()
 	if err != nil {
 		opt.logf("warning: could not record how the writes of transaction %s went: %v", id, err)
 	}
+	if doubt == nil && !succeeded {
+		// The state of the engine could not be read: what the events say
+		// alone. Whether a write changed anything does not make it in doubt.
+		for _, r := range records {
+			if slices.Contains(written, r.Address) && seenOutcome(r.Action, seen[r.Address], left, true, cut) == "in_doubt" {
+				doubt = append(doubt, r.Address)
+			}
+		}
+	}
+	return doubt
 }
 
 // giveUp ends a reservation under which nothing was done, so that nobody has

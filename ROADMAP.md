@@ -115,14 +115,24 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       has its change ([#97](https://github.com/yusukensanta/tfbraid/issues/97))
 - [x] Recover settles a replacement, and a creation with a start and no end,
       by the state ([#98](https://github.com/yusukensanta/tfbraid/issues/98))
-- [ ] Recover after a retry that died, and replacements of a retry
+- [x] Recover after a retry that died, and replacements of a retry
       ([#100](https://github.com/yusukensanta/tfbraid/issues/100))
 - [x] A null collection that reads back empty is not drift from outside
       ([#103](https://github.com/yusukensanta/tfbraid/issues/103))
 - [x] The report of an apply that gave up waiting names the status of the
       design ([#104](https://github.com/yusukensanta/tfbraid/issues/104))
-- [ ] An apply whose engine died during a creation is left to recover
+- [x] An apply whose engine died during a creation is left to recover
       ([#106](https://github.com/yusukensanta/tfbraid/issues/106))
+- [x] An object that a plan moves is committed under both addresses
+      ([#108](https://github.com/yusukensanta/tfbraid/issues/108))
+- [ ] A failed creation whose object the engine's state lacks although the
+      engine ended by itself: a state that could not be written, a provider
+      that was killed, an interrupt that came twice
+      ([#117](https://github.com/yusukensanta/tfbraid/issues/117))
+- [ ] Moves in the JSON report; a landing with a pending move; the rollback of
+      a `moved` block, and of a module call that got `count`
+- [ ] The record of an update that was not begun, where only the list of
+      dependencies changed; a rollback after a retry that did not begin
 - [ ] Strict mode when the drift repair rate passes the threshold
       ([#23](https://github.com/yusukensanta/tfbraid/issues/23))
 - [x] Copy refreshed data source instances at commit ([#24](https://github.com/yusukensanta/tfbraid/issues/24))

@@ -604,7 +604,8 @@ provider.
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state. The finding lists the resources at which the engine reported the failure; why it failed is in the log of the run (standard error), never in the report or the comment | read the log, fix the pull request, and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
-| 4, `IN_DOUBT` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the IDs of the objects that it knows, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the IDs of the objects that it knows, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine was killed, or its output was not read to its end, while tfbraid itself lived: a change has no known end, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
@@ -881,6 +882,69 @@ resources, and the result stays `ok`: the plan shows what the state will
 have, not what the program does. The digest covers the commit, with its
 scripts, so what was approved is what runs; whoever approves reads it.
 
+### Resources that move to another address
+
+A change moves a resource when the state has it under another address than
+the configuration: with a `moved` block, and also without one, when a resource
+without `count` gets `count`, or a resource with `count` loses it. The engine
+then takes the resource without a key and the instance `[0]` for the same
+object. So `count = 0` on a resource without count is a move to `[0]` and a
+delete there. OpenTofu from 1.11 on does the same for a module that gets or
+loses `count`, for every resource in it; Terraform and OpenTofu 1.6 destroy
+and create those resources unless a `moved` block names the module.
+
+- Such a change takes the whole state: its footprint has the key `*`, with the
+  move as the reason, and other applies are blocked with `EXCLUSIVE_CHANGE`
+  until it has landed. Land it soon.
+- After the apply the state has the object under the new address only. An
+  apply by tfbraid v0.2.5 or older left the old address as it was: a resource
+  that was destroyed stayed in the state, and one that was changed or only
+  moved was there twice or still under the old address. A state with a
+  resource twice shows in a plan of the base branch as a resource to destroy,
+  under the address that the configuration no longer has, with the warning
+  "Unresolved resource instance address changes". Do not apply that plan: for
+  a resource that was changed, both entries are the one real object. Take the
+  entry of the old address out of the state (`terraform state rm`).
+- A change that only moves has no writes. Its plan says that no resource is
+  created, changed, or destroyed, and that the change is one of the whole
+  state, with the first move and how many more there are. Apply and land it
+  like any other: the apply writes the moves to the state, and until then
+  every other change takes the whole state, too. The digest that you approve
+  covers the moves.
+- A `for_each` in place of a `count` is no move. The engine destroys the
+  instances of the one and creates those of the other, and the plan lists
+  both, unless `moved` blocks say which becomes which.
+- A rollback does not write a `moved` block back. For a resource that a
+  `moved` block brought to its address and that the change also changed, the
+  plan shows the rollback class `lossy`: the rollback would destroy it and
+  create another under the old address. Write the move back as a pull request
+  instead. A change of `count` on a resource goes back by itself. One on a
+  module is `lossy` as well, with every engine: only OpenTofu from 1.11 on
+  moves the resources of the module back, and the record does not know which
+  engine will run the rollback.
+- The class holds however far the apply got. If it moved the resource and
+  failed before it changed it, the rollback asks for `-accept-loss` all the
+  same, and so does one after the retry: the resource is under the new
+  address, and going back destroys it there. The record of such a write says
+  `not_started` until the retry: the change was not begun, the move was made.
+- If the job of such an apply dies, `tfbraid recover` reads the resource
+  again under both addresses and writes it to the state under the new one,
+  like the apply would have. Where it cannot tell whether a replacement of
+  the moved resource was made, it writes nothing. Its report (`IN_DOUBT`)
+  lists the resource under its new address, and has the address under which
+  the state still has the old object as a key (`addr:...`); the log of the
+  run names both. That entry is the one to take out of the state
+  (`terraform state rm`) before you import a new object under the new
+  address. A `terraform state mv` of the old object settles nothing, and
+  recover lists the resource again.
+- `tfbraid land` cannot settle an output that reads a moved resource while
+  the state still has that resource under its old address, as after an apply
+  by tfbraid v0.2.5 or older: it stops with an error of the engine's plan,
+  and the log of the run has the engine's words for it, "Moved resource
+  instances excluded by targeting". Land with `-skip-outputs` then. The next
+  apply of any change moves the resource, and `tfbraid reconcile` settles the
+  output.
+
 ### A job that died
 
 A job that is killed during an apply leaves its transaction reserved, and what
@@ -914,6 +978,41 @@ such a transaction. Compare its resources with the state yourself
 right with `terraform import` and `terraform state rm`, and then end it with
 `tfbraid recover -release <tx>`, which frees what it reserved and looks at
 nothing.
+
+The same holds when only the engine dies and tfbraid lives: the kernel kills
+the engine for its memory, or something that the engine started keeps its
+output open. The apply then cannot say how a change ended that the engine had
+begun, and the state that the engine last wrote can lack an object that it
+had just created, or what a creation left that failed a moment before. Such
+an apply does not end PARTIAL. It writes to the state what the engine's
+state has, except where that state does not say what a creation left, and
+ends with exit code 4, `IN_DOUBT` for those resources, the transaction
+QUARANTINED, and `tfbraid recover <tx>` as the next action. Run recover;
+there is no lease to wait for. An apply that fails because a provider
+reports an error is another matter: every change has an end then, the engine
+says at its end why it failed, the transaction is PARTIAL, and applying
+again goes on.
+
+tfbraid takes an engine for killed if anything shows it: a change that began
+and has no end, an output that was cut, a signal that ended the process, or
+an engine that failed and printed no error of its own. The log of the run
+says which it was ("the engine did not end by itself: ..."), and at which
+resources nothing was written to the state. The last of the four matters if
+you run the engine through a wrapper script. A wrapper that ends with a
+status of its own when the engine behind it is killed hides the signal, and
+a wrapper that swallows the errors of the engine makes every failed creation
+look like one of a killed engine: the apply then ends with `IN_DOUBT` where
+PARTIAL would do, and recover has to look.
+
+Two things to know about such an apply. The resources that its report lists
+are recorded as in doubt, whatever the engine had said about them: where the
+log has the ID of an object, recover imports it, and where the log lacks the
+events as well, recover lists the resource and you look. And after an output
+that was cut, a creation of which nothing was read counts as one that may
+have begun, also when the engine had in fact failed before it got there:
+recover looks for it by its natural key, and without one lists it. If you
+find nothing, `tfbraid recover -release <tx>` ends the transaction, and
+applying again creates the resource.
 
 One case is special: a resource that the transaction was to create, and of
 which the log does not say that it exists or that it does not. The finding
@@ -972,8 +1071,8 @@ a PARTIAL one is finished by applying the pull request again. Rules with
 the looking: recover then does it.
 
 A resource that was to be replaced had an object in the state before the
-transaction as well, so an object there says nothing by itself. Recover
-compares what the state has with what it had before the transaction: the log
+apply as well, so an object there says nothing by itself. Recover compares
+what the state has with what it had when the apply that died began: the log
 keeps a digest of that. As long as the state has the old object, the resource
 is listed, and the report says so; recover writes nothing at its address
 meanwhile. Look in the cloud for the old object and for a new one:
@@ -991,8 +1090,9 @@ meanwhile. Look in the cloud for the old object and for a new one:
   rm <address>`.
 
 Then run `tfbraid recover <tx>` again. A replacement is no longer listed once
-the state has another object at its address than before the transaction, and
-the transaction goes on as above. Where the state still has the old object,
+the state has another object at its address than when the apply that died
+began, and the transaction goes on as above. Where the state still has the
+old object,
 or none, the resource stays listed however often recover runs: tfbraid cannot
 know that no new object exists, unless the rule of the type lets it look.
 `tfbraid recover -release <tx>` and a new apply are the way on then. Three
@@ -1001,28 +1101,83 @@ things to know:
 - Do not refresh or apply around tfbraid while a transaction is QUARANTINED,
   and write the state at such an address in no other way than these. Recover
   takes a change of the state there for your word about what is real: any
-  other content than before the transaction is the new object to it, and it
+  other content than when the apply began is the new object to it, and it
   cannot tell a new object from the old one written again. `terraform
   refresh` and `terraform apply -refresh-only` write the old object again,
   with what they read and in the form of the configuration that is checked
   out. Recover would take it for the new one, and applying the pull request
   again would then create one more.
 - If the transaction had been applied before, as a retry of a PARTIAL one
-  has, the state settles no replacement: the log does not say what the state
-  had when the last apply began. The resource stays listed, and the release
-  is the way on.
+  has, the old object is the one that the state had when that retry began,
+  which can be what an earlier apply left there, such as an object whose
+  creation failed. The retry writes a digest of it into the log before it
+  starts, and recover compares with that. A retry by tfbraid v0.2.5 or
+  older wrote none: the state then settles neither a replacement nor a
+  creation of that retry, the resource stays listed, and the release is the
+  way on.
 - Where the log has the ID of the new object, the report names it, and the
   replacement is settled when the state has the object with that ID.
+
+A transaction that was applied more than once, because an apply failed part
+way or a job died and was recovered, has the events of every apply in its
+log. Only the last apply is the one that died, and recover reads the log
+accordingly:
+
+- What is listed as `IN_DOUBT` is what the last apply left open. What an
+  earlier run of recover settled, by finding the object, by learning that
+  there is none, or by your import, is not listed again when the retry dies
+  as well: only what the retry itself began, or may have begun, counts.
+- An object that an earlier apply created, that was in the state, and that
+  is gone now was deleted outside tfbraid since. If the last apply did not
+  plan anything at its address, or planned to create it again and provably
+  had not begun, the resource is not listed: the log of recover says that
+  reading again found no object, its entry goes out of the state, the report
+  has the resource among what is left of the change, and applying the pull
+  request again creates it. If the last apply had planned the creation and
+  may have begun it, the resource is `IN_DOUBT` as any creation that may
+  have begun: look for it.
+- An object in the state settles a creation of the last apply only if it is
+  not the one that this apply found there. Two cases, and the report names
+  each: the last apply read an object of the state, was told that there is
+  none, and began to create it, and recover then reads it after all; and the
+  last apply failed to create the replacement of an object that an earlier
+  apply had left marked, and died before it wrote the state. In both the
+  state has what it had when the last apply began, which says nothing about
+  what that apply made. Look whether a second object exists.
+  - If you keep the second: put it into the state in the place of the first
+    (`terraform state rm`, then `terraform import`), delete the first, and
+    run recover again. The state then has another object than the last apply
+    found, and the resource is off the list.
+  - If there is none, or you deleted it: leave the state as it is, and end
+    the transaction with `tfbraid recover -release <tx>`. Recover goes on
+    listing the resource however often it runs, because an unchanged state
+    cannot show that nothing else was made. The release is your word for
+    that: it frees what the transaction holds, records that the write stays
+    in doubt, and looks at nothing. Applying the pull request again then
+    begins a new transaction on the state as it is.
+- One thing stays listed although the last apply did not touch it: a
+  creation that an earlier apply began and that nobody has looked for since.
+  An apply by tfbraid v0.2.5 or older left that when its engine was killed
+  while tfbraid itself lived: it ended PARTIAL, like any apply that failed
+  part way, and no recover ran. If you have such a PARTIAL transaction,
+  `tfbraid recover -show <tx>` lists the creation: look for that object, and
+  import or delete it, before you apply again.
 
 `tfbraid recover -show <tx>` reads the log and changes nothing. It says how
 many resources have a start in the log, whether the log is known to be
 complete, and which creations may have left an object.
 
-The mark that a log is complete is written by the apply. Upgrade all jobs
-that share a coordinator together: an apply by a tfbraid from before the
-mark writes none, and recover then takes its log for not complete. A retry
-by such an older tfbraid, after an attempt by a newer one, is recovered as
-before the mark existed.
+The mark that a log is complete is written by the apply, and so is the list
+of what an apply is about to write, with the digests that a retry is
+compared with. Recover marks the log when it ends with nothing in doubt.
+Upgrade all jobs that share a coordinator together: an apply by a tfbraid
+from before the mark writes none, and recover then takes its log for not
+complete. A retry by such an older tfbraid, after an attempt by a newer one,
+is recovered as before the mark existed. A transaction that tfbraid v0.2.5
+or older applied or recovered, and that a newer one goes on with, is read as
+before for the part that the older one wrote: a resource that the older
+recover settled can be listed again after a retry that died, and the release
+is the way on.
 
 Recover also writes into the log how each write of the transaction went. If
 the coordinator cannot store that, recover ends with an error that says so.
@@ -1078,6 +1233,10 @@ run has as well:
 ```bash
 tfbraid recover <tx> -state <directory>/tfbraid-<tx>.tfstate
 ```
+
+One exception: if the engine was killed as well, and its state does not say
+what a creation left, no file is kept and the finding says so. Recover then
+works without one, and looks for that object.
 
 Recover takes what the transaction wrote from the file and commits it as the
 apply would have: nothing is read again or imported, nothing else of the file
@@ -1182,11 +1341,11 @@ A rollback is refused, and nothing is reserved or applied, when:
   on it. See [what can be deleted](#what-can-be-deleted).
 
 When the rollback is applied, tfbraid compares each resource that the
-transaction wrote with the digest that the log has from before the
-transaction. The report says how many are as they were, and lists the others
-in a note `NOT_RESTORED`: a resource that was created again is another object
-with another ID, and a provider can compute other values. The rollback is done
-all the same.
+transaction wrote, or moved to its address, with the digest that the log has
+from before the transaction. The report says how many are as they were, and
+lists the others in a note `NOT_RESTORED`: a resource that was created again
+is another object with another ID, and a provider can compute other values.
+The rollback is done all the same.
 
 A rollback that fails part way is PARTIAL, like an apply. Run the same command
 again: it goes on with the same transaction. A rollback is a transaction, so
@@ -1339,8 +1498,10 @@ When it does not go through:
 - The apply fails part way (`PARTIAL_APPLY`): what was changed is in the
   state, and the transaction has ended. The next run reports what still
   differs, and `-apply` starts a new repair for it.
-- The state could not be written, or the process was killed: `tfbraid recover
-  <tx>` as for any apply, and then `tfbraid land <tx>` to end the transaction.
+- The state could not be written, the process was killed, or its engine was
+  killed or its output cut (`IN_DOUBT` with the next action `recover`):
+  `tfbraid recover <tx>` as for any apply, and then `tfbraid land <tx>` to
+  end the transaction.
 
 A repair cannot be rolled back with `tfbraid rollback`: what it applied is the
 base branch. To undo it, change the configuration.
@@ -1488,8 +1649,10 @@ deletes it:
   (`applied`, `failed`, `not_started`, `in_doubt`);
 - its journal, one event after the other: `journal_begun` and
   `journal_complete` around each attempt, `apply_start`, `apply_complete`,
-  and `apply_errored` for each resource, with the ID of a created object, and
-  `approval_checked`;
+  and `apply_errored` for each resource, with the ID of a created object,
+  `approval_checked`, `write_planned` for each address that an attempt was
+  about to write, with a keyed digest of what the state had there, and
+  `journal_settled` where a run of recover ended with nothing in doubt;
 - each run of an apply and how it ended (`attempts`), and each run of
   reconcile (`verifications`).
 
@@ -1516,40 +1679,42 @@ SQLite in the tables, in S3 as `tx/<id>/record.json`.
 is one whose apply failed in part:
 
 ```
-transaction "01MAR0N64AGR78Q4VXZWCNV5YY"
+transaction "01MAR9VH9ZSJPZCSK1TXN7P2W2"
   from the registry: kind change, status PARTIAL, epoch 1
     actor agent "claude"
     pull request "acme/infra#12"
     base commit "02b658c7beb7f7d1e053c29e4e04553c7dee8864"
     head commit "91860de1b5746fb5cb2e801f786c131f274a58f5"
-    plan digest "sha256:fddd...5709"
+    plan digest "sha256:5c78...57d7"
     engine "opentofu 1.13.11"
-    state lineage "c205bc72-d177-1759-9e8e-8ab14761f8cf", serial 1 when it was read; log position 0 before that
-    created 2026-12-26T01:50:14.481509472Z, last changed 2026-12-26T01:50:14.598645747Z
+    state lineage "c205bc72-d177-1759-9e8e-8ab14761f8cf", serial 5 when it was read; log position 0 before that
+    created 2026-12-26T04:30:59.751704821Z, last changed 2026-12-26T04:30:59.862082841Z
     footprint: 4 keys
       w "addr:terraform_data.a", changed "input", "output", reason "diff: update"
       w "addr:terraform_data.bad[\"x\"]", reason "diff: create"
       w "real:opaque", reason "terraform_data.bad[\"x\"] has a provisioner"
       w "real:terraform/terraform_data/7a96...a46a", reason "id of terraform_data.a"
-  journal: 7 events
-    1  2026-12-26T01:50:14.48548165Z  "journal_begun"  id_key="epoch"  id_value="1"
-    2  2026-12-26T01:50:14.486422286Z  "approval_checked"  id_key="approval"  id_value="{\"epoch\":1,\"by\":\"auto-approve\", ...}"
+  journal: 9 events
+    1  2026-12-26T04:30:59.755140824Z  "journal_begun"  id_key="epoch"  id_value="1"
+    2  2026-12-26T04:30:59.756265941Z  "approval_checked"  id_key="approval"  id_value="{\"epoch\":1,\"by\":\"auto-approve\", ...}"
       approved by "auto-approve" for attempt 1: base commit "02b6...8864", head commit "9186...58f5", tree "966b...923b"
-      plan digest "sha256:fddd...5709", what init fetched: nothing
-    3  2026-12-26T01:50:14.518813336Z  "apply_start"  address="terraform_data.a"  action="update"  id_key="id"  id_value="7a9607c1-..."
-    4  2026-12-26T01:50:14.520448309Z  "apply_complete"  address="terraform_data.a"  action="update"  id_key="id"  id_value="7a9607c1-..."
-    5  2026-12-26T01:50:14.521888785Z  "apply_start"  address="terraform_data.bad[\"x\"]"  action="create"
-    6  2026-12-26T01:50:14.523054654Z  "apply_errored"  address="terraform_data.bad[\"x\"]"  action="create"
-    7  2026-12-26T01:50:14.525015438Z  "journal_complete"  id_key="epoch"  id_value="1"
+      plan digest "sha256:5c78...57d7", what init fetched: nothing
+    3  2026-12-26T04:30:59.757061448Z  "write_planned"  address="terraform_data.a"  action="update"  id_key="before@1"  id_value="hmac-sha256:b17c...e003"
+    4  2026-12-26T04:30:59.757781342Z  "write_planned"  address="terraform_data.bad[\"x\"]"  action="create"  id_key="before@1"
+    5  2026-12-26T04:30:59.792420171Z  "apply_start"  address="terraform_data.a"  action="update"  id_key="id"  id_value="7a96...a46a"
+    6  2026-12-26T04:30:59.79360202Z  "apply_complete"  address="terraform_data.a"  action="update"  id_key="id"  id_value="7a96...a46a"
+    7  2026-12-26T04:30:59.7942026Z  "apply_start"  address="terraform_data.bad[\"x\"]"  action="create"
+    8  2026-12-26T04:30:59.795805009Z  "apply_errored"  address="terraform_data.bad[\"x\"]"  action="create"
+    9  2026-12-26T04:30:59.799095934Z  "journal_complete"  id_key="epoch"  id_value="1"
   writes: 2 addresses
     "terraform_data.a"  update  applied  rollback reversible
       changed paths: "input", "output"
-      keyed digest before "hmac-sha256:fdda...d0f4", after "hmac-sha256:8b0d...784c"
+      keyed digest before "hmac-sha256:b17c...e003", after "hmac-sha256:ec74...0e93"
     "terraform_data.bad[\"x\"]"  create  failed  rollback irreversible
-      keyed digest before none (no object), after "hmac-sha256:1d55...0159"
+      keyed digest before none (no object), after "hmac-sha256:f727...0b5c"
   attempts: 1 run
-    01MAR0N6J8MQN65MYMFCV6P0EM  change by agent  ended partial: began 2026-12-26T01:50:14.152923516Z, ended 2026-12-26T01:50:14.600715174Z
-      queued 0s, planned 326.542467ms with 0 plans made again, applied 36.629344ms; footprint of 4, plan of 2
+    01MAR9VHRQZ632Y1B509H086XS  change by agent  ended partial: began 2026-12-26T04:30:59.390786989Z, ended 2026-12-26T04:30:59.863660835Z
+      queued 0s, planned 359.346291ms with 0 plans made again, applied 39.556075ms; footprint of 4, plan of 2
   reconcile put a difference down to it: none
 ```
 

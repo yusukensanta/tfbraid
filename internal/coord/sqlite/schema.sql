@@ -80,11 +80,18 @@ CREATE TABLE tx_writes (
 -- Append-only. Written when the engine reports the start, the end, or the error
 -- of an action on a resource. The engine does not wait for it, and an apply
 -- goes on if an event cannot be stored: DESIGN.md 13.3.
--- Five types describe no action. journal_begun opens the journal of one
+-- Seven types describe no action. journal_begun opens the journal of one
 -- attempt, before its engine is started, and journal_complete says that the
 -- engine has ended and that every event which it reported is stored: both
 -- have no address, id_key 'epoch', and the epoch of the attempt in id_value.
 -- Recover goes by them when a creation has no event (DESIGN.md 13.7).
+-- write_planned follows approval_checked, one for each address that the attempt
+-- is about to write: the planned action, id_key 'before@' and the epoch of
+-- the attempt, and in id_value the keyed digest of what the state has there,
+-- NULL for no object.
+-- journal_settled is written by recover when it ends with nothing in doubt:
+-- no address, id_key 'events', and in id_value the number of events that it
+-- had read (DESIGN.md 13.7, "The last attempt").
 -- state_base, with an address, and state_kept tie a kept state to the
 -- transaction, by a keyed digest in id_value. approval_checked follows
 -- journal_begun and says what the attempt was approved for: no address,

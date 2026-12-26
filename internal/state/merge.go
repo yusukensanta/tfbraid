@@ -203,6 +203,21 @@ func Tainted(data []byte, address string) (bool, error) {
 // The log is read more widely than the state, so the digest is keyed: without
 // the key nobody can test a guess of a value against it (DESIGN.md 13.10).
 func Digests(data, key []byte, addresses []string) (map[string]string, error) {
+	return digests(data, key, addresses, false)
+}
+
+// ObjectDigests is Digests without the key of the instance: two states give
+// the same digest for the objects at two addresses if the objects are the
+// same and only the place differs. An engine that moves an object to another
+// address writes it there as it was, with the key of the new instance, so
+// this is the digest by which an object is known again after a move
+// (DESIGN.md 13.7, "Moves"). For an instance without a key it is the digest
+// of Digests.
+func ObjectDigests(data, key []byte, addresses []string) (map[string]string, error) {
+	return digests(data, key, addresses, true)
+}
+
+func digests(data, key []byte, addresses []string, keyless bool) (map[string]string, error) {
 	if len(key) == 0 {
 		return nil, errors.New("digests need a key")
 	}
@@ -219,7 +234,7 @@ func Digests(data, key []byte, addresses []string) (map[string]string, error) {
 		}
 		sum := hmac.New(sha256.New, key)
 		for _, raw := range objects {
-			canonical, err := canonical(raw)
+			canonical, err := canonical(raw, keyless)
 			if err != nil {
 				return nil, fmt.Errorf("decode state: instance of %s: %w", address, err)
 			}
@@ -232,13 +247,16 @@ func Digests(data, key []byte, addresses []string) (map[string]string, error) {
 }
 
 // canonical returns JSON in one form for one content: keys sorted, no space,
-// numbers as they were written.
-func canonical(raw []byte) ([]byte, error) {
+// numbers as they were written. keyless leaves out the key of the instance.
+func canonical(raw []byte, keyless bool) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
 		return nil, err
+	}
+	if object, ok := v.(map[string]any); ok && keyless {
+		delete(object, "index_key")
 	}
 	return json.Marshal(v) // maps are written with sorted keys
 }

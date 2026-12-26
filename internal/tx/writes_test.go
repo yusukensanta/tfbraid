@@ -1,12 +1,16 @@
 package tx
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
 
+	tfjson "github.com/hashicorp/terraform-json"
+
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
+	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
@@ -48,6 +52,56 @@ func TestPlannedWrites(t *testing.T) {
 	}
 	if !reflect.DeepEqual(retry, want) {
 		t.Errorf("retry:\ngot  %+v\nwant %+v", retry, want)
+	}
+}
+
+// A retry plans an address again, and the class of its record is what undoing
+// the whole transaction costs there: the stricter one of what the earlier
+// attempt recorded and what this plan gives, unless that attempt left the
+// address alone.
+func TestPlannedWritesKeepTheStricterClass(t *testing.T) {
+	// The first attempt moved an object to t.v with a moved block and did
+	// not begin to change it, moved another to t.u and changed it, ran a
+	// program at t.run, did not get to t.never, and replaced t.r.
+	earlier := []coord.Write{
+		{Address: "t.never", Action: "replace", BeforeDigest: "n0", AfterDigest: "n1", RollbackClass: "lossy", Outcome: "not_started"},
+		{Address: "t.r", Action: "replace", BeforeDigest: "r0", AfterDigest: "r1", RollbackClass: "lossy", Outcome: "failed"},
+		{Address: "t.run", Action: "create", AfterDigest: "x1", RollbackClass: "irreversible", Outcome: "failed"},
+		{Address: "t.u", Action: "update", AfterDigest: "u1", RollbackClass: "lossy", Outcome: "applied"},
+		{Address: "t.unknown", Action: "update", BeforeDigest: "k0", RollbackClass: "lossy"},
+		{Address: "t.v", Action: "update", AfterDigest: "v0", RollbackClass: "lossy", Outcome: "not_started"},
+	}
+	var writes []discover.Write
+	for _, e := range earlier {
+		writes = append(writes, discover.Write{Address: e.Address, Action: "update"})
+	}
+	writes[1].Action = "delete" // lossy by itself
+	got := planned(nil, earlier, writes, map[string]string{})
+	want := map[string]string{
+		"t.never":   "reversible",   // not begun: the object was read again, and the plan of the retry says what will be
+		"t.r":       "lossy",        // the later one of two that ask for the same
+		"t.run":     "irreversible", // what the program did is still done
+		"t.u":       "lossy",
+		"t.unknown": "lossy", // no outcome: nothing says that the attempt did not write
+		"t.v":       "lossy", // not begun, and the object is there all the same: the move
+	}
+	for _, r := range got {
+		if r.RollbackClass != want[r.Address] || r.Outcome != "" || r.AfterDigest != "" {
+			t.Errorf("%s: %+v, want the class %s and nothing of how the earlier attempt went", r.Address, r, want[r.Address])
+		}
+	}
+	if len(got) != len(want) || got[1].Action != "delete" || got[1].BeforeDigest != "r0" {
+		t.Errorf("%+v", got)
+	}
+	for _, tt := range []struct{ earlier, later, want string }{
+		{"reversible", "reversible", "reversible"}, {"lossy", "reversible", "lossy"}, {"reversible", "lossy", "lossy"},
+		{"irreversible", "lossy", "irreversible"}, {"lossy", "irreversible", "irreversible"},
+		// A class that this version does not know is a loss, as for lossOf.
+		{"unheard-of", "reversible", "unheard-of"}, {"unheard-of", "lossy", "lossy"}, {"irreversible", "unheard-of", "irreversible"},
+	} {
+		if got := stricter(tt.earlier, tt.later); got != tt.want {
+			t.Errorf("stricter(%s, %s) = %s, want %s", tt.earlier, tt.later, got, tt.want)
+		}
 	}
 }
 
@@ -279,6 +333,21 @@ func TestRecoveredWritesWithoutEvents(t *testing.T) {
 		// is certain, whatever was recorded.
 		{"recorded as in doubt, and not found", record("create", "", "in_doubt"), nil, "", some, nil, absent, "not_started"},
 		{"recorded as applied, and found", record("create", "", "applied"), nil, "x1", some, nil, found, "applied"},
+		// A creation that the apply recorded as in doubt, and nothing has
+		// looked: recover took the state that the apply kept, which has what
+		// the engine knew. "failed" would say that the state has what
+		// happened, and the object may exist without it.
+		{"a creation in doubt with a start and no end, and nothing looked", record("create", "", "in_doubt"), half[:1], "", some, nil, nil, "in_doubt"},
+		{"the creation of a replacement in doubt after its delete, and nothing looked", record("replace", "x0", "in_doubt"), append(slices.Clone(half), e("apply_start", "t.x")), "", some, nil, nil, "in_doubt"},
+		{"a creation in doubt, and the plan has nothing left to do there", record("create", "", "in_doubt"), half[:1], "x1", none, nil, nil, "applied"},
+		// The journal has the end of the creation with the ID of the object,
+		// and the object is in the state under it: one half of a replacement.
+		{
+			"a replacement in doubt whose creation ended with an ID", record("replace", "x0", "in_doubt"),
+			[]coord.Event{e("apply_start", "t.x"), {Type: "apply_complete", Address: "t.x", Action: "create", IDKey: "id", IDValue: "i-1"}}, "x1", some, nil, nil, "failed",
+		},
+		// An update in doubt was read again, or is by the next plan.
+		{"an update in doubt with a start and no end", record("update", "x0", "in_doubt"), half[:1], "x0", some, nil, nil, "failed"},
 	}
 	for _, tt := range tests {
 		got := recovered(tt.records, tt.events, map[string]string{"t.x": tt.after}, tt.left, tt.doubt, tt.found)
@@ -333,5 +402,107 @@ func TestSeenOutcomeWhenTheOutputWasCut(t *testing.T) {
 		if got := seenOutcome("create", c.p, c.left, c.changed, c.cut); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+// At which addresses the state of an engine does not say what its creations
+// left, when the engine ended with an error: a creation without an end, and
+// one that ended and is not in the state (DESIGN.md 13.7, "An engine that
+// ends without an end"). An engine that ended by itself has neither.
+func TestCreationsUnknownToTheState(t *testing.T) {
+	e := func(typ, address, action, id string) engine.ApplyEvent {
+		event := engine.ApplyEvent{Type: typ, Address: address, Action: action, IDValue: id}
+		if id != "" {
+			event.IDKey = "id"
+		}
+		return event
+	}
+	named := func(address, key, value string) engine.ApplyEvent {
+		return engine.ApplyEvent{Type: "apply_complete", Address: address, Action: "create", IDKey: key, IDValue: value}
+	}
+	killed := errors.New("signal: killed")
+	// An engine that failed by itself says why at its end, and its process
+	// ends with a status of its own.
+	said := []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError, Summary: "local-exec provisioner error"}}
+	failed := &engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: said}
+	bad := []engine.ApplyEvent{e("apply_start", "t.bad", "create", ""), e("apply_errored", "t.bad", "create", "")}
+	// The state of the engine has t.a, t.b, and t.old, each under the ID
+	// "id-" and its name. Before the apply it had t.b and t.old.
+	ours := tfstate(3, "a=a1", "b=b1", "old=o1")
+	before := map[string]string{"t.b": "b0", "t.old": "o0"}
+	tests := []struct {
+		name   string
+		events []engine.ApplyEvent
+		err    error
+		want   []string
+	}{
+		{"nothing was created", []engine.ApplyEvent{e("apply_start", "t.a", "update", "id-a"), e("apply_complete", "t.a", "update", "id-a"), e("apply_start", "t.b", "delete", "id-b")}, killed, nil},
+		{"a creation without an end", []engine.ApplyEvent{e("apply_start", "t.new", "create", "")}, killed, []string{"t.new"}},
+		{"the creation of a replacement without an end", []engine.ApplyEvent{e("apply_start", "t.old", "delete", "id-old"), e("apply_complete", "t.old", "delete", ""), e("apply_start", "t.old", "create", "")}, killed, []string{"t.old"}},
+		{"a creation that ended, and the state has its object", []engine.ApplyEvent{e("apply_start", "t.a", "create", ""), e("apply_complete", "t.a", "create", "id-a")}, killed, nil},
+		// The engine was killed before it wrote its state again.
+		{"a creation that ended, and the state has no object there", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_complete", "t.new", "create", "id-new")}, killed, []string{"t.new"}},
+		{"a replacement that ended, and the state has the old object", []engine.ApplyEvent{e("apply_start", "t.old", "create", ""), e("apply_complete", "t.old", "create", "id-new")}, killed, []string{"t.old"}},
+		{"a replacement that ended, and the state has the new object", []engine.ApplyEvent{e("apply_start", "t.old", "create", ""), e("apply_complete", "t.old", "create", "id-old")}, killed, nil},
+		// A type whose objects have nothing that the engine takes for an ID,
+		// or one that the engine names by something that the state does not
+		// have as a string of its own. An object at an address that had none
+		// is the new one. At an address that had an object, one object says
+		// nothing: the old one, set aside or not, looks the same.
+		{"a creation that ended without an ID, and the state has an object", []engine.ApplyEvent{e("apply_start", "t.a", "create", ""), e("apply_complete", "t.a", "create", "")}, killed, nil},
+		{"a creation that ended without an ID, and the state has none", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_complete", "t.new", "create", "")}, killed, []string{"t.new"}},
+		{"a replacement that ended without an ID", []engine.ApplyEvent{e("apply_start", "t.old", "create", ""), e("apply_complete", "t.old", "create", "")}, killed, []string{"t.old"}},
+		{"a creation named by what the state has no string for, and the state has an object", []engine.ApplyEvent{named("t.a", "tags.Name", "a")}, killed, nil},
+		{"a creation named by what the state has no string for, and the state has none", []engine.ApplyEvent{named("t.new", "tags.Name", "new")}, killed, []string{"t.new"}},
+		{"a replacement named by what the state has no string for", []engine.ApplyEvent{named("t.b", "tags.Name", "b")}, killed, []string{"t.b"}},
+		{"a creation named by another attribute that the state has", []engine.ApplyEvent{named("t.a", "secret", "a1"), named("t.b", "secret", "other")}, killed, []string{"t.b"}},
+		// An error is an end, and the state of an engine that ended by itself
+		// has what it left.
+		{"a creation that failed", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_errored", "t.new", "create", "")}, failed, nil},
+		{"a creation that failed beside a delete that ended", append(slices.Clone(bad), e("apply_start", "t.b", "delete", "id-b"), e("apply_complete", "t.b", "delete", "")), failed, nil},
+		// The engine did not end by itself, and no creation shows it: a
+		// delete or an update has no end, a signal ended the process, the
+		// engine failed without saying why, or its output was cut. Its state
+		// can be from before what the failed creation left, and for a retry
+		// it then has the marked object of the attempt before.
+		{"a creation that failed, and a delete without an end", append(slices.Clone(bad), e("apply_start", "t.b", "delete", "id-b")), failed, []string{"t.bad"}},
+		{"a creation that failed, and an update without an end", append(slices.Clone(bad), e("apply_start", "t.b", "update", "id-b")), failed, []string{"t.bad"}},
+		{"a creation that failed, and a delete that began twice and ended once",
+			append(slices.Clone(bad), e("apply_start", "t.b", "delete", "id-b"), e("apply_complete", "t.b", "delete", ""), e("apply_start", "t.b", "delete", "id-b")), failed, []string{"t.bad"}},
+		{"a creation that failed, in an engine that a signal ended", bad, &engine.Error{Command: "tofu apply", Err: killed, Diagnostics: said, Signaled: true}, []string{"t.bad"}},
+		{"a creation that failed, in an engine that did not say why it failed", bad, &engine.Error{Command: "tofu apply", Err: errors.New("exit status 1")}, []string{"t.bad"}},
+		{"a creation that failed, in an engine whose output was cut", bad,
+			&engine.Error{Command: "tofu apply", Err: errors.Join(errors.New("exit status 1"), engine.ErrOutputCut), Diagnostics: said}, []string{"t.bad"}},
+		{"a creation that failed, and an error that is not of an engine", bad, killed, []string{"t.bad"}},
+		// Without a creation there is nothing whose object the state could
+		// lack: the delete without an end is in doubt by its own record.
+		{"a delete without an end, and no creation", []engine.ApplyEvent{e("apply_start", "t.b", "delete", "id-b")}, killed, nil},
+		// Of an engine that did not end by itself, the state can be from
+		// before what a creation that failed left.
+		{
+			"a creation that failed, in an engine that left another without an end",
+			[]engine.ApplyEvent{e("apply_start", "t.bad", "create", ""), e("apply_errored", "t.bad", "create", ""), e("apply_start", "t.new", "create", "")}, killed, []string{"t.bad", "t.new"},
+		},
+		{
+			"a creation that failed and began again and ended",
+			[]engine.ApplyEvent{e("apply_errored", "t.a", "create", ""), e("apply_start", "t.a", "create", ""), e("apply_complete", "t.a", "create", "id-a"), e("apply_start", "t.new", "create", "")}, killed, []string{"t.new"},
+		},
+		{"a creation that began again after it had ended", []engine.ApplyEvent{e("apply_complete", "t.a", "create", "id-a"), e("apply_start", "t.a", "create", "")}, killed, []string{"t.a"}},
+		{"several, in order", []engine.ApplyEvent{e("apply_start", "t.z", "create", ""), e("apply_complete", "t.new", "create", "id-new"), e("apply_start", "t.m", "create", "")}, killed, []string{"t.m", "t.new", "t.z"}},
+		// An engine that ended without an error has written everything,
+		// whatever was seen of it.
+		{"an engine that ended without an error", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), e("apply_complete", "t.x", "create", "id-x")}, nil, nil},
+	}
+	for _, tt := range tests {
+		var c creations
+		for _, event := range tt.events {
+			c.note(event)
+		}
+		if got, err := c.unknownTo(ours, before, tt.err); err != nil || !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %v, %v; want %v", tt.name, got, err, tt.want)
+		}
+	}
+	if _, err := (creations{}).unknownTo([]byte("no state"), nil, killed); err == nil {
+		t.Error("a state that cannot be read says nothing, and that is an error")
 	}
 }

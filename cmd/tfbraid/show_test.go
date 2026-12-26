@@ -157,7 +157,7 @@ func shownLog(t *testing.T, now time.Time) (path string, objects map[string]any)
 		{Type: "journal_begun", IDKey: "epoch", IDValue: "1"},
 		{Type: "apply_start", Address: "terraform_data.old", Action: "update"},
 		{Type: "apply_complete", Address: "terraform_data.old", Action: "update"},
-		{Type: "journal_settled", IDKey: "epoch", IDValue: "1"}, // of a newer tfbraid
+		{Type: "journal_settled", IDKey: "events", IDValue: "3"},
 	}, coord.Write{Action: "update", BeforeDigest: digest("1"), AfterDigest: digest("2"), ChangedPaths: []string{"input"}, Outcome: "applied"})
 	landed := update(func(reg registry.Registry) (registry.Registry, error) {
 		return registry.Land(reg, shownOld, 1, strings.Repeat("c", 40), long.Add(time.Hour), opt)
@@ -247,7 +247,7 @@ func TestShowCommand(t *testing.T) {
 			text, _ := show(exitOK, "-dir", ".", shownOld)
 			printed[name] += text
 			for _, want := range []string{"transaction \"" + shownOld + "\"\n  note FORGOTTEN: The registry no longer has this transaction",
-				"\n  from the history: kind change, status LANDED, epoch 1\n", "\n    4  ", "  \"journal_settled\"  id_key=\"epoch\"  id_value=\"1\"\n",
+				"\n  from the history: kind change, status LANDED, epoch 1\n", "\n    4  ", "  \"journal_settled\"  id_key=\"events\"  id_value=\"3\"\n",
 				"\n    \"terraform_data.old\"  update  applied  rollback reversible\n", "\n  reconcile put a difference down to it: 1 run\n"} {
 				if !strings.Contains(text, want) {
 					t.Errorf("no %q in\n%s", want, text)
@@ -455,7 +455,7 @@ git checkout -q main`)
 		t.Errorf("the transaction of the apply: %+v", tx)
 	}
 	if len(good.Events) < 5 || good.Events[0].Type != "journal_begun" || good.Events[1].Type != "approval_checked" ||
-		good.Events[len(good.Events)-1].Type != "journal_complete" || !slices.Equal(types(good, "terraform_data.a"), []string{"apply_start", "apply_complete"}) {
+		good.Events[len(good.Events)-1].Type != "journal_complete" || !slices.Equal(types(good, "terraform_data.a"), []string{"write_planned", "apply_start", "apply_complete"}) {
 		t.Errorf("the journal of the apply: %+v", good.Events)
 	}
 	if a := good.Events[1].Approval; a == nil || a.By != "auto-approve" || a.Epoch != 1 || a.Head != commit || a.Tree != tree || a.Base != tx.BaseSHA || a.PlanDigest != tx.PlanDigest {
@@ -478,8 +478,8 @@ git checkout -q main`)
 
 	// An apply that failed in part: the record says which write failed.
 	bad, text := shown(applied(4, "bad"))
-	if bad.Transaction.Status != "PARTIAL" || !slices.Equal(types(bad, "terraform_data.ok"), []string{"apply_start", "apply_complete"}) ||
-		!slices.Equal(types(bad, "terraform_data.bad"), []string{"apply_start", "apply_errored"}) || bad.Events[len(bad.Events)-1].Type != "journal_complete" ||
+	if bad.Transaction.Status != "PARTIAL" || !slices.Equal(types(bad, "terraform_data.ok"), []string{"write_planned", "apply_start", "apply_complete"}) ||
+		!slices.Equal(types(bad, "terraform_data.bad"), []string{"write_planned", "apply_start", "apply_errored"}) || bad.Events[len(bad.Events)-1].Type != "journal_complete" ||
 		write(bad, "terraform_data.ok").Outcome != "applied" || write(bad, "terraform_data.bad").Outcome != "failed" ||
 		len(bad.Attempts) != 1 || bad.Attempts[0].Outcome != coord.AttemptPartial {
 		t.Errorf("the failed apply: %+v\n%s", bad, text)
@@ -497,8 +497,7 @@ git checkout -q main`)
 	id := applied(4, "refused", "-engine", offline, "-lease", "1s", "-keep-state", kept)
 	stuck, _ := shown(id)
 	if stuck.Transaction.Status != "APPLIED" || stuck.Transaction.Epoch != 1 || stuck.Transaction.LeaseUntil == nil || stuck.Transaction.CommittedSeq != 0 ||
-		!slices.Equal(types(stuck, "terraform_data.c"), []string{"state_base", "apply_start", "apply_complete"}) &&
-			!slices.Equal(types(stuck, "terraform_data.c"), []string{"apply_start", "apply_complete", "state_base"}) ||
+		!slices.Equal(types(stuck, "terraform_data.c"), []string{"write_planned", "apply_start", "apply_complete", "state_base"}) ||
 		!slices.ContainsFunc(stuck.Events, func(e txrecord.Event) bool { return e.Type == "state_kept" && keyed(e.IDValue) }) ||
 		len(stuck.Attempts) != 1 || stuck.Attempts[0].Outcome != coord.AttemptNeedsAttention {
 		t.Errorf("before the recovery: %+v", stuck)

@@ -50,10 +50,12 @@ var ErrUnsupported = errors.New("unsupported engine")
 // How long an interrupted command may take to stop. An apply finishes the
 // operations that are under way; cutting those off would leave objects that
 // nothing records.
-const (
-	stopTime      = 30 * time.Second
-	applyStopTime = time.Hour
-)
+const stopTime = 30 * time.Second
+
+// ApplyStopTime is that time for an apply, and how long the output of an
+// apply that has ended is waited for (ErrOutputCut). It is a variable so that
+// a test of what follows a cut output does not wait for an hour.
+var ApplyStopTime = time.Hour
 
 // Dir is a root module directory together with the engine that runs in it.
 type Dir struct {
@@ -235,7 +237,7 @@ func (d *Dir) Apply(ctx context.Context, plan string, event func(ApplyEvent)) er
 	if err != nil {
 		return err
 	}
-	_, err = d.exec(ctx, applyStopTime, func(line []byte) {
+	_, err = d.exec(ctx, ApplyStopTime, func(line []byte) {
 		var m struct {
 			Type string
 			Hook struct {
@@ -448,7 +450,10 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		if cut {
 			err = errors.Join(err, ErrOutputCut)
 		}
-		return nil, newError(name, err, stdout.Bytes(), stderr.Bytes())
+		failed := newError(name, err, stdout.Bytes(), stderr.Bytes())
+		// Exited is false for a process that a signal ended.
+		failed.Signaled = cmd.ProcessState != nil && !cmd.ProcessState.Exited()
+		return nil, failed
 	}
 	return stdout.Bytes(), nil
 }

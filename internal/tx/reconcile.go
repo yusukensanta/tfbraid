@@ -314,7 +314,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	var repaired []string
 	if len(drifted)+len(same) > 0 && !opt.DryRun {
 		w := &reconcileWorkspace{
-			shared: shared, private: priv, stateFile: statePath(root, workspace), tmp: tmp, snapshot: snapshot,
+			shared: shared, private: priv, stateFile: statePath(root, workspace), tmp: tmp, snapshot: snapshot, origins: origins(full),
 			tx: registry.Tx{
 				ID: newID(plan.now()), Kind: "repair", Actor: reconcileActor, BaseSHA: rep.BaseSHA, HeadSHA: rep.BaseSHA,
 				Lineage: header.Lineage, BaseSerial: header.Serial, SnapshotSeq: seq, Engine: shared.String(),
@@ -940,6 +940,40 @@ type reconcileWorkspace struct {
 	// refreshed is the private state as the repair read it after the engine
 	// had read the real objects again: what was committed.
 	refreshed []byte
+	// origins has, for each address to which the plan of the base branch
+	// moves an object, the address that the state has the object under.
+	origins map[string]string
+}
+
+// bothAddresses returns the addresses with those that their objects are moved
+// from, sorted. The repair holds, reads, and commits both addresses of such an
+// object (DESIGN.md 13.9): the engine reads a moved object only if it is told
+// both, and writes it under the new address. Committed there alone, it would
+// stay in the shared state under the old address as well, and the next plan
+// would destroy the one object for being there twice.
+func (w *reconcileWorkspace) bothAddresses(addresses []string) []string {
+	out := slices.Clone(addresses)
+	for _, a := range addresses {
+		if from, moved := w.origins[a]; moved {
+			out = append(out, from)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// origins reads from a plan which objects it moves: new address to old.
+func origins(plan *tfjson.Plan) map[string]string {
+	out := map[string]string{}
+	if plan == nil {
+		return out
+	}
+	for _, rc := range plan.ResourceChanges {
+		if rc.Mode == tfjson.ManagedResourceMode && rc.PreviousAddress != "" && rc.PreviousAddress != rc.Address {
+			out[rc.Address] = rc.PreviousAddress
+		}
+	}
+	return out
 }
 
 // registered returns the transaction of the repair as the log has it now.
@@ -976,9 +1010,12 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 	c, logf := opt.Coordinator, plan.logf
 	refused = map[string][]report.TxRef{}
 	var reserved registry.Registry
+	// read are the addresses with those that their objects are moved from.
+	var read []string
 	for {
-		w.tx.Claims, w.tx.PlanDigest = nil, refreshDigest(addresses)
-		for _, a := range addresses {
+		read = w.bothAddresses(addresses)
+		w.tx.Claims, w.tx.PlanDigest = nil, refreshDigest(read)
+		for _, a := range read {
 			w.tx.Claims = append(w.tx.Claims, footprint.Claim{Key: footprint.Addr(a), Mode: footprint.Write, Reason: "reconcile: the state differs from the real object"})
 		}
 		var decision registry.Decision
@@ -1000,8 +1037,12 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 		for _, b := range decision.Blockers {
 			ref := report.TxRef{Tx: b.TxID, Status: cmpOr(string(b.Status), "WAITING"), PRRef: b.PRRef}
 			for _, conflict := range b.Conflicts {
-				if a := strings.TrimPrefix(string(conflict.Mine.Key), "addr:"); !slices.Contains(refused[a], ref) {
-					refused[a] = append(refused[a], ref)
+				held := strings.TrimPrefix(string(conflict.Mine.Key), "addr:")
+				// An object is left alone under both of its addresses.
+				for _, a := range addresses {
+					if (a == held || w.origins[a] == held) && !slices.Contains(refused[a], ref) {
+						refused[a] = append(refused[a], ref)
+					}
 				}
 			}
 		}
@@ -1025,7 +1066,7 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 	stop := held.keepAlive()
 	defer stop()
 	logf("reading %d resources again as transaction %s", len(addresses), w.tx.ID)
-	err = w.private.Refresh(ctx, addresses)
+	err = w.private.Refresh(ctx, read)
 	if err == nil && opt.fake != nil && opt.fake.refreshed != nil {
 		err = opt.fake.refreshed(w.stateFile)
 	}
@@ -1048,7 +1089,7 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 	}
 	after := context.WithoutCancel(ctx)
 	w.refreshed = ours
-	if err := commit(after, w.shared, w.tmp, w.snapshot, ours, addresses); err != nil {
+	if err := commit(after, w.shared, w.tmp, w.snapshot, ours, read); err != nil {
 		// No resource was changed, so there is nothing to recover: release.
 		// The next run compares again whatever the state has by then.
 		if end := held.advance(registry.Partial, registry.Landed); end != nil {
