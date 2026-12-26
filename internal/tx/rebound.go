@@ -258,6 +258,6 @@ func readElsewhere(addresses []string) report.Finding {
 		Message: "This change can give these resources another provider configuration, such as another alias, " +
 			"and what was read through it is not what the state has. The plan is made from what was read. " +
 			"Where it creates a resource, the new provider did not find the object: the old one may still have it, " +
-			"nothing destroys it, and it is not in the state any more when the plan is applied.",
+			"nothing destroys it, and it is not in the state any more when the plan is applied. " + anotherObject,
 	}
 }

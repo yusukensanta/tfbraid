@@ -695,7 +695,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		side := func(s *side, cfg discover.Config) discover.Side {
 			return discover.Side{Config: cfg, Checkout: s.checkout, Root: rootDir}
 		}
-		if resettled, err = withOtherSettings(&found, side(sides[0], in.BaseConfig), side(sides[1], in.HeadConfig), state, read, tofu); err != nil {
+		if resettled, err = withOtherSettings(&found, side(sides[0], in.BaseConfig), side(sides[1], in.HeadConfig), state, read, tofu, command == "rollback"); err != nil {
 			return p, err
 		}
 	}
@@ -760,6 +760,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, err
 	}
 	p.missed = without(union(resettled, gone), addresses(found.Writes))
+	for _, w := range found.Writes {
+		if w.Other && w.Action == "delete" {
+			// What the state had can be alive in the other place.
+			p.missed = append(p.missed, w.Address)
+		}
+	}
 	if elsewhere = filter(elsewhere, func(a string) bool { return !slices.Contains(gone, a) }); len(elsewhere) > 0 {
 		rep.Findings = append(rep.Findings, readElsewhere(elsewhere))
 	}
@@ -1000,6 +1006,11 @@ func rollbackClass(policy *verify.Policy, w discover.Write) string {
 	}
 	rule, _ := policy.Rule(w.Type)
 	class := rule.RollbackClass(w.Action, w.Changed)
+	if class == verify.Reversible && w.Other {
+		// What it wrote need not be the object that the state had, and a
+		// rollback looks where that one is.
+		return string(verify.Lossy)
+	}
 	if class == verify.Reversible && w.Again {
 		// The object of before is in no state any more, and a rollback does not
 		// bring it back: it reads what this one created, does not find that

@@ -65,7 +65,11 @@ type Write struct {
 	// find it. The write creates another, and the old one stays where it is.
 	// Footprint sets it for another provider; for other settings whoever has
 	// the checkouts does (Side).
-	Again bool
+	//
+	// Other: they did find something, and it is not what the state has. An
+	// object whose ID is its name can be there twice, in two regions, so what
+	// the write updates, replaces, or destroys can be another object.
+	Again, Other bool
 }
 
 // Move is an object that a plan has under another address than the state has

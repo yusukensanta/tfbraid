@@ -1219,6 +1219,10 @@ region or account, where the object need not be. So tfbraid looks itself.
   configurations show counts here. Where they do not say all of the settings, an
   object that is not found is taken for deleted, as anywhere else in a plan: the
   plan shows the creation, and a person approves it.
+  - They can find another object with the same ID. An update, a replacement, or a
+    delete of what is not as the state has it is `lossy` then, for another
+    provider as well, and the note says that it may be another object. It is not
+    refused: whoever approves the plan sees both.
   - An object that the change drops as well, and that the new settings do not
     find, is not destroyed. The state keeps its entry, and the note names it.
   - Limit: where only something differs that the block reads, such as a local,
@@ -5077,6 +5081,17 @@ rollback makes where the settings of before do not find what X created. Where
 the rollback has nothing to create there, because X brought the resource, what X
 created is not found and not destroyed: the state keeps its entry, and the
 address is in NOT_RESTORED and not among the restored ones.
+
+The provider of before can also find something else than the state has: an object
+whose ID is its name can be there twice, in two regions, and the other one was
+never X's. So an update, a replacement, or a delete is `lossy` in a rollback where
+the provider or its settings differ, or cannot be told, and what was read is not
+what the state has. The rollback stops with NOT_REVERSIBLE until the address is
+accepted, and the finding says why. An address of which only the plan says that it
+needs accepting can be named with `-accept-loss` like any other; one that needs
+none is an error, after the plan. A delete that was accepted is in NOT_RESTORED:
+what X created can be alive in the other place. Where what was read is what the
+state has, as where only `default_tags` differ, nothing of this applies.
 
 **Taking over.** If X is COMMITTED or PARTIAL, it still holds its reservation.
 The rollback then reserves its own footprint together with all claims of X, in

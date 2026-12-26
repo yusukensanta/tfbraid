@@ -749,6 +749,16 @@ provider.
   `-no-color` in every supported version and no other. So an option such as
   `-var-file` belongs in the variable of each command that it is for, such as
   `TF_CLI_ARGS_plan`, and not in `TF_CLI_ARGS`.
+
+  **Do not give values to `plan` alone.** When tfbraid reads resources again, as
+  `recover` does and a plan that is made twice, the engine runs that as an
+  `apply`, and does not see `TF_CLI_ARGS_plan`. If a region or an account comes
+  from such a file, it then looks with the default of the variable, or stops
+  because there is none. Values that every command reads are safe: `TF_VAR_...`,
+  or a file `*.auto.tfvars`, in the repository or as an `-input`. If you do use
+  `-var-file`, give the same to `apply` (`TF_CLI_ARGS_apply`) and `import`. That
+  works with OpenTofu 1.13; Terraform 1.6 refuses it beside a saved plan, so that
+  no apply gets through.
 - **Check out submodules, with their history.** A module in a submodule is
   planned at the commits that the base branch and the pull request record.
   tfbraid reads both from the checkout of the submodule, so run
@@ -1446,7 +1456,9 @@ the last resource of a provider. What to know:
   `recover` takes out of the state what the new settings do not find
   ([#152](https://github.com/yusukensanta/tfbraid/issues/152)). A rollback that
   does not find what the pull request created leaves it and names it in
-  `NOT_RESTORED`: destroy it yourself.
+  `NOT_RESTORED`: destroy it yourself. If it finds another object with the same ID
+  in the old place, it stops with `NOT_REVERSIBLE`: look which object that is
+  before you name the resource with `-accept-loss`.
 - **`reconcile -apply` is all or nothing here.** While one resource would be
   destroyed with a provider that nothing in the configuration uses any more, it
   is refused for the others, too. Plain `reconcile` goes on.

@@ -193,32 +193,46 @@ func (from applications) load(ctx context.Context, tree, checkout string) (disco
 // what the state has (read) at which the change gives the provider that the state names
 // other settings (DESIGN.md 13.1, "Another provider"). Where the plan creates
 // an object at one of them, the state has another one that may be alive, and
-// the write says so (discover.Write.Again).
+// the write says so (discover.Write.Again). Where the plan changes or destroys
+// what it read there, that can be another object, and the write says that
+// (discover.Write.Other). It does so as well for the instances that the change
+// gives another provider.
 //
 // Only a difference that the two configurations show counts here. Where they do
 // not say all of the settings, as with a value from a resource, an object that
-// was not found is taken for one that somebody deleted, as it always was.
-func withOtherSettings(found *discover.Result, base, head discover.Side, data []byte, read []string, tofu bool) ([]string, error) {
+// was not found is taken for one that somebody deleted, as it always was. A
+// rollback (careful) is not reviewed like a change, and destroys what another
+// change made: there a write of what was read counts as Other also where the
+// settings are not all said.
+func withOtherSettings(found *discover.Result, base, head discover.Side, data []byte, read []string, tofu, careful bool) ([]string, error) {
 	made, _, err := state.Providers(data)
 	if err != nil {
 		return nil, err
 	}
-	differ := map[state.Provider]bool{}
+	differ, untold := map[state.Provider]bool{}, map[state.Provider]bool{}
 	other := func(address string) bool {
 		p, ok := made[address]
 		if !ok || builtIn(p.Source) {
 			return false
 		}
 		if _, asked := differ[p]; !asked {
-			before, _ := settingsOn(base, p, tofu)
-			after, _ := settingsOn(head, p, tofu)
-			differ[p] = !maps.Equal(before, after)
+			before, all := settingsOn(base, p, tofu)
+			after, too := settingsOn(head, p, tofu)
+			differ[p], untold[p] = !maps.Equal(before, after), !all || !too
 		}
 		return differ[p]
 	}
 	for i, w := range found.Writes {
-		if w.Action == "create" && w.Deposed == "" && other(cmpOr(w.Previous, w.Address)) {
-			found.Writes[i].Again = true
+		was := cmpOr(w.Previous, w.Address)
+		away := other(was)
+		switch {
+		case w.Deposed != "":
+		case w.Action == "create":
+			found.Writes[i].Again = w.Again || away
+		case w.Action == "forget" || !slices.Contains(read, w.Address) && !slices.Contains(read, was):
+			// It touches no object, or what was read is what the state has.
+		default:
+			found.Writes[i].Other = away || careful && untold[made[was]] || slices.Contains(found.Rebound, w.Address)
 		}
 	}
 	at := map[string]string{} // where the state has what moves
@@ -228,6 +242,10 @@ func withOtherSettings(found *discover.Result, base, head discover.Side, data []
 	return filter(read, func(a string) bool { return other(cmpOr(at[a], a)) }), nil
 }
 
+// anotherObject is what the notes of a plan say about an object that was found.
+const anotherObject = "Where it changes, replaces, or destroys a resource, look whether that is the right object: " +
+	"what was found may be another one with the same ID, in the other region or account."
+
 // readWithOtherSettings is the note for withOtherSettings. Nobody need have changed
 // anything: the object may be where the provider looked before.
 func readWithOtherSettings(addresses []string) report.Finding {
@@ -236,7 +254,7 @@ func readWithOtherSettings(addresses []string) report.Finding {
 		Message: "This change gives the provider of these resources other settings, which can be another region or account, " +
 			"and what was read with them is not what the state has. The plan is made from what was read. " +
 			"Where it creates a resource, the provider did not find the object: it may still exist where the provider looked before, " +
-			"nothing destroys it, and it is not in the state any more when the plan is applied.",
+			"nothing destroys it, and it is not in the state any more when the plan is applied. " + anotherObject,
 	}
 }
 

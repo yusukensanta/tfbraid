@@ -635,3 +635,99 @@ func TestRecoverOfARollbackOfAForgottenTransaction(t *testing.T) {
 		t.Errorf("%v: %+v; %s", err, rep.Findings, f.raw())
 	}
 }
+
+// The rollback looks where the settings of before look, and finds another object
+// with the ID of the one that the change created or changed. Nothing is done to
+// it until a person has said so.
+func TestRollbackThatFindsAnotherObject(t *testing.T) {
+	const r = "stub_object.r"
+	q := "  provider = stub.far\n"
+	far := strings.ReplaceAll(stubUS, `"us"`, `"far"`)
+	for name, tt := range map[string]struct {
+		block         string
+		files, other  map[string]string
+		address, does string
+	}{
+		"destroys it":          {stubUS, nil, map[string]string{"us.tf": stubUSWith(`"far"`), "r.tf": stubObject("r", inUS)}, r, "delete " + r},
+		"changes it":           {stubUS, nil, map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": renamed(stubObject("p", inUS), "p", "p2")}, "stub_object.p", "update stub_object.p"},
+		"another provider":     {stubUS, map[string]string{"far.tf": far}, map[string]string{"p.tf": renamed(stubObject("p", q), "p", "p2")}, "stub_object.p", "update stub_object.p"},
+		"which cannot be told": {stubUSWith("terraform_data.r.output"), map[string]string{"l.tf": "resource \"terraform_data\" \"r\" { input = \"us\" }\n"}, map[string]string{"r.tf": stubObject("r", inUS)}, r, "delete " + r},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newSettingsFixture(t, tt.block, tt.files)
+			f.branch("other", tt.other)
+			x := f.apply(f.options("other")).Transaction.ID
+			if f.status(x) != registry.Committed {
+				t.Fatal(f.status(x))
+			}
+			p.will("us", "other")
+			p.will("us", "named")
+			before, objects := f.raw(), append(p.objects("p"), p.objects("r")...)
+			opt := f.rollbackOptions(x)
+			rep := f.rollback(opt)
+			fd := finding(rep, "NOT_REVERSIBLE")
+			if rep.Result != report.Blocked || !slices.Equal(fd.Addresses, []string{tt.address}) || !strings.Contains(fd.Message, "another object with the same ID") || f.raw() != before ||
+				!slices.Equal(objects, append(p.objects("p"), p.objects("r")...)) {
+				t.Fatalf("%+v %+v", rep, rep.Findings)
+			}
+			opt.AcceptLoss = []string{tt.address, "stub_object.typo"}
+			if _, err := Rollback(ctx, opt); err == nil || !strings.Contains(err.Error(), "stub_object.typo: transaction "+x+" wrote no such resource") {
+				t.Errorf("a slip: %v", err)
+			}
+			opt.AcceptLoss = opt.AcceptLoss[:1]
+			rep = f.rollback(opt)
+			if rep.Result != report.OK || len(rep.Writes) != 1 || rep.Writes[0].Action+" "+rep.Writes[0].Address != tt.does || rep.Writes[0].RollbackClass != "lossy" {
+				t.Errorf("accepted: %+v %+v", rep, rep.Findings)
+			}
+			if strings.HasPrefix(tt.does, "delete") && !slices.Equal(finding(rep, "NOT_RESTORED").Addresses, []string{tt.address}) {
+				t.Errorf("%+v %+v", rep.Rollback, rep.Findings)
+			}
+		})
+	}
+	// The settings differ in something else, and what is found is what the state has.
+	t.Run("the same object", func(t *testing.T) {
+		f, p := newSettingsFixture(t, stubUS, nil)
+		f.branch("other", map[string]string{"us.tf": stubUSWith(`"far"`), "r.tf": stubObject("r", inUS)})
+		x := f.ok(f.apply(f.options("other")), "create "+r).Transaction.ID
+		if rep := f.rollback(f.rollbackOptions(x)); rep.Result != report.OK || len(p.objects("r")) != 0 || finding(rep, "NOT_RESTORED").Code != "" {
+			t.Errorf("%+v %+v", rep, rep.Findings)
+		}
+	})
+	// The settings are the same, and somebody changed the object.
+	t.Run("the same settings", func(t *testing.T) {
+		f, p := newSettingsFixture(t, stubUS, nil)
+		f.branch("other", map[string]string{"r.tf": stubObject("r", inUS)})
+		x := f.ok(f.apply(f.options("other")), "create "+r).Transaction.ID
+		p.will("us", "named")
+		if rep := f.rollback(f.rollbackOptions(x)); rep.Result != report.OK || len(p.objects("r")) != 0 {
+			t.Errorf("%+v %+v", rep, rep.Findings)
+		}
+	})
+}
+
+// A change makes the provider find another object with the ID that the state has,
+// and changes or destroys it. A person approves that, and is told.
+func TestPlanThatFindsAnotherObject(t *testing.T) {
+	far := strings.ReplaceAll(stubUS, `"us"`, `"far"`)
+	for name, tt := range map[string]struct {
+		other map[string]string
+		does  string
+	}{
+		"other settings":   {map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": renamed(stubObject("p", inUS), "p", "p2")}, "update"},
+		"another provider": {map[string]string{"far.tf": far, "p.tf": renamed(stubObject("p", "  provider = stub.far\n"), "p", "p2")}, "update"},
+		"it is dropped":    {map[string]string{"us.tf": stubUSWith(`"far"`), "p.tf": ""}, "delete"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newSettingsFixture(t, stubUS, nil)
+			p.will("far", "other")
+			p.will("far", "named")
+			f.branch("other", tt.other)
+			rep := must(Plan(ctx, f.options("other").PlanOptions))
+			fd := finding(rep, "DRIFT_IN_RANGE")
+			if rep.Result != report.OK || len(rep.Writes) != 1 || rep.Writes[0].Action != tt.does || rep.Writes[0].RollbackClass != "lossy" ||
+				!slices.Equal(fd.Addresses, []string{"stub_object.p"}) || !strings.Contains(fd.Message, "may be another one with the same ID") {
+				t.Errorf("%+v %+v", rep.Writes, rep.Findings)
+			}
+		})
+	}
+}
