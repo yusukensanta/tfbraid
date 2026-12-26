@@ -967,7 +967,7 @@ and create those resources unless a `moved` block names the module.
 ### Stopping an apply
 
 Press Ctrl-C once, or send tfbraid an interrupt or SIGTERM, and wait. The
-engine begins nothing new and finishes what is under way, which can take as
+engine begins nothing new and waits for what is under way, which can take as
 long as the provider needs. tfbraid then writes what was done to the state. The
 transaction is PARTIAL, with exit code 4, or 1 if nothing had been applied yet;
 applying the pull request again goes on with it.
@@ -1000,7 +1000,9 @@ Four things to know at a terminal:
   behind it. A wrapper that passes it on by itself gives the engine two; use
   `exec` in it. A wrapper that starts the engine in a session or process group
   of its own keeps every interrupt from it, and keeps it running when tfbraid
-  is killed: do not use one.
+  is killed: do not use one. One that sends the output through a pipe, as to
+  `tee`, needs `tee -i`: without it the interrupt ends `tee`, and what the
+  engine reports after that is lost.
 - On Windows, tfbraid cannot interrupt the engine and kills it: the apply is
   left to recover.
 

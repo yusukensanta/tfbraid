@@ -332,7 +332,8 @@ jobs:
   # minors of each engine (DESIGN.md 13.6).
   contract:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The suite takes six to nine minutes, more on a slow runner.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:

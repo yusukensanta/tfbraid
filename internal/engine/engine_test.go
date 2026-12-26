@@ -105,6 +105,16 @@ func TestMain(m *testing.M) {
 		}
 		fmt.Println(`{"type":"apply_errored","hook":{"resource":{"addr":"x.b"},"action":"create"}}`)
 		fmt.Println(`{"type":"diagnostic","diagnostic":{"severity":"error","summary":"execution halted"}}`)
+	case "quiet":
+		// Fails two creations, the second after it was interrupted, and never
+		// says that it was told to stop.
+		interrupted := make(chan os.Signal, 1)
+		signal.Notify(interrupted, os.Interrupt)
+		fmt.Println(`{"type":"apply_errored","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+		os.Stdout.Sync()
+		<-interrupted
+		fmt.Println(`{"type":"apply_errored","hook":{"resource":{"addr":"x.b"},"action":"create"}}`)
+		fmt.Println(`{"type":"diagnostic","diagnostic":{"severity":"error","summary":"no"}}`)
 	case "counts":
 		// Reports the creation of an object, starts something that lives as
 		// long as it does itself, as a provider, and writes a line for every
@@ -740,5 +750,23 @@ func TestEventsOfAnEngineThatWasToldToStop(t *testing.T) {
 		if got += fmt.Sprintf("halted %t", failed.Halted); got != want {
 			t.Errorf("%s: %s, want %s", mode, got, want)
 		}
+	}
+}
+
+// What fails after tfbraid interrupted the engine is marked, whatever the
+// engine says of it: a provider may have dropped a request that it had sent.
+func TestEventsAfterAnInterruptOfTfbraid(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no interrupt")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	d, got := openFake(t, "quiet"), ""
+	err := d.Apply(ctx, "plan", func(e ApplyEvent) {
+		got += fmt.Sprintf("%s %t, ", e.Address, e.Interrupted)
+		cancel() // after the first
+	})
+	if err == nil || got != "x.a false, x.b true, " {
+		t.Errorf("%s: %v", got, err)
 	}
 }
