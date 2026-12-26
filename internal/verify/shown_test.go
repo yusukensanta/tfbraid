@@ -1,7 +1,11 @@
 package verify
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -47,6 +51,18 @@ rules:
 	} {
 		if got[len(got)-16:] == digest[len(digest)-16:] {
 			t.Errorf("%s has the same digest: %q", name, got)
+		}
+	}
+	// The digests of attribute values are made with the same key, and none of
+	// them may be the digest of a key.
+	plain := hmac.New(sha256.New, shown.Secret)
+	plain.Write([]byte(key))
+	if strings.HasSuffix(digest, hex.EncodeToString(plain.Sum(nil))[:16]) {
+		t.Errorf("the digest of a key is that of a value with the same text: %q", digest)
+	}
+	for typ, want := range map[string]bool{"x_group": true, "x_target": true, "x_parent": true, "x_random": false} {
+		if shown.ID(typ) != want || (Shown{}).ID(typ) {
+			t.Errorf("ID(%s) = %t", typ, !want)
 		}
 	}
 	for name, s := range map[string]Shown{"no secret": {Policy: policy}, "nothing": {}} {

@@ -202,9 +202,9 @@ func TestReportOfRecoverHasNoEngineText(t *testing.T) {
 			t.Fatalf("%+v %+v\n%s", rep, rep.Findings, log)
 		}
 		doc, _ := publishable(t, "recover", rep)
-		// The ID of the object is what its provider chose, or its user: the
-		// log has it, and the report does not.
-		if strings.Contains(doc, created) || !strings.Contains(log, created) || !strings.Contains(log, leakedSecret) {
+		// No rule names the type: neither the report nor the log has the ID
+		// of the object, and the log says how to read it.
+		if strings.Contains(doc, created) || strings.Contains(log, created) || !strings.Contains(log, "tfbraid show -object-ids "+id) || !strings.Contains(log, leakedSecret) {
 			t.Errorf("the ID %s of the created object: in the report %t\n%s", created, strings.Contains(doc, created), log)
 		}
 		if why, doubt := doubtAbout(rep, "terraform_data.ok"); !doubt || !strings.Contains(why, "could not be imported") || strings.Contains(why, "terraform_data") {
