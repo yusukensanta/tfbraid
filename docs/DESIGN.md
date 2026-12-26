@@ -1144,13 +1144,22 @@ compare-and-swap, checking it against:
    stale: re-snapshot and re-plan.
 
 All keys are taken at once and never extended, because the saved plan is fixed.
-No transaction waits while holding, so deadlock cannot occur.
+So a transaction holds nothing while it waits, and no two of them can wait for
+each other. The retry of a PARTIAL transaction and the rollback of one that is
+not landed are the exceptions: what they start from is held already. Such a one
+can still have to wait for another that holds what is new in its plan. If that
+one is PARTIAL as well and wants what the first holds, both wait until one of
+them is planned with less, landed, or rolled back.
 
 **Fairness.** Waiting transactions hold a ticket. A new transaction may overtake
 a waiting one only until that ticket reaches the age limit (default 10 minutes);
 after that, anything conflicting with it queues behind. A ticket not renewed for
 2 minutes is dropped, so that a cancelled job does not hold up the queue. Without this, a stream
-of small changes would starve an exclusive one.
+of small changes would starve an exclusive one. A retry, and a rollback that
+takes over what another transaction holds, do not queue behind a ticket that
+waits for what they hold, nor behind one that waits behind that one: neither
+can start before they have ended. Up to v0.2.7 they did, and both sides waited
+for each other until the ticket gave up.
 
 **Leases.** The holder renews a lease (default 5 minutes). Expiry in RESERVED
 releases the footprint: nothing has happened yet. Expiry in APPLYING or later
@@ -3569,8 +3578,8 @@ The forecast of that plan is the forecast of the retry as well. The PARTIAL
 transaction still holds its footprint, and the retry reserves under its ID
 (13.2): so the plan asks the registry under that ID, too. The transaction is
 then its own and not in its way, and the footprint that it kept is asked for
-together with the new one, so that a transaction which waits for a part of it
-and may no longer be overtaken blocks the plan as it will block the retry.
+together with the new one. A transaction that waits for a part of what is kept
+does not block the plan, as it will not block the retry (13.2, "Fairness").
 Every other transaction is in the way as for any plan, the PARTIAL one of
 another pull request included. Only a PARTIAL transaction is continued: any
 other transaction of the pull request that still holds its footprint is in
