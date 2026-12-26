@@ -296,6 +296,8 @@ func TestEarlierConfigurations(t *testing.T) {
 	first := registry.Tx{BaseSHA: f.sha("main"), HeadSHA: f.sha("a")}
 	retry := first
 	retry.Dirty = true
+	given := retry
+	given.Inputs = []string{"x"}
 	rollback := registry.Tx{BaseSHA: f.sha("main"), HeadSHA: f.sha("main"), Reverts: "01ARZ3NDEKTSV4RRFFQ69G5FAV"}
 	gone := first
 	gone.BaseSHA = strings.Repeat("0", 40)
@@ -312,6 +314,7 @@ func TestEarlierConfigurations(t *testing.T) {
 		{"a retry that died before it began", retry, []coord.Event{begun, approved("b")}, ".", []string{tree("main"), tree("b")}, true},
 		{"a retry with other inputs", retry, []coord.Event{begun, with(approved("b"), `["x"]`), begun, approved("a")}, ".", nil, false},
 		{"a retry of an older version", retry, []coord.Event{begun, with(approved("b"), "null"), begun, approved("a")}, ".", []string{tree("main"), tree("b")}, true},
+		{"an older version with inputs", given, []coord.Event{begun, with(approved("b"), "null"), begun, with(approved("a"), `["x"]`)}, ".", []string{tree("main"), tree("b")}, true},
 		{"an attempt that did not say its commits", retry, []coord.Event{begun, begun, approved("a")}, ".", nil, false},
 		{"a journal without attempts", retry, nil, ".", nil, false},
 		{"the rollback of what the log has forgotten", rollback, nil, ".", nil, false},

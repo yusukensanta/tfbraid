@@ -104,6 +104,7 @@ func TestText(t *testing.T) {
 		"\n    2  2026-12-24T03:00:01Z  \"approval_checked\"  id_key=\"approval\"  id_value=\"{\\\"epoch\\\":1,",
 		"\n      approved by \"digest\" for attempt 1: base commit \"" + strings.Repeat("b", 40) + "\", head commit \"" + strings.Repeat("a", 40) + "\", tree \"" + strings.Repeat("e", 40) + "\"\n",
 		"what init fetched: with the keyed digest \"" + digest("f") + "\"\n",
+		"\n      inputs outside git: \"terraform.tfvars\"\n",
 		"\n    3  2026-12-24T03:00:02Z  \"write_planned\"  address=\"aws_instance.web[\\\"a\\\"]\"  action=\"update\"  id_key=\"before@1\"  id_value=\"" + digest("1") + "\"\n",
 		"\n    6  2026-12-24T03:00:05Z  \"journal_complete\"  id_key=\"epoch\"  id_value=\"1\"\n",
 		"\n  writes: 1 address\n", "\n      changed paths: \"tags\"\n", "\n      keyed digest before \"" + digest("1") + "\", after \"" + digest("2") + "\"\n",
