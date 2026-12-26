@@ -6,8 +6,8 @@ runs the unmodified `terraform` or `tofu` binary and keeps your backend.
 
 Status: plan, apply, land, status, show, recover, reconcile, rollback, mode, and export work.
 Tested with the built-in `terraform_data` resource on Terraform 1.6 to 1.17 and
-OpenTofu 1.6 to 1.13, and once with the AWS provider against an emulator, not
-yet with a real cloud account; rollback with the built-in resource only. Try it
+OpenTofu 1.6 to 1.13, and with the AWS provider against an emulator; the basic
+flow also on a real AWS account; rollback with the built-in resource only. Try it
 on a state you can afford to repair.
 
 ## Install
@@ -49,7 +49,8 @@ branch ──plan──▶ review ──apply──▶ merge ──land
 
    The digest is of that commit: it covers what the plan writes, the content
    of the commit, and what `init` fetched for it (the versions of the
-   providers, and the modules that were downloaded). A plan cannot show what
+   providers, and the modules that were downloaded), and what the filters of
+   git made of its files. A plan cannot show what
    a provisioner, an `external` data source, or an action of a provider runs,
    so the content is what an approval is of. Where a change runs such code,
    the plan says so in the note `OPAQUE_EFFECT`, with the resources: read
@@ -114,10 +115,12 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    refused as well. `-auto-approve`, which approves no plan, takes any name.
 
    tfbraid plans again and applies only if the digest is the same. If the
-   pull request, a provider version, or a downloaded module changed since the
-   approval, it is not: the answer is `PLAN_CHANGED`, nothing is applied, and
-   the report shows the plan, the commit, and the digest to approve now. A
-   base branch that moved on does not change the digest. It reserves
+   pull request, a provider version, a downloaded module, or what a filter of
+   git made of a file changed since the approval, it is not: the answer is
+   `PLAN_CHANGED`, nothing is applied, and the report shows the plan, the commit, and the digest to approve now. A
+   base branch that moved on does not change the digest, unless it changed a
+   file that a filter of git makes, such as an encrypted one: see
+   [Rules to keep](#rules-to-keep). It reserves
    what the change writes and reads, applies in a private copy, and merges only
    what it wrote into the shared state, with what its plan read again of data
    sources. `-wait` queues instead of giving up. An apply that is still
@@ -150,8 +153,9 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    checkout has to be the base branch and nothing else. Where it cannot be,
    name the commit with `-base`, after a fetch:
    `tfbraid land -base origin/main -pr owner/repo#12`. If the files that are
-   checked out are not those of that commit, the outputs are not brought up to
-   date: a note `NOT_SETTLED` says so, and `tfbraid reconcile` does it. A
+   checked out are not those of that commit, or a file of Git LFS is only a
+   pointer there, the outputs are not brought up to date: a note `NOT_SETTLED`
+   says so, and `tfbraid reconcile` does it, in a checkout that has the files. A
    landing that recorded
    the wrong commit is put right by running `land` for the transaction again:
    see [a base branch that is behind](#a-base-branch-that-is-behind).
@@ -206,8 +210,8 @@ of the root module on the base branch:
 
 "Anything else" includes a bucket or key that comes from `-backend-config` or a
 variable, a `local` backend with a `path`, and a root module that the base
-branch does not have yet. Apply, land, recover, status, show, and export then stop and say so;
-plan goes on without a forecast. The S3 coordinator is opened with the region
+branch does not have yet. Apply, land, recover, status, show, export, and mode then stop
+and say so; plan goes on without a forecast. The S3 coordinator is opened with the region
 and credentials of the environment, not with those of the backend block.
 
 **Workspaces.** A coordinator is for one state. When tfbraid derives it, every
@@ -301,6 +305,7 @@ change the backend by hand, on the base branch, while nothing is in flight:
      `default`. The objects do not name their place. A SQLite file is copied
      as a file while no command runs. There is no way from SQLite to S3.
    - A new, empty one works, too, since nothing is in flight. What is lost:
+     strict mode, if `reconcile` had switched it on: the new one is aggressive;
      rollback and `land` of transactions from before, the causes that
      reconcile names, the rates, the check that a base is as new as the last
      landing, and every digest that was approved and not applied.
@@ -455,6 +460,20 @@ log says so. If you ever put an older `registry.json` back, take the field
 and the history then lacks transactions without a word. The next command that
 reads the history and may write puts it right. An older `registry.json` also
 has the older mode: look at `tfbraid mode` afterwards.
+
+Upgrading from v0.2.8 or older, if the repository uses Git LFS or another
+filter of git: files are now planned as a `git checkout` gives them. A
+repository with a file in Git LFS needs `git lfs install` and credentials for
+the LFS server in every job that plans, applies, rolls back, recovers, or
+reconciles, or `lfs: leave` for the files that Terraform never needs. Without,
+these commands answer `UNSUPPORTED`, also where an older version did not mind.
+Merge `lfs: leave` only when all jobs have this version: an older one refuses
+the setting. A digest that an older version made of files that a filter
+changes, or with a git configuration that writes CR LF, matches no more: the
+apply answers `PLAN_CHANGED` and shows the digest to approve. The jobs that
+run `land` or `reconcile` need a checkout with the content (`lfs: true` for
+`actions/checkout`), or they leave the outputs as they are and say so. See
+[Rules to keep](#rules-to-keep).
 
 Upgrading from v0.2.8 or older, if you use `-keep-state`: `recover` now writes
 in the journal who ran it, and `recover -state` of an older version then refuses
@@ -772,7 +791,16 @@ provider.
   - "The content of a file of Git LFS is not what its pointer in the commit
     says": the copy in the clone was damaged or replaced. `git lfs fsck` finds
     it; a fresh clone has it right.
-  - `land` fetches nothing.
+  - `land` and `reconcile` bring outputs up to date in your work tree, with its
+    files as they are there. If a file of Git LFS is only a pointer in it, and
+    `lfs: leave` does not name it, they leave the outputs as they are, because
+    one could get a value made from the pointer. A note `NOT_SETTLED` says so,
+    and the log names the file. Clone with the content for these two:
+    `lfs: true` for `actions/checkout`, or `git lfs pull` before the command.
+    For a file below `.terraform/modules`, run `git lfs install`, delete that
+    directory, and run `init` again.
+    What another filter makes is not checked there, so a file that is encrypted
+    in git has to be decrypted in the work tree of these jobs, too.
 - **Give a job only what the pull request may have.** Planning runs code
   from the pull request, and so does applying. Whatever the job holds, that
   code can take: the cloud credentials, a token, the files of the runner. So
@@ -877,7 +905,7 @@ provider.
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
 | 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed, or split off the addresses that the finding lists; it also names the key |
-| 3, `REAL_RESOURCE` with a key that ends in `/*` | strict mode is on, and this change and another one write resources of one type that has no rule | wait until the other has landed, or give the type a rule: see [Strict mode](#strict-mode) |
+| 3, `REAL_RESOURCE` with a key that ends in `/*` | strict mode is on, or was when the other change was reserved, and the two write resources of one type that has no rule | wait until the other has landed, or give the type a rule: see [Strict mode](#strict-mode) |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 3, `STALE_BASE`, next action `fetch` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
 | 3, `STALE_BASE`, next action `ask_human` | the base commit and the commit that a landing recorded have gone apart: a fetch does not help | find out which of the two is not the base branch; land the transaction again with `-base` and the base branch, or as the last way out `tfbraid recover -forget-base`. See [below](#a-base-branch-that-is-behind) |
@@ -1971,9 +1999,10 @@ checkout of the base branch.
 
 Each run records how far it compared the log, so that the next one knows which
 transactions are new, and what it found: how many resources it compared, how
-many differed in which way, and which transactions it put differences down
-to. `-dry-run` reports and does nothing else: no reservation, no write to the
-state or the outputs, no record; any difference then gives exit code 4. A
+many differed in which way, and which transactions were at fault for a
+difference: those that wrote the resource and did something wrong there, which
+can be fewer than the report names as a likely cause. `-dry-run` reports and
+does nothing else: no reservation, no write to the state or the outputs, no record; any difference then gives exit code 4. A
 state that only has resources in another form than they are read is no
 difference: a dry run counts them and ends with exit code 0.
 `-json` prints the report ([example](spec/examples/reconcile.json)), and
@@ -2199,7 +2228,8 @@ however old, and what changed since `-since` (28 days); the first line says the
 time.
 
 **A name is no proof of identity.** `-actor` is what the job said, by default
-`human:` and `GITHUB_ACTOR` or `USER`, and whoever can write the coordinator
+`human:` and `GITHUB_ACTOR` or `USER` (the GitHub Action names a bot
+`agent:`), and whoever can write the coordinator
 can write any name. Set it in your workflows, for `apply`, `rollback`,
 `reconcile -apply`, and `recover`, and treat it as a label. For who approved
 what, take the commit and the plan digest from `approval_checked` in `show`
@@ -2216,9 +2246,9 @@ the jobs with the policy of the bucket or of their IAM roles.
 
 | Who | On the prefix of the coordinator |
 |---|---|
-| Audit: `status`, `show`, `export` | `s3:GetObject`, `s3:ListBucket` |
+| Audit: `status`, `show`, `export`, `mode` | `s3:GetObject`, `s3:ListBucket` |
 | Plan, and `reconcile -dry-run` | the same; and `s3:PutObject` on `digest-key.json` alone, if a plan may create the key before anything was applied |
-| Apply, land, rollback, recover, reconcile | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket` |
+| Apply, land, rollback, recover, reconcile, `mode aggressive` | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket` |
 
 Reading the coordinator includes the key of the digests and the IDs of
 objects, so give the audit role to people and jobs that may see those.
@@ -2338,10 +2368,12 @@ transaction "01MARBCH3XHK8TW6MNSBE7XFE4"
     engine "opentofu 1.13.11"
     state lineage "c205bc72-d177-1759-9e8e-8ab14761f8cf", serial 9 when it was read; log position 0 before that
     created 2026-12-26T04:57:45.162569851Z, last changed 2026-12-26T04:57:45.276910566Z
-    footprint: 4 keys
+    footprint: 6 keys
       w "addr:terraform_data.a", changed "input", "output", reason "diff: update"
       w "addr:terraform_data.bad[\"x\"]", reason "diff: create"
+      r "cfg:attributes[\"\"]", reason "attributes of a changed file"
       w "real:opaque", reason "terraform_data.bad[\"x\"] has a provisioner"
+      c "real:terraform/terraform_data/*", reason "the policy has no rule for the type terraform_data"
       w "real:terraform/terraform_data/hmac:5f0c2e9a71d4b386", reason "id of terraform_data.a"
   journal: 9 events
     1  2026-12-26T04:57:45.165793159Z  "journal_begun"  id_key="epoch"  id_value="1"
@@ -2363,7 +2395,7 @@ transaction "01MARBCH3XHK8TW6MNSBE7XFE4"
       keyed digest before none (no object), after "hmac-sha256:ce61...376a"
   attempts: 1 run
     01MARBCHHYA7Z0DPJ313YCX8J0  change by agent  ended partial: began 2026-12-26T04:57:44.829047976Z, ended 2026-12-26T04:57:45.278741827Z
-      queued 0s, planned 332.727326ms with 0 plans made again, applied 39.863582ms; footprint of 4, plan of 2
+      queued 0s, planned 332.727326ms with 0 plans made again, applied 39.863582ms; footprint of 6, plan of 2
   reconcile put a difference down to it: none
 ```
 
@@ -2788,7 +2820,11 @@ longer keeps a copy of what the comment said for that time (see
 With `persist-credentials: false` the checkout leaves no token in the clone.
 On a private repository the action then cannot fetch the base branch: it
 prints a warning and goes on, and tfbraid answers `STALE_BASE` if the base is
-behind; run the job again. Without that line the token of the checkout stays
+behind; run the job again. Files in Git LFS cannot be fetched either, and the
+plan of a repository that has some ends with an error: leave the line out, or
+name them in `lfs: leave` if Terraform never needs them. (`lfs: true` of the
+checkout is not enough: a plan also needs the files as the base branch has
+them.) Without that line the token of the checkout stays
 in the clone, where the code of the pull request can read it; with
 `contents: read` it can read the repository and no more.
 
@@ -3063,7 +3099,7 @@ jobs:
         # The history, to check that the change is merged. In a private
         # repository leave out persist-credentials: the action then can fetch
         # the head of the pull request, which a squash leaves out.
-        with: { persist-credentials: false, fetch-depth: 0 }
+        with: { persist-credentials: false, fetch-depth: 0 } # with files in Git LFS, also lfs: true
       # ... credentials, setup-terraform, each with the same condition ...
       - if: steps.pr.outputs.number != ''
         run: terraform init
@@ -3101,7 +3137,7 @@ jobs:
         run: '[[ $NUMBER =~ ^[0-9]+$ ]] || { echo "not the number of a pull request"; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # With its credentials: the action fetches the base branch.
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0 } # with files in Git LFS, also lfs: true
       # ... credentials, setup-terraform ...
       - run: terraform init
       - uses: yusukensanta/tfbraid@<full commit SHA>
@@ -3163,7 +3199,7 @@ jobs:
       # difference: in a shallow clone it cannot tell, and strict mode may not
       # come when it should.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0 } # with files in Git LFS, also lfs: true
       # ... credentials that may read the resources and write the state and
       # the coordinator; setup-terraform ...
       - run: terraform init

@@ -520,6 +520,7 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.engine(&opt.Engine)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "land the transaction of this pull request, such as owner/repo#12")
+	c.leaveLFS = &opt.LeaveLFS
 	c.flags.BoolVar(&opt.SkipOutputs, "skip-outputs", false, "release without bringing outputs up to date")
 	c.flags.StringVar(&opt.Base, "base", "", "record this `commit` as the one of the base branch that has the change, such as origin/main after a fetch (default: HEAD, what is checked out)")
 	c.flags.BoolVar(&opt.Unfinished, "unfinished", false, "land a PARTIAL transaction as it is, with what its apply did not finish left undone")
@@ -754,6 +755,9 @@ it, as one transaction with the reservation and the approval of any apply.
 What a transaction holds is left out. Without -digest and -auto-approve the
 repair is planned and shown, with the digest to approve, and the exit code
 is 3.
+
+If too many of the transactions that landed were at fault for a difference, it
+switches strict mode on, with exit code 4: see "tfbraid mode -help".
 
 Run it in the initialized root module, in a checkout of the base branch, on a
 schedule and after a transaction was recovered.`, stdout, stderr)

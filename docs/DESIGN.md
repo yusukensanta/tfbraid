@@ -8,16 +8,16 @@ This document describes the design, and not all of it is built. As of December
 | Part | Sections | Status |
 |---|---|---|
 | Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. A null value that reads back as an empty collection repeats the plan and is not called drift (seen with the AWS provider, on an emulator and on a real account). Not built: the cache of the base plan. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. Not followed: the `depends_on` of a module call |
-| Reservation, fairness, leases, approval by digest | 13.2 | Built. The digest covers what the plan writes, the tree of the head commit, and what init fetched for it; an apply with a digest takes the head only as the full ID of a commit. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. `land` asks git whether that commit has the change, and refuses if it certainly has not. Not built: a fetch inside tfbraid. A plan or apply of a head that the base has already asks the log and then the plan of the base, and answers `MERGED_NOT_APPLIED` where the state lacks what the base branch says (13.1) |
+| Reservation, fairness, leases, approval by digest | 13.2 | Built. The digest covers what the plan writes, the tree of the head commit, what the filters of git made of its files, and what init fetched for it; an apply with a digest takes the head only as the full ID of a commit. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. `land` asks git whether that commit has the change, and refuses if it certainly has not. Not built: a fetch inside tfbraid. A plan or apply of a head that the base has already asks the log and then the plan of the base, and answers `MERGED_NOT_APPLIED` where the state lacks what the base branch says (13.1). Strict mode needs format 4 of the registry |
 | Coordinator | 13.6 | SQLite and S3 are built. A coordinator is for one state: the lineage is compared. Commands that only read leave it as it is. S3 keeps an index of the history. GCS, Azure Blob, and Postgres are not |
-| Private workspace, journal, commit, landing | 3.4, 13.7 | Built. An object that a plan moves, by a `moved` block or by `count` or `for_each` put on or taken off, is committed under both addresses, a move alone too; a landing whose outputs read a resource with a pending move stops with an error of the engine (`-skip-outputs`). A checkout is refused before init for a name that a private workspace makes itself, for an override file that sets a backend, for a root module behind a link or in a submodule, for one that git takes for a repository of its own, and for a change of the backend block; the backend is checked after init. `land` asks git whether the base branch has the change, and refuses a transaction that is PARTIAL. Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Providers that only the state needs are installed for a plan, and a change is refused that would destroy with a provider whose settings are gone. Not built: the filters of git (a change that reads a Git LFS pointer is refused) |
-| Recover | 13.7 | Built. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 49 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, and that object is another one than the attempt itself found there: an attempt records in the journal what it is about to write and what the state had (`write_planned`), so a retry has a "before" of its own. What is open is read from the last attempt and from what no recover has settled (`journal_settled`). An apply whose engine ended with a creation that has no end, could not write its state, or lost a provider, whose output was cut, or in which a creation failed after an interrupt, is left to recover (QUARANTINED) and not ended PARTIAL. An object that the change moves is read and committed under both addresses, and a replacement of a moved object is compared with the digest of that object in the journal. Recover writes nothing at an address that it leaves in doubt while the object there still exists. Not built: a digest of what identifies an object; a way to tell recover that a person looked and found nothing, short of `recover -release`. Not tested: a moved replacement whose old object is gone |
-| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`; `show` prints the whole record of a transaction, with a schema of its own. The comment of a plan without writes that holds the whole state says so; not built: moves in the JSON report. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
-| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
+| Private workspace, journal, commit, landing | 3.4, 13.7 | Built. An object that a plan moves, by a `moved` block or by `count` or `for_each` put on or taken off, is committed under both addresses, a move alone too; a landing whose outputs read a resource with a pending move stops with an error of the engine (`-skip-outputs`). A checkout is refused before init for a name that a private workspace makes itself, for an override file that sets a backend, for a root module behind a link or in a submodule, for one that git takes for a repository of its own, and for a change of the backend block; the backend is checked after init. `land` asks git whether the base branch has the change, and refuses a transaction that is PARTIAL. Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit. The paths of the inputs are remembered for a retry and for recover. Providers that only the state needs are installed for a plan, and a change is refused that would destroy with a provider whose settings are gone. The filters of git are applied, Git LFS among them; a pointer whose content is not there is refused, but for what `lfs.leave` of the base branch names, and outputs are not settled in a work tree that has one |
+| Recover | 13.7 | Built. It records who ran it. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. The built-in rules for AWS name import IDs for 49 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, and that object is another one than the attempt itself found there: an attempt records in the journal what it is about to write and what the state had (`write_planned`), so a retry has a "before" of its own. What is open is read from the last attempt and from what no recover has settled (`journal_settled`). An apply whose engine ended with a creation that has no end, could not write its state, or lost a provider, whose output was cut, or in which a creation failed after an interrupt, is left to recover (QUARANTINED) and not ended PARTIAL. An object that the change moves is read and committed under both addresses, and a replacement of a moved object is compared with the digest of that object in the journal. Recover writes nothing at an address that it leaves in doubt while the object there still exists. Not built: a digest of what identifies an object; a way to tell recover that a person looked and found nothing, short of `recover -release`. Not tested: a moved replacement whose old object is gone |
+| Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`, `mode`; `status -actor` and `-pr` list transactions that have ended, too; `show` prints the whole record of a transaction, with a schema of its own. The comment of a plan without writes that holds the whole state says so; not built: moves in the JSON report. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
+| Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write of a type without a rule also claims the type as a whole, for strict mode. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. The policy is the built-in one, with rules for 166 AWS types ([policy-aws.md](policy-aws.md)), under `.tfbraid/policy.yaml` of the base commit. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
 | Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. Tested with the built-in resource only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. Not built: dependents by real object, undoing side effects, the action |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`. Strict mode is built: `reconcile` switches it on when the drift repair rate passes the threshold, and a person switches it off with `tfbraid mode aggressive`. Not built: opening a repair pull request |
-| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, `mode`, and `allow_untested_engine`, read from the base commit. `apply_on: merge` and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus |
+| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, `lfs`, `mode`, and `allow_untested_engine`, read from the base commit. `apply_on: merge` and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus |
 | Log tables `tx_writes`, `tx_api_calls`, `verifications`, `attempts` | 13.3 | Both coordinators store all but `tx_api_calls`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`, with what the drift repair rate is computed from. Every apply and rollback leaves one row in `attempts` when it ends (SQLite schema version 5). `tx_api_calls` needs the proxy. Transactions leave the registry a day after they end, and the history keeps them |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
@@ -1404,7 +1404,10 @@ jobs.
 - **Digests of older versions.** Up to v0.2.4 a digest covered the writes
   alone. Such a digest of a change matches no plan any more: the apply
   answers PLAN_CHANGED and shows the digest to approve. The digest of a repair
-  or a rollback that fetches nothing is the one that those versions made.
+  or a rollback that fetches nothing is the one that those versions made. Up to
+  v0.2.8 a digest did not cover what the filters of git made: where a filter
+  changes a file, or the git configuration writes CR LF, it matches no plan any
+  more.
 - **Limits.**
   - The files that a driver made are those of the checkout, which is the head
     merged into the base. So a change of such a file on the base branch makes
@@ -1796,8 +1799,8 @@ those were repaired; how many were not as the configuration wants them; how
 many differed and were skipped because a transaction was in flight; and of the
 instances with a difference of either kind, how many were put down to a
 transaction, to a change from outside, and to nothing that can be told (13.9,
-step 6). With them are the IDs of the transactions that differences were put
-down to, sorted and once each, without the addresses: which instance differed
+step 6). With them are the IDs of the transactions that were at fault for a
+difference (13.9), sorted and once each, without the addresses: which instance differed
 is in the report of the run, not in the log. The rates of 13.9 are computed
 from these rows and the transactions. A row that an older tfbraid wrote has the
 counts of drifted and repaired instances only, and reads as zero and as no
@@ -3260,6 +3263,16 @@ it. Three ways were compared:
 - *A landing, and recover for the backend,* read the backend configuration of a
   commit only (above). There every pointer stays, and nothing is fetched. A backend that is made of the content of such a file differs from that
   of the work tree then, and is refused.
+- *Outputs are settled in the work tree* of the user, by a landing and by
+  reconcile, with its files as they are there. Git calls a work tree clean that
+  has the pointers of Git LFS, because no filter ran when it was made, and an
+  output that reads such a file would get a value of the pointer. So nothing is
+  settled there while a tracked file is a pointer that `lfs.leave` does not
+  name, or the configuration reads one: the outputs are left, with the note
+  `NOT_SETTLED`, and the log names the file. As for a plan, it does not matter
+  whether the configuration reads the file, since a path can be one that only
+  the engine can tell. What another filter would have made is not checked: git
+  has no mark on such a file.
 - *A change of `.gitattributes`* changes files that the difference of the two
   commits does not name. Where one is among the changed files, the checkouts of
   base and head are compared, and each file whose content differs counts as a
@@ -5035,7 +5048,9 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    there, its plan is empty and no transaction lands for it, and the next run
    finds the output behind and brings it up to date. The work tree must be at
    the commit `-base`; if it is not, the outputs are left, with a line in the
-   log. A failure here is a warning, and the next run tries again.
+   log. They are left with the note `NOT_SETTLED` if a file of Git LFS is only
+   a pointer there (13.7, "Filters"). A failure here is a warning, and the
+   next run tries again.
 6. **Attribution**: for each instance with a difference, the likely cause.
    The candidates are the transactions that landed after the last verified
    position and up to S; those that the registry has forgotten (13.2) come from
@@ -5275,6 +5290,8 @@ With such a write it is at fault if
   since the apply. That is asked once for each such transaction, and costs a
   merge in memory for each commit since its apply, up to 500.
 
+Where an address differs in both ways, the first rule decides alone.
+
 Where git cannot tell, as in a shallow clone or where the applied commit is
 gone after a squash, the transaction is not at fault: a switch for no reason
 costs more than a late one. What that costs: a change that was landed with
@@ -5489,8 +5506,8 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
     paths, and the digests before and after as they are stored. They are
     keyed digests and stand for no value that could be read from them.
   - *The attempts* (13.3) that name the ID, in the order in which they ended,
-    and *the verifications* of reconcile (13.9) that put a difference down to
-    the transaction, by position. Their counts are of the whole run.
+    and *the verifications* of reconcile (13.9) for which the transaction was at
+    fault, by position. Their counts are of the whole run.
   - *The ticket* of a run that waits in the queue under the ID.
 - **IDs of objects** are withheld unless `-object-ids` is given, because an ID
   can itself be a secret value.
@@ -5634,7 +5651,8 @@ and `export` holds counts only and no name, which a list would end.
 
 Exit codes: 0 ok, 1 error, 3 blocked (safe to retry), 4 needs attention
 (PARTIAL, QUARANTINED, or a difference that `reconcile` found and does not
-repair), 5 unsupported. `reconcile -apply` is blocked while its repair waits
+repair, or a run of `reconcile` that switched strict mode on), 5 unsupported.
+`reconcile -apply` is blocked while its repair waits
 for an approval or for another transaction. 2 is unused because Terraform gives it another meaning.
 A rollback that is refused is blocked where something can be done first
 (DEPENDENT_TX, a lossy write that is not accepted, MERGE_CONFLICT, a plan that
@@ -5681,7 +5699,8 @@ of the commit that the base branch needs stands in place of the second. With
 the merge: the clone could not tell, `-unmerged` was given, or the base branch
 contains the commit and never had its change in that form. `NOT_SETTLED` from
 `land` is a note, too: the outputs were left, because another commit than the
-recorded one is checked out. `land` also has
+recorded one is checked out, or because a file of Git LFS is only a pointer in
+the work tree; `reconcile` has that second note, too. `land` also has
 `PARTIAL_APPLY`, blocking for a PARTIAL transaction, and as a note with
 `-unfinished`. A report can have both, so that one run says all that is in the
 way.
@@ -5861,7 +5880,8 @@ block, more than one backend block (an override file, or a `.tf` and a `.tofu`
 file), a configuration file that does not parse or is a link, a root module
 that the commit does not have, and a local backend whose state is not in the
 directory of the root module. With none, `apply`, `land`, `recover`,
-`status`, `export`, and `show` stop and say to set `coordinator`; `plan` goes on without a forecast.
+`status`, `export`, `show`, and `mode` stop and say to set `coordinator`;
+`plan` goes on without a forecast.
 
 A derived coordinator follows the backend block of the base branch, so it is
 another one from the commit on that changes the block, with an empty registry
