@@ -17,6 +17,7 @@
         "seconds": { "type": "number", "exclusiveMinimum": 0 }
       }
     },
+    "mode": { "enum": ["aggressive", "strict"], "description": "The mode that reservations are made in now: strict if the coordinator or the base branch says so. Absent in exports of versions without strict mode." },
     "rates": { "$ref": "#/$defs/rates", "description": "The rates of 13.9: over transactions of kind change." },
     "kinds": {
       "type": "object",
@@ -40,7 +41,7 @@
           "$ref": "#/$defs/rate",
           "description": "Attempts whose plan was invalidated after it was made / attempts. Outcome plan_changed is among them and can have another reason than a transaction."
         },
-        "drift_repair": { "$ref": "#/$defs/rate", "description": "Landed transactions that reconcile put a difference down to / landed transactions." }
+        "drift_repair": { "$ref": "#/$defs/rate", "description": "Landed transactions that reconcile found at fault for a difference / landed transactions." }
       }
     },
     "rate": {

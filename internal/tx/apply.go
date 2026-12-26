@@ -267,6 +267,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 			}
 			return rep, false, fmt.Errorf("reserve: %w", err)
 		}
+		if err := noteMode(&rep, reserved, opt.Strict); err != nil {
+			return rep, false, err
+		}
 		if decision.Outcome != registry.Blocked {
 			break
 		}

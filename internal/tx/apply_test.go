@@ -213,7 +213,7 @@ func TestApplyInParallelAndLand(t *testing.T) {
 			t.Errorf("%s: digests %q and %q; the state had %q and has %q", name, w.BeforeDigest, w.AfterDigest, before[name], f.digest(name))
 		}
 	}
-	st, err := Status(ctx, f.c, time.Now())
+	st, err := Status(ctx, f.c, false, time.Now())
 	if err != nil || len(st.Transactions) != 2 || st.Transactions[0].Status != "COMMITTED" || st.Transactions[0].Actor != "agent:test" ||
 		len(st.Transactions[0].Writes) != 1 {
 		t.Errorf("status: %+v, %v", st.Transactions, err)
@@ -247,7 +247,7 @@ func TestApplyInParallelAndLand(t *testing.T) {
 	}
 	// Reality, state, and configuration agree: a full plan has nothing to do.
 	f.run(f.root, f.bin, "plan", "-detailed-exitcode")
-	if st, _ := Status(ctx, f.c, time.Now()); len(st.Transactions) != 0 {
+	if st, _ := Status(ctx, f.c, false, time.Now()); len(st.Transactions) != 0 {
 		t.Errorf("status: %+v", st.Transactions)
 	}
 }
@@ -274,7 +274,7 @@ func TestApplyWaitsAndPlansAgain(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if st, _ := Status(ctx, f.c, time.Now()); len(st.Transactions) != 2 {
+	if st, _ := Status(ctx, f.c, false, time.Now()); len(st.Transactions) != 2 {
 		t.Errorf("status: %+v", st.Transactions)
 	}
 	f.run(f.repo, "git", "merge", "-q", "--no-edit", "d")
@@ -641,7 +641,7 @@ func TestApplyRecordsWhatItWrites(t *testing.T) {
 	if got := f.state(); got != before {
 		t.Errorf("an apply without a record changed the state: %s", got)
 	}
-	if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+	if st, err := Status(ctx, f.c, false, time.Now()); err != nil || len(st.Transactions) != 0 {
 		t.Errorf("something is still held: %+v, %v", st.Transactions, err)
 	}
 
@@ -679,7 +679,7 @@ func TestApplyBeginsItsJournalFirst(t *testing.T) {
 	if got := f.state(); got != before {
 		t.Errorf("an apply without a journal changed the state: %s", got)
 	}
-	if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+	if st, err := Status(ctx, f.c, false, time.Now()); err != nil || len(st.Transactions) != 0 {
 		t.Errorf("something is still held: %+v, %v", st.Transactions, err)
 	}
 	// Nor is anything applied if the journal does not take what the attempt is
@@ -692,7 +692,7 @@ func TestApplyBeginsItsJournalFirst(t *testing.T) {
 		rep.Transaction.Status != "ABORTED" || f.state() != before {
 		t.Fatalf("an apply whose journal does not take its plan: %+v, %v; state %s", rep, err, f.state())
 	}
-	if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+	if st, err := Status(ctx, f.c, false, time.Now()); err != nil || len(st.Transactions) != 0 {
 		t.Errorf("something is still held: %+v, %v", st.Transactions, err)
 	}
 

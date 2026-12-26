@@ -848,9 +848,12 @@ func (s *store) Transaction(ctx context.Context, txID string) (registry.Tx, erro
 	return found[0], nil
 }
 
+// scanTransactions returns the transactions that can be decoded, and
+// coord.ErrDamaged with them if there are others.
 func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 	defer rows.Close()
 	var out []registry.Tx
+	var damaged error
 	for rows.Next() {
 		var t registry.Tx
 		var created, updated, claims string
@@ -867,7 +870,10 @@ func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 			err = json.Unmarshal([]byte(claims), &t.Claims)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("decode transaction %s: %w", t.ID, err)
+			if damaged == nil {
+				damaged = fmt.Errorf("%w: decode transaction %s: %w", coord.ErrDamaged, t.ID, err)
+			}
+			continue
 		}
 		for i, c := range t.Claims {
 			if len(c.Changed) == 0 {
@@ -876,7 +882,10 @@ func scanTransactions(rows *sql.Rows) ([]registry.Tx, error) {
 		}
 		out = append(out, coord.History(t))
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err // the list is not whole for another reason
+	}
+	return out, damaged
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }

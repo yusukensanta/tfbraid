@@ -53,9 +53,27 @@ type past struct {
 	after int64
 	// since is a time before anything after the position ended, by any clock.
 	since time.Time
+	// incomplete says that a record that cannot be decoded counts as one that
+	// is missing. Without it, such a record is an error.
+	incomplete bool
 
 	txs   []registry.Tx // the history, as of floor
 	floor int64
+}
+
+// missing returns how many positions of the log after the given one, and up to
+// the Floor of the view, are the commit or the release of no transaction in it.
+func missing(view registry.Registry, after int64) (n int) {
+	seen := map[int64]bool{}
+	for _, tx := range view.Txs {
+		seen[tx.CommittedSeq], seen[tx.ReleasedSeq] = true, true
+	}
+	for seq := after + 1; seq <= view.Floor; seq++ {
+		if !seen[seq] {
+			n++
+		}
+	}
+	return n
 }
 
 // with returns reg with the transactions that it has forgotten and that
@@ -71,7 +89,7 @@ func (p *past) with(ctx context.Context, reg registry.Registry) (view registry.R
 		return reg, true, nil
 	}
 	if reg.Floor > p.floor {
-		if p.txs, err = p.c.Transactions(ctx, p.since); err != nil {
+		if p.txs, err = p.c.Transactions(ctx, p.since); err != nil && !(p.incomplete && errors.Is(err, coord.ErrDamaged)) {
 			return reg, false, fmt.Errorf("read the history of the coordinator: %w", err)
 		}
 		p.floor = reg.Floor
@@ -86,14 +104,7 @@ func (p *past) with(ctx context.Context, reg registry.Registry) (view registry.R
 			view.Txs = append(view.Txs, tx)
 		}
 	}
-	seen := map[int64]bool{}
-	for _, tx := range view.Txs {
-		seen[tx.CommittedSeq], seen[tx.ReleasedSeq] = true, true
-	}
-	whole = true
-	for seq := p.after + 1; whole && seq <= reg.Floor; seq++ {
-		whole = seen[seq]
-	}
+	whole = missing(view, p.after) == 0
 	ended := func(tx registry.Tx) int64 {
 		if tx.Status.Holds() {
 			return math.MaxInt64

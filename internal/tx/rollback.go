@@ -53,6 +53,8 @@ type RollbackOptions struct {
 	// KeepState names the directory for the private state if the shared state
 	// cannot be written (ApplyOptions.KeepState). Without it nothing is kept.
 	KeepState string
+	// Strict is PlanOptions.Strict.
+	Strict bool
 	// Registry holds the time limits and Poll the pause between attempts to
 	// reserve; the zero values stand for the defaults.
 	Registry registry.Options
@@ -65,7 +67,7 @@ type RollbackOptions struct {
 // are set for each plan.
 func (opt RollbackOptions) apply() ApplyOptions {
 	return ApplyOptions{
-		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, LeaveLFS: opt.LeaveLFS, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log},
+		PlanOptions: PlanOptions{Dir: opt.Dir, Engine: opt.Engine, Inputs: opt.Inputs, LeaveLFS: opt.LeaveLFS, Coordinator: opt.Coordinator, Now: opt.Now, Log: opt.Log, Strict: opt.Strict},
 		Actor:       opt.Actor, Wait: opt.Wait, Registry: opt.Registry, Poll: opt.Poll, KeepState: opt.KeepState,
 	}
 }
@@ -352,6 +354,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 				apply.leave([]string{tx.ID}) // as in an apply
 			}
 			return rep, false, fmt.Errorf("reserve: %w", err)
+		}
+		if err := noteMode(&rep, reserved, opt.Strict); err != nil {
+			return rep, false, err
 		}
 		if len(late) > 0 || !whole {
 			apply.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })

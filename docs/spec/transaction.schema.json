@@ -243,7 +243,7 @@
           "type": "array",
           "items": { "type": "string" },
           "minItems": 1,
-          "description": "The IDs of the transactions that the run put differences down to. This one is among them."
+          "description": "The IDs of the transactions that the run found at fault for a difference. This one is among them."
         },
         "at": { "$ref": "#/$defs/time" }
       }

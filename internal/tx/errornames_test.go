@@ -18,6 +18,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/logline"
+	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
 	"github.com/yusukensanta/tfbraid/internal/verify"
@@ -237,6 +238,14 @@ git update-ref HEAD $(git commit-tree -m change $(printf '040000 tree %s\t..\0' 
 		"a file of the backend that does not parse": coordinator(hostile+".tf", "terraform {"),
 		"a workspace": func(t *testing.T) error {
 			_, err := config.Derive(map[string][]byte{"main.tf": nil}, "/x", hostile)
+			return err
+		},
+		// The work tree of a landing, and the mode that the log has.
+		"a pointer in the work tree": func(t *testing.T) error {
+			return wholeWorkTree(ctx, gitRepo(t, `printf '`+pointerTo("x")+`' > "$NAME"`+all), nil, nil)
+		},
+		"a stored mode that is none": func(*testing.T) error {
+			_, err := registry.Registry{Version: registry.ModeVersion, ModeChanges: []registry.ModeChange{{To: hostile}}}.Mode()
 			return err
 		},
 		// What recover says.

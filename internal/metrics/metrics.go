@@ -25,6 +25,9 @@ type Export struct {
 	Rates Rates `json:"rates"`
 	// Kinds has the numbers for every kind of transaction, change included.
 	Kinds map[string]Kind `json:"kinds"`
+	// Mode is the mode that reservations are made in: aggressive or strict.
+	// Compute leaves it empty; it is no number of the log.
+	Mode string `json:"mode,omitempty"`
 }
 
 // Window is the time that an export covers. What happened after From and not
@@ -143,7 +146,7 @@ func Compute(from, to time.Time, attempts []coord.Attempt, txs []registry.Tx, ve
 		for _, a := range coord.ActorKinds {
 			k.Actors[a] = 0
 		}
-		var blocked, conflicted, landed, drifted int
+		var blocked, conflicted int
 		var queue, plan, apply []time.Duration
 		for _, a := range attempts {
 			if a.Kind != kind || !window.has(a.EndedAt) {
@@ -166,24 +169,34 @@ func Compute(from, to time.Time, attempts []coord.Attempt, txs []registry.Tx, ve
 				apply = append(apply, a.Applying)
 			}
 		}
-		for _, tx := range txs {
-			// Nothing changes a transaction after it has landed, so its last
-			// change is the landing.
-			if tx.Kind != kind || tx.Status != registry.Landed || !window.has(tx.UpdatedAt) {
-				continue
-			}
-			landed++
-			if causes[tx.ID] {
-				drifted++
-			}
+		landed, drifted := landings(kind, window, txs, causes)
+		for _, tx := range landed {
 			if tx.ReleasedSeq > compared {
 				k.NotReconciled++
 			}
 		}
-		k.Rates = Rates{Block: rate(blocked, k.Attempts), Conflict: rate(conflicted, k.Attempts), DriftRepair: rate(drifted, landed)}
+		k.Rates = Rates{Block: rate(blocked, k.Attempts), Conflict: rate(conflicted, k.Attempts), DriftRepair: rate(len(drifted), len(landed))}
 		k.Queue, k.Plan, k.Apply = summarize(queue), summarize(plan), summarize(apply)
 		out.Kinds[kind] = k
 	}
 	out.Rates = out.Kinds["change"].Rates
 	return out
+}
+
+// landings returns the transactions of a kind that landed in the window, and
+// the IDs of those that are the cause of a difference: the numbers of the drift
+// repair rate, for the export and for the switch to strict mode alike.
+func landings(kind string, window Window, txs []registry.Tx, causes map[string]bool) (landed []registry.Tx, drifted []string) {
+	for _, tx := range txs {
+		// Nothing changes a transaction after it has landed, so its last
+		// change is the landing.
+		if tx.Kind != kind || tx.Status != registry.Landed || !window.has(tx.UpdatedAt) {
+			continue
+		}
+		landed = append(landed, tx)
+		if causes[tx.ID] {
+			drifted = append(drifted, tx.ID)
+		}
+	}
+	return landed, drifted
 }

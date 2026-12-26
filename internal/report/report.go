@@ -46,6 +46,44 @@ type Report struct {
 	Reconciliation *Reconciliation `json:"reconciliation,omitempty"`
 	// Rollback is the summary of the rollback command.
 	Rollback *Rollback `json:"rollback,omitempty"`
+	// Mode is the mode of the coordinator, where the command asked for it.
+	Mode *Mode `json:"mode,omitempty"`
+}
+
+// Mode says whether reservations are made in aggressive or in strict mode, and
+// why (DESIGN.md 13.9). It is strict if the coordinator or the file says so.
+type Mode struct {
+	Effective  string `json:"effective"`
+	Stored     string `json:"stored"`     // in the coordinator
+	Configured string `json:"configured"` // in .tfbraid/config.yaml of the base branch
+	// LastChange is the last switch of the stored mode. Absent if there was
+	// none.
+	LastChange *ModeChange `json:"last_change,omitempty"`
+	// Current is what the next switch is decided by, as it is now: for the
+	// mode command, and for a run of reconcile that computed it.
+	Current *DriftCount `json:"current,omitempty"`
+	// Changes are the latest switches, the newest last: for the mode command.
+	Changes []ModeChange `json:"changes,omitempty"`
+}
+
+// ModeChange is one switch of the stored mode.
+type ModeChange struct {
+	To     string      `json:"to"`
+	At     time.Time   `json:"at"`
+	Seq    int64       `json:"seq"`
+	Actor  string      `json:"actor"`
+	Reason string      `json:"reason,omitempty"` // of a person who switched back
+	Drift  *DriftCount `json:"drift,omitempty"`  // what a switch to strict was made for
+}
+
+// DriftCount is what the drift repair rate is computed from.
+type DriftCount struct {
+	From    time.Time `json:"from"`
+	To      time.Time `json:"to"`
+	Landed  int       `json:"landed"`
+	Drifted int       `json:"drifted"`
+	Missing int       `json:"missing"` // log positions that the history has lost
+	Causes  []string  `json:"causes,omitempty"`
 }
 
 // Rollback says what a rollback is of, and how far it restored what was
@@ -271,10 +309,11 @@ const maxRows = 100
 // the name of a file, so that it cannot act as Markdown or HTML: as a code
 // span. A span ends at a backtick, so the text gets none; it has no line
 // break, which would end a paragraph or a row; and no bar, which would end a
-// cell of a table before the span is looked at.
+// cell of a table before the span is looked at. The same text goes to a
+// terminal, so every other character that is not printable is written out.
 func code(s string) string {
 	s = strings.NewReplacer("`", "'", "|", "¦", "\n", " ", "\r", " ").Replace(s)
-	return "`" + s + "`"
+	return "`" + logline.OneLine(s) + "`"
 }
 
 // fenced renders text that is not tfbraid's own wording, with its lines, as
@@ -295,11 +334,10 @@ func fenced(s string) string {
 	return marks + "\n" + strings.TrimRight(strings.ReplaceAll(s, "\r", ""), "\n") + "\n" + marks + "\n"
 }
 
-// queried writes the list of a query. Its names came from outside, so beside
-// what code does for Markdown, nothing in them that is not printable gets to a
-// terminal (logline).
+// queried writes the list of a query. Its names came from outside, so all of
+// them are written by code.
 func (r Report) queried(b *strings.Builder) {
-	name := func(s string) string { return code(logline.OneLine(s)) }
+	name := code
 	var of []string
 	if r.Query.Actor != "" {
 		of = append(of, "actor "+name(r.Query.Actor))
@@ -421,6 +459,8 @@ func (r Report) Markdown() string {
 		switch {
 		case f.Blocking && r.Command == "reconcile" && (f.Code == "STATE_DRIFT" || f.Code == "CONFIG_DRIFT"):
 			kind = "Difference" // nothing is blocked: it is what the run found
+		case f.Code == "STRICT_MODE" && f.Blocking:
+			kind = "Attention" // nor here: a person has to look at it
 		case f.Blocking:
 			kind = "Blocked"
 		}
@@ -488,6 +528,9 @@ func (r Report) Markdown() string {
 				t.Since.UTC().Format("2006-01-02 15:04Z"), strings.Join(writes, ", "))
 		}
 	}
+	if r.Command == "mode" && r.Mode != nil {
+		b.WriteString(r.Mode.markdown())
+	}
 	if t := r.Transaction; t != nil {
 		fmt.Fprintf(&b, "\nTransaction %s is %s. Plan digest: %s\n", code(t.ID), t.Status, code(t.PlanDigest))
 	}
@@ -498,6 +541,37 @@ func (r Report) Markdown() string {
 	if len(r.ApplyCommand) > 0 {
 		b.WriteString("\nAn approval is of this plan and this commit together. With the other options of the plan, such as `-base` and `-pr`, " +
 			"this applies them and nothing else:\n\n" + fenced(strings.Join(r.ApplyCommand, " ")))
+	}
+	return b.String()
+}
+
+// markdown renders the answer of the mode command. Who switched and why is
+// text of a person: a code span like every name.
+func (m Mode) markdown() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nThe mode is %s: %s in the coordinator, %s in the file of the base branch.\n", m.Effective, m.Stored, m.Configured)
+	if d := m.Current; d != nil {
+		fmt.Fprintf(&b, "\nOf the %d changes that landed since %s and count for the next switch, %d were found to have caused drift.",
+			d.Landed, d.From.UTC().Format("2006-01-02 15:04Z"), d.Drifted)
+		if d.Missing > 0 {
+			fmt.Fprintf(&b, " The history has lost %d positions of the log.", d.Missing)
+		}
+		b.WriteString("\n")
+	}
+	if len(m.Changes) > 0 {
+		b.WriteString("\n| Switched to | At | By | Why |\n|---|---|---|---|\n")
+	}
+	for _, c := range m.Changes {
+		why := ""
+		if c.Reason != "" {
+			why = code(c.Reason)
+		} else if d := c.Drift; d != nil {
+			why = fmt.Sprintf("%d of %d changes caused drift", d.Drifted, d.Landed)
+			for i, id := range d.Causes {
+				why += map[bool]string{true: ": ", false: ", "}[i == 0] + code(id)
+			}
+		}
+		fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", c.To, c.At.UTC().Format("2006-01-02 15:04Z"), code(c.Actor), why)
 	}
 	return b.String()
 }

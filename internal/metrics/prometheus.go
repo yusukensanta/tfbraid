@@ -38,11 +38,18 @@ func (e Export) Prometheus() string {
 	}
 
 	family("tfbraid_window_seconds", "Length of the time that all tfbraid metrics cover, up to now.", sample(&e.Window.Seconds)...)
+	if e.Mode != "" {
+		strict := 0.0
+		if e.Mode == "strict" {
+			strict = 1
+		}
+		family("tfbraid_strict_mode", "1 if reservations are made in strict mode, else 0.", sample(&strict)...)
+	}
 	family("tfbraid_block_ratio", "Attempts that waited for another transaction or were refused for one / attempts.",
 		one(func(k Kind) *float64 { return k.Rates.Block.Rate })...)
 	family("tfbraid_conflict_ratio", "Attempts whose plan was invalidated after it was made / attempts.",
 		one(func(k Kind) *float64 { return k.Rates.Conflict.Rate })...)
-	family("tfbraid_drift_repair_ratio", "Landed transactions that reconcile put a difference down to / landed transactions.",
+	family("tfbraid_drift_repair_ratio", "Landed transactions that reconcile found at fault for a difference / landed transactions.",
 		one(func(k Kind) *float64 { return k.Rates.DriftRepair.Rate })...)
 	family("tfbraid_attempts", "Attempts to apply, by how they ended.", each(func(kind string, k Kind) (all []string) {
 		for _, outcome := range coord.Outcomes {
@@ -64,7 +71,7 @@ func (e Export) Prometheus() string {
 		count(func(k Kind) int { return k.Rates.Conflict.Numerator })...)
 	family("tfbraid_transactions_landed", "Transactions that landed.",
 		count(func(k Kind) int { return k.Rates.DriftRepair.Denominator })...)
-	family("tfbraid_transactions_drifted", "Landed transactions that reconcile put a difference down to.",
+	family("tfbraid_transactions_drifted", "Landed transactions that reconcile found at fault for a difference.",
 		count(func(k Kind) int { return k.Rates.DriftRepair.Numerator })...)
 	family("tfbraid_transactions_not_reconciled", "Landed transactions that reconcile has not looked at yet.",
 		count(func(k Kind) int { return k.NotReconciled })...)
