@@ -1457,8 +1457,14 @@ normative schema. Its principles:
     the ID. The command appends it before it takes the transaction over or
     releases it, and if the log does not take it, it does neither. So the event
     says that somebody ran the command, not that it got through: what came of
-    it is the status and the writes. Recover reads nothing of these events.
-    A recovery by an older tfbraid left none.
+    it is the status and the writes. That holds where the swap after it is lost
+    and where the process is killed in between. Nothing that concludes from the
+    journal reads these events: not what began without an end, not which
+    attempt is the last, not what it planned or what a recover settled. A
+    recovery by an older tfbraid left none, and older versions pass over them:
+    the releases v0.2.2 and v0.2.7 were run against a journal that has them, in
+    recover, land, rollback, reconcile, and export, with the same results as
+    without them.
 
   The type of an event is free text in both coordinators, so these kinds
   needed no new schema version. A journal that an older tfbraid wrote has
@@ -5110,6 +5116,8 @@ and `export` holds counts only and no name, which a list would end.
 - **Who is found.** An actor is compared as `kind:name`, exactly. The roles
   say how: `started` for the actor of the transaction, which is that of its
   last reservation; `ran_recover` and `ran_release` from the events of 13.3.
+  These two say which command was run, not that it took the transaction over or
+  released it: that is in the status and the epoch.
   The journal is read for those only for a transaction that recover can have
   touched: one of an epoch above 1, or one that was never committed. An earlier
   attempt of a retried transaction has no actor on record (13.3, "Attempts",

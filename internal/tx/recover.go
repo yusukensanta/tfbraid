@@ -1758,9 +1758,11 @@ func (opt RecoverOptions) recordActor(ctx context.Context, id, typ string) error
 	if opt.Actor == (registry.Actor{}) {
 		return nil
 	}
-	return opt.Coordinator.AppendEvent(ctx, id, coord.Event{
+	err := opt.Coordinator.AppendEvent(ctx, id, coord.Event{
 		At: PlanOptions{Now: opt.Now}.now(), Type: typ, IDKey: coord.EventActor, IDValue: opt.Actor.Kind + ":" + opt.Actor.Name,
 	})
+	crash("recover:asked")
+	return err
 }
 
 // pendingChanges returns the addresses among targets that a plan without

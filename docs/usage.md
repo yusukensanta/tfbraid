@@ -1983,7 +1983,8 @@ tfbraid status -actor human:alice -json
 
 Each line has the ID for `show`, the status, the pull request, who started it,
 the head commit, when it was created and changed last, and with `-actor` the
-role: `started`, `ran_recover`, or `ran_release`. Listed is what holds or waits,
+role: `started`, `ran_recover`, or `ran_release`. The last two say which command
+was run, not that it got through: the status says what became of it. Listed is what holds or waits,
 however old, and what changed since `-since` (28 days); the first line says the
 time.
 
