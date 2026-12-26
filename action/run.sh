@@ -152,7 +152,8 @@ newer_base() {
   git check-ref-format "refs/heads/$branch" || return 0
   [ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
   git -C "$dir" fetch --quiet --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 || return 0
-  git -C "$dir" merge-base --is-ancestor HEAD "refs/remotes/origin/$branch" 2>/dev/null || return 0
+  git -C "$dir" merge-base --is-ancestor HEAD "refs/remotes/origin/$branch" 2>/dev/null ||
+    fail "the job is run again, and the branch that was pushed no longer has the commit that is checked out: its history was rewritten since. A landing would record a commit that the base branch lacks. Land by hand, with base set to the base branch"
   echo "tfbraid: the job is run again: the landing records the base branch as it is now"
   args+=(-base "refs/remotes/origin/$branch")
 }

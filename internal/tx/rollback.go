@@ -291,7 +291,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			rep.Transaction = &report.Transaction{
 				ID: earlier.ID, Kind: earlier.Kind, Status: string(earlier.Status), BaseSerial: earlier.BaseSerial, PlanDigest: earlier.PlanDigest,
 			}
-			logf("nothing is left to do for the rollback %s: land it with -unfinished to end it", earlier.ID)
+			logf("nothing is left to do for the rollback %s: land it with -unfinished and -base origin/main to end it", earlier.ID)
 		}
 		err := opt.compare(key, &rep, records, p.snapshot)
 		return rep, false, err
@@ -543,7 +543,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			Code: "CONFIG_DRIFT", Addresses: written,
 			Message: "The base branch still has the change of transaction " + x.ID + ", and these resources are no longer as it wants them. " +
 				"Commit " + target.revert + " is the base branch without that change, and it is in this repository only: " +
-				"put it on the base branch, with a pull request or a push, and land the rollback then (tfbraid land " + tx.ID + "). " +
+				"put it on the base branch, with a pull request or a push, then fetch it and land the rollback (tfbraid land -base origin/main " + tx.ID + "). " +
 				"Until then the rollback holds what it wrote.",
 			NextActions: []report.Action{{
 				Action: "repair_config", Command: pushRevert(target.revert, x.ID),

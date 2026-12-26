@@ -2934,8 +2934,7 @@ What `land` does with the transaction that it is given:
   is the one whose configuration they are settled with.
   - `-base <ref>` names the commit to record, for a landing whose checkout is
     not the base branch: the commit that the ref stands for in the clone,
-    which tfbraid does not fetch. The outputs are settled with what is
-    checked out all the same. A ref that names no commit is an error, and
+    which tfbraid does not fetch. A ref that names no commit is an error, and
     nothing is released or recorded.
   - Where `-dir` is no checkout of a git repository, the landing records no
     commit, with a warning. With `-skip-outputs` it releases all the same;
@@ -2999,8 +2998,11 @@ What `land` does with the transaction that it is given:
      itself, from the base commit of the apply to what was applied, is looked
      for in the same commits. If none has it, the transaction lands, because
      its pull request is merged, with `NOT_MERGED` as a note that does not
-     block: the resources are not as the base branch wants them, and
-     reconcile shows it.
+     block. Mostly a later commit, or the merge, only touched the same or
+     neighbouring lines, which git cannot tell from taking the change out. If
+     it was taken out, the resources are not as the base branch wants them,
+     and reconcile shows it. Nothing is said in a shallow clone, or of a
+     commit that does not contain the base commit of the apply.
   2. *Not merged, and certain.* The clone is not shallow, it has the head
      commit and the base commit of the apply, every commit in question was
      compared, and none has the change. The landing is refused: `blocked`, exit
@@ -3026,8 +3028,11 @@ What `land` does with the transaction that it is given:
      `fetch` and `retry`, and the message names `land` with `-base`. The
      action does it by itself: in a job for a push that is run again, without
      `base`, it fetches the branch that was pushed and passes it as `-base`,
-     if that contains the checkout. The outputs are settled with the checkout
-     all the same.
+     if that contains the checkout. If it does not, the branch was rewritten,
+     and the job fails: the landing would record a commit that the base branch
+     lacks. A landing job at a squash that was merged while its apply ran is
+     refused as older, too, if the apply was made on a newer base; run again,
+     it passes.
   3. *Cannot tell.* The head commit is not in the clone, as when a branch is
      deleted after a squash; the clone is shallow; the base commit is missing;
      the bound is reached; git failed to compare; the transaction names no
@@ -3056,7 +3061,14 @@ What `land` does with the transaction that it is given:
     branch of the pull request contains the head, and passes. So does the
     merge commit that CI tests a pull request on: the action refuses to land
     from the checkout of a pull request that is not merged, which it knows by
-    the ref of the event, unless `base` is set.
+    the ref of the event, unless `base` is set. Without `-base`, and with a
+    checkout that contains the head, `land` looks whether the default branch
+    of `origin`, if the clone tracks it (`refs/remotes/origin/HEAD`), contains
+    the checkout. If it does not, the log has a warning and no more: the base
+    branch can be another one, or the clone old. With `-unmerged` such a
+    landing is refused, also if no default branch is tracked: the option says
+    that the base branch does not have the change, and the checkout has the
+    very commit. Recorded, that commit would have every plan refused.
   - A commit that neither contains the base commit of the apply nor comes
     before it, as on a release branch, is asked by its own content and by the
     first-parent history that it does not share. A change that was
@@ -3078,6 +3090,15 @@ What `land` does with the transaction that it is given:
     reads a resource that the change wrote and the base branch has otherwise,
     the outputs are left as they are, as if another transaction were in
     flight; where it would not, they are written from that configuration.
+- **Another checkout.** The outputs are settled with the files that are
+  checked out. If these are not the files of the commit that is recorded, as
+  with `-base` or in a job that is run again, an output that was changed since
+  would go back to its old value. So nothing is settled then: the landing goes
+  on with the note `NOT_SETTLED`, and reconcile settles the outputs. The trees
+  of the two commits are compared as a whole, because what an output reads can
+  be in a local module or a file anywhere in the repository. That is the safe
+  side: in a repository with much else in it, a commit that has nothing to do
+  with the root module leaves the outputs to reconcile as well.
 - **A failure to settle** is an error, and the transaction is not released.
   `land` is run again, or with `-skip-outputs`. One failure is of the state
   and does not pass by itself: the base branch moves an object that the
@@ -4700,7 +4721,9 @@ older than what was applied; for a rollback, `repair_config` with the push
 of the commit that the base branch needs stands in place of the second. With
 `blocking` false it is the note of a landing that went on without proof of
 the merge: the clone could not tell, `-unmerged` was given, or the base branch
-contains the commit and not what it changed. `land` also has
+contains the commit and never had its change in that form. `NOT_SETTLED` from
+`land` is a note, too: the outputs were left, because another commit than the
+recorded one is checked out. `land` also has
 `PARTIAL_APPLY`, blocking for a PARTIAL transaction, and as a note with
 `-unfinished`. A report can have both, so that one run says all that is in the
 way.

@@ -884,9 +884,12 @@ func (opt PlanOptions) refusedBy(d registry.Decision, writes []report.Write, sho
 		}
 		f.NextActions = next
 		f.Message += " Transaction " + id + " is of this pull request: it applied an earlier commit of it and holds what it wrote until that is merged, so waiting for it does not help. " +
-			"If this commit keeps what was applied, run \"tfbraid land -unmerged " + id + "\" and apply this commit right after it. " +
+			"Fetch the base branch first; where it is not origin/main, name it in its place. " +
+			"If this commit keeps what was applied, run \"tfbraid land -unmerged -base origin/main " + id + "\" and apply this commit right after it. " +
 			"Between the two nothing holds those resources, and a plan from the base branch can undo them; and what the earlier commit created and this one no longer has stays, " +
-			"until \"tfbraid reconcile\" shows it. Otherwise \"tfbraid rollback " + id + "\" undoes the earlier commit first, with the loss that its plan shows; land the rollback, then apply this commit."
+			"until \"tfbraid reconcile\" shows it. Otherwise \"tfbraid rollback -base origin/main " + id + "\" undoes the earlier commit first, with the loss that its plan shows; " +
+			"\"tfbraid land -base origin/main <rollback>\" ends the rollback, and then this commit is applied. " +
+			"Without -base both take what is checked out for the base branch, and after a landing in the checkout of a pull request every plan is refused."
 	}
 	return findings
 }

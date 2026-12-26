@@ -149,7 +149,10 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    whose base commit does not contain it is refused with `STALE_BASE`. So the
    checkout has to be the base branch and nothing else. Where it cannot be,
    name the commit with `-base`, after a fetch:
-   `tfbraid land -base origin/main -pr owner/repo#12`. A landing that recorded
+   `tfbraid land -base origin/main -pr owner/repo#12`. If the files that are
+   checked out are not those of that commit, the outputs are not brought up to
+   date: a note `NOT_SETTLED` says so, and `tfbraid reconcile` does it. A
+   landing that recorded
    the wrong commit is put right by running `land` for the transaction again:
    see [a base branch that is behind](#a-base-branch-that-is-behind).
 
@@ -788,11 +791,14 @@ the apply. What to do depends on why:
   landing job that is run again checks out the commit of its first run. Land
   the base branch of now: `git fetch origin main` and
   `tfbraid land -base origin/main <tx>`. The action does this by itself in a
-  job for a push, if it can fetch.
+  job for a push, if it can fetch, and fails if the branch no longer has the
+  commit of the first run. A landing job at the commit of a squash that was
+  merged while its apply still ran is refused for the same reason, and passes
+  when it is run again.
 - The pull request is merged, and this checkout is older: `git fetch`, check
   out the base branch, and land again. With `-base origin/main`, fetch first.
 - It is not merged: merge it, then land.
-- The change is given up: `tfbraid rollback <tx>` undoes it in the resources
+- The change is given up: `tfbraid rollback -base origin/main <tx>` undoes it in the resources
   and ends the transaction. See [rolling back](#rolling-back).
 - It is a rollback, and its commit is not on the base branch yet: the next
   action is the push that makes a branch of it.
@@ -802,9 +808,10 @@ They land it as it is, and the report has the finding as a note. Do not put
 them into a workflow that runs by itself: that switches the checks off.
 
 **`NOT_MERGED` as a note**, with the result `ok`: the transaction has landed.
-Either the base branch contains the commit that was applied and not what it
-changed, because a later commit of the pull request took it out again before
-the merge: `tfbraid reconcile` shows the difference. Or
+Either the base branch contains the commit that was applied, and never had its
+change in that form. Mostly a later commit of the pull request, or the merge,
+touched the same or neighbouring lines, and nothing is wrong; or it took the
+change out again. `tfbraid reconcile` shows a difference if there is one. Or
 the clone could not tell whether the change is merged. The note and the
 log say what is missing. Mostly it is the commit that was applied, when the
 pull request was squashed and its branch deleted. To have the check made, fetch
@@ -895,7 +902,8 @@ transaction ends when the pull request is merged. There are two ways out:
   after it:
 
   ```bash
-  tfbraid land -unmerged <tx>
+  git fetch origin main
+  tfbraid land -unmerged -base origin/main <tx>
   tfbraid apply -base origin/main -head <commit> -pr owner/repo#12 -digest sha256:...
   ```
 
@@ -904,9 +912,17 @@ transaction ends when the pull request is merged. There are two ways out:
   not leave the pull request there. What the first commit created and the new
   one no longer has stays: remove it with `tfbraid reconcile -apply` after the
   merge.
-- *The new commit goes another way*: `tfbraid rollback <tx>` undoes the first,
-  `tfbraid land <rollback>` ends that, and the new commit is applied from the
-  start. Its plan shows what is lost, as with a resource that stores data.
+- *The new commit goes another way*: after a fetch,
+  `tfbraid rollback -base origin/main <tx>` undoes the first,
+  `tfbraid land -base origin/main <rollback>` ends that, and the new commit is
+  applied from the start. The plan of the rollback shows what is lost, as with
+  a resource that stores data.
+
+Name the base branch in each of them. Without `-base` they take what is
+checked out for it, which is the pull request here, and once its commit is
+recorded, every plan answers `STALE_BASE`. `land` refuses `-unmerged` without
+`-base` in a checkout that contains what was applied, unless that is of the
+default branch.
 
 ### After a failed apply
 
@@ -936,7 +952,7 @@ tfbraid apply -base origin/main -head <commit> -pr owner/repo#12 -digest sha256:
 
 The commit and the digest are those that the plan shows. If the plan has
 nothing left to do, or what is left is to stay undone, end the transaction
-with `tfbraid land -unfinished`. A transaction that was finished this way can
+with `tfbraid land -unfinished -base origin/main`. A transaction that was finished this way can
 be rolled back like any other: tfbraid takes the change from the attempt
 before. It refuses where the attempts were of commits that do not follow each
 other, as after a force-push.
@@ -2572,13 +2588,15 @@ jobs:
           NUMBER: ${{ inputs.pr }}
         run: '[[ $NUMBER =~ ^[0-9]+$ ]] || { echo "not the number of a pull request"; exit 1; }'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false, fetch-depth: 0 }
+        # With its credentials: the action fetches the base branch.
+        with: { fetch-depth: 0 }
       # ... credentials, setup-terraform ...
       - run: terraform init
       - uses: yusukensanta/tfbraid@<full commit SHA>
         with:
           command: land
           pr: ${{ github.repository }}#${{ inputs.pr }}
+          base: origin/main
           unmerged: ${{ inputs.unmerged }}
           unfinished: ${{ inputs.unfinished }}
 ```

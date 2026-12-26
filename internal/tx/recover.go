@@ -780,7 +780,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, fmt.Errorf("transaction %s has ended, it is %s: there is nothing to recover", tx.ID, tx.Status)
 	case tx.Status == registry.Quarantined, tx.Status == registry.Partial && (opt.Release || opt.Show):
 	case tx.Status == registry.Partial:
-		return rep, fmt.Errorf("transaction %s is PARTIAL: what it did is in the state already. Apply its change again, or end it as it is with \"tfbraid land -unfinished\"", tx.ID)
+		return rep, fmt.Errorf("transaction %s is PARTIAL: what it did is in the state already. Apply its change again, or end it as it is with \"tfbraid land -unfinished -base origin/main\"", tx.ID)
 	default:
 		return rep, fmt.Errorf("transaction %s is %s: there is nothing to recover. "+
 			"One that stops being renewed becomes QUARANTINED when its lease runs out, at %s",

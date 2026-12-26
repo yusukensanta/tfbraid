@@ -21,8 +21,9 @@ const (
 	mergeUnknown mergeAnswer = iota
 	mergeFound
 	// mergeDropped: the commit contains the head commit that was applied, and
-	// no commit of the base branch since the apply has what it changed: the
-	// pull request took it out again before it was merged.
+	// no commit of the base branch since the apply has its change as it was
+	// applied: the pull request took it out again before it was merged, or
+	// something touched the same or neighbouring lines.
 	mergeDropped
 	// mergeOlder: the commit is from before the base commit of the apply, and
 	// does not contain the head. That merging the head changes nothing there
@@ -67,20 +68,67 @@ func (opt LandOptions) check(ctx context.Context, rep *report.Report, tx registr
 				" The landing is not refused for this: that the change is merged is for the caller to know.",
 		})
 	case mergeDropped:
-		opt.plan().logf("the base branch contains commit %s, which transaction %s applied, and none of its commits since has what that changed", tx.HeadSHA, tx.ID)
+		opt.plan().logf("the base branch contains commit %s, which transaction %s applied, and none of its commits since has that change as it was applied", tx.HeadSHA, tx.ID)
 		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "NOT_MERGED", Message: fmt.Sprintf("The base branch contains commit %.12s, which transaction %s applied, but not what that commit changed: "+
-				"later commits of the pull request took it out or changed it before the merge. The landing is not refused for this. "+
-				"The resources are as they were applied, and the base branch wants them otherwise: \"tfbraid reconcile\", in a checkout of it, shows the difference.",
+			Code: "NOT_MERGED", Message: fmt.Sprintf("The base branch contains commit %.12s, which transaction %s applied, but never had its change in that form. "+
+				"Mostly a later commit of the pull request, or the merge, touched the same or neighbouring lines, as with a comment beside them or a conflict resolved, and nothing is wrong. "+
+				"Or it took the change out again: then the resources are not as the base branch wants them. Git cannot tell the two apart. The landing is not refused for this. "+
+				"\"tfbraid reconcile\", in a checkout of the base branch, shows a difference if there is one.",
 				tx.HeadSHA, tx.ID),
 		})
 	case mergeAbsent, mergeOlder:
 		rep.Findings = append(rep.Findings, opt.notMerged(ctx, tx, commit, answer == mergeOlder))
 	}
+	if answer == mergeFound || answer == mergeDropped {
+		if f, err := opt.elsewhere(ctx, tx, commit); err != nil {
+			return false, err
+		} else if f != nil {
+			rep.Findings = append(rep.Findings, *f)
+		}
+	}
 	for _, f := range rep.Findings {
 		refused = refused || f.Blocking
 	}
 	return refused, nil
+}
+
+// elsewhere looks at a landing without Base whose checkout contains the
+// commit that was applied. So does the checkout of the pull request, whose
+// commit the base branch may never get, and once it is recorded every plan is
+// refused (13.1). The default branch of origin, if the clone tracks one, says
+// whether the checkout is of it. It need not be the base branch, or can be
+// from before the merge, so by itself this is a warning.
+//
+// With Unmerged it is refused. Who gives that says that the base branch does
+// not have the change, and the checkout has the very commit: it is not the
+// base branch, or the option is not needed.
+func (opt LandOptions) elsewhere(ctx context.Context, tx registry.Tx, commit string) (*report.Finding, error) {
+	if opt.Base != "" || tx.HeadSHA == tx.BaseSHA {
+		return nil, nil
+	}
+	if code, err := gitStatus(ctx, opt.Dir, "merge-base", "--is-ancestor", tx.HeadSHA, commit); err != nil || code != 0 {
+		return nil, err
+	}
+	tracked, _ := git(ctx, opt.Dir, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}")
+	if tracked != "" {
+		if code, err := gitStatus(ctx, opt.Dir, "merge-base", "--is-ancestor", commit, tracked); err != nil || code == 0 {
+			return nil, err
+		}
+	}
+	if !opt.Unmerged {
+		if tracked != "" {
+			opt.plan().logf("warning: the commit that is checked out, %s, is not in the default branch of origin as this clone has it. "+
+				"If this is no checkout of the base branch, every plan will be refused: land again with -base, such as -base origin/main after a fetch", commit)
+		}
+		return nil, nil
+	}
+	return &report.Finding{
+		Code: "NOT_MERGED", Blocking: true, NextActions: []report.Action{{Action: "fetch"}, {Action: "retry"}},
+		Message: fmt.Sprintf("-unmerged says that the base branch does not have the change of transaction %s, and commit %.12s, which is checked out, "+
+			"contains the commit %.12s that was applied: this looks like the checkout of the pull request. Recorded as the commit of the base branch, it would "+
+			"have every later plan refused. Nothing was landed. Fetch the base branch and name it, as in \"tfbraid land -unmerged -base origin/main %s\".",
+			tx.ID, commit, tx.HeadSHA, tx.ID),
+	}, nil
 }
 
 // unfinished is the finding for a transaction that is PARTIAL: with it, the
@@ -117,10 +165,10 @@ func (opt LandOptions) unfinished(ctx context.Context, tx registry.Tx) report.Fi
 		f.Message += "Apply it again with -tx, then land it. That works after the merge as well: fetch the base branch, and name it for both -base and -head, " +
 			"since it has the change. "
 		if opt.canRollBack(ctx, tx) {
-			f.Message += "To give the change up instead, use \"tfbraid rollback " + tx.ID + "\". "
+			f.Message += "To give the change up instead, use \"tfbraid rollback -base origin/main " + tx.ID + "\". "
 		}
 	}
-	f.Message += "If another run finds nothing left to do, or what is left is to stay undone, land with -unfinished."
+	f.Message += "If another run finds nothing left to do, or what is left is to stay undone, land with -unfinished, in a checkout of the base branch or with -base."
 	return f
 }
 
@@ -165,11 +213,11 @@ func (opt LandOptions) notMerged(ctx context.Context, tx registry.Tx, commit str
 		// wrong in it.
 		f.Message += "If the pull request is merged, and this checkout has the merge, a later commit of it, or whoever merged it, " +
 			"has touched the same or neighbouring lines: a comment beside them, a block added to the same new file, a file renamed or formatted, a conflict resolved. " +
-			"Git then cannot tell that the change is there. That is mostly harmless, and -unmerged is the way: land with it, " +
+			"Git then cannot tell that the change is there. That is mostly harmless, and -unmerged is the way: land with it, in this checkout of the base branch or with -base, " +
 			"and \"tfbraid reconcile\" shows what is left to apply, if anything is. " +
 			"If this checkout does not have the merge, fetch the base branch and land in one that does. If the pull request is not merged, merge it first. "
 		if opt.canRollBack(ctx, tx) {
-			f.Message += "If the change is given up, \"tfbraid rollback " + tx.ID + "\" undoes it and ends this transaction. "
+			f.Message += "If the change is given up, \"tfbraid rollback -base origin/main " + tx.ID + "\" undoes it and ends this transaction. "
 		}
 		f.Message = strings.TrimSpace(f.Message)
 		return f

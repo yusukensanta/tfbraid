@@ -135,12 +135,14 @@ func TestRunLandAgainRecordsTheBranchOfNow(t *testing.T) {
 	for name, tt := range map[string]struct {
 		event, attempt, before string
 		want                   bool
+		code                   int
 	}{
-		"run again":                  {"push", "2", "git checkout -q --detach HEAD~1", true},
-		"the first run":              {"push", "1", "true", false},
-		"another event":              {"workflow_dispatch", "2", "true", false},
-		"a commit of another branch": {"push", "2", "git checkout -q --detach HEAD~1; git commit -q --allow-empty -m aside", false},
-		"no remote":                  {"push", "2", "git remote remove origin", false},
+		"run again":                    {"push", "2", "git checkout -q --detach HEAD~1", true, 0},
+		"the first run":                {"push", "1", "true", false, 0},
+		"another event":                {"workflow_dispatch", "2", "true", false, 0},
+		"a history that was rewritten": {"push", "2", "git checkout -q --detach HEAD~1; git commit -q --allow-empty -m aside", false, 1},
+		"no remote":                    {"push", "2", "git remote remove origin", false, 0},
+		"a shallow clone":              {"push", "2", "git fetch -q --depth 1", false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAction(t, "land")
@@ -150,7 +152,7 @@ func TestRunLandAgainRecordsTheBranchOfNow(t *testing.T) {
 				a.env[k] = v
 			}
 			out, code := a.run()
-			if got := strings.Contains(a.read("args"), named); code != 0 || got != tt.want {
+			if got := strings.Contains(a.read("args"), named); code != tt.code || got != tt.want || code != 0 && (!strings.Contains(out, "its history was rewritten") || a.read("args") != "") {
 				t.Errorf("exit %d, arguments %q\n%s", code, a.read("args"), out)
 			}
 		})
