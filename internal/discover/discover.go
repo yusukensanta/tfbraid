@@ -598,14 +598,10 @@ func Footprint(in Input) (Result, error) {
 	}
 	// A change of .gitattributes above a changed file changes what a checkout
 	// has there, and neither change names the files of the other. A change that
-	// claims nothing has nothing that another one could spoil, and the claim on
-	// every file covers these.
-	if _, every := claims[claimID{footprint.File(""), footprint.Write}]; len(claims) > 0 && !every {
-		for _, file := range attributeFiles(in.ChangedFiles) {
-			id := claimID{footprint.File(file), footprint.Read}
-			if _, ok := claims[id]; !ok {
-				claims[id] = footprint.Claim{Key: id.key, Mode: id.mode, Reason: "attributes of a changed file"}
-			}
+	// claims nothing has nothing that another one could spoil.
+	if len(claims) > 0 {
+		for _, c := range attributes(in.ChangedFiles) {
+			claims[claimID{c.Key, c.Mode}] = c
 		}
 	}
 	res.Claims = claims.sorted()
@@ -693,19 +689,29 @@ func definitions(in Input, instances map[string][]string) []footprint.Claim {
 	return out
 }
 
-// attributeFiles returns the files that git takes the attributes of the given
-// files from, there or not: .gitattributes in each directory above.
-func attributeFiles(files []string) []string {
-	names := map[string]bool{}
+// attributes returns the claims of a change on .gitattributes files: it writes
+// those that are among its files, and it reads the one in each directory above
+// each file, there or not. If that is very many, it reads all.
+func attributes(files []string) []footprint.Claim {
+	above := map[string]bool{}
+	var out []footprint.Claim
 	for _, file := range files {
-		for dir := path.Dir(file); ; dir = path.Dir(dir) {
-			names[path.Join(dir, ".gitattributes")] = true
-			if dir == "." {
-				break
-			}
+		dir := strings.TrimSuffix(strings.TrimSuffix(file, path.Base(file)), "/")
+		if path.Base(file) == ".gitattributes" {
+			out = append(out, footprint.Claim{Key: footprint.Attributes(dir), Mode: footprint.Write, Reason: "attributes changed"})
+		}
+		for above[dir] = true; dir != ""; above[dir] = true {
+			dir = strings.TrimPrefix(path.Dir("/"+dir), "/")
 		}
 	}
-	return slices.Sorted(maps.Keys(names))
+	const reason = "attributes of a changed file"
+	if len(above) > maxFiles {
+		return append(out, footprint.Claim{Key: footprint.AllAttributes, Mode: footprint.Read, Reason: reason})
+	}
+	for _, dir := range slices.Sorted(maps.Keys(above)) {
+		out = append(out, footprint.Claim{Key: footprint.Attributes(dir), Mode: footprint.Read, Reason: reason})
+	}
+	return out
 }
 
 // Stale returns the addresses which show that the plans without refresh were

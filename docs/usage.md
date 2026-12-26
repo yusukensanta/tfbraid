@@ -713,10 +713,12 @@ provider.
   only; give it as a program on the `PATH` or as an absolute path, not relative
   to the repository. A filter that fails stops the command, `required` or not,
   and it cannot ask for a password: set up a credential helper.
-  - The approval of a plan covers what the filters made of the files. So plan
-    and apply with the same git configuration, line endings included, or the
-    apply answers `PLAN_CHANGED`. It does so as well when a file that a filter
-    changes was changed on the base branch since.
+  - The approval of a plan covers what your filters made of the files. So plan
+    and apply with the same git configuration, or the apply answers
+    `PLAN_CHANGED`. It does so as well when a file that a filter makes, such as
+    an encrypted one, was changed on the base branch since; the log then names
+    the files. Line endings and files in Git LFS do not count here: the commit
+    fixes their content.
   - A filter must not change the configuration itself (`.tf`, `.tofu`, the lock
     file) in more than its line endings: that is `UNSUPPORTED`. A variable file
     that a filter decrypts is fine, and the log names it.
@@ -738,6 +740,9 @@ provider.
   - `.lfsconfig` of the repository is not read, because a pull request can
     change the server in it. If your LFS server is only named there, name it in
     the job: `git config lfs.url https://lfs.example.com/repository`.
+  - "The content of a file of Git LFS is not what its pointer in the commit
+    says": the copy in the clone was damaged or replaced. `git lfs fsck` finds
+    it; a fresh clone has it right.
   - `land` fetches nothing.
 - **Give a job only what the pull request may have.** Planning runs code
   from the pull request, and so does applying. Whatever the job holds, that

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,21 +28,28 @@ type converted struct {
 	path     string // from the top of the whole checkout
 	sum      string // SHA-256 of what was written
 	lineEnds bool   // nothing but line endings differs
+	// follows says that the blob fixes the content: only line endings differ,
+	// or the blob is a pointer of Git LFS, which has the hash of it.
+	follows bool
 }
 
 // conversions are the converted files of one checkout.
 type conversions []converted
 
-// digest stands for the path and the content of each file, in order, or is
-// empty if there is none. It can be of a secret, such as a file that a filter
+// digest stands for the path and the content of each file whose blob does not
+// fix the content, in order, or is empty if there is none. The others are
+// covered by the tree, or are of the base branch, which may move on (DESIGN.md
+// 13.2). It can be of a secret, such as a file that a filter
 // decrypted, so it is published only keyed (planDigest).
 func (c conversions) digest() string {
-	if len(c) == 0 {
-		return ""
-	}
-	files := make([][2]string, 0, len(c))
+	var files [][2]string
 	for _, f := range c {
-		files = append(files, [2]string{f.path, f.sum})
+		if !f.follows {
+			files = append(files, [2]string{f.path, f.sum})
+		}
+	}
+	if len(files) == 0 {
+		return ""
 	}
 	slices.SortFunc(files, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
 	sum := sha256.New()
@@ -140,21 +148,59 @@ func (w *watch) isBlob(e treeEntry) bool {
 	return w.size == e.size && hex.EncodeToString(w.blob.Sum(nil)) == e.object
 }
 
-// record adds the files that were converted to what the caller of the
-// checkout asked for, and reads their blobs once more to tell a change of
-// line endings from any other.
-func (f *filters) record(ctx context.Context, written *os.Root, files []treeEntry, sums map[string]string) error {
-	return catFiles(ctx, f.repo, files, func(e treeEntry, blob io.Reader) error {
-		name := path.Join(f.prefix, e.path)
+// content is what was written for a file.
+type content struct {
+	sum  string // SHA-256
+	size int64
+}
+
+// pointed matches a pointer of Git LFS without extensions, which gives the
+// hash and the size of the content. With an extension, the hash is that of
+// what another program makes the content from.
+var pointed = regexp.MustCompile(`^\s*version \S+\r?\noid sha256:([0-9a-f]{64})\r?\nsize ([0-9]{1,18})\s*$`)
+
+// record compares the files that were converted with their blobs, and adds
+// them to what the caller of the checkout asked for.
+//
+// Content that is not what its pointer says was damaged or replaced: Git LFS
+// checks a download, and not what the clone has already. It is an error.
+func (f *filters) record(ctx context.Context, written *os.Root, files []treeEntry, contents map[string]content) error {
+	return catFiles(ctx, f.repo, files, func(e treeEntry, in io.Reader) error {
+		name, got := path.Join(f.prefix, e.path), contents[e.path]
+		pointer, blob, err := startsAsPointer(in)
+		if err != nil {
+			return err
+		}
+		if pointer && e.size < lfsPointerSize {
+			text, err := io.ReadAll(blob)
+			if err != nil {
+				return err
+			}
+			says := pointed.FindSubmatch(text)
+			if says != nil && (string(says[1]) != got.sum || string(says[2]) != strconv.FormatInt(got.size, 10)) {
+				return &filterError{file: name, err: errNotAsPointed}
+			}
+			f.converted(converted{path: name, sum: got.sum, follows: says != nil})
+			return nil
+		}
 		file, err := written.Open(name)
 		if err != nil {
 			return err
 		}
 		defer file.Close()
 		same, err := sameButLineEnds(blob, file)
-		*f.need.converted = append(*f.need.converted, converted{path: name, sum: sums[e.path], lineEnds: same})
-		return err
+		if err != nil {
+			return err
+		}
+		f.converted(converted{path: name, sum: got.sum, lineEnds: same, follows: same})
+		return nil
 	})
+}
+
+func (f *filters) converted(c converted) {
+	if f.need.converted != nil {
+		*f.need.converted = append(*f.need.converted, c)
+	}
 }
 
 // sameButLineEnds reports whether two texts are the same if CR LF counts as
@@ -193,12 +239,17 @@ func (t *unixText) next() (byte, error) {
 // logConverted names the files of a checkout that the commit does not show as
 // they are.
 func (opt PlanOptions) logConverted(what string, c conversions) {
-	unlike := c.unlike()
-	if n := len(c) - len(unlike); n > 0 {
+	if n := len(c) - len(c.unlike()); n > 0 {
 		opt.logf("%s: git converted the line endings of %d files", what, n)
 	}
-	for _, name := range unlike {
-		opt.logf("%s: a filter of git changed %q: it is not what the commit has, and its content is part of the approval of a plan", what, name)
+	for _, f := range c {
+		switch {
+		case f.lineEnds:
+		case f.follows:
+			opt.logf("%s: %q has the content that Git LFS keeps, which the pointer in the commit fixes", what, f.path)
+		default:
+			opt.logf("%s: a filter of git changed %q: it is not what the commit has, and the approval of a plan covers its content", what, f.path)
+		}
 	}
 }
 

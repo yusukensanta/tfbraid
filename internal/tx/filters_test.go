@@ -1150,3 +1150,153 @@ func TestAttributesConflictWithNewFiles(t *testing.T) {
 		}
 	}
 }
+
+// Content of Git LFS that is not what its pointer says is refused, whoever
+// changed it, and a pointer with an extension, whose hash is of something
+// else, is covered by the approval instead.
+func TestContentThatIsNotAsPointed(t *testing.T) {
+	noGitConfig(t)
+	dir := t.TempDir()
+	store := filepath.Join(dir, "store")
+	pointer := pointerTo("good")
+	repo := gitRepo(t, "git config filter.lfs.smudge 'cat >/dev/null; cat "+store+"'\necho '*.zip filter=lfs' > .gitattributes; printf '"+pointer+"' > a.zip; git add -A; git commit -q -m base\n"+
+		"git checkout -q -b extended; printf '"+strings.Replace(pointer, "oid", "ext-0-x sha256:"+strings.Repeat("1", 64)+"\noid", 1)+"' > a.zip; git add -A; git commit -q -m extended")
+	for content, want := range map[string]error{"good": nil, "evil": errNotAsPointed, "good and more": errNotAsPointed, "": errNotAsPointed} {
+		writeFile(t, store, content)
+		c, err := PlanOptions{Log: io.Discard}.extract(ctx, repo, "main", filepath.Join(t.TempDir(), "x"), "head")
+		if !errors.Is(err, want) {
+			t.Errorf("%q: %v, want %v", content, err, want)
+		}
+		if err != nil && (strings.Contains(engine.Public(err), "a.zip") || !strings.Contains(err.Error(), `"a.zip"`)) {
+			t.Errorf("the file belongs into the log alone: %v", err)
+		}
+		if err == nil && (len(c) != 1 || c.digest() != "" || len(c.unlike()) != 1) {
+			t.Errorf("%q: %+v", content, c)
+		}
+	}
+	writeFile(t, store, "evil")
+	if c, err := (PlanOptions{Log: io.Discard}).extract(ctx, repo, "extended", filepath.Join(t.TempDir(), "x"), "head"); err != nil || c.digest() == "" {
+		t.Errorf("with an extension: %+v, %v", c, err)
+	}
+}
+
+// With Git LFS itself, which does not look at what its store has.
+func TestGitLFSStoreThatWasChanged(t *testing.T) {
+	if _, err := exec.LookPath("git-lfs"); err != nil {
+		t.Skip("git-lfs is not installed")
+	}
+	noGitConfig(t)
+	oid := fmt.Sprintf("%x", sha256.Sum256([]byte("good")))
+	repo := gitRepo(t, `
+git config filter.lfs.process 'git-lfs filter-process'; echo '*.zip filter=lfs' > .gitattributes; git add -A
+git update-index --add --cacheinfo "100644,$(printf '`+pointerTo("good")+`' | git hash-object -w --stdin),a.zip"; git commit -q -m base
+mkdir -p .git/lfs/objects/`+oid[:2]+"/"+oid[2:4]+`; printf good > .git/lfs/objects/`+oid[:2]+"/"+oid[2:4]+"/"+oid)
+	if got := extracted(t, repo, "main")("a.zip"); got != "good" {
+		t.Errorf("a.zip = %q", got)
+	}
+	writeFile(t, filepath.Join(repo, ".git/lfs/objects", oid[:2], oid[2:4], oid), "evil")
+	if err := extract(ctx, repo, "main", filepath.Join(t.TempDir(), "x")); !errors.Is(err, errNotAsPointed) {
+		t.Errorf("%v", err)
+	}
+}
+
+// An approval stands when the base branch changes a file whose content its
+// blob fixes, and not when it changes one that a driver makes. A script of
+// Git LFS that was replaced in the store runs for no plan and no apply.
+func TestApprovalWhenTheBaseMoves(t *testing.T) {
+	noGitConfig(t)
+	f := newApplyFixture(t)
+	dir := t.TempDir()
+	ran, script := filepath.Join(dir, "ran"), "echo good > "+filepath.Join(dir, "ran")+"\n"
+	setup, _ := standInLFS(t, script, "one", "two")
+	gitScript(t, f.repo, upper+setup)
+	smudge, _ := git(ctx, f.repo, "config", "filter.lfs.smudge")
+	object := filepath.Join(filepath.Dir(strings.TrimPrefix(smudge, "sh ")), fmt.Sprintf("%x", sha256.Sum256([]byte(script))))
+	raw := func(name, content string) string { // past the filters of the test
+		return "git update-index --add --cacheinfo \"100644,$(printf '" + content + "' | git hash-object -w --stdin)," + name + "\"\n"
+	}
+	f.commit(map[string]string{".gitattributes": "*.crlf text eol=crlf\n*.zip filter=lfs\n*.sh filter=lfs\n*.up filter=up\n", "a.crlf": "one\n", "c.up": "one\n"})
+	gitScript(t, f.repo, raw("b.zip", pointerTo("one"))+"git commit -q -m zip; git checkout -q -f main; git checkout -q -b pr\n"+raw("run.sh", pointerTo(script))+`
+cat > new.tf <<'E'
+resource "terraform_data" "new" {
+  provisioner "local-exec" { command = "sh ${path.module}/run.sh" }
+}
+E
+git add new.tf; git commit -q -m pr; git checkout -q -f main`)
+	opt := f.options("pr")
+	opt.Head = f.sha("pr")
+	digest := func() string {
+		t.Helper()
+		rep, err := Plan(ctx, opt.PlanOptions)
+		if err != nil || rep.Result != report.OK {
+			t.Fatalf("%+v, %v", rep, err)
+		}
+		return rep.Transaction.PlanDigest
+	}
+	approved := digest()
+	gitScript(t, f.repo, "printf 'two\\n' > a.crlf; git add a.crlf\n"+raw("b.zip", pointerTo("two"))+"git commit -q -m moved; git checkout -q -f main")
+	if now := digest(); now != approved {
+		t.Error("the base branch changed files whose blobs fix their content, and the approval does not stand")
+	}
+	opt.AutoApprove, opt.Digest = false, approved
+
+	good, err := os.ReadFile(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, object, strings.Replace(string(good), "good", "evil", 1))
+	if _, err := Plan(ctx, opt.PlanOptions); !errors.Is(err, errNotAsPointed) {
+		t.Errorf("a plan with a script that was replaced: %v", err)
+	}
+	if _, err := Apply(ctx, opt); !errors.Is(err, errNotAsPointed) {
+		t.Errorf("an apply with a script that was replaced: %v", err)
+	}
+	writeFile(t, object, string(good))
+
+	gitScript(t, f.repo, "git checkout -q -b before; git checkout -q main; echo two > c.up; git add c.up; git commit -q -m driver")
+	var log strings.Builder
+	opt.Log = &log
+	rep, err := Apply(ctx, opt)
+	if err != nil || !hasFinding(rep, "PLAN_CHANGED") || !strings.Contains(log.String(), "the approval covers files that a filter of git made") ||
+		!strings.Contains(log.String(), `changed "c.up"`) {
+		t.Errorf("the base changed a file that a driver makes: %+v, %v\n%s", rep, err, log.String())
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("the script ran")
+	}
+	gitScript(t, f.repo, "git checkout -q before; git branch -q -f main before; git checkout -q main")
+	if rep, err := Apply(ctx, opt); err != nil || rep.Result != report.OK {
+		t.Errorf("the approved apply: %+v, %v", rep, err)
+	}
+	if got, _ := os.ReadFile(ran); string(got) != "good\n" {
+		t.Errorf("ran: %q", got)
+	}
+}
+
+// A change of very many files is in the way of one of the attributes and not
+// of one that only changes configuration.
+func TestManyFilesAndAttributes(t *testing.T) {
+	engineBinary(t)
+	noGitConfig(t)
+	f := newFixture(t, ".", "", map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d0" }`})
+	many := map[string]string{"docs/.gitattributes": "*.md text\n"}
+	for i := range 201 {
+		many[fmt.Sprintf("docs/%d.md", i)] = "a\n"
+	}
+	f.branch("many", many)
+	f.branch("config", map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d1" }`})
+	f.branch("attributes", map[string]string{".gitattributes": "*.md text eol=crlf\n"})
+	f.branch("below", map[string]string{"docs/deep/e.tf": "", "docs/deep/x.md": "a\n"})
+	plans := map[string]report.Report{}
+	for _, name := range []string{"many", "config", "attributes", "below"} {
+		plans[name] = f.plan(name, nil)
+	}
+	if got := conflicts(t, plans["many"], plans["config"]); got != "" {
+		t.Errorf("many files and configuration: %q", got)
+	}
+	for _, other := range []string{"attributes", "below"} {
+		if got := conflicts(t, plans["many"], plans[other]); got == "" {
+			t.Errorf("many files and %s do not conflict", other)
+		}
+	}
+}

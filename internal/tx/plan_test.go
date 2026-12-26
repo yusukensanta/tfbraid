@@ -268,7 +268,7 @@ func TestPlan(t *testing.T) {
 	if p := plans["file"]; !has(p, "w", "cfg:file:f.txt") || !has(p, "r", "cfg:file:f.txt") {
 		t.Errorf("file: %+v", p.Footprint)
 	}
-	if p := plans["nothing"]; len(p.Footprint) != 2 || !has(p, "w", "cfg:file:README.md") || !has(p, "r", "cfg:file:.gitattributes") {
+	if p := plans["nothing"]; len(p.Footprint) != 2 || !has(p, "w", "cfg:file:README.md") || !has(p, "r", `cfg:attributes[""]`) {
 		t.Errorf("nothing: %+v", p.Footprint)
 	}
 	if w := plans["a"].Writes[0]; !slices.Equal(w.ChangedPaths, []string{"input", "output"}) || w.RollbackClass != "reversible" {

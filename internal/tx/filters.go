@@ -139,22 +139,22 @@ func (f *filters) checkout(ctx context.Context, written *os.Root, files []treeEn
 		return err
 	}
 	var differ []treeEntry
-	sums := map[string]string{}
-	err := f.each(ctx, files, func(e treeEntry, content io.Reader) error {
-		seen := newWatch(e, content)
+	contents := map[string]content{}
+	err := f.each(ctx, files, func(e treeEntry, in io.Reader) error {
+		seen := newWatch(e, in)
 		if err := write(e, seen); err != nil {
 			return err
 		}
 		if !seen.isBlob(e) {
 			differ = append(differ, e)
-			sums[e.path] = hex.EncodeToString(seen.sum.Sum(nil))
+			contents[e.path] = content{hex.EncodeToString(seen.sum.Sum(nil)), seen.size}
 		}
 		return nil
 	})
-	if err != nil || f.need.converted == nil {
+	if err != nil {
 		return err
 	}
-	return f.record(ctx, written, differ, sums)
+	return f.record(ctx, written, differ, contents)
 }
 
 // encodings refuses a file that git cannot give in the encoding that its
@@ -400,6 +400,10 @@ var errCutOff = errors.New("git ended before it gave the whole file")
 // errEncoding says that git could not convert a file and went on.
 var errEncoding = errors.New("git could not give the file in the encoding that .gitattributes names")
 
+// errNotAsPointed says that the content of a file of Git LFS is not the one
+// that its pointer names.
+var errNotAsPointed = errors.New("the content does not have the hash and the size of its pointer")
+
 // errNoObject says that git does not have the object of a file.
 var errNoObject = errors.New("the repository lacks the object")
 
@@ -476,6 +480,11 @@ func (e *filterError) Brief() string {
 	if e.lfs {
 		why = "Git LFS could not fetch the content. It asks the server that the git configuration names, " +
 			"by lfs.url or the URL of the remote, and never one that .lfsconfig of a commit names"
+	}
+	if e.err == errNotAsPointed {
+		return "the content of a file of Git LFS is not what its pointer in the commit says: what this clone has of it was damaged or replaced, " +
+			"or a filter changed it. Nothing was made from it. Remove it from the store of Git LFS in the clone (git lfs fsck finds it), or use a fresh clone. " +
+			"Which file it is, is in the log of this run, on standard error, and not in this report"
 	}
 	return fmt.Sprintf("git could not make a file of the commit as a checkout has it: %s (git cat-file: %v). "+
 		"Which file it is, and what git printed, is in the log of this run, on standard error, and not in this report", why, e.err)

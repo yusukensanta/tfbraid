@@ -39,8 +39,8 @@ type bound struct {
 	// fetched stands for what init brought into the private workspace of the
 	// head and no commit pins (fetched). Empty if there is nothing.
 	fetched string
-	// converted stands for the files of the head that a filter of git made
-	// other than the tree has them (conversions.digest). Empty if there are
+	// converted stands for the files of the head that a filter of git made and
+	// whose content no tree fixes (conversions.digest). Empty if there are
 	// none, or if no tree is bound.
 	converted string
 	// moves are the objects that the plan moves to another address

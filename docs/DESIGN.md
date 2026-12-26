@@ -1049,12 +1049,16 @@ the definitions in the submodule are compared like all others, because both
 checkouts have its files (13.7).
 A change of `.gitattributes` also writes each file whose content in the
 checkouts of base and head differs by it (13.7, "Filters"). And a change that
-claims anything reads the `.gitattributes` in every directory above each file
-that it changes, there or not: another change can put a new file under other
-attributes, and neither would name a file of the other. Reads do not conflict
-with each other, so changes that leave the attributes alone go on as before. A
-change of more than 200 files, which writes every file, is in the way of any
-change of a file this way, also of one that only changes configuration.
+claims anything reads the attributes of every directory above each file that it
+changes, there or not (`cfg:attributes["docs/img"]`, and `cfg:attributes` for
+all of them if they are more than 200): another change can put a new file under
+other attributes, and neither would name a file of the other. A change that
+writes a `.gitattributes` writes that key for its directory, one by one also if
+it changes more than 200 files, besides the key of the file. Reads do not
+conflict with each other, so changes that leave the attributes alone go on as
+before. While a release without this key runs beside this one, a conflict of a
+change of the attributes with a change that the older one plans or applies is
+not seen if neither names a file of the other.
 
 **Whole-state changes.** These get the exclusive key `*`:
 `moved` blocks (while one is pending, unrelated targeted plans fail **[A9]**),
@@ -1110,7 +1114,7 @@ A footprint is a set of (key, mode) pairs:
 | Key | Names | Example |
 |---|---|---|
 | `addr:` | instance, optionally `#attribute` for reads | `addr:module.net.aws_subnet.a["x"]#id` |
-| `cfg:` | configuration symbol, with module path | `cfg:local.tags`, `cfg:file:templates/app.tpl` |
+| `cfg:` | configuration symbol, with module path; a file; the `.gitattributes` of a directory, as an index, so that any path is a key that every release can read | `cfg:local.tags`, `cfg:file:templates/app.tpl`, `cfg:attributes["docs/img"]` |
 | `real:` | real object: provider scope, type, ID | `real:aws/aws_security_group/sg-0abc` |
 | `real:opaque` | everything that an apply does and no plan shows (13.4); one fixed key | |
 | `*` | the whole state | |
@@ -1273,12 +1277,21 @@ made of. It binds to the plan digest, a SHA-256 over five things:
 - **What the filters of git made of the files** (13.7, "Filters"). The tree
   has a pointer where the workspace has a script from Git LFS, and what a
   filter gives can change while the commit stays the same: by another command
-  in the git configuration, or by other bytes in the store of Git LFS in the
-  clone, which Git LFS does not check when it reads them. So the digest has
-  the path and the SHA-256 of the content of every file of the checkout that
-  is not as the commit has it, line endings and submodules included. This
-  part is keyed, since a filter can decrypt. Where no file differs there is
-  nothing to add, and the digest is the one that it was before.
+  in the git configuration, for example. So the digest has the path and the
+  SHA-256 of the content of every file of the checkout, submodules included,
+  that is not as the commit has it and whose content the commit does not fix:
+  what a driver gives, `ident`, `working-tree-encoding`, and a file of Git LFS
+  whose pointer has an extension. This part is keyed, since a filter can
+  decrypt. Two kinds are left out, because their blobs fix them:
+  - a file that differs from its blob in line endings only, LF against CR LF; a
+    CR anywhere else is a difference;
+  - a file whose blob is a pointer of Git LFS without extensions, if what was
+    written has the hash and the size of the pointer. tfbraid computes both
+    itself. Content that does not have them ends every command that makes a
+    checkout with an error (13.7, "Filters").
+
+  Where nothing is left there is nothing to add, and the digest is the one
+  that it was before.
 - **What init fetched** for the private workspace of the head (13.7), and no
   commit pins: the address and the version of each provider, as the lock file
   has them after init, and each module that init downloaded, with what the
@@ -1348,11 +1361,12 @@ jobs.
   answers PLAN_CHANGED and shows the digest to approve. The digest of a repair
   or a rollback that fetches nothing is the one that those versions made.
 - **Limits.**
-  - The files that the filters changed are those of the checkout, which is the
-    head merged into the base. So a change of such a file on the base branch
-    makes the plan another one, although the base branch is trusted. A job that
-    converts line endings and one that does not have different digests, too.
-    Repair and rollback bind no files, as they bind no tree.
+  - The files that a driver made are those of the checkout, which is the head
+    merged into the base. So a change of such a file on the base branch makes
+    the plan another one, although the base branch is trusted; the log of the
+    apply says so and names the files. A change of a file of Git LFS or of line
+    endings there does not. Whether a job converts line endings is not part of
+    the digest. Repair and rollback bind no files, as they bind no tree.
   - What init fetched runs for the plan before the digests are compared. If a
     provider has a newer version, or the branch of a module moved, since the
     approval, that provider is started and an `external` program of that
@@ -3111,8 +3125,9 @@ it. Three ways were compared:
   Nothing is fetched where no file is a pointer, or where the clone has the
   content already. What is fetched is kept in the clone, as by a checkout.
   Git LFS checks a download against the hash in the pointer, and does not
-  check what is in the clone already; the approval covers the content that was
-  written (13.2).
+  check what is in the clone already. So tfbraid hashes what it writes, and
+  content that does not have the hash and the size of a pointer without
+  extensions is an error: it was damaged or replaced. The log has the path.
 - *Configuration is what the commit shows.* A file that the engine reads as
   configuration (`.tf`, `.tofu`, and their `.json` forms) in the root module or
   in a local module that it calls, and the lock file, is refused as
