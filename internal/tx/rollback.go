@@ -282,7 +282,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			rep.Transaction = &report.Transaction{
 				ID: earlier.ID, Kind: earlier.Kind, Status: string(earlier.Status), BaseSerial: earlier.BaseSerial, PlanDigest: earlier.PlanDigest,
 			}
-			logf("nothing is left to do for the rollback %s: land it to end it", earlier.ID)
+			logf("nothing is left to do for the rollback %s: land it with -unfinished to end it", earlier.ID)
 		}
 		err := opt.compare(key, &rep, records, p.snapshot)
 		return rep, false, err
@@ -537,7 +537,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 				"put it on the base branch, with a pull request or a push, and land the rollback then (tfbraid land " + tx.ID + "). " +
 				"Until then the rollback holds what it wrote.",
 			NextActions: []report.Action{{
-				Action: "repair_config", Command: []string{"git", "push", "origin", target.revert + ":refs/heads/tfbraid-rollback-" + x.ID},
+				Action: "repair_config", Command: pushRevert(target.revert, x.ID),
 			}},
 		})
 	}

@@ -414,6 +414,11 @@ root module, checked out at the base branch with the merge: the commit that is
 checked out is recorded, and a later plan needs a base commit that contains it.
 Where that is not the base branch, -base names the commit to record.
 
+It refuses a transaction whose apply did not finish (PARTIAL), and one whose
+change is not in that commit or the history before it. Where the clone lacks
+the commits to tell, it says so and lands. -unfinished and -unmerged land all
+the same.
+
 For a transaction that has landed already, it changes nothing but that record,
 if this run names another commit than the one that was recorded: that is how a
 landing in the wrong checkout is put right.`, stdout, stderr)
@@ -423,6 +428,8 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "land the transaction of this pull request, such as owner/repo#12")
 	c.flags.BoolVar(&opt.SkipOutputs, "skip-outputs", false, "release without bringing outputs up to date")
 	c.flags.StringVar(&opt.Base, "base", "", "record this `commit` as the one of the base branch that has the change, such as origin/main after a fetch (default: HEAD, what is checked out)")
+	c.flags.BoolVar(&opt.Unfinished, "unfinished", false, "land a PARTIAL transaction as it is, with what its apply did not finish left undone")
+	c.flags.BoolVar(&opt.Unmerged, "unmerged", false, "land although the base branch does not have the change that was applied, as when it was merged with edits")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if len(rest) == 1 {
 			opt.TxID = rest[0]

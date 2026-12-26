@@ -40,8 +40,12 @@ type LandOptions struct {
 	Base string
 	// SkipOutputs releases without bringing outputs up to date.
 	SkipOutputs bool
-	Now         func() time.Time
-	Log         io.Writer
+	// Unfinished lands a PARTIAL transaction as it is, and Unmerged one whose
+	// change the base branch does not have. Each is the word of a person who
+	// knows it: without, the landing is refused (check).
+	Unfinished, Unmerged bool
+	Now                  func() time.Time
+	Log                  io.Writer
 }
 
 func (opt LandOptions) plan() PlanOptions { return PlanOptions{Now: opt.Now, Log: opt.Log} }
@@ -78,7 +82,8 @@ func txReport(command string, now time.Time, tx registry.Tx) report.Report {
 
 // Land ends a transaction after its change is merged: it brings the outputs
 // that depend on its writes up to date, and releases the footprint
-// (DESIGN.md 13.7). With the release it records the commit of the base branch
+// (DESIGN.md 13.7). It refuses a transaction whose apply is not finished, and
+// one whose change is certainly not in the base branch (check). With the release it records the commit of the base branch
 // that has the change. For a transaction that has landed already, it only
 // puts that record right, if this run would record another commit.
 func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
@@ -111,6 +116,14 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		opt.plan().logf("warning: %s is no checkout of a git repository, so the landing records no commit of the base branch: "+
 			"a plan on a base commit from before this landing cannot be refused for it", cmpOr(opt.Dir, "the directory"))
 	}
+	// Before the outputs are settled: that would be with a configuration that
+	// does not have the change.
+	if refused, err := opt.check(ctx, &rep, tx, commit); err != nil {
+		return rep, err
+	} else if refused {
+		rep.Result = report.Blocked
+		return rep, nil
+	}
 	if !opt.SkipOutputs {
 		if err := opt.settle(ctx, tx); err != nil {
 			return rep, fmt.Errorf("settle outputs (-skip-outputs lands without): %w", err)
@@ -136,8 +149,8 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 // commit that does not contain it (DESIGN.md 13.1, "Snapshot order").
 //
 // A landing runs in a checkout of the base branch after the merge, so the
-// commit is the one that is checked out, unless Base names it. That it has
-// the change is not checked (13.7, "Landing"). A repair applied a commit of
+// commit is the one that is checked out, unless Base names it. Whether it has
+// the change is for check to say. A repair applied a commit of
 // the base branch, and without Base that is the one, wherever its landing
 // runs.
 //
@@ -205,6 +218,20 @@ func (opt LandOptions) correct(ctx context.Context, reg registry.Registry, tx re
 		if rel == behind {
 			logf("transaction %s keeps commit %s as the one of the base branch that has its change: this checkout is at %s, which is older, "+
 				"or its clone does not have that commit. To record another commit all the same, name it with -base", tx.ID, tx.LandedSHA, commit)
+			return nil
+		}
+	}
+	if opt.Base == "" && !opt.Unmerged && tx.Kind != "repair" {
+		// The transaction has ended, so nothing is refused. But a commit that
+		// certainly lacks the change is no better record than the one that is
+		// there, or none.
+		answer, _, err := opt.mergeOf(ctx, tx, commit)
+		if err != nil {
+			return err
+		}
+		if answer == mergeAbsent {
+			logf("transaction %s has landed, and its record stays as it is: this checkout is at %s, which does not have its change. "+
+				"To record that commit all the same, name it with -base", tx.ID, commit)
 			return nil
 		}
 	}

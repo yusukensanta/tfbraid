@@ -126,6 +126,18 @@ fetch_base() {
   esac
 }
 
+# A landing looks whether the base branch has the commit that was applied, and
+# for that the commit has to be in the clone. After a squash whose branch was
+# deleted, no branch brings it: GitHub keeps it under a ref of the pull
+# request. Without it, as after a fetch that fails, tfbraid lands and says that
+# it could not check. So nothing is said here, and nothing fails. In a shallow
+# clone the commit alone shows nothing, and could bring a long history along.
+fetch_head() {
+  [ -n "$PR_NUMBER" ] || return 0
+  [ "$(git -C "$dir" rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
+  git -C "$dir" fetch --quiet --no-tags origin "refs/pull/$PR_NUMBER/head" >/dev/null 2>&1 || true
+}
+
 case $cmd in
   plan | apply)
     base=$INPUT_BASE
@@ -165,6 +177,8 @@ case $cmd in
     [ -n "$pr" ] || fail "set pr: the pull request whose transaction lands, as owner/repo#number"
     args+=(-pr "$pr")
     [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
+    [ "${INPUT_UNFINISHED:-false}" != true ] || args+=(-unfinished)
+    [ "${INPUT_UNMERGED:-false}" != true ] || args+=(-unmerged)
     # The commit that is recorded as the one of the base branch that has the
     # change is what is checked out, unless base names it: for a job whose
     # checkout is not the base branch.
@@ -172,6 +186,7 @@ case $cmd in
       fetch_base "$INPUT_BASE" must
       args+=(-base "$INPUT_BASE")
     fi
+    fetch_head
     ;;
   status | export)
     # Without a coordinator, tfbraid takes it from the backend of the root module.
@@ -310,7 +325,11 @@ if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi
 if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
-  echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"
+  if [ "$cmd" = land ]; then
+    echo "tfbraid: blocked: the change is not merged, or its apply is not finished; see the report"
+  else
+    echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"
+  fi
   exit 0
 fi
 exit "$code"

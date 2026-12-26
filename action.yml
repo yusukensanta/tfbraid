@@ -66,6 +66,17 @@ inputs:
   skip-outputs:
     description: For land, "true" releases without bringing outputs up to date.
     default: "false"
+  unfinished:
+    description: >-
+      For land, "true" lands a transaction whose apply did not finish (PARTIAL), with what is
+      left undone. It is the word of a person about one transaction: leave it out of a workflow
+      that runs by itself.
+    default: "false"
+  unmerged:
+    description: >-
+      For land, "true" lands although the base branch does not have the change that was applied,
+      as when it was merged with edits. Like unfinished, for a person and one transaction.
+    default: "false"
   engine:
     description: >-
       The terraform or tofu binary. Defaults to the environment variable TFBRAID_ENGINE,
@@ -86,7 +97,8 @@ inputs:
     default: "true"
   fail-on-blocked:
     description: >-
-      Whether the step fails when another transaction is in the way.
+      Whether the step fails when the result is blocked: another transaction is in the way, or
+      a landing was refused.
       Defaults to "false" for plan, where it is a forecast, and "true" otherwise.
     default: ""
   github-token:
@@ -211,6 +223,8 @@ runs:
         INPUT_ACTOR: ${{ inputs.actor }}
         INPUT_APPLY_BASE: ${{ inputs.apply-base }}
         INPUT_SKIP_OUTPUTS: ${{ inputs.skip-outputs }}
+        INPUT_UNFINISHED: ${{ inputs.unfinished }}
+        INPUT_UNMERGED: ${{ inputs.unmerged }}
         INPUT_ENGINE: ${{ inputs.engine }}
         INPUT_INPUTS: ${{ inputs.inputs }}
         INPUT_COMMENT: ${{ inputs.comment }}

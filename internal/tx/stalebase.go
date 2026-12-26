@@ -196,7 +196,7 @@ func staleBase(ctx context.Context, repo string, base baseBranch, lacking []regi
 		"the landing ran in a checkout of something else, or the base branch was rewritten. Then %s", base.sha, what, newest.SHA, correctTheRecord)
 	action := report.Action{Action: "fetch"}
 	if remote, branch := trackedBranch(ctx, repo, base.name); remote != "" {
-		action.Command = []string{"git", "fetch", remote, "+refs/heads/" + branch + ":refs/remotes/" + remote + "/" + branch}
+		action.Command = fetchCommand(remote, branch)
 		if shallow {
 			action.Command = slices.Insert(action.Command, 2, "--unshallow")
 		}
