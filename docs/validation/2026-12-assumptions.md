@@ -1123,6 +1123,26 @@ workflows of the guide on GitHub, a real S3 or AWS account for what is new, and
 another filter than that of Git LFS that did not run in the work tree of a
 landing.
 
+## The release v0.3.0
+
+26 December 2026, the tag `v0.3.0` on commit 35c159f, made by the workflow
+`tag`. Before it: `verify.yml` passed on that commit in every job (run
+51952873952), and the engine tests passed in full with OpenTofu 1.13.11 and
+Terraform 1.6.6 on the last change of code. The workflow `tag` refused the
+commit while that run was still going (run 51952909717), and without `publish`
+changed nothing after it (run 51954740488). With `publish` it made the tag and
+started one release run, which passed (runs 51954789847 and 51954847800).
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.3.0` print `tfbraid v0.3.0`; the image tags `0.3.0`, `0.3`,
+and `latest` name one image for linux/amd64 and linux/arm64, and `0.2.8` and
+`0.2` still name the image of v0.2.8; GitHub has an attestation for the archive
+for Linux on amd64 and for the image; the notes are `docs/releases/v0.3.0.md`.
+
+Not checked: what the lines above leave out, as for the releases before, and
+the list under "The checks before v0.3.0".
+
 ## A cache of the base plan
 
 26 December 2026, for issue 40. `tfbraid plan` with Terraform 1.6.6 and the AWS
