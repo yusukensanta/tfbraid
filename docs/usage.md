@@ -969,6 +969,7 @@ provider.
 | 5, `UNSUPPORTED`, "another backend configuration than its base" | the change adds, removes, or changes where the state is kept. Nothing was read or planned; the log says which block | take it out of the pull request; to change the backend, see [Changing the backend](#changing-the-backend) |
 | 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name an untracked file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
 | 5, `UNSUPPORTED` with addresses | the change destroys or replaces resources with a provider whose settings its configuration does not have any more, or of which nothing says whether it had any | keep the `provider` block until the resources are destroyed; see [Providers that come and go](#providers-that-come-and-go) |
+| 4, `STATE_DRIFT` with the next action `ask_human` | reconcile did not find a resource where the base branch says, and it may be where its provider looked before | look there first: see [Reconcile](#reconcile) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 4, `STRICT_MODE` from reconcile | this run switched strict mode on: too many of the changes that landed caused drift | look at the transactions that `tfbraid mode` names, then switch back: see [Strict mode](#strict-mode) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
@@ -1490,9 +1491,8 @@ the last resource of a provider. What to know:
     tfbraid cannot compare it. The plan then shows the resources that the change
     alters otherwise and no others: look yourself at what else uses the provider.
   - Apply it before the merge. Merged without an apply, nothing has looked for the
-    resources with the new settings, and `tfbraid reconcile` or a later `recover`
-    takes out of the state what they do not find
-    ([#152](https://github.com/yusukensanta/tfbraid/issues/152)).
+    resources with the new settings. `tfbraid reconcile` then keeps what they do not
+    find and asks you ([below](#reconcile)); a later `recover` does not.
 
   A rollback that
   does not find what the pull request created leaves it and names it in
@@ -2079,6 +2079,26 @@ compares three things:
     run finds no difference.
   - `apply_base`: the configuration is right. `tfbraid reconcile -apply` makes
     the resources follow it: see [Applying the base branch](#applying-the-base-branch).
+- **A resource may be in another place** (`STATE_DRIFT`, blocking, exit code 4). The
+  base branch gives a provider another region or role, or a resource another alias,
+  and nobody applied that. Reading then finds nothing, or another resource. So
+  where something drifted, reconcile compares the settings with those of its last
+  complete run and of what was applied since, and reads the resource with the old
+  ones, too. If it is there, or the old place cannot be read, the state keeps its
+  entry, and every run says so until it is settled. **Look first where the resource
+  is**, with the old settings and credentials that may read there:
+  - It is there and is to stay: put the old settings back, or give the resource a
+    provider block that has them.
+  - It is there and you want another one in the new place: approve
+    `tfbraid reconcile -apply`. The old one is in no state then: delete it yourself.
+  - It is there and is to go: delete it. The next run takes the entry out.
+  - You have seen that it is gone, and reconcile cannot read the old place: take the
+    entry out with `state rm` while no transaction holds the resource.
+
+  For this, reconcile runs `init` and reads with earlier commits of the base branch
+  and with changes that were applied. Run it with the credentials, the inputs, and
+  the `TF_CLI_ARGS_plan` that applies have. In the first run with a new coordinator
+  there is nothing to compare with, and the finding says so.
 - **What a transaction holds is left alone** (`NOT_SETTLED`). A change that is
   applied and not merged yet always differs from the base branch. Reconcile
   lists such addresses with their transactions and looks again in the next run.

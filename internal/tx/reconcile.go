@@ -337,6 +337,38 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		}
 	}
 	summary.Drifted = len(drifted)
+	w := &reconcileWorkspace{
+		shared: shared, private: priv, stateFile: statePath(root, workspace), tmp: tmp, snapshot: snapshot, origins: origins(full),
+		tx: registry.Tx{
+			ID: newID(plan.now()), Kind: "repair", Actor: reconcileActor, BaseSHA: rep.BaseSHA, HeadSHA: rep.BaseSHA,
+			Lineage: header.Lineage, BaseSerial: header.Serial, SnapshotSeq: seq, Engine: shared.String(),
+		},
+	}
+	// Of what drifted, the entries that stay as they are: the provider can have
+	// looked in another place than where the objects are.
+	var away, uncompared []string
+	if len(drifted) > 0 {
+		tree, err := git(ctx, repo, "rev-parse", "--verify", rep.BaseSHA+"^{tree}")
+		if err != nil {
+			return rep, err
+		}
+		earlier := &lookBack{
+			from: applications{
+				plan: plan, c: c, binary: opt.Engine, dir: opt.Dir, repo: repo, rootDir: rootDir, tmp: tmp, tofu: tofu,
+				inputs: inputs, others: []selection{used}, workspace: workspace, snapshot: snapshot,
+			},
+			base: rep.BaseSHA, tree: tree, now: discover.Side{Config: cfg, Checkout: checkout, Root: rootDir},
+			reg: reg, seq: seq, verified: verified, under: w.origins,
+			again: func(ctx context.Context, addresses []string) ([]byte, error) {
+				return w.readAgain(ctx, root, workspace, addresses)
+			},
+		}
+		if away, uncompared, err = earlier.elsewhere(ctx, drifted); err != nil {
+			return rep, err
+		}
+		uncompared = filter(uncompared, func(a string) bool { return slices.Contains(goneFrom(full), a) })
+		drifted = without(drifted, away)
+	}
 	// What the state had where something differs, for the cause: afterwards
 	// the state has what was read.
 	before, err := digestsBefore(ctx, c, snapshot, slices.Concat(drifted, same, differing))
@@ -347,13 +379,6 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	// State differs from reality: bring the state up to date.
 	var repaired []string
 	if len(drifted)+len(same) > 0 && !opt.DryRun {
-		w := &reconcileWorkspace{
-			shared: shared, private: priv, stateFile: statePath(root, workspace), tmp: tmp, snapshot: snapshot, origins: origins(full),
-			tx: registry.Tx{
-				ID: newID(plan.now()), Kind: "repair", Actor: reconcileActor, BaseSHA: rep.BaseSHA, HeadSHA: rep.BaseSHA,
-				Lineage: header.Lineage, BaseSerial: header.Serial, SnapshotSeq: seq, Engine: shared.String(),
-			},
-		}
 		refused, err := opt.repair(ctx, plan, w, union(drifted, same))
 		// The transaction is shown even if it failed: the log has it.
 		if tx, ok := w.registered(ctx, c); ok {
@@ -404,7 +429,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	var applied []string
 	var repair report.Report
 	if opt.Apply && len(differing) > 0 {
-		if repair, err = opt.applyBase(ctx, rep.BaseSHA, differing); repair.Transaction != nil {
+		if repair, err = opt.applyBase(ctx, rep.BaseSHA, differing, away); repair.Transaction != nil {
 			rep.Transaction = repair.Transaction
 		}
 		rep.Writes, rep.Footprint = repair.Writes, repair.Footprint
@@ -426,7 +451,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	// Outputs follow, as at a landing: after a repair, and whenever the plan
 	// showed one that is not as the state has it.
 	if !opt.DryRun && (len(repaired)+len(same) > 0 || ended(repair) || outputsDiffer(full)) {
-		outputs = opt.settleOutputs(ctx, plan, rep.BaseSHA, compared)
+		outputs = opt.settleOutputs(ctx, plan, rep.BaseSHA, without(compared, without(away, applied)))
 	}
 
 	// Who caused what is left, and what was repaired.
@@ -452,6 +477,11 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		// state had it.
 		return &stateAt{digest: before[a], drift: found[a].drift && !slices.Contains(same, a)}
 	})
+	for _, a := range away {
+		// Nobody changed the object, as far as anybody knows, and it is not
+		// put down to a transaction, however often it is reported.
+		causes[a] = report.Cause{Kind: "unknown"}
+	}
 	stateDrift := report.Finding{
 		Code:    "STATE_DRIFT",
 		Message: "The state did not have these resources as they really are. It is up to date now; no resource was changed.",
@@ -479,19 +509,28 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		"The state has them; whether they exist was asked without settings, and nothing says where the provider looked. " +
 		"\"tfbraid reconcile -apply\" would destroy what it finds that way, which can be another object of the same name in another region or account. " +
 		"Unless the provider takes its settings from the environment, or needs none, put its provider block back into the base branch first."
+	beside := configDrift
+	beside.Message = createsBeside
+	isAway := func(a string) bool { return slices.Contains(away, a) }
 	isUnread := func(a string) bool { return slices.Contains(unread, a) }
-	isRead := func(a string) bool { return !isUnread(a) }
+	isRead := func(a string) bool { return !isUnread(a) && !isAway(a) }
 	nowApplied := report.Finding{
 		Code:    "CONFIG_DRIFT",
 		Message: "The real resources were not as the configuration of the base branch wants them here. They are now: the base branch was applied to them.",
 	}
 	rep.Findings = slices.Concat(byCause(configDrift, filter(left, isRead), causes), byCause(withoutSettings, filter(left, isUnread), causes),
-		byCause(nowApplied, applied, causes), byCause(stateDrift, drifted, causes))
+		byCause(beside, filter(left, isAway), causes),
+		byCause(nowApplied, applied, causes), byCause(stateDrift, without(drifted, uncompared), causes))
+	stateDrift.Message += neverCompared
+	rep.Findings = append(rep.Findings, byCause(stateDrift, filter(drifted, func(a string) bool { return slices.Contains(uncompared, a) }), causes)...)
+	if still := without(away, applied); len(still) > 0 {
+		rep.Findings = append(rep.Findings, staysElsewhere(still))
+	}
 	if len(skipped) > 0 {
 		rep.Findings = append(rep.Findings, notSettled(skipped))
 	}
 	rep.Findings = slices.Concat(rep.Findings, outputs, repair.Findings)
-	if len(left) > 0 || opt.DryRun && len(drifted) > 0 {
+	if len(left) > 0 || len(without(away, applied)) > 0 || opt.DryRun && len(drifted) > 0 {
 		rep.Result = report.NeedsAttention
 	}
 	if repair.Result != "" && repair.Result != report.OK {
@@ -613,11 +652,14 @@ func (opt ReconcileOptions) settleOutputs(ctx context.Context, plan PlanOptions,
 // transaction lands at once, also when the apply failed part way. What is
 // left then differs still, and the next run finds it.
 //
+// away are the entries that the run keeps because their objects may be in
+// another place: what the repair writes there does not concern those.
+//
 // The report is that of the apply, with the findings worded for a repair.
-func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresses []string) (report.Report, error) {
+func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresses, away []string) (report.Report, error) {
 	plan := PlanOptions{
 		Dir: opt.Dir, Base: base, Head: base, Engine: opt.Engine, Inputs: opt.Inputs, Coordinator: opt.Coordinator,
-		LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log, Strict: opt.Strict, repair: addresses,
+		LeaveLFS: opt.LeaveLFS, Now: opt.Now, Log: opt.Log, Strict: opt.Strict, repair: addresses, away: away,
 	}
 	plan.logf("planning the base branch for %d resources that are not as it wants them", len(addresses))
 	rep, err := Apply(ctx, ApplyOptions{
@@ -710,6 +752,17 @@ func planDifferences(plan *tfjson.Plan) differences {
 		d.add(rc.Address, !rc.Change.Actions.NoOp(), false)
 	}
 	return d
+}
+
+// goneFrom returns the addresses at which a plan with refresh found no object
+// any more.
+func goneFrom(plan *tfjson.Plan) (out []string) {
+	for _, rc := range plan.ResourceDrift {
+		if rc.Change != nil && rc.Change.Actions.Delete() {
+			out = append(out, rc.Address)
+		}
+	}
+	return out
 }
 
 // unread corrects d for the objects that the configuration does not have and

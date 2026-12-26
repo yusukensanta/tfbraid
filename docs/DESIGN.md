@@ -1242,7 +1242,10 @@ region or account, where the object need not be. So tfbraid looks itself.
     beside such a value is compared all the same.
   - Limit: a change that is merged and was not applied. The plan of its pull request
     is made without reading the objects then, shows nothing, and ends `ok`
-    ("A head that the base has already", above).
+    ("A head that the base has already", above). Reconcile keeps the entries that the
+    new settings do not find (13.9, "Other settings of a provider"). The plan of a
+    later change that touches such a resource shows a creation, as of an object that
+    was deleted outside.
 
 ### 13.2 Transaction model
 
@@ -4398,8 +4401,8 @@ branch as it is.
     base branch had already at its base commit, as after a merge without an apply, or
     after a change of a value that no configuration says (13.1, "Other settings of the
     same provider"). The entry is then from before the settings of the base. If a
-    later change of that resource dies, recover does not find the object and takes the
-    entry out.
+    later change of that resource dies before reconcile has run, recover does not find
+    the object and takes the entry out. Reconcile compares with more (13.9).
 
 **The last attempt.** The journal of a retried transaction has the events of
 every attempt, and only the last attempt is the one that died. Recover reads
@@ -5502,7 +5505,101 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    repaired. Instances of representation only are among those compared and in
    no other number of the record; the report has how many there were.
 
-`-dry-run` does steps 1, 2, and 6, and reports. It reserves nothing, leaves the
+**Other settings of a provider.** Between steps 2 and 3, a run asks of each
+drifted object whether its provider looked where it looked before. A change can
+give a provider another region, in its block or in what the block reads, or a
+resource another alias. Merged without an apply, it makes the plan of step 1 look in
+the new place. It finds nothing, or another object with the same ID, and the entry
+of a live object would leave the state (seen with Terraform 1.6.6 in all three
+forms). Only drift of a provider that is not built in is asked about; without drift
+this costs nothing, and a difference of representation only is believed.
+- *What is compared.* The settings as in 13.7 ("The settings of the provider"), of
+  the provider that each configuration resolves for the resource, or that the state
+  names where the configuration does not have it.
+- *With which configurations.* With those that the object can have been read with
+  last:
+  - the commit of the newest verification that left nothing open at the address. It
+    repaired all that it found (`drifted` = `repaired`), and it skipped nothing, or no
+    transaction that ended since touches the address and can have hidden it. A run
+    that kept an entry is never one: it had the new settings, and the next run would
+    compare them with themselves;
+  - for each transaction that ended since and wrote the address or held `*`, the base
+    commit of every attempt and what it applied (`approval_checked`). The last landed
+    commit alone does not do: it can have the new settings already.
+  - If no verification is such a one, all of them and all transactions of the history
+    that wrote the address. If the log has nothing at all, the object is believed, as
+    in the very first run, and `STATE_DRIFT` says that nothing was compared.
+
+  The tree that is compared, and one that is there twice, are left out. With more than
+  10 trees for one address, nothing is known.
+- *What a squash leaves.* A scheduled job may not have the commit of the pull request.
+  The tree that was applied is looked for by its own ID, which the merge commit can
+  have. If it is not there either, the commit that the landing recorded stands for it,
+  if that and the base give every provider the same settings; else nothing is known.
+- *If the settings are the same*, the object is believed, and step 3 goes on. If they
+  differ, or if that cannot be told, reality is asked: the object is read once more
+  with the earlier configuration, in a private workspace of its own with the snapshot
+  (`apply -refresh-only` with targets). Nothing real changes, and nothing of it is
+  committed.
+
+  | With an earlier configuration | As the base branch says | What follows |
+  |---|---|---|
+  | there, whatever became of it | gone | alive: the entry stays |
+  | there | there, and not the same | two objects: the entry stays |
+  | there | there, and the same | one object, which somebody changed: repaired |
+  | gone | gone | gone: the entry goes |
+  | gone | there | the object is in the new place: repaired |
+  | cannot be read | either | not known: the entry stays |
+
+  Of several earlier configurations, one that keeps the entry is enough, and the
+  others are then not asked. An object that the base branch moves cannot be compared
+  between the two, so it stays if the old place has it.
+- *Cannot be read* is any failure: a commit that is not there or is not of the base
+  branch, a configuration that is refused or does not initialize, a pending move, an
+  error of the provider. "Not found" is an answer, and an error is none. Objects are
+  read by provider, so one that refuses says nothing about the others.
+- *An earlier configuration that says nothing* has neither the resource nor settings
+  for its provider, as the base of the change that brought both, or a run while the
+  base branch lacked them. Such a provider is not believed (13.7), so it is passed
+  over, and what was before it is asked. If nothing is left, nothing was compared.
+- *Whose code runs there.* `init` runs for an earlier configuration, and its
+  providers, and the data sources and `external` programs that the targets depend on.
+  So only two kinds are used: commits in the history of the commit that is compared,
+  and what an attempt applied after its approval was checked, which has run with the
+  credentials of an apply. The checkout passes every check that one of a plan does:
+  links, reserved names, override files with a backend, submodules, filters, Git LFS,
+  modules, and the local backend after `init`. What the engine prints is in the log
+  only.
+- *A kept entry is reported by every run*, a dry run included: `STATE_DRIFT`, blocking,
+  with words of its own, the next action `ask_human`, and the result `needs_attention`
+  (exit code 4). Where the configuration differs as well, `CONFIG_DRIFT` says what
+  `-apply` would do. An output that reads it is not settled. It is among `drifted` and
+  not among `repaired`, in each run.
+- *It never counts against a transaction.* Its cause is `unknown`, for both kinds of
+  difference. So however many runs report it, it is in no drift repair rate and
+  cannot switch strict mode on. A scheduled job fails each time, which is meant.
+- *The ways out.* The object goes from the old place: the next run finds it in neither
+  and takes the entry out by itself. The settings come back, or the resource gets a
+  provider that has them. `reconcile -apply` makes another object in the new place, or
+  changes what is there: such writes are `lossy`, and a note says that the old object
+  stays, in no state. Where the old place cannot be read, a person looks, and only
+  then takes the entry out (`state rm`). There is no option for it.
+- *The cost.* A checkout and an `init` for each earlier tree, once in a run and only
+  where something drifted, and a reading where the settings differ.
+- *Limits.*
+  - The old place is read with the credentials and the environment of today, `-var` and
+    `-input` included. A provider that finds nothing with those of another account,
+    and does not refuse, says "gone". The record of a run does not say its inputs, and
+    neither does an attempt of a version from before `inputs`: they count as the same.
+  - Where both places have an object with one ID and the same attributes, the two are
+    taken for one.
+  - An object that is gone from the old place while another with its ID is in the new
+    one is taken for the same.
+  - A plan or a recover of another change that comes before reconcile compares with its
+    own base only (13.1, 13.7).
+
+`-dry-run` does steps 1, 2, and 6, and reports. It asks for other settings of a
+provider as well, since that only reads. It reserves nothing, leaves the
 state and the outputs as they are, and records nothing; a difference of either
 kind gives exit code 4. A difference of representation only is neither: the
 report has how many a run would bring up to date, and the exit code is 0 if

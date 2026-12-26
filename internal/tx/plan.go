@@ -90,6 +90,9 @@ type PlanOptions struct {
 	// transaction all the same, as what an earlier attempt wrote belongs to a
 	// retry, and the transaction is of kind repair.
 	repair []string
+	// away are the addresses at which reconcile keeps the entries of objects
+	// that may be where their provider looked before (lookBack).
+	away []string
 }
 
 // baseBranch is a commit of the base branch, and how the user named it.
@@ -701,6 +704,13 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return p, err
 		}
 	}
+	var left []string // what the repair of reconcile writes beside an object that it does not have
+	for i, w := range found.Writes {
+		if slices.Contains(opt.away, w.Address) {
+			found.Writes[i].Again, found.Writes[i].Other = w.Action == "create", w.Action != "create"
+			left = append(left, w.Address)
+		}
+	}
 	for _, w := range found.Writes {
 		rep.Writes = append(rep.Writes, report.Write{
 			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(p.policy, w),
@@ -725,10 +735,15 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		rep.Findings = append(rep.Findings, opaqueNote(found.Opaque, p.unlike))
 	}
 	elsewhere := filter(read, func(a string) bool { return slices.Contains(found.Rebound, a) })
+	if len(left) > 0 {
+		rep.Findings = append(rep.Findings, appliedElsewhere(left))
+	}
 	if resettled = filter(resettled, func(a string) bool { return !slices.Contains(elsewhere, a) }); len(resettled) > 0 {
 		rep.Findings = append(rep.Findings, readWithOtherSettings(resettled))
 	}
-	if outside := filter(read, func(a string) bool { return !slices.Contains(elsewhere, a) && !slices.Contains(resettled, a) }); len(outside) > 0 {
+	if outside := filter(read, func(a string) bool {
+		return !slices.Contains(elsewhere, a) && !slices.Contains(resettled, a) && !slices.Contains(left, a)
+	}); len(outside) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "DRIFT_IN_RANGE", Addresses: outside,
