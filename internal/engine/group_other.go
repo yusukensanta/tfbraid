@@ -2,9 +2,18 @@
 
 package engine
 
-import "os/exec"
+import (
+	"errors"
+	"os/exec"
+)
 
-// ownGroup does nothing here. On Windows a process cannot be interrupted by
+// group is not used here. On Windows a process cannot be interrupted by
 // another one the way that a terminal does it, so a command that is cancelled
 // is killed (exec), and an apply that was killed is left to recover.
-func ownGroup(*exec.Cmd) (ended func(), err error) { return func() {}, nil }
+type group struct{}
+
+func ownGroup(*exec.Cmd, func()) (*group, error) { return nil, nil }
+
+func (*group) interrupt() error { return errors.ErrUnsupported }
+func (*group) release()         {}
+func (*group) end()             {}

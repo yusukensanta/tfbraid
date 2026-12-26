@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	tfjson "github.com/hashicorp/terraform-json"
+
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -35,6 +37,11 @@ func (f *applyFixture) wrapped(apply string) {
 		f.t.Fatal(err)
 	}
 }
+
+// notSaved makes a shell print what the engines say when they could not save
+// their state.
+const notSaved = `    echo '{"@level":"error","@message":"Error: Failed to persist state to backend","type":"diagnostic","diagnostic":{"severity":"error","summary":"Failed to persist state to backend","detail":""}}'
+`
 
 // partialWithRetry requires the report of an apply whose engine ended by
 // itself: PARTIAL, and the retry as the next action.
@@ -70,7 +77,7 @@ func TestApplyWhoseEngineCouldNotWriteItsState(t *testing.T) {
     status=$?
     mv terraform.tfstate errored.tfstate
     mv saved terraform.tfstate
-    exit $status`},
+` + notSaved + `    exit $status`},
 		{name: "it left the file for errors, by itself", whole: true, real: true, apply: `    "$engine" "$@"
     status=$?
     chattr -i terraform.tfstate
@@ -169,7 +176,8 @@ func TestLeftState(t *testing.T) {
 		return `{"version":4,"serial":2,"lineage":"` + lineage + `","resources":[{"mode":"managed","type":"t","name":"` + name + `","provider":"p","instances":[{"attributes":{}}]}]}`
 	}
 	failed := &engine.Error{Command: "tofu apply", Err: errors.New("exit status 1")}
-	dumped := &engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), StateDumped: true}
+	said := &engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError, Summary: "Failed to persist state to backend"}}}
+	dumped := &engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), StateDumped: true, Diagnostics: said.Diagnostics}
 	for _, tt := range []struct {
 		name, state, errored, lineage string
 		err                           error
@@ -177,14 +185,17 @@ func TestLeftState(t *testing.T) {
 		unwritten, lost               bool
 	}{
 		{"no file for errors", st("l", "new"), "", "l", failed, st("l", "new"), false, false},
-		{"a whole one", st("l", "part"), st("l", "all"), "l", failed, st("l", "all"), true, false},
-		{"a whole one beside half a state", st("l", "part")[:40], st("l", "all"), "l", failed, st("l", "all"), true, false},
-		{"a whole one, and no state before", "", st("l", "all"), "", failed, st("l", "all"), true, false},
-		{"half a one", st("l", "part"), st("l", "all")[:60], "l", failed, st("l", "part"), true, true},
-		{"half of both", st("l", "part")[:40], st("l", "all")[:60], "l", failed, "before", true, true},
-		{"one of another lineage", st("l", "part"), st("other", "all"), "l", failed, st("l", "part"), true, true},
+		{"a whole one", st("l", "part"), st("l", "all"), "l", said, st("l", "all"), true, false},
+		{"a whole one beside half a state", st("l", "part")[:40], st("l", "all"), "l", said, st("l", "all"), true, false},
+		{"a whole one, and no state before", "", st("l", "all"), "", said, st("l", "all"), true, false},
+		{"half a one", st("l", "part"), st("l", "all")[:60], "l", said, st("l", "part"), true, true},
+		{"half of both", st("l", "part")[:40], st("l", "all")[:60], "l", said, "before", true, true},
+		{"one of another lineage", st("l", "part"), st("other", "all"), "l", said, st("l", "part"), true, true},
 		{"an engine that printed its state as well", st("l", "part"), st("l", "all"), "l", dumped, st("l", "part"), true, true},
 		{"an engine that printed its state, and no file", st("l", "part"), "", "l", dumped, st("l", "part"), true, true},
+		// Something else made the file: the engine did not say so.
+		{"a whole one that the engine says nothing of", st("l", "new"), st("l", "all"), "l", failed, st("l", "new"), true, true},
+		{"an engine that says so, and no file", st("l", "part"), "", "l", said, st("l", "part"), true, true},
 		{"an engine that did not fail wrote its state", st("l", "new"), st("l", "all"), "l", nil, st("l", "new"), false, false},
 	} {
 		root := t.TempDir()
@@ -304,9 +315,10 @@ func TestAProviderThatSaysNoLeavesNothingInDoubt(t *testing.T) {
 // interrupted runs an apply in a process of its own, sends that many
 // interrupts to the whole process group of it, as a terminal does for a
 // Ctrl-C, while the provider creates x, and then lets the provider answer.
-func (f *applyFixture) interrupted(p plugin, times int) (output string) {
+func (f *applyFixture) interrupted(p plugin, how string, times int) (output string) {
 	f.t.Helper()
-	p.will("x", "waits")
+	before := p.objects("x")
+	p.will("x", how)
 	raw, err := json.Marshal(crashRun{Op: "apply", Head: "pr", PR: "o/r#pr", Dir: f.root, Engine: f.bin, DB: f.db, Interrupts: true})
 	if err != nil {
 		f.t.Fatal(err)
@@ -319,11 +331,14 @@ func (f *applyFixture) interrupted(p plugin, times int) (output string) {
 	if err := cmd.Start(); err != nil {
 		f.t.Fatal(err)
 	}
+	begun := func() bool {
+		return slices.ContainsFunc(p.objects("x"), func(id string) bool { return !slices.Contains(before, id) })
+	}
 	ended := make(chan error, 1)
 	go func() { ended <- cmd.Wait() }()
 	f.t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
-	for start := time.Now(); len(p.objects("x")) == 0; time.Sleep(20 * time.Millisecond) {
-		if time.Since(start) > time.Minute {
+	for start := time.Now(); !begun(); time.Sleep(20 * time.Millisecond) {
+		if time.Since(start) > 30*time.Second {
 			f.t.Fatal("the apply never got to the creation")
 		}
 	}
@@ -332,17 +347,17 @@ func (f *applyFixture) interrupted(p plugin, times int) (output string) {
 		syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
 		time.Sleep(500 * time.Millisecond)
 	}
-	if times > 1 {
+	if times > 1 || how == "stops" {
 		// By force: the engine does not wait for the provider.
 		select {
 		case <-ended:
 		case <-time.After(30 * time.Second):
 			f.t.Fatal("the apply did not end")
 		}
-		p.wont("x", "waits")
+		p.wont("x", how)
 		return out.String()
 	}
-	p.wont("x", "waits")
+	p.wont("x", how)
 	<-ended
 	return out.String()
 }
@@ -359,7 +374,7 @@ func TestOneInterruptEndsAnApplyInOrder(t *testing.T) {
 	f.run(f.root, f.bin, "init")
 	f.commit(nil)
 	f.branch("pr", map[string]string{"x.tf": pluginTF + "resource \"stub_object\" \"x\" { name = \"x\" }\nresource \"terraform_data\" \"after\" { input = stub_object.x.id }\n", "p.tf": ""})
-	out := f.interrupted(p, 1)
+	out := f.interrupted(p, "waits", 1)
 	tx := f.onlyTx()
 	w := f.recorded(tx.ID)
 	in, err := state.Addresses(f.sharedState())
@@ -379,9 +394,164 @@ func TestMoreInterruptsLeaveTheApplyToRecover(t *testing.T) {
 	p := newPlugin(t)
 	f := newApplyFixture(t)
 	f.branch("pr", map[string]string{"x.tf": pluginTF + "resource \"stub_object\" \"x\" { name = \"x\" }\n"})
-	out := f.interrupted(p, 3)
+	out := f.interrupted(p, "waits", 3)
 	tx := f.onlyTx()
 	if w := f.recorded(tx.ID); tx.Status != registry.Quarantined || w["stub_object.x"].Outcome != "in_doubt" || len(p.objects("x")) != 1 {
 		t.Fatalf("transaction %s; recorded %+v; objects %v\n%s", tx.Status, w, p.objects("x"), out)
+	}
+}
+
+// One interrupt can lose an object as well: the engine tells its providers to
+// stop, and one that then gives up a creation that it has sent reports an
+// error like any other. That creation is in doubt. One that failed before the
+// interrupt is not, and neither is one that has not begun.
+func TestOneInterruptOfAProviderThatStops(t *testing.T) {
+	engineBinary(t)
+	p := newPlugin(t)
+	f := newApplyFixture(t)
+	f.branch("pr", map[string]string{"x.tf": pluginTF + "resource \"stub_object\" \"x\" { name = \"x\" }\nresource \"stub_object\" \"no\" { name = \"no\" }\n" +
+		"resource \"terraform_data\" \"after\" { input = stub_object.x.id }\n"})
+	p.will("no", "fails")
+	out := f.interrupted(p, "stops", 1)
+	tx := f.onlyTx()
+	w := f.recorded(tx.ID)
+	if tx.Status != registry.Quarantined || w["stub_object.x"].Outcome != "in_doubt" || w["stub_object.no"].Outcome != "failed" || w["after"].Outcome != "not_started" || len(p.objects("x")) != 1 {
+		t.Fatalf("transaction %s; recorded %+v; objects %v\n%s", tx.Status, w, p.objects("x"), out)
+	}
+	if again := f.apply(f.options("pr")); again.Result != report.Blocked || len(p.objects("x")) != 1 {
+		t.Errorf("an apply beside the transaction: %+v; objects %v", again, p.objects("x"))
+	}
+}
+
+// The same in the creation of a replacement, in both orders. What the state
+// has at the address, nothing or the old object, is not the new one.
+func TestOneInterruptOfAProviderThatStopsInAReplacement(t *testing.T) {
+	engineBinary(t)
+	for _, order := range []string{destroyFirst, createFirst} {
+		t.Run(order, func(t *testing.T) {
+			p := newPlugin(t)
+			f := newApplyFixture(t)
+			object := func(trigger string) map[string]string {
+				return map[string]string{"x.tf": pluginTF + "resource \"terraform_data\" \"trigger\" { input = \"" + trigger + "\" }\nresource \"stub_object\" \"x\" {\n  name = \"x\"\n" +
+					"  lifecycle {\n    replace_triggered_by  = [terraform_data.trigger]\n    create_before_destroy = " + map[bool]string{true: "true", false: "false"}[order == createFirst] + "\n  }\n}\n"}
+			}
+			f.commit(object("one"))
+			f.run(f.root, f.bin, "init")
+			f.run(f.root, f.bin, "apply", "-auto-approve")
+			f.commit(nil)
+			f.branch("pr", object("two"))
+			out := f.interrupted(p, "stops", 1)
+			tx := f.onlyTx()
+			if w := f.recorded(tx.ID)["stub_object.x"]; tx.Status != registry.Quarantined || w.Action != "replace" || w.Outcome != "in_doubt" || w.AfterDigest != w.BeforeDigest {
+				t.Fatalf("transaction %s; recorded %+v; objects %v\n%s", tx.Status, w, p.objects("x"), out)
+			}
+		})
+	}
+}
+
+// A creation that is stopped and leaves a marked object in the state is not
+// in doubt: the engine knows what there is.
+func TestOneInterruptOfAProvisioner(t *testing.T) {
+	engineBinary(t)
+	p := newPlugin(t)
+	f := newApplyFixture(t)
+	f.branch("pr", map[string]string{"x.tf": pluginTF + "resource \"stub_object\" \"x\" {\n  name = \"x\"\n  provisioner \"local-exec\" { command = \"exec sleep 60\" }\n}\n"})
+	out := f.interrupted(p, "", 1)
+	tx := f.onlyTx()
+	marked, err := state.Tainted(f.sharedState(), "stub_object.x")
+	if w := f.recorded(tx.ID)["stub_object.x"]; err != nil || tx.Status != registry.Partial || w.Outcome != "failed" || !marked {
+		t.Fatalf("transaction %s; recorded %+v; marked %t, %v\n%s", tx.Status, w, marked, err, out)
+	}
+}
+
+// An engine behind a program that does not become it gets the Ctrl-C, too.
+func TestOneInterruptReachesAnEngineBehindAWrapper(t *testing.T) {
+	engineBinary(t)
+	p := newPlugin(t)
+	f := newApplyFixture(t)
+	f.branch("pr", map[string]string{"x.tf": pluginTF + "resource \"stub_object\" \"x\" { name = \"x\" }\nresource \"terraform_data\" \"after\" { input = stub_object.x.id }\n"})
+	f.wrapped("    \"$engine\" \"$@\"\n    exit $?")
+	out := f.interrupted(p, "stops", 1)
+	if tx := f.onlyTx(); tx.Status != registry.Quarantined || f.recorded(tx.ID)["stub_object.x"].Outcome != "in_doubt" {
+		t.Fatalf("transaction %s; recorded %+v\n%s", tx.Status, f.recorded(tx.ID), out)
+	}
+}
+
+// Only a regular file counts as the one for errors: a link leads elsewhere,
+// and a pipe has no end.
+func TestReadErrored(t *testing.T) {
+	root, whole := t.TempDir(), filepath.Join(t.TempDir(), "whole")
+	if err := os.WriteFile(whole, []byte("elsewhere"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, erroredFile)
+	for name, make := range map[string]func() error{
+		"a link out of the workspace": func() error { return os.Symlink(whole, file) },
+		"a link inside it": func() error {
+			return errors.Join(os.WriteFile(filepath.Join(root, "other"), []byte("other"), 0o600), os.Symlink("other", file))
+		},
+		"a pipe":      func() error { return syscall.Mkfifo(file, 0o600) },
+		"a directory": func() error { return os.Mkdir(file, 0o700) },
+	} {
+		if err := make(); err != nil {
+			t.Fatal(err)
+		}
+		if data, there := readErrored(root); !there || data != nil {
+			t.Errorf("%s: %q, there %t", name, data, there)
+		}
+		os.Remove(file)
+	}
+	if data, there := readErrored(root); there || data != nil {
+		t.Errorf("nothing: %q, there %t", data, there)
+	}
+}
+
+// A rollback reads what its engine left in the same way: from the file for
+// errors, or, if that is of no use, with the creations in doubt. And a file
+// from before its apply does not count.
+func TestRollbackWhoseEngineCouldNotWriteItsState(t *testing.T) {
+	engineBinary(t)
+	for _, tt := range []struct {
+		name, apply string
+		status      registry.Status
+		outcome, d  string // of the creation that failed; and what the state has
+	}{
+		{"it left the file for errors", "    cp terraform.tfstate saved\n    \"$engine\" \"$@\"\n    mv terraform.tfstate errored.tfstate\n    mv saved terraform.tfstate\n" + notSaved + "    exit 1",
+			registry.Quarantined, "failed", "d=d0"},
+		{"the file is of no use", "    cp terraform.tfstate saved\n    \"$engine\" \"$@\"\n    mv saved terraform.tfstate\n    echo '{' >errored.tfstate\n" + notSaved + "    exit 1",
+			registry.Quarantined, "in_doubt", "d=d1"},
+		{"the file is from before", "", registry.Partial, "failed", "d=d0"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newPlugin(t)
+			f := newApplyFixture(t)
+			f.commit(map[string]string{"p.tf": pluginTF, "x.tf": "resource \"stub_object\" \"x\" { name = \"x\" }\n"})
+			f.run(f.root, f.bin, "init")
+			f.run(f.root, f.bin, "apply", "-auto-approve")
+			f.commit(nil)
+			f.branch("pr", map[string]string{"x.tf": "", "d.tf": `resource "terraform_data" "d" { input = "d1" }`})
+			x := f.appliedAndLanded("pr")
+			p.will("x", "fails")
+			if tt.apply != "" {
+				f.wrapped(tt.apply)
+			} else {
+				real := f.bin
+				f.bin = filepath.Join(t.TempDir(), "engine")
+				script := "#!/bin/sh\nif [ \"$1\" = plan ]; then cp terraform.tfstate errored.tfstate; fi\nexec '" + real + "' \"$@\"\n"
+				if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opt := f.rollbackOptions(x)
+			opt.AcceptLoss = []string{"stub_object.x"}
+			rep := f.rollback(opt)
+			if rep.Transaction == nil {
+				t.Fatalf("the report: %+v %+v", rep, rep.Findings)
+			}
+			id := rep.Transaction.ID
+			if w := f.recorded(id); f.status(id) != tt.status || w["stub_object.x"].Outcome != tt.outcome || !strings.Contains(f.state(), tt.d) {
+				t.Fatalf("transaction %s; recorded %+v; the state has %s; %+v", f.status(id), w, f.state(), rep.Findings)
+			}
+		})
 	}
 }

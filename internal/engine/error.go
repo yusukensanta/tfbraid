@@ -31,6 +31,9 @@ type Error struct {
 	// when it could write it nowhere. The state itself is in no field: it has
 	// every secret.
 	StateDumped bool
+	// Halted says that the engine was told to stop, and that neither tfbraid
+	// told it nor the engine said when: it is known only from its errors.
+	Halted bool
 }
 
 // What the engines call the errors by which they say that a request to a
@@ -46,7 +49,19 @@ const (
 	wrongAnswer   = "Plugin error"           // an answer that is none, such as one that is too large
 	takenBack     = "Request cancelled"      // the engine did not wait for the answer
 	gaveUpSummary = "operation canceled"     // of the whole apply: interrupted twice
+	halted        = "execution halted"       // of the whole apply: interrupted
+	notSaved      = "Failed to persist state to backend"
 )
+
+// says reports whether the engine printed an error with the summary that is
+// about no resource.
+func (e *Error) says(summary string) bool {
+	return slices.ContainsFunc(e.Diagnostics, func(d tfjson.Diagnostic) bool { return d.Summary == summary && d.Address == "" })
+}
+
+// NotSaved reports whether the engine says that it could not write its state.
+// It then left it in the file for errors, or printed it (StateDumped).
+func (e *Error) NotSaved() bool { return e.StateDumped || e.says(notSaved) }
 
 // Unanswered returns the addresses at which a command that ended with err
 // failed because a provider did not answer: it may have done what it was
@@ -109,7 +124,7 @@ func Stopped(err error) string {
 		return "it failed and printed no error of its own"
 	case failed.Forced:
 		return "it was interrupted again before it had finished what was under way"
-	case slices.ContainsFunc(failed.Diagnostics, func(d tfjson.Diagnostic) bool { return d.Summary == gaveUpSummary && d.Address == "" }):
+	case failed.says(gaveUpSummary):
 		return "it says that it gave up what was under way"
 	case failed.StateDumped:
 		return "it could write its state nowhere"
@@ -139,23 +154,34 @@ func (e *Error) Error() string {
 }
 
 // newError separates the messages of the machine-readable UI from other output.
+//
+// What begins like JSON and is no such message can be a state that was cut
+// off, or data of a command that failed, and has secrets: it is left out, up
+// to the next message, and the output says that something was.
 func newError(command string, err error, stdout, stderr []byte) *Error {
 	e := &Error{Command: command, Err: err}
 	var other []string
+	dropping := false
 	for line := range bytes.Lines(stdout) {
 		var message struct {
 			Type       string            `json:"type"`
 			Diagnostic tfjson.Diagnostic `json:"diagnostic"`
 			State      json.RawMessage   `json:"state"`
 		}
+		noMessage := json.Unmarshal(line, &message) != nil || message.Type == ""
 		switch {
-		case json.Unmarshal(line, &message) != nil || message.Type == "":
+		case noMessage && !dropping && bytes.HasPrefix(bytes.TrimSpace(line), []byte("{")):
+			dropping = true
+			other = append(other, "(tfbraid left out output that begins like JSON and is no message: it can hold secrets)\n")
+		case noMessage && dropping:
+		case noMessage:
 			other = append(other, string(line))
 		case message.Type == "diagnostic" && message.Diagnostic.Severity == tfjson.DiagnosticSeverityError:
 			e.Diagnostics = append(e.Diagnostics, message.Diagnostic)
 		case message.Type == "log" && len(message.State) > 0:
 			e.StateDumped = true
 		}
+		dropping = dropping && noMessage
 	}
 	e.Output = strings.TrimSpace(strings.Join(other, "") + string(stderr))
 	return e

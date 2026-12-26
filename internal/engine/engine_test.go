@@ -26,10 +26,11 @@ const applierEnv = "TFBRAID_TEST_APPLIER"
 
 func applier(dir string) {
 	os.Unsetenv(applierEnv)
+	noGuardShell()
 	ctx, _ := signal.NotifyContext(context.Background(), os.Interrupt)
 	d, err := Open(context.Background(), os.Args[0], dir)
 	if err == nil {
-		err = d.Apply(ctx, "plan", nil)
+		err = d.Warning(func(what string) { fmt.Println("warning:", what) }).Apply(ctx, "plan", nil)
 	}
 	fmt.Printf("stopped: %q\n", Stopped(err))
 	os.Exit(0)
@@ -95,6 +96,15 @@ func TestMain(m *testing.M) {
 			self.Kill()
 			time.Sleep(time.Minute)
 		}
+	case "stopped", "halted":
+		// Is told to stop by someone else between two creations that fail, and
+		// says so when it is, or only at its end.
+		fmt.Println(`{"type":"apply_errored","hook":{"resource":{"addr":"x.a"},"action":"create"}}`)
+		if mode == "stopped" {
+			fmt.Println(`{"@level":"info","@message":"Stopping operation...","type":"log"}`)
+		}
+		fmt.Println(`{"type":"apply_errored","hook":{"resource":{"addr":"x.b"},"action":"create"}}`)
+		fmt.Println(`{"type":"diagnostic","diagnostic":{"severity":"error","summary":"execution halted"}}`)
 	case "counts":
 		// Reports the creation of an object, starts something that lives as
 		// long as it does itself, as a provider, and writes a line for every
@@ -114,7 +124,9 @@ func TestMain(m *testing.M) {
 				f.Close()
 			case <-time.After(20 * time.Millisecond):
 				if _, err := os.Stat("end"); err == nil {
-					child.Process.Kill()
+					if _, err := os.Stat("leave"); err != nil {
+						child.Process.Kill()
+					}
 					fmt.Println(`{"type":"diagnostic","diagnostic":{"severity":"error","summary":"execution halted"}}`)
 					os.Exit(1)
 				}
@@ -666,6 +678,17 @@ func TestEndedByItself(t *testing.T) {
 	if Stopped(dumped) != "it could write its state nowhere" || !dumped.StateDumped || strings.Contains(dumped.Error(), secret) {
 		t.Errorf("an engine that printed its state: %s: %v", Stopped(dumped), dumped)
 	}
+	// A state that was cut off, on one line or on many, is not in the text.
+	for _, out := range []string{
+		`{"@message":"Emergency state dump","type":"log","state":{"version":4,"x":"` + secret,
+		"{\n  \"version\": 4,\n  \"x\": \"" + secret + "\"\n",
+		`{"version":4,"x":"` + secret + `"}`,
+	} {
+		text := newError("tofu apply", errors.New("exit status 1"), []byte("before\n"+out+"\n"+`{"type":"log"}`+"\nafter\n"), nil).Error()
+		if strings.Contains(text, secret) || strings.Count(text, "left out") != 1 || !strings.Contains(text, "before") || !strings.Contains(text, "after") {
+			t.Errorf("the output with %q: %s", out, text)
+		}
+	}
 	cut := &Error{Command: "tofu apply", Err: errors.Join(errors.New("exit status 1"), ErrOutputCut), Diagnostics: []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError}}}
 	if EndedByItself(cut) || Stopped(cut) != "its output was not read to its end" {
 		t.Errorf("an engine whose output was cut: %s", Stopped(cut))
@@ -699,6 +722,23 @@ func TestUnanswered(t *testing.T) {
 	} {
 		if got, all := Unanswered(tt.err); !slices.Equal(got, tt.want) || all != tt.all {
 			t.Errorf("%s: %v, %t", tt.name, got, all)
+		}
+	}
+}
+
+// An event that is read after the engine said that it was told to stop says
+// so, also if tfbraid did not tell it. If the engine says it only at its end,
+// the error says so, since nothing tells before which event it was.
+func TestEventsOfAnEngineThatWasToldToStop(t *testing.T) {
+	for mode, want := range map[string]string{"stopped": "x.a false, x.b true, halted false", "halted": "x.a false, x.b false, halted true"} {
+		d, got := openFake(t, mode), ""
+		err := d.Apply(context.Background(), "plan", func(e ApplyEvent) { got += fmt.Sprintf("%s %t, ", e.Address, e.Interrupted) })
+		var failed *Error
+		if !errors.As(err, &failed) {
+			t.Fatal(err)
+		}
+		if got += fmt.Sprintf("halted %t", failed.Halted); got != want {
+			t.Errorf("%s: %s, want %s", mode, got, want)
 		}
 	}
 }

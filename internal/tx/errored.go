@@ -22,7 +22,7 @@ const erroredFile = "errored.tfstate"
 // engineApply applies the plan in the private workspace. A file under the
 // name of the one for errors, which something that planning ran can have
 // left, goes first: afterwards it is the one of this engine, or there is none.
-func (p *prepared) engineApply(ctx context.Context, event func(engine.ApplyEvent)) error {
+func (p *prepared) engineApply(ctx context.Context, logf func(string, ...any), event func(engine.ApplyEvent)) error {
 	dir, err := os.OpenRoot(p.head.Path)
 	if err != nil {
 		return err
@@ -31,7 +31,8 @@ func (p *prepared) engineApply(ctx context.Context, event func(engine.ApplyEvent
 	if err = errors.Join(err, dir.Close()); err != nil {
 		return err
 	}
-	return p.head.Apply(ctx, p.planFile, event)
+	head := p.head.Warning(func(what string) { logf("warning: %s", what) })
+	return head.Apply(ctx, p.planFile, event)
 }
 
 // engineState is what the engine of an apply left as its state.
@@ -54,9 +55,11 @@ type engineState struct {
 // left: nothing of this apply, a part of it, or half a file. The serial does
 // not tell which is later: both can have the same. The file must be whole and
 // of the lineage of the state that the apply began with; the first state of
-// all has no lineage before it.
+// all has no lineage before it. And the engine must say that it could not
+// save its state: something else that ran during the apply can have made the
+// file.
 //
-// If it is not, or if the engine says that it could not write that file
+// If one of these is missing, or if the engine says that it could not write that file
 // either, everything that the engine did not confirm is in doubt. What
 // stands for its state is then the state file, or, if that cannot be read,
 // the private state from before the apply.
@@ -69,12 +72,13 @@ func (p *prepared) leftState(applyErr error) (engineState, error) {
 		return engineState{data: ours}, err
 	}
 	var failed *engine.Error
-	dumped := errors.As(applyErr, &failed) && failed.StateDumped
+	known := errors.As(applyErr, &failed)
+	dumped, said := known && failed.StateDumped, known && failed.NotSaved()
 	errored, there := readErrored(p.head.Path)
 	switch {
-	case !there && !dumped:
+	case !there && !said:
 		return engineState{data: ours}, err
-	case !dumped && wholeState(errored, p.lineage):
+	case said && !dumped && wholeState(errored, p.lineage):
 		return engineState{data: errored, unwritten: true}, nil
 	case err != nil || !wholeState(ours, p.lineage):
 		ours = p.private
@@ -84,15 +88,20 @@ func (p *prepared) leftState(applyErr error) (engineState, error) {
 
 // readErrored reads the file for errors in the root module of a private
 // workspace, and says whether there is anything under its name. It has no
-// content if it cannot be read. A link is not followed out of the workspace.
+// content if it cannot be read, or if it is anything but a regular file: a
+// link leads elsewhere, and reading a pipe can wait for ever.
 func readErrored(root string) (data []byte, there bool) {
 	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, false
 	}
 	defer dir.Close()
-	if _, err := dir.Lstat(erroredFile); err != nil {
+	info, err := dir.Lstat(erroredFile)
+	if err != nil {
 		return nil, !errors.Is(err, fs.ErrNotExist)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, true
 	}
 	data, _ = dir.ReadFile(erroredFile)
 	return data, true

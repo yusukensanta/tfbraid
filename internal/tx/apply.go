@@ -346,7 +346,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	if p.planFile != "" {
 		opt.logf("applying %d changes as transaction %s", len(p.found.Writes), tx.ID)
 		applied := m.during(&m.a.Applying)
-		applyErr = p.engineApply(ctx, func(e engine.ApplyEvent) {
+		applyErr = p.engineApply(ctx, opt.logf, func(e engine.ApplyEvent) {
 			if e.Type == "apply_errored" {
 				failed = append(failed, e.Address)
 			}
@@ -481,7 +481,8 @@ func failedApply(what string, failed []string) string {
 // has no event at all; and those of the creations whose object the state of
 // the engine does not have, or of which a provider gave no answer
 // (creations.unknownTo). unwritten: the engine could not write its state
-// where it belongs (leftState).
+// where it belongs (leftState). A creation that failed after the engine had
+// been told to stop is among them if the state lacks its object.
 //
 // The process could go on and call the transaction PARTIAL, as after an error
 // of a provider. But an error of a provider is an end, and the state of the
@@ -495,7 +496,7 @@ func leftToRecover(what, id string, doubt []string, unwritten bool) report.Findi
 	slices.Sort(doubt)
 	doubt = slices.Compact(doubt)
 	message := "The engine of the " + what + " ended before it had reported how the changes listed here ended, or before it had written to its state what it created, " +
-		"or it reported a creation as failed because the provider did not answer. "
+		"or it reported a creation as failed because the provider did not answer, or after it had been told to stop. "
 	switch {
 	case len(doubt) == 0 && unwritten:
 		message = "The engine of the " + what + " could not write its state where it belongs. What it left in its place is what was used. "

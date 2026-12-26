@@ -619,7 +619,7 @@ provider.
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
 | 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the IDs of the objects that it knows, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
-| 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine or a provider was killed, the engine was interrupted until it gave up, it could not write its state, or its output was not read to its end, while tfbraid itself lived: a change has no known end, or the state may lack something, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
+| 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine or a provider was killed, the apply was interrupted while something was being created, the engine could not write its state, or its output was not read to its end, while tfbraid itself lived: a change has no known end, or the state may lack something, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
@@ -965,12 +965,19 @@ Press Ctrl-C once, or send tfbraid an interrupt or SIGTERM, and wait. The
 engine begins nothing new and finishes what is under way, which can take as
 long as the provider needs. tfbraid then writes what was done to the state. The
 transaction is PARTIAL, with exit code 4, or 1 if nothing had been applied yet;
-applying the pull request again goes on with it. Nothing is in doubt.
+applying the pull request again goes on with it.
+
+One interrupt can still leave a creation in doubt. The engine tells its
+providers to stop as well, and some of them give up a request that they have
+already sent. If a creation fails after the interrupt and its object is not in
+the state, nobody knows whether it was made: the apply ends with `IN_DOUBT` for
+it, and `tfbraid recover <tx>` comes next, not another apply.
 
 Each further Ctrl-C is passed on to the engine, and tells it not to wait.
-Terraform gives up at the second, OpenTofu 1.13 at the third. What was being
-created then may exist without anyone knowing: the apply ends with `IN_DOUBT`,
-and `tfbraid recover <tx>` comes next. So do that only if the engine hangs.
+Terraform gives up at the second, OpenTofu 1.13 at the third. Then everything
+that was being created is in doubt, whatever its provider would have answered,
+and the engine may not write its state. So waiting is better: do that only if
+the engine hangs.
 Once the engine has ended, tfbraid writes the state; a Ctrl-C at that moment
 can stop the writing (`STATE_NOT_COMMITTED`), so do not go on pressing.
 
@@ -978,12 +985,17 @@ If tfbraid itself is killed, alone or with its whole job, the engine and its
 providers are killed with it, and the transaction is left as
 [a job that died](#a-job-that-died) leaves it.
 
-Three things to know at a terminal:
+Four things to know at a terminal:
 - During an apply, a program that the engine starts, such as one that asks for
   a second factor, cannot ask you at the terminal: its question fails. Sign in
   before you start.
 - Ctrl-Z stops tfbraid but not the engine. The lease of the transaction is not
   renewed meanwhile, so do not leave it stopped.
+- A wrapper script around the engine gets the interrupt, and so does the engine
+  behind it. A wrapper that passes it on by itself gives the engine two; use
+  `exec` in it. A wrapper that starts the engine in a session or process group
+  of its own keeps every interrupt from it, and keeps it running when tfbraid
+  is killed: do not use one.
 - On Windows, tfbraid cannot interrupt the engine and kills it: the apply is
   left to recover.
 
@@ -1032,7 +1044,7 @@ ends with exit code 4, `IN_DOUBT` for those resources, the transaction
 QUARANTINED, and `tfbraid recover <tx>` as the next action. Run recover;
 there is no lease to wait for.
 
-The same goes for three more ways to fail:
+The same goes for more ways to fail:
 - *A provider is killed* and the engine lives. The engine reports the creation
   as failed, but nobody knows whether the object was made: that resource is
   `IN_DOUBT`. Others that failed with an error of their provider are not.
@@ -1042,7 +1054,7 @@ The same goes for three more ways to fail:
   what was written. If that file could not be written either, every creation
   that the engine did not finish and store is in doubt. Free some space before
   you run recover.
-- *The engine is interrupted until it gives up*: see
+- *The apply is interrupted* while something is being created: see
   [Stopping an apply](#stopping-an-apply).
 
 An apply that fails because a provider

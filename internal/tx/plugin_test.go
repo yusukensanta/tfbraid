@@ -11,9 +11,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -41,6 +43,11 @@ import (
 //	                once
 //	<name>.waits    it is done, and the answer waits until that file is gone,
 //	                or until the engine takes the request back
+//	<name>.stops    it is done, and the answer waits until the engine tells the
+//	                provider to stop: it is then an error like any other, as of
+//	                a provider that gives up a request which it has sent
+//
+// The answer to a delete does not wait.
 const pluginEnv = "TFBRAID_TEST_PLUGIN"
 
 const pluginTF = `terraform {
@@ -120,6 +127,8 @@ func servePlugin(dir string) {
 	if err != nil {
 		panic(err)
 	}
+	// As plugins made with go-plugin do: the engine is who stops them.
+	signal.Ignore(os.Interrupt)
 	server := &http.Server{Protocols: new(http.Protocols)}
 	server.Protocols.SetUnencryptedHTTP2(true)
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -147,6 +156,12 @@ func servePlugin(dir string) {
 	panic(server.Serve(listener))
 }
 
+// pluginStopped is closed when the engine tells the plugin to stop.
+var (
+	pluginStopped = make(chan struct{})
+	stopPlugin    = sync.OnceFunc(func() { close(pluginStopped) })
+)
+
 // pluginAnswer answers one request with the message of its answer.
 func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan struct{}) []byte {
 	const typ = `"string"`
@@ -156,6 +171,8 @@ func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan s
 	failed := func(at int, summary string) []byte { return field(at, []byte{1 << 3, 1}, field(2, []byte(summary))) }
 	value := func(n int) []byte { return fields(request[n])[1] } // a DynamicValue as msgpack
 	switch method {
+	case "Stop":
+		stopPlugin()
 	case "GetSchema":
 		object := field(2, field(1, []byte("stub_object")), field(2, field(2, str("id", 6), str("name", 4))))
 		return append(field(1, field(2)), object...)
@@ -209,13 +226,20 @@ func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan s
 			select {}
 		}
 		for {
-			if _, err := os.Stat(how("waits")); err != nil {
+			_, waits := os.Stat(how("waits"))
+			_, stops := os.Stat(how("stops"))
+			if waits != nil && stops != nil || destroy {
 				if destroy {
 					return field(1, request[3])
 				}
 				return field(1, field(1, object(&id, name)))
 			}
 			select {
+			case <-pluginStopped:
+				if stops == nil {
+					return failed(3, "sending the request: context canceled")
+				}
+				time.Sleep(20 * time.Millisecond)
 			case <-cancelled:
 				return failed(3, "the request was taken back")
 			case <-time.After(20 * time.Millisecond):

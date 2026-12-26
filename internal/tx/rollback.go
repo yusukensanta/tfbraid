@@ -437,7 +437,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	if p.planFile != "" {
 		logf("applying %d changes as transaction %s, the rollback of %s", len(p.found.Writes), tx.ID, x.ID)
 		applied := m.during(&m.a.Applying)
-		applyErr = p.engineApply(ctx, func(e engine.ApplyEvent) {
+		applyErr = p.engineApply(ctx, logf, func(e engine.ApplyEvent) {
 			if e.Type == "apply_errored" {
 				failed = append(failed, e.Address)
 			}

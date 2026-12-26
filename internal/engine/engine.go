@@ -67,9 +67,25 @@ type Dir struct {
 
 	binary string
 	env    []string
-	// alone gives a command a process group of its own (ownGroup), and
-	// passes every interrupt after the first on to it.
-	alone bool
+	// apply is set for the apply of a plan. Its engine gets a process group
+	// of its own (ownGroup), and every interrupt after the first is passed on
+	// to it.
+	apply *applyRun
+	warn  func(string)
+}
+
+// applyRun is what is known of an apply while it runs.
+type applyRun struct {
+	// interrupted: the engine is being told to stop, or it says that it was.
+	interrupted atomic.Bool
+}
+
+// Warning returns a copy of d that calls warn with what a person should know
+// about a command that goes on. The words are tfbraid's own.
+func (d *Dir) Warning(warn func(string)) *Dir {
+	c := *d
+	c.warn = warn
+	return &c
 }
 
 // Open finds out what binary is. It asks in the directory itself, because
@@ -232,7 +248,15 @@ type ApplyEvent struct {
 	Action  string
 	// IDKey and IDValue identify the object after apply_complete.
 	IDKey, IDValue string
+	// Interrupted says that the engine had been told to stop when this event
+	// was read. The event itself can be from a moment before.
+	Interrupted bool
 }
+
+// stopping is what the engines log, for machines, when they are told to stop
+// and before they pass that on to the providers. Seen in this form with the
+// versions that noAnswer names.
+const stopping = "Stopping operation..."
 
 // Apply applies a saved plan. It calls event, if not nil, as each resource
 // starts and ends. When ctx is cancelled the engine is interrupted, finishes
@@ -245,26 +269,38 @@ func (d *Dir) Apply(ctx context.Context, plan string, event func(ApplyEvent)) er
 	if err != nil {
 		return err
 	}
-	alone := *d
-	alone.alone = true
-	_, err = alone.exec(ctx, ApplyStopTime, func(line []byte) {
+	applying, run := *d, &applyRun{}
+	applying.apply = run
+	_, err = applying.exec(ctx, ApplyStopTime, func(line []byte) {
 		var m struct {
-			Type string
-			Hook struct {
+			Type    string
+			Message string `json:"@message"`
+			Hook    struct {
 				Resource struct{ Addr string }
 				Action   string
 				IDKey    string `json:"id_key"`
 				IDValue  string `json:"id_value"`
 			}
 		}
-		if event == nil || json.Unmarshal(line, &m) != nil || m.Hook.Resource.Addr == "" {
+		if json.Unmarshal(line, &m) != nil {
+			return
+		}
+		if m.Type == "log" && m.Message == stopping {
+			// Also if the interrupt was not from tfbraid.
+			run.interrupted.Store(true)
+		}
+		if event == nil || m.Hook.Resource.Addr == "" {
 			return
 		}
 		switch m.Type { // not apply_progress, which only says that time passes
 		case "apply_start", "apply_complete", "apply_errored":
-			event(ApplyEvent{m.Type, m.Hook.Resource.Addr, m.Hook.Action, m.Hook.IDKey, m.Hook.IDValue})
+			event(ApplyEvent{m.Type, m.Hook.Resource.Addr, m.Hook.Action, m.Hook.IDKey, m.Hook.IDValue, run.interrupted.Load()})
 		}
 	}, "apply", "-json", lockTimeout, plan)
+	var failed *Error
+	if errors.As(err, &failed) && !run.interrupted.Load() {
+		failed.Halted = failed.says(halted)
+	}
 	return err
 }
 
@@ -377,14 +413,27 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 	if err := checkArgs(cmd.Env); err != nil {
 		return nil, err
 	}
-	again := make(chan os.Signal, 1)
+	var own *group
+	interrupt := func() error {
+		if own != nil {
+			return own.interrupt()
+		}
+		return cmd.Process.Signal(os.Interrupt)
+	}
+	again, told := make(chan os.Signal, 10), make(chan struct{})
 	// Killing the engine would leave its providers running.
 	cmd.Cancel = func() error {
-		if err := cmd.Process.Signal(os.Interrupt); err != nil {
-			return cmd.Process.Kill() // Windows has no interrupt
-		}
-		if d.alone {
+		defer close(told)
+		if d.apply != nil {
+			// Both before the engine is told: what it reports because of it
+			// is read later, and no further interrupt is missed. The one that
+			// led here cannot come again: it was delivered to whoever asked
+			// for it at the time.
+			d.apply.interrupted.Store(true)
 			signal.Notify(again, os.Interrupt)
+		}
+		if err := interrupt(); err != nil {
+			return cmd.Process.Kill() // Windows has no interrupt
 		}
 		return nil
 	}
@@ -404,13 +453,17 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		out = io.MultiWriter(&stdout, reader)
 	}
 	name := filepath.Base(d.binary) + " " + command
-	if d.alone {
-		ended, err := ownGroup(cmd)
-		if err != nil {
+	if d.apply != nil {
+		var err error
+		if own, err = ownGroup(cmd, d.unguarded); err != nil {
 			return nil, newError(name, err, nil, nil)
 		}
-		defer ended()
 	}
+	defer func() {
+		if own != nil {
+			own.release()
+		}
+	}()
 	outRead, outWrite, err := os.Pipe()
 	if err != nil {
 		return nil, newError(name, err, nil, nil)
@@ -432,13 +485,26 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 	}
 	var forced atomic.Bool
 	ended := make(chan struct{})
+	passed := make(chan struct{})
 	go func() {
+		defer close(passed)
+		select {
+		case <-ended:
+			return
+		case <-told:
+		}
 		for {
+			// The system makes one of two signals that arrive together.
+			select {
+			case <-ended:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
 			select {
 			case <-ended:
 				return
 			case <-again:
-				if cmd.Process.Signal(os.Interrupt) == nil {
+				if interrupt() == nil {
 					forced.Store(true)
 				}
 			}
@@ -449,6 +515,7 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 	go func() { _, err := io.Copy(&stderr, errRead); read <- err }()
 	err = cmd.Wait()
 	close(ended)
+	<-passed
 	signal.Stop(again)
 	// The engine has ended. Its output ends when everything that it started
 	// has let go of it as well, such as a provider that is still running. If
@@ -491,9 +558,23 @@ func (d *Dir) exec(ctx context.Context, stop time.Duration, line func([]byte), c
 		// Exited is false for a process that a signal ended.
 		failed.Signaled = cmd.ProcessState != nil && !cmd.ProcessState.Exited()
 		failed.Forced = forced.Load()
+		if own != nil && Stopped(failed) != "" {
+			// The engine did not stop its providers, and one of them can still
+			// be creating. Whoever reads the state now, and recovers, must not
+			// do so beside it.
+			own.end()
+			own = nil
+		}
 		return nil, failed
 	}
 	return stdout.Bytes(), nil
+}
+
+// unguarded warns that nothing ends the engine any more if this process dies.
+func (d *Dir) unguarded() {
+	if d.warn != nil {
+		d.warn("the process that ends the engine if tfbraid is killed has died: if tfbraid is killed now, look for an engine that is still running before you recover")
+	}
 }
 
 // ErrOutputCut is in the error of a command whose output was not read to its

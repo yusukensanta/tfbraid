@@ -2390,14 +2390,37 @@ in a process group of its own, and gets each interrupt once, from tfbraid.
   its providers, its provisioners. It is started before the engine, which
   begins its life in that group, so there is no moment without it. This also
   covers what was open before: a tfbraid that is killed alone took nothing
-  with it. Left: a guard that is killed before tfbraid is.
+  with it. If the guard dies first, the log of the run warns of it, and the
+  apply goes on. Left: a tfbraid that is killed after its guard, and a process
+  that leaves the group, by `setsid` or a group of its own, as a program that
+  chooses the version of an engine might start it: neither the guard nor an
+  interrupt reaches that one.
 - *The first interrupt*, or a SIGTERM to tfbraid, tells the engine to stop. It
-  finishes what is under way, and what it did is committed.
+  begins nothing new and waits for what is under way. But it also tells its
+  providers to stop, and that is up to each: a provider can wait for its
+  request, or give up one that it has sent, and report that with an error
+  like any other. So one interrupt can leave a creation in doubt (13.7).
+  Waiting is still better than forcing: the engine gets every answer that a
+  provider does give, and writes its state.
+- *The whole group gets it*, once, as from a terminal, and the guard ignores
+  it. So an engine behind a wrapper script that waits for it is reached, too.
+  The providers get it as well. Those made with go-plugin, which is the
+  library of the engines for it, ignore it; the `time` provider 0.12.1 behaved
+  alike with the interrupt to the engine alone and to the group, with
+  Terraform 1.6.6 and 1.17.3 and OpenTofu 1.6.0 and 1.13.11. One that dies of
+  it did not answer, which leaves its creations in doubt. A provisioner gets
+  it before the engine stops it. A wrapper that passes on an interrupt by
+  itself, as well as being in the group, gives the engine two.
 - *Every further interrupt* is passed on, one for one. The engine then gives up
   what is under way: Terraform and OpenTofu 1.6.0 at the second, OpenTofu
   1.13.11 at the third. A further SIGTERM is not passed on: it comes from a
   runner that is about to kill, and not from a person who has seen that the
-  engine is still working.
+  engine is still working. Two interrupts that arrive together are one for
+  the system; tfbraid leaves a tenth of a second between those that it sends.
+- *An engine that did not end by itself* (13.7) did not stop its providers, and
+  one of them can still be creating. Its group is killed before tfbraid reads
+  the state and tells anyone to recover. After any other end, what the engine
+  left running is left alone.
 - *The terminal.* The group of the engine is in its background. A process there
   that asks the terminal for input would be stopped by the system, with the
   whole group and for good, so the signals that do that are ignored in it: the
@@ -2806,6 +2829,29 @@ ends like a crash, and recover does the looking.
     creation counts as failed, with a retry, as up to v0.2.6. The contract
     tests kill a provider with every version that CI runs, so a new wording
     is noticed there.
+  - A creation failed after the engine had been told to stop, once is enough,
+    and the state does not have its object. The engine passes that on to its
+    providers (`Stop`), and terraform-plugin-go cancels the context of the
+    request that runs. A provider that gives that context to its HTTP client
+    drops a creation that it has sent, and says `context canceled` or
+    whatever it likes. The object can exist, and the retry would make a
+    second one: up to v0.2.6 it did, seen with OpenTofu 1.13.11 and Terraform
+    1.6.6 and 1.17.3.
+    - *After* counts from the moment before tfbraid sends its interrupt, for
+      whatever reason the apply is cancelled, and by when the event is read.
+      An error from just before it that is read later is in doubt as well,
+      since nothing tells the two apart. One that was read before stays
+      failed.
+    - *The state has its object* if there is one at an address that had none,
+      or, for a replacement, a marked one where the one before had no mark. A
+      provisioner that the engine stopped is that case: failed, with a retry.
+    - *An interrupt that tfbraid did not send*, as on Windows, without
+      `/bin/sh`, or to the engine alone, shows in the output: the engines log
+      `Stopping operation...` before they tell the providers, and from there
+      on it counts the same. If only the error `execution halted` at the end
+      shows it, every creation that failed counts. Both forms were seen with
+      the four versions above. Left: an engine that words both otherwise, and
+      a wrapper that swallows them.
   - The engine could not write its state (below), whatever else is known.
 
   An engine that ended with an error by itself meets none of them: every
@@ -2822,11 +2868,16 @@ ends like a crash, and recover does the looking.
   tfbraid looks for both when an engine has failed.
   - *The file for errors wins* over the state file if it is whole and of the
     lineage of the state that the apply began with (of any, if there was
-    none). It is what the engine knew when it ended, marked objects included,
-    while the state file has what an earlier write left: nothing of this
-    apply, a part of it, or half a file. The serial does not tell them apart:
-    Terraform leaves both with the same. It is then the state of the engine
-    for everything here: what is committed, recorded, and kept after a refused
+    none), and if the engine says `Failed to persist state to backend`, which
+    the four versions above do. A provisioner can make a file of that name,
+    and without that error it is not taken for the state; it counts as one
+    that cannot be used (below), which is the safe side. Only a regular file
+    is read: a link leads elsewhere, and reading a pipe may never end. It is
+    what the engine knew when it ended, marked objects included, while the
+    state file has what an earlier write left: nothing of this apply, a part
+    of it, or half a file. The serial does not tell them apart: Terraform
+    leaves both with the same. It is then the state of the engine for
+    everything here: what is committed, recorded, and kept after a refused
     push. So nothing that is known is thrown away, and a creation that failed
     is recorded as `failed` with the marked object in the state, which settles
     it for recover. The transaction is left to recover all the same, with an
@@ -2838,15 +2889,18 @@ ends like a crash, and recover does the looking.
     failed, and every one that ended and is not in that state, is in doubt.
     Recover imports the latter by the IDs of the journal. A state that the
     engine printed is not used: it is in no log and no report, since it has
-    every secret.
+    every secret. One that was cut off in the middle is no message that can be
+    read. So output that begins like JSON and is no message is left out of
+    the log, up to the next message, and the log says that something was.
   - A file under that name cannot come from the commit or an input, whose
     names are checked, and one that something made while planning is removed
     before the engine starts. It goes with the private workspace.
   - An engine that succeeded has written its state, and nothing is looked for.
 - *What is committed.* The state of the engine, as after any apply, except at
-  the addresses of four kinds of creation: one that began and has no end,
+  the addresses of these kinds of creation: one that began and has no end,
   one that ended and whose object the state of the engine does not have, one
-  that failed because the provider did not answer,
+  that failed because the provider did not answer, or after the engine had
+  been told to stop with its object not in the state,
   and, where the engine did not end by itself, one that failed: the file can
   be from before what it left. At those addresses the shared state keeps what
   it had. What the
