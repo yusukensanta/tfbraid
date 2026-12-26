@@ -1170,6 +1170,39 @@ reasoned and not measured.
 Not measured: OpenTofu, modules, many data sources, a real account, and a
 hosted runner.
 
+## The checks before v0.3.1
+
+26 December 2026, on everything since v0.3.0. Two readers who did not write the
+code; a third read the work on issue 126, from which one fix comes.
+
+**The code.** The errors without names of a commit (issue 127), the check of the
+form of what is read from a store, and `recover` with another provider. The
+reader went through it three times: about 30 commits with hostile names through
+the real commands, some 28,000 generated failures of the parsers, errors of S3
+from a local server, and a store in which each field in turn had another form.
+What was found is fixed, and a test now goes through every text of the registry
+and every column of the log by itself. Logs that all eleven released versions
+wrote, made with their own binaries, are read as before.
+
+**The design.** The statements that these changes touch, by running the commands
+on OpenTofu 1.13.11 with the built-in resource. Found:
+
+- *An object that `recover` imported was in no state*, and the transaction ended
+  COMMITTED, where the change gave the resource another provider. It came with
+  the fix of the entry that `recover` dropped, and was in no release.
+- *The guide did not say* what to do with an entry that stays, nor where the log
+  is in GitHub Actions, although a name is now only there.
+- *Left*: other settings under the same alias (issue 143).
+
+**What ran.** The suites with an engine in full on OpenTofu 1.13.11 and Terraform
+1.6.6, and `e2e/aws.sh` in full on OpenTofu 1.13.11 against a local AWS emulator,
+on the commit before the last fix of `recover` (`f54ade0`); after it the tests of
+`recover`, rollback, and moves on OpenTofu, and those of the fix on both.
+`verify.yml` runs on the commit that is tagged.
+
+Not checked: a real S3 or AWS account, Windows and macOS beyond the unit tests,
+and the list under "The checks before v0.3.0".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform

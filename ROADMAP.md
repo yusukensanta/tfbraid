@@ -34,8 +34,8 @@ the release v0.1.0 carries much of v0.2.0 to v0.5.0 below as well
 ([notes](docs/releases/v0.1.0.md)). The versions stay as the order in which the
 parts were planned, and as the list of what each part still lacks. So a release
 can carry parts of several of them: what is in one is in its notes, such as
-those of [v0.2.0](docs/releases/v0.2.0.md) and
-[v0.3.0](docs/releases/v0.3.0.md).
+those of [v0.2.0](docs/releases/v0.2.0.md),
+[v0.3.0](docs/releases/v0.3.0.md), and [v0.3.1](docs/releases/v0.3.1.md).
 
 Built:
 - [x] Footprints from plan differences and configuration symbols; whole-state
