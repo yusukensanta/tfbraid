@@ -434,7 +434,11 @@ and the state, can no longer write to the list, and is left QUARANTINED:
 `tfbraid recover <tx>` of this version ends it. Until the first switch both
 versions work with the coordinator. After it there is no way back to an older
 version, also when strict mode is off again. An older version also refuses
-`mode: strict` in `.tfbraid/config.yaml`.
+`mode: strict` in `.tfbraid/config.yaml`. If one of the first runs of reconcile
+after the upgrade switches, look at the causes that `tfbraid mode` names, with
+`tfbraid show <tx>`: if the pull request of such a transaction was merged, and
+another one was merged on top of it without an apply, that is how older versions
+counted and nothing went wrong, so switch back with `tfbraid mode aggressive`.
 
 Upgrading from v0.2.7 or older, with a coordinator in S3: this version keeps an
 index of the transactions, so that reading the history no longer lists every
@@ -2995,7 +2999,9 @@ jobs:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
       # The default branch: its HEAD is compared. With its history: reconcile
-      # checks that it has what landed.
+      # checks that it has what landed, and which change is at fault for a
+      # difference: in a shallow clone it cannot tell, and strict mode may not
+      # come when it should.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
       # ... credentials that may read the resources and write the state and
