@@ -704,3 +704,68 @@ func TestChanged(t *testing.T) {
 		t.Errorf("of two empty states: %q, %v", got, err)
 	}
 }
+
+func TestProviders(t *testing.T) {
+	of, sources, err := Providers([]byte(`{"version": 4, "resources": [
+		{"mode": "managed", "type": "p", "name": "a", "provider": "provider[\"registry.terraform.io/hashicorp/random\"]",
+			"instances": [{"index_key": 0}, {"index_key": 1}, {"index_key": 1, "deposed": "abcd"}]},
+		{"module": "module.a.module.b", "mode": "data", "type": "y", "name": "d", "provider": "module.a.module.b.provider[\"example.invalid/x/y\"].eu",
+			"instances": [{}]},
+		{"module": "module.m[\"k\"]", "mode": "managed", "type": "p", "name": "b", "provider": "module.m.provider[\"registry.terraform.io/hashicorp/random\"].other", "instances": [{}]},
+		{"mode": "managed", "type": "each", "name": "f", "instances": [
+			{"index_key": "x", "provider": "provider[\"example.invalid/x/each\"].all[\"x\"]"}]},
+		{"mode": "managed", "type": "each", "name": "g", "provider": "provider[\"example.invalid/x/each\"].all", "instances": [
+			{"index_key": "x", "provider": "provider[\"example.invalid/x/other\"].all[\"x\"]"}, {"index_key": "y"}]},
+		{"mode": "managed", "type": "aws_vpc", "name": "old", "provider": "provider.aws", "instances": [{}]}]}`))
+	random := Provider{Source: "registry.terraform.io/hashicorp/random"}
+	want := map[string]Provider{
+		"p.a[0]": random, "p.a[1]": random, `module.m["k"].p.b`: {Source: random.Source, Alias: "other", Module: "module.m"},
+		`each.f["x"]`: {Source: "example.invalid/x/each", Alias: "all"},
+		`each.g["x"]`: {Source: "example.invalid/x/other", Alias: "all"}, `each.g["y"]`: {Source: "example.invalid/x/each", Alias: "all"},
+	}
+	if err != nil || !reflect.DeepEqual(of, want) {
+		t.Errorf("%+v, %v; want %+v", of, err, want)
+	}
+	if want := []string{"example.invalid/x/each", "example.invalid/x/other", "example.invalid/x/y", random.Source}; !reflect.DeepEqual(sources, want) {
+		t.Errorf("%q, want %q", sources, want)
+	}
+	if of, sources, err := Providers(nil); err != nil || len(of)+len(sources) != 0 {
+		t.Errorf("no state: %v, %q, %v", of, sources, err)
+	}
+	if _, _, err := Providers([]byte("{")); err == nil {
+		t.Error("a state that is cut off")
+	}
+}
+
+// The provider that a resource names is that of the engine that wrote an
+// instance of it last.
+func TestMergeTakesTheProvider(t *testing.T) {
+	st := func(provider, x, y string) []byte {
+		if provider != "" {
+			provider = `"provider": "` + provider + `", `
+		}
+		return []byte(`{"version": 4, "serial": 1, "lineage": "l", "outputs": {}, "resources": [{"mode": "managed", "type": "t", "name": "r", ` + provider +
+			`"instances": [{"index_key": "x", ` + x + `}, {"index_key": "y", ` + y + `}]}]}`)
+	}
+	for _, tt := range []struct {
+		name, theirs, ours, want string
+		written                  []string
+	}{
+		{"one instance", "old", "new", "new", []string{`t.r["x"]`}},
+		{"none", "old", "new", "old", nil},
+		{"OpenTofu names it at every instance", "old", "", "", []string{`t.r["x"]`, `t.r["y"]`}},
+		{"OpenTofu names it at one, and the other needs that of the resource", "old", "", "old", []string{`t.r["x"]`}},
+	} {
+		snapshot := st(tt.theirs, `"a": 1`, `"a": 1`)
+		merged, err := Merge(snapshot, snapshot, st(tt.ours, `"a": 2`, `"a": 2`), tt.written)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Resources []struct{ Provider string }
+		}
+		if err := json.Unmarshal(merged, &got); err != nil || len(got.Resources) != 1 || got.Resources[0].Provider != tt.want {
+			t.Errorf("%s: %+v, %v; want %q", tt.name, got, err, tt.want)
+		}
+	}
+}
