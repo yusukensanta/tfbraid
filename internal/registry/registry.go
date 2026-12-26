@@ -70,9 +70,20 @@ var transitions = map[Status][]Status{
 	Committed:   {Landed},
 }
 
+// Kinds are all kinds of a transaction, and ActorKinds all kinds of an actor.
+// These are the only lists of them in Go: Reserve and the attempts of the
+// log (coord.Attempt) check against them. The log of SQLite and the schemas
+// in docs/spec repeat the words, and tests compare each with these lists, so
+// a word cannot be added here alone. DESIGN.md 13.3, "The lists of words",
+// says what adding one takes.
+var (
+	Kinds      = []string{"change", "rollback", "repair"}
+	ActorKinds = []string{"human", "agent", "system"}
+)
+
 // Actor is who asked for a transaction.
 type Actor struct {
-	Kind string `json:"kind"` // human, agent, or system
+	Kind string `json:"kind"` // one of ActorKinds
 	Name string `json:"name"`
 }
 
@@ -220,10 +231,10 @@ func Reserve(reg Registry, tx Tx, queue bool, now time.Time, opt Options) (Regis
 	if tx.ID == "" {
 		return reg, Decision{}, errors.New("transaction has no ID")
 	}
-	if !slices.Contains([]string{"change", "rollback", "repair"}, tx.Kind) {
+	if !slices.Contains(Kinds, tx.Kind) {
 		return reg, Decision{}, fmt.Errorf("transaction %s: invalid kind %q", tx.ID, tx.Kind)
 	}
-	if !slices.Contains([]string{"human", "agent", "system"}, tx.Actor.Kind) {
+	if !slices.Contains(ActorKinds, tx.Actor.Kind) {
 		return reg, Decision{}, fmt.Errorf("transaction %s: invalid actor kind %q", tx.ID, tx.Actor.Kind)
 	}
 	if len(tx.Claims) == 0 {
