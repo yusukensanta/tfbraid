@@ -88,6 +88,24 @@ func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
 	return k.claims, ""
 }
 
+// TypeKey returns the claim that every write of a type without a rule makes on
+// the type as a whole (DESIGN.md 13.4): nobody has said which other objects
+// such a write touches. It is a shared change, in every mode, so that a
+// transaction that was reserved before a switch to strict mode is met by one
+// that comes after it. ok is false for a type that has a rule. Where a rule
+// says that a type is the same as one without a rule, the write is one of
+// that type.
+func (p *Policy) TypeKey(c Change) (claim footprint.Claim, ok bool) {
+	kind, single := p.Kind(c.Type)
+	if _, listed := p.Rule(kind); listed || !single {
+		return claim, false // without a single name, the change holds the whole state
+	}
+	return footprint.Claim{
+		Key: footprint.Type(Scope(c.Provider), kind), Mode: footprint.Change,
+		Reason: "the policy has no rule for the type " + kind, Addresses: []string{c.Address},
+	}, true
+}
+
 // Unfit returns the attribute paths that the rule of the write's type names
 // and that the planned object does not fit: it has no such attribute, or has
 // there what cannot name an object. Each is a reason for which Keys gives the

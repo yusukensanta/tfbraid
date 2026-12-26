@@ -82,6 +82,39 @@ func lfsPointerRead(checkout string, cfg discover.Config) string {
 	return ""
 }
 
+// pointerInTree is what is wrong with a pointer in the work tree of the user.
+const pointerInTree = "a file of Git LFS in the work tree of which only the pointer is there"
+
+// pointerInTreeFix is what helps against that.
+const pointerInTreeFix = "Fetch the content into the work tree (git lfs pull, or lfs: true for actions/checkout) and run \"tfbraid reconcile\" there. " +
+	"For a file of a downloaded module, below .terraform/modules, run git lfs install, delete that directory, and run init again. " +
+	"Or, if neither the configuration nor a provider reads the file, name it or its directory in lfs.leave of " + config.Path + " on the base branch."
+
+// wholeWorkTree refuses a work tree that has a pointer of Git LFS where a
+// plan would have the content: a file that git tracks and leave does not
+// name, or one that the configuration reads. Git calls such a work tree
+// clean. An output that is computed there would get a value of the pointer.
+func wholeWorkTree(ctx context.Context, repo string, cfg discover.Config, leave []string) error {
+	tracked, err := git(ctx, repo, "ls-files", "-z", "--recurse-submodules")
+	if err != nil {
+		return err
+	}
+	stays := below(leave)
+	for _, name := range strings.Split(tracked, "\x00") {
+		if name == "" || stays(name) {
+			continue
+		}
+		file := filepath.Join(repo, filepath.FromSlash(name))
+		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() && hasLFSPointer(file) {
+			return unsupported{file: name, what: pointerInTree, fix: pointerInTreeFix}
+		}
+	}
+	if name := lfsPointerRead(repo, cfg); name != "" {
+		return unsupported{file: name, what: pointerInTree, fix: pointerInTreeFix}
+	}
+	return nil
+}
+
 // leftByBase returns the directories that lfs.leave names in the file of the
 // given commits of the base branch, together. Nothing else is taken from
 // them. A file that cannot be read says nothing: then a pointer is refused.

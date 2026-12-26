@@ -197,7 +197,7 @@ func (f *applyFixture) check(head, created string) {
 	f.run(f.repo, "git", "merge", "-q", "--no-edit", head)
 	f.land(LandOptions{PRRef: "o/r#" + head})
 	f.run(f.root, f.bin, "plan", "-detailed-exitcode")
-	if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+	if st, err := Status(ctx, f.c, false, time.Now()); err != nil || len(st.Transactions) != 0 {
 		f.t.Errorf("something is still held: %+v, %v", st.Transactions, err)
 	}
 }
@@ -400,7 +400,7 @@ func TestCrashDuringLand(t *testing.T) {
 	if got := f.state(); !strings.HasSuffix(got, "both=d1+e1") {
 		t.Errorf("state: %s", got)
 	}
-	if st, _ := Status(ctx, f.c, time.Now()); len(st.Transactions) != 2 {
+	if st, _ := Status(ctx, f.c, false, time.Now()); len(st.Transactions) != 2 {
 		t.Errorf("status: %+v", st.Transactions)
 	}
 	for _, head := range []string{"pr", "e"} {
@@ -409,7 +409,7 @@ func TestCrashDuringLand(t *testing.T) {
 		}
 	}
 	f.run(f.root, f.bin, "plan", "-detailed-exitcode")
-	if st, _ := Status(ctx, f.c, time.Now()); len(st.Transactions) != 0 {
+	if st, _ := Status(ctx, f.c, false, time.Now()); len(st.Transactions) != 0 {
 		t.Errorf("status: %+v", st.Transactions)
 	}
 }

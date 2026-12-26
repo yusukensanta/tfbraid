@@ -12,11 +12,12 @@ import (
 )
 
 // repositoryFiles puts the files of a repository into a directory, with a
-// commit of its own as main.
+// commit of its own as main. Git must not tidy up behind the commit while the
+// files are copied.
 func repositoryFiles(t *testing.T, dir, worktree string) {
 	t.Helper()
 	script(t, dir, `
-tmp=$(mktemp -d) && git init -q -b main "$tmp" && (cd "$tmp" && echo other > other && git add -A && git commit -qm other)
+tmp=$(mktemp -d) && git init -q -b main "$tmp" && (cd "$tmp" && echo other > other && git add -A && git -c maintenance.auto=false commit -qm other)
 cp -R "$tmp/.git/." . && rm -rf "$tmp"`)
 	if worktree != "" {
 		script(t, dir, `git config --file config core.bare false && git config --file config core.worktree "`+worktree+`"`)

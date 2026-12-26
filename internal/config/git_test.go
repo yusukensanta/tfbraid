@@ -98,8 +98,8 @@ echo 'resource "terraform_data" "a" {}' > main.tf
 git add -A && git commit -q -m 'no file'
 
 git checkout -q -b invalid
-mkdir .tfbraid && printf 'engine: tofu\nmode: strict\n' > .tfbraid/config.yaml
-git add -A && git commit -q -m 'a mode that is not built'
+mkdir .tfbraid && printf 'engine: tofu\napply_on: merge\n' > .tfbraid/config.yaml
+git add -A && git commit -q -m 'a field that is not built'
 
 git checkout -q -b linked main
 mkdir .tfbraid && printf 'engine: tofu\n' > elsewhere.yaml && ln -s ../elsewhere.yaml .tfbraid/config.yaml
@@ -129,7 +129,7 @@ mkdir .tfbraid && echo 'no: such field' > .tfbraid/config.yaml
 	})
 	t.Run("a file that is refused", func(t *testing.T) {
 		_, _, err := Load(ctx, repo, "invalid")
-		for _, want := range []string{".tfbraid/config.yaml at invalid: line 2:", `mode: "strict" is not built yet`} {
+		for _, want := range []string{".tfbraid/config.yaml at invalid: line 2:", `apply_on: "merge" is not built yet`} {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("Load: %v, want an error with %q", err, want)
 			}

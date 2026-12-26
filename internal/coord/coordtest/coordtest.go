@@ -98,6 +98,38 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		}
 	})
 
+	t.Run("a switch of the mode is stored whole or not at all", func(t *testing.T) {
+		open := newStore(t)
+		a, b := open(), open()
+		toStrict := func(reg registry.Registry) (registry.Registry, error) {
+			return registry.SwitchMode(reg, registry.ModeChange{
+				To: registry.Strict, At: t0, Actor: registry.Actor{Kind: "system", Name: "s"},
+				Drift: &registry.DriftCount{From: t0, To: t0, Landed: 100, Drifted: 1, Causes: []string{"A"}},
+			})
+		}
+		reg, v, err := a.Load(ctx)
+		check(t, err)
+		reserve(t, b, Tx("B", "t.b"))
+		late, err := toStrict(reg)
+		check(t, err)
+		if err := a.Swap(ctx, v, late); !errors.Is(err, coord.ErrConflict) {
+			t.Fatalf("err = %v, want ErrConflict", err)
+		}
+		got, _, err := b.Load(ctx)
+		check(t, err)
+		if mode, err := got.Mode(); err != nil || mode != registry.Aggressive || got.Version != registry.FormatVersion {
+			t.Errorf("after a lost swap: %q, %v, format %d", mode, err, got.Version)
+		}
+		want, err := coord.Update(ctx, a, toStrict)
+		check(t, err)
+		reserve(t, a, Tx("C", "t.c")) // and the next swap keeps it
+		got, _, err = b.Load(ctx)
+		check(t, err)
+		if !reflect.DeepEqual(got.ModeChanges, want.ModeChanges) || len(got.ModeChanges) != 1 || got.Version != registry.ModeVersion {
+			t.Errorf("got  %+v\nwant %+v", got, want)
+		}
+	})
+
 	t.Run("stale swap is refused", func(t *testing.T) {
 		open := newStore(t)
 		a, b := open(), open()

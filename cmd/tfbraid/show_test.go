@@ -520,14 +520,15 @@ git checkout -q main`)
 	}
 
 	// Without -object-ids a key on a real object reads as in the report of
-	// the apply, a digest for this type without a rule.
+	// the apply, a digest for this type without a rule. The key of the type
+	// has no ID, and is written as it is.
 	var same []string
 	for _, c := range follows(t, tfbraid(exitOK, "show", good.ID, "-json")).Transactions[0].Transaction.Footprint {
 		if strings.HasPrefix(c.Key, "real:terraform/") {
 			same = append(same, c.Key)
 		}
 	}
-	if len(same) == 0 || !slices.Equal(same, reported[good.ID]) || !strings.HasPrefix(same[0], "real:terraform/terraform_data/hmac:") {
+	if len(same) != 2 || !slices.Equal(same, reported[good.ID]) || same[0] != "real:terraform/terraform_data/*" || !strings.HasPrefix(same[1], "real:terraform/terraform_data/hmac:") {
 		t.Errorf("show has the keys %q, the report of the apply %q", same, reported[good.ID])
 	}
 

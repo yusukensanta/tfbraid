@@ -202,7 +202,7 @@ func TestApplyWhoseEngineWasKilledIsLeftToRecover(t *testing.T) {
 			f.run(f.repo, "git", "merge", "-q", "--no-edit", "pr")
 			f.land(LandOptions{PRRef: "o/r#pr"})
 			f.run(f.root, f.bin, "plan", "-detailed-exitcode")
-			if st, err := Status(ctx, f.c, time.Now()); err != nil || len(st.Transactions) != 0 {
+			if st, err := Status(ctx, f.c, false, time.Now()); err != nil || len(st.Transactions) != 0 {
 				t.Errorf("something is still held: %+v, %v", st.Transactions, err)
 			}
 		})
