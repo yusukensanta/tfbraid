@@ -60,6 +60,23 @@ tfbraid reports it as drift: as `STATE_DRIFT` from reconcile, or as
 `DRIFT_IN_RANGE` from an apply. A line of the run that begins with `NOTE:` says
 how many such resources there were.
 
+A change of the built-in policy for AWS needs a third program. It applies
+resources of every type that has a rule, with the AWS provider against moto,
+and fails when the provider changes something that the keys of the plan do not
+claim (DESIGN.md 13.5):
+
+```bash
+AWS_ENDPOINT_URL=http://127.0.0.1:5000 go run ./e2e/predicted
+```
+
+It takes only an address of loopback, so that nothing can reach AWS, and it
+empties the emulator first. `-case iam,kms` runs a part of it, `-without
+aws_route` shows that it fails without a rule, and `-keep <directory>` leaves
+the files and the provider's log. In `e2e/predicted`, `cases/` has the
+configurations, `api.txt` what each action of AWS changes, from the reference
+of AWS and never from the policy, and `types.txt` what is not covered, with the
+reasons.
+
 The same flow runs on a real AWS account from the workflow `trial-aws`, which
 only a person starts and approves; [e2e/trial/](e2e/trial/README.md) says how
 the account is set up. It sets `E2E_FULL`, as the job `e2e` of `verify.yml`
@@ -85,6 +102,7 @@ is merged. The workflows are kept small so that merging stays fast:
 | `contract` | the engine behaviours the design relies on (`spikes/assumptions/check.sh`) and every test that runs an engine, on Terraform 1.6 and its three newest minors and the same for OpenTofu |
 | `s3` | the S3 coordinator against RustFS |
 | `e2e` | `e2e/aws.sh` against moto, with `E2E_FULL=1` |
+| `predicted` | `e2e/predicted` against moto, with OpenTofu 1.13: the calls of the AWS provider against the built-in policy |
 | `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS |
 | `action-release` | the GitHub Action pinned to the latest release, on Linux and macOS; change the commit after a release |
 | `docker` | the image builds and starts |

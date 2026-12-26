@@ -73,6 +73,37 @@ jobs:
           # Also what v0.2.1 to v0.2.3 fixed, with the real provider.
           E2E_FULL: "1"
 
+  # The built-in policy for AWS against what the AWS provider does: resources of
+  # every type that has a rule, on an emulator, and every call that changes
+  # something compared with the keys of the plan. One engine is enough: the
+  # calls are the provider's, and they were the same with Terraform 1.6.6. How
+  # tfbraid works with each engine is what the job `contract` shows.
+  predicted:
+    runs-on: ubuntu-latest
+    # The run took seven to eleven minutes on four cores.
+    timeout-minutes: 30
+    services:
+      moto:
+        image: motoserver/moto:5.2.7@sha256:9d6a02f85c40484818cece7a5f54cb27ca4a5eabcfe395c8da1462dcd4997219
+        ports:
+          - 127.0.0.1:5000:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ~1.13.0
+          tofu_wrapper: false
+      - run: go run ./e2e/predicted
+        env:
+          AWS_ENDPOINT_URL: http://127.0.0.1:5000
+          # The runner may have a Terraform of its own, which would be taken.
+          TFBRAID_ENGINE: tofu
+
   # The action, called the way a user calls it, on a small repository of its
   # own: plan, apply what was planned, merge, land, reconcile. The engine is
   # named by .tfbraid/config.yaml of the base branch; one call names it by the
