@@ -882,8 +882,8 @@ not built, for two reasons.
 
 It would also be a store of plans, which have the values of every attribute,
 that jobs of pull requests read and must not be able to fill (13.2, 13.10).
-What does help is a cache of the providers and more processors
-(docs/usage.md).
+What does help is a cache of the providers (docs/usage.md), and more
+processors.
 
 **Alike in both plans.** Two changes of one address are the same when their
 actions, planned values, the marks of what is not known yet, the paths that
@@ -2660,11 +2660,13 @@ both stores:
   position alone (13.9). A command that opens a SQLite log to write makes sure
   that it has the key, so that plans which may only read find it.
 - *The form of what is read.* The ID of a transaction is letters and digits, at
-  most 40; tfbraid makes 26. Its status is one of those of 8.1. Both stores
+  most 40; tfbraid makes 26. Its status is one of those of 8.1
+  but PLANNED and WAITING, which no registry has. Both stores
   check the form of what is read from a store. A registry with another ID or
   status is refused, so a new status needs a new format of the registry. A
   record of the history with one (a transaction, a verification, an attempt) counts as one
-  that does not decode: it is left out, and said. Nothing is asked of a store,
+  that does not decode (13.11): it is left out, and `show` and the lists of
+  `status` say so, while what counts such records ends with an error. Nothing is asked of a store,
   or put there, for a text that is no ID.
 - *No log.* A place counts as without a log where nothing was ever recorded. In
   object storage that is a prefix with neither `registry.json` nor
@@ -3552,7 +3554,9 @@ log COMMITTED
       writes that the state knows: the engine reads a moved object only if it
       is told both, and nothing else while one is left out. Its own state
       then has each object under the new address, as reading again found it,
-      or under neither if the object is gone.
+      or under neither if the object is gone. An entry that stays because
+      another provider did not find the object ("Recover", above) stays under
+      the old address.
     - It commits both addresses, with what it read and imported: the object
       under the new address, nothing under the old one. That holds for a
       move that changes nothing else as well. From there on a moved address
@@ -4137,13 +4141,17 @@ change moves and that the state still has under its old address (above,
 the result like an apply, except at an address that it leaves in doubt while
 the object that the state has there still exists: there it writes nothing
 ("The state decides first", below). Nor does it write where reading again
-finds no object, the last attempt had not begun, and the change gives the
-resource another provider than the state names, such as another alias: that one
-can look in another region, and the entry is all that is known of an object
-that may be alive. It stays, and a note `DRIFT_IN_RANGE` names the address. A
-provider that a module takes from above without the plan saying from where
-counts as another. A creation without a recorded end that recover
-cannot settle, a planned creation without any event in a journal that is not
+finds no object, the journal of the last attempt has no event there, and the
+change gives the resource another provider than the state names, such as another
+alias: that one can look in another region, and the entry is all that is known
+of an object that may be alive. It stays, and a note `DRIFT_IN_RANGE` names the
+address, unless recover finds and imports the object that the change created:
+that one is committed in its place, and the log says so. A provider that a
+module takes from above without the plan saying from where counts as another,
+and so does every one where the change cannot be planned. Not covered: a change
+of the settings inside a `provider` block, such as its region, under the same
+alias ([#143](https://github.com/yusukensanta/tfbraid/issues/143)). The state does not name them, and the entry goes. A creation without a
+recorded end that recover cannot settle, a planned creation without any event in a journal that is not
 known to be complete, or an import that the provider refuses, is IN_DOUBT: the
 transaction stays QUARANTINED and a person decides. Otherwise it becomes
 COMMITTED if a plan of its writes has nothing left to do, and PARTIAL if a
@@ -4671,7 +4679,9 @@ What this relies on, and where it ends:
   for deleted, as every object is that the state has and the provider does
   not find. With other credentials or another region than the apply had,
   recover is told that it is gone, takes it out of the state, and the retry
-  creates it again; the natural key is what stops a second one. The same
+  creates it again; the natural key is what stops a second one. It is not
+  taken out where the change gives the resource another provider and had not
+  begun there ("Recover", above). The same
   holds for an object that the transaction was to update, and for a retry
   that plans without any recover.
 - The digest of a retry is of the state as the retry found it, and what was

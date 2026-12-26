@@ -343,7 +343,7 @@ own version, so looking at it locks nobody out.
   write goes on without a digest.
 - **Where nothing was ever recorded**, also where only a plan ever was,
   `status`, `export`, `show`, `mode`, and `recover -show` end with exit code 1 and name the
-  place, instead of an empty list or rates of nothing. Plan and
+  place in the log, instead of an empty list or rates of nothing. Plan and
   `reconcile -dry-run` go on and say it on standard error: `nothing was ever
   recorded at the coordinator ...`. If you see that where changes were applied
   before, the path or the prefix is wrong. For a new place, the first apply
@@ -636,7 +636,7 @@ who read your pull requests may not see.
 Like `config.yaml`, the file counts as it is on the base branch: a pull request
 that changes it is still planned and applied with the rules of the base
 branch. A file that tfbraid cannot read as a policy stops plan and apply with
-an error that names the line; it does not fall back to the built-in rules.
+an error that names the line, or says that the log has it; it does not fall back to the built-in rules.
 
 A rule also says how well a change to a type can be undone, which the plan
 shows for every resource in the column "Rollback" before anything is applied:
@@ -918,6 +918,8 @@ provider.
 | 3, `PLAN_CHANGED`, no transaction in the report | an apply with `-digest` whose `-head` is not the ID of a commit: a branch or another name, a short ID, a tag whose name looks like an ID, or the ID of an annotated tag. Nothing was planned | pass the commit of the approved plan as `-head`: `head_sha` of its report, in the comment beside the digest |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state. The finding lists the resources at which the engine reported the failure; why it failed is in the log of the run (standard error), never in the report or the comment | read the log, fix the pull request, and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
+| 4, note `DRIFT_IN_RANGE` from recover | the change gives a resource another provider, which does not find its object; the entry stays in the state | look for the object with the provider that the state names: see [A job that died](#a-job-that-died) |
+| 1, "the registry is damaged" | what the coordinator has does not have the form that tfbraid writes; nothing was read from it or changed | find out what else writes to that place. Then, with no apply running, put back the newest `registry.json` that was right, from the versions of the bucket, or the SQLite file from a copy |
 | 1, `FOREIGN_WRITE` from recover or reconcile, beside an error | someone changed these resources in the state while the command ran. It wrote nothing of them there | reconcile: run it again. Recover: `tfbraid recover -show <tx>`, find out who writes the state, then recover again |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
 | 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the ID of each object that it knows, or for a type that no rule of the policy names the command that prints it, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
@@ -1500,6 +1502,16 @@ pull request again finishes it without creating anything twice. A recover
 that ends PARTIAL has exit code 4 and `PARTIAL_APPLY`, also when it could not
 plan the change again to see what is left.
 
+If the change gives a resource another provider configuration, such as an alias
+for another region, and reading it again finds no object although the log has no
+event of the change there, its entry stays in the state, and the report has the
+note `DRIFT_IN_RANGE` with the resource. Look for the object with the provider
+that the state names. Applying the pull request again puts a new object in its
+place, and the state no longer knows the old one: delete that one yourself if it
+is not wanted. The same is not seen where the change keeps the alias and gives
+the `provider` block itself other settings: before you apply such a pull request
+again, look for the objects under the old settings.
+
 A recover that could not plan the change again, or whose import failed, says
 so without the words of the engine: those are in the log of the run.
 
@@ -1706,7 +1718,8 @@ accordingly:
   is gone now was deleted outside tfbraid since. If the last apply did not
   plan anything at its address, or planned to create it again and provably
   had not begun, the resource is not listed: the log of recover says that
-  reading again found no object, its entry goes out of the state, the report
+  reading again found no object, its entry goes out of the state (but see
+  [A job that died](#a-job-that-died) for a change of the provider), the report
   has the resource among what is left of the change, and applying the pull
   request again creates it. If the last apply had planned the creation and
   may have begun it, the resource is `IN_DOUBT` as any creation that may
@@ -2279,6 +2292,11 @@ of every report, because it can hold secrets and text of the change. The same
 goes for names in the `error` of a report: where a file, a submodule, a module,
 or a value of a settings file is what is wrong, the report says what to do and
 "(named in the log of this run)", and the log has the name.
+In GitHub Actions the log is the output of the step that ran tfbraid: open the
+run under Actions, and there the job of the plan or the apply, not one that
+only posted the comment. At a terminal it is what tfbraid printed beside the
+report: with `-json`, the report is on standard output and the log on standard
+error.
 
 How to read it: a line that begins with `tfbraid:` or `tfbraid <command>:`
 is tfbraid's own, and is one message. Text that tfbraid passes on, which is

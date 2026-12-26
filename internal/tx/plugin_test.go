@@ -235,6 +235,18 @@ func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan s
 			return field(1, field(1, object(&id, "somebody")))
 		}
 		return field(1, request[2])
+	case "ImportResourceState":
+		// By its name, in the region of the provider. Reading an object that is
+		// not there finds none, and the engine says so.
+		name, id := string(request[2]), string(request[2])+"-gone"
+		found, _ := filepath.Glob(filepath.Join(dir, "objects", name+"-*"))
+		region, _ := pluginRegion.Load().(string)
+		for _, file := range found {
+			if made, _ := os.ReadFile(file); string(made) == region {
+				id = filepath.Base(file)
+			}
+		}
+		return field(1, field(1, []byte("stub_object")), field(2, field(1, object(&id, name))))
 	case "PlanResourceChange":
 		prior, next := value(2), value(3)
 		if next[0] == 0xc0 { // a destroy

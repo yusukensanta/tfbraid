@@ -82,6 +82,30 @@ func TestRecoverKeepsWhatAnotherProviderDoesNotFind(t *testing.T) {
 			}
 		})
 	}
+	// The engine had created the object, and the process died before the log
+	// had a word of it. It is found by its name, and takes the entry's place.
+	for name, files := range map[string]map[string]string{
+		"created":           {"p.tf": object("p", "p2", "eu")},
+		"moved and created": {"p.tf": object("q", "p2", "eu") + "moved {\n  from = stub_object.p\n  to   = stub_object.q\n}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := start(t)
+			f.commit(map[string]string{policyFile: "version: 1\nrules:\n  - type: stub_object\n    natural_key: [name]\n    import_id: \"{name}\"\n"})
+			p.will("eu", "empty")
+			f.branch("other", files)
+			id := f.diesBefore(f.options("other"))
+			if err := os.WriteFile(filepath.Join(p.dir, "objects", "p2-made"), []byte("eu"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			rep, err := f.recover(id, 24*time.Hour)
+			if err != nil || rep.Result != report.OK || f.status(id) != registry.Committed || finding(rep, "DRIFT_IN_RANGE").Code != "" {
+				t.Fatalf("%v: %+v %+v", err, rep, rep.Findings)
+			}
+			if now := f.raw(); !strings.Contains(now, "p2-made") || strings.Contains(now, p.objects("p")[0]) {
+				t.Errorf("the state: %s", now)
+			}
+		})
+	}
 	// The engine ended before it came to the resource, and the journal says so.
 	t.Run("not begun", func(t *testing.T) {
 		f, p := start(t)

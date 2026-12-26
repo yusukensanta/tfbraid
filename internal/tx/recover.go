@@ -1090,7 +1090,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	var digests, objects map[string]string
 	// The entries that reading again found no object for, although nothing was
 	// begun there: the state names another provider than the change, which can
-	// have looked in another region. They stay (elsewhere).
+	// have looked in another region. They stay (elsewhere), unless the object
+	// that the change created is found below.
 	keep := map[string]string{}
 	if kept == nil {
 		if digests, err = state.Digests(snapshot, key, written); err != nil {
@@ -1120,8 +1121,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			case slices.Contains(stillThere, a), slices.Contains(left, a):
 				// It is there, or it is the address that a moved object left.
 			case keeps(keep, a):
-				logf("%s: read through the provider that the change gives it, no object was found, and the change had not begun there: "+
-					"its entry stays in the state, for the provider that the state names may still have the object", a)
+				logf("%s: reading again found no object, and the log has no sign that the change began there. The change gives it another provider "+
+					"than the state names, or it is not known which one: its entry stays in the state, for the provider that the state names may still have the object", a)
 			case came:
 				logf("%s: reading again found no object, and its entry, %s, goes out of the state", a, from)
 			default:
@@ -1259,6 +1260,14 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	after, err := state.Addresses(ours())
 	if err != nil {
 		return rep, err
+	}
+	// An object that the change did create, and that was found and imported
+	// since, takes the place of the entry that was to stay.
+	for _, a := range slices.Sorted(maps.Keys(keep)) {
+		if slices.Contains(after, a) && !slices.Contains(doubt, a) {
+			delete(keep, a)
+			logf("%s: the object that the change created takes the place of the entry in the state; the provider that the state named may still have the old one", a)
+		}
 	}
 	asFound := heldBack(doubt, inState, after, digests)
 	cameFrom := heldBackMoved(asFound, doubt, after, moved, digests)
@@ -1458,9 +1467,10 @@ func (opt RecoverOptions) elsewhere(ctx context.Context, head *engine.Dir, file 
 func keptEntries(addresses []string) report.Finding {
 	return report.Finding{
 		Code: "DRIFT_IN_RANGE", Addresses: addresses,
-		Message: "The change gives these resources another provider configuration than the state names, such as another alias. Read through it, " +
-			"their objects were not found, and the change had not begun there. The state keeps its entries: the provider that it names may still have the objects. " +
-			"A retry of the change goes on as its plan says, and what it creates takes the place of such an entry.",
+		Message: "Reading these resources again found no object, and the log has no sign that the change began there. The change gives them another " +
+			"provider configuration than the state names, such as another alias, or tfbraid could not tell which one it gives them. " +
+			"So the provider that the state names may still have the objects, and the state keeps its entries. " +
+			"Where the change is applied later, what it creates takes the place of such an entry.",
 	}
 }
 
