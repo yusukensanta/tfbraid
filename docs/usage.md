@@ -547,6 +547,17 @@ and the ID or name. The type is the one that `same_as` names, if the rule of
 the resource has it. Such a key holds an ID or a name as the plan has it. A
 value that the plan marks sensitive is never put into one.
 
+For some types the ID is itself a secret value: the ID of a `random_string` is
+the string. So a report and its comment have the ID only for a type that a
+rule names. For any other type the key reads
+`real:random/random_string/hmac:c2a6a799f6c050d6`: a digest that is the same
+in every report of one coordinator, so that you can match a conflict.
+`tfbraid show -object-ids` prints the ID.
+
+**A rule publishes the IDs of its type**, whatever the rule is for, a rollback
+class included. Name no type in `policy.yaml` whose ID is a value that people
+who read your pull requests may not see.
+
 Like `config.yaml`, the file counts as it is on the base branch: a pull request
 that changes it is still planned and applied with the rules of the base
 branch. A file that tfbraid cannot read as a policy stops plan and apply with
@@ -722,7 +733,10 @@ provider.
   symbolic link of the repository is on the way to `-dir`
   (`working-directory` of the action), or if the directory is in a submodule:
   the commit that is checked out decides where these lead. Name the real
-  directory, or clone the repository of the submodule by itself. It also stops if git takes
+  directory, or clone the repository of the submodule by itself. In a work
+  directory that is used again, as on a self-hosted runner, git leaves a
+  submodule of an earlier checkout where it was; tfbraid says so and stops
+  until you remove that directory and check out again. It also stops if git takes
   the directory, or one above it in the checkout, for a repository of its own,
   because it has files such as `HEAD` with `objects` or `refs`: tfbraid uses
   the repository that the checkout belongs to. If you set `GIT_DIR`, set
@@ -786,7 +800,7 @@ provider.
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state. The finding lists the resources at which the engine reported the failure; why it failed is in the log of the run (standard error), never in the report or the comment | read the log, fix the pull request, and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
-| 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the IDs of the objects that it knows, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the ID of each object that it knows, or for a type that no rule of the policy names the command that prints it, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
 | 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine or a provider was killed, the apply was interrupted while something was being created, the engine could not write its state, or its output was not read to its end, while tfbraid itself lived: a change has no known end, or the state may lack something, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
 | 5, `UNSUPPORTED`, "another backend configuration than its base" | the change adds, removes, or changes where the state is kept. Nothing was read or planned; the log says which block | take it out of the pull request; to change the backend, see [Changing the backend](#changing-the-backend) |
@@ -1475,8 +1489,8 @@ things to know:
   older wrote none: the state then settles neither a replacement nor a
   creation of that retry, the resource stays listed, and the release is the
   way on.
-- Where the log has the ID of the new object, the report names it, and the
-  replacement is settled when the state has the object with that ID.
+- Where the log has the ID of the new object, the log of the run says how to
+  see it, and the replacement is settled when the state has the object with that ID.
 
 A transaction that was applied more than once, because an apply failed part
 way or a job died and was recovered, has the events of every apply in its
@@ -2060,7 +2074,7 @@ transaction "01MARBCH3XHK8TW6MNSBE7XFE4"
       w "addr:terraform_data.a", changed "input", "output", reason "diff: update"
       w "addr:terraform_data.bad[\"x\"]", reason "diff: create"
       w "real:opaque", reason "terraform_data.bad[\"x\"] has a provisioner"
-      w "real:terraform/terraform_data/(withheld)", reason "id of terraform_data.a"
+      w "real:terraform/terraform_data/hmac:5f0c2e9a71d4b386", reason "id of terraform_data.a"
   journal: 9 events
     1  2026-12-26T04:57:45.165793159Z  "journal_begun"  id_key="epoch"  id_value="1"
     2  2026-12-26T04:57:45.166638621Z  "approval_checked"  id_key="approval"  id_value="{\"epoch\":1,\"by\":\"auto-approve\", ...}"

@@ -949,8 +949,27 @@ the list under "The checks before v0.2.6".
 
 ## The checks before v0.2.7
 
-26 December 2026. Each fault was shown with a released version before it
-was changed.
+26 December 2026. Each fault was shown before it was changed: those of issues
+42, 90, 116, and 117 with the released v0.2.6 or v0.2.5.
+
+**Which state and which repository** (issue 116). With the released binary of
+v0.2.6 and OpenTofu 1.13.11, on local states, a commit was applied to a state
+of its own choice, or to the right state beside an empty coordinator, in five
+ways: the root module as a link to a new directory, as a link to another root
+module, as a submodule, and as a directory with the files of a git repository,
+with two settings of its work tree. Each apply ended COMMITTED. Two readings of
+the finished code found three more that v0.2.6 has as well: a submodule with
+the files of a repository beside it, a submodule that an earlier checkout left
+in a work directory, and a tag with the name of the base branch. With this
+version each is refused before a state is read, and the shared state has the
+same bytes as before. git 2.43; no version before 2.38 was run, for which a
+test without the option of git stands.
+
+**IDs of objects** (issue 42). A real `random_string`, applied with two pull
+requests in conflict: its value was in the JSON report of v0.2.5. With this
+version it is in no report, comment, log, or output of `tfbraid show` without
+`-object-ids`, and the report and `show` have the same digest. A replacement
+whose state could not be written, and then `recover`: the log has no value.
 
 **A failed creation without an object in the state** (issue 117). With a small
 provider that the test binary serves, killed, stopped, and told to stop in the
@@ -962,6 +981,30 @@ disk, macOS beyond the compiler.
 **Landing** (issue 90). Merge commit, fast-forward, squash, rebase, a squash
 that touches neighbouring lines, a revert, a shallow clone, a deleted branch:
 on git repositories made for the tests, not on GitHub.
+
+## The release v0.2.7
+
+26 December 2026, the tag `v0.2.7` on commit 2d019f8, made by the workflow
+`tag`. Before it: `verify.yml` passed on that commit in every job (run
+51921417913). On the branch one job, OpenTofu 1.13, ran into the ten minutes
+that `go test` gives a package (run 51919403786); no test had failed, and the
+limit is now 25 minutes. The workflow without `publish` changed nothing (run
+51923216672). With `publish` it made the tag and started one release run,
+which passed (runs 51923343610 and 51923367754).
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.2.7` print `tfbraid v0.2.7`; the image tags `0.2.7`, `0.2`,
+and `latest` name one image for linux/amd64 and linux/arm64, and `0.2.6` still
+names the image of v0.2.6; GitHub has an attestation for the archive for Linux
+on amd64 and for the image. The release was made with short notes that name no
+detail of the security fixes; `docs/releases/v0.2.7.md` has the whole ones
+since.
+
+Not checked: what the lines above leave out, as for the releases before; and
+in the checks before v0.2.7, the steps of `actions/checkout` were done with
+git and not on a self-hosted runner, and the last three changes ran with
+Terraform only in `verify.yml`.
 
 ## One-off checks
 
