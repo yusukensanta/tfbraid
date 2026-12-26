@@ -658,3 +658,52 @@ git checkout -q main`)
 		t.Fatalf("the plan did not get as far as the state: %v", err)
 	}
 }
+
+// An init can write a provider into a plugin cache that another engine reads
+// at that time, and then fails or makes that one fail. So nothing runs beside
+// it. The plans run after both.
+func TestNothingRunsBesideInit(t *testing.T) {
+	f := newApplyFixture(t)
+	calls := filepath.Join(t.TempDir(), "calls")
+	noting := filepath.Join(t.TempDir(), "engine")
+	script := "#!/bin/sh\necho \"begin $1\" >> '" + calls + "'\nif [ \"$1\" = init ]; then sleep 0.3; fi\n'" + f.bin + "' \"$@\"\n" +
+		"code=$?\necho \"end $1\" >> '" + calls + "'\nexit $code\n"
+	if err := os.WriteFile(noting, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.branch("other", map[string]string{"new.tf": "resource \"terraform_data\" \"new\" {}\n"})
+	opt := f.options("other").PlanOptions
+	opt.Engine = noting
+	if rep, err := Plan(ctx, opt); err != nil || rep.Result != report.OK {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	log, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, inits, plans := 0, 0, 0
+	for line := range strings.Lines(string(log)) {
+		event, command, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if event == "end" {
+			running--
+			continue
+		}
+		running++
+		switch command {
+		case "init":
+			inits++
+			if running > 1 || plans > 0 {
+				t.Errorf("init ran beside or after another:\n%s", log)
+			}
+		case "plan":
+			plans++
+		default:
+			if running > 1 && inits < 2 {
+				t.Errorf("%s ran beside init:\n%s", command, log)
+			}
+		}
+	}
+	if inits != 2 || plans < 2 {
+		t.Errorf("%d inits, %d plans:\n%s", inits, plans, log)
+	}
+}

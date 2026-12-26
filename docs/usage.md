@@ -939,6 +939,9 @@ provider.
   on a runner that is kept between them is a place that code of an earlier
   job could have written: commit the lock file, against whose hashes the
   engine checks a cached provider, or do not share it.
+  Nor may two jobs use one cache at the same time: Terraform does not promise
+  that this works, and a job then fails with "text file busy" or with checksums
+  that do not match. Within one command, tfbraid sees to it.
 
 ## When something goes wrong
 

@@ -499,10 +499,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		{name: "base", tree: rep.BaseSHA, plan: &in.Base, config: &in.BaseConfig, dir: &base},
 		{name: "head", tree: tree, plan: &in.Head, config: &in.HeadConfig, dir: &head},
 	}
-	// Both sides at once. A configuration that tfbraid cannot work with ends
-	// the command with a finding: refused is true then.
-	each := func(step func(context.Context, *side) error) (refused bool, err error) {
+	// Both sides at once, or in turn. A configuration that tfbraid cannot work
+	// with ends the command with a finding: refused is true then.
+	run := func(limit int, step func(context.Context, *side) error) (refused bool, err error) {
 		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(limit)
 		for _, s := range sides {
 			g.Go(func() error {
 				if err := step(gctx, s); err != nil {
@@ -513,6 +514,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 		return refuse(rep, g.Wait(), logf)
 	}
+	each := func(step func(context.Context, *side) error) (bool, error) { return run(len(sides), step) }
+	inTurn := func(step func(context.Context, *side) error) (bool, error) { return run(1, step) }
 	tofu := shared.Kind == engine.OpenTofu
 	refused, err := each(func(ctx context.Context, s *side) error {
 		s.checkout = filepath.Join(tmp, s.name)
@@ -612,7 +615,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if err != nil {
 		return p, err
 	}
-	refused, err = each(func(ctx context.Context, s *side) error {
+	// One after the other, and both before anything is planned: init can write a
+	// provider into the plugin cache (TF_PLUGIN_CACHE_DIR) that is there, and an
+	// engine that installs or runs the same one at that time fails.
+	refused, err = inTurn(func(ctx context.Context, s *side) error {
 		if s.missing {
 			return nil
 		}
@@ -642,13 +648,18 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return unsupported{file: file, what: pointerRead}
 		}
 		// Before anything of a module runs: init has only fetched.
-		if err := s.converted.configuration(s.checkout, modules(*s.config)...); err != nil {
-			return err
-		}
-		logf("planning %s", s.name)
-		*s.plan, err = planAndShow(ctx, dir, filepath.Join(tmp, s.name+".plan"), engine.PlanOptions{})
-		return explain(strange, err)
+		return s.converted.configuration(s.checkout, modules(*s.config)...)
 	})
+	if !refused && err == nil {
+		refused, err = each(func(ctx context.Context, s *side) (err error) {
+			if s.missing {
+				return nil
+			}
+			logf("planning %s", s.name)
+			*s.plan, err = planAndShow(ctx, *s.dir, filepath.Join(tmp, s.name+".plan"), engine.PlanOptions{})
+			return explain(s.strange, err)
+		})
+	}
 	if errors.As(err, new(strangeProvider)) {
 		held, ok := opt.wholeStateHeld(reg, command)
 		if !ok {
