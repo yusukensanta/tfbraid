@@ -35,7 +35,8 @@ the release v0.1.0 carries much of v0.2.0 to v0.5.0 below as well
 parts were planned, and as the list of what each part still lacks. So a release
 can carry parts of several of them: what is in one is in its notes, such as
 those of [v0.2.0](docs/releases/v0.2.0.md),
-[v0.3.0](docs/releases/v0.3.0.md), and [v0.3.1](docs/releases/v0.3.1.md).
+[v0.3.0](docs/releases/v0.3.0.md), [v0.3.1](docs/releases/v0.3.1.md), and
+[v0.3.2](docs/releases/v0.3.2.md).
 
 Built:
 - [x] Footprints from plan differences and configuration symbols; whole-state
@@ -141,8 +142,11 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       ([#121](https://github.com/yusukensanta/tfbraid/issues/121))
 - [x] The retry of a partial apply does not wait for who waits for it
       ([#129](https://github.com/yusukensanta/tfbraid/pull/129))
-- [ ] A change of alias that writes no instance reaches the state
+- [x] A change of alias is read through the new provider and reaches the state
       ([#126](https://github.com/yusukensanta/tfbraid/issues/126))
+- [ ] Recover keeps the entry of an object that a change of the settings of a
+      provider moves out of sight
+      ([#143](https://github.com/yusukensanta/tfbraid/issues/143))
 - [ ] Moves in the JSON report; a landing with a pending move; the rollback of
       a `moved` block, and of a module call that got `count`
 - [ ] The record of an update that was not begun, where only the list of

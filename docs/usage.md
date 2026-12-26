@@ -2652,7 +2652,7 @@ action builds from source at the pinned commit.
 
 | Input | For | Meaning |
 |---|---|---|
-| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, or `comment` |
+| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `comment`, or `approval` |
 | `working-directory` | all | the root module, default `.` |
 | `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
@@ -2678,11 +2678,20 @@ action builds from source at the pinned commit.
 | `pr` | comment | default: the pull request of the event |
 | `working-directory` | comment | the root module that the report is of, as the job that ran tfbraid had it: each root module has a comment of its own, and this names which one is replaced. Nothing is read there |
 | `github-token` | comment | required: a token with `pull-requests: write` |
+| `environment` | comment about a plan | the environment whose reviewers approve the apply, where a later job of the same run applies. The first paragraph then has the digest and the link to the run |
+| `environment` | approval | required: the environment that the job names, written as in the settings |
+| `head`, `pr` | approval | required: the commit that was planned, by its full ID, and the pull request |
+| `base` | approval | required: the branch that pull requests are applied for, by its bare name, such as `main` |
+| `self-approval` | approval | `true` also takes the approval of who started the plan or opened the pull request; default `false` |
+| `github-token` | approval | required: a token with `actions: read` and `pull-requests: read` |
 | `fail-on-blocked` | all | default: `false` for plan, `true` otherwise |
 
 Outputs: `result`, `exit-code`, `digest`, `commit` (for plan and apply, the
-commit that was planned: with `digest`, what an approval names),
-`transaction`, `report` (path of the JSON), and `comment-file`.
+commit that was planned: with `digest`, what an approval names; for approval,
+the commit that was approved), `transaction`, `report` (path of the JSON),
+`comment-file`, `approvable` (for a comment with `environment`: whether there
+is something to approve), and `approver` (for approval: the login of who
+approved).
 
 **What a job is given.** Code of the pull request runs in every job that
 plans or applies it: its providers, its `external` programs, its modules. It
@@ -2731,6 +2740,41 @@ before approving. A line follows it, and then the file. So the first
 paragraph, up to the line, is what the workflow says; what stands below can
 have been written by the code of the pull request, whatever it looks like,
 a second such paragraph included.
+
+**`command: approval`** is for a job that names an environment with required
+reviewers and applies, in a run on `workflow_run` that answers a plan. It is
+the first step of that job, before anything is checked out or a cloud role is
+taken, and it asks GitHub what was recorded. It succeeds only if all of this
+is certain:
+
+- the run answers a plan of a pull request of this repository, for the commit
+  `head`, and is the first attempt: to try again, plan again;
+- a user approved this run for `environment`, and GitHub has no other kind of
+  entry for that environment. A rejection, an entry that is `pending`, or one of
+  an app refuses the run, also beside a valid approval: plan again, which makes
+  a new run to approve. What was said about another environment does not
+  matter;
+- that user neither started the plan, nor started it again, nor opened the
+  pull request, and none of these three was `github-actions[bot]`, the token
+  of a job, since nobody can tell which person is behind that. Other apps, such
+  as Dependabot, may have started the plan. `self-approval: "true"` switches
+  this off, for a repository where one person works alone;
+- the pull request is among those that GitHub names for the plan, is open, is for the branch `base`, and has `head` as its
+  last commit.
+
+**What the comparison of people is worth.** It stops a mistake, and the plain
+case of someone who approves their own change. It does not hold back a reviewer
+who may also push and wants to get round it: they can push a commit to a pull
+request of someone else, or let another app push for them. Whoever has to be
+held back is not made a reviewer, or is not given write access.
+
+Otherwise, and also if GitHub gives no answer, or one that it cannot read, it
+fails with exit code 1 and gives no output, and the steps after it do not
+run: do not give it `continue-on-error`, and no later step an `if` with
+`always()`. It installs nothing. In a run on another event, such as
+`workflow_dispatch`, it refuses. The workflow that uses it is designed in
+[ADR 0009](adr/0009-approval-on-github.md) and has not run on GitHub yet; the
+examples below do not have it.
 
 `command: export` gives the numbers of [Measuring](#measuring) for the last 28
 days: the JSON as `report`, and the three rates as a table in the summary of the
@@ -2818,20 +2862,44 @@ The settings that carry this, outside of any file of the repository:
   the default branch as the only branch that may deploy to it: the reviewers
   are who approves an apply, and the branch rule is what keeps a workflow
   file of another branch away from the role. One for landing and
-  reconciling, with the same branch rule and without reviewers. Whether your
-  plan of GitHub has required reviewers for a private repository is to be
-  checked.
+  reconciling, with the same branch rule and without reviewers. Make both
+  before the first run, and look at their rules: see below.
 - **The protection of the default branch**: changes only through a reviewed
   pull request, for everyone. The workflow files and the code that the
   second and the fourth row run are whatever that branch has.
+
+**Without these settings nobody is asked.** Two things of GitHub to know, as
+its documentation has them in December 2026:
+
+- *An environment that nobody made is made by GitHub*, when a workflow first
+  names it, and it has no rules. The job starts at once, from any branch, and
+  its token has the subject that the role trusts. So a missing environment, or
+  a name that is written in another way in the workflow, is no error that you
+  would see.
+- *Not every plan of GitHub has every rule.* A public repository has them all.
+  In a private one, the rule for branches needs GitHub Pro, Team, or
+  Enterprise, and required reviewers need Enterprise. On the Free plan a
+  private repository has no environments, and one that was public and becomes
+  private has its rules ignored.
+
+Without required reviewers, whoever may write to the repository may apply:
+they start the workflow, and it runs. The digest still binds what is applied
+to one plan of one commit, but nobody else has said yes to it. If your
+repository cannot have reviewers, treat it that way. Give write access only to
+people who may apply, let the others work from a fork, keep the rule for
+branches where your plan has it, and protect the default branch, so that at
+least the workflow is one that was reviewed. Without the rule for branches,
+the workflow file of any branch reaches the role: then start applies outside
+of GitHub Actions, with credentials that only those people have.
 
 **What decides an apply is the environment and the trust of the role, not a
 comment.** The comment and its first paragraph are sound against the code of
 a change and against pull requests from forks. They are not sound against
 someone who can change workflow files or push branches: such a person can
 post a comment of their own under the same account, with any paragraph.
+Whoever may write to the repository can also edit the comment of the workflow.
 Whoever approves a deployment to the environment looks at the commit and the
-digest that the run was started with, and at the commit itself.
+digest in the summary of the run, and at the commit itself.
 
 ### Plan
 
@@ -3003,12 +3071,42 @@ on:
     inputs:
       pr: { description: Number of the pull request, required: true }
       commit: { description: "Commit that was planned and approved, all 40 digits", required: true }
-      digest: { description: Plan digest that was approved, required: true }
+      digest: { description: "Plan digest that was approved, sha256: and 64 digits", required: true }
 permissions: {}
 # Two applies of one pull request must not overlap. Different pull requests may.
 concurrency: tfbraid-apply-${{ inputs.pr }}
 jobs:
+  # What the reviewer reads before the approval. No environment, no
+  # credentials, and no code of the pull request.
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.pr }}
+          COMMIT: ${{ inputs.commit }}
+          DIGEST: ${{ inputs.digest }}
+          BASE: main
+        run: |
+          refuse() { echo "::error::$1"; exit 1; }
+          [[ $NUMBER =~ ^[1-9][0-9]*$ ]] || refuse "pr is not the number of a pull request"
+          [[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || refuse "commit is not the full ID of a commit"
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || refuse "digest is not the digest of a plan"
+          now=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" \
+            --jq '"\(.state) \(.head.repo.id) \(.head.sha) \(.base.ref)"') || refuse "the pull request cannot be read"
+          [ "$now" = "open $GITHUB_REPOSITORY_ID $COMMIT $BASE" ] ||
+            refuse "the commit is not the last one of an open pull request of this repository for $BASE"
+          {
+            echo "### To be applied, if you approve"
+            echo
+            echo "- Pull request: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$NUMBER, for \`$BASE\`"
+            echo "- Commit: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$COMMIT"
+            echo "- Plan digest: \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
   apply:
+    needs: check
     runs-on: ubuntu-latest
     # Required reviewers, and the default branch as the only one that may
     # deploy. The role of the apply trusts this environment alone.
@@ -3019,11 +3117,8 @@ jobs:
     env:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
-      # A name that can move is no approval: stop before anything is checked
-      # out or initialized. tfbraid refuses it as well, later.
-      - env:
-          COMMIT: ${{ inputs.commit }}
-        run: '[[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]'
+      # The full ID of a commit, as the first job checked: a name that can move
+      # is no approval. tfbraid refuses one as well, later.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, ref: "${{ inputs.commit }}" }
       # ... credentials that may change resources, setup-terraform ...
@@ -3047,7 +3142,7 @@ jobs:
             ${{ steps.apply.outputs.comment-file }}
   comment:
     needs: apply
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.apply.result != 'skipped' }}
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -3077,11 +3172,33 @@ artifact. That such a run can post comments of its own is the limit above,
 and no property of this file.
 
 The reviewers of the environment are the one check that an apply has, so
-they are people who read the commit: the run shows them the pull request,
-the commit, and the digest that it was started with (`run-name`). Turn on
-"Prevent self-review" for the environment: without it, one person who may
-write to the repository and is a reviewer can start an apply and approve it
-alone.
+they are people who read the commit. **Read the summary of the run, not its
+title.** The title (`run-name`) helps to find the run in the list. It is the
+three inputs as they were typed, checked by nobody, so any text can stand in
+it. The summary is written by the job `check`, and only if the three have the
+form of a number, a commit, and a digest, and the commit is the last one of
+that pull request. The digest itself is not checked there: only the plan of the
+apply shows whether it is right. Follow the link to the commit and read it.
+
+`check` helps the reviewer and is not the gate. A run that was started from
+another branch has the file of that branch, with a check of its own or none,
+and what stops it is the environment. Nor is the pull request looked at again
+after `check`. It runs before the wait for the approval, which can take up to
+30 days, and it does not run again when the job `apply` alone is run again. What
+was pushed, closed, or merged since is not noticed: the commit that was
+approved is applied, and the pull request then can have more than that (see
+[a pull request that changed after its apply](#a-pull-request-that-changed-after-its-apply)).
+So look at the pull request before you approve an old run, or start a new one.
+A merged pull request is refused by `check`, so an unfinished apply that is
+continued after the merge is run by hand (see
+[after a failed apply](#after-a-failed-apply)).
+
+Turn on "Prevent self-review" for the environment: without it, one person who
+may write to the repository and is a reviewer can start an apply and approve it
+alone. And see that the environment has reviewers at all: an environment that
+was never made, and a private repository without GitHub Enterprise, have none,
+and then the job starts and nobody was asked
+([whom a workflow can trust](#whom-a-workflow-can-trust)).
 
 The apply job has no token for the action. What it holds is the credentials
 of the apply, which the approved code runs with in any case. The log of that
@@ -3095,9 +3212,9 @@ anyway.
 With `digest`, the action requires `head` in the form of a full ID of a commit
 and fails before it starts tfbraid otherwise; tfbraid refuses the same by
 itself, and asks git whether it is the ID of a commit. A
-commit of a pull request from a fork is not in the repository under its ID
-alone: fetch `refs/pull/<number>/head` first, and still check out and pass
-the commit.
+pull request from a fork is refused by the job `check`: after reading its
+commit, someone who may write pushes that to a branch of the repository and
+opens a pull request of it.
 
 Do not put all applies into one `concurrency` group: that would run them one
 after the other again, which is what tfbraid is there to avoid.

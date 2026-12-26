@@ -24,6 +24,12 @@ fail() {
 token=${INPUT_GITHUB_TOKEN:-}
 unset INPUT_GITHUB_TOKEN
 
+# jq reads a file .jq of the home directory before each program, and what is
+# defined there replaces what the program means by a name. A job before this
+# one can have left such a file where a runner is kept. Below /dev/null there
+# is none.
+jq() { HOME=/dev/null command jq "$@"; }
+
 about=${INPUT_ABOUT:-plan}
 case $about in
   plan | apply | land) ;;
@@ -85,6 +91,17 @@ plain_file() {
   [ -f "$at" ]
 }
 
+# An environment whose reviewers approve the apply of this plan, in a later
+# job of this same run. It is the word of the workflow, and the link that
+# follows from it is made of what the runner says about itself.
+environment=${INPUT_ENVIRONMENT:-}
+if [ -n "$environment" ]; then
+  [ "$about" = plan ] || fail "environment is for a comment about a plan: what was applied or landed needs no approval any more"
+  [[ $environment =~ ^[A-Za-z0-9][A-Za-z0-9\ ._/-]{0,200}$ ]] || fail "environment must be the name of the environment whose reviewers approve the apply"
+  [[ ${GITHUB_SERVER_URL:-} =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] && [[ ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ ]] ||
+    fail "with environment, the comment links to this run, and GITHUB_SERVER_URL or GITHUB_RUN_ID does not name it"
+fi
+
 report=${INPUT_REPORT_FILE:-}
 markdown=${INPUT_COMMENT_FILE:-}
 plain_file "$report" ||
@@ -142,6 +159,10 @@ if [ -z "$reported" ]; then
   digest=""
   commit=""
 fi
+# What the reviewers of the environment can say yes to: a digest of the commit
+# of the workflow, of a plan that an apply can carry out, now or after a wait.
+approvable=false
+if [ -n "$environment" ] && [ -n "$digest" ] && [[ $result =~ ^(ok|blocked)$ ]]; then approvable=true; fi
 # The report that later steps get is the one that was checked: what jq read,
 # written out again by this job. A file with a key twice reads differently in
 # a reader that takes the first, and that reader must not see another commit
@@ -157,6 +178,7 @@ rm -f "$checked"
   echo "transaction=$transaction"
   echo "report=$checked"
   echo "comment-file=$markdown"
+  echo "approvable=$approvable"
 } >>"$GITHUB_OUTPUT"
 
 # The first paragraph, which is this script's own. It has no square bracket,
@@ -168,6 +190,13 @@ else
   banner="**tfbraid $about, run for commit \`$head\`.** The report below names no commit: tfbraid ended before it had one."
 fi
 banner="$banner The workflow wrote this paragraph and took the commit from its own event or input. Everything below the line comes from a job that ran the code of that commit, and is only as true as that code lets it be. Before you approve, read the commit itself, above all anything that runs when planning: an \`external\` data source, a provider, a module."
+# The digest is the one that the apply of this run is given. A digest further
+# down is text of the file, and can be another one.
+if [ "$approvable" = true ]; then
+  banner="$banner **To approve,** open $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and approve the environment \`$environment\`. That applies this commit with the plan digest \`$digest\`, whatever digest stands below, and nothing else."
+elif [ -n "$environment" ]; then
+  banner="$banner There is nothing to approve in this run."
+fi
 
 # One comment for each command and directory, replaced by every run: the
 # marker of run.sh, so that either way of commenting finds the other's, if
