@@ -3,6 +3,7 @@ package discover
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"os"
 	"path"
@@ -13,6 +14,8 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+
+	"github.com/yusukensanta/tfbraid/internal/regular"
 )
 
 // This file is about the settings of a provider: where a provider looks for
@@ -294,14 +297,16 @@ func (r *settingsReader) read(name string) ([]byte, error) {
 		return nil, err
 	}
 	defer root.Close()
-	info, err := root.Stat(filepath.FromSlash(name))
+	f, err := regular.Followed(root, name)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxSettingsFile {
-		return nil, errors.New("not a regular file of a size that is read")
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxSettingsFile+1))
+	if err == nil && len(data) > maxSettingsFile {
+		return nil, errors.New("not a file of a size that is read")
 	}
-	return root.ReadFile(filepath.FromSlash(name))
+	return data, err
 }
 
 func (r *settingsReader) ref(path string, ref Ref) {

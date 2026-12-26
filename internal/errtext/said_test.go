@@ -207,7 +207,7 @@ var said = []group{
 		`internal/engine.checkArgs: option`,
 		`internal/engine.planValues: name`,
 		`internal/engine.planValues: planArgs`,
-		`internal/engine.Open: found`,
+		`internal/engine.OpenIsolated: found`,
 		`internal/tx.lossOf: a`,
 		`internal/tx.refusedLoss: a`,
 		`internal/tx.readKept: file`,

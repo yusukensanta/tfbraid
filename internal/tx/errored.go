@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/regular"
 	"github.com/yusukensanta/tfbraid/internal/state"
 )
 
@@ -64,7 +65,7 @@ type engineState struct {
 // stands for its state is then the state file, or, if that cannot be read,
 // the private state from before the apply.
 func (p *prepared) leftState(applyErr error) (engineState, error) {
-	ours, err := os.ReadFile(p.headState)
+	ours, err := readState(p.head.Path, p.headState)
 	if errors.Is(err, fs.ErrNotExist) {
 		err = nil
 	}
@@ -96,15 +97,8 @@ func readErrored(root string) (data []byte, there bool) {
 		return nil, false
 	}
 	defer dir.Close()
-	info, err := dir.Lstat(erroredFile)
-	if err != nil {
-		return nil, !errors.Is(err, fs.ErrNotExist)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, true
-	}
-	data, _ = dir.ReadFile(erroredFile)
-	return data, true
+	data, err = regular.Read(dir, erroredFile)
+	return data, !errors.Is(err, fs.ErrNotExist)
 }
 
 // wholeState reports whether data is a state that can be read to its end and

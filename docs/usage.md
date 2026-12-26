@@ -939,6 +939,9 @@ provider.
   on a runner that is kept between them is a place that code of an earlier
   job could have written: commit the lock file, against whose hashes the
   engine checks a cached provider, or do not share it.
+  Nor may two jobs use one cache at the same time: Terraform does not promise
+  that this works, and a job then fails with "text file busy" or with checksums
+  that do not match. Within one command, tfbraid sees to it.
 
 ## When something goes wrong
 
@@ -2700,6 +2703,95 @@ The source of a module in the log of an apply is printed without its user
 and without its query but for `ref`, and the journal has only a digest of
 it.
 
+## Running the engine apart
+
+A plan runs code of the change: its providers and its `external` programs. By
+default that code runs as you do, and can read and change what you can: the
+other processes of the job, its files, and its variables. On Linux,
+`tfbraid plan -isolate` keeps it away from them:
+
+```bash
+tfbraid plan -base origin/main -isolate
+```
+
+It is off by default, new, and for `plan` only. That is a decision: a provisioner
+that misses a file in a plan costs a second run, but in an apply it leaves the
+change half done, and the code of an apply has credentials that can write in any
+case.
+
+For an apply, what protects you is what its job holds and whose code it runs:
+
+- apply only commits that someone read and approved, through an environment with
+  required reviewers ([Apply](#apply));
+- let it be a job of its own, on a runner that no plan used
+  ([whom a workflow can trust](#whom-a-workflow-can-trust));
+- give it credentials that end soon after the job, from a role that trusts that
+  environment alone, and no other secret or token
+  ([GitHub Actions](#github-actions), "What a job is given").
+
+**What it does.** The code of the change cannot see the processes of the job or
+their variables, its files, the checkout, the coordinator's file, or the report;
+it cannot write to `$GITHUB_ENV`, to a directory on `PATH`, or, while it plans,
+to the plugin cache; it cannot gain privileges; and nothing of it is left running
+when the engine has ended. If tfbraid itself is killed, the engine goes on until it
+ends, as without the option.
+
+**What it does not do.**
+
+- **It does not make the plan true.** Code of the change can still falsify what
+  the report says about it. Read the commit before you approve it, as without
+  the option.
+- **It does not protect what the engine needs**: the state of the root module and
+  the credentials of the cloud. Give a plan a role that can only read. If that
+  role reads the coordinator too, so can the code.
+- **It does not cut the network.** The code can reach whatever the job can,
+  a metadata service with credentials of the machine included, and can send
+  away what it reads.
+- **It is about tfbraid's own engines.** What the job runs beside tfbraid is as
+  it was, `terraform init` included.
+
+**What the engine is given.** Of the variables: `PATH`, `HOME`, those for
+language, proxies, and certificates, and all that begin with `TF_`, `AWS_`,
+`GOOGLE_`, `GCLOUD_`, `CLOUDSDK_`, `ARM_`, or `AZURE_`. The log names the ones
+that are left out. If a provider needs one, name it: `-isolate-env GITHUB_TOKEN`.
+Then the code of the change has it as well.
+
+Of the files: `/usr`, certificates, the engine, and the plugin cache if
+`TF_PLUGIN_CACHE_DIR` names it. The home directory is empty. Name what a provider
+needs beside that, by its absolute path, and the engine can read it:
+
+```bash
+tfbraid plan -base origin/main -isolate \
+  -isolate-file "$AWS_WEB_IDENTITY_TOKEN_FILE" -isolate-file /opt/hostedtoolcache/Python
+```
+
+A variable whose file the engine cannot see is a warning in the log. These need
+to be named most often: a file of credentials; `~/.netrc` or `~/.gitconfig` for
+private modules, which init fetches; a local mirror of providers; and a program
+outside of `/usr` that an `external` data source runs. If the engine is
+installed by a version manager, name the engine itself with `-engine`.
+
+**What it needs.** Linux 5.12 or newer that lets you make user namespaces. If
+it does not, tfbraid ends with an error (exit code 1) before it runs anything:
+it never goes on without isolation. Many containers do not allow it. Ubuntu 24.04
+does not by default, and by the reports of others neither do GitHub's runners
+with it; it was not tried there. This line of a workflow allows it:
+
+```yaml
+- run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+```
+
+It opens something: from then on every program on that machine can make user
+namespaces, and with them reach parts of the kernel that are otherwise for root,
+where there have been bugs. On a runner of GitHub, which is new for every job
+and where the job can become root anyway, that changes little. On a machine that you
+keep, weigh it, or give tfbraid alone a profile of AppArmor. The action never
+runs this line by itself.
+
+Run tfbraid as an ordinary user. As root it works, and the log says that an
+ordinary user is safer: what the engine can see of the system it then reads as
+root.
+
 ## GitHub Actions
 
 The action in this repository installs tfbraid, runs one command, and gives
@@ -2802,7 +2894,10 @@ is something to approve), and `approver` (for approval: the login of who
 approved).
 
 **What a job is given.** Code of the pull request runs in every job that
-plans or applies it: its providers, its `external` programs, its modules. It
+plans or applies it: its providers, its `external` programs, its modules, and
+with OpenTofu the program of an `encryption` block with an `external` key
+provider, which `tofu init` in a checkout already starts (tfbraid refuses such
+a block, but the `init` before it is a step of your own). It
 runs as the user of the job, so it can read what the processes of the job
 were started with, write to `$GITHUB_ENV` and `$GITHUB_PATH`, and leave a
 process behind for a later step. Whatever such a job holds, that code can

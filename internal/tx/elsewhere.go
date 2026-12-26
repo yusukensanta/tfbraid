@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
@@ -297,7 +295,7 @@ func (l *lookBack) alive(ctx context.Context, e *earlierSide, addresses []string
 	if err := e.dir.Refresh(ctx, entries); err != nil {
 		return nil, err
 	}
-	old, err := os.ReadFile(statePath(filepath.Join(e.at, l.from.rootDir), cmpOr(l.from.workspace, "default")))
+	old, err := readState(e.dir.Path, statePath(e.dir.Path, cmpOr(l.from.workspace, "default")))
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +322,7 @@ func (w *reconcileWorkspace) readAgain(ctx context.Context, root, workspace stri
 	err := w.private.Refresh(ctx, w.bothAddresses(addresses))
 	var read []byte
 	if err == nil {
-		read, err = os.ReadFile(w.stateFile)
+		read, err = readState(w.private.Path, w.stateFile)
 	}
 	return read, errors.Join(err, replaceState(root, workspace, w.snapshot))
 }

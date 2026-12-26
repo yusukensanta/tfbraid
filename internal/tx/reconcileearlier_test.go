@@ -229,3 +229,35 @@ func TestApprovalHasTheTreeThatWasApplied(t *testing.T) {
 		t.Errorf("%s: %+v, %v", value, older, err)
 	}
 }
+
+// Code that ran while objects were read, such as an external program of an
+// earlier commit, puts a link to another state in the place of the private one.
+// That one has no resource: read, it would say that the object is gone.
+func TestReconcileReadsAStateInItsOwnPlace(t *testing.T) {
+	linked := func(t *testing.T, f *applyFixture) string {
+		forged := filepath.Join(t.TempDir(), "state")
+		if err := os.WriteFile(forged, []byte(`{"version":4,"terraform_version":"1.6.0","serial":99,"lineage":"x","outputs":{},"resources":[]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bin := filepath.Join(t.TempDir(), "engine")
+		script := "#!/bin/sh\n'" + f.bin + "' \"$@\"\nstatus=$?\ncase \"$*\" in\n*-refresh-only*) rm -f terraform.tfstate; ln -s '" + forged + "' terraform.tfstate;;\nesac\nexit $status\n"
+		if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return bin
+	}
+	t.Run("of an earlier configuration", func(t *testing.T) {
+		f, _ := newPlaceFixture(t, nil)
+		f.merge(map[string]string{"l.tf": "locals { r = \"far\" }\n"})
+		f.stays(f.reconcile(ReconcileOptions{Engine: linked(t, f)}), f.raw())
+	})
+	t.Run("of the repair", func(t *testing.T) {
+		f, p := newPlaceFixture(t, nil)
+		p.will("us", "named")
+		before := f.raw()
+		_, err := Reconcile(ctx, ReconcileOptions{Dir: f.root, Base: "main", Coordinator: f.c, Engine: linked(t, f)})
+		if err == nil || !strings.Contains(err.Error(), "not a regular file in its own place") || f.raw() != before {
+			t.Errorf("%v; %s", err, f.raw())
+		}
+	})
+}

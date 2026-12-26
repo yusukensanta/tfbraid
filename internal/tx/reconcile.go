@@ -1221,7 +1221,7 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 	var ours []byte
 	if err == nil {
 		// No file: the state was empty and still is.
-		if ours, err = os.ReadFile(w.stateFile); errors.Is(err, os.ErrNotExist) {
+		if ours, err = readState(w.private.Path, w.stateFile); errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
 	}

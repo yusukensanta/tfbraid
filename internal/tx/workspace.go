@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -16,6 +15,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/regular"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
@@ -247,14 +247,9 @@ func ownBackend(dir *os.Root) error {
 		return fmt.Errorf("the private workspace is not on the local backend that tfbraid gave it: %s. "+
 			"Nothing was planned or applied. Something in the configuration or in the environment chooses another backend", why)
 	}
-	f, err := dir.Open(record)
+	data, err := regular.Read(dir, record)
 	if err != nil {
 		return refuse("init left no record of the backend (" + record + ")")
-	}
-	defer f.Close()
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return err
 	}
 	var got struct {
 		Backend *struct {

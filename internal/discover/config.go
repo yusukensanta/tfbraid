@@ -21,6 +21,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/regular"
 )
 
 // Ref is a reference in an expression, such as local.tags or aws_vpc.main.id.
@@ -114,12 +115,25 @@ type Config map[string]*Module
 // repoRoot stands for the repository while file paths are evaluated.
 const repoRoot = "/tfbraid-repository"
 
-// Load reads the modules of an initialized root module. repo is the directory
-// of the repository and root the root module directory within it. tofu selects
-// the file name rules of OpenTofu.
+const manifestFile = ".terraform/modules/modules.json"
+
+// Load reads the modules of an initialized root module in a private
+// workspace. repo is the directory of the repository and root the root module
+// directory within it. tofu selects the file name rules of OpenTofu.
 func Load(repo, root string, tofu bool) (Config, error) {
+	data, err := regular.ReadBelow(filepath.Join(repo, root), manifestFile)
+	return load(repo, root, tofu, data, err)
+}
+
+// LoadWorkTree is Load for the directory of the user, who may keep .terraform
+// elsewhere, behind a link.
+func LoadWorkTree(repo, root string, tofu bool) (Config, error) {
+	data, err := regular.ReadPath(filepath.Join(repo, root, filepath.FromSlash(manifestFile)))
+	return load(repo, root, tofu, data, err)
+}
+
+func load(repo, root string, tofu bool, data []byte, err error) (Config, error) {
 	var manifest struct{ Modules []struct{ Key, Dir string } }
-	data, err := os.ReadFile(filepath.Join(repo, root, ".terraform", "modules", "modules.json"))
 	switch {
 	case errors.Is(err, os.ErrNotExist): // no module calls
 		manifest.Modules = append(manifest.Modules, struct{ Key, Dir string }{"", "."})
@@ -205,7 +219,7 @@ func unsupportedInJSON(abs string, tofu bool) (string, error) {
 		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		src, err := os.ReadFile(filepath.Join(abs, name))
+		src, err := regular.ReadPath(filepath.Join(abs, name))
 		if err != nil {
 			return "", err
 		}
@@ -251,7 +265,7 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 		if strings.HasSuffix(name, ".json") {
 			m.JSON = true
 		}
-		src, err := os.ReadFile(filepath.Join(abs, name))
+		src, err := regular.ReadPath(filepath.Join(abs, name))
 		if err != nil {
 			return nil, err
 		}
@@ -369,7 +383,7 @@ func StateOverride(dir string) (file, block string, err error) {
 			continue
 		}
 		// Through a link, as the engines read it.
-		src, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		src, err := regular.ReadPath(filepath.Join(dir, e.Name()))
 		if err != nil {
 			return "", "", err
 		}

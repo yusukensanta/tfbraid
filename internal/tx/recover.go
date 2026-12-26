@@ -1024,7 +1024,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	}
 	stateFile := statePath(root, workspace)
 	ours := func() []byte {
-		data, _ := os.ReadFile(stateFile)
+		data, _ := readState(root, stateFile)
 		return data
 	}
 
