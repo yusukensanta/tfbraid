@@ -209,7 +209,7 @@ func TestPlanWithSubmodule(t *testing.T) {
 	module := gitRepo(t, `
 echo 'resource "terraform_data" "r" { input = "s1" }' > main.tf; git add -A; git commit -q -m s1
 echo 'resource "terraform_data" "r" { input = "s2" }' > main.tf; git commit -q -a -m s2`)
-	f := newFixture(t, ".", "", map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d0" }`})
+	f := newFixture(t, ".", "", withNamedTypes(map[string]string{"d.tf": `resource "terraform_data" "d" { input = "d0" }`}))
 	gitScript(t, f.repo, `
 g submodule -q add `+module+` modules/sub; git -C modules/sub checkout -q HEAD~1
 echo 'module "m" { source = "./modules/sub" }' > main.tf; git add -A; git commit -q -m module

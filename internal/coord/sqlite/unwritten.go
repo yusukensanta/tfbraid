@@ -74,6 +74,14 @@ func (u *unwritten) Events(ctx context.Context, txID string) ([]coord.Event, err
 	return c.Events(ctx, txID)
 }
 
+func (u *unwritten) Journal(ctx context.Context, txID string) ([]coord.Numbered, error) {
+	c, err := u.now(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.Journal(ctx, txID)
+}
+
 func (u *unwritten) Writes(ctx context.Context, txID string) ([]coord.Write, error) {
 	c, err := u.now(ctx)
 	if err != nil {

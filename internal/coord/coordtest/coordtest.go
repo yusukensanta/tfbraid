@@ -293,6 +293,30 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		if err := a.AppendEvent(ctx, "missing", want[0]); err == nil {
 			t.Error("an event of an unknown transaction was accepted")
 		}
+		// The same events with their numbers, which grow. Another journal
+		// has numbers of its own, and one that is not there is empty.
+		numbered, err := b.Journal(ctx, "A")
+		check(t, err)
+		if len(numbered) != len(want) {
+			t.Fatalf("the journal has %d events, want %d: %+v", len(numbered), len(want), numbered)
+		}
+		for i, e := range numbered {
+			if !reflect.DeepEqual(e.Event, want[i]) || e.N < 1 || i > 0 && e.N <= numbered[i-1].N {
+				t.Errorf("event %d of the journal is %+v, after number %d", i, e, numbered[max(i, 1)-1].N)
+			}
+		}
+		if other, err := b.Journal(ctx, "B"); err != nil || len(other) != 1 || other[0].N != numbered[0].N || other[0].Address != "t.b" {
+			t.Errorf("the journal of B: %+v, %v", other, err)
+		}
+		for _, id := range []string{"missing", "A/events", "no such"} {
+			if none, err := b.Journal(ctx, id); err != nil || len(none) != 0 {
+				t.Errorf("the journal of %q: %+v, %v", id, none, err)
+			}
+			// Nothing was written under it either, whatever a person typed.
+			if none, err := b.Writes(ctx, id); err != nil || len(none) != 0 {
+				t.Errorf("the writes of %q: %+v, %v", id, none, err)
+			}
+		}
 	})
 
 	t.Run("writes", func(t *testing.T) {
@@ -685,6 +709,43 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 			if reg, _, err := a.Load(ctx); err != nil || len(reg.Txs) != 2 || reg.ForgottenBase.SHA != "commit-of-B" {
 				t.Fatalf("not pruned: %+v, %+v, %v", reg.Txs, reg.ForgottenBase, err)
 			}
+		}
+	})
+
+	// A retry can be asked for by someone else, of another pull request. The
+	// history has who asked last, as the registry does (DESIGN.md 13.6).
+	t.Run("a retry by another actor", func(t *testing.T) {
+		open := newStore(t)
+		a, b := open(), open()
+		reserve(t, a, Tx("A", "t.a"))
+		advance := func(to registry.Status, epoch int64) {
+			_, err := coord.Update(ctx, a, func(reg registry.Registry) (registry.Registry, error) {
+				return registry.Advance(reg, "A", epoch, to, t0, registry.DefaultOptions())
+			})
+			check(t, err)
+		}
+		advance(registry.Applying, 1)
+		advance(registry.Partial, 1)
+		again := Tx("A", "t.a")
+		again.Actor, again.PRRef, again.Continues = registry.Actor{Kind: "human", Name: "other"}, "o/r#2", 1
+		reserve(t, a, again)
+		advance(registry.Applying, 2)
+		advance(registry.Applied, 2)
+		advance(registry.Committed, 2)
+		advance(registry.Landed, 2)
+		got, err := b.Transaction(ctx, "A")
+		check(t, err)
+		if got.Actor != again.Actor || got.PRRef != again.PRRef {
+			t.Errorf("while the registry has it: %+v of %q", got.Actor, got.PRRef)
+		}
+		_, err = coord.Update(ctx, a, func(reg registry.Registry) (registry.Registry, error) {
+			return registry.Prune(reg, t0.Add(48*time.Hour), registry.DefaultOptions()), nil
+		})
+		check(t, err)
+		got, err = b.Transaction(ctx, "A")
+		check(t, err)
+		if got.Actor != again.Actor || got.PRRef != again.PRRef {
+			t.Errorf("after the registry forgot it: %+v of %q", got.Actor, got.PRRef)
 		}
 	})
 

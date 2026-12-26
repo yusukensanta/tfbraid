@@ -26,7 +26,7 @@ func TestRefusedByItsOwnTransaction(t *testing.T) {
 		return d
 	}
 
-	got := opt.refusedBy(committed(refused(t, mine, own)), writing(queue, topic))
+	got := opt.refusedBy(committed(refused(t, mine, own)), writing(queue, topic), builtinShown(t))
 	if len(got) != 1 || len(got[0].NextActions) != 1 || got[0].NextActions[0].Action != "ask_human" {
 		t.Fatalf("%+v", got)
 	}
@@ -35,7 +35,7 @@ func TestRefusedByItsOwnTransaction(t *testing.T) {
 			t.Errorf("the message lacks %q: %s", text, got[0].Message)
 		}
 	}
-	got = opt.refusedBy(committed(refused(t, mine, own, other)), writing(queue, topic))
+	got = opt.refusedBy(committed(refused(t, mine, own, other)), writing(queue, topic), builtinShown(t))
 	if len(got) != 1 || got[0].NextActions[0].Action != "ask_human" || !slices.ContainsFunc(got[0].NextActions, func(a report.Action) bool {
 		return a.Action == "wait" && slices.Equal(a.AfterTx, []string{"OTHER"})
 	}) {
@@ -43,7 +43,7 @@ func TestRefusedByItsOwnTransaction(t *testing.T) {
 	}
 	// Another pull request, and one that still runs, are waited for.
 	for name, d := range map[string]registry.Decision{"another": committed(refused(t, mine, other)), "running": refused(t, mine, own)} {
-		got = opt.refusedBy(d, writing(queue, topic))
+		got = opt.refusedBy(d, writing(queue, topic), builtinShown(t))
 		if len(got) != 1 || strings.Contains(got[0].Message, "this pull request:") || got[0].NextActions[len(got[0].NextActions)-1].Action != "wait" {
 			t.Errorf("%s: %+v", name, got)
 		}

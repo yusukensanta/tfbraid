@@ -376,7 +376,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		if err != nil || !now().Before(deadline) {
 			m.unqueued()
 			rep.Result, rep.Transaction.Status = report.Blocked, apply.gaveUp(tx.ID, reserved)
-			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes, p.shown)...)
 			return rep, false, err
 		}
 	}
@@ -387,7 +387,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			return rep, true, nil
 		}
 		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes)...)
+		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes, p.shown)...)
 		return rep, false, nil
 	}
 
