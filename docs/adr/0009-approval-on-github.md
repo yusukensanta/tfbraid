@@ -1,8 +1,11 @@
 # ADR 0009: Approve a plan through an environment with required reviewers
 
-Status: proposed
+Status: accepted
 
-Nothing here is built. A number in brackets is a source at the end, which was
+Built: `command: approval` of the action, and the digest and the link to the run
+in the first paragraph of `command: comment`, both tested with a stand-in for
+`gh`. Not built: the workflow, its trial in this repository, and the example in
+docs/usage.md. Nothing of it has run on GitHub. A number in brackets is a source at the end, which was
 read. "Reasoned" marks what follows from those and was not tried. "Tried" was
 run on a machine, not on GitHub.
 
@@ -29,7 +32,8 @@ digest check of tfbraid has the last word; the head is a full commit ID.
 
 - **Environments.** A job that names an environment does not start before the
   rules of the environment pass [7]. Required reviewers are up to six users or
-  teams with at least read access, and one of them is enough. Self-review can
+  teams with at least read access, and one of them is enough. The API that sets
+  them knows the types `User` and `Team` and no app [22]. Self-review can
   be prevented: who initiated the deployment cannot approve it. Administrators
   can bypass the rules unless that is switched off [7]. A job waits up to 30
   days [8]. The rule for branches is compared with `GITHUB_REF` [7], so an
@@ -45,7 +49,10 @@ digest check of tfbraid has the last word; the head is a full commit ID.
   on the same page [12]. So a job that waits shows no plan itself, but a job
   before it can.
 - **Who approved** can be read afterwards: `GET .../actions/runs/{run_id}/approvals`
-  gives state, user, and environment, with `actions: read` [13].
+  gives state, user, and environment, with `actions: read` [13]. The state is
+  `approved`, `rejected`, or `pending`. An entry has no time, and no order is
+  promised, so of two entries nobody can say which is the later one. No paging
+  is described.
 - **Comments.** Anyone with write access can edit the comment of another person
   on a pull request [14]. A summary cannot be changed after its step [12].
 - **Who somebody is.** `author_association` says how an author is associated
@@ -79,7 +86,7 @@ digest check of tfbraid has the last word; the head is a full commit ID.
 | Push after the approval | commit and digest are in the comment: the old plan or none | the review has a `commit_id` to compare | the run holds the old commit and digest: that plan or none |
 | Stolen or edited comment | a stolen account approves. An edit does nothing if only `created` starts the job | the same; `edited` and `dismissed` are events, too | no comment decides anything. A stolen account of a reviewer approves |
 | Forks | can comment, and are refused by the script | can review, and are refused by the script | the run names no pull request, so nothing is offered |
-| Own change | the script can compare the author of the pull request, not everyone who pushed | GitHub is known to refuse the approval of the author (not found in what was read), not of others who pushed | "Prevent self-review" compares who initiated the run |
+| Own change | the script can compare the author of the pull request, not everyone who pushed | GitHub is known to refuse the approval of the author (not found in what was read), not of others who pushed | "Prevent self-review" compares who initiated the run; our check compares who started the plan and who opened the pull request |
 | Set up | the script and its list of approvers; an environment for `main` alone, for the role | the same, and a second workflow: the first runs the file of the pull request, at a ref that the environment refuses | the environment and its reviewers |
 | Private repository | needs Pro or Team | needs Pro or Team | **needs Enterprise** |
 | The person | copies a line into a comment | approves; the same click also counts for the merge | opens the link in the plan comment, reads, clicks "Approve and deploy" |
@@ -122,21 +129,36 @@ certain:
 1. The event is `workflow_run`, and this is the first attempt of the run. A
    retry is a new plan and a new approval.
 2. GitHub has a recorded approval of this run for this environment, by a user.
-   No record, a rejection, or an answer that cannot be read is a refusal.
-3. The pull request is open, is of this repository, and goes to the branch that
+   No record, any rejection, an entry of a bot, or an answer that cannot be read
+   is a refusal. GitHub is not known to let an app be a reviewer, so an entry of
+   one is not understood, and what is not understood refuses.
+3. The approver is not the actor or the triggering actor of the run of the plan,
+   and not the author of the pull request. This does not depend on whom
+   "Prevent self-review" takes for the initiator. Accounts are compared by ID,
+   since a login can be changed. If GitHub does not name one of the three, it is
+   a refusal. `self-approval: "true"` allows it, for a team of one.
+4. The pull request is open, is of this repository, and goes to the branch that
    the workflow names as its base. A pull request to another branch would bring
    its own `.tfbraid/` as the base.
-4. Its last commit is the approved one.
+5. Its last commit is the approved one.
 
-It gives the name of the approver, which becomes the actor of the transaction.
-Without this the actor would be who pushed.
+It asks for the pull request last, since its head is what can move. It fails
+closed: whatever ends the script before the last line ends it with exit code 1
+and without outputs, and the apply takes its commit from those. Nothing that
+GitHub answers is printed, but the login of the approver after its form was
+checked. That login becomes the actor of the transaction, which otherwise would
+be whoever the run is counted to.
 
-**After a push** the old run still waits. Approved, it is refused by check 4,
+**The limit of check 3:** it knows who started the plan and who opened the pull
+request. Somebody else who pushed a commit to the branch and is a reviewer can
+approve, and so can a person whose commits a bot pushed for them.
+
+**After a push** the old run still waits. Approved, it is refused by check 5,
 with a text that says to approve the new one; the new plan has a run of its own.
-A push after check 4 changes nothing: the job has the commit by its ID. If the
+A push after check 5 changes nothing: the job has the commit by its ID. If the
 state changed so that the commit plans to something else, tfbraid answers
 `PLAN_CHANGED`. In no case is a plan applied that nobody approved. The issue
-expects `PLAN_CHANGED` after a push; the refusal of check 4 comes earlier,
+expects `PLAN_CHANGED` after a push; the refusal of check 5 comes earlier,
 before any code of the change has run with the credentials of the apply.
 
 **What the reviewer does**
@@ -156,7 +178,7 @@ before any code of the change has run with the credentials of the apply.
 |---|---|---|
 | Anyone with a fork | open a pull request, comment, review | get a run to approve: the event names no pull request, and the checkout refuses |
 | Someone who can push a branch | rewrite the plan workflow, upload any text and digest, edit or imitate comments, cause waiting runs | start an apply. A workflow of their branch is refused by the environment; a false digest ends in `PLAN_CHANGED`; a true digest under a false text needs a reviewer who does not read the commit |
-| A reviewer, or a stolen account of one | approve what others pushed | with "Prevent self-review", approve a run that they initiated |
+| A reviewer, or a stolen account of one | approve what others pushed, or a pull request of another person to which they pushed a commit, if someone else started the plan | approve a plan that they started, or a pull request that they opened, unless the workflow has `self-approval` |
 | The approved commit | everything that the role of the apply may do | nothing holds it back: that is what approving means |
 | Someone who can change the default branch or the settings | everything | nothing here; protect both |
 
@@ -164,8 +186,8 @@ before any code of the change has run with the credentials of the apply.
 
 - **tfbraid, the binary:** nothing. `-digest` and `-head` are enough.
 - **The action:** `command: approval`, with outputs `approver` and `commit`; and
-  in `command: comment`, the digest and the link to the run in the first
-  paragraph, when the workflow says that the run can be approved. Both are
+  in `command: comment`, with the input `environment`, the digest and the link to
+  the run in the first paragraph, and the output `approvable`. Both are
   shell with a stand-in for `gh` in their Go tests, like `comment.sh`. In the
   action and not in the example, because a script that everyone copies is
   neither tested nor repaired by an update.
@@ -205,8 +227,8 @@ is merged before it can be tried.
 The owner makes the environment `approval-trial`: themselves as reviewer, `main`
 as the only branch, bypass off. The trial then shows an approval, a rejection, a
 push while a run waits, a forged digest, a workflow of another branch that names
-the environment, and a repeated run. With "Prevent self-review" on, one person
-is enough to see the refusal, and two are needed to see an approval.
+the environment, and a repeated run. One person is enough for all of it: with
+`self-approval` they see an approval, and without it the refusal of check 3.
 
 ## Consequences
 
@@ -217,7 +239,11 @@ is enough to see the refusal, and two are needed to see an approval.
   it names commit and digest, only `created` starts it, the approvers are a
   list on the default branch, and the environment admits `main` alone. It would
   be a second source for the same `command: approval`. It puts the decision who
-  may approve into a script of ours, so it is a decision of its own.
+  may approve into a script of ours, so it follows as an issue of its own. Until
+  then such a repository starts its applies by hand, and the refusal says so.
+- `command: approval` does not serve the workflow that a person starts by hand.
+  Check 1 would have to admit an event on which nothing says which plan the run
+  answers, so who started that plan could not be compared.
 - Every push to a pull request that is no draft makes a run that waits, up to 30
   days. Old ones do no harm and stay in the list.
 - A failed or blocked apply needs a new plan and a new approval.
@@ -234,8 +260,9 @@ the merge needs the token of a GitHub App.
 ## Not checked
 
 - Whom "Prevent self-review" takes for the initiator of a run on `workflow_run`.
-  Expected: who pushed. If it is someone else, `command: approval` has to
-  compare the approver with the actor of the run of the plan.
+  Check 3 compares by itself, so nothing depends on it.
+- Whether a reviewer who only comments leaves an entry with the state `pending`.
+  Such an entry refuses the run, also beside an approval.
 - What the list of approvals has after a bypass by an administrator, and in a
   repeated run. The checks refuse without a record, and refuse a second attempt.
 - That GitHub names no pull request in `workflow_run` for a fork. docs/usage.md
@@ -273,3 +300,4 @@ commit 4810584 of 23 December 2026. Paths are below `content/`.
     and `actions/ql/lib/codeql/actions/security/ControlChecks.qll`
 20. `data/reusables/actions/actions-group-concurrency.md` (from the top)
 21. REST API, "Merge a pull request"
+22. REST API, "Create or update an environment", the parameter `reviewers`
