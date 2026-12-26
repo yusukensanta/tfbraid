@@ -114,7 +114,7 @@ func aLog(t *testing.T, c coord.Coordinator) {
 	t.Helper()
 	reserve(t, c, change(applied, "acme/infra#12", `aws_instance.web["a"]`), t0)
 	approval := `{"epoch":1,"by":"digest","base":"` + strings.Repeat("b", 40) + `","head":"` + strings.Repeat("a", 40) + `","tree":"` +
-		strings.Repeat("e", 40) + `","plan_digest":"sha256:` + strings.Repeat("d", 64) + `","fetched":"` + digest("f") + `"}`
+		strings.Repeat("e", 40) + `","plan_digest":"sha256:` + strings.Repeat("d", 64) + `","fetched":"` + digest("f") + `","inputs":["terraform.tfvars"]}`
 	for i, e := range []coord.Event{
 		{Type: "journal_begun", IDKey: "epoch", IDValue: "1"},
 		{Type: "approval_checked", IDKey: "approval", IDValue: approval},
@@ -228,7 +228,7 @@ func TestRecord(t *testing.T) {
 		}
 	}
 	if a := r.Events[1].Approval; a == nil || a.By != "digest" || a.Epoch != 1 || a.Head != strings.Repeat("a", 40) || a.Base != strings.Repeat("b", 40) ||
-		a.Tree != strings.Repeat("e", 40) || a.PlanDigest != "sha256:"+strings.Repeat("d", 64) || a.Fetched != digest("f") ||
+		a.Tree != strings.Repeat("e", 40) || a.PlanDigest != "sha256:"+strings.Repeat("d", 64) || a.Fetched != digest("f") || !slices.Equal(a.Inputs, []string{"terraform.tfvars"}) ||
 		!strings.HasPrefix(r.Events[1].IDValue, `{"epoch":1,`) {
 		t.Errorf("the approval: %+v of %+v", a, r.Events[1])
 	}

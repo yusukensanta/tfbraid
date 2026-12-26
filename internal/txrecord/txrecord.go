@@ -154,6 +154,9 @@ type Approval struct {
 	Tree       string `json:"tree"`
 	PlanDigest string `json:"plan_digest"`
 	Fetched    string `json:"fetched,omitempty"`
+	// Inputs are paths of files outside git: empty if the attempt ran with
+	// none, and nil, which is not printed, if the event does not say.
+	Inputs []string `json:"inputs,omitzero"`
 }
 
 // Note says in tfbraid's own words what a record lacks. Its message names

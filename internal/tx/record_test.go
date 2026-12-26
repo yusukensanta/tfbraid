@@ -69,7 +69,7 @@ func TestApplyRecordsWhatItWasApprovedFor(t *testing.T) {
 	if rep.Result != report.OK || rep.Transaction.Status != "COMMITTED" {
 		t.Fatalf("%+v", rep)
 	}
-	want := approval{Epoch: 1, By: "digest", Base: f.sha("main"), Head: f.sha("d"), Tree: tree("d"), PlanDigest: planned.Transaction.PlanDigest}
+	want := approval{Epoch: 1, By: "digest", Base: f.sha("main"), Head: f.sha("d"), Tree: tree("d"), PlanDigest: planned.Transaction.PlanDigest, Inputs: []string{}}
 	if got := f.approvalsOf(rep.Transaction.ID); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("the journal says %+v, want %+v", got, want)
 	}
@@ -148,7 +148,7 @@ func TestRepairRecordsWhatItWasApprovedFor(t *testing.T) {
 	head := f.sha("main")
 	want := approval{
 		Epoch: 1, By: "digest", Base: head, Head: head, PlanDigest: planned.Transaction.PlanDigest,
-		Tree: strings.TrimSpace(f.run(f.repo, "git", "rev-parse", "main^{tree}")),
+		Tree: strings.TrimSpace(f.run(f.repo, "git", "rev-parse", "main^{tree}")), Inputs: []string{},
 	}
 	if got := f.approvalsOf(rep.Transaction.ID); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 		t.Errorf("the journal of the repair says %+v, want %+v", got, want)

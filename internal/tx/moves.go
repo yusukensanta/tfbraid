@@ -65,6 +65,10 @@ func movedBefore(before map[string]string, moves []discover.Move) map[string]str
 // committed at the new address of a moved object, nothing is committed at
 // the address that it came from (withOrigins).
 //
+// Nor is anything committed where the plan was to create an object in place of
+// one that was not found, and nothing was created (notMade). Nothing is in
+// doubt there, so these are in neither list, and p keeps them (unmade).
+//
 // If the state of the engine cannot be read, the error says so, nothing is
 // left out, and the caller commits nothing.
 //
@@ -86,11 +90,18 @@ func (p *prepared) toCommit(created creations, ours []byte, private map[string]s
 	if late := slices.Sorted(maps.Keys(created.late)); len(late) > 0 {
 		logf("the engine had been told to stop when the creation failed at %s", strings.Join(late, ", "))
 	}
+	if p.unmade, err = p.notMade(ours, open); err != nil {
+		return nil, written, err
+	}
+	if len(p.unmade) > 0 {
+		logf("nothing was created at %s, and the object that the state has there was not found before: its entry stays", strings.Join(p.unmade, ", "))
+	}
+	stay := withOrigins(p.unmade, p.found.Moves)
 	out := withOrigins(open, p.found.Moves)
 	if len(out) > 0 {
 		logf("nothing is committed at %s: the state of the engine does not say what a creation left there", strings.Join(out, ", "))
 	}
-	return open, without(written, out), nil
+	return open, without(without(written, out), stay), nil
 }
 
 // movedObjects returns, for each address to which a plan moves an object, the

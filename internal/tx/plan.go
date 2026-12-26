@@ -208,11 +208,16 @@ type prepared struct {
 	shared, head *engine.Dir
 	headState    string
 	private      []byte // what headState had when the apply began
-	planFile     string // the saved plan; empty if there is nothing to apply
-	snapshot     []byte // the shared state that the plan started from
-	serial       int64
-	lineage      string
-	seq          int64 // log position read before the snapshot
+	// missed are the addresses without a write at which another provider, or
+	// other settings of it, did not find what the state has. unmade are those
+	// at which the apply was to create an object in place of such a one, and
+	// did not (notMade).
+	missed, unmade []string
+	planFile       string // the saved plan; empty if there is nothing to apply
+	snapshot       []byte // the shared state that the plan started from
+	serial         int64
+	lineage        string
+	seq            int64 // log position read before the snapshot
 	// policy is what holds for resource types: the built-in rules and those
 	// of the repository at the base commit.
 	policy *verify.Policy
@@ -685,6 +690,15 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, nil
 	}
 
+	var resettled []string // what was read with other settings of its provider
+	if !sides[0].missing {
+		side := func(s *side, cfg discover.Config) discover.Side {
+			return discover.Side{Config: cfg, Checkout: s.checkout, Root: rootDir}
+		}
+		if resettled, err = withOtherSettings(&found, side(sides[0], in.BaseConfig), side(sides[1], in.HeadConfig), state, read, tofu, command == "rollback"); err != nil {
+			return p, err
+		}
+	}
 	for _, w := range found.Writes {
 		rep.Writes = append(rep.Writes, report.Write{
 			Address: w.Address, Action: w.Action, Origin: w.Origin, ChangedPaths: w.Changed, RollbackClass: rollbackClass(p.policy, w),
@@ -709,7 +723,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		rep.Findings = append(rep.Findings, opaqueNote(found.Opaque, p.unlike))
 	}
 	elsewhere := filter(read, func(a string) bool { return slices.Contains(found.Rebound, a) })
-	if outside := filter(read, func(a string) bool { return !slices.Contains(elsewhere, a) }); len(outside) > 0 {
+	if resettled = filter(resettled, func(a string) bool { return !slices.Contains(elsewhere, a) }); len(resettled) > 0 {
+		rep.Findings = append(rep.Findings, readWithOtherSettings(resettled))
+	}
+	if outside := filter(read, func(a string) bool { return !slices.Contains(elsewhere, a) && !slices.Contains(resettled, a) }); len(outside) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "DRIFT_IN_RANGE", Addresses: outside,
@@ -741,6 +758,13 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	gone, err := leavers(found, in.Final, private)
 	if err != nil {
 		return p, err
+	}
+	p.missed = without(union(resettled, gone), addresses(found.Writes))
+	for _, w := range found.Writes {
+		if w.Other && w.Action == "delete" {
+			// What the state had can be alive in the other place.
+			p.missed = append(p.missed, w.Address)
+		}
 	}
 	if elsewhere = filter(elsewhere, func(a string) bool { return !slices.Contains(gone, a) }); len(elsewhere) > 0 {
 		rep.Findings = append(rep.Findings, readElsewhere(elsewhere))
@@ -982,6 +1006,11 @@ func rollbackClass(policy *verify.Policy, w discover.Write) string {
 	}
 	rule, _ := policy.Rule(w.Type)
 	class := rule.RollbackClass(w.Action, w.Changed)
+	if class == verify.Reversible && w.Other {
+		// What it wrote need not be the object that the state had, and a
+		// rollback looks where that one is.
+		return string(verify.Lossy)
+	}
 	if class == verify.Reversible && w.Again {
 		// The object of before is in no state any more, and a rollback does not
 		// bring it back: it reads what this one created, does not find that

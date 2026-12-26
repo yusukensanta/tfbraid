@@ -564,7 +564,11 @@ func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id strin
 			if !slices.Contains(written, r.Address) {
 				continue // of an earlier attempt, and not touched by this one
 			}
-			records[i].Outcome = seenOutcome(r.Action, seen[r.Address], left, p.changedAt(r.Address, private, after, objects), cut)
+			unmade := slices.Contains(p.unmade, r.Address) // the state has what it had
+			records[i].Outcome = seenOutcome(r.Action, seen[r.Address], left, !unmade && p.changedAt(r.Address, private, after, objects), cut)
+			if unmade {
+				after[r.Address] = before[r.Address]
+			}
 			if records[i].AfterDigest = after[r.Address]; slices.Contains(open, r.Address) {
 				records[i].Outcome, records[i].AfterDigest = "in_doubt", before[r.Address]
 			}

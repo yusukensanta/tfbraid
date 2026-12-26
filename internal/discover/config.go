@@ -39,6 +39,12 @@ type Symbol struct {
 	// to the repository. An empty entry stands for a path that cannot be told
 	// without evaluating the configuration.
 	Files []string
+	// Texts are the constant strings in it, any of which can be the path of a
+	// file for whoever gets the value. Place reports a path.module, path.root,
+	// or path.cwd that is not in the path of Files, and Unread the function of
+	// a provider: what either comes to, the definition does not say.
+	Texts         []string
+	Place, Unread bool
 	// Args are the arguments of a module call, which define the variables of
 	// the called module. Refs and Digest then cover only count, for_each, and
 	// the other arguments that concern the call itself.
@@ -72,6 +78,8 @@ type Module struct {
 	// provider blocks, by local name and alias, and whether they have for_each.
 	Required map[string]string
 	Blocks   map[string]bool
+	// Settings has what the provider blocks say, under the names of Blocks.
+	Settings map[string]*Symbol
 	// Other holds a digest for each other type of block, such as "moved".
 	Other map[string]string
 	// RemovedProvisioner reports a removed block with a provisioner, which runs
@@ -189,7 +197,7 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Module{Dir: dir, Symbols: map[string]*Symbol{}, Other: map[string]string{}, Required: map[string]string{}, Blocks: map[string]bool{}}
+	m := &Module{Dir: dir, Symbols: map[string]*Symbol{}, Other: map[string]string{}, Required: map[string]string{}, Blocks: map[string]bool{}, Settings: map[string]*Symbol{}}
 	l := newLoader(m, root)
 	for _, name := range names {
 		if strings.HasSuffix(name, ".json") {
@@ -441,6 +449,7 @@ func (l *loader) block(b *hclsyntax.Block) {
 			if before := call.Args[name]; before != nil {
 				arg.Digest = hash(before.Digest, arg.Digest)
 				arg.Refs, arg.Files = append(before.Refs, arg.Refs...), append(before.Files, arg.Files...)
+				arg.Texts, arg.Place, arg.Unread = append(before.Texts, arg.Texts...), before.Place || arg.Place, before.Unread || arg.Unread
 			}
 			call.Args[name] = arg
 		}
@@ -463,6 +472,7 @@ func (l *loader) block(b *hclsyntax.Block) {
 				}
 			}
 			l.m.Blocks[ref] = l.m.Blocks[ref] || b.Body.Attributes["for_each"] != nil
+			l.settings(ref, b)
 		}
 		if b.Type == "removed" && hasBlock(b, "provisioner") {
 			l.m.RemovedProvisioner = true
@@ -515,13 +525,24 @@ var fileFuncs = []string{
 // harmless: nothing in the configuration has such a name, or else the claim is
 // merely wider than needed.
 func (s *Symbol) collect(l *loader, node hclsyntax.Node) {
+	var read []hcl.Range // the paths of Files
 	hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
 		switch e := n.(type) {
 		case *hclsyntax.ScopeTraversalExpr:
 			s.Refs = append(s.Refs, toRef(e.Traversal))
+			if e.Traversal.RootName() == "path" && !slices.ContainsFunc(read, func(r hcl.Range) bool { return r.ContainsPos(e.SrcRange.Start) }) {
+				s.Place = true
+			}
 		case *hclsyntax.FunctionCallExpr:
 			if slices.Contains(fileFuncs, strings.TrimPrefix(e.Name, "core::")) && len(e.Args) > 0 {
-				s.Files = append(s.Files, l.filePath(e.Args[0]))
+				s.Files, read = append(s.Files, l.filePath(e.Args[0])), append(read, e.Args[0].Range())
+			}
+			s.Unread = s.Unread || strings.HasPrefix(e.Name, "provider::")
+		case *hclsyntax.TemplateExpr:
+			if e.IsStringLiteral() {
+				if v, diags := e.Value(nil); !diags.HasErrors() {
+					s.Texts = append(s.Texts, v.AsString())
+				}
 			}
 		}
 		return nil

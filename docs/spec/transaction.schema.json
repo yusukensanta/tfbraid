@@ -176,7 +176,8 @@
             "head": { "type": "string" },
             "tree": { "type": "string", "description": "The tree of the head commit: git rev-parse <head>^{tree}." },
             "plan_digest": { "type": "string" },
-            "fetched": { "$ref": "#/$defs/keyed_digest", "description": "Of what init fetched. Absent if it fetched nothing." }
+            "fetched": { "$ref": "#/$defs/keyed_digest", "description": "Of what init fetched. Absent if it fetched nothing." },
+            "inputs": { "type": "array", "items": { "type": "string" }, "description": "The paths of the files outside git that the attempt ran with, never their content. Empty: it ran with none. Absent: the event does not say, as from a version before this field." }
           }
         }
       }

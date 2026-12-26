@@ -407,6 +407,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	crash("apply:pushed")
 	doubt := opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, ours, readErr, private, seen, applyErr == nil, cut, open, before)
 	crash("apply:recorded")
+	rep.Findings = afterApply(rep.Findings, p.unmade)
 
 	var foreign *state.ForeignWriteError
 	switch {

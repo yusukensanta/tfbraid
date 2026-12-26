@@ -45,6 +45,11 @@ type approval struct {
 	// are among no records of writes, and a retry and a rollback have to know
 	// them. A tfbraid from before this field passes it over.
 	Rebound []string `json:"rebound,omitempty"`
+	// Inputs are the paths of the files outside git that the attempt ran with
+	// (inputPaths), never their content. The list is there and empty for an
+	// attempt without any: an event without it is of a tfbraid from before this
+	// field, and does not say.
+	Inputs []string `json:"inputs"`
 }
 
 // reboundBy returns the instances that the attempts of a transaction gave
@@ -75,7 +80,10 @@ func fetchedDigest(key []byte, fetched string) string {
 
 // approvalOf says what the attempt of this process is approved for.
 func (opt ApplyOptions) approvalOf(key []byte, epoch int64, base, head, digest string, p *prepared) approval {
-	a := approval{Epoch: epoch, By: "digest", Base: base, Head: head, Tree: p.headTree, PlanDigest: digest, Rebound: p.found.Rebound}
+	a := approval{Epoch: epoch, By: "digest", Base: base, Head: head, Tree: p.headTree, PlanDigest: digest, Rebound: p.found.Rebound, Inputs: inputPaths(opt.Inputs)}
+	if a.Inputs == nil {
+		a.Inputs = []string{}
+	}
 	if opt.AutoApprove {
 		a.By = "auto-approve"
 	}

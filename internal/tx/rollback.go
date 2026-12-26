@@ -207,7 +207,8 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 	// 2. Can every write be undone?
 	irreversible, lossy, err := lossOf(x.ID, records, opt.AcceptLoss, given...)
-	if err != nil {
+	slip := errors.Is(err, errSlip)
+	if err != nil && !slip {
 		return rep, false, err
 	}
 	if f := notReversible(x.ID, irreversible, lossy); len(f) > 0 {
@@ -281,6 +282,17 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		rep.Result, rep.Findings = report.Unsupported, append(rep.Findings, *f)
 		return rep, false, nil
 	}
+	again, other := madeAgain(p.found.Writes), otherObjects(p.found.Writes)
+	if slip {
+		// Only the plan says which of the accepted addresses are no slip.
+		if _, lossy, err = lossOf(x.ID, records, opt.AcceptLoss, slices.Concat(given, again, other)...); err != nil {
+			return rep, false, err
+		}
+		if len(lossy) > 0 {
+			rep.Result, rep.Findings = report.Blocked, append(rep.Findings, notReversible(x.ID, nil, lossy)...)
+			return rep, false, nil
+		}
+	}
 	tx := p.tx(apply.PlanOptions, id)
 	tx.Kind, tx.Reverts, tx.Actor, tx.PlanDigest = "rollback", x.ID, opt.Actor, planDigest(key, p.found.Writes, p.bound)
 	if earlier != nil {
@@ -304,11 +316,10 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 			}
 			logf("nothing is left to do for the rollback %s: land it with -unfinished and -base origin/main to end it", earlier.ID)
 		}
-		err := opt.compare(key, &rep, records, p.snapshot, nil)
+		err := opt.compare(key, &rep, records, p.snapshot, nil, p.missed)
 		return rep, false, err
 	}
-	again := madeAgain(p.found.Writes)
-	if lost := filter(again, func(a string) bool { return !slices.Contains(opt.AcceptLoss, a) }); len(lost) > 0 {
+	if lost := filter(union(again, other), func(a string) bool { return !slices.Contains(opt.AcceptLoss, a) }); len(lost) > 0 {
 		rep.Result, rep.Findings = report.Blocked, append(rep.Findings, notReversible(x.ID, nil, lost)...)
 		rep.Transaction = nil
 		return rep, false, nil
@@ -501,6 +512,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 	doubt := apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, ours, readErr, private, seen, applyErr == nil, cut, open, before)
 
+	rep.Findings = afterApply(rep.Findings, p.unmade)
 	retry := []string{"tfbraid", "rollback", x.ID}
 	var foreign *state.ForeignWriteError
 	switch {
@@ -553,7 +565,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	}
 
 	// 5. Is everything as it was before the transaction?
-	if err := opt.compare(key, &rep, records, ours, again); err != nil {
+	if err := opt.compare(key, &rep, records, ours, again, p.missed); err != nil {
 		return rep, false, fmt.Errorf("the rollback is applied and committed, but the result could not be compared with what was there before: %w", err)
 	}
 	if target.revert != "" {
@@ -639,7 +651,11 @@ func (opt RollbackOptions) start(held *holder, reverts string) (took bool, err e
 // again are the addresses at which the rollback created an object in place of
 // one that the old provider did not find. They differ, whatever the records
 // say. A transaction without records left nothing to compare with.
-func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coord.Write, current []byte, again []string) error {
+//
+// missed are the addresses at which the settings of before, or the provider of
+// before, did not find what the state has. That nothing is there now says
+// nothing: what the transaction created may be alive where its provider looked.
+func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coord.Write, current []byte, again, missed []string) error {
 	var written []string
 	for _, r := range records {
 		if !untouched(r) {
@@ -652,7 +668,7 @@ func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coo
 	}
 	var differing []string
 	for _, r := range records {
-		if slices.Contains(written, r.Address) && digests[r.Address] != r.BeforeDigest {
+		if slices.Contains(written, r.Address) && (digests[r.Address] != r.BeforeDigest || digests[r.Address] == "" && slices.Contains(missed, r.Address)) {
 			differing = append(differing, r.Address)
 		}
 	}
@@ -665,7 +681,9 @@ func (opt RollbackOptions) compare(key []byte, rep *report.Report, records []coo
 			Code: "NOT_RESTORED", Addresses: differing,
 			Message: "These resources are not in the state as they were before transaction " + rep.Rollback.Reverts + ". " +
 				"An object that was created again has a new ID, and what its provider computes can differ; " +
-				"an object that the configuration of the base branch keeps is still there.",
+				"an object that the configuration of the base branch keeps is still there. " +
+				"Where the transaction gave the provider other settings, such as another region or account, or gave the resource another provider, " +
+				"an object that it created may still be there: the rollback did not find it and did not destroy it.",
 		})
 	}
 	return nil
@@ -821,6 +839,10 @@ func dependentTx(id string, deps []dependent) report.Finding {
 	return f
 }
 
+// errSlip marks the error for an accepted address that needs no accepting. It
+// adds nothing to the text.
+var errSlip = errors.New("")
+
 // lossOf sorts the recorded writes of a transaction by what undoing them
 // costs (DESIGN.md 13.8): irreversible are those that nothing can undo, and
 // lossy those that can be undone only with a loss that nobody has accepted.
@@ -830,8 +852,10 @@ func dependentTx(id string, deps []dependent) report.Finding {
 // consent to a loss has to name what is lost.
 //
 // rebound are the instances that the transaction gave another provider. Only the
-// plan says whether undoing that loses one (madeAgain), so an accepted address
-// among them is no slip.
+// plan says whether undoing that loses one (madeAgain, otherObjects), so an
+// accepted address among them is no slip. An address that only the plan of the
+// rollback gives a reason to accept is not known before it: errSlip is in the
+// error of a slip, and the caller asks again after the plan.
 func lossOf(id string, records []coord.Write, accepted []string, rebound ...string) (irreversible, lossy []string, err error) {
 	classes := map[string]string{}
 	for _, r := range records {
@@ -855,9 +879,9 @@ func lossOf(id string, records []coord.Write, accepted []string, rebound ...stri
 			continue
 		}
 		if class := classes[a]; class == "" {
-			return nil, nil, fmt.Errorf("-accept-loss %s: transaction %s wrote no such resource", a, id)
+			return nil, nil, fmt.Errorf("-accept-loss %s: transaction %s wrote no such resource%w", a, id, errSlip)
 		} else if class == "reversible" {
-			return nil, nil, fmt.Errorf("-accept-loss %s: undoing what transaction %s did there loses nothing", a, id)
+			return nil, nil, fmt.Errorf("-accept-loss %s: undoing what transaction %s did there loses nothing%w", a, id, errSlip)
 		}
 	}
 	return nil, lossy, nil
@@ -865,12 +889,25 @@ func lossOf(id string, records []coord.Write, accepted []string, rebound ...stri
 
 // madeAgain returns the addresses at which the plan of a rollback creates an
 // object because the provider of before does not find the one that the state
-// has (discover.Write.Again). Undoing the change of the provider loses what the
+// has (discover.Write.Again). Undoing the change of the provider, or of its
+// settings, loses what the
 // state has there, and no record of the transaction says so.
 func madeAgain(writes []discover.Write) []string {
 	var out []string
 	for _, w := range writes {
 		if w.Again {
+			out = append(out, w.Address)
+		}
+	}
+	return out
+}
+
+// otherObjects returns the addresses at which the plan of a rollback changes or
+// destroys what may be another object than the state has (discover.Write.Other).
+func otherObjects(writes []discover.Write) []string {
+	var out []string
+	for _, w := range writes {
+		if w.Other {
 			out = append(out, w.Address)
 		}
 	}
@@ -893,8 +930,10 @@ func notReversible(id string, irreversible, lossy []string) []report.Finding {
 			Code: "NOT_REVERSIBLE", Blocking: true, Addresses: lossy, NextActions: []report.Action{{Action: "ask_human"}},
 			Message: "Undoing what transaction " + id + " did to these resources loses something: an object that is created again " +
 				"is empty and has a new identity, and one that is deleted takes its data along. " +
-				"Where the transaction gave a resource another provider, the old one may not find what the state has now, and the object of before is in no state: " +
+				"Where the transaction gave a resource another provider, or its provider other settings, the one of before may not find what the state has now, and the object of before is in no state: " +
 				"the rollback does not find it either, and creates another. " +
+				"Or it finds something else than the state has, which may be another object with the same ID in another region or account, " +
+				"and changes or destroys that one: look which object it is before you accept it. " +
 				"To accept that, name each of them with -accept-loss <address>.",
 		})
 	}
