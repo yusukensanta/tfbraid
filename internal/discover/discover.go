@@ -125,8 +125,12 @@ type Result struct {
 	// object that is moved and changed is among Writes as well, under its new
 	// address. The state changes at both addresses, so a commit takes both
 	// (Touched, DESIGN.md 13.7).
-	Moves  []Move
-	Claims []footprint.Claim
+	Moves []Move
+	// Rebound are the instances that the change gives another provider
+	// configuration (Input.Rebound). The state names it, so a commit takes them
+	// as it takes what is written (Touched), and they are no writes.
+	Rebound []string
+	Claims  []footprint.Claim
 	// Drift are the addresses in range whose real object differs from the
 	// state.
 	Drift []string
@@ -185,6 +189,11 @@ type Input struct {
 	// An address whose difference was one of representation only is among them
 	// only if that round had a write there that came from reading the object.
 	Drifted []string
+	// Rebound are the instances of the state that the change gives another
+	// provider configuration, such as another alias, under the addresses that
+	// the head has them at (DESIGN.md 13.1, "Another provider"). No plan shows
+	// that by itself.
+	Rebound []string
 	// Policy says which real objects a type touches (DESIGN.md 13.4). It must
 	// come from the base commit, never from the change. Nil has no rules: a
 	// write then claims its own object only.
@@ -413,8 +422,9 @@ func changedAttributes(c *tfjson.Change) []string {
 }
 
 // Touched returns the addresses at which the apply of the plan changes the
-// state: those of its writes, and for every move the address that the object
-// leaves and the one that it comes to. That is what a commit takes from the
+// state: those of its writes, for every move the address that the object
+// leaves and the one that it comes to, and the instances that get another
+// provider configuration. That is what a commit takes from the
 // state of the engine (DESIGN.md 13.7): with the new address alone, the shared
 // state would keep the object under the old one as well. Each address is
 // there once, the writes first.
@@ -431,6 +441,9 @@ func (r Result) Touched() []string {
 	for _, m := range r.Moves {
 		add(m.From)
 		add(m.To)
+	}
+	for _, address := range r.Rebound {
+		add(address)
 	}
 	return out
 }
@@ -502,6 +515,13 @@ func Footprint(in Input) (Result, error) {
 	slices.Sort(res.Opaque)
 	res.Opaque = slices.Compact(res.Opaque)
 	res.Moves = movesOf(in.Final)
+	// Before the definitions, whose claims on the same addresses say less.
+	for _, address := range in.Rebound {
+		if _, planned := claims[claimID{footprint.Addr(address), footprint.Write}]; !planned {
+			claims.write(footprint.Addr(address), nil, footprint.Rebound)
+		}
+		res.Rebound = append(res.Rebound, address)
+	}
 
 	w, instances, err := headWalker(in)
 	if err != nil {
@@ -535,6 +555,12 @@ func Footprint(in Input) (Result, error) {
 		res.Claims = []footprint.Claim{{Key: footprint.All, Mode: footprint.Write, Reason: whole}}
 		for _, w := range res.Writes {
 			c := claims[claimID{footprint.Addr(w.Address), footprint.Write}]
+			if !slices.ContainsFunc(res.Claims, func(x footprint.Claim) bool { return x.Key == c.Key }) {
+				res.Claims = append(res.Claims, c)
+			}
+		}
+		for _, address := range res.Rebound {
+			c := claims[claimID{footprint.Addr(address), footprint.Write}]
 			if !slices.ContainsFunc(res.Claims, func(x footprint.Claim) bool { return x.Key == c.Key }) {
 				res.Claims = append(res.Claims, c)
 			}

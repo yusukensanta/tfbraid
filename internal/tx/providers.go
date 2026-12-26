@@ -231,28 +231,47 @@ func (opt PlanOptions) wholeStateHeld(reg registry.Registry, command string) (re
 // an entry of the module itself, without settings, where a module in between
 // does not name the provider in required_providers. An alias is not inherited.
 func providerSettings(plan *tfjson.Plan, address string, made state.Provider, tofu bool) (settings, has bool, err error) {
+	_, settings, has, err = providerOf(plan, address, made, tofu)
+	return settings, has, err
+}
+
+// sourceIn is inRegistry for the configuration of a plan.
+func sourceIn(plan *tfjson.Plan, source string, tofu bool) string {
+	return inRegistry(source, tofu, func(name string) bool {
+		for _, c := range plan.Config.ProviderConfigs {
+			if c != nil && c.FullName == name {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// providerOf is providerSettings, and returns the provider configuration as
+// well: the one with the settings, and without any the one that the plan names
+// for the resource.
+func providerOf(plan *tfjson.Plan, address string, made state.Provider, tofu bool) (_ state.Provider, settings, has bool, err error) {
 	resource, err := configured(plan.Config.RootModule, address)
 	if err != nil {
-		return false, false, err
+		return made, false, false, err
 	}
 	configs := slices.DeleteFunc(slices.Collect(maps.Values(plan.Config.ProviderConfigs)), func(c *tfjson.ProviderConfig) bool { return c == nil })
 	used := made
-	used.Source = inRegistry(made.Source, tofu, func(name string) bool {
-		return slices.ContainsFunc(configs, func(c *tfjson.ProviderConfig) bool { return c.FullName == name })
-	})
+	used.Source = sourceIn(plan, made.Source, tofu)
 	if resource != nil {
 		if c := plan.Config.ProviderConfigs[resource.ProviderConfigKey]; c != nil {
 			used = state.Provider{Source: c.FullName, Alias: c.Alias, Module: c.ModuleAddress}
 		}
 	}
+	named := used
 	for {
 		if slices.ContainsFunc(configs, func(c *tfjson.ProviderConfig) bool {
 			return hasSettings(c) && c.FullName == used.Source && c.Alias == used.Alias && c.ModuleAddress == used.Module
 		}) {
-			return true, resource != nil, nil
+			return used, true, resource != nil, nil
 		}
 		if used.Alias != "" || used.Module == "" {
-			return false, resource != nil, nil
+			return named, false, resource != nil, nil
 		}
 		used.Module = used.Module[:max(0, strings.LastIndex(used.Module, ".module."))]
 	}

@@ -28,6 +28,9 @@ type planner struct {
 	workspace string
 	// base is nil if the base has no such root module.
 	base, head *engine.Dir
+	// rebound are the instances that the change gives another provider
+	// configuration (rebound). They are targets in every round.
+	rebound []string
 }
 
 // readings is what the rounds of planning learned when they read the real
@@ -58,7 +61,8 @@ type readings struct {
 func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discover.Result, got readings, err error) {
 	logf := pl.opt.logf
 	final := filepath.Join(pl.tmp, "final.plan")
-	var targets, own []string // of the rounds so far
+	targets, own := pl.rebound, pl.rebound // of the rounds so far
+	in.Rebound = pl.rebound
 	for round := 1; ; round++ {
 		if in.Delta, err = discover.Diff(*in); err != nil {
 			return found, readings{}, err
@@ -98,7 +102,7 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 		got.form = union(got.form, found.RepresentationOnly)
 		got.changed = union(got.changed, filter(found.Drift, func(a string) bool { return !form(a) }))
 		// What makes this round out of date, by what the engine said of it.
-		var changed, same, appeared []string
+		var changed, same, elsewhere, appeared []string
 		for _, address := range now {
 			switch {
 			case !slices.Contains(found.Drift, address):
@@ -107,11 +111,13 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 				appeared = append(appeared, address)
 			case form(address):
 				same = append(same, address)
+			case slices.Contains(pl.rebound, address):
+				elsewhere = append(elsewhere, address)
 			default:
 				changed = append(changed, address)
 			}
 		}
-		got.read = union(got.read, changed)
+		got.read = union(got.read, union(changed, elsewhere))
 		if len(now) == 0 || in.Delta.Exclusive != "" {
 			// In line. A change that needs the whole state is in line as it
 			// is: its plan with refresh covers every resource, and nothing
@@ -129,6 +135,10 @@ func (pl planner) rounds(ctx context.Context, in *discover.Input) (found discove
 		if len(changed) > 0 {
 			logf("%d resources that the plan depends on were changed outside tfbraid: planning again from what they are now (round %d of %d)",
 				len(changed), round+1, maxRounds)
+		}
+		if len(elsewhere) > 0 {
+			logf("%d resources are not what the state has when they are read through the provider that the change gives them: planning again from what was read (round %d of %d)",
+				len(elsewhere), round+1, maxRounds)
 		}
 		if len(same) > 0 {
 			logf("%d resources that the plan depends on read back in another form than the state has them, a null value against an empty collection, "+

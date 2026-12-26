@@ -634,7 +634,14 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 
 	// Steps 2 to 5 of 13.1, again if the real objects are not what the plans
 	// without refresh took them for.
-	found, learned, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head}.rounds(ctx, &in)
+	others, err := rebound(in, state, tofu)
+	if err != nil {
+		return p, err
+	}
+	for _, r := range others {
+		logf("%s: the state names the provider %s, and the configuration %s: reading it through that", r.address, r.from, r.to)
+	}
+	found, learned, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head, rebound: reboundAddresses(others)}.rounds(ctx, &in)
 	if err != nil {
 		return p, explain(strangeInHead, err)
 	}
@@ -685,10 +692,14 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		// approved does not repeat it; one that is not approved does (Apply).
 		rep.Findings = append(rep.Findings, opaqueNote(found.Opaque, p.unlike))
 	}
-	if len(read) > 0 {
+	elsewhere := filter(read, func(a string) bool { return slices.Contains(found.Rebound, a) })
+	if len(elsewhere) > 0 {
+		rep.Findings = append(rep.Findings, readElsewhere(elsewhere))
+	}
+	if outside := filter(read, func(a string) bool { return !slices.Contains(elsewhere, a) }); len(outside) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "DRIFT_IN_RANGE", Addresses: read,
+			Code: "DRIFT_IN_RANGE", Addresses: outside,
 			Message: "These resources, which the plan depends on, were changed outside tfbraid. The plan is made from what they are now.",
 		})
 	}

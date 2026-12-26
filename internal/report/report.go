@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/logline"
 )
 
@@ -261,6 +262,18 @@ func (r Report) wholeState() string {
 	return ""
 }
 
+// rebound returns how many resources the footprint has only because they can
+// get another provider configuration.
+func (r Report) rebound() int {
+	n := 0
+	for _, k := range r.Footprint {
+		if strings.HasPrefix(k.Key, "addr:") && k.Reason == footprint.Rebound {
+			n++
+		}
+	}
+	return n
+}
+
 // Marker starts a comment of tfbraid, so that it can be found and replaced.
 const Marker = "<!-- tfbraid -->"
 
@@ -380,6 +393,9 @@ func (r Report) Markdown() string {
 			// the state. The reason says which it is.
 			fmt.Fprintf(&b, "No resource is created, changed, or destroyed. The change is one of the whole state all the same (%s), "+
 				"and it is applied and landed like any other.\n", code(why))
+		} else if n := r.rebound(); n > 0 {
+			fmt.Fprintf(&b, "No resource is created, changed, or destroyed. %d resources can get another provider configuration, such as another alias. "+
+				"Each was read through it, and the state gets its name: the change is applied and landed like any other.\n", n)
 		} else {
 			b.WriteString("No changes to apply.\n")
 		}

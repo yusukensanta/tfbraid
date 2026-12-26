@@ -359,6 +359,9 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	var applyErr error
 	if p.planFile != "" {
 		opt.logf("applying %d changes as transaction %s", len(p.found.Writes), tx.ID)
+		if n := len(p.found.Rebound); n > 0 {
+			opt.logf("%d resources can get another provider configuration: the state takes the name of it from the engine", n)
+		}
 		applied := m.during(&m.a.Applying)
 		applyErr = p.engineApply(ctx, opt.logf, func(e engine.ApplyEvent) {
 			if e.Type == "apply_errored" {
@@ -993,14 +996,30 @@ func crash(point string) {
 	}
 }
 
-// writtenAddresses returns the addresses that a transaction holds for writing.
+// writtenAddresses returns the addresses of instances that a transaction holds
+// for writing. A module, which a change of its providers holds as a whole, is
+// none.
 func writtenAddresses(tx registry.Tx) []string {
 	var out []string
 	for _, c := range tx.Claims {
-		if address, ok := strings.CutPrefix(string(c.Key), "addr:"); ok && c.Mode == footprint.Write {
+		if address, ok := strings.CutPrefix(string(c.Key), "addr:"); ok && c.Mode == footprint.Write && !isModule(address) {
 			out = append(out, address)
 		}
 	}
 	slices.Sort(out)
 	return out
+}
+
+// isModule reports whether an address is one of a module, and not of a resource
+// in it.
+func isModule(address string) bool {
+	names, err := footprint.SplitAddress(address)
+	if err != nil {
+		return false
+	}
+	names = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return strings.HasPrefix(n, "[") })
+	for len(names) >= 2 && names[0] == "module" {
+		names = names[2:]
+	}
+	return len(names) == 0
 }

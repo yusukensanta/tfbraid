@@ -32,6 +32,11 @@ const Opaque Key = "real:opaque"
 // Addr is the key of a module, resource, or resource instance address.
 func Addr(address string) Key { return Key("addr:" + address) }
 
+// Rebound is the reason of a write claim on an instance that gets another
+// provider configuration and that no plan changes otherwise. The comment of a
+// report goes by it (DESIGN.md 13.1, "Another provider").
+const Rebound = "provider configuration changed"
+
 // AddrAttr is the key of one attribute of a resource or instance.
 func AddrAttr(address, attribute string) Key { return Addr(address + "#" + attribute) }
 

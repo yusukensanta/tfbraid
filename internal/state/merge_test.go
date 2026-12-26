@@ -720,8 +720,8 @@ func TestProviders(t *testing.T) {
 	random := Provider{Source: "registry.terraform.io/hashicorp/random"}
 	want := map[string]Provider{
 		"p.a[0]": random, "p.a[1]": random, `module.m["k"].p.b`: {Source: random.Source, Alias: "other", Module: "module.m"},
-		`each.f["x"]`: {Source: "example.invalid/x/each", Alias: "all"},
-		`each.g["x"]`: {Source: "example.invalid/x/other", Alias: "all"}, `each.g["y"]`: {Source: "example.invalid/x/each", Alias: "all"},
+		`each.f["x"]`: {Source: "example.invalid/x/each", Alias: "all", Key: `["x"]`},
+		`each.g["x"]`: {Source: "example.invalid/x/other", Alias: "all", Key: `["x"]`}, `each.g["y"]`: {Source: "example.invalid/x/each", Alias: "all"},
 	}
 	if err != nil || !reflect.DeepEqual(of, want) {
 		t.Errorf("%+v, %v; want %+v", of, err, want)

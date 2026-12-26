@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 )
 
 const schemaFile = "../../docs/spec/report.schema.json"
@@ -348,6 +350,11 @@ func TestMarkdown(t *testing.T) {
 	}
 	moving.Footprint = []Key{{Key: "addr:aws_x.new", Mode: "w", Reason: "definition changed"}}
 	if got := moving.Markdown(); !strings.Contains(got, "No changes to apply.") {
+		t.Error(got)
+	}
+	// One that gives resources another provider writes the state as well.
+	moving.Footprint = []Key{{Key: "addr:a.b", Mode: "w", Reason: footprint.Rebound}, {Key: "addr:a.c", Mode: "w", Reason: footprint.Rebound}, {Key: "cfg:local.x", Mode: "w", Reason: "definition changed"}}
+	if got := moving.Markdown(); strings.Contains(got, "No changes to apply") || !strings.Contains(got, "2 resources can get another provider configuration") {
 		t.Error(got)
 	}
 	many := New("plan", now)
