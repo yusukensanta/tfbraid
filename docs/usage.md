@@ -889,7 +889,9 @@ the configuration: with a `moved` block, and also without one, when a resource
 without `count` gets `count`, or a resource with `count` loses it. The engine
 then takes the resource without a key and the instance `[0]` for the same
 object. So `count = 0` on a resource without count is a move to `[0]` and a
-delete there.
+delete there. OpenTofu from 1.11 on does the same for a module that gets or
+loses `count`, for every resource in it; Terraform and OpenTofu 1.6 destroy
+and create those resources unless a `moved` block names the module.
 
 - Such a change takes the whole state: its footprint has the key `*`, with the
   move as the reason, and other applies are blocked with `EXCLUSIVE_CHANGE`
@@ -916,7 +918,15 @@ delete there.
   `moved` block brought to its address and that the change also changed, the
   plan shows the rollback class `lossy`: the rollback would destroy it and
   create another under the old address. Write the move back as a pull request
-  instead. A change of `count` goes back by itself.
+  instead. A change of `count` on a resource goes back by itself. One on a
+  module is `lossy` as well, with every engine: only OpenTofu from 1.11 on
+  moves the resources of the module back, and the record does not know which
+  engine will run the rollback.
+- The class holds however far the apply got. If it moved the resource and
+  failed before it changed it, the rollback asks for `-accept-loss` all the
+  same, and so does one after the retry: the resource is under the new
+  address, and going back destroys it there. The record of such a write says
+  `not_started` until the retry: the change was not begun, the move was made.
 - If the job of such an apply dies, `tfbraid recover` reads the resource
   again under both addresses and writes it to the state under the new one,
   like the apply would have. Where it cannot tell whether a replacement of
@@ -1318,11 +1328,11 @@ A rollback is refused, and nothing is reserved or applied, when:
   on it. See [what can be deleted](#what-can-be-deleted).
 
 When the rollback is applied, tfbraid compares each resource that the
-transaction wrote with the digest that the log has from before the
-transaction. The report says how many are as they were, and lists the others
-in a note `NOT_RESTORED`: a resource that was created again is another object
-with another ID, and a provider can compute other values. The rollback is done
-all the same.
+transaction wrote, or moved to its address, with the digest that the log has
+from before the transaction. The report says how many are as they were, and
+lists the others in a note `NOT_RESTORED`: a resource that was created again
+is another object with another ID, and a provider can compute other values.
+The rollback is done all the same.
 
 A rollback that fails part way is PARTIAL, like an apply. Run the same command
 again: it goes on with the same transaction. A rollback is a transaction, so

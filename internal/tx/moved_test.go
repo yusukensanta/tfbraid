@@ -5,6 +5,7 @@ package tx
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -354,6 +355,12 @@ func TestApplyKilledInTheCreationOfAMovedInstance(t *testing.T) {
 		// is not the one of the object as the old address had it.
 		{"count 1 on a resource without count", "terraform_data.w", "terraform_data.w[0]", resourceW("w", `input = "w1"`+"\n"+`triggers_replace = "x"`),
 			resourceW("w", "count = 1\n"+`input = "w1"`+"\n"+`triggers_replace = "y"`+"\n%s")},
+		// The other way, and from one key to another: the object comes from
+		// an address with a key, and is known again without that key, too.
+		{"count removed", "terraform_data.w[0]", "terraform_data.w", resourceW("w", "count = 1\n"+`input = "w1"`+"\n"+`triggers_replace = "x"`),
+			resourceW("w", `input = "w1"`+"\n"+`triggers_replace = "y"`+"\n%s")},
+		{"key renamed", `terraform_data.w["a"]`, `terraform_data.w["b"]`, resourceW("w", "for_each = toset([\"a\"])\n"+`input = "w1"`+"\n"+`triggers_replace = "x"`),
+			resourceW("w", "for_each = toset([\"b\"])\n"+`input = "w1"`+"\n"+`triggers_replace = "y"`+"\n%s") + "moved {\n  from = terraform_data.w[\"a\"]\n  to   = terraform_data.w[\"b\"]\n}\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -706,5 +713,498 @@ func TestLandWithAPendingMove(t *testing.T) {
 	}
 	if got := f.state(); !strings.HasSuffix(got, "both=d1+e0") {
 		t.Errorf("after reconcile: %s", got)
+	}
+}
+
+// waitingForDep is a change that an engine cannot finish until the file ready
+// exists: dep is updated, and a condition on what the update left fails. What
+// depends on dep is then not begun. No program runs, so every write of it can
+// be undone as far as the action goes. The rest is the configuration of the
+// resource that waits, which depended on dep before the change as well, so
+// that the state says nothing new of it.
+func waitingForDep(ready, rest string) string {
+	return resourceW("dep", `input = "d2"`+"\nlifecycle {\n postcondition {\n  condition = fileexists(\""+ready+"${substr(self.output, 0, 0)}\")\n"+
+		"  error_message = \"not ready\"\n }\n}") + rest
+}
+
+const dependsOnDep = "\ndepends_on = [terraform_data.dep]"
+
+// The engine moves an object and does not get to the change of it: what the
+// change waits for fails, and the engine ends by itself. The move is in the
+// state, and the record says that the change was not begun: the object is as
+// it was under its old address. Until the record went by the object, such a
+// write was recorded as applied, because the state of the engine has an
+// object at the new address, where it had none before the apply.
+//
+// "Not begun" does not make the address one that the transaction left alone.
+// A rollback undoes the move, too, and for a moved block that destroys the
+// object under its new address and creates another under the old one: it
+// asks for that loss to be accepted, before the retry and after it, although
+// the retry plans a plain update of an object that it finds in place.
+func TestApplyThatDidNotBeginTheChangeOfAMovedInstance(t *testing.T) {
+	for _, tc := range []struct {
+		name, from, to, before, after string
+		lossy                         bool
+	}{
+		{"moved block", "w", "v", resourceW("w", `input = "w1"`+dependsOnDep), resourceW("v", `input = "w2"`+dependsOnDep) + movedWToV, true},
+		{"count 1 on a resource without count", "w", "w[0]", resourceW("w", `input = "w1"`+dependsOnDep), resourceW("w", "count = 1\n"+`input = "w2"`+dependsOnDep), false},
+		// From an address with a key: the object is known again without it.
+		{"count removed", "w[0]", "w", resourceW("w", "count = 1\n"+`input = "w1"`+dependsOnDep), resourceW("w", `input = "w2"`+dependsOnDep), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newApplyFixture(t)
+			ready := filepath.Join(t.TempDir(), "ready")
+			f.branch("before", map[string]string{"w.tf": resourceW("dep", `input = "d1"`) + tc.before})
+			f.appliedAndLanded("before")
+			object, class := f.attribute(tc.from, "id"), "reversible"
+			if tc.lossy {
+				class = "lossy"
+			}
+			f.branch("change", map[string]string{"w.tf": waitingForDep(ready, tc.after)})
+			rep := f.apply(f.options("change"))
+			if rep.Result != report.NeedsAttention || rep.Transaction == nil || rep.Transaction.Status != "PARTIAL" {
+				t.Fatalf("%+v %+v", rep, rep.Findings)
+			}
+			id := rep.Transaction.ID
+			events, err := f.c.Events(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := eventsOf(events, "terraform_data."+tc.to); got != "no event" {
+				t.Fatalf("the engine began the change of the moved object: %s", got)
+			}
+			// The move is committed: the object, as it was, under the new
+			// address alone.
+			moved := func() bool {
+				return strings.Contains(instancesOf(t, f.sharedState())+" ", "terraform_data."+tc.to+"=w1 ") && f.attribute(tc.to, "id") == object && f.attribute(tc.from, "id") == ""
+			}
+			if !moved() {
+				t.Errorf("the shared state has %s; the object %s was at %s and is to be at %s, unchanged", instancesOf(t, f.sharedState()), object, tc.from, tc.to)
+			}
+			if w := f.recorded(id)[tc.to]; w.Action != "update" || w.Outcome != "not_started" || w.RollbackClass != class || w.BeforeDigest != "" || w.AfterDigest != f.digest(tc.to) || w.AfterDigest == "" {
+				t.Errorf("recorded %+v, and the state has %q", w, f.digest(tc.to))
+			}
+			if err := os.WriteFile(ready, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			refused := func(when string) {
+				t.Helper()
+				if !tc.lossy {
+					return
+				}
+				rb := f.rollback(f.rollbackOptions(id))
+				if nr := finding(rb, "NOT_REVERSIBLE"); rb.Result != report.Blocked || strings.Join(nr.Addresses, " ") != "terraform_data."+tc.to || rb.Transaction != nil {
+					t.Fatalf("a rollback %s, with no loss accepted: %+v %+v", when, rb, rb.Findings)
+				}
+				if f.attribute(tc.to, "id") != object || f.attribute(tc.from, "id") != "" {
+					t.Fatalf("a refused rollback %s did something: %s", when, instancesOf(t, f.sharedState()))
+				}
+			}
+			refused("before the retry")
+			// The retry does what was left, and the class of the write stays
+			// what the move made it.
+			again := f.apply(f.options("change"))
+			if again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+				t.Fatalf("the retry: %+v %+v", again, again.Findings)
+			}
+			if w := f.recorded(id)[tc.to]; w.Outcome != "applied" || w.RollbackClass != class || w.AfterDigest != f.digest(tc.to) || f.attribute(tc.to, "id") != object {
+				t.Errorf("after the retry: recorded %+v", w)
+			}
+			refused("after the retry")
+			opt := f.rollbackOptions(id)
+			if tc.lossy {
+				opt.AcceptLoss = []string{"terraform_data." + tc.to}
+			}
+			if rb := f.rollback(opt); rb.Result != report.OK {
+				t.Fatalf("the rollback: %+v %+v", rb, rb.Findings)
+			}
+			// A move that the engine makes by itself, it makes back by
+			// itself: the same object. A moved block does not come back.
+			if got := f.attribute(tc.from, "id"); got == "" || (got == object) == tc.lossy || f.attribute(tc.to, "id") != "" {
+				t.Errorf("after the rollback: %s is %q, and %s is %q; the object was %q", tc.from, got, tc.to, f.attribute(tc.to, "id"), object)
+			}
+		})
+	}
+}
+
+// The same when the apply dies and recover commits the move: recover records
+// the change as not begun as well, and the rollback of what it leaves asks
+// for the loss.
+func TestRollbackAfterRecoverCommittedAMove(t *testing.T) {
+	f := newApplyFixture(t)
+	ready := filepath.Join(t.TempDir(), "ready")
+	f.branch("before", map[string]string{"w.tf": resourceW("dep", `input = "d1"`) + resourceW("w", `input = "w1"`+dependsOnDep)})
+	f.appliedAndLanded("before")
+	object := f.attribute("w", "id")
+	f.branch("change", map[string]string{"w.tf": waitingForDep(ready, resourceW("v", `input = "w2"`+dependsOnDep)+movedWToV)})
+	id := f.diesApplying(f.options("change"))
+	if err := os.WriteFile(ready, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, log := f.recoverLogged(id)
+	if f.status(id) != registry.Partial || f.attribute("v", "id") != object || f.attribute("w", "id") != "" {
+		t.Fatalf("recover: %+v %+v, transaction %s, state %s\n%s", rec, rec.Findings, f.status(id), instancesOf(t, f.sharedState()), log)
+	}
+	if w := f.recorded(id)["v"]; w.Outcome != "not_started" || w.RollbackClass != "lossy" || w.BeforeDigest != "" || w.AfterDigest != f.digest("v") {
+		t.Fatalf("recorded %+v", w)
+	}
+	rb := f.rollback(f.rollbackOptions(id))
+	if nr := finding(rb, "NOT_REVERSIBLE"); rb.Result != report.Blocked || strings.Join(nr.Addresses, " ") != "terraform_data.v" || rb.Transaction != nil {
+		t.Fatalf("a rollback with no loss accepted: %+v %+v", rb, rb.Findings)
+	}
+	if f.attribute("v", "id") != object || f.attribute("w", "id") != "" {
+		t.Errorf("a refused rollback did something: %s", instancesOf(t, f.sharedState()))
+	}
+}
+
+// A rollback ends as an apply does. Its engine moves the object back, by
+// itself, and ends in the creation of the replacement of it, after it wrote
+// to its state that the old object is destroyed. Nothing is committed at the
+// address that the object goes back to, and so nothing at the one that it
+// leaves: the shared state keeps the object where the change put it.
+//
+// A resource with a provisioner cannot be rolled back, so no program holds
+// the creation here. The stand-in lets the engine run, takes the end of the
+// creation out of what it printed, and makes its state what it had written
+// after the destroy: for the rollback that is an engine that was killed in
+// the creation.
+func TestRollbackKilledInTheCreationOfAMovedInstance(t *testing.T) {
+	engineBinary(t)
+	f := newApplyFixture(t)
+	armed := filepath.Join(t.TempDir(), "armed")
+	f.branch("before", map[string]string{"w.tf": resourceW("w", `input = "w1"`+"\n"+`triggers_replace = "x"`)})
+	f.appliedAndLanded("before")
+	f.branch("change", map[string]string{"w.tf": resourceW("w", "count = 1\n"+`input = "w1"`+"\n"+`triggers_replace = "y"`)})
+	x := f.appliedAndLanded("change")
+	before, object := instancesOf(t, f.sharedState()), f.attribute("w[0]", "id")
+
+	real := f.bin
+	script := "#!/bin/sh\nif [ -e '" + armed + "' ] && [ \"$1\" = apply ]; then\n  case \" $* \" in\n  *' -refresh-only '*) ;;\n  *)\n" +
+		"    '" + real + "' \"$@\" | grep -v 'Creation complete'\n" +
+		"    for a in 'terraform_data.w[0]' terraform_data.w; do '" + real + "' state rm \"$a\" >/dev/null 2>&1; done\n    exit 1 ;;\n  esac\nfi\nexec '" + real + "' \"$@\"\n"
+	f.bin = filepath.Join(t.TempDir(), "engine")
+	if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(armed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opt := f.rollbackOptions(x)
+	opt.AcceptLoss = []string{"terraform_data.w[0]"}
+	rep := f.rollback(opt)
+	os.Remove(armed)
+	f.bin = real
+	f.leftToRecoverBy(rep, "terraform_data.w")
+	id := rep.Transaction.ID
+	events, err := f.c.Events(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := eventsOf(ofActions(events), "terraform_data.w"); !strings.HasSuffix(got, "apply_start create") {
+		t.Fatalf("the engine of the rollback was to end in the creation: %s", got)
+	}
+	if rows := f.recorded(id); len(rows) != 1 || rows["w"].Action != "replace" || rows["w"].Outcome != "in_doubt" || rows["w"].AfterDigest != "" || rows["w"].BeforeDigest != "" {
+		t.Errorf("recorded %+v", rows)
+	}
+	if got := instancesOf(t, f.sharedState()); got != before || f.attribute("w[0]", "id") != object {
+		t.Errorf("the shared state has\n  %s\nand had before the rollback\n  %s", got, before)
+	}
+}
+
+// Recover looks for a creation without a recorded end, and what it finds is
+// the object that the same change moves. That object is in the state, under
+// the address that the change moves it to, and one object must not be at two
+// addresses: the creation stays in doubt, and the object stays where the
+// move put it. Asked by the addresses that the state had before alone, the
+// object would not be found again, because it has left the old one.
+func TestRecoverDoesNotFindAMovedObjectASecondTime(t *testing.T) {
+	f := newApplyFixture(t)
+	f.commit(map[string]string{policyFile: lookupPolicy("{input}")})
+	f.branch("before", map[string]string{"w.tf": resourceW("w", `input = "w1"`)})
+	f.appliedAndLanded("before")
+	taken := f.attribute("w", "id")
+	// twin is named by the ID of w: the object that is looked for by that
+	// name is the one that the change moves to v.
+	f.branch("change", map[string]string{"w.tf": resourceW("v", `input = "w1"`) + movedWToV + resourceW("twin", `input = "`+taken+`"`)})
+	opt := f.options("change")
+	opt.Coordinator = &lossy{Coordinator: f.c, lost: []string{"terraform_data.twin"}}
+	id := f.diesApplying(opt)
+	rep, log := f.recoverLogged(id)
+	const want = "its creation began and no end is recorded, and looking for the object gave no certain answer: " +
+		"the object that was found is in the state already, at another address, which the log of this run names"
+	if why, doubt := doubtAbout(rep, "terraform_data.twin"); !doubt || !strings.HasPrefix(why, want) || f.status(id) != registry.Quarantined {
+		t.Fatalf("in doubt: %t (%s), transaction %s\n%+v\n%s", doubt, why, f.status(id), rep.Findings, log)
+	}
+	if !strings.Contains(log, "the object that was found for terraform_data.twin is in the state already, as terraform_data.v") {
+		t.Errorf("the log does not name the address that has the object:\n%s", log)
+	}
+	// The move is committed, and the object is at one address.
+	if f.attribute("v", "id") != taken || f.attribute("w", "id") != "" || f.attribute("twin", "id") != "" {
+		t.Errorf("the shared state has %s", instancesOf(t, f.sharedState()))
+	}
+}
+
+// objectsOf returns "address=input" of every managed instance that a state
+// has beyond those of the fixture, with its module and its key, and the ID of
+// each by address. instancesOf does not tell the modules apart.
+func objectsOf(t *testing.T, data []byte) (instances string, ids map[string]string) {
+	t.Helper()
+	var st struct {
+		Resources []struct {
+			Module, Mode, Type, Name string
+			Instances                []struct {
+				IndexKey   any `json:"index_key"`
+				Status     string
+				Deposed    string
+				Attributes struct {
+					ID    string
+					Input struct{ Value any }
+				}
+			}
+		}
+	}
+	if len(data) > 0 {
+		if err := json.Unmarshal(data, &st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out []string
+	ids = map[string]string{}
+	for _, r := range st.Resources {
+		if r.Mode != "managed" || r.Module == "" && len(r.Name) == 1 && strings.Contains("abcdefg", r.Name) {
+			continue // of the fixture
+		}
+		for _, i := range r.Instances {
+			address := r.Type + "." + r.Name
+			if r.Module != "" {
+				address = r.Module + "." + address
+			}
+			switch key := i.IndexKey.(type) {
+			case string:
+				address += fmt.Sprintf("[%q]", key)
+			case float64:
+				address += fmt.Sprintf("[%v]", key)
+			}
+			out = append(out, fmt.Sprintf("%s=%v%s%s", address, i.Attributes.Input.Value, i.Status, i.Deposed))
+			ids[address+i.Deposed] = i.Attributes.ID
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, " "), ids
+}
+
+// atTwoAddresses names two addresses that have one object, by its ID, or
+// returns "".
+func atTwoAddresses(ids map[string]string) string {
+	seen := map[string]string{}
+	for _, a := range slices.Sorted(maps.Keys(ids)) {
+		if other, ok := seen[ids[a]]; ok {
+			return fmt.Sprintf("%s and %s are the one object %s", other, a, ids[a])
+		}
+		seen[ids[a]] = a
+	}
+	return ""
+}
+
+// A key that an address has to quote, in every way that HCL quotes.
+const quotedKey = `a\"b.c[0] \\ é`
+
+// otherMoves are moves of the kinds that movingChanges does not have: into
+// and out of modules, of a whole module, of several instances at once,
+// through a chain of blocks, with keys that need quoting, and with a
+// replacement that creates before it destroys. Each is a change of files from
+// what is applied. Whether a module call that gets count moves or is
+// destroyed and created is the engine's choice (DESIGN.md 13.1).
+var otherMoves = []struct {
+	name          string
+	before, after map[string]string
+}{
+	{"into a module, and an update",
+		map[string]string{"w.tf": resourceW("w", `input = "w1"`)},
+		map[string]string{"w.tf": "module \"m\" {\n  source = \"./m\"\n}\nmoved {\n  from = terraform_data.w\n  to   = module.m.terraform_data.w\n}\n", "m/main.tf": resourceW("w", `input = "w2"`)}},
+	{"count 1 on a module, and an update",
+		map[string]string{"w.tf": "module \"m\" {\n  source = \"./m\"\n}\n", "m/main.tf": resourceW("w", `input = "w1"`)},
+		map[string]string{"w.tf": "module \"m\" {\n  source = \"./m\"\n  count = 1\n}\n", "m/main.tf": resourceW("w", `input = "w2"`)}},
+	{"out of a module with for_each, unchanged",
+		map[string]string{"w.tf": "module \"m\" {\n  source = \"./m\"\n  for_each = toset([\"x\", \"y\"])\n}\n", "m/main.tf": resourceW("w", `input = "w1"`)},
+		map[string]string{"w.tf": "module \"m\" {\n  source = \"./m\"\n  for_each = toset([\"y\"])\n}\n" + resourceW("w", `input = "w1"`) +
+			"moved {\n  from = module.m[\"x\"].terraform_data.w\n  to   = terraform_data.w\n}\n", "m/main.tf": resourceW("w", `input = "w1"`)}},
+	{"count 2 to none, and an update",
+		map[string]string{"w.tf": resourceW("w", "count = 2\n"+`input = "w1"`)},
+		map[string]string{"w.tf": resourceW("w", `input = "w2"`)}},
+	{"three instances from count to for_each, and an update",
+		map[string]string{"w.tf": resourceW("w", "count = 3\n"+`input = "w1"`)},
+		map[string]string{"w.tf": resourceW("w", "for_each = toset([\"a\", \"b\", \"c\"])\n"+`input = "w2"`) +
+			"moved {\n  from = terraform_data.w[0]\n  to   = terraform_data.w[\"a\"]\n}\nmoved {\n  from = terraform_data.w[1]\n  to   = terraform_data.w[\"b\"]\n}\n" +
+			"moved {\n  from = terraform_data.w[2]\n  to   = terraform_data.w[\"c\"]\n}\n"}},
+	{"a chain of two moved blocks, and an update",
+		map[string]string{"w.tf": resourceW("w", `input = "w1"`)},
+		map[string]string{"w.tf": resourceW("v", `input = "w2"`) + "moved {\n  from = terraform_data.w\n  to   = terraform_data.x\n}\nmoved {\n  from = terraform_data.x\n  to   = terraform_data.v\n}\n"}},
+	{"moved, and replaced with create_before_destroy",
+		map[string]string{"w.tf": resourceW("w", `input = "w1"`+"\n"+`triggers_replace = "x"`+"\nlifecycle {\n create_before_destroy = true\n}")},
+		map[string]string{"w.tf": resourceW("v", `input = "w1"`+"\n"+`triggers_replace = "y"`+"\nlifecycle {\n create_before_destroy = true\n}") + movedWToV}},
+	{"from a key that needs quoting",
+		map[string]string{"w.tf": resourceW("w", "for_each = toset([\""+quotedKey+"\"])\n"+`input = "w1"`)},
+		map[string]string{"w.tf": resourceW("w", "for_each = toset([\"k\"])\n"+`input = "w2"`) + "moved {\n  from = terraform_data.w[\"" + quotedKey + "\"]\n  to   = terraform_data.w[\"k\"]\n}\n"}},
+	{"to a key that needs quoting",
+		map[string]string{"w.tf": resourceW("w", "for_each = toset([\"k\"])\n"+`input = "w1"`)},
+		map[string]string{"w.tf": resourceW("w", "for_each = toset([\""+quotedKey+"\"])\n"+`input = "w2"`) + "moved {\n  from = terraform_data.w[\"k\"]\n  to   = terraform_data.w[\"" + quotedKey + "\"]\n}\n"}},
+	{"a whole module renamed, unchanged",
+		map[string]string{"w.tf": "module \"m\" {\n  source = \"./m\"\n}\n", "m/main.tf": resourceW("w", `input = "w1"`) + resourceW("x", `input = "x1"`)},
+		map[string]string{"w.tf": "module \"n\" {\n  source = \"./m\"\n}\nmoved {\n  from = module.m\n  to   = module.n\n}\n", "m/main.tf": resourceW("w", `input = "w1"`) + resourceW("x", `input = "x1"`)}},
+}
+
+// landedAfterInit applies a branch and lands it, like appliedAndLanded, for a
+// configuration with modules: the root module is initialized again for what
+// the merge brought.
+func (f *applyFixture) landedAfterInit(branch string) {
+	f.t.Helper()
+	rep := f.apply(f.options(branch))
+	if rep.Result != report.OK || rep.Transaction == nil || rep.Transaction.Status != "COMMITTED" {
+		f.t.Fatalf("apply %s: %+v %+v", branch, rep, rep.Findings)
+	}
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", branch)
+	f.run(f.root, f.bin, "init")
+	f.land(LandOptions{TxID: rep.Transaction.ID})
+}
+
+// For every other kind of move, too, the apply leaves in the shared state
+// what the engine leaves by itself, no object is at two addresses, and
+// nothing is left to plan once the change has landed.
+func TestApplyOfOtherMoves(t *testing.T) {
+	for _, tc := range otherMoves {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newApplyFixture(t)
+			f.branch("before", tc.before)
+			f.landedAfterInit("before")
+			f.branch("change", tc.after)
+			want, _ := objectsOf(t, f.engineOwn("change"))
+			rep := f.apply(f.options("change"))
+			if rep.Result != report.OK || rep.Transaction == nil || rep.Transaction.Status != "COMMITTED" {
+				t.Fatalf("%+v %+v", rep, rep.Findings)
+			}
+			got, ids := objectsOf(t, f.sharedState())
+			if got != want {
+				t.Errorf("the shared state has\n  %s\nand the engine, by itself, leaves\n  %s", got, want)
+			}
+			if twice := atTwoAddresses(ids); twice != "" {
+				t.Error(twice)
+			}
+			f.run(f.repo, "git", "merge", "-q", "--no-edit", "change")
+			f.run(f.root, f.bin, "init")
+			if rep := f.land(LandOptions{PRRef: "o/r#change"}); rep.Transaction.Status != "LANDED" {
+				t.Errorf("landing: %+v", rep)
+			}
+			if out := f.run(f.root, f.bin, "plan", "-no-color"); !strings.Contains(out, "No changes") {
+				t.Errorf("a plan after the landing:\n%s", out)
+			}
+		})
+	}
+}
+
+// The apply of each of them dies when its engine has ended. Recover commits
+// the moves, or leaves the transaction to a person; where it does not, the
+// retry ends with the state that the engine leaves by itself. At no point is
+// an object at two addresses.
+func TestRecoverOfOtherMoves(t *testing.T) {
+	engineBinary(t)
+	for _, tc := range otherMoves {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newApplyFixture(t)
+			f.branch("before", tc.before)
+			f.landedAfterInit("before")
+			f.branch("change", tc.after)
+			want, _ := objectsOf(t, f.engineOwn("change"))
+			id := f.diesApplying(f.options("change"))
+			rep, log := f.recoverLogged(id)
+			_, ids := objectsOf(t, f.sharedState())
+			if twice := atTwoAddresses(ids); twice != "" {
+				t.Errorf("after recover: %s\n%s", twice, log)
+			}
+			if finding(rep, "IN_DOUBT").Code != "" {
+				return // left to a person, and said so
+			}
+			// No move is pending: a plan of the change moves nothing.
+			f.run(f.repo, "git", "checkout", "-q", "change")
+			f.run(f.root, f.bin, "init")
+			if out := f.run(f.root, f.bin, "plan", "-refresh=false", "-no-color"); strings.Contains(out, "has moved to") || strings.Contains(out, "Unresolved") {
+				t.Errorf("a plan after recover still moves:\n%s\n%s", out, log)
+			}
+			f.run(f.repo, "git", "checkout", "-q", "main")
+			if f.status(id) == registry.Partial {
+				if again := f.apply(f.options("change")); again.Result != report.OK || again.Transaction.ID != id || again.Transaction.Status != "COMMITTED" {
+					t.Fatalf("the retry: %+v %+v", again, again.Findings)
+				}
+			}
+			got, ids := objectsOf(t, f.sharedState())
+			if got != want {
+				t.Errorf("in the end the shared state has\n  %s\nand the engine, by itself, leaves\n  %s", got, want)
+			}
+			if twice := atTwoAddresses(ids); twice != "" {
+				t.Errorf("in the end: %s", twice)
+			}
+		})
+	}
+}
+
+// Two instances move from count to for_each. One is replaced, and the engine
+// is killed in its creation; the other is updated. The state of the engine
+// is made what it has after the destroy: the other instance moved, and the
+// old object of the replaced one gone. Neither the apply nor recover leaves
+// an object at two addresses, and the instance that was only moved and
+// updated is not held back by the one in doubt.
+func TestApplyKilledBesideAnotherMovedInstance(t *testing.T) {
+	engineBinary(t)
+	f := newApplyFixture(t)
+	dir := t.TempDir()
+	gate, begun, armed := filepath.Join(dir, "gate"), filepath.Join(dir, "begun"), filepath.Join(dir, "armed")
+	f.branch("before", map[string]string{"w.tf": resourceW("w", "count = 2\n"+`input = "w1"`+"\n"+`triggers_replace = "x"`)})
+	f.appliedAndLanded("before")
+	_, was := objectsOf(t, f.sharedState())
+	moved := "moved {\n  from = terraform_data.w[0]\n  to   = terraform_data.w[\"k\"]\n}\nmoved {\n  from = terraform_data.w[1]\n  to   = terraform_data.w[\"l\"]\n}\n"
+	f.branch("change", map[string]string{"w.tf": resourceW("w", "for_each = toset([\"k\", \"l\"])\n"+
+		`input = each.key == "l" ? "w2" : "w1"`+"\n"+`triggers_replace = each.key == "k" ? "y" : "x"`+"\n"+
+		`provisioner "local-exec" {`+"\n"+`command = "touch '`+begun+`'; while [ ! -e '`+gate+`' ]; do sleep 0.1; done"`+"\n}") + moved})
+	real := f.bin
+	script := "#!/bin/sh\nif [ -e '" + armed + "' ] && [ \"$1\" = apply ]; then\n" +
+		"  '" + real + "' \"$@\" &\n  pid=$!\n" +
+		"  while [ ! -e '" + begun + "' ] && kill -0 $pid 2>/dev/null; do sleep 0.05; done\n" +
+		"  sleep 1\n  kill -9 $pid 2>/dev/null\n  wait $pid 2>/dev/null\n" +
+		"  '" + real + "' state mv 'terraform_data.w[1]' 'terraform_data.w[\"l\"]' >/dev/null 2>&1\n" +
+		"  '" + real + "' state rm 'terraform_data.w[0]' >/dev/null 2>&1\n  exit 1\nfi\nexec '" + real + "' \"$@\"\n"
+	f.bin = filepath.Join(t.TempDir(), "engine")
+	if err := os.WriteFile(f.bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(armed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := f.apply(f.options("change"))
+	if err := os.WriteFile(gate, nil, 0o600); err != nil { // what the engine had started ends
+		t.Fatal(err)
+	}
+	os.Remove(armed)
+	f.bin = real
+	// The replacement is left to recover, and the object that it was to
+	// replace stays under its old address. The other instance is where the
+	// engine moved it.
+	if rep.Transaction == nil || rep.Transaction.Status != "QUARANTINED" || !slices.Contains(finding(rep, "IN_DOUBT").Addresses, `terraform_data.w["k"]`) {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	id := rep.Transaction.ID
+	got, ids := objectsOf(t, f.sharedState())
+	if twice := atTwoAddresses(ids); twice != "" || ids["terraform_data.w[0]"] != was["terraform_data.w[0]"] || ids[`terraform_data.w["l"]`] != was["terraform_data.w[1]"] || ids["terraform_data.w[1]"] != "" {
+		t.Errorf("after the apply the shared state has %s (%s); the objects were %v and are %v", got, twice, was, ids)
+	}
+	if rows := f.recorded(id); rows[`w["k"]`].Outcome != "in_doubt" || rows[`w["k"]`].AfterDigest != "" {
+		t.Errorf("recorded %+v", rows)
+	}
+	rec, log := f.recoverLogged(id)
+	got, ids = objectsOf(t, f.sharedState())
+	if twice := atTwoAddresses(ids); twice != "" || ids[`terraform_data.w["l"]`] != was["terraform_data.w[1]"] {
+		t.Errorf("after recover the shared state has %s (%s)\n%+v\n%s", got, twice, rec.Findings, log)
 	}
 }

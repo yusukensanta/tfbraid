@@ -201,8 +201,8 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		}
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}},
-			Message: "The plan is not the one that was approved: what it writes, the content of its commit, or what init fetched for it " +
-				"is not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +
+			Message: "The plan is not the one that was approved: what it writes, what it moves to another address, the content of its commit, " +
+				"or what init fetched for it is not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +
 				"Nothing was reserved or applied. Review this plan, and approve its commit and its digest together.",
 		})
 		return rep, false, nil
@@ -378,10 +378,8 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		var readErr error
 		if ours, readErr = os.ReadFile(p.headState); readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			commitErr = readErr
-		} else if open, commitErr = created.unknownTo(ours, movedBefore(private, p.found.Moves), applyErr); commitErr == nil {
-			if written = without(written, withOrigins(open, p.found.Moves)); len(written) > 0 {
-				commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
-			}
+		} else if open, written, commitErr = p.toCommit(created, ours, private, applyErr, opt.logf); commitErr == nil && len(written) > 0 {
+			commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
 		}
 	}
 	crash("apply:pushed")

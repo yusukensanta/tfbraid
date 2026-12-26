@@ -953,7 +953,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 	}
 	if len(touched) > 0 {
-		logf("reading %d resources again", len(touched)-len(moved))
+		// Addresses, not resources: an object that the change moves is one
+		// resource and two of them.
+		logf("reading again what is at %d addresses", len(touched))
 		if err := head.Refresh(ctx, touched); err != nil && movesErr != nil {
 			// Both errors are of an engine: wrapped, so that a report has
 			// neither of what it printed (engine.Public).

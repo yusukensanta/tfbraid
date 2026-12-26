@@ -228,6 +228,10 @@ type prepared struct {
 	// that it comes from, without the key of its instance. recordPlanned
 	// sets it.
 	movedObjects map[string]string
+	// movedPrivate is the same of the private state as it is before the
+	// apply, where planning may have read the object again: what tells
+	// afterwards whether the apply changed a moved object (recordOutcomes).
+	movedPrivate map[string]string
 }
 
 // attemptOf names one attempt of a transaction: the epoch grows with each.

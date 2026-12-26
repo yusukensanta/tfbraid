@@ -53,6 +53,56 @@ func TestPlannedWrites(t *testing.T) {
 	}
 }
 
+// A retry plans an address again, and the class of its record is what undoing
+// the whole transaction costs there: the stricter one of what the earlier
+// attempt recorded and what this plan gives, unless that attempt left the
+// address alone.
+func TestPlannedWritesKeepTheStricterClass(t *testing.T) {
+	// The first attempt moved an object to t.v with a moved block and did
+	// not begin to change it, moved another to t.u and changed it, ran a
+	// program at t.run, did not get to t.never, and replaced t.r.
+	earlier := []coord.Write{
+		{Address: "t.never", Action: "replace", BeforeDigest: "n0", AfterDigest: "n1", RollbackClass: "lossy", Outcome: "not_started"},
+		{Address: "t.r", Action: "replace", BeforeDigest: "r0", AfterDigest: "r1", RollbackClass: "lossy", Outcome: "failed"},
+		{Address: "t.run", Action: "create", AfterDigest: "x1", RollbackClass: "irreversible", Outcome: "failed"},
+		{Address: "t.u", Action: "update", AfterDigest: "u1", RollbackClass: "lossy", Outcome: "applied"},
+		{Address: "t.unknown", Action: "update", BeforeDigest: "k0", RollbackClass: "lossy"},
+		{Address: "t.v", Action: "update", AfterDigest: "v0", RollbackClass: "lossy", Outcome: "not_started"},
+	}
+	var writes []discover.Write
+	for _, e := range earlier {
+		writes = append(writes, discover.Write{Address: e.Address, Action: "update"})
+	}
+	writes[1].Action = "delete" // lossy by itself
+	got := planned(nil, earlier, writes, map[string]string{})
+	want := map[string]string{
+		"t.never":   "reversible",   // not begun: the object was read again, and the plan of the retry says what will be
+		"t.r":       "lossy",        // the later one of two that ask for the same
+		"t.run":     "irreversible", // what the program did is still done
+		"t.u":       "lossy",
+		"t.unknown": "lossy", // no outcome: nothing says that the attempt did not write
+		"t.v":       "lossy", // not begun, and the object is there all the same: the move
+	}
+	for _, r := range got {
+		if r.RollbackClass != want[r.Address] || r.Outcome != "" || r.AfterDigest != "" {
+			t.Errorf("%s: %+v, want the class %s and nothing of how the earlier attempt went", r.Address, r, want[r.Address])
+		}
+	}
+	if len(got) != len(want) || got[1].Action != "delete" || got[1].BeforeDigest != "r0" {
+		t.Errorf("%+v", got)
+	}
+	for _, tt := range []struct{ earlier, later, want string }{
+		{"reversible", "reversible", "reversible"}, {"lossy", "reversible", "lossy"}, {"reversible", "lossy", "lossy"},
+		{"irreversible", "lossy", "irreversible"}, {"lossy", "irreversible", "irreversible"},
+		// A class that this version does not know is a loss, as for lossOf.
+		{"unheard-of", "reversible", "unheard-of"}, {"unheard-of", "lossy", "lossy"}, {"irreversible", "unheard-of", "irreversible"},
+	} {
+		if got := stricter(tt.earlier, tt.later); got != tt.want {
+			t.Errorf("stricter(%s, %s) = %s, want %s", tt.earlier, tt.later, got, tt.want)
+		}
+	}
+}
+
 // The records carry the classes that the policy gives (DESIGN.md 13.8).
 func TestPlannedWritesWithAPolicy(t *testing.T) {
 	policy, err := verify.Parse([]byte(`version: 1

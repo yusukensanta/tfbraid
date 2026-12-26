@@ -3,6 +3,7 @@ package tx
 import (
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/state"
@@ -51,6 +52,37 @@ func movedBefore(before map[string]string, moves []discover.Move) map[string]str
 	return out
 }
 
+// toCommit sorts the addresses that the plan touches by what an apply does
+// with them once its engine has ended with applyErr. open are those at which
+// it commits nothing: the state of the engine, ours, does not say what a
+// creation left there (creations.unknownTo). written are the rest, which it
+// commits. private has the digests of that state from before the apply, by
+// address (recordPlanned). An apply and a rollback end by this one step.
+//
+// Both lists go by the moves of the plan. Whether the state has the new
+// object of a creation is asked with the address of a moved object counted
+// as one that had an object before (movedBefore). And where nothing is
+// committed at the new address of a moved object, nothing is committed at
+// the address that it came from (withOrigins).
+//
+// If the state of the engine cannot be read, the error says so, nothing is
+// left out, and the caller commits nothing.
+//
+// The log of the run says at which addresses nothing is committed, with
+// those that moved objects came from. A report names the addresses of the
+// writes in a list.
+func (p *prepared) toCommit(created creations, ours []byte, private map[string]string, applyErr error, logf func(string, ...any)) (open, written []string, err error) {
+	written = p.found.Touched()
+	if open, err = created.unknownTo(ours, movedBefore(private, p.found.Moves), applyErr); err != nil {
+		return nil, written, err
+	}
+	out := withOrigins(open, p.found.Moves)
+	if len(out) > 0 {
+		logf("nothing is committed at %s: the state of the engine does not say what a creation left there", strings.Join(out, ", "))
+	}
+	return open, without(written, out), nil
+}
+
 // movedObjects returns, for each address to which a plan moves an object, the
 // digest of that object as snapshot has it under the address that it comes
 // from, without the key of its instance (state.ObjectDigests): the digest that
@@ -70,6 +102,25 @@ func movedObjects(snapshot, key []byte, moves []discover.Move) (map[string]strin
 		out[m.To] = objects[m.From]
 	}
 	return out, nil
+}
+
+// changedAt reports whether an apply changed what the state of its engine
+// has at an address: private and after are the digests of that state before
+// and after the apply, by address, and objects those after it without the
+// keys of the instances.
+//
+// By address, an object that the plan moved always looks changed: the state
+// had nothing under the new address before the apply, and has the object
+// there afterwards, whether the engine did anything to it or not. What tells
+// is the object, which is as it was under the address that it came from
+// (movedPrivate), or is not. While the state has nothing under the new
+// address, the move is not in it, and nothing changed there.
+func (p *prepared) changedAt(address string, private, after, objects map[string]string) bool {
+	was, now := private[address], after[address]
+	if moved := p.movedPrivate[address]; moved != "" && was == "" && now != "" {
+		return objects[address] != moved
+	}
+	return now != was
 }
 
 // plannedBefore returns what the journal of an attempt says that the state

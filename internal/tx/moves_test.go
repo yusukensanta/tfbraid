@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -122,6 +123,132 @@ func TestMovedBefore(t *testing.T) {
 	// nothing, and the object is the new one.
 	if open, err := c.unknownTo(ours, movedBefore(byAddress, nil), killed); err != nil || len(open) != 0 {
 		t.Errorf("a creation where nothing was: open at %q, %v", open, err)
+	}
+}
+
+// The step by which an apply and a rollback end, for a plan that moves an
+// object and replaces it: the state of an engine that was killed has an
+// object under the new address, and the engine reported a creation there
+// that ended without an ID, as it does for a type that it names by nothing.
+// Before the apply the state had the object under the old address. So the
+// object says nothing, nothing is committed under the new address, and
+// nothing under the old one: the shared state keeps the object where it was.
+//
+// A unit of the step, with a state made by hand: the built-in resource has
+// an ID that the engine names, and no test has a provider whose type has
+// none. Apply and rollback both end by this one function.
+func TestToCommit(t *testing.T) {
+	killed, ours := errors.New("signal: killed"), tfstate(3, "new=o1", "a=a1", "kept=k1")
+	private := map[string]string{"t.old": "o0", "t.new": "", "t.a": "", "t.kept": "k0"}
+	replaced := func() (c creations) {
+		c.note(engine.ApplyEvent{Type: "apply_start", Address: "t.new", Action: "delete"})
+		c.note(engine.ApplyEvent{Type: "apply_complete", Address: "t.new", Action: "delete"})
+		c.note(engine.ApplyEvent{Type: "apply_start", Address: "t.new", Action: "create"})
+		c.note(engine.ApplyEvent{Type: "apply_complete", Address: "t.new", Action: "create"})
+		c.note(engine.ApplyEvent{Type: "apply_start", Address: "t.a", Action: "create"})
+		c.note(engine.ApplyEvent{Type: "apply_complete", Address: "t.a", Action: "create"})
+		return c
+	}
+	writes := []discover.Write{{Address: "t.new", Action: "replace", Previous: "t.old"}, {Address: "t.a", Action: "create"}, {Address: "t.kept", Action: "update"}}
+	var log []string
+	logf := func(format string, args ...any) { log = append(log, fmt.Sprintf(format, args...)) }
+	p := &prepared{found: discover.Result{Writes: writes, Moves: []discover.Move{{From: "t.old", To: "t.new"}}}}
+	open, written, err := p.toCommit(replaced(), ours, private, killed, logf)
+	if err != nil || !slices.Equal(open, []string{"t.new"}) || !slices.Equal(written, []string{"t.a", "t.kept"}) {
+		t.Errorf("open at %q, committed %q, %v; want t.new left out with t.old, and t.a and t.kept committed", open, written, err)
+	}
+	// The log says what was left out, with the address that the object came
+	// from.
+	if want := []string{
+		"nothing is committed at t.new, t.old: the state of the engine does not say what a creation left there",
+	}; !slices.Equal(log, want) {
+		t.Errorf("the log:\n%s", strings.Join(log, "\n"))
+	}
+	// Without the move, the same events are of a creation where nothing
+	// was, and the object is the new one.
+	plain := &prepared{found: discover.Result{Writes: writes}}
+	if open, written, err := plain.toCommit(replaced(), ours, private, killed, logf); err != nil || len(open) != 0 || !slices.Equal(written, []string{"t.new", "t.a", "t.kept"}) {
+		t.Errorf("without the move: open at %q, committed %q, %v", open, written, err)
+	}
+	// An engine that ended without an error has written everything: both
+	// addresses of the move are committed.
+	if open, written, err := p.toCommit(replaced(), ours, private, nil, logf); err != nil || len(open) != 0 || !slices.Equal(written, []string{"t.new", "t.a", "t.kept", "t.old"}) {
+		t.Errorf("after an apply that succeeded: open at %q, committed %q, %v", open, written, err)
+	}
+	// A state that cannot be read: an error, and nothing is taken out of
+	// what the caller reports as not committed.
+	if open, written, err := p.toCommit(replaced(), []byte("no state"), private, killed, logf); err == nil || len(open) != 0 || len(written) != 4 {
+		t.Errorf("a state that cannot be read: open at %q, committed %q, %v", open, written, err)
+	}
+}
+
+// Whether an apply changed what the state has at an address is asked of the
+// object where the plan moved one there: the address had nothing before.
+func TestChangedAt(t *testing.T) {
+	key := []byte("0123456789abcdef")
+	moves := []discover.Move{{From: "t.old", To: "t.new[0]"}, {From: "t.gone", To: "t.left"}, {From: "t.other", To: "t.taken"}}
+	before := tfstate(3, "old=o1", "gone=g1", "other=p1", "taken=t1", "kept=k1")
+	p := &prepared{}
+	var err error
+	if p.movedPrivate, err = movedObjects(before, key, moves); err != nil {
+		t.Fatal(err)
+	}
+	addresses := []string{"t.new[0]", "t.left", "t.taken", "t.kept", "t.fresh", "t.old"}
+	digests := func(data []byte) (byAddress, objects map[string]string) {
+		t.Helper()
+		byAddress, err := state.Digests(data, key, addresses)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if objects, err = state.ObjectDigests(data, key, addresses); err != nil {
+			t.Fatal(err)
+		}
+		return byAddress, objects
+	}
+	private, _ := digests(before)
+	// What the engine left: the object of t.old under t.new[0], as it was or
+	// with another content, and nothing under t.left, where the move is not
+	// in the state.
+	keyed := func(name, value string) []byte {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal(tfstate(4, "old=o1", "taken=t1", "kept=k1", name+"="+value), &doc); err != nil {
+			t.Fatal(err)
+		}
+		last := doc["resources"].([]any)[3].(map[string]any)
+		last["instances"].([]any)[0].(map[string]any)["index_key"] = 0
+		last["instances"].([]any)[0].(map[string]any)["attributes"].(map[string]any)["id"] = "id-old"
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	for _, tt := range []struct {
+		name  string
+		after []byte
+		want  map[string]bool
+	}{
+		{"the object as it was", keyed("new", "o1"), map[string]bool{"t.new[0]": false, "t.left": false, "t.taken": false, "t.kept": false, "t.fresh": false}},
+		{"the object with another content", keyed("new", "o2"), map[string]bool{"t.new[0]": true, "t.left": false}},
+	} {
+		after, objects := digests(tt.after)
+		if after["t.new[0]"] == "" || after["t.left"] != "" {
+			t.Fatalf("%s: the state made for the test has %v", tt.name, after)
+		}
+		for address, want := range tt.want {
+			if got := p.changedAt(address, private, after, objects); got != want {
+				t.Errorf("%s: %s changed: %t, want %t", tt.name, address, got, want)
+			}
+		}
+	}
+	// An address that had an object before is asked by address, also where
+	// a move ends there, and so is one that no move ends at.
+	after, objects := digests(tfstate(4, "taken=t2", "kept=k2", "fresh=f1"))
+	for _, address := range []string{"t.taken", "t.kept", "t.fresh"} {
+		if !p.changedAt(address, private, after, objects) {
+			t.Errorf("%s: not changed", address)
+		}
 	}
 }
 

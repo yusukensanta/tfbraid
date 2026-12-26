@@ -27,6 +27,15 @@ import (
 // that this plan no longer changes keeps its whole record. What an earlier
 // attempt says about an address that is planned again is dropped, since this
 // attempt is about to change it. The policy gives the rollback classes.
+//
+// One thing of an earlier attempt stays: its rollback class, where it is the
+// stricter one and that attempt did not leave the address alone (untouched).
+// The class says what undoing the transaction costs at
+// the address, and that is the cost of undoing everything that it did there.
+// An attempt that moved an object to the address with a moved block is the
+// case: the retry finds the object there and plans a plain change of it,
+// which can be undone, while the rollback still destroys the object there and
+// creates another under the old address (DESIGN.md 13.8).
 func planned(policy *verify.Policy, earlier []coord.Write, writes []discover.Write, before map[string]string) []coord.Write {
 	var out []coord.Write
 	for _, w := range writes {
@@ -42,6 +51,9 @@ func planned(policy *verify.Policy, earlier []coord.Write, writes []discover.Wri
 		}
 		if i := slices.IndexFunc(earlier, func(e coord.Write) bool { return e.Address == w.Address }); i >= 0 {
 			r.BeforeDigest = earlier[i].BeforeDigest
+			if !untouched(earlier[i]) {
+				r.RollbackClass = stricter(earlier[i].RollbackClass, r.RollbackClass)
+			}
 		}
 		out = append(out, r)
 	}
@@ -52,6 +64,26 @@ func planned(policy *verify.Policy, earlier []coord.Write, writes []discover.Wri
 	}
 	slices.SortFunc(out, func(a, b coord.Write) int { return strings.Compare(a.Address, b.Address) })
 	return out
+}
+
+// stricter returns the one of two rollback classes that asks for more:
+// irreversible before any class that is a loss, and that before reversible.
+// A class that this version does not know is a loss (lossOf). Of two that
+// ask for the same, it is the later one.
+func stricter(earlier, later string) string {
+	rank := func(class string) int {
+		switch verify.Class(class) {
+		case verify.Irreversible:
+			return 2
+		case verify.Reversible:
+			return 0
+		}
+		return 1
+	}
+	if rank(earlier) > rank(later) {
+		return earlier
+	}
+	return later
 }
 
 // progress is what the events of an apply say about one address.
@@ -229,7 +261,10 @@ func addresses(writes []discover.Write) []string {
 // private are the digests of the same addresses in the private state as it is
 // now, before the apply. They differ from the before-digests where planning
 // read an object again (DESIGN.md 13.1 step 5), and they are what tells
-// afterwards whether the apply changed anything.
+// afterwards whether the apply changed anything. For an object that the plan
+// moves, they say that its new address had nothing; what the object was is
+// stored on p (movedPrivate), by the digest that it keeps under the new
+// address.
 //
 // before are the digests of the snapshot of this attempt. For a retry they
 // are not the before-digests of the records, which are from before the first
@@ -255,6 +290,9 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 		return nil, nil, nil, err
 	}
 	if p.movedObjects, err = movedObjects(p.snapshot, key, p.found.Moves); err != nil {
+		return nil, nil, nil, err
+	}
+	if p.movedPrivate, err = movedObjects(ours, key, p.found.Moves); err != nil {
 		return nil, nil, nil, err
 	}
 	records = planned(p.policy, earlier, p.found.Writes, before)
@@ -393,11 +431,15 @@ func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id strin
 		if err != nil {
 			return err
 		}
+		objects, err := state.ObjectDigests(ours, key, written)
+		if err != nil {
+			return err
+		}
 		for i, r := range records {
 			if !slices.Contains(written, r.Address) {
 				continue // of an earlier attempt, and not touched by this one
 			}
-			records[i].Outcome = seenOutcome(r.Action, seen[r.Address], left, after[r.Address] != private[r.Address], cut)
+			records[i].Outcome = seenOutcome(r.Action, seen[r.Address], left, p.changedAt(r.Address, private, after, objects), cut)
 			if records[i].AfterDigest = after[r.Address]; slices.Contains(open, r.Address) {
 				records[i].Outcome, records[i].AfterDigest = "in_doubt", before[r.Address]
 			}

@@ -259,6 +259,57 @@ func TestDependents(t *testing.T) {
 	}
 }
 
+// A rollback passes over a recorded address only if the write was not begun
+// and the state has no object there that it did not have before the
+// transaction. "Not begun" is said of an address that has such an object as
+// well: one to which the plan moved an object, and one at which an earlier
+// attempt created one. Such an address is claimed for the question who built
+// on it, counts for what the rollback loses, and is compared afterwards.
+func TestUntouched(t *testing.T) {
+	const d0, d1 = "hmac-sha256:00", "hmac-sha256:01"
+	for _, tt := range []struct {
+		name string
+		r    coord.Write
+		want bool
+	}{
+		{"a creation that was not begun", coord.Write{Outcome: "not_started"}, true},
+		{"an update that was not begun", coord.Write{Outcome: "not_started", BeforeDigest: d0, AfterDigest: d0}, true},
+		{"a moved object whose change was not begun", coord.Write{Outcome: "not_started", AfterDigest: d1}, false},
+		{"what an earlier attempt created, and the retry did not begin to replace", coord.Write{Action: "replace", Outcome: "not_started", AfterDigest: d1}, false},
+		// Where the state had an object, another digest is also what reading
+		// the object again leaves, and does not count.
+		{"an object that was read again, and its update was not begun", coord.Write{Outcome: "not_started", BeforeDigest: d0, AfterDigest: d1}, true},
+		{"an object that is gone, and its delete was not begun", coord.Write{Outcome: "not_started", BeforeDigest: d0}, true},
+		{"applied, and the state as before", coord.Write{Outcome: "applied", BeforeDigest: d0, AfterDigest: d0}, false},
+		{"failed", coord.Write{Outcome: "failed", BeforeDigest: d0, AfterDigest: d0}, false},
+		{"in doubt", coord.Write{Outcome: "in_doubt", BeforeDigest: d0, AfterDigest: d0}, false},
+		{"no outcome", coord.Write{BeforeDigest: d0}, false},
+	} {
+		if got := untouched(tt.r); got != tt.want {
+			t.Errorf("%s: untouched = %t", tt.name, got)
+		}
+	}
+	records := []coord.Write{
+		{Address: "t.never", Action: "update", RollbackClass: "lossy", Outcome: "not_started", BeforeDigest: d0, AfterDigest: d0},
+		{Address: "t.v", Action: "update", RollbackClass: "lossy", Outcome: "not_started", AfterDigest: d1},
+	}
+	probe, err := writeProbe(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for address, want := range map[string]bool{"t.v": true, "t.never": false} {
+		if got, err := touches(probe, address, footprint.Read); err != nil || got != want {
+			t.Errorf("the probe holds %s: %t, %v; want %t", address, got, err, want)
+		}
+	}
+	if _, lossy, err := lossOf("X", records, nil); err != nil || !slices.Equal(lossy, []string{"t.v"}) {
+		t.Errorf("lossy: %q, %v; want t.v", lossy, err)
+	}
+	if _, lossy, err := lossOf("X", records, []string{"t.v"}); err != nil || len(lossy) != 0 {
+		t.Errorf("with the loss accepted: %q, %v", lossy, err)
+	}
+}
+
 func TestLossOf(t *testing.T) {
 	records := []coord.Write{
 		{Address: "t.kept", RollbackClass: "reversible", Outcome: "applied"},

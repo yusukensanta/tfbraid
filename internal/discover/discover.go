@@ -65,15 +65,26 @@ type Write struct {
 // it. The engine writes it to the state under the new address when the plan
 // is applied, and under the old one the state then has nothing. It does so
 // for a moved block, and by itself between a resource without count and the
-// first instance of the same resource with count.
+// first instance of the same resource with count. OpenTofu from 1.11 on does
+// it by itself for a module call that gets or loses count as well.
 type Move struct{ From, To string }
 
-// Implied reports whether the move is one that an engine makes by itself:
+// Implied reports whether the move is one that every engine makes by itself:
 // between a resource without count and the first instance of the same
 // resource. Such a move goes back when the configuration does. Any other
 // needs a moved block, and a configuration from before that block has
 // nothing that moves the object back: the engine would destroy it under the
 // new address and create another under the old one.
+//
+// A move between a module call without count and its first instance, such as
+// module.m.t.x and module.m[0].t.x, is not implied here, on purpose. OpenTofu
+// 1.11.14, 1.12.13, and 1.13.11 make it by themselves, in both directions.
+// Terraform 1.6.6, 1.15.9, 1.16.7, and 1.17.3 and OpenTofu 1.6.3 do not: they
+// destroy and create, and move only with a block. What is asked here decides
+// whether a rollback needs a loss accepted (DESIGN.md 13.8), and the record
+// of a write does not know which engine will undo it. So the answer is the
+// one that is safe with all of them, and with OpenTofu a rollback asks for a
+// loss that it then does not cause.
 func (m Move) Implied() bool { return m.To == m.From+"[0]" || m.From == m.To+"[0]" }
 
 // moving says in the words of a footprint that a plan moves objects: the

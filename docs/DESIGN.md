@@ -1058,7 +1058,12 @@ resource without `count` and the first instance of the same resource with
 `count`, in either direction: `count = 0` on a resource without count moves
 the object to `[0]` and deletes it there. Terraform 1.6.6 and 1.17.3 and
 OpenTofu 1.13.11 name the previous address for every action, and for a move
-that changes nothing else as well. A `for_each` in place of a `count` is no
+that changes nothing else as well. OpenTofu 1.11.14, 1.12.13, and 1.13.11 do
+the same by themselves for a module call that gets or loses `count`, for
+every resource in it; Terraform 1.6.6, 1.15.9, 1.16.7, and 1.17.3 and
+OpenTofu 1.6.3 destroy and create there, and move only with a `moved` block.
+tfbraid goes by the plan, so the move is one for it wherever the engine
+makes it. A `for_each` in place of a `count` is no
 move: the engine destroys the instances of the one and creates those of the
 other, unless a `moved` block says which becomes which.
 - Every plan with a move holds the whole state, whatever made the move: the
@@ -1456,8 +1461,21 @@ holder stores the whole list twice, and each time replaces what is there:
 - After the commit and before the final status, with the after-digests from the
   private state and an outcome for each address: `applied`; `failed` if the
   engine reported an error for it, or ran only one half of a replacement;
-  `not_started`; `in_doubt` if it began and no end was seen. If this cannot be
-  stored, the apply is done all the same: it warns, and the outcome stays empty.
+  `not_started` if the engine reported no start of it and its state has at
+  the address what it had before the apply; `in_doubt` if it began and no end
+  was seen. If this cannot be stored, the apply is done all the same: it
+  warns, and the outcome stays empty.
+  A write without a start whose address the state of the engine has changed
+  is `applied`, or `failed` for a replacement. That is how a write shows of
+  which the engine reports no events, such as an object that is taken out of
+  the state; and it is what an update gets that was not begun when the
+  engine wrote a new list of dependencies to the instance all the same. For
+  an address to which the plan moves an object (13.1), what the state had is
+  the object under the address that it came from, by its digest without the
+  key of the instance ("A digest", below): the engine has the object under
+  the new address from the start of its apply, and the move alone is no
+  change of the object. Compared by address, every such write looked changed,
+  and one that was not begun was recorded as `applied`.
   An apply that records `in_doubt` does not end PARTIAL: its engine ended
   without an end, and the transaction is left to recover (13.7, "An engine
   that ends without an end"). Where such an apply commits nothing at an
@@ -1511,12 +1529,32 @@ the state had under the old address, and a rollback does not compare it
 (13.8). The journal of the attempt says what the moved object was, for a
 write to it (`write_planned`, above).
 
+`not_started` says that the change of the last attempt was not begun. It does
+not say that the transaction left the address alone. A plan that moves an
+object puts it under the new address whether the change of it began or not,
+and an earlier attempt can have created an object at an address that the
+retry planned again and did not get to. The digests of the row say so: there
+was nothing before the transaction, and there is an object now. A rollback
+counts such a row like one whose write started (13.8). Where the state had an
+object before, another after-digest tells less, and is not read in this way:
+reading an object again changes what the state has of it (13.1 step 5, and
+recover), and that is no write of the transaction. So one case is passed
+over as before: an earlier attempt changed or deleted an object, and the
+retry planned the address again and did not begin.
+
 An address has one row, with the action of the current object if a deposed one
 is written beside it. A retry of a PARTIAL transaction continues the list: an
 address keeps the before-digest of the first attempt, which is what was there
 before the transaction, and a row that the new plan no longer changes stays as
 it is. What the state had at an address when a later attempt began is not in
-the row: the journal of that attempt has it (`write_planned`, above).
+the row: the journal of that attempt has it (`write_planned`, above). A row
+that the new plan changes again gets the action and the changed paths of that
+plan, and the stricter rollback class of the two, unless the earlier attempt
+left the address alone (`not_started`, and no object there that was not there
+before): the class says what undoing the transaction costs there (13.8), and
+that includes what the earlier attempt did. An object that a `moved` block
+brought to an address is found there by the retry, whose plan of it is a plain
+change; the row stays lossy.
 
 **After a crash.** A process that dies during the apply leaves the rows without
 an outcome. `recover` (13.7) stores the list again, after it has committed what
@@ -3497,7 +3535,9 @@ transaction depends on X if a claim of its footprint conflicts with a write of
 a recorded address of X, with the changed paths that X recorded: any write
 there, a read of the instance, a read of an attribute that X changed, a claim
 on a module or block that holds the address, or the whole state. Writes of X
-that never started do not count. Not counted either:
+that never started do not count, unless the row says that an object is at
+the address now and none was before X: X moved it there, or created it in an
+earlier attempt (13.3). Not counted either:
 - a transaction that is ABORTED: it did nothing;
 - a repair of the state by reconciliation (13.9): it changes no resource, and
   writes to the state what a real object has become. What an outside change
@@ -3586,13 +3626,13 @@ has a process: X is at rest, and a retry of X would have to reserve against
 the rollback, which holds all that X holds. Releasing X first would leave what
 it wrote unprotected if the rollback then did not start.
 
-**After the apply.** For each recorded address of X whose write started, the
-digest of what the state of the rollback has there is compared with X's
-before-digest (13.3). Where they differ, the report has the note
-`NOT_RESTORED` with the addresses; the rollback is done all the same. That is
-the case for an object that was created again, which has a new ID, and for an
-address that the configuration of the base branch keeps. Nothing is compared
-while the rollback is PARTIAL or not committed.
+**After the apply.** For each recorded address of X whose write started, or at
+which X left an object without it (13.3), the digest of what the state of the
+rollback has there is compared with X's before-digest. Where they differ, the
+report has the note `NOT_RESTORED` with the addresses; the rollback is done
+all the same. That is the case for an object that was created again, which has
+a new ID, and for an address that the configuration of the base branch keeps.
+Nothing is compared while the rollback is PARTIAL or not committed.
 
 **A rollback that failed part way** is PARTIAL and holds its footprint.
 Running the rollback of X again goes on with the same transaction, as an apply
@@ -3636,7 +3676,22 @@ the new address and creates another under the old one. A move that the engine
 makes by itself, between a resource without `count` and its first instance,
 goes back by itself when the configuration does, and changes no class; the
 rollback of such a change holds the whole state, as the change did, and
-commits both addresses (13.7). Two limits follow from what the log records
+commits both addresses (13.7). A module call that gets or loses `count` is
+not among them: OpenTofu from 1.11 on moves its resources by itself, and
+back, while Terraform and OpenTofu 1.6 destroy and create (13.1). The record
+of a write does not know which engine will undo it, so a write to an object
+that moved between `module.m` and `module.m[0]` is lossy with every engine,
+and with OpenTofu the rollback asks for a loss that it then does not cause.
+
+The class of such a write does not depend on how far the change got. If the
+engine moved the object and did not begin to change it, the row is
+`not_started`, and the object is under the new address all the same: the
+rollback counts the row, because the state has an object there and had none
+before the transaction (13.3), and asks for the loss. And a retry that then
+changes the object keeps the class, although its own plan finds the object
+in place. Without the two, the rollback of a change that was applied in two
+attempts, or of one that recover committed the move of, destroyed the object
+with no loss accepted. Two limits follow from what the log records
 (13.3). The comparison of step 5 is by address, and the old address has no
 row: for a write that was moved, it says that the new address is empty again
 and nothing about what came back under the old one. And a move that changes
@@ -3655,11 +3710,12 @@ says what the plan does, and a rule that changes on the base branch between
 approval and apply changes what is recorded, not what is applied.
 
 A rollback decides by the class that the log recorded for each write of X that
-started. `irreversible` is refused always: no option stands for consent to
-something that cannot be given back. `lossy` needs `--accept-loss <address>`
-for each address, and a class that this version does not know counts as lossy.
-An accepted address that is no lossy write of X is an error, so that a slip of
-the pen does not pass for consent.
+started, and for each address at which X left an object without the write
+having started (above). `irreversible` is refused always: no option stands for
+consent to something that cannot be given back. `lossy` needs `--accept-loss
+<address>` for each address, and a class that this version does not know
+counts as lossy. An accepted address that is no lossy write of X is an error,
+so that a slip of the pen does not pass for consent.
 
 ### 13.9 Reconciliation and measurement
 
@@ -4016,7 +4072,7 @@ Limits of the rates:
 | Secrets in log or reports | No attribute values stored; paths and keyed digests only. What an engine printed is in no report, neither in a message of a finding nor in `error` nor in the comment: an engine prints the output of a provisioner that failed, with whatever it was given, and a comment on a pull request is masked by nobody. A finding says that the apply, the rollback, or a plan of recover failed and at which addresses the engine reported it, and the text of the engine goes to standard error, where the job log is; of an error that ends a command, the report has the command of the engine and how it ended. The IDs and names in `real:` keys are the exception, and a value that the plan marks sensitive never becomes part of one (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
 | Secrets in saved plan, private state, or copied inputs (13.7) | Runner-local, mode 0600, deleted when the command ends, with an error or without; never uploaded as an artifact. A private workspace that cannot be deleted is a warning that names it. A process that is killed leaves them in the temporary directory of the runner. Of an input, the transaction records the path only |
 | Secrets in a state that is kept when the shared state cannot be written (13.7) | By default no copy is made. One is made only in a directory that the user names, with `-keep-state` or `keep_state`: the place is the user's choice. The file is the whole private state, not encrypted, mode 0600, in a directory made with mode 0700 if it is missing; an encrypted volume is the way to protect it. tfbraid does not encrypt it and uploads it nowhere. `recover -state` removes it when the transaction has ended; a file that is not used that way stays until the user deletes it. The log has keyed digests of it, never its path or content. A place in the work tree, as a relative path is one, must not be reached through a link of the checkout: `apply` and `rollback` refuse it before they plan, and the file is written through a handle that stays in the work tree (13.7). Left: a directory outside the work tree is taken as the user named it |
-| Prompt injection through reports | Agents branch on `code`. Names from the PR (addresses with their instance keys, files, pull requests, actors) and the IDs of objects appear only in data fields, never in a message, and in a `command` only as one argument of an argv; a message is tfbraid's own wording with IDs of transactions and commits. Where recover gives a reason for each address in doubt, the reasons are numbered in the order of the addresses. In the comment every such name is a code span without a backtick in it, and the text of an error is a code block whose fence is longer than any run of backticks in the text: neither can be ended from inside, so nothing of it is markup, a mention, or an image. Left: `reason` of a footprint key and `error` are prose for people that can hold such names, in the JSON only and in the code block |
+| Prompt injection through reports | Agents branch on `code`. Names from the PR (addresses with their instance keys, files, pull requests, actors) and the IDs of objects appear only in data fields, never in a message, and in a `command` only as one argument of an argv; a message is tfbraid's own wording with IDs of transactions and commits. Where recover gives a reason for each address in doubt, the reasons are numbered in the order of the addresses. In the comment every such name is a code span without a backtick in it, and the text of an error is a code block whose fence is longer than any run of backticks in the text: neither can be ended from inside, so nothing of it is markup, a mention, or an image. Left: `reason` of a footprint key and `error` are prose for people that can hold such names. `error` is in the JSON and in the code block. A reason is in the JSON, and the comment has one of them: for a plan that writes no resource and holds the whole state, the reason of `*`, which for a plan that moves objects names the first of them with both of its addresses (13.1), as one code span like every name |
 | The code of a change takes what its job holds: the token of the GitHub Action, credentials, the files of the runner | The model: a job that runs the code of a change is given as little as it can be, and the job that speaks for the workflow runs none of that code. The action has no token unless the user gives one (the input is empty by default), so a job that plans or applies with it holds no token that can write to a pull request; the one use of the token of the job by the action itself is to read the attestation of a release while it installs, before any code of a change runs. Such a job is given `contents: read`, a role that can only read for a plan, and for an apply the credentials that the approved commit is meant to run with. The comment is written by a job that checks nothing out and runs neither an engine nor tfbraid (`command: comment`, below). A token that the user does give to plan, apply, or land is the less safe convenience, for repositories where only trusted people can open pull requests: the script of the action takes it out of its environment and gives it to the calls of `gh` alone, so tfbraid, the engine, and the code of a change do not inherit it, and the step is given it only when a comment is asked for; that stops inheritance and nothing more, since a process of the same user can read what the script was started with (`/proc/<pid>/environ`), and code of the change can write `$GITHUB_ENV` and `$GITHUB_PATH` or leave a process behind for a later step. A variable that the job itself sets stays, since a provider may need it. Left: whatever the job of a plan or an apply does hold, the code of the change can take, the cloud credentials above all. Not built: running the engine as another user, or in a sandbox of its own, so that the code of a change could not reach the processes and files of the job |
 | A pull request changes the workflow that handles it; someone who may push a branch runs a workflow of their own | Not closable by tfbraid: these are properties of GitHub Actions, and the measures are settings outside of the repository's files, which docs/usage.md names ("Whom a workflow can trust"). On `pull_request`, for a branch of the same repository, the workflow file is the one of the pull request, with the permissions that it asks for. So (1) the workflow of a plan is taken as untrusted as a whole and may hold nothing beyond reading: `contents: read` and a role that can only read. (2) A cloud role that can write the state, the coordinator, or resources never trusts the subject of pull requests, which any workflow of any pull request presents, nor a pattern over branches; it trusts exactly the subject of an environment whose rules admit only the default branch, and for applies require reviewers. Landing and reconciling write as well, and run on a push to the default branch or a schedule, through such an environment; not on an event of the pull request. (3) The comment of a plan is posted by a workflow on `workflow_run`, which runs the file of the default branch, takes the commit from its event and the files of the plan as an artifact, as text. (4) The default branch is protected, since its workflow files and its code are what (2) and (3) run. Left: anyone who may push a branch can run a workflow with the token of the repository and post a comment that looks like tfbraid's, first paragraph included; the comment is sound against the code of a change and against pull requests from forks, not against someone who can change workflow files. What decides an apply is therefore not the comment but the reviewers of the environment and the trust of the role. The example workflows were written and not run on GitHub |
 | What a job reports about a pull request whose code it ran | A plan is made by running code of the change: its providers, its `external` programs, its modules. Such code, or a process that it leaves behind, can rewrite the report and the comment file after tfbraid wrote them. So the job that speaks for the workflow runs none of that code: `command: comment` of the action takes the two files as text, never runs or sources them and passes nothing of them to a shell or to a command of the runner, reads each up to a bound, and refuses a path with a symbolic link in it, as the file or as a directory on the way, so that a link in what was downloaded cannot make it post a file of the runner. It takes the commit from the workflow (the event of the run of the plan, or the input of an apply), never from the files. It posts only a report of tfbraid for the command that the workflow names whose `head_sha` is exactly that commit, and fails, with both commits in its log, otherwise; a report without a commit is posted with a note that it names none. It writes the first paragraph of the comment itself: the commit, that everything below the line comes from a job that ran the code of that commit, and what to read before approving. The paragraph comes first, has no bracket or HTML that later text could give a meaning to, and a rule that the job writes ends it, so the files can neither remove nor alter it. Its outputs `digest` and `commit` come from a report that passed the check, and its output `report` is the report as it read it, written out again: a file that gives a key twice reads differently in another reader, and no later step is to see another commit than the one that was compared. Only a comment that the token of the job wrote is replaced (`comment-author`, by default `github-actions[bot]`): the marker of a comment is predictable, and in a comment of anyone else the paragraph of the workflow would stand where its author can edit it; the script that comments from the job of a plan follows the same rule. What remains is the approver's reading of the commit: the content of the comment below the line, a second paragraph that imitates the first included, and a provider of the change that lies in its plan, are only as true as the code of that commit lets them be. So whoever approves reads the commit that the first paragraph names, and above all whether the change adds or alters anything that runs at plan time: an `external` data source, a provider, a module. What holds without that: the digest and the commit bind what is applied to what tfbraid plans for that commit in the job of the apply, and a forged digest or commit in a comment makes that apply answer PLAN_CHANGED or apply exactly what the named commit plans to. Where one job plans and comments with a token of its own, the whole comment is from the job that ran the code; the action then reads both files once, right after tfbraid ends, which narrows the moment and does not remove it |
