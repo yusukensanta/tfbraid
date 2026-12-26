@@ -124,7 +124,7 @@
         "actor": { "type": "string", "description": "kind:name" },
         "pr_ref": { "type": "string" },
         "since": { "type": "string", "format": "date-time", "description": "Transactions that hold nothing are listed if their status changed at this time or later." },
-        "incomplete": { "type": "boolean", "description": "Records of the history could not be read, so the list may lack transactions." }
+        "incomplete": { "type": "boolean", "description": "Records of the history or journals could not be read, so the list may lack transactions or roles." }
       }
     }
   },

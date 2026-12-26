@@ -437,6 +437,11 @@ log says so. If you ever put an older `registry.json` back, take the field
 and the history then lacks transactions without a word. The next command that
 reads the history and may write puts it right.
 
+Upgrading from v0.2.7 or older, if you use `-keep-state`: `recover` now writes
+in the journal who ran it, and `recover -state` of an older version then refuses
+the kept file as "older" than what was applied. Use this version for
+`recover -state`, on every machine that may run it.
+
 Upgrading from v0.2.1 or older: this version records, with each landing, the
 commit of the base branch that has the change, in the list of transactions. An
 older tfbraid does not know that record and would write the list without it.
@@ -1997,7 +2002,9 @@ and hold them against the reviews of the pull request.
 
 Not found by name: an earlier attempt of a transaction that somebody else
 retried, a run that waits or was refused before it reserved anything, whoever
-ran `land`, and a recovery by a version up to v0.2.7, which recorded nobody.
+ran `land`, a recovery by a version up to v0.2.7, which recorded nobody, and a
+`recover` that lost the race against the apply that it meant to take over, where
+that apply then committed; `show` still has that one.
 
 **Which rights on the bucket.** tfbraid has no roles of its own; give them to
 the jobs with the policy of the bucket or of their IAM roles.

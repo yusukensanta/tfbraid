@@ -295,6 +295,34 @@ func TestDamagedObjectsAreLeftOut(t *testing.T) {
 	}
 }
 
+// An object under events/ that tfbraid did not name stops no event from being
+// appended, and one that does not decode is damage, not an outage.
+func TestForeignAndDamagedEventObjects(t *testing.T) {
+	f, client := newFake(t)
+	a := open(t, client)
+	reserve(t, a, "A")
+	if err := a.AppendEvent(ctx, "A", coord.Event{At: t0, Type: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.objects[prefix+"/tx/A/events/zz-note.json"] = []byte(`{"write":"w","at":"2026-01-01T00:00:00Z","type":"by hand"}`)
+	f.mu.Unlock()
+	b := open(t, client) // knows nothing of the number of the last event
+	if err := b.AppendEvent(ctx, "A", coord.Event{At: t0, Type: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := b.Journal(ctx, "A")
+	if err != nil || len(got) != 3 || got[1].Type != "second" || got[1].N != 2 {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	f.mu.Lock()
+	f.objects[prefix+"/tx/A/events/00000002.json"] = []byte(`{"torn`)
+	f.mu.Unlock()
+	if _, err := b.Events(ctx, "A"); !errors.Is(err, coord.ErrDamaged) {
+		t.Errorf("%v", err)
+	}
+}
+
 var someWrites = []coord.Write{
 	{Address: "t.A", Action: "update", BeforeDigest: "hmac-sha256:" + strings.Repeat("0", 64), ChangedPaths: []string{"tags"}, RollbackClass: "reversible"},
 }

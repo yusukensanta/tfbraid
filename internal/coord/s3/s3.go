@@ -540,9 +540,12 @@ func (s *store) AppendEvent(ctx context.Context, txID string, e coord.Event) err
 		if err != nil {
 			return err
 		}
-		if len(keys) > 0 {
-			if _, err := fmt.Sscanf(keys[len(keys)-1], eventsKey(txID)+"%d.json", &last); err != nil {
-				return fmt.Errorf("unexpected object %s: %w", keys[len(keys)-1], err)
+		// The last name that tfbraid gave. An object under another name is
+		// no event of a number, and is passed over, as reading does.
+		for _, key := range slices.Backward(keys) {
+			if n, ok := eventNumber(txID, key); ok {
+				last = int(n)
+				break
 			}
 		}
 	}
@@ -662,13 +665,19 @@ func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, err
 	g.SetLimit(parallel)
 	for i, key := range keys {
 		g.Go(func() error {
+			body, _, err := s.get(gctx, key)
+			if err != nil {
+				return err
+			}
 			var e entry
-			_, err := s.getJSON(gctx, key, &e)
+			if err := json.Unmarshal(body, &e); err != nil {
+				return fmt.Errorf("%w: decode %s: %w", coord.ErrDamaged, key, err)
+			}
 			events[i].Event = e.Event
 			if n, ok := eventNumber(txID, key); ok {
 				events[i].N = n
 			}
-			return err
+			return nil
 		})
 	}
 	return events, g.Wait()

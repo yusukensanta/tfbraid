@@ -148,6 +148,38 @@ func TestList(t *testing.T) {
 	}
 }
 
+// One journal that cannot be read does not take the list with it; a store that
+// cannot be reached does.
+type oneBroken struct {
+	listed
+	err error
+}
+
+func (u oneBroken) Events(ctx context.Context, id string) ([]coord.Event, error) {
+	if id == "BROKEN" {
+		return nil, u.err
+	}
+	return u.listed.Events(ctx, id)
+}
+
+func TestListWithAnUnreadableJournal(t *testing.T) {
+	read := []string{}
+	never := func(tx *registry.Tx) { tx.CommittedSeq = 0 }
+	c := oneBroken{listed: listed{reg: registry.New(), read: &read, journal: map[string][]coord.Event{"GOOD": {ran(coord.EventRecoverRun, "agent:me")}},
+		history: []registry.Tx{
+			txAt("BROKEN", "agent:me", "o/r#1", registry.Landed, 1, never),
+			txAt("GOOD", "human:you", "o/r#1", registry.Landed, 2, never),
+		}}, err: fmt.Errorf("%w: decode x", coord.ErrDamaged)}
+	rep, got := listOf(t, c, "agent:me", "")
+	if want := []string{"BROKEN LANDED started", "GOOD LANDED ran_recover"}; !slices.Equal(got, want) || !rep.Query.Incomplete {
+		t.Errorf("%q, incomplete %t", got, rep.Query.Incomplete)
+	}
+	c.err = errors.New("no network")
+	if _, err := List(ctx, ListOptions{Coordinator: c, Actor: "agent:me", Since: listNow.Add(-24 * time.Hour), Now: listNow}); err == nil {
+		t.Error("an outage was listed as if nothing were missing")
+	}
+}
+
 // The names of a list came from outside. In the text they stay on their line.
 func TestListKeepsANameOnItsLine(t *testing.T) {
 	const hostile = "x\n| 01FORGED | COMMITTED |\x1b[2K\u202e"

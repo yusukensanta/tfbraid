@@ -266,6 +266,8 @@ func TestWhatIsMissing(t *testing.T) {
 		"reserved":                 {tx: held(registry.Reserved, "change")},
 		"aborted":                  {tx: held(registry.Aborted, "change")},
 		"a repair that read again": {tx: held(registry.Landed, "repair")},
+		"a repair released":        {tx: held(registry.Landed, "repair"), journal: events(coord.EventReleaseRun)},
+		"only who ran recover":     {tx: held(registry.Committed, "change"), journal: events(coord.EventRecoverRun), writes: writes, notes: 1, says: "No journal"},
 		"a repair that applied":    {tx: held(registry.Landed, "repair"), journal: events("journal_begun"), notes: 1, says: "No record of writes"},
 	} {
 		r := of(t, stub{regs: []registry.Registry{registryOf(c.tx)}, journal: c.journal, writes: c.writes}, Options{})

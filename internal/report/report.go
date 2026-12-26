@@ -138,8 +138,8 @@ type Query struct {
 	// Since: transactions that hold nothing are listed if their status
 	// changed at this time or later.
 	Since time.Time `json:"since"`
-	// Incomplete says that records of the history could not be read, so the
-	// list may lack transactions.
+	// Incomplete says that records of the history or journals could not be
+	// read, so the list may lack transactions or roles.
 	Incomplete bool `json:"incomplete,omitempty"`
 }
 
@@ -310,7 +310,7 @@ func (r Report) queried(b *strings.Builder) {
 	fmt.Fprintf(b, "Transactions of %s: those that hold or wait for a reservation, and those whose status changed since %s. "+
 		"An actor is what the job said with -actor, which proves nothing.\n\n", strings.Join(of, " and "), r.Query.Since.UTC().Format("2006-01-02 15:04Z"))
 	if r.Query.Incomplete {
-		b.WriteString("**Records of the history could not be read, so this list may be incomplete.**\n\n")
+		b.WriteString("**Stored records could not be read, so this list may be incomplete.**\n\n")
 	}
 	if len(r.Transactions) == 0 {
 		b.WriteString("None found.\n")

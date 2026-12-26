@@ -545,8 +545,18 @@ no proof of who ran it: what an approval bound is in "tfbraid show".`, stdout, s
 	c.flags.Var(&since, "since", "with -actor or -pr: how far back to list what has ended, as a `time` up to now such as 28d or 72h")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
 		query := *actorOf != "" || *pr != ""
-		given := false
-		c.flags.Visit(func(f *flag.Flag) { given = given || f.Name == "since" })
+		given, empty := false, ""
+		c.flags.Visit(func(f *flag.Flag) {
+			given = given || f.Name == "since"
+			// An empty value, as of a variable that is not set, asks for
+			// nobody; it must not be answered with everybody's list.
+			if (f.Name == "actor" || f.Name == "pr") && f.Value.String() == "" {
+				empty = f.Name
+			}
+		})
+		if empty != "" {
+			return report.Report{}, fmt.Errorf("-%s is empty: give a value, or leave the option out", empty)
+		}
 		if given && !query {
 			return report.Report{}, errors.New("-since goes with -actor or -pr: without them status lists what holds or waits, however old")
 		}

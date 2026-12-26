@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -19,19 +21,42 @@ func isAsked(e coord.Event) bool {
 	return e.Type == coord.EventRecoverRun || e.Type == coord.EventReleaseRun
 }
 
-// conclusions is everything that recover draws from a journal.
-func conclusions(events []coord.Event) string {
+// aJournalsFile is a kept state with its file and the key of its digest.
+type aJournalsFile struct {
+	path, id  string
+	key, data []byte
+}
+
+func journalsFile(t *testing.T) aJournalsFile {
+	t.Helper()
+	k := aJournalsFile{path: filepath.Join(t.TempDir(), "kept.tfstate"), id: "01KD4T0000000000000000000E", key: []byte("key"), data: []byte("{}")}
+	if err := os.WriteFile(k.path, k.data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+// conclusions is everything that recover draws from a journal, read as recover
+// reads it: through attemptEvents.
+func (k aJournalsFile) conclusions(all []coord.Event) string {
+	events := attemptEvents(all)
 	open := unsettled(events)
+	// What a kept state is taken for, and what was to be written from it.
+	kept := "refused"
+	if state, err := readKept(k.path, k.key, k.id, events); err != nil {
+		kept = err.Error()
+	} else {
+		kept = fmt.Sprint(state.written, state.base)
+	}
+	n := len(events)
+	hint := n > 0 && events[n-1].Type == eventStateKept
 	last, complete := lastAttempt(events)
 	records := []coord.Write{{Address: "t.a", Action: "create", RollbackClass: "lossy"}, {Address: "t.b", Action: "create", RollbackClass: "lossy"},
 		{Address: "t.c", Action: "update", RollbackClass: "reversible"}}
 	// The lists of events are compared without the events in question, and
 	// without the marks of recover, whose count of events grows with them.
-	noAsked := func(in []coord.Event) []coord.Event {
-		return slices.DeleteFunc(slices.Clone(in), func(e coord.Event) bool { return isAsked(e) || e.Type == eventJournalSettled })
-	}
-	return fmt.Sprintf("%v\n%v %t\n%v\n%v\n%v\n%v\n%v\n%v", journal(events), noAsked(last), complete, journal(last), planOfLast(events),
-		noAsked(open), journal(open), unjournalled(records, events, map[string]string{}, false),
+	return fmt.Sprintf("%v\n%t\n%v\n%v %t\n%v\n%v\n%v\n%v\n%d\n%v\n%v", kept, hint, journal(events), last, complete, journal(last), planOfLast(events),
+		open, journal(open), settledEvents(events), unjournalled(records, events, map[string]string{}, false),
 		recovered(records, events, map[string]string{}, map[string]rest{}, nil, map[string]bool{}))
 }
 
@@ -69,16 +94,26 @@ func TestAskedEventsChangeNoConclusion(t *testing.T) {
 		coord.Event{Type: eventJournalSettled, IDKey: eventsKey, IDValue: "6"},
 		mark(eventJournalBegun, "3"), planned("t.b", "3"), at("apply_start", "t.b", "create", ""), at("apply_errored", "t.b", "create", ""),
 		at("apply_start", "t.c", "update", ""), mark(eventJournalComplete, "3"))
-	for name, events := range map[string][]coord.Event{"one attempt": first, "a retry after a recover": retried, "no marks": first[3:], "empty": nil} {
-		want := conclusions(events)
+	k := journalsFile(t)
+	// An apply that the backend refused the state of, and kept it: what it was
+	// to write, one event for each address, and then the file.
+	refused := append(slices.Clone(first),
+		coord.Event{Type: eventStateBase, Address: "t.a", IDValue: "d1"}, coord.Event{Type: eventStateBase, Address: "t.b", IDValue: "d2"},
+		coord.Event{Type: eventStateKept, IDValue: keptDigest(k.key, k.id, k.data)})
+	if got := k.conclusions(refused); !strings.HasPrefix(got, "[t.a t.b] map[t.a:d1 t.b:d2]\ntrue\n") {
+		t.Fatalf("the kept state of the fixture: %s", got)
+	}
+	for name, events := range map[string][]coord.Event{"one attempt": first, "a retry after a recover": retried, "no marks": first[3:], "empty": nil,
+		"a kept state": refused} {
+		want := k.conclusions(events)
 		for p := range len(events) + 1 {
 			for _, typ := range []string{coord.EventRecoverRun, coord.EventReleaseRun} {
 				got := with(events, p, typ)
-				if c := conclusions(got); c != want {
+				if c := k.conclusions(got); c != want {
 					t.Errorf("%s: %s at %d changes what is concluded:\n%s\nwant\n%s", name, typ, p, c, want)
 				}
 				// And one of each, one after the other.
-				if c := conclusions(with(got, p, coord.EventRecoverRun)); c != want {
+				if c := k.conclusions(with(got, p, coord.EventRecoverRun)); c != want {
 					t.Errorf("%s: two events at %d change what is concluded", name, p)
 				}
 			}

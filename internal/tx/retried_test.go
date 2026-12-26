@@ -760,7 +760,9 @@ func TestRecoverSettlesWhatItHasReadAndNoMore(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := len(before)
-	if len(after) != n+3 || after[n+2].Type != "journal_settled" || after[n+2].IDValue != strconv.Itoa(n) || settledEvents(after) != n {
+	// After what recover had read: who ran it, what came in, and the mark.
+	if len(after) != n+4 || after[n].Type != coord.EventRecoverRun || after[n+3].Type != "journal_settled" || after[n+3].IDValue != strconv.Itoa(n) ||
+		settledEvents(after) != n || settledEvents(attemptEvents(after)) != n {
 		t.Fatalf("recover had read %d events, and the journal says that %d are settled: %s", n, settledEvents(after), eventsOf(after[n:], ""))
 	}
 	// The creation that came in is read with its ID, as a fact that no run

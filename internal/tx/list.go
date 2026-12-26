@@ -74,7 +74,14 @@ func List(ctx context.Context, opt ListOptions) (report.Report, error) {
 		}
 		var roles []string
 		if opt.Actor != "" {
-			if roles, err = rolesOf(ctx, opt.Coordinator, tx, opt.Actor); err != nil {
+			roles, err = rolesOf(ctx, opt.Coordinator, tx, opt.Actor)
+			switch {
+			case errors.Is(err, coord.ErrDamaged):
+				// One journal does not hide the rest: the roles that could
+				// be told stay, and the list says that it may lack something.
+				rep.Query.Incomplete = true
+				logline.Printf(opt.Log, "tfbraid status: ", "warning: %v", err)
+			case err != nil:
 				return rep, err
 			}
 			if len(roles) == 0 {
@@ -113,7 +120,7 @@ func rolesOf(ctx context.Context, c coord.Coordinator, tx registry.Tx, actor str
 	}
 	events, err := c.Events(ctx, tx.ID)
 	if err != nil {
-		return nil, fmt.Errorf("read the journal of transaction %s: %w", tx.ID, err)
+		return roles, fmt.Errorf("read the journal of transaction %s: %w", tx.ID, err)
 	}
 	for _, run := range [][2]string{{coord.EventRecoverRun, roleRanRecover}, {coord.EventReleaseRun, roleRanRelease}} {
 		if slices.ContainsFunc(events, func(e coord.Event) bool {

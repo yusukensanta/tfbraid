@@ -60,6 +60,10 @@ const (
 	EventActor      = "actor"
 )
 
+// Asked reports whether an event of this type says who ran a command, and
+// nothing about what an attempt did.
+func Asked(typ string) bool { return typ == EventRecoverRun || typ == EventReleaseRun }
+
 // Numbered is an event with the number that the journal has it under.
 type Numbered struct {
 	N int64 `json:"n"`
