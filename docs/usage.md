@@ -345,7 +345,8 @@ own version, so looking at it locks nobody out.
   ends it.
 - **`registry.json was deleted`** (S3): the list of transactions is gone and
   `probe.json` shows that there was one. Every command stops, a plan too,
-  because it could not see a conflict. Restore the object.
+  because it could not see a conflict. Restore the object, without the field
+  `index` if it has one ("Upgrading from v0.2.7 or older" below says why).
 - **`the log has schema version ...`** (SQLite): an older tfbraid wrote the file
   and it does not have what the command reads. Any command of this version that
   writes, such as an apply or a land, brings the file to the new form. An older
@@ -374,6 +375,7 @@ itself:
 |---|---|---|
 | `registry.json`, `probe.json`, `digest-key.json` | **never**, however old | the reservations; the check that they are there; the comparison with every digest in the log |
 | `tx/` | only after a time that no transaction holds its reservation for, and that you will not look back beyond: a year, not a month | see below |
+| `records/` | not before `tx/`: give both the same rule, or none | the index of the transactions under `tx/`: one without its entry is missing where the history is listed, and nothing says so in `export`, `show -pr`, or a second `land -pr` |
 | `verifications/` | after 90 days, if `tfbraid reconcile` runs on a schedule. The latest must stay: without it, reconcile takes every transaction for new | the drift repair rate of that time |
 | `attempts/` | after the longest time that you give to `tfbraid export -since` | the block and conflict rates of that time |
 | versions that are not current, in a bucket with versioning | at any time | nothing: tfbraid reads the current ones |
@@ -419,6 +421,21 @@ refuse it. Do it when `tfbraid status` lists nothing for the workspace, after
   command runs, and `tfbraid-<name>.db-journal` if it is there.
 
 The history of the workspace is lost with it: rollback, `show`, and the rates.
+
+Upgrading from v0.2.7 or older, with a coordinator in S3: this version keeps an
+index of the transactions, so that reading the history no longer lists every
+event that was ever written. The first command that reads the history and may
+write, such as `land` or `rollback`, makes the index: one read and one small
+object for each transaction in the history, which takes about half a minute for
+10,000 of them, and jobs that start at the same time each do it. Both versions
+can work with the coordinator at the same time, but each apply or landing of
+the older one makes the next reader check the index again. If the role of a job
+may write or list only some of the prefixes of the coordinator, add `records/`:
+without it everything works, the history is read as slowly as before, and the
+log says so. If you ever put an older `registry.json` back, take the field
+`index` out of it first: it can say that the index is complete when it is not,
+and the history then lacks transactions without a word. The next command that
+reads the history and may write puts it right.
 
 Upgrading from v0.2.1 or older: this version records, with each landing, the
 commit of the base branch that has the change, in the list of transactions. An
@@ -2194,7 +2211,8 @@ With S3, under the prefix of the coordinator: `registry.json` has the
 transactions of the last day and all that hold something, and each
 transaction has `tx/<id>/record.json` once the list forgot it,
 `tx/<id>/events/<number>.json` for each event of its journal, and
-`tx/<id>/writes-<epoch>.json` for what it wrote:
+`tx/<id>/writes-<epoch>.json` for what it wrote. The names under `records/`
+are the time and the ID of each transaction that the list forgot:
 
 ```bash
 aws s3 ls s3://my-bucket/tfbraid/v1/prod/tx/01MAQBVGRQEW8DYRZNT5H5C3KE/ --recursive

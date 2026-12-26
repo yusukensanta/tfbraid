@@ -341,12 +341,12 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 		})
 		switch {
 		case !c.onlyReads():
-			return s3coord.Open(ctx, client, bucket, prefix)
+			return s3coord.Open(ctx, client, bucket, prefix, s3coord.Log(c.logf))
 		case c.makesKey():
-			store, err := s3coord.OpenForPlan(ctx, client, bucket, prefix)
+			store, err := s3coord.OpenForPlan(ctx, client, bucket, prefix, s3coord.Log(c.logf))
 			return c.withoutLog(store, false, err)
 		}
-		store, err := s3coord.OpenReadOnly(ctx, client, bucket, prefix)
+		store, err := s3coord.OpenReadOnly(ctx, client, bucket, prefix, s3coord.Log(c.logf))
 		return c.withoutLog(store, false, err)
 	}
 	return nil, fmt.Errorf("coordinator %q: want s3://bucket/prefix or sqlite:path", where)

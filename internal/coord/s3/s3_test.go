@@ -809,7 +809,7 @@ func TestReadOnlyTellsWhatIsMissing(t *testing.T) {
 // failure, for "nothing was ever recorded" would let a plan go on where
 // reservations may be.
 func TestReadOnlyDoesNotTakeAFailureForNothing(t *testing.T) {
-	open := map[string]func(context.Context, *s3.Client, string, string) (coord.Coordinator, error){
+	open := map[string]func(context.Context, *s3.Client, string, string, ...Option) (coord.Coordinator, error){
 		"OpenReadOnly": OpenReadOnly, "OpenForPlan": OpenForPlan, "Open": Open,
 	}
 	for _, code := range []int{403, 400} {

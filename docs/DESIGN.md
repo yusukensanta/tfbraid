@@ -2294,6 +2294,7 @@ layout gets a version of its own is decided with the format freeze for 1.0:
 | `tx/<id>/lease.json` | by heartbeats |
 | `tx/<id>/events/<n>.json` | one per event, with `If-None-Match: *` |
 | `tx/<id>/record.json` | before a swap that takes the transaction out of the registry; as the registry had it last, with its claims |
+| `records/<time>-<id>.json` | the index of `record.json`: an entry is written before its record, and for a record of an older version when the index is completed; `<time>` is when the transaction changed last, in UTC with a fixed width, or `99991231…` where that is not known; for a damaged record it is a day after the object was written |
 | `tx/<id>/writes-<epoch>.json` | by whoever holds the transaction at that epoch, as a whole and without a condition: before the apply, after it, and by recover (13.3); `<epoch>` has 20 digits |
 | `verifications/<seq>.json` | once per log position, with `If-None-Match: *`; `<seq>` has 20 digits |
 | `attempts/<id>.json` | once per run, when it ends, with `If-None-Match: *`; `<id>` is a ULID |
@@ -2324,13 +2325,40 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   (`StartAfter`), so a long history costs nothing. Transactions come from the
   registry, and from `record.json` for those that it has forgotten. A position
   `floor` of 0 says that it has forgotten none, and nothing is listed then.
-  Otherwise `tx/` is listed as a whole, because a transaction that ended lately
-  can have begun, and have its ID, at any time before; only records that were
-  written since a day before the time that is asked for are read. A single
-  transaction is one read. In SQLite, the tables `transactions` and `tx_keys`
+  Otherwise the index, `records/`, is listed from the time that is asked for:
+  what it costs depends on the transactions that are asked for, and neither on
+  their events nor on what is older. A single transaction is one read. In SQLite, the tables `transactions` and `tx_keys`
   have every transaction with its claims from its first reservation on.
-- **Forgetting** stores one `record.json` for each transaction that leaves the
-  registry, 16 at a time, before the swap. A swap that loses the race repeats
+- **Whether the index is complete** is said in `registry.json`, in the field
+  `index` beside the registry: `complete`, or the token of a process that is
+  completing it, or nothing. A new coordinator says `complete` if nothing is
+  below `tx/`: one that was started empty again has records from before. Every
+  swap of a tfbraid that knows the index writes an entry for each transaction
+  that it forgets, and keeps the word. If an entry cannot be written, as by a
+  role that may not, the swap takes the word back and goes on: no reservation
+  waits for the index. An older tfbraid writes no entries, and does not know
+  the field, so its swap leaves the field out: the word is taken back in the
+  same atomic write that may have made it untrue. So both versions can work
+  with one coordinator. Without the word, or without the right to list the
+  index, the history is read as the older versions read it: `tx/` is listed as
+  a whole, because a transaction that ended lately can have begun, and have its
+  ID, at any time before, and only records that were written since a day before
+  the time that is asked for are read. A command that may write then completes
+  the index: it stores a token by a swap, lists the records after that, writes
+  the entries that are missing, and replaces the token by `complete` if it is
+  still there. If it is not, an older version has swapped meanwhile, or another
+  process has completed the index with the same token. If any of this fails,
+  the answer is the same, the log says why, and the next reader that may write
+  tries again; until one succeeds, each reader pays for the listing. A command
+  that only reads changes nothing. The registry format does not change, but
+  the word counts: where it is `complete`, a record without an entry is a
+  transaction that the history does not have. So whoever puts an old
+  `registry.json` back takes the field `index` out of it. A transaction can be
+  forgotten a second time after that, with another end. So an entry counts for
+  a record only if it was not written more than an hour before it, by the
+  times of the store.
+- **Forgetting** stores one entry and one `record.json` for each transaction
+  that leaves the registry, 16 at a time, before the swap. A swap that loses the race repeats
   that, so its number is bounded (13.2). Two processes that forget the same
   transaction store the same.
 - **409.** S3 answers this when writes collide. Nothing was stored and the
