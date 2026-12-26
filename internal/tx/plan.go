@@ -193,6 +193,7 @@ type prepared struct {
 	// private workspace, whose state file is headState.
 	shared, head *engine.Dir
 	headState    string
+	private      []byte // what headState had when the apply began
 	planFile     string // the saved plan; empty if there is nothing to apply
 	snapshot     []byte // the shared state that the plan started from
 	serial       int64

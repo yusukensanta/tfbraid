@@ -286,6 +286,7 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil, err
 	}
+	p.private = ours
 	if private, err = state.Digests(ours, key, written); err != nil {
 		return nil, nil, nil, err
 	}
@@ -310,11 +311,41 @@ type creations struct {
 	// running are the addresses at which a change of any kind began and has
 	// no end: a creation, an update, or a delete.
 	running map[string]int
+	// lostState: the engine could not write its state, and there is none
+	// that has all it knew (engineState.lost).
+	lostState bool
+	// late are those of failed whose error was read after the engine had been
+	// told to stop, and marked those of them at whose address the state had a
+	// marked object before the apply (foundMarked).
+	late, marked map[string]bool
+}
+
+// foundMarked notes at which of the late creations the private state had a
+// marked object before the apply, under the address or under the one that the
+// plan moves the object from: a mark says nothing about the creation there.
+func (c *creations) foundMarked(private []byte, moves []discover.Move) error {
+	c.marked = map[string]bool{}
+	for address := range c.failed {
+		at := []string{address}
+		for _, m := range moves {
+			if m.To == address {
+				at = append(at, m.From)
+			}
+		}
+		for _, a := range at {
+			marked, err := state.Tainted(private, a)
+			if err != nil {
+				return err
+			}
+			c.marked[address] = c.marked[address] || marked
+		}
+	}
+	return nil
 }
 
 func (c *creations) note(e engine.ApplyEvent) {
 	if c.open == nil {
-		c.open, c.failed, c.ended, c.running = map[string]bool{}, map[string]bool{}, map[string]engine.ApplyEvent{}, map[string]int{}
+		c.open, c.failed, c.late, c.ended, c.running = map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]engine.ApplyEvent{}, map[string]int{}
 	}
 	switch e.Type {
 	case "apply_start":
@@ -330,12 +361,16 @@ func (c *creations) note(e engine.ApplyEvent) {
 		c.open[e.Address] = true
 		delete(c.ended, e.Address)
 		delete(c.failed, e.Address)
+		delete(c.late, e.Address)
 	case e.Type == "apply_complete":
 		delete(c.open, e.Address)
 		c.ended[e.Address] = e
 	case e.Type == "apply_errored":
 		delete(c.open, e.Address)
 		c.failed[e.Address] = true
+		if e.Interrupted {
+			c.late[e.Address] = true
+		}
 	}
 }
 
@@ -364,6 +399,19 @@ func (c *creations) note(e engine.ApplyEvent) {
 //     the marked object of an earlier attempt, the file then still has that
 //     object, marked, and recover would take it for what this creation left
 //     (ownMark), with the new object in no state.
+//   - A creation that failed because the provider did not answer, however the
+//     engine ended (engine.Unanswered): its process was killed, or the
+//     request was taken back. The provider may have made the object, and the
+//     engine knows nothing of it. A creation that failed beside it with an
+//     error of the provider is none of these.
+//   - A creation that failed after the engine had been told to stop, once is
+//     enough, and whose object the state does not have. The engine tells its
+//     providers to stop as well, and a provider may then drop a request that
+//     it has sent, and report that with an error like any other. The object
+//     is in the state if there is one at an address that had none, or a
+//     marked one at an address that had one without a mark. If only the
+//     errors of the engine show that it was told to stop (engine.Error,
+//     Halted), nothing says when, and every creation that failed counts.
 //
 // An engine that ended without an error has written everything, and so has
 // one that failed by itself: the first list is empty then, and the second
@@ -402,6 +450,30 @@ func (c creations) unknownTo(ours []byte, before map[string]string, applyErr err
 	if len(c.stopped(applyErr)) > 0 || len(out) > 0 {
 		out = slices.AppendSeq(out, maps.Keys(c.failed))
 	}
+	unanswered, all := engine.Unanswered(applyErr)
+	for address := range c.failed {
+		if all || slices.Contains(unanswered, address) {
+			out = append(out, address)
+		}
+	}
+	var failed *engine.Error
+	halted := errors.As(applyErr, &failed) && failed.Halted
+	for address := range c.failed {
+		if !halted && !c.late[address] {
+			continue
+		}
+		has := slices.Contains(in, address)
+		if before[address] != "" {
+			now, err := state.Tainted(ours, address)
+			if err != nil {
+				return nil, err
+			}
+			has = now && !c.marked[address]
+		}
+		if !has {
+			out = append(out, address)
+		}
+	}
 	slices.Sort(out)
 	return slices.Compact(out), nil
 }
@@ -419,7 +491,10 @@ func (c creations) unknownTo(ours []byte, before map[string]string, applyErr err
 //     that failed without saying why (engine.EndedByItself). The last is the
 //     only one that shows an engine which was killed with nothing under way,
 //     after the last end that it reported, when it ran behind a wrapper or
-//     on a system that does not tell how a process ended.
+//     on a system that does not tell how a process ended. The same function
+//     tells an engine that was interrupted until it gave up;
+//   - a state that the engine could not write, with nothing that has all of
+//     it (lostState).
 //
 // An engine that was killed after it had said why it failed, and so after it
 // had written its state, shows none of them unless its own process took the
@@ -433,6 +508,9 @@ func (c creations) stopped(applyErr error) (why []string) {
 	}
 	if how := engine.Stopped(applyErr); how != "" {
 		why = append(why, how)
+	}
+	if c.lostState {
+		why = append(why, "it could not write its state, and left no other file that has all of it")
 	}
 	return why
 }
@@ -449,6 +527,9 @@ func without(addresses, out []string) []string {
 // before-digests and have no outcome. That is also how it ends for a process
 // that lost the transaction: the epoch shuts it out, and recover records.
 //
+// ours is the state that the engine left (leftState), or readErr says why it
+// could not be read.
+//
 // cut: the output of the engine was not read to its end, so seen may lack
 // events. An address without a start is then in doubt and not "not started":
 // it may have begun, and recover keeps what is recorded here.
@@ -461,16 +542,15 @@ func without(addresses, out []string) []string {
 // can lack the events, and recover reads "applied, and the state has what
 // the record says was left" as settled (unjournalled): the record would take
 // away a doubt that the death of the same process leaves.
-func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, epoch int64, p *prepared, records []coord.Write, private map[string]string, seen map[string]progress, succeeded, cut bool, open []string, before map[string]string) (doubt []string) {
+func (opt ApplyOptions) recordOutcomes(ctx context.Context, key []byte, id string, epoch int64, p *prepared, records []coord.Write, ours []byte, readErr error, private map[string]string, seen map[string]progress, succeeded, cut bool, open []string, before map[string]string) (doubt []string) {
 	written := addresses(p.found.Writes)
 	left := restUnknown
 	if succeeded {
 		left = restNone
 	}
 	err := func() error {
-		ours, err := os.ReadFile(p.headState)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		if readErr != nil {
+			return readErr
 		}
 		after, err := state.Digests(ours, key, written)
 		if err != nil {

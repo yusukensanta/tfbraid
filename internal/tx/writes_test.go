@@ -420,6 +420,11 @@ func TestCreationsUnknownToTheState(t *testing.T) {
 	named := func(address, key, value string) engine.ApplyEvent {
 		return engine.ApplyEvent{Type: "apply_complete", Address: address, Action: "create", IDKey: key, IDValue: value}
 	}
+	late := func(address string) engine.ApplyEvent {
+		event := e("apply_errored", address, "create", "")
+		event.Interrupted = true
+		return event
+	}
 	killed := errors.New("signal: killed")
 	// An engine that failed by itself says why at its end, and its process
 	// ends with a status of its own.
@@ -474,6 +479,23 @@ func TestCreationsUnknownToTheState(t *testing.T) {
 		{"a creation that failed, in an engine whose output was cut", bad,
 			&engine.Error{Command: "tofu apply", Err: errors.Join(errors.New("exit status 1"), engine.ErrOutputCut), Diagnostics: said}, []string{"t.bad"}},
 		{"a creation that failed, and an error that is not of an engine", bad, killed, []string{"t.bad"}},
+		// A provider that did not answer leaves its own creation in doubt, and
+		// no other: the engine ended by itself.
+		{"two creations that failed, one without an answer of the provider", append(slices.Clone(bad), e("apply_start", "t.new", "create", ""), e("apply_errored", "t.new", "create", "")),
+			&engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: []tfjson.Diagnostic{
+				{Severity: tfjson.DiagnosticSeverityError, Address: "t.bad", Summary: "denied"}, {Severity: tfjson.DiagnosticSeverityError, Address: "t.new", Summary: "Plugin did not respond"},
+			}}, []string{"t.new"}},
+		{"an update without an answer of the provider", []engine.ApplyEvent{e("apply_start", "t.b", "update", ""), e("apply_errored", "t.b", "update", "")},
+			&engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError, Address: "t.b", Summary: "Plugin did not respond"}}}, nil},
+		{"creations that failed, and an error without an answer that names no resource", bad,
+			&engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError, Summary: "Plugin did not respond"}}}, []string{"t.bad"}},
+		// Told to stop, once: a creation that fails from then on is in doubt
+		// unless the state has its object.
+		{"a creation that failed when the engine had been told to stop", []engine.ApplyEvent{e("apply_start", "t.new", "create", ""), late("t.new")}, failed, []string{"t.new"}},
+		{"the same, beside one that failed before", append(slices.Clone(bad), e("apply_start", "t.new", "create", ""), late("t.new")), failed, []string{"t.new"}},
+		{"the same, and the state has an object where it had none", []engine.ApplyEvent{e("apply_start", "t.a", "create", ""), late("t.a")}, failed, nil},
+		{"a replacement that failed then, and the state has the old object", []engine.ApplyEvent{e("apply_start", "t.old", "create", ""), late("t.old")}, failed, []string{"t.old"}},
+		{"a creation that failed, in an engine whose errors alone say that it was told to stop", bad, &engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: said, Halted: true}, []string{"t.bad"}},
 		// Without a creation there is nothing whose object the state could
 		// lack: the delete without an end is in doubt by its own record.
 		{"a delete without an end, and no creation", []engine.ApplyEvent{e("apply_start", "t.b", "delete", "id-b")}, killed, nil},
@@ -504,5 +526,36 @@ func TestCreationsUnknownToTheState(t *testing.T) {
 	}
 	if _, err := (creations{}).unknownTo([]byte("no state"), nil, killed); err == nil {
 		t.Error("a state that cannot be read says nothing, and that is an error")
+	}
+}
+
+// A replacement that failed after the engine had been told to stop left its
+// object if the state has a marked one there that was not there before.
+func TestALateReplacementThatLeftAMarkedObject(t *testing.T) {
+	st := func(address, status string) []byte {
+		return []byte(`{"version":4,"serial":1,"lineage":"l","resources":[{"mode":"managed","type":"t","name":"` + address + `","provider":"p","instances":[{"status":"` + status + `","attributes":{"id":"i"}}]}]}`)
+	}
+	failed := &engine.Error{Command: "tofu apply", Err: errors.New("exit status 1"), Diagnostics: []tfjson.Diagnostic{{Severity: tfjson.DiagnosticSeverityError, Summary: "execution halted"}}}
+	moves := []discover.Move{{From: "t.from", To: "t.x"}}
+	for _, tt := range []struct {
+		name          string
+		before, after []byte
+		moves         []discover.Move
+		want          []string
+	}{
+		{"a new marked object", st("x", ""), st("x", "tainted"), nil, nil},
+		{"the old object", st("x", ""), st("x", ""), nil, []string{"t.x"}},
+		{"a marked object that was marked before", st("x", "tainted"), st("x", "tainted"), nil, []string{"t.x"}},
+		{"one that was marked under the address that it was moved from", st("from", "tainted"), st("x", "tainted"), moves, []string{"t.x"}},
+	} {
+		var c creations
+		c.note(engine.ApplyEvent{Type: "apply_start", Address: "t.x", Action: "create"})
+		c.note(engine.ApplyEvent{Type: "apply_errored", Address: "t.x", Action: "create", Interrupted: true})
+		if err := c.foundMarked(tt.before, tt.moves); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.unknownTo(tt.after, map[string]string{"t.x": "old"}, failed); err != nil || !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %v, %v; want %v", tt.name, got, err, tt.want)
+		}
 	}
 }

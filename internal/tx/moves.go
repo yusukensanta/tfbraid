@@ -74,11 +74,17 @@ func movedBefore(before map[string]string, moves []discover.Move) map[string]str
 // each.
 func (p *prepared) toCommit(created creations, ours []byte, private map[string]string, applyErr error, logf func(string, ...any)) (open, written []string, err error) {
 	written = p.found.Touched()
+	if err := created.foundMarked(p.private, p.found.Moves); err != nil {
+		return nil, written, err
+	}
 	if open, err = created.unknownTo(ours, movedBefore(private, p.found.Moves), applyErr); err != nil {
 		return nil, written, err
 	}
 	if why := created.stopped(applyErr); len(why) > 0 {
 		logf("the engine did not end by itself: %s", strings.Join(why, "; "))
+	}
+	if late := slices.Sorted(maps.Keys(created.late)); len(late) > 0 {
+		logf("the engine had been told to stop when the creation failed at %s", strings.Join(late, ", "))
 	}
 	out := withOrigins(open, p.found.Moves)
 	if len(out) > 0 {
