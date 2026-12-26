@@ -529,22 +529,48 @@ func (s *store) each(ctx context.Context, prefix, after string, visit func(key s
 }
 
 func (s *store) Events(ctx context.Context, txID string) ([]coord.Event, error) {
+	journal, err := s.Journal(ctx, txID)
+	if err != nil || len(journal) == 0 {
+		return nil, err
+	}
+	events := make([]coord.Event, len(journal))
+	for i, e := range journal {
+		events[i] = e.Event
+	}
+	return events, nil
+}
+
+// Journal gives each event the number in the name of its object. An object
+// under another name is read like the others, as Events always did, and has
+// the number 0: tfbraid wrote no such name.
+func (s *store) Journal(ctx context.Context, txID string) ([]coord.Numbered, error) {
 	keys, err := s.list(ctx, eventsKey(txID))
 	if err != nil || len(keys) == 0 {
 		return nil, err
 	}
-	events := make([]coord.Event, len(keys))
+	events := make([]coord.Numbered, len(keys))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(parallel)
 	for i, key := range keys {
 		g.Go(func() error {
 			var e entry
 			_, err := s.getJSON(gctx, key, &e)
-			events[i] = e.Event
+			events[i].Event = e.Event
+			if n, ok := eventNumber(txID, key); ok {
+				events[i].N = n
+			}
 			return err
 		})
 	}
 	return events, g.Wait()
+}
+
+// eventNumber returns the number of the event that the object key holds, if
+// the key is one that eventKey gives.
+func eventNumber(txID, key string) (int64, bool) {
+	digits := strings.TrimSuffix(strings.TrimPrefix(key, eventsKey(txID)), ".json")
+	n, err := strconv.ParseInt(digits, 10, 32)
+	return n, err == nil && n > 0 && key == eventKey(txID, int(n))
 }
 
 // written is the content of an object with writes.
@@ -596,8 +622,8 @@ func (s *store) RecordWrites(ctx context.Context, txID string, epoch int64, writ
 
 func (s *store) Writes(ctx context.Context, txID string) ([]coord.Write, error) {
 	tx, err := s.transaction(ctx, txID)
-	if errors.Is(err, errMissing) {
-		return nil, nil // not known: nothing was recorded
+	if errors.Is(err, errMissing) || errors.Is(err, registry.ErrNotFound) {
+		return nil, nil // not known, or no ID at all: nothing was recorded
 	}
 	if err != nil {
 		return nil, err

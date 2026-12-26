@@ -1,0 +1,248 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yusukensanta/tfbraid/blob/main/docs/spec/transaction.schema.json",
+  "title": "tfbraid show",
+  "description": "Output of tfbraid show -json: everything that a coordinator has about one transaction, or about each transaction of a pull request. It is no report: it has no result and no findings, and what it holds is what is stored, as it is stored. It holds no value of an attribute of a resource, because the coordinator has none (DESIGN.md 13.3); it does hold names that a change chose, such as addresses, keys, paths, pull requests, and actors. Consumers must ignore unknown properties.",
+  "type": "object",
+  "required": ["schema_version", "transactions"],
+  "properties": {
+    "schema_version": { "const": "1" },
+    "transactions": {
+      "type": "array",
+      "description": "One record for a transaction that was asked for by its ID. For a pull request, one for each of its transactions that the coordinator knows, the newest first.",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/record" }
+    }
+  },
+  "$defs": {
+    "time": { "type": "string", "format": "date-time" },
+    "position": { "type": "integer", "minimum": 0, "description": "A position of the log (DESIGN.md 13.2)." },
+    "count": { "type": "integer", "minimum": 0 },
+    "keyed_digest": {
+      "type": "string",
+      "pattern": "^hmac-sha256:[0-9a-f]{64}$",
+      "description": "A digest that is keyed with the digest key of the coordinator. It stands for content and is not content: without the key, no guess of a value can be tested against it."
+    },
+    "record": {
+      "type": "object",
+      "required": ["id", "source", "transaction", "events", "writes", "attempts", "verifications", "notes"],
+      "properties": {
+        "id": { "type": "string", "description": "The ID that was asked for, or that of a transaction of the pull request." },
+        "source": {
+          "enum": ["registry", "history", "none"],
+          "description": "Where transaction comes from. registry: the registry has the transaction. history: the registry has forgotten it, which it does a day after a transaction ended, and the history has its last record. none: neither has it, and transaction is null."
+        },
+        "transaction": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/transaction" }] },
+        "ticket": {
+          "type": "object",
+          "description": "The place in the queue of a run that waits for a reservation under this ID.",
+          "required": ["since", "until", "footprint"],
+          "properties": {
+            "pr_ref": { "type": "string" },
+            "since": { "$ref": "#/$defs/time" },
+            "until": { "$ref": "#/$defs/time", "description": "The ticket is dropped after this unless the run renews it." },
+            "footprint": { "$ref": "#/$defs/footprint" }
+          }
+        },
+        "events": {
+          "type": "array",
+          "description": "The journal, in its order (DESIGN.md 13.3).",
+          "items": { "$ref": "#/$defs/event" }
+        },
+        "writes": {
+          "type": "array",
+          "description": "What the transaction recorded as written, by address: the list of its last attempt that recorded one.",
+          "items": { "$ref": "#/$defs/write" }
+        },
+        "attempts": {
+          "type": "array",
+          "description": "The runs of apply, rollback, or reconcile -apply that name this ID, in the order in which they ended. A run that was killed left none.",
+          "items": { "$ref": "#/$defs/attempt" }
+        },
+        "verifications": {
+          "type": "array",
+          "description": "The runs of reconcile that put a difference down to this transaction, by position.",
+          "items": { "$ref": "#/$defs/verification" }
+        },
+        "notes": {
+          "type": "array",
+          "description": "What the record lacks, and why. A message is tfbraid's own wording and names nothing of a change.",
+          "items": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": {
+                "enum": ["FORGOTTEN", "NO_RECORD", "NEVER_RESERVED", "WAITING", "LEASE_OVER"],
+                "description": "FORGOTTEN: the registry no longer has the transaction; the history, the journal, and the writes are what is left. NO_RECORD: neither registry nor history has a record, and what is left under the ID is shown. NEVER_RESERVED: only attempts name the ID; nothing was reserved or applied under it. WAITING: a run waits in the queue under the ID and holds nothing. LEASE_OVER: the lease of the transaction has run out, and the status is shown as it is stored."
+              },
+              "message": { "type": "string" }
+            }
+          }
+        }
+      },
+      "if": { "properties": { "source": { "const": "none" } } },
+      "then": { "properties": { "transaction": { "type": "null" } } },
+      "else": { "properties": { "transaction": { "type": "object" } } }
+    },
+    "transaction": {
+      "type": "object",
+      "description": "What the registry has of the transaction, or what the history kept of it.",
+      "required": [
+        "kind", "status", "actor", "base_sha", "head_sha", "plan_digest", "engine", "lineage", "base_serial", "snapshot_seq",
+        "epoch", "created_at", "updated_at", "footprint"
+      ],
+      "properties": {
+        "kind": { "type": "string", "description": "change, rollback, or repair." },
+        "status": {
+          "type": "string",
+          "description": "RESERVED, APPLYING, APPLIED, COMMITTED, PARTIAL, QUARANTINED, LANDED, or ABORTED, as it is stored: a lease that has run out does not show here, and has a note."
+        },
+        "actor": {
+          "type": "object",
+          "description": "Who asked, as -actor said.",
+          "required": ["kind", "name"],
+          "properties": {
+            "kind": { "type": "string", "description": "human, agent, or system." },
+            "name": { "type": "string" }
+          }
+        },
+        "pr_ref": { "type": "string" },
+        "base_sha": { "type": "string" },
+        "head_sha": { "type": "string" },
+        "reverts": { "type": "string", "description": "The transaction that this one rolls back." },
+        "plan_digest": { "type": "string" },
+        "engine": { "type": "string", "description": "Such as opentofu 1.13.11." },
+        "lineage": { "type": "string", "description": "The lineage of the state that the transaction was planned on." },
+        "base_serial": { "type": "integer", "description": "The serial of that state." },
+        "snapshot_seq": { "$ref": "#/$defs/position", "description": "The log position that was read before the state." },
+        "epoch": { "type": "integer", "minimum": 1, "description": "The attempt that holds or held the transaction last. A retry and a take-over each raise it." },
+        "committed_seq": { "$ref": "#/$defs/position" },
+        "released_seq": { "$ref": "#/$defs/position" },
+        "created_at": { "$ref": "#/$defs/time" },
+        "updated_at": { "$ref": "#/$defs/time", "description": "When the status changed last." },
+        "lease_until": { "$ref": "#/$defs/time", "description": "Only from the registry." },
+        "dirty": { "type": "boolean", "description": "Only from the registry: an earlier attempt may have changed something." },
+        "landed_sha": { "type": "string", "description": "Only from the registry: the commit of the base branch that the landing recorded." },
+        "inputs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Only from the registry: the paths of the files outside git that the transaction was planned with. Never their content."
+        },
+        "footprint": { "$ref": "#/$defs/footprint" }
+      }
+    },
+    "footprint": {
+      "type": "array",
+      "description": "The keys that were reserved, as they were reserved last (DESIGN.md 13.2).",
+      "items": {
+        "type": "object",
+        "required": ["key", "mode"],
+        "properties": {
+          "key": { "type": "string" },
+          "mode": { "type": "string", "description": "r, c, or w." },
+          "changed": { "type": "array", "items": { "type": "string" }, "description": "Paths of attributes. No values." },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "event": {
+      "type": "object",
+      "description": "An event of the journal as it is stored. A type that this version of tfbraid does not know is printed like any other.",
+      "required": ["n", "at", "type"],
+      "properties": {
+        "n": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The number under which the store has the event: n of tx_events in SQLite, the name of the object under tx/<id>/events/ in object storage. Numbers grow and can leave some out. 0: an object whose name is no number."
+        },
+        "at": { "$ref": "#/$defs/time" },
+        "type": { "type": "string" },
+        "address": { "type": "string" },
+        "action": { "type": "string" },
+        "id_key": { "type": "string" },
+        "id_value": { "type": "string" },
+        "approval": {
+          "type": "object",
+          "description": "Only for approval_checked whose id_value is the JSON that tfbraid writes there: that value, decoded. What the attempt was approved for and ran with.",
+          "required": ["epoch", "by", "base", "head", "tree", "plan_digest"],
+          "properties": {
+            "epoch": { "type": "integer" },
+            "by": { "type": "string", "description": "digest: the plan with plan_digest was approved. auto-approve: whatever the plan was." },
+            "base": { "type": "string" },
+            "head": { "type": "string" },
+            "tree": { "type": "string", "description": "The tree of the head commit: git rev-parse <head>^{tree}." },
+            "plan_digest": { "type": "string" },
+            "fetched": { "$ref": "#/$defs/keyed_digest", "description": "Of what init fetched. Absent if it fetched nothing." }
+          }
+        }
+      }
+    },
+    "write": {
+      "type": "object",
+      "required": ["address", "action", "rollback_class"],
+      "properties": {
+        "address": { "type": "string" },
+        "action": { "type": "string", "description": "create, update, delete, replace, forget, or import." },
+        "before_digest": { "$ref": "#/$defs/keyed_digest", "description": "Of the objects at the address before the transaction. Absent: there was none." },
+        "after_digest": { "$ref": "#/$defs/keyed_digest", "description": "Of the objects that the apply left. Absent: none, or the apply has not ended." },
+        "changed_paths": { "type": "array", "items": { "type": "string" }, "description": "Paths of attributes. No values." },
+        "rollback_class": { "type": "string", "description": "reversible, lossy, or irreversible." },
+        "outcome": { "type": "string", "description": "applied, failed, not_started, or in_doubt. Absent until the apply has ended, and for good if its process was killed and nothing recovered it." }
+      }
+    },
+    "attempt": {
+      "type": "object",
+      "description": "How one run ended (DESIGN.md 13.3, \"Attempts\"). Durations are in nanoseconds.",
+      "required": [
+        "id", "tx_id", "kind", "actor_kind", "began_at", "ended_at", "outcome", "queued_ns", "replans", "planning_ns", "applying_ns",
+        "claims", "writes"
+      ],
+      "properties": {
+        "id": { "type": "string" },
+        "tx_id": { "type": "string" },
+        "kind": { "type": "string" },
+        "actor_kind": { "type": "string" },
+        "began_at": { "$ref": "#/$defs/time" },
+        "ended_at": { "$ref": "#/$defs/time" },
+        "outcome": {
+          "type": "string",
+          "description": "committed, partial, needs_attention, blocked, plan_changed, stale, nothing_to_do, or error."
+        },
+        "queued_ns": { "$ref": "#/$defs/count" },
+        "replans": { "$ref": "#/$defs/count" },
+        "planning_ns": { "$ref": "#/$defs/count" },
+        "applying_ns": { "$ref": "#/$defs/count" },
+        "claims": { "$ref": "#/$defs/count" },
+        "writes": { "$ref": "#/$defs/count" }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "description": "What one run of reconcile found (DESIGN.md 13.9). The counts are resource instances, of the whole run and not of this transaction.",
+      "required": [
+        "seq", "serial", "commit_sha", "checked", "drifted", "repaired", "config_differences", "skipped", "by_transaction", "by_outside",
+        "by_unknown", "transactions", "at"
+      ],
+      "properties": {
+        "seq": { "$ref": "#/$defs/position" },
+        "serial": { "type": "integer" },
+        "commit_sha": { "type": "string" },
+        "checked": { "$ref": "#/$defs/count" },
+        "drifted": { "$ref": "#/$defs/count" },
+        "repaired": { "$ref": "#/$defs/count" },
+        "config_differences": { "$ref": "#/$defs/count" },
+        "skipped": { "$ref": "#/$defs/count" },
+        "by_transaction": { "$ref": "#/$defs/count" },
+        "by_outside": { "$ref": "#/$defs/count" },
+        "by_unknown": { "$ref": "#/$defs/count" },
+        "transactions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "description": "The IDs of the transactions that the run put differences down to. This one is among them."
+        },
+        "at": { "$ref": "#/$defs/time" }
+      }
+    }
+  }
+}

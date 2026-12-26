@@ -293,6 +293,30 @@ func Run(t *testing.T, newStore func(t *testing.T) (open func() coord.Coordinato
 		if err := a.AppendEvent(ctx, "missing", want[0]); err == nil {
 			t.Error("an event of an unknown transaction was accepted")
 		}
+		// The same events with their numbers, which grow. Another journal
+		// has numbers of its own, and one that is not there is empty.
+		numbered, err := b.Journal(ctx, "A")
+		check(t, err)
+		if len(numbered) != len(want) {
+			t.Fatalf("the journal has %d events, want %d: %+v", len(numbered), len(want), numbered)
+		}
+		for i, e := range numbered {
+			if !reflect.DeepEqual(e.Event, want[i]) || e.N < 1 || i > 0 && e.N <= numbered[i-1].N {
+				t.Errorf("event %d of the journal is %+v, after number %d", i, e, numbered[max(i, 1)-1].N)
+			}
+		}
+		if other, err := b.Journal(ctx, "B"); err != nil || len(other) != 1 || other[0].N != numbered[0].N || other[0].Address != "t.b" {
+			t.Errorf("the journal of B: %+v, %v", other, err)
+		}
+		for _, id := range []string{"missing", "A/events", "no such"} {
+			if none, err := b.Journal(ctx, id); err != nil || len(none) != 0 {
+				t.Errorf("the journal of %q: %+v, %v", id, none, err)
+			}
+			// Nothing was written under it either, whatever a person typed.
+			if none, err := b.Writes(ctx, id); err != nil || len(none) != 0 {
+				t.Errorf("the writes of %q: %+v, %v", id, none, err)
+			}
+		}
 	})
 
 	t.Run("writes", func(t *testing.T) {

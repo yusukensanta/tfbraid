@@ -224,6 +224,34 @@ func TestEventWithLostResponseIsStoredOnce(t *testing.T) {
 	}
 }
 
+// The number of an event is the one in the name of its object, also where
+// the numbers leave one out, so that a person finds the object by it.
+func TestJournalHasTheNumbersOfTheObjects(t *testing.T) {
+	f, client := newFake(t)
+	a := open(t, client)
+	reserve(t, a, "A")
+	for _, kind := range []string{"first", "second"} {
+		if err := a.AppendEvent(ctx, "A", coord.Event{At: t0, Type: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.mu.Lock()
+	f.objects[prefix+"/tx/A/events/00000007.json"] = []byte(`{"write":"w","at":"2026-01-01T00:00:00Z","type":"later"}`)
+	f.objects[prefix+"/tx/A/events/note.json"] = []byte(`{"write":"w","at":"2026-01-01T00:00:00Z","type":"by hand"}`)
+	f.mu.Unlock()
+	got, err := open(t, client).Journal(ctx, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have []string
+	for _, e := range got {
+		have = append(have, fmt.Sprint(e.N, " ", e.Type))
+	}
+	if want := []string{"1 first", "2 second", "7 later", "0 by hand"}; !slices.Equal(have, want) {
+		t.Errorf("journal = %q, want %q", have, want)
+	}
+}
+
 var someWrites = []coord.Write{
 	{Address: "t.A", Action: "update", BeforeDigest: "hmac-sha256:" + strings.Repeat("0", 64), ChangedPaths: []string{"tags"}, RollbackClass: "reversible"},
 }

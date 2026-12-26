@@ -190,7 +190,9 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 }
 
 // onlyReads reports whether the command does nothing but read the coordinator.
-func (c *command) onlyReads() bool { return c.name == "status" || c.name == "export" }
+func (c *command) onlyReads() bool {
+	return c.name == "status" || c.name == "export" || c.name == "show"
+}
 
 func defaultEngine(binary string) string {
 	if binary != "" {

@@ -1,0 +1,154 @@
+{
+  "schema_version": "1",
+  "transactions": [
+    {
+      "id": "01KD4M2Y1F5G8H0J3K6M9P2R4S",
+      "source": "registry",
+      "transaction": {
+        "kind": "change",
+        "status": "LANDED",
+        "actor": {
+          "kind": "agent",
+          "name": "claude"
+        },
+        "pr_ref": "acme/infra#12",
+        "base_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "plan_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "engine": "opentofu 1.13.11",
+        "lineage": "8f1d2c3b-0000-4000-8000-000000000001",
+        "base_serial": 41,
+        "snapshot_seq": 0,
+        "epoch": 1,
+        "committed_seq": 1,
+        "released_seq": 2,
+        "created_at": "2026-12-24T03:00:00Z",
+        "updated_at": "2026-12-24T04:00:00Z",
+        "landed_sha": "cccccccccccccccccccccccccccccccccccccccc",
+        "inputs": [
+          "terraform.tfvars"
+        ],
+        "footprint": [
+          {
+            "key": "addr:aws_instance.web[\"a\"]",
+            "mode": "w",
+            "changed": [
+              "tags"
+            ],
+            "reason": "planned update"
+          },
+          {
+            "key": "addr:aws_vpc.main#id",
+            "mode": "r",
+            "reason": "read by aws_instance.web[\"a\"]"
+          }
+        ]
+      },
+      "events": [
+        {
+          "n": 1,
+          "at": "2026-12-24T03:00:00Z",
+          "type": "journal_begun",
+          "id_key": "epoch",
+          "id_value": "1"
+        },
+        {
+          "n": 2,
+          "at": "2026-12-24T03:00:01Z",
+          "type": "approval_checked",
+          "id_key": "approval",
+          "id_value": "{\"epoch\":1,\"by\":\"digest\",\"base\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"head\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"tree\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"plan_digest\":\"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"fetched\":\"hmac-sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}",
+          "approval": {
+            "epoch": 1,
+            "by": "digest",
+            "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "tree": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "plan_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "fetched": "hmac-sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          }
+        },
+        {
+          "n": 3,
+          "at": "2026-12-24T03:00:02Z",
+          "type": "write_planned",
+          "address": "aws_instance.web[\"a\"]",
+          "action": "update"
+        },
+        {
+          "n": 4,
+          "at": "2026-12-24T03:00:03Z",
+          "type": "apply_start",
+          "address": "aws_instance.web[\"a\"]",
+          "action": "update"
+        },
+        {
+          "n": 5,
+          "at": "2026-12-24T03:00:04Z",
+          "type": "apply_complete",
+          "address": "aws_instance.web[\"a\"]",
+          "action": "update",
+          "id_key": "id",
+          "id_value": "i-0abc"
+        },
+        {
+          "n": 6,
+          "at": "2026-12-24T03:00:05Z",
+          "type": "journal_complete",
+          "id_key": "epoch",
+          "id_value": "1"
+        }
+      ],
+      "writes": [
+        {
+          "address": "aws_instance.web[\"a\"]",
+          "action": "update",
+          "before_digest": "hmac-sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "after_digest": "hmac-sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "changed_paths": [
+            "tags"
+          ],
+          "rollback_class": "reversible",
+          "outcome": "applied"
+        }
+      ],
+      "attempts": [
+        {
+          "id": "01MAJZVTKR0000000000000001",
+          "tx_id": "01KD4M2Y1F5G8H0J3K6M9P2R4S",
+          "kind": "change",
+          "actor_kind": "agent",
+          "began_at": "2026-12-24T02:59:11Z",
+          "ended_at": "2026-12-24T03:00:11Z",
+          "outcome": "committed",
+          "queued_ns": 0,
+          "replans": 0,
+          "planning_ns": 21000000000,
+          "applying_ns": 9500000000,
+          "claims": 2,
+          "writes": 1
+        }
+      ],
+      "verifications": [
+        {
+          "seq": 2,
+          "serial": 43,
+          "commit_sha": "cccccccccccccccccccccccccccccccccccccccc",
+          "checked": 5,
+          "drifted": 1,
+          "repaired": 1,
+          "config_differences": 0,
+          "skipped": 0,
+          "by_transaction": 1,
+          "by_outside": 0,
+          "by_unknown": 0,
+          "transactions": [
+            "01KD4M2Y1F5G8H0J3K6M9P2R4S"
+          ],
+          "at": "2026-12-24T05:00:00Z"
+        }
+      ],
+      "notes": []
+    }
+  ]
+}

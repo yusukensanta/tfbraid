@@ -141,8 +141,8 @@ func TestReportsFollowTheSchema(t *testing.T) {
 	}
 	docs := map[string][]byte{}
 	for _, file := range examples {
-		if filepath.Base(file) == "export.json" {
-			continue // not a report: package metrics checks it against its own schema
+		if name := filepath.Base(file); name == "export.json" || name == "transaction.json" {
+			continue // not a report: packages metrics and txrecord check them against their own schemas
 		}
 		if docs[filepath.Base(file)], err = os.ReadFile(file); err != nil {
 			t.Fatal(err)

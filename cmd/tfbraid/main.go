@@ -32,6 +32,7 @@ Commands:
   land       Release a transaction after its pull request is merged
   rollback   Undo what a transaction wrote, as a transaction of its own
   status     List the transactions that hold or wait for a reservation
+  show       Print everything that the coordinator has about one transaction
   recover    Bring the state up to date after an apply that stopped part way
   reconcile  Compare state, configuration, and real resources; repair the state
   export     Print how often changes blocked each other, as JSON or for Prometheus
@@ -69,6 +70,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return rollback(ctx, args[1:], stdout, stderr)
 	case "status":
 		return status(ctx, args[1:], stdout, stderr)
+	case "show":
+		return show(ctx, args[1:], stdout, stderr)
 	case "recover":
 		return recoverTx(ctx, args[1:], stdout, stderr)
 	case "reconcile":
