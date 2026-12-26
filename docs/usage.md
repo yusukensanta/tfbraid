@@ -822,7 +822,7 @@ provider.
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS that the configuration reads | take it out of the repository, or out of the override file; see [Rules to keep](#rules-to-keep) |
 | 5, `UNSUPPORTED`, "another backend configuration than its base" | the change adds, removes, or changes where the state is kept. Nothing was read or planned; the log says which block | take it out of the pull request; to change the backend, see [Changing the backend](#changing-the-backend) |
 | 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name an untracked file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
-| 5, `UNSUPPORTED` with addresses | the change destroys resources with a provider that its configuration does not have any more, and the settings of the provider are gone with it, or nothing says whether it had any | keep the provider and its block until the resources are destroyed; see [Providers that come and go](#providers-that-come-and-go) |
+| 5, `UNSUPPORTED` with addresses | the change destroys or replaces resources with a provider whose settings its configuration does not have any more, or of which nothing says whether it had any | keep the `provider` block until the resources are destroyed; see [Providers that come and go](#providers-that-come-and-go) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
@@ -1289,12 +1289,24 @@ the last resource of a provider. What to know:
   removes the resources and keeps the `provider` block, the second removes the
   block. A change that removes both is refused with `UNSUPPORTED`: without its
   settings, the provider could look for the resources in another region or
-  account.
+  account. It is refused as well if the provider stays in `required_providers`:
+  what counts is the block.
 - **Rolling back** a change that is not merged and that brought such a block is
   refused for the same reason. First merge a pull request that brings the
   provider and its block, without the resources, in the same file as the
   change has them (the same block in two files is an error of the engine).
   Then run the rollback again on the new base branch.
+- **Reconcile** does not believe a provider without a `provider` block with
+  settings about a resource that the base branch does not have: it could have
+  looked elsewhere. The resource stays in the state, and every run reports it as
+  `CONFIG_DRIFT`, also if it is really gone and also after
+  `reconcile -apply`, which then finds nothing to destroy. If you know that it
+  is gone, take it out with `state rm` while no apply runs, or merge the
+  provider block with its settings, and reconcile takes it out.
+- **Another source for a provider**, such as a fork: the state names the old
+  source at each resource until an apply writes that resource. `state
+  replace-provider` changes all of them at once. It writes the state outside of
+  tfbraid, so run it while no transaction is under way; plan again afterwards.
 - If `land` says that a provider is not installed, run `init` again in the
   directory that you run it in.
 

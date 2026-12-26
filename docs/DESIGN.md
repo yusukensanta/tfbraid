@@ -2918,29 +2918,56 @@ and head, of a retry, a rollback, a repair, recover, and reconcile.
     the answer is `blocked` with EXCLUSIVE_CHANGE and that transaction to wait
     for: whatever this change turned out to be, it would have to wait. An
     apply with `-wait` does not queue then, since it has no footprint to queue
-    with. Otherwise the command ends with an error that says what the matter
+    with. A rollback and `reconcile -apply` end with the error in place of
+    `blocked`: the transaction that holds the whole state can be the one that
+    is rolled back. Otherwise the command ends with an error that says what the matter
     can be. An error of the engine that is all about places in the
     configuration is not put down to the provider.
   - *The provider works, but looks elsewhere.* With the region or the account
     of the environment it can find nothing, and the state would lose an object
     that exists; or find another object of the same name, and destroy it. So a
-    plan that destroys an object of such a provider is refused as
-    `unsupported`, before a real object is read, unless the base has the
-    provider and has no settings for it: the object was then made without
-    settings, too. That covers a change that removes the `provider` block with
-    the last resource, the rollback of a change that is not merged and that
-    brought one, and `reconcile -apply` where the base branch lost the provider
-    before, of which nobody knows whether it had settings. An object that the
-    change does not destroy, or that a transaction of another change holds, is
-    no reason to refuse. The way on is to keep the provider with its block, or
-    to put it into the base branch, until the objects are gone.
-  - Whether there are settings is read from the configuration in the plan of
-    the base (`provider_config`). A block whose only content is a `dynamic`
-    block may not show there.
-- *Reconcile* does not believe what such a provider says of an object: the
-  state keeps it, and it is no drift. That the configuration lacks the object
-  is certain, so it is reported as CONFIG_DRIFT, or as NOT_SETTLED while a
-  transaction holds it.
+    plan that destroys or replaces an object is refused as `unsupported`,
+    before a real object is read, in two cases:
+    - The provider configuration of the object has settings in the base and
+      none in the head. It is the one that the resource uses, by alias and by
+      module; for an object that the configuration does not have, the one that
+      the state names. It does not matter whether the provider is still named
+      in `required_providers`, which keeps it installed.
+    - The head does not use the provider at all, and the base does not either,
+      or has settings for it somewhere: nobody knows whether the object needs
+      them.
+
+    That covers a change that removes the `provider` block with the last
+    resource, the rollback of a change that is not merged and that brought
+    one, and `reconcile -apply` where the base branch lost the provider
+    before. A provider that has a block in neither goes by the environment
+    before and after, and is no reason to refuse; nor is an object that the
+    change does not destroy, or that a transaction of another change holds. The
+    way on is to keep the block, or to put it into the base branch, until the
+    objects are gone.
+  - *Limits.* Whether there are settings is read from the configuration in the
+    plans (`provider_config`). A block whose only content is a `dynamic` block
+    may not show there. Only that there are settings is compared, not which:
+    a base branch that has the provider again, with another region than the
+    object was made with, is not noticed, and neither is a change of the
+    region itself. An update in place with settings that are gone is not
+    refused. And where the block is gone from the base branch already while
+    `required_providers` has the provider, `reconcile -apply` destroys what it
+    finds without settings, on the approval of its digest.
+- *Reconcile* does not believe what a provider without settings says of an
+  object that the configuration does not have, whether or not the provider is
+  in the lock file: the state keeps the object, and it is no drift. The
+  built-in provider is believed. That the configuration lacks the object is
+  certain, so it is reported as CONFIG_DRIFT, or as NOT_SETTLED while a
+  transaction holds it. The cost: an object that is really gone stays in the
+  state and is reported by every run. `reconcile -apply` finds nothing to
+  destroy and changes nothing. A person takes it out of the state
+  (`state rm`), or puts the provider block with its settings into the base
+  branch, and then reconcile believes the provider.
+- *A change of source.* The base branch can take a provider from another
+  source while the state still names the old one. The engine reads a resource
+  that the configuration has with the provider of the configuration, so what
+  it says there is believed, and the old name is no difference.
 - *Landing* settles outputs in the directory of the user, where tfbraid never
   runs `init`. If the provider is not installed there, the error says to run
   `init` again.
@@ -3039,7 +3066,11 @@ loop:
 log COMMITTED
 ```
 - Instances are keyed by module, mode, type, name, index key, and deposed key,
-  and copied whole.
+  and copied whole. The state names the provider once for the whole resource.
+  Where an instance is copied, that name is copied as well, as the engine
+  writes it with every instance; up to v0.2.7 the old one stayed after a change
+  of the alias or the source of a provider. OpenTofu can name the provider at
+  the instance.
 - **Moves.** W is more than the addresses of the writes. For every object
   that the plan moves (13.1) it has both addresses: the one that the object
   leaves, where ours has nothing, and the one that it comes to. The rule: after

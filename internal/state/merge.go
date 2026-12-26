@@ -147,39 +147,64 @@ func Addresses(data []byte) ([]string, error) {
 	return out, nil
 }
 
-// Providers returns the source address of the provider of every resource in a
-// state, data sources included, such as registry.terraform.io/hashicorp/aws,
-// each with the addresses of its managed resource instances. A provider in a
-// form without a source, as engines before 0.13 wrote it, is left out: no
-// engine that is supported can plan with such a state.
-func Providers(data []byte) (map[string][]string, error) {
+// A Provider is a provider configuration as a state names it: the source
+// address, such as registry.terraform.io/hashicorp/aws, the alias, and the
+// module that has the block. An alias of many instances (for_each) is without
+// the key.
+type Provider struct{ Source, Alias, Module string }
+
+// Providers returns the provider of every managed resource instance in a
+// state, by address, and the source address of every provider that the state
+// needs, those of data sources included, in order. OpenTofu writes the
+// provider at the instance where the instances of a resource can have
+// different ones. A provider in a form without a source, as engines before
+// 0.13 wrote it, is left out: no engine that is supported can plan with such
+// a state.
+func Providers(data []byte) (of map[string]Provider, sources []string, err error) {
 	f, err := parse(data)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	out := map[string][]string{}
+	of = map[string]Provider{}
 	for _, r := range f.Resources {
-		var provider string
-		if err := json.Unmarshal(r.fields["provider"], &provider); err != nil {
-			continue
+		whole, known := parseProvider(r.fields["provider"])
+		if known {
+			sources = append(sources, whole.Source)
 		}
-		// module.a.provider["registry.terraform.io/hashicorp/aws"].alias
-		m := providerSource.FindStringSubmatch(provider)
-		if m == nil {
-			continue
-		}
-		of := out[m[1]]
 		for _, i := range r.instances {
-			if !r.data && !slices.Contains(of, i.address) {
-				of = append(of, i.address)
+			var fields struct{ Provider json.RawMessage }
+			if err := json.Unmarshal(i.raw, &fields); err != nil {
+				return nil, nil, fmt.Errorf("decode state: instance of %s: %w", r.id, err)
+			}
+			p, ok := parseProvider(fields.Provider)
+			if ok {
+				sources = append(sources, p.Source)
+			} else if p, ok = whole, known; !ok {
+				continue
+			}
+			if !r.data {
+				of[i.address] = p
 			}
 		}
-		out[m[1]] = of
 	}
-	return out, nil
+	slices.Sort(sources)
+	return of, slices.Compact(sources), nil
 }
 
-var providerSource = regexp.MustCompile(`(?:^|\.)provider\["([^"\\]+)"\]`)
+// parseProvider reads module.a.provider["example.com/x/y"].alias["key"].
+func parseProvider(raw json.RawMessage) (Provider, bool) {
+	var text string
+	if json.Unmarshal(raw, &text) != nil {
+		return Provider{}, false
+	}
+	m := providerAddress.FindStringSubmatch(text)
+	if m == nil {
+		return Provider{}, false
+	}
+	return Provider{Module: m[1], Source: m[2], Alias: m[3]}, true
+}
+
+var providerAddress = regexp.MustCompile(`^(?:(.+)\.)?provider\["([^"\\]+)"\](?:\.([^\[]+))?`)
 
 // Serial returns the serial of a state, or 0 for an empty one.
 func Serial(data []byte) (int64, error) {
@@ -461,7 +486,8 @@ func readAgain(snap, theirs, ours *file) []string {
 // the written addresses replaced by those of ours, the private state after the
 // apply, and with the data source instances that the transaction read again
 // (see readAgain). Everything else, outputs included, stays as in theirs. The
-// serial is one higher, so that a push fails if the shared state moves again.
+// provider that a resource names is that of ours where an instance of it is
+// (takeProvider). The serial is one higher, so that a push fails if the shared state moves again.
 //
 // snapshot is the shared state that the transaction started from. If a written
 // instance to replace differs from it, someone else wrote what was reserved,
@@ -517,10 +543,14 @@ func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 			into = len(t.Resources) - 1
 		}
 		t.Resources[into].emptied = false
+		kept := len(t.Resources[into].instances)
 		for _, i := range r.instances {
 			if slices.Contains(replaced, i.address) {
 				t.Resources[into].instances = append(t.Resources[into].instances, i)
 			}
+		}
+		if len(t.Resources[into].instances) > kept {
+			t.Resources[into].takeProvider(r, kept > 0)
 		}
 	}
 
@@ -544,6 +574,26 @@ func Merge(snapshot, theirs, ours []byte, written []string) ([]byte, error) {
 	}
 	t.fields["serial"] = json.RawMessage(fmt.Sprint(t.Serial + 1))
 	return json.MarshalIndent(t.fields, "", "  ")
+}
+
+// takeProvider gives r the provider that ours names for the resource. The
+// address stands for the whole resource, and an engine writes it anew with
+// every instance: under the old one, an instance that another provider or
+// alias wrote would later be destroyed with the wrong one. OpenTofu can name
+// it at the instances in place of the resource, and an instance that has its
+// own goes by that. shared says that r has instances which are not from ours:
+// they can need the one that r has.
+func (r *resource) takeProvider(ours resource, shared bool) {
+	provider, ok := ours.fields["provider"]
+	if !ok && shared {
+		return
+	}
+	r.fields = maps(r.fields)
+	if ok {
+		r.fields["provider"] = provider
+	} else {
+		delete(r.fields, "provider")
+	}
 }
 
 // WithoutData returns a state without its data sources. Merge takes the data

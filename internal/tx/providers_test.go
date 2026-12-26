@@ -409,6 +409,159 @@ func TestStrangers(t *testing.T) {
 	}
 }
 
+// The provider stays in required_providers, so that it is in every lock file,
+// and only its block goes. That is as good as the provider gone.
+func TestProviderThatLosesItsBlock(t *testing.T) {
+	start := func(t *testing.T, files map[string]string) (*applyFixture, plugin) {
+		f, p := newProviderFixture(t)
+		f.commit(map[string]string{"versions.tf": pluginTF})
+		f.branch("names", files)
+		return f, p
+	}
+	block := map[string]string{"p.tf": stubRegion + stubP}
+	refused := func(t *testing.T, f *applyFixture, p plugin, rep report.Report) {
+		t.Helper()
+		if fd := finding(rep, "UNSUPPORTED"); rep.Result != report.Unsupported || len(fd.Addresses) != 1 || !f.hasP() || len(p.objects("p")) != 1 {
+			t.Errorf("%+v %+v; objects %v", rep, rep.Findings, p.objects("p"))
+		}
+	}
+	gone := map[string]string{"p.tf": ""}
+	t.Run("with the resource", func(t *testing.T) {
+		f, p := start(t, block)
+		f.appliedAndLanded("names")
+		f.branch("all", gone)
+		refused(t, f, p, f.apply(f.options("all")))
+	})
+	t.Run("and the resource is replaced", func(t *testing.T) {
+		f, p := start(t, block)
+		f.appliedAndLanded("names")
+		f.branch("all", map[string]string{"p.tf": "resource \"stub_object\" \"p\" {\n  name = \"p\"\n  lifecycle { replace_triggered_by = [terraform_data.a] }\n}\n",
+			"a.tf": `resource "terraform_data" "a" { input = "a1" }`})
+		refused(t, f, p, f.apply(f.options("all")))
+	})
+	t.Run("the block of an alias", func(t *testing.T) {
+		alias := "provider \"stub\" {\n  alias  = \"eu\"\n  region = \"eu\"\n}\n"
+		f, p := start(t, map[string]string{"a_stub.tf": stubRegion + alias,
+			"p.tf": "resource \"stub_object\" \"p\" {\n  name     = \"p\"\n  provider = stub.eu\n}\n"})
+		f.appliedAndLanded("names")
+		// The settings that stay are of another configuration.
+		f.branch("all", map[string]string{"p.tf": "", "a_stub.tf": stubRegion + strings.Replace(alias, "  region = \"eu\"\n", "", 1)})
+		refused(t, f, p, f.apply(f.options("all")))
+		f.branch("resource", gone)
+		f.ok(f.apply(f.options("resource")), "delete stub_object.p")
+	})
+	t.Run("in a module that inherits it", func(t *testing.T) {
+		f, p := start(t, map[string]string{"p.tf": stubRegion + "module \"m\" { source = \"./m\" }\n", "m/m.tf": pluginTF + stubP})
+		id := f.apply(f.options("names")).Transaction.ID
+		f.run(f.repo, "git", "merge", "-q", "--no-edit", "names")
+		f.run(f.root, f.bin, "init") // the module
+		f.commit(nil)
+		f.land(LandOptions{TxID: id})
+		f.branch("all", map[string]string{"p.tf": "", "m/m.tf": ""})
+		refused(t, f, p, f.apply(f.options("all")))
+	})
+	t.Run("the rollback", func(t *testing.T) {
+		f, p := start(t, block)
+		refused(t, f, p, f.rollback(f.rollbackOptions(f.apply(f.options("names")).Transaction.ID)))
+	})
+	t.Run("a provider that never had one", func(t *testing.T) {
+		f, p := start(t, map[string]string{"p.tf": stubP})
+		f.appliedAndLanded("names")
+		f.branch("all", gone)
+		if f.ok(f.apply(f.options("all")), "delete stub_object.p"); len(p.objects("p")) != 0 {
+			t.Error("the object is still there")
+		}
+	})
+	t.Run("reconcile does not believe that the object is gone", func(t *testing.T) {
+		f, p := start(t, block)
+		f.appliedAndLanded("names")
+		f.commit(gone)
+		object := filepath.Join(p.dir, "objects", p.objects("p")[0])
+		if err := os.Rename(object, object+".elsewhere"); err != nil {
+			t.Fatal(err)
+		}
+		rep := f.reconcile(ReconcileOptions{Engine: f.bin})
+		if codes(rep) != "CONFIG_DRIFT stub_object.p" || rep.Reconciliation.Drifted != 0 || !f.hasP() {
+			t.Errorf("%+v %+v", rep, rep.Findings)
+		}
+		// If it is really gone, no apply takes it out of the state either: a
+		// person does, or puts the settings back, and then it is believed.
+		apply := ReconcileOptions{Engine: f.bin, Apply: true, AutoApprove: true}
+		if rep := f.reconcile(apply); codes(rep) != "CONFIG_DRIFT stub_object.p" || len(rep.Writes) != 0 || !f.hasP() {
+			t.Errorf("%+v %+v", rep, rep.Findings)
+		}
+		f.commit(map[string]string{"p.tf": stubRegion})
+		if rep := f.reconcile(ReconcileOptions{Engine: f.bin}); codes(rep) != "STATE_DRIFT stub_object.p" || f.hasP() {
+			t.Errorf("with the settings: %+v %+v", rep, rep.Findings)
+		}
+	})
+}
+
+// The base branch takes a provider from another source, and the state still
+// has the old one at a resource that the configuration has.
+func TestReconcileAfterAChangeOfSource(t *testing.T) {
+	f, p := newProviderFixture(t)
+	f.appliedAndLanded("brings")
+	f.commit(map[string]string{"p.tf": pluginTF + stubP})
+	if rep := f.reconcile(ReconcileOptions{Engine: f.bin}); rep.Result != report.OK || len(rep.Findings) != 0 {
+		t.Errorf("nothing differs: %+v %+v", rep, rep.Findings)
+	}
+	if !strings.Contains(f.raw(), f.source()) {
+		t.Fatal("the state does not have the old source any more")
+	}
+	// A change that writes the resource leaves the new source in the state.
+	f.branch("writes", map[string]string{"p.tf": pluginTF + strings.Replace(stubP, `"p" }`, `"q" }`, 1)})
+	f.ok(f.apply(f.options("writes")), "update stub_object.p")
+	if raw := f.raw(); strings.Contains(raw, f.source()) || !strings.Contains(raw, "example.invalid/test/stub") {
+		t.Errorf("the state names the wrong provider:\n%s", raw)
+	}
+	// Real drift is found: the object is gone.
+	f.run(f.repo, "git", "merge", "-q", "--no-edit", "writes")
+	f.land(LandOptions{PRRef: "o/r#writes"})
+	if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("p")[0])); err != nil {
+		t.Fatal(err)
+	}
+	if rep := f.reconcile(ReconcileOptions{Engine: f.bin}); finding(rep, "STATE_DRIFT").Code == "" {
+		t.Errorf("the object is gone: %+v %+v", rep, rep.Findings)
+	}
+}
+
+// Drift at a resource whose state still has the old source is found, too.
+func TestReconcileRepairsAfterAChangeOfSource(t *testing.T) {
+	f, p := newProviderFixture(t)
+	f.appliedAndLanded("brings")
+	f.commit(map[string]string{"p.tf": pluginTF + stubP})
+	if err := os.Remove(filepath.Join(p.dir, "objects", p.objects("p")[0])); err != nil {
+		t.Fatal(err)
+	}
+	rep := f.reconcile(ReconcileOptions{Engine: f.bin})
+	if finding(rep, "STATE_DRIFT").Code == "" || f.hasP() {
+		t.Errorf("%+v %+v", rep, rep.Findings)
+	}
+}
+
+// OpenTofu names the provider at each instance where a provider block has
+// for_each. The change that brought it holds the whole state.
+func TestProviderWithForEach(t *testing.T) {
+	f, p := newProviderFixture(t)
+	dir, err := engine.Open(ctx, f.bin, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := dir.Version.Segments(); dir.Kind != engine.OpenTofu || v[0] == 1 && v[1] < 9 {
+		t.Skip("needs OpenTofu 1.9 or newer")
+	}
+	f.branch("each", map[string]string{"p.tf": pluginTF + "provider \"stub\" {\n  for_each = toset([\"x\", \"y\"])\n  alias    = \"all\"\n  region   = each.key\n}\n" +
+		"resource \"stub_object\" \"p\" {\n  for_each = toset([\"x\", \"y\"])\n  name     = each.key\n  provider = stub.all[each.key]\n}\n"})
+	id := f.ok(f.apply(f.options("each")), `create stub_object.p["x"]`, `create stub_object.p["y"]`).Transaction.ID
+	if rep := f.apply(f.options("d")); rep.Result != report.Blocked || !reflect.DeepEqual(finding(rep, "EXCLUSIVE_CHANGE").NextActions, []report.Action{{Action: "wait", AfterTx: []string{id}}}) {
+		t.Errorf("%+v %+v", rep, rep.Findings)
+	}
+	if len(p.objects("x"))+len(p.objects("y")) != 2 {
+		t.Error("the objects are gone")
+	}
+}
+
 // The outputs of a landing are settled in the directory of the user, where
 // tfbraid runs no init: the error says that a person has to.
 func TestLandWhereTheProviderIsNotInstalled(t *testing.T) {

@@ -1,6 +1,7 @@
 package tx
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -71,24 +72,18 @@ func sharedSelection(dir string) (selection, error) {
 	return selection{"the directory that tfbraid runs in", data}, err
 }
 
-// needed returns what state.Providers does, by the addresses that the engine
-// uses: OpenTofu takes a provider that a state has from the registry of
-// Terraform for the one of the same name in its own registry, unless the
-// configuration names the other. Then the lock file has that.
-func needed(data []byte, locked []lockedProvider, tofu bool) (map[string][]string, error) {
-	providers, err := state.Providers(data)
-	if err != nil || !tofu {
-		return providers, err
+// inRegistry returns the address by which the engine looks for a provider
+// that a state names. OpenTofu takes one from the registry of Terraform for
+// the one of the same name in its own registry, unless the configuration names
+// the other, which uses says.
+func inRegistry(name string, tofu bool, uses func(string) bool) string {
+	if rest, ok := strings.CutPrefix(name, "registry.terraform.io/"); ok && tofu && !uses(name) {
+		return "registry.opentofu.org/" + rest
 	}
-	for _, name := range slices.Collect(maps.Keys(providers)) {
-		if rest, ok := strings.CutPrefix(name, "registry.terraform.io/"); ok && !isLocked(locked, name) {
-			own := "registry.opentofu.org/" + rest
-			providers[own] = append(providers[own], providers[name]...)
-			delete(providers, name)
-		}
-	}
-	return providers, nil
+	return name
 }
+
+func builtIn(source string) bool { return strings.HasPrefix(source, "terraform.io/builtin/") }
 
 func isLocked(locked []lockedProvider, name string) bool {
 	return slices.ContainsFunc(locked, func(p lockedProvider) bool { return p.address == name })
@@ -98,34 +93,19 @@ func isLocked(locked []lockedProvider, name string) bool {
 // not have, in order. After init, the lock file has every provider that the
 // configuration uses. The built-in provider needs no lock.
 func strangers(data []byte, locked []lockedProvider, tofu bool) ([]string, error) {
-	providers, err := needed(data, locked, tofu)
+	_, sources, err := state.Providers(data)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	for _, name := range slices.Sorted(maps.Keys(providers)) {
-		if !strings.HasPrefix(name, "terraform.io/builtin/") && !isLocked(locked, name) {
+	for _, name := range sources {
+		name = inRegistry(name, tofu, func(n string) bool { return isLocked(locked, n) })
+		if !builtIn(name) && !isLocked(locked, name) {
 			out = append(out, name)
 		}
 	}
-	return out, nil
-}
-
-// strangeObjects returns the addresses of the resource instances in the state
-// that belong to the strange providers.
-func strangeObjects(data []byte, strange []string, tofu bool) ([]string, error) {
-	if len(strange) == 0 {
-		return nil, nil
-	}
-	providers, err := needed(data, nil, tofu)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, name := range strange {
-		out = append(out, providers[name]...)
-	}
-	return out, nil
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // provide installs the providers that the state in a private workspace needs
@@ -239,44 +219,146 @@ func (opt PlanOptions) wholeStateHeld(reg registry.Registry, command string) (re
 	return f, len(after) > 0
 }
 
-// settingless returns those of the addresses at which the head plan destroys an
-// object of a strange provider that may need settings which nobody has.
+// providerConfig returns the provider configuration that the engine uses for
+// the object at an address: that of the resource, if the configuration of the
+// plan has the resource, and else the one that the state names (made). It is
+// nil if there is no block for it. has says whether the configuration has the
+// resource. The plan has its configuration (planAndShow).
+func providerConfig(plan *tfjson.Plan, address string, made state.Provider, tofu bool) (config *tfjson.ProviderConfig, has bool, err error) {
+	resource, err := configured(plan.Config.RootModule, address)
+	if err != nil {
+		return nil, false, err
+	}
+	configs := plan.Config.ProviderConfigs
+	if resource != nil {
+		return configs[resource.ProviderConfigKey], true, nil
+	}
+	source := inRegistry(made.Source, tofu, func(name string) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Values(configs)), func(c *tfjson.ProviderConfig) bool { return c != nil && c.FullName == name })
+	})
+	for _, c := range configs {
+		// A provider without a block can be there under two local names.
+		if c != nil && c.FullName == source && c.Alias == made.Alias && c.ModuleAddress == made.Module && (config == nil || len(c.Expressions) > 0) {
+			config = c
+		}
+	}
+	return config, false, nil
+}
+
+// configured returns the resource that a configuration has for the address of
+// an instance, or nil.
+func configured(module *tfjson.ConfigModule, address string) (*tfjson.ConfigResource, error) {
+	names, err := footprint.SplitAddress(address)
+	if err != nil {
+		return nil, err
+	}
+	names = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return strings.HasPrefix(n, "[") })
+	for ; module != nil && len(names) > 2 && names[0] == "module"; names = names[2:] {
+		call := module.ModuleCalls[names[1]]
+		if call == nil {
+			return nil, nil
+		}
+		module = call.Module
+	}
+	if module == nil || len(names) != 2 {
+		return nil, nil
+	}
+	for _, r := range module.Resources {
+		if r.Mode == tfjson.ManagedResourceMode && r.Type == names[0] && r.Name == names[1] {
+			return r, nil
+		}
+	}
+	return nil, nil
+}
+
+func hasSettings(c *tfjson.ProviderConfig) bool { return c != nil && len(c.Expressions) > 0 }
+
+// settingless returns those of the addresses at which the head plan destroys
+// an object with a provider that has no settings any more, or of which nobody
+// knows whether it needs some.
 //
 // The engine configures such a provider with nothing. One that takes its
 // region or account from a provider block then looks for the object somewhere
 // else: it finds none, and the state loses an object that still exists; or it
-// finds another one of the same name, and destroys that. So the destroy goes
-// on only if the base has the same provider, and has no settings for it: then
-// the object was made without settings, too. To forget an object asks no
-// provider for anything.
-func settingless(in discover.Input, strange, strangeInBase []string, addresses []string) []string {
+// finds another one of the same name, and destroys that. So nothing is
+// destroyed
+//   - where the base has settings in the provider configuration of the
+//     object, and the head has none in the one that it would destroy with;
+//   - with a provider that the head does not use at all (strange), unless the
+//     base uses it and has no settings for it in any place.
+//
+// A provider that has a block in neither goes by the environment, before and
+// after. To forget an object asks no provider for anything.
+func settingless(in discover.Input, data []byte, tofu bool, strange, strangeInBase, addresses []string) ([]string, error) {
+	made, _, err := state.Providers(data)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
 	for _, rc := range in.Head.ResourceChanges {
-		if rc.Mode != tfjson.ManagedResourceMode || rc.Change == nil || rc.Change.Actions.NoOp() || rc.Change.Actions.Forget() ||
-			!slices.Contains(strange, rc.ProviderName) || !slices.Contains(addresses, rc.Address) {
+		if rc.Mode != tfjson.ManagedResourceMode || rc.Change == nil || !slices.Contains(rc.Change.Actions, tfjson.ActionDelete) ||
+			builtIn(rc.ProviderName) || !slices.Contains(addresses, rc.Address) {
 			continue
 		}
-		if in.Base == nil || slices.Contains(strangeInBase, rc.ProviderName) || hasSettings(in.Base, rc.ProviderName) {
+		lost := slices.Contains(strange, rc.ProviderName) &&
+			(in.Base == nil || slices.Contains(strangeInBase, rc.ProviderName) || anySettings(in.Base, rc.ProviderName))
+		if in.Base != nil && !lost {
+			was := made[cmp.Or(rc.PreviousAddress, rc.Address)]
+			before, _, err := providerConfig(in.Base, rc.Address, was, tofu)
+			if err != nil {
+				return nil, err
+			}
+			after, _, err := providerConfig(in.Head, rc.Address, was, tofu)
+			if err != nil {
+				return nil, err
+			}
+			lost = hasSettings(before) && !hasSettings(after)
+		}
+		if lost {
 			out = append(out, rc.Address)
 		}
 	}
 	slices.Sort(out)
-	return slices.Compact(out)
+	return slices.Compact(out), nil
 }
 
-// hasSettings reports whether the configuration of a plan has a provider
-// block with settings for the provider, in any module. A plan without its
-// configuration does not say, and counts as one that has.
-func hasSettings(plan *tfjson.Plan, provider string) bool {
-	if plan.Config == nil {
-		return true
-	}
-	for _, p := range plan.Config.ProviderConfigs {
-		if p != nil && p.FullName == provider && len(p.Expressions) > 0 {
+// anySettings reports whether the configuration of a plan has a provider
+// block with settings for the provider, in any module and under any alias.
+func anySettings(plan *tfjson.Plan, provider string) bool {
+	for _, c := range plan.Config.ProviderConfigs {
+		if hasSettings(c) && c.FullName == provider {
 			return true
 		}
 	}
 	return false
+}
+
+// notBelieved returns the addresses of the objects in the state that the
+// configuration of the plan does not have, and whose provider has no settings
+// there. What such a provider says of an object says nothing: it can have
+// looked in another region or account. An object that the plan moves to an
+// address that the configuration has is not one of them.
+func notBelieved(plan *tfjson.Plan, data []byte, tofu bool) ([]string, error) {
+	made, _, err := state.Providers(data)
+	if err != nil {
+		return nil, err
+	}
+	for _, rc := range slices.Concat(plan.ResourceChanges, plan.ResourceDrift) {
+		if rc.PreviousAddress != "" && rc.PreviousAddress != rc.Address {
+			delete(made, rc.PreviousAddress)
+		}
+	}
+	var out []string
+	for _, address := range slices.Sorted(maps.Keys(made)) {
+		config, has, err := providerConfig(plan, address, made[address], tofu)
+		if err != nil {
+			return nil, err
+		}
+		if !has && !builtIn(made[address].Source) && !hasSettings(config) {
+			out = append(out, address)
+		}
+	}
+	return out, nil
 }
 
 // heldByNone returns the addresses that no transaction of another change
@@ -303,8 +385,8 @@ func (opt PlanOptions) heldByNone(reg registry.Registry, addresses []string) ([]
 func settinglessFinding(addresses []string) report.Finding {
 	return report.Finding{
 		Code: "UNSUPPORTED", Blocking: true, Addresses: addresses, NextActions: []report.Action{{Action: "ask_human"}},
-		Message: "The plan destroys these resources, and its configuration does not have their provider any more. " +
-			"The provider had settings in a provider block, or nothing says whether it had: without them it can look in another region or account, " +
+		Message: "The plan destroys these resources with a provider that has no settings in the configuration of the change. " +
+			"It had settings in a provider block before, or nothing says whether it had: without them it can look in another region or account, " +
 			"where it finds nothing or another object of the same name. Nothing was applied. " +
 			"Keep the provider in the configuration, with its provider block, until these resources are destroyed, and remove it in a change after that. " +
 			"If the base branch lacks it already, put it back there first.",

@@ -259,13 +259,13 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		return rep, explain(strange, err)
 	}
 	found := planDifferences(full)
-	unread, err := strangeObjects(snapshot, strange, tofu)
+	unread, err := notBelieved(full, snapshot, tofu)
 	if err != nil {
 		return rep, err
 	}
 	if len(unread) > 0 {
 		found.unread(unread)
-		logf("%d resources are of a provider that the configuration does not use: it was asked without settings, so what it said of them is not believed, "+
+		logf("%d resources are not in the configuration, and their provider has no settings there: it was asked without any, so what it said of them is not believed, "+
 			"and the state keeps them. That the configuration lacks them is a difference", len(unread))
 	}
 	// Of what the engine lists as drift, the addresses that nobody changed
@@ -681,10 +681,9 @@ func planDifferences(plan *tfjson.Plan) differences {
 	return d
 }
 
-// unread corrects d for the objects of providers that the configuration does
-// not use. The engine read them without settings (settingless): that one was
-// not found, or is another, says nothing about the object, and must not reach
-// the state. That the configuration does not have them is certain, whatever
+// unread corrects d for the objects that the configuration does not have and
+// that the engine read without settings (notBelieved): that one was not found,
+// or is another, says nothing about the object, and must not reach the state. That the configuration does not have them is certain, whatever
 // was read. A plan does not even list one that it did not find, so the
 // addresses are those of the state.
 func (d differences) unread(addresses []string) {

@@ -589,21 +589,19 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	strangeInBase, strangeInHead := sides[0].strange, sides[1].strange
 	// Before the objects are read: a provider without its settings can find
 	// that they are gone, and then nothing of them is left in the plan.
-	unknownSettings := func(addresses []string) bool {
-		without := settingless(in, strangeInHead, strangeInBase, addresses)
+	unknownSettings := func(addresses []string) (bool, error) {
+		without, err := settingless(in, state, tofu, strangeInHead, strangeInBase, addresses)
 		if len(without) > 0 {
 			rep.Result, rep.Findings = report.Unsupported, []report.Finding{settinglessFinding(without)}
 		}
-		return len(without) > 0
+		return len(without) > 0, err
 	}
-	if len(strangeInHead) > 0 {
-		delta, err := discover.Diff(in)
-		if err != nil {
-			return p, err
-		}
-		if unknownSettings(delta.Targets) {
-			return p, nil
-		}
+	delta, err := discover.Diff(in)
+	if err != nil {
+		return p, err
+	}
+	if refused, err := unknownSettings(delta.Targets); refused || err != nil {
+		return p, err
 	}
 
 	// Steps 2 to 5 of 13.1, again if the real objects are not what the plans
@@ -612,18 +610,16 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if err != nil {
 		return p, explain(strangeInHead, err)
 	}
-	if len(strangeInHead) > 0 {
-		// A change of the whole state plans what others left as well.
-		var writes []string
-		for _, w := range found.Writes {
-			writes = append(writes, w.Address)
-		}
-		if writes, err = opt.heldByNone(reg, writes); err != nil {
-			return p, err
-		}
-		if unknownSettings(writes) {
-			return p, nil
-		}
+	// A change of the whole state plans what others left as well.
+	var writes []string
+	for _, w := range found.Writes {
+		writes = append(writes, w.Address)
+	}
+	if writes, err = opt.heldByNone(reg, writes); err != nil {
+		return p, err
+	}
+	if refused, err := unknownSettings(writes); refused || err != nil {
+		return p, err
 	}
 	read, stale := learned.read, learned.stale
 	if len(stale) > 0 {
@@ -894,7 +890,11 @@ func planAndShow(ctx context.Context, dir *engine.Dir, file string, opt engine.P
 	if err := dir.Plan(ctx, file, opt); err != nil {
 		return nil, err
 	}
-	return dir.Show(ctx, file)
+	plan, err := dir.Show(ctx, file)
+	if err == nil && (plan.Config == nil || plan.Config.RootModule == nil) {
+		return nil, errors.New("the engine printed a plan without its configuration")
+	}
+	return plan, err
 }
 
 // rollbackClass is the class of DESIGN.md 13.8 for one write: what the action
