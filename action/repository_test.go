@@ -61,7 +61,7 @@ func (a *action) changed(from, to string) {
 // work tree is $2 if that is given.
 const repositoryIn = `
 put() {
-  tmp=$(mktemp -d); git init -q -b main "$tmp"; (cd "$tmp" && git commit -q --allow-empty -m other)
+  tmp=$(mktemp -d); git init -q -b main "$tmp"; (cd "$tmp" && git -c maintenance.auto=false commit -q --allow-empty -m other)
   cp -R "$tmp/.git/." "$1"; rm -rf "$tmp"
   git --git-dir="$1" rev-parse main > "$1/shallow"
   [ -z "${2:-}" ] || { git config --file "$1/config" core.bare false; git config --file "$1/config" core.worktree "$2"; }
