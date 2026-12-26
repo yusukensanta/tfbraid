@@ -199,14 +199,14 @@ func (pl planner) refresh(ctx context.Context, targets, form []string) (changed 
 	file := statePath(pl.head.Path, pl.workspace)
 	var before []byte
 	if len(form) > 0 {
-		if before, err = os.ReadFile(file); err != nil {
+		if before, err = readState(pl.head.Path, file); err != nil {
 			return nil, err // the plan found objects in it
 		}
 	}
 	if err := pl.head.Refresh(ctx, targets); err != nil {
 		return nil, fmt.Errorf("read the real resources: %w", err)
 	}
-	after, err := os.ReadFile(file)
+	after, err := readState(pl.head.Path, file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil // nothing was ever applied, so there was nothing to read
 	}

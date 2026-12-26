@@ -282,7 +282,7 @@ func (opt ApplyOptions) recordPlanned(ctx context.Context, key []byte, id string
 	if before, err = state.Digests(p.snapshot, key, written); err != nil {
 		return nil, nil, nil, err
 	}
-	ours, err := os.ReadFile(p.headState)
+	ours, err := readState(p.head.Path, p.headState)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil, err
 	}

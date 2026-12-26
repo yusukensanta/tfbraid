@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -219,19 +220,54 @@ func (d *Dir) Plan(ctx context.Context, out string, opt PlanOptions) error {
 	}
 	// The engine would create the file readable by everyone, but keeps the mode
 	// of a file that exists.
-	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
+	defer f.Close()
 	args := []string{"-json", "-out=" + out, fmt.Sprintf("-refresh=%t", opt.Refresh), lockTimeout}
 	for _, t := range opt.Targets {
 		args = append(args, "-target="+t)
 	}
-	_, err = d.run(ctx, "plan", args...)
-	return err
+	if _, err = d.run(ctx, "plan", args...); err != nil {
+		return err
+	}
+	return takePlan(f, out)
+}
+
+// ErrPlanReplaced is the error of a plan whose file is not the one that the
+// engine was given to write.
+var ErrPlanReplaced = errors.New("something that ran while the engine planned replaced the plan file: the plan is not used")
+
+// takePlan puts a copy of what the engine wrote to f in the place of out,
+// where f was. The engines write to the file that is there. Code that a plan
+// runs, such as an external program, can put another file, a link, or a pipe
+// under its name: so the content is read from the file that tfbraid made, and
+// not by the name, and a plan whose file was replaced is no plan. The copy is
+// a new file, to which nothing that ran holds a handle.
+//
+// This does not make the plan true. Code that runs beside the engine as the
+// same user can write into the file itself, or into the engine
+// (DESIGN.md 13.10).
+func takePlan(f *os.File, out string) error {
+	made, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	there, err := os.Lstat(out)
+	if err != nil || made.Size() == 0 || !os.SameFile(made, there) {
+		return ErrPlanReplaced
+	}
+	fresh, err := os.CreateTemp(filepath.Dir(out), "plan-") // mode 0600
+	if err != nil {
+		return err
+	}
+	defer os.Remove(fresh.Name()) // nothing, once it has its name
+	_, err = io.Copy(fresh, io.NewSectionReader(f, 0, math.MaxInt64))
+	if err := errors.Join(err, fresh.Close(), f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(fresh.Name(), out)
 }
 
 // Show reads a plan file.

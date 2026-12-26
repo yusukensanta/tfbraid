@@ -24,6 +24,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/errtext"
+	"github.com/yusukensanta/tfbraid/internal/regular"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
@@ -247,7 +248,7 @@ func fetchedBy(root string) (set fetchedSet, err error) {
 
 	const modules = dataDir + "/modules"
 	var manifest struct{ Modules []fetchedModule }
-	switch data, err := readIn(dir, modules+"/modules.json"); {
+	switch data, err := regular.Read(dir, modules+"/modules.json"); {
 	case errors.Is(err, fs.ErrNotExist): // no module calls
 	case err != nil:
 		return set, err
@@ -321,7 +322,7 @@ type lockedProvider struct {
 // the lock file of the root module, sorted. Without a lock file there are
 // none: the built-in provider needs no lock.
 func lockedProviders(dir *os.Root) ([][2]string, error) {
-	src, err := readIn(dir, lockFile)
+	src, err := regular.Read(dir, lockFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -362,17 +363,8 @@ func parseLock(src []byte) ([]lockedProvider, error) {
 	return out, nil
 }
 
-func readIn(dir *os.Root, name string) ([]byte, error) {
-	f, err := dir.Open(name)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return io.ReadAll(f)
-}
-
 func digestIn(dir *os.Root, name string) (string, error) {
-	f, err := dir.Open(name)
+	f, err := regular.Open(dir, name)
 	if err != nil {
 		return "", err
 	}

@@ -29,6 +29,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/logline"
 	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/regular"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
@@ -748,7 +749,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
 	// An approval is of the moves of the plan as well (bound).
 	p.bound.moves = found.Moves
-	private, err := os.ReadFile(statePath(head.Path, workspace))
+	private, err := readState(head.Path, statePath(head.Path, workspace))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return p, err
 	}
@@ -926,6 +927,17 @@ func statePath(root, workspace string) string {
 	return filepath.Join(root, filepath.FromSlash(stateName(workspace)))
 }
 
+// readState reads a state file of the private workspace in root, where an
+// engine has run: only a file in its own place, whatever code of the change
+// put there (package regular).
+func readState(root, file string) ([]byte, error) {
+	name, err := filepath.Rel(root, file)
+	if err != nil {
+		return nil, err
+	}
+	return regular.ReadBelow(root, filepath.ToSlash(name))
+}
+
 // private makes root a private workspace: the configuration as it is, but with
 // a local backend that starts from the given state (DESIGN.md 13.7). Inputs
 // outside git must be in root already: init and the plans read them.
@@ -947,7 +959,7 @@ func private(ctx context.Context, binary, root, workspace string, state []byte, 
 	if err := writeNew(files, overrideFile, []byte(override)); err != nil {
 		return nil, nil, fmt.Errorf("give the private workspace its backend: %w", err)
 	}
-	own, err := readIn(files, lockFile) // before init takes out what the configuration does not use
+	own, err := regular.Read(files, lockFile) // before init takes out what the configuration does not use
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, err
 	}
