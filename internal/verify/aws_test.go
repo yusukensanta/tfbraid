@@ -181,6 +181,9 @@ func TestBuiltinMatchesAWSSchema(t *testing.T) {
 		for _, path := range rule.OneWay {
 			check("one_way", path, nil)
 		}
+		for _, path := range rule.ImportCheck {
+			check("import_check", path, []string{"string"})
+		}
 	}
 	// The extract holds what the policy names and nothing else, so that it
 	// was written for this policy and stays small.
@@ -749,11 +752,16 @@ func docRow(rule Rule) string {
 }
 
 // docImportRow is the row of docs/policy-aws.md for the import ID of a rule:
-// the template, or "none" and the reason that builtin.yaml gives.
+// the template with what recover compares before it takes the object, or
+// "none" and the reason that builtin.yaml gives.
 func docImportRow(rule Rule, reason string) string {
 	if rule.ImportID != "" {
 		// A bar would end the cell, in code as well.
-		return fmt.Sprintf("| `%s` | `%s` |  |", rule.Type, strings.ReplaceAll(rule.ImportID, "|", `\|`))
+		check := ""
+		if len(rule.ImportCheck) > 0 {
+			check = "only with the planned `" + strings.Join(rule.ImportCheck, "`, `") + "`"
+		}
+		return fmt.Sprintf("| `%s` | `%s` | %s |", rule.Type, strings.ReplaceAll(rule.ImportID, "|", `\|`), check)
 	}
 	return fmt.Sprintf("| `%s` | none | %s |", rule.Type, reason)
 }

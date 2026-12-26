@@ -578,6 +578,13 @@ creating. So every type above that has a natural key has an import ID here, or
 the reason why it has none. `{name}` stands for the value that the plan has for
 the attribute `name`.
 
+Where AWS has one set of names for objects of several engines, an import by the
+name finds whichever has it: the provider asks for the name and does not look at
+the engine. For these types the table says which attribute must have the planned
+value before recover takes the object (`import_check`). An engine or a version
+that the configuration leaves out can be unknown in the plan, and the creation
+then stays IN_DOUBT.
+
 How the IDs were written:
 
 - Each is taken from the section "Import" of the page of the type in the
@@ -618,7 +625,7 @@ What an import ID changes beside that:
   schema. Imports were run for two of them, `aws_s3_bucket` and `aws_iam_role`,
   against an emulator (docs/validation), and for none against AWS.
 
-| Type | Import ID | Why none |
+| Type | Import ID | Why none, or what must match |
 |---|---|---|
 | `aws_iam_role` | `{name}` |  |
 | `aws_iam_policy` | none | imported by its ARN, which holds the account ID |
@@ -646,19 +653,19 @@ What an import ID changes beside that:
 | `aws_s3_bucket` | `{bucket}@{region}` |  |
 | `aws_s3_directory_bucket` | `{bucket}@{region}` |  |
 | `aws_dynamodb_table` | `{name}@{region}` |  |
-| `aws_db_instance` | `{identifier}@{region}` |  |
-| `aws_rds_cluster` | `{cluster_identifier}@{region}` |  |
+| `aws_db_instance` | `{identifier}@{region}` | only with the planned `engine` |
+| `aws_rds_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
 | `aws_db_snapshot` | `{db_snapshot_identifier}@{region}` |  |
 | `aws_db_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` |  |
-| `aws_docdb_cluster` | `{cluster_identifier}@{region}` |  |
-| `aws_neptune_cluster` | `{cluster_identifier}@{region}` |  |
+| `aws_docdb_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
+| `aws_neptune_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
 | `aws_redshift_cluster` | `{cluster_identifier}@{region}` |  |
 | `aws_elasticache_replication_group` | `{replication_group_id}@{region}` |  |
 | `aws_elasticache_cluster` | `{cluster_id}@{region}` |  |
 | `aws_elasticache_serverless_cache` | `{name}@{region}` |  |
 | `aws_memorydb_cluster` | `{name}@{region}` |  |
-| `aws_opensearch_domain` | `{domain_name}@{region}` |  |
-| `aws_elasticsearch_domain` | `{domain_name}@{region}` |  |
+| `aws_opensearch_domain` | `{domain_name}@{region}` | only with the planned `engine_version` |
+| `aws_elasticsearch_domain` | `{domain_name}@{region}` | only with the planned `elasticsearch_version` |
 | `aws_efs_file_system` | none | imported by its ID, which AWS makes |
 | `aws_backup_vault` | `{name}@{region}` |  |
 | `aws_glacier_vault` | `{name}@{region}` |  |
@@ -684,9 +691,9 @@ What an import ID changes beside that:
 | `aws_cloudwatch_metric_alarm` | `{alarm_name}@{region}` |  |
 | `aws_sns_topic` | none | imported by its ARN, which holds the account ID |
 | `aws_ssm_parameter` | `{name}@{region}` |  |
-| `aws_rds_cluster_instance` | `{identifier}@{region}` |  |
-| `aws_docdb_cluster_instance` | `{identifier}@{region}` |  |
-| `aws_neptune_cluster_instance` | `{identifier}@{region}` |  |
+| `aws_rds_cluster_instance` | `{identifier}@{region}` | only with the planned `engine` |
+| `aws_docdb_cluster_instance` | `{identifier}@{region}` | only with the planned `engine` |
+| `aws_neptune_cluster_instance` | `{identifier}@{region}` | only with the planned `engine` |
 | `aws_db_subnet_group` | `{name}@{region}` |  |
 | `aws_db_parameter_group` | `{name}@{region}` |  |
 | `aws_db_option_group` | `{name}@{region}` |  |

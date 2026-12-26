@@ -418,6 +418,10 @@ func TestBuiltinAWSSharedNames(t *testing.T) {
 					t.Errorf("creates of two %s, as %s and as %s, wait for each other", attribute, a, b)
 				}
 			}
+			// An import by the name can find any of them.
+			if rule, _ := policy.Rule(a); len(rule.ImportCheck) == 0 {
+				t.Errorf("%s shares its names, and recover would take an object of another type for it", a)
+			}
 		}
 	}
 	for _, typ := range []string{"aws_docdb_cluster", "aws_neptune_cluster"} {
@@ -454,6 +458,25 @@ func TestReservedBeforeARNName(t *testing.T) {
 		}
 		if got := len(footprint.Conflicts(now, old)) > 0; got != tt.want {
 			t.Errorf("%s, with %s reserved before: a conflict: %t, want %t", tt.planned, tt.reserved, got, tt.want)
+		}
+	}
+}
+
+func TestParseImportCheck(t *testing.T) {
+	const head = "version: 1\nrules:\n  - type: aws_x\n"
+	p := mustParse(t, head+"    natural_key: [name]\n    import_id: \"{name}\"\n    import_check: [engine, mode]\n")
+	if rule, _ := p.Rule("aws_x"); !slices.Equal(rule.ImportCheck, []string{"engine", "mode"}) {
+		t.Errorf("%+v", rule)
+	}
+	for name, text := range map[string]string{
+		"no natural key": "    import_id: \"{name}\"\n    import_check: [engine]\n",
+		"no import ID":   "    natural_key: [name]\n    import_check: [engine]\n",
+		"a nested path":  "    natural_key: [name]\n    import_id: \"{name}\"\n    import_check: [a.b]\n",
+		"no list":        "    natural_key: [name]\n    import_id: \"{name}\"\n    import_check: engine\n",
+		"twice":          "    natural_key: [name]\n    import_id: \"{name}\"\n    import_check: [a, a]\n",
+	} {
+		if _, err := Parse([]byte(head + text)); err == nil || !strings.Contains(err.Error(), "import_check") {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

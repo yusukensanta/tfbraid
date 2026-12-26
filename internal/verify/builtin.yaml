@@ -58,6 +58,10 @@
 #   parameter which forms it takes; it was read in the service models that AWS
 #   publishes (botocore 1.45.8).
 #
+# - `import_check` is written where AWS has one set of names for objects of
+#   several kinds: recover takes an object that it finds by such a name only if
+#   the attribute has the planned value (DESIGN.md 13.7).
+#
 # - The attribute of a parent is one that the configuration must set, or that
 #   is empty when it does not. An attribute that the provider fills in when it
 #   is left out (the VPC of a security group) gets no entry: its value would
@@ -667,7 +671,9 @@ rules:
   # same of instances (Amazon DocumentDB Developer Guide, "Creating an Amazon
   # DocumentDB cluster" and "Adding an Amazon DocumentDB instance to a
   # cluster"; December 2026, the text as a search engine showed it, the pages
-  # themselves were not read). So their types are one kind here.
+  # themselves were not read). So their types are one kind here, and an import
+  # by a name can find an object of another engine: the provider asks for the
+  # name alone.
   #
   # The `id` of a DB instance is one that AWS makes. What refers to the
   # instance has its identifier, which only the ARN tells.
@@ -675,11 +681,13 @@ rules:
     natural_key: [identifier]
     arn_name: "arn:*:rds:*:*:db:{name}"
     import_id: "{identifier}@{region}"
+    import_check: [engine]
     stores_data: true
     one_way: [allocated_storage, engine_version]
   - type: aws_rds_cluster
     natural_key: [cluster_identifier]
     import_id: "{cluster_identifier}@{region}"
+    import_check: [engine]
     stores_data: true
     one_way: [allocated_storage, engine_version]
   - type: aws_db_snapshot
@@ -698,11 +706,13 @@ rules:
     same_as: aws_rds_cluster
     natural_key: [cluster_identifier]
     import_id: "{cluster_identifier}@{region}"
+    import_check: [engine]
     stores_data: true
   - type: aws_neptune_cluster
     same_as: aws_rds_cluster
     natural_key: [cluster_identifier]
     import_id: "{cluster_identifier}@{region}"
+    import_check: [engine]
     stores_data: true
   - type: aws_redshift_cluster
     natural_key: [cluster_identifier]
@@ -735,15 +745,18 @@ rules:
   # domain names "are unique across the domains owned by an account within" a
   # Region, and CreateDomain also makes domains with Elasticsearch
   # ("Elasticsearch_7.9"). If it is wrong, two creations wait for no reason.
+  # The version tells the engine too, and is unknown when it is left out.
   - type: aws_opensearch_domain
     natural_key: [domain_name]
     import_id: "{domain_name}@{region}"
+    import_check: [engine_version]
     stores_data: true
     one_way: [engine_version]
   - type: aws_elasticsearch_domain
     same_as: aws_opensearch_domain
     natural_key: [domain_name]
     import_id: "{domain_name}@{region}"
+    import_check: [elasticsearch_version]
     stores_data: true
     one_way: [elasticsearch_version]
   - type: aws_ebs_volume
@@ -897,18 +910,21 @@ rules:
     same_as: aws_db_instance
     natural_key: [identifier]
     import_id: "{identifier}@{region}"
+    import_check: [engine]
     touches:
       - { attribute: cluster_identifier, as: aws_rds_cluster, mode: c }
   - type: aws_docdb_cluster_instance
     same_as: aws_db_instance
     natural_key: [identifier]
     import_id: "{identifier}@{region}"
+    import_check: [engine]
     touches:
       - { attribute: cluster_identifier, as: aws_rds_cluster, mode: c }
   - type: aws_neptune_cluster_instance
     same_as: aws_db_instance
     natural_key: [identifier]
     import_id: "{identifier}@{region}"
+    import_check: [engine]
     touches:
       - { attribute: cluster_identifier, as: aws_rds_cluster, mode: c }
   - type: aws_timestreamwrite_database

@@ -134,7 +134,7 @@ func shown(name string) errtext.Text {
 
 func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 	var r Rule
-	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name")
+	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name", "import_check")
 	if err != nil {
 		return r, err
 	}
@@ -191,6 +191,17 @@ func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 		}
 		if _, err := template(r.ImportID); err != nil {
 			return r, fail(v, at.Then(errtext.Own(": import_id")), "%w", err)
+		}
+	}
+	if v := f["import_check"]; v != nil {
+		if r.ImportCheck, err = paths(v, at.Then(errtext.Own(": import_check"))); err != nil {
+			return r, err
+		}
+		if len(r.NaturalKey) == 0 || r.ImportID == "" {
+			return r, fail(v, at.Then(errtext.Own(": import_check")), "needs a natural_key and an import_id beside it; without them nothing is looked for")
+		}
+		if i := slices.IndexFunc(r.ImportCheck, func(p string) bool { return strings.Contains(p, ".") }); i >= 0 {
+			return r, fail(v, at.Then(errtext.Own(": import_check")), "%q is inside another attribute; only an attribute of the object itself can be compared", errtext.Name(r.ImportCheck[i]))
 		}
 	}
 	if v := f["arn_name"]; v != nil {

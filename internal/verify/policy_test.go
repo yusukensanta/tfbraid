@@ -527,6 +527,7 @@ func TestDesignExample(t *testing.T) {
 			{Attributes: []string{"role"}, As: "aws_iam_role", Mode: footprint.Change},
 		}, ImportID: "{role}/{policy_arn}"},
 		{Type: "aws_lb", NaturalKey: []string{"name"}},
+		{Type: "aws_rds_cluster", NaturalKey: []string{"cluster_identifier"}, ImportID: "{cluster_identifier}", ImportCheck: []string{"engine"}},
 		{Type: "aws_route53_record", Touches: []Touch{
 			{Attributes: []string{"zone_id"}, As: "aws_route53_zone", Mode: footprint.Change},
 			{Attributes: []string{"zone_id", "name", "type"}, As: "aws_route53_record", Mode: footprint.Write},
@@ -545,7 +546,7 @@ func TestDesignExample(t *testing.T) {
 		t.Errorf("the example of DESIGN.md 13.4:\n got %+v\nwant %+v", got, want)
 	}
 	// The example shows every field of the format.
-	for _, field := range []string{"version", "rules", "type", "touches", "attribute", "attributes", "as", "mode", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name"} {
+	for _, field := range []string{"version", "rules", "type", "touches", "attribute", "attributes", "as", "mode", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name", "import_check"} {
 		if !strings.Contains(example, field+":") {
 			t.Errorf("the example of DESIGN.md 13.4 does not show the field %s", field)
 		}

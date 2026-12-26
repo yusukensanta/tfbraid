@@ -1963,8 +1963,38 @@ func (l *lookup) forDoubt(address string, j journalled, exists bool) (seen sight
 		l.logf("the object that was found for %s is in the state already, as %s", address, other)
 		return doubtful("the object that was found is in the state already, at another address, which the log of this run names")
 	}
+	if err := l.checked(address, rule); err != nil {
+		// As above: the private state has it, and this address is not
+		// committed.
+		l.logf("an object was found by the name of %s, and it is not taken for the one that was to be created: %v", address, err)
+		return doubtful("an object of that name was found, and %v", err)
+	}
 	l.logf("%s exists: it is imported", address)
 	return imported, ""
+}
+
+// checked says why the object that was just imported at address may be of
+// another kind than the one that the creation was to make: one of the
+// attributes that the rule lists in `import_check` has not the planned value,
+// or that cannot be told. The error holds no value.
+func (l *lookup) checked(address string, rule verify.Rule) error {
+	for _, attribute := range rule.ImportCheck {
+		change, err := l.change(address)
+		if err != nil {
+			return fmt.Errorf("its %s could not be compared: %w", attribute, err)
+		}
+		if !change.Actions.Create() {
+			return fmt.Errorf("its %s could not be compared: a plan of the change does not create the resource", attribute)
+		}
+		want, err := verify.Value(change.After, change.AfterUnknown, change.AfterSensitive, attribute)
+		if err != nil {
+			return fmt.Errorf("the planned %s %w", attribute, err)
+		}
+		if have, ok, err := state.Attribute(l.ours(), address, attribute); err != nil || !ok || have != want {
+			return fmt.Errorf("its %s is not the planned one", attribute)
+		}
+	}
+	return nil
 }
 
 // named checks that the object which a plan finds in the state at an address

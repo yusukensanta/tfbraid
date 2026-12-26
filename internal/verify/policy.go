@@ -92,6 +92,10 @@ type Rule struct {
 	// the type are referred to in one form. A type with SameAs has none: that
 	// of the other type counts.
 	ARNName string
+	// ImportCheck lists the attributes that an object must have as planned
+	// before recover takes it for the one that a creation was to make. It is
+	// for a type whose names are shared with objects of another kind.
+	ImportCheck []string
 	// ImportID is the template of the ID by which the engine imports an object
 	// of the type, with {attribute path} for the value of an attribute, such
 	// as "{bucket}/{key}". Empty means that an object is imported by the ID

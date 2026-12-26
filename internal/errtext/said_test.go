@@ -396,6 +396,7 @@ var said = []group{
 		`internal/tx: the type strangeProvider without a method Brief`,
 	}},
 	{"the paths of attributes in the policy of the base commit: a reason of recover, and no error of a command", []string{
+		`internal/tx.checked: attribute`,
 		`internal/tx.named: attribute`,
 	}},
 	{"the command show has no report: its errors are in the log alone", []string{

@@ -697,7 +697,10 @@ for an object whose creation was cut off ("A job that died", below):
 Write both fields only from what the provider documents for the type: the
 natural key must be what the cloud keeps unique, and the import ID must find
 an object by exactly that. Recover takes an object that it finds this way for
-the one that the job was creating.
+the one that the job was creating. Where objects of several kinds share their
+names, as database clusters of several engines do, name the attribute that tells
+them apart with `import_check: [engine]`: an object without the planned value
+there is left to you.
 
 When a rule names a value that the plan cannot give, the change takes the
 whole state for itself, and the reason is on the key `*` of the footprint. That
@@ -1748,7 +1751,9 @@ apply: it believes what the provider tells it.
 
 Everything else is left to a person: a type without such a rule, a value of
 the import ID that the plan does not know or marks sensitive, an import that
-fails for another reason, and a creation that was reported as failed. Recover
+fails for another reason, an object of that name that is of another kind, such as
+a cluster of another database engine, and a creation that was reported as failed.
+Recover
 reports the resource as `IN_DOUBT`, says what stood in the way, and keeps the
 reservation, so that nobody creates the object a second time. Look for it,
 import or delete what you find, and release the transaction with

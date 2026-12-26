@@ -2142,6 +2142,10 @@ rules:
     natural_key: [name]
   - type: aws_ecs_cluster        # referred to by its name or by its ARN
     arn_name: "arn:*:ecs:*:*:cluster/{name}"
+  - type: aws_rds_cluster
+    natural_key: [cluster_identifier]
+    import_id: "{cluster_identifier}"
+    import_check: [engine]       # clusters of other engines share the names
 ```
 
 Every write claims the object itself in mode `w`, whatever the policy says. A
@@ -2158,6 +2162,7 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `one_way` | Attributes whose update cannot be undone. An update that changes one of them, or may change one, is irreversible |
 | `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
 | `import_id` | The ID by which the engine imports an object of the type, as a template: `{path}` stands for the value of the attribute at that path, and everything else is taken as written, as in `"{name}"` or `"{bucket}/{key}"`. `recover` imports by it (13.7). Without the field an object is imported by the ID that the apply reported for it |
+| `import_check` | Attributes that an object must have as planned before `recover` takes it for the one that a creation without a recorded end was to make (13.7). It is for a type whose names are shared with objects of another kind, such as the `engine` of a database cluster. Each is a text that the object itself has, not one inside another attribute. The field needs `natural_key` and `import_id` beside it |
 
 An attribute path is names joined by dots, with a number for an element of a
 list: `vpc_id`, `vpc_config.0.vpc_id`. A path must fit the planned object of
@@ -2336,8 +2341,8 @@ rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
 and a `version` other than 1 are errors that name the line and the rule, and
 the command stops. So are a `same_as` that names the type of its own rule or
 a type that has `same_as` in the same file, an `arn_name` that has not the form
-above or stands beside `same_as`, and an `import_id` that
-cannot be read as a template:
+above or stands beside `same_as`, an `import_check` without `natural_key` and
+`import_id`, and an `import_id` that cannot be read as a template:
 one that is empty or names no attribute, an empty placeholder, something
 other than an attribute path between the braces, a brace that is not closed
 or closes nothing, a dollar sign before a brace, as the configuration
@@ -4602,8 +4607,9 @@ recover looks for it if the rule of the type has both a
 `natural_key` and an `import_id`: the first says that at most one object has
 these values, the second how to find it. It fills in the template from the
 planned values and tries the import in the private workspace.
-- The import succeeds: the object exists. It is committed with the other
-  instances, and the address is not in doubt.
+- The import succeeds: the object exists. If the rule has an `import_check`,
+  the object must have the planned value for each attribute there. Then it is
+  committed with the other instances, and the address is not in doubt.
 - The engine says that there is no such object: the create did not happen.
   The address is not in doubt and stays out of the state, and a retry creates
   the object.
@@ -4649,6 +4655,15 @@ These stay IN_DOUBT:
 - An end in the journal that tells no ID, for an object that is then not
   found. The journal says that it exists, so recover is looking in the wrong
   place, such as another account or region.
+- An object that is found and differs from the plan in an attribute of the
+  `import_check` of its type, or for which that cannot be told, because the
+  plan does not know the value or marks it sensitive. AWS has one set of names
+  for the clusters of RDS, DocumentDB, and Neptune, and the provider finds a
+  cluster by its name whatever its engine. A creation that AWS refused, because
+  a cluster of another engine has the name, would be settled by that cluster,
+  and the retry would replace it. The object was imported into the private state
+  only, and is not committed. The check is not made for an object that is
+  imported by an ID in the journal: that one was created.
 - An object that is found and whose `id` the state already has at another
   address of the same type. It existed before the create and belongs there.
   It was imported into the private state only, and is not committed.
