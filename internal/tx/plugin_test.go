@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -50,7 +51,13 @@ import (
 // The answer to a delete does not wait.
 //
 // The provider takes one setting, region. With a file "settings.needed" in
-// that directory it refuses to work without it.
+// that directory it refuses to work without it. What it reads is up to files
+// with the name of the region:
+//
+//	<region>.empty  it finds no object that was not made in that region
+//	<region>.other  it finds another object of the same name, whose ID ends
+//	                in "-other"
+//	<region>.named  the object that it finds has the name "somebody"
 const pluginEnv = "TFBRAID_TEST_PLUGIN"
 
 const pluginTF = `terraform {
@@ -179,6 +186,9 @@ var (
 	stopPlugin    = sync.OnceFunc(func() { close(pluginStopped) })
 )
 
+// pluginRegion is the region that the engine gave this process.
+var pluginRegion atomic.Value
+
 // pluginAnswer answers one request with the message of its answer.
 func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan struct{}) []byte {
 	const typ = `"string"`
@@ -198,6 +208,7 @@ func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan s
 		if _, err := os.Stat(filepath.Join(dir, "how", "settings.needed")); err == nil && region == "" {
 			return failed(1, "the provider needs a region")
 		}
+		pluginRegion.Store(region)
 	case "PrepareProviderConfig":
 		return field(1, request[1])
 	case "UpgradeResourceState":
@@ -207,9 +218,19 @@ func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan s
 		}
 		return field(1, field(1, object(&state.ID, state.Name)))
 	case "ReadResource":
-		id, _ := objectOf(value(2))
-		if _, err := os.Stat(filepath.Join(dir, "objects", id)); errors.Is(err, os.ErrNotExist) {
+		id, name := objectOf(value(2))
+		region, _ := pluginRegion.Load().(string)
+		made, err := os.ReadFile(filepath.Join(dir, "objects", strings.TrimSuffix(id, "-other")))
+		_, empty := os.Stat(filepath.Join(dir, "how", region+".empty"))
+		if errors.Is(err, os.ErrNotExist) || empty == nil && string(made) != region {
 			return field(1, field(1, []byte{0xc0}))
+		}
+		if _, err := os.Stat(filepath.Join(dir, "how", region+".other")); err == nil && !strings.HasSuffix(id, "-other") {
+			id += "-other"
+			return field(1, field(1, object(&id, name)))
+		}
+		if _, err := os.Stat(filepath.Join(dir, "how", region+".named")); err == nil {
+			return field(1, field(1, object(&id, "somebody")))
 		}
 		return field(1, request[2])
 	case "PlanResourceChange":
@@ -235,10 +256,11 @@ func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan s
 		var err error
 		switch {
 		case destroy:
-			err = os.Remove(filepath.Join(dir, "objects", id))
+			err = os.Remove(filepath.Join(dir, "objects", strings.TrimSuffix(id, "-other")))
 		case create:
 			id = fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
-			err = os.WriteFile(filepath.Join(dir, "objects", id), nil, 0o600)
+			region, _ := pluginRegion.Load().(string)
+			err = os.WriteFile(filepath.Join(dir, "objects", id), []byte(region), 0o600)
 		}
 		if err != nil {
 			return failed(3, err.Error())
