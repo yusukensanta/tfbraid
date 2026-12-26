@@ -12,19 +12,14 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/yusukensanta/tfbraid/internal/config"
 )
 
 // errMergeConflict means that base and head change the same lines.
 var errMergeConflict = errors.New("merge conflict")
-
-// gitEnv is what every git command of tfbraid gets beside the environment.
-// An ID must stand for the object that has it: a clone can hold refs/replace,
-// which make git read another object in its place, and a commit that was
-// approved by its ID would then be another one.
-var gitEnv = []string{"GIT_NO_REPLACE_OBJECTS=1"}
 
 // git runs a git command in dir and returns its output without the final line
 // break.
@@ -34,8 +29,8 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 
 // gitWith is git with more variables in the environment of the command.
 func gitWith(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = slices.Concat(os.Environ(), gitEnv, env)
+	cmd := config.GitCommand(ctx, dir, args...)
+	cmd.Env = append(cmd.Env, env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -88,6 +83,13 @@ func changedFiles(ctx context.Context, repo, from, to string) ([]string, error) 
 // has the files of the commit that the tree records. repo is the work tree:
 // the repositories of the submodules are found in it.
 func extract(ctx context.Context, repo, tree, dest string) error {
+	return extractTree(ctx, repo, tree, dest, true)
+}
+
+// extractTree is extract, or without submodules the files of the repository
+// itself: what is asked of a commit in a job that need not have checked them
+// out.
+func extractTree(ctx context.Context, repo, tree, dest string, submodules bool) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
 	}
@@ -97,7 +99,7 @@ func extract(ctx context.Context, repo, tree, dest string) error {
 		return err
 	}
 	defer root.Close()
-	return checkout(ctx, repo, tree, root, "")
+	return checkout(ctx, repo, tree, root, "", submodules)
 }
 
 // treeEntry is a file, a link, or a submodule in a tree.
@@ -130,8 +132,8 @@ func listTree(ctx context.Context, repo, tree string) ([]treeEntry, error) {
 }
 
 // checkout writes a tree of the repository in the directory repo below prefix
-// in root, and the trees of its submodules below that.
-func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix string) error {
+// in root, and the trees of its submodules below that if they are wanted.
+func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix string, withSubmodules bool) error {
 	entries, err := listTree(ctx, repo, tree)
 	if err != nil {
 		return err
@@ -154,7 +156,7 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || !withSubmodules {
 		return err
 	}
 	for _, e := range submodules {
@@ -162,6 +164,13 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 		// where a checkout of the submodule puts it.
 		name, dir := path.Join(prefix, e.path), filepath.Join(repo, filepath.FromSlash(e.path))
 		const fix = "run `git submodule update --init --recursive`"
+		// By the same rule as for the repository around it, before git is asked
+		// for anything of it.
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			if _, err := config.OwnRepository(ctx, real); err != nil && !errors.Is(err, config.ErrNoRepository) {
+				return fmt.Errorf("submodule %s: %w", name, err)
+			}
+		}
 		// The directory of a submodule that is not checked out is missing, or
 		// it is an empty directory of the repository around it.
 		if at, err := git(ctx, dir, "rev-parse", "--is-inside-work-tree", "--show-prefix"); err != nil || at != "true\n" {
@@ -170,7 +179,7 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 		if _, err := git(ctx, dir, "cat-file", "-e", e.object+"^{commit}"); err != nil {
 			return fmt.Errorf("submodule %s lacks commit %s: %s, or fetch the commit in the submodule", name, e.object, fix)
 		}
-		if err := checkout(ctx, dir, e.object, root, name); err != nil {
+		if err := checkout(ctx, dir, e.object, root, name, true); err != nil {
 			return err
 		}
 	}
@@ -187,8 +196,7 @@ func catFiles(ctx context.Context, repo string, blobs []treeEntry, write func(tr
 	for _, e := range blobs {
 		ids.WriteString(e.object + "\n")
 	}
-	cmd := exec.CommandContext(ctx, "git", "-C", repo, "cat-file", "--batch")
-	cmd.Env = slices.Concat(os.Environ(), gitEnv)
+	cmd := config.GitCommand(ctx, repo, "cat-file", "--batch")
 	cmd.Stdin = strings.NewReader(ids.String())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

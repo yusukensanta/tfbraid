@@ -446,7 +446,7 @@ func TestLandRecordsTheCommitOfTheCheckout(t *testing.T) {
 		t.Errorf("version %d before any commit is recorded", reg.Version)
 	}
 
-	applied(t, c, registry.Tx{ID: "A", PRRef: "o/r#1"})
+	applied(t, c, registry.Tx{ID: "A", PRRef: "o/r#1", BaseSHA: head, HeadSHA: head})
 	log.Reset()
 	if tx := land(LandOptions{Dir: r.clone, PRRef: "o/r#1"}); tx.LandedSHA != head || log.Len() != 0 {
 		t.Errorf("landed with %q, want %s; log %q", tx.LandedSHA, head, log.String())

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,7 +17,6 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
-	hcljson "github.com/hashicorp/hcl/v2/json"
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -116,42 +116,67 @@ func Unsupported(repo, root string, tofu bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return m.Unsupported, nil
+	if m.Unsupported != "" || !m.JSON {
+		return m.Unsupported, nil
+	}
+	return unsupportedInJSON(filepath.Join(repo, root), tofu)
+}
+
+// unsupportedInJSON looks for the same blocks in the files in JSON syntax,
+// which are not analysed otherwise.
+func unsupportedInJSON(abs string, tofu bool) (string, error) {
+	names, err := moduleFiles(abs, tofu)
+	if err != nil {
+		return "", err
+	}
+	for _, name := range names {
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(abs, name))
+		if err != nil {
+			return "", err
+		}
+		file, diags := parseFile(src, name)
+		if diags.HasErrors() {
+			return "", diags
+		}
+		outer, _, diags := file.Body.PartialContent(terraformBlock)
+		if diags.HasErrors() {
+			return "", diags
+		}
+		for _, t := range outer.Blocks {
+			inner, _, diags := t.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "cloud"}, {Type: "encryption"}}})
+			if diags.HasErrors() {
+				return "", diags
+			}
+			for _, b := range inner.Blocks {
+				return unsupportedBlock[b.Type], nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// unsupportedBlock has the blocks of a terraform block that tfbraid cannot
+// work with. With cloud, plans and applies run on the other side, and the
+// state cannot be moved into a private workspace (DESIGN.md 13.6). For
+// encryption, it was not tested whether a merged state survives the round
+// trip.
+var unsupportedBlock = map[string]string{
+	"cloud":      "HCP Terraform (a cloud block)",
+	"encryption": "OpenTofu state encryption (an encryption block)",
 }
 
 func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
-	entries, err := os.ReadDir(abs)
+	names, err := moduleFiles(abs, tofu)
 	if err != nil {
 		return nil, err
 	}
-	names := map[string]bool{}
-	for _, e := range entries {
-		names[e.Name()] = !e.IsDir()
-	}
 	m := &Module{Dir: dir, Symbols: map[string]*Symbol{}, Other: map[string]string{}}
-	l := loader{m: m, pathVars: cty.ObjectVal(map[string]cty.Value{
-		"module": cty.StringVal(path.Join(repoRoot, dir)),
-		"root":   cty.StringVal(path.Join(repoRoot, root)),
-		"cwd":    cty.StringVal(path.Join(repoRoot, root)),
-	}), cwd: path.Join(repoRoot, root)}
-	for _, name := range slices.Sorted(func(yield func(string) bool) {
-		for name, file := range names {
-			if file && !yield(name) {
-				return
-			}
-		}
-	}) {
-		stem, ext := configFile(name)
-		rest, isTF := strings.CutPrefix(ext, ".tf") // "" or ".json"
-		isTF = isTF && !strings.HasPrefix(rest, "o")
-		switch {
-		case ext == "", !isTF && !tofu:
-			continue
-		case isTF && tofu && names[stem+".tofu"+rest]:
-			// OpenTofu prefers the .tofu file of the same name and syntax:
-			// a.tofu over a.tf, and a.tofu.json over a.tf.json.
-			continue
-		case strings.HasSuffix(ext, ".json"):
+	l := newLoader(m, root)
+	for _, name := range names {
+		if strings.HasSuffix(name, ".json") {
 			m.JSON = true
 			continue
 		}
@@ -169,6 +194,33 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 		}
 	}
 	return m, nil
+}
+
+// moduleFiles returns the names of the configuration files in a module
+// directory that the engine reads, in order.
+func moduleFiles(abs string, tofu bool) ([]string, error) {
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, e := range entries {
+		names[e.Name()] = !e.IsDir()
+	}
+	var read []string
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		stem, ext := configFile(name)
+		rest, isTF := strings.CutPrefix(ext, ".tf") // "" or ".json"
+		switch {
+		case !names[name], ext == "", !isTF && !tofu:
+		case isTF && tofu && names[stem+".tofu"+rest]:
+			// OpenTofu prefers the .tofu file of the same name and syntax:
+			// a.tofu over a.tf, and a.tofu.json over a.tf.json.
+		default:
+			read = append(read, name)
+		}
+	}
+	return read, nil
 }
 
 // configFile splits the name of a file in a module directory as the engines
@@ -207,9 +259,6 @@ func StateOverride(dir string) (file, block string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	state := &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
-		{Type: "backend", LabelNames: []string{"type"}}, {Type: "cloud"}, {Type: "state_store", LabelNames: []string{"type"}},
-	}}
 	for _, e := range entries {
 		stem, ext := configFile(e.Name())
 		if e.IsDir() || ext == "" || stem != "override" && !strings.HasSuffix(stem, "_override") {
@@ -220,22 +269,16 @@ func StateOverride(dir string) (file, block string, err error) {
 		if err != nil {
 			return "", "", err
 		}
-		var parsed *hcl.File
-		var diags hcl.Diagnostics
-		if strings.HasSuffix(ext, ".json") {
-			parsed, diags = hcljson.Parse(src, e.Name())
-		} else {
-			parsed, diags = hclsyntax.ParseConfig(src, e.Name(), hcl.InitialPos)
-		}
+		parsed, diags := parseFile(src, e.Name())
 		if diags.HasErrors() {
 			return "", "", diags
 		}
-		outer, _, diags := parsed.Body.PartialContent(&hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "terraform"}}})
+		outer, _, diags := parsed.Body.PartialContent(terraformBlock)
 		if diags.HasErrors() {
 			return e.Name(), "a terraform block that cannot be read", nil
 		}
 		for _, b := range outer.Blocks {
-			inner, _, diags := b.Body.PartialContent(state)
+			inner, _, diags := b.Body.PartialContent(stateBlocks)
 			switch {
 			case diags.HasErrors():
 				return e.Name(), "a terraform block whose content cannot be read", nil
@@ -253,6 +296,14 @@ type loader struct {
 	src      []byte
 	pathVars cty.Value
 	cwd      string
+}
+
+func newLoader(m *Module, root string) loader {
+	return loader{m: m, pathVars: cty.ObjectVal(map[string]cty.Value{
+		"module": cty.StringVal(path.Join(repoRoot, m.Dir)),
+		"root":   cty.StringVal(path.Join(repoRoot, root)),
+		"cwd":    cty.StringVal(path.Join(repoRoot, root)),
+	}), cwd: path.Join(repoRoot, root)}
 }
 
 // callArgs are the arguments of a module block that concern the call itself.
@@ -333,14 +384,8 @@ func (l *loader) block(b *hclsyntax.Block) {
 	default:
 		if b.Type == "terraform" {
 			for _, nested := range b.Body.Blocks {
-				switch nested.Type {
-				case "cloud":
-					// Plans and applies run on their side, and the state cannot
-					// be moved into a private workspace (DESIGN.md 13.6).
-					l.m.Unsupported = "HCP Terraform (a cloud block)"
-				case "encryption":
-					// Not tested: whether a merged state survives the round trip.
-					l.m.Unsupported = "OpenTofu state encryption (an encryption block)"
+				if why := unsupportedBlock[nested.Type]; why != "" {
+					l.m.Unsupported = why
 				}
 			}
 		}

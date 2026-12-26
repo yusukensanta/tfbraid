@@ -480,7 +480,7 @@ func TestReconcileNamesAForgottenCause(t *testing.T) {
 	opt := f.options("d")
 	opt.Registry = forgetsAtOnce
 	x := f.apply(opt).Transaction.ID
-	f.land(LandOptions{TxID: x}) // landed, and never merged
+	f.land(LandOptions{TxID: x, Unmerged: true}) // landed, and never merged
 	opt = f.options("e")
 	opt.Registry = forgetsAtOnce
 	f.apply(opt)

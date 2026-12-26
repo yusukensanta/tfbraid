@@ -61,6 +61,10 @@ func (s Shown) Key(key footprint.Key) string {
 	return prefix + "hmac:" + hex.EncodeToString(sum.Sum(nil))[:digestLength]
 }
 
+// ID reports whether the ID of an object of the type may be written for people
+// as it is, which it is where Key writes it.
+func (s Shown) ID(typ string) bool { return s.Policy.names(typ) }
+
 // names reports whether a rule names the type: as its own, as the type that
 // another is the same as, or as what an entry of `touches` is.
 func (p *Policy) names(typ string) bool {

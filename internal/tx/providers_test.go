@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -27,25 +26,6 @@ const (
 	stubP      = "resource \"stub_object\" \"p\" { name = \"p\" }\n"
 	stubRegion = "provider \"stub\" { region = \"here\" }\n"
 )
-
-// said is a log that base and head, which are planned at the same time, can
-// both write to.
-type said struct {
-	mu   sync.Mutex
-	text bytes.Buffer
-}
-
-func (s *said) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.text.Write(p)
-}
-
-func (s *said) String() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.text.String()
-}
 
 // newProviderFixture has a branch "brings" with the first resource of the
 // provider, which nothing names: the engine takes hashicorp/stub for it.
@@ -109,7 +89,7 @@ func TestProviderThatOnlyTheStateNeeds(t *testing.T) {
 	if rep := f.apply(before); rep.Result != report.Blocked || finding(rep, "PLAN_CHANGED").Code == "" {
 		t.Errorf("an approval from before the provider came: %+v %+v", rep, rep.Findings)
 	}
-	var said said
+	var said lockedBuffer
 	opt := f.options("d")
 	opt.Log = &said
 	f.ok(f.apply(opt), "update terraform_data.d")
@@ -142,7 +122,7 @@ func TestProviderThatHoldsTheWholeState(t *testing.T) {
 			p.will("settings", "needed")
 		}
 		id := f.ok(f.apply(f.options("names")), "create stub_object.p").Transaction.ID
-		var said said
+		var said lockedBuffer
 		opt := f.options("d")
 		opt.Log = &said
 		for what, rep := range map[string]report.Report{"plan": must(Plan(ctx, opt.PlanOptions)), "apply": f.apply(opt)} {
@@ -273,7 +253,7 @@ func TestProviderWhoseSettingsAreGone(t *testing.T) {
 		if rep := f.reconcile(ReconcileOptions{Engine: f.bin}); rep.Result != report.OK || codes(rep) != "NOT_SETTLED stub_object.p" {
 			t.Errorf("while the change holds the object: %+v %+v", rep, rep.Findings)
 		}
-		f.land(LandOptions{TxID: id, SkipOutputs: true})
+		f.land(LandOptions{TxID: id, Unmerged: true, SkipOutputs: true})
 		// Read without settings, the object is not found. It is there: the
 		// state must keep it.
 		object := filepath.Join(p.dir, "objects", p.objects("p")[0])
@@ -298,7 +278,7 @@ func TestProviderWhoseSettingsAreGone(t *testing.T) {
 func TestRecoverBesideAnObjectOfAnotherProvider(t *testing.T) {
 	f, _ := newProviderFixture(t)
 	id := f.apply(f.options("brings")).Transaction.ID
-	f.land(LandOptions{TxID: id, SkipOutputs: true})
+	f.land(LandOptions{TxID: id, Unmerged: true, SkipOutputs: true})
 	opt := f.options("d")
 	done := make(chan struct{})
 	opt.died = func() { panic(done) }

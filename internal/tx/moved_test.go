@@ -596,21 +596,21 @@ func TestRecoverOfAMovedInstance(t *testing.T) {
 					created, _ := createdIn(events, to)
 					row := f.recorded(id)[strings.TrimPrefix(to, "terraform_data.")]
 					if !doubt || f.status(id) != registry.Quarantined || created == "" ||
-						why != "a new object exists beside the one in the state, and the log of this run has its ID"+stillUnderOld ||
+						why != "a new object exists beside the one in the state, and the log of this run says how to see its ID"+stillUnderOld ||
 						row.Outcome != "in_doubt" || row.AfterDigest != "" {
 						t.Fatalf("recover: in doubt: %t (%s), transaction %s, recorded %+v\n%s", doubt, why, f.status(id), row, log)
 					}
 					// Under which address the state has the old object is a
 					// name of the change: a key of the finding and the log
-					// have it, with the ID of the new object, and the message
-					// has neither.
+					// have it, and the message has not. Nothing has the ID of
+					// the new object, whose type no rule names.
 					fd := finding(rep, "IN_DOUBT")
 					if want := []report.Key{{Key: "addr:" + from, Mode: "w", Reason: movedEntry}}; !reflect.DeepEqual(fd.Keys, want) {
 						t.Errorf("the keys of the finding: %+v, want %+v", fd.Keys, want)
 					}
 					if strings.Contains(fd.Message, "terraform_data") || strings.Contains(fd.Message, created) ||
 						!strings.Contains(log, to+": the state has the object that the change moves there as "+from) ||
-						!strings.Contains(log, to+": the new object "+created+" exists beside the one in the state") {
+						strings.Contains(log, created) || !strings.Contains(log, to+": a new object exists beside the one in the state") {
 						t.Errorf("the message: %s\nthe log:\n%s", fd.Message, log)
 					}
 					// Nothing is written at either address.

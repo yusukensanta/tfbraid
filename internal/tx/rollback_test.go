@@ -636,7 +636,7 @@ func TestRollbackOfALandedTransaction(t *testing.T) {
 	note := finding(rep, "CONFIG_DRIFT")
 	if note.Blocking || len(note.NextActions) != 1 || note.NextActions[0].Action != "repair_config" ||
 		!slices.Contains(note.NextActions[0].Command, rb.RevertCommit+":refs/heads/tfbraid-rollback-"+x) ||
-		strings.Join(note.Addresses, " ") != "terraform_data.d terraform_data.n" || !strings.Contains(note.Message, "tfbraid land "+tx.ID) {
+		strings.Join(note.Addresses, " ") != "terraform_data.d terraform_data.n" || !strings.Contains(note.Message, "tfbraid land -base origin/main "+tx.ID) {
 		t.Errorf("%+v", note)
 	}
 	if md := rep.Markdown(); !strings.Contains(md, "Rollback of transaction `"+x+"`") || !strings.Contains(md, rb.RevertCommit) ||

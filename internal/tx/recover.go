@@ -17,6 +17,7 @@ import (
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -34,6 +35,10 @@ type RecoverOptions struct {
 	Engine      string
 	Coordinator coord.Coordinator
 	TxID        string
+	// Base names the commit of the base branch. It is needed where the state
+	// was moved to another backend since the transaction was applied: the
+	// work tree must then have the backend of that commit.
+	Base string
 	// Show only reports what the journal knows.
 	Show bool
 	// Release ends the transaction and frees its footprint without looking at
@@ -780,7 +785,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, fmt.Errorf("transaction %s has ended, it is %s: there is nothing to recover", tx.ID, tx.Status)
 	case tx.Status == registry.Quarantined, tx.Status == registry.Partial && (opt.Release || opt.Show):
 	case tx.Status == registry.Partial:
-		return rep, fmt.Errorf("transaction %s is PARTIAL: what it did is in the state already. Apply its change again, or land it", tx.ID)
+		return rep, fmt.Errorf("transaction %s is PARTIAL: what it did is in the state already. Apply its change again, or end it as it is with \"tfbraid land -unfinished -base origin/main\"", tx.ID)
 	default:
 		return rep, fmt.Errorf("transaction %s is %s: there is nothing to recover. "+
 			"One that stops being renewed becomes QUARANTINED when its lease runs out, at %s",
@@ -827,15 +832,11 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			"Going on without it, from the log and the real resources; the file is then yours to delete", tx.ID)
 	}
 
-	repo, err := git(ctx, opt.Dir, "rev-parse", "--show-toplevel")
+	at, err := config.Locate(ctx, opt.Dir)
 	if err != nil {
 		return rep, err
 	}
-	rootDir, err := git(ctx, opt.Dir, "rev-parse", "--show-prefix")
-	if err != nil {
-		return rep, err
-	}
-	rootDir = filepath.Clean(rootDir)
+	repo, rootDir := at.Repo, at.Dir
 	// The configuration that was applied: it has the blocks of what was created.
 	tree, err := mergedTree(ctx, repo, tx.BaseSHA, tx.HeadSHA)
 	if err != nil {
@@ -885,8 +886,19 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if err := copyInputs(opt.Dir, root, inputs); err != nil {
 		return rep, err
 	}
-	if err := supported(checkout, rootDir, shared.Kind == engine.OpenTofu); err != nil {
+	tofu := shared.Kind == engine.OpenTofu
+	if err := supported(checkout, rootDir, tofu); err != nil {
 		return rep, refuse(err)
+	}
+	// And the state of this work tree is the one that it was applied to.
+	applied, err := backendOf(checkout, rootDir, tofu)
+	if err != nil {
+		return rep, refuse(err)
+	}
+	if err := (workTree{repo: repo, rootDir: rootDir, tofu: tofu, logf: logf}).hasStateOf(ctx, tx, applied, opt.Base, shared, inputs, tmp); err != nil {
+		return rep, fmt.Errorf("recover has done nothing, and transaction %s stays %s: %w. "+
+			"Where the real resources and the state are known to agree, \"tfbraid recover -release %s\" ends the transaction and looks at neither",
+			tx.ID, tx.Status, err, tx.ID)
 	}
 	baseLock, err := lockAt(ctx, repo, tx.BaseSHA, rootDir)
 	if err != nil {
@@ -1132,8 +1144,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			// The replacement was created, and the object it replaces is still
 			// there. One address cannot hold both.
 			doubt = append(doubt, a)
-			notes = append(notes, "a new object exists beside the one in the state, and the log of this run has its ID"+underOld(a, after))
-			logf("%s: the new object %s exists beside the one in the state", a, j.id)
+			notes = append(notes, "a new object exists beside the one in the state, and the log of this run says how to see its ID"+underOld(a, after))
+			logf("%s: a new object exists beside the one in the state; %s", a, look.idOf(a, j, tx.ID))
 		default:
 			id, err := look.importID(a, j)
 			if err != nil {
@@ -1149,8 +1161,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			logf("importing %s", a)
 			if err := head.Import(ctx, a, id); err != nil {
 				doubt = append(doubt, a)
-				notes = append(notes, "its object was created but could not be imported, and the log of this run has its ID and how the import failed")
-				logf("%s: the object %s was created but could not be imported: %s", a, j.id, look.failure(a, err))
+				notes = append(notes, "its object was created but could not be imported, and the log of this run says how to see its ID and how the import failed")
+				logf("%s: an object was created but could not be imported: %s; %s", a, look.failure(a, j.id, err), look.idOf(a, j, tx.ID))
 				continue
 			}
 			touched = append(touched, a)
@@ -1547,13 +1559,28 @@ func (l *lookup) importID(address string, j journalled) (string, error) {
 	})
 }
 
+// idOf says for the log of the run which object the journal has for an
+// address: with its ID for a type whose ID a report has as well
+// (verify.Shown), and for any other with the command that prints it.
+func (l *lookup) idOf(address string, j journalled, tx string) string {
+	if (verify.Shown{Policy: l.policy}).ID(typeOf(address)) {
+		return "its ID is " + j.id
+	}
+	return "\"tfbraid show -object-ids " + tx + "\" prints its ID"
+}
+
 // failure says why an import failed, for the log of the run. What the engine
 // printed names the ID that it was asked for, so for an ID that was made from
 // planned values only the command and how it ended are told, in the log as
-// well. A report gets none of it.
-func (l *lookup) failure(address string, err error) string {
+// well. An ID from the journal, id, is left out of it unless the log may have
+// it (idOf). A report gets none of it.
+func (l *lookup) failure(address, id string, err error) string {
 	if rule, _ := l.policy.Rule(typeOf(address)); rule.ImportID == "" {
-		return firstLine(err)
+		said := firstLine(err)
+		if id != "" && !(verify.Shown{Policy: l.policy}).ID(typeOf(address)) {
+			said = strings.ReplaceAll(said, id, "(withheld)")
+		}
+		return said
 	}
 	var failed *engine.Error
 	if errors.As(err, &failed) {
@@ -1608,7 +1635,7 @@ func (l *lookup) forDoubt(address string, j journalled, exists bool) (seen sight
 		l.logf("%s does not exist: its creation did not happen", address)
 		return absent, ""
 	case err != nil:
-		l.logf("looking for %s failed: %s", address, l.failure(address, err))
+		l.logf("looking for %s failed: %s", address, l.failure(address, "", err))
 		return doubtful("the import that looks for it failed, and the log of this run says how")
 	}
 	if other := l.twice(address); other != "" {

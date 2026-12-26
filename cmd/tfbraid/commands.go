@@ -73,7 +73,7 @@ func bareCommand(name, usage string, stdout, stderr io.Writer) *command {
 func (c *command) change(opt *tx.PlanOptions) {
 	base := ""
 	if ref := os.Getenv("GITHUB_BASE_REF"); ref != "" {
-		base = "origin/" + ref
+		base = "refs/remotes/origin/" + ref // the whole name, which no other ref has
 	}
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.flags.StringVar(&opt.Base, "base", base, "`commit` of the base branch, as this clone has it: fetch first (default in GitHub Actions: the base of the pull request)")
@@ -491,6 +491,11 @@ root module, checked out at the base branch with the merge: the commit that is
 checked out is recorded, and a later plan needs a base commit that contains it.
 Where that is not the base branch, -base names the commit to record.
 
+It refuses a transaction whose apply did not finish (PARTIAL), and one whose
+change is not in that commit or the history before it. Where the clone lacks
+the commits to tell, it says so and lands. -unfinished and -unmerged land all
+the same.
+
 For a transaction that has landed already, it changes nothing but that record,
 if this run names another commit than the one that was recorded: that is how a
 landing in the wrong checkout is put right.`, stdout, stderr)
@@ -500,6 +505,8 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "land the transaction of this pull request, such as owner/repo#12")
 	c.flags.BoolVar(&opt.SkipOutputs, "skip-outputs", false, "release without bringing outputs up to date")
 	c.flags.StringVar(&opt.Base, "base", "", "record this `commit` as the one of the base branch that has the change, such as origin/main after a fetch (default: HEAD, what is checked out)")
+	c.flags.BoolVar(&opt.Unfinished, "unfinished", false, "land a PARTIAL transaction as it is, with what its apply did not finish left undone")
+	c.flags.BoolVar(&opt.Unmerged, "unmerged", false, "land although the base branch does not have the change that was applied, as when it was merged with edits")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if len(rest) == 1 {
 			opt.TxID = rest[0]
@@ -507,7 +514,7 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 		if opt.TxID == "" && opt.PRRef == "" {
 			return report.Report{}, errors.New("name the transaction, or its pull request with -pr")
 		}
-		if err := c.configure(ctx, opt.Dir, "HEAD", &opt.Engine, nil); err != nil {
+		if err := c.configure(ctx, opt.Dir, cmp.Or(opt.Base, "HEAD"), &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}
 		store, err := c.coordinator(ctx, true)
@@ -567,12 +574,14 @@ next landing, a base commit that is older than what has landed is not noticed.`,
 	c.flags.BoolVar(&opt.Show, "show", false, "only show what is recorded about the transaction")
 	c.flags.BoolVar(&opt.Release, "release", false, "end the transaction and free what it reserved, without looking at anything; only after the state is known to match the real resources")
 	c.flags.StringVar(&opt.State, "state", "", "take what the transaction wrote from this `file`, the state that its apply kept with -keep-state, instead of reading the resources again")
+	c.flags.StringVar(&opt.Base, "base", "", "the `commit` of the base branch, such as origin/main after a fetch: needed if the state was moved to another backend since the transaction was applied. "+
+		"The work tree must have its backend configuration, and "+config.Path+" is read from it (default: HEAD, for the file alone)")
 	forgetBase := c.flags.Bool("forget-base", false, "remove every commit of the base branch that a landing recorded, and recover no transaction; for a person, only when STALE_BASE cannot be mended otherwise")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if *forgetBase {
 			// Apart from the recovery of a transaction: nothing of it runs.
-			if len(rest) != 0 || opt.Show || opt.Release || opt.State != "" {
-				return report.Report{}, errors.New("-forget-base is about no transaction: it goes with no transaction and with none of -show, -release, and -state")
+			if len(rest) != 0 || opt.Show || opt.Release || opt.State != "" || opt.Base != "" {
+				return report.Report{}, errors.New("-forget-base is about no transaction: it goes with no transaction and with none of -show, -release, -state, and -base")
 			}
 			if err := c.configure(ctx, opt.Dir, "HEAD", nil, nil); err != nil {
 				return report.Report{}, err
@@ -588,7 +597,7 @@ next landing, a base commit that is older than what has landed is not noticed.`,
 			return report.Report{}, errors.New("name the transaction")
 		}
 		opt.TxID = rest[0]
-		if err := c.configure(ctx, opt.Dir, "HEAD", &opt.Engine, nil); err != nil {
+		if err := c.configure(ctx, opt.Dir, cmp.Or(opt.Base, "HEAD"), &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}
 		store, err := c.coordinator(ctx, true)

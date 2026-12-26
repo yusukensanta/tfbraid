@@ -510,11 +510,13 @@ func TestMergedPullRequestThatGotMoreAfterItsApply(t *testing.T) {
 	if got := f.state(); got != isApplied {
 		t.Fatalf("the state has [%s], want [%s]", got, isApplied)
 	}
-	// Landed, the transaction releases what it holds, and reconcile applies
-	// what the base branch has beyond it.
-	if _, err := Land(ctx, LandOptions{Dir: f.dev.root, Engine: f.dev.bin, Coordinator: f.c, PRRef: opt.PRRef}); err != nil {
-		t.Fatal(err)
-	}
+	// What it applied is not what the base branch has, so its landing needs a
+	// word (landcheck_test.go). Landed, the transaction releases what it holds,
+	// and reconcile applies what the base branch has beyond it.
+	land := LandOptions{Dir: f.dev.root, Engine: f.dev.bin, PRRef: opt.PRRef}
+	refusedLanding(t, f.c, land, "NOT_MERGED")
+	land.Unmerged = true
+	landedNote(t, f.c, land, "NOT_MERGED")
 	rc := ReconcileOptions{Dir: f.ci.root, Base: "origin/main", Engine: f.ci.bin, Coordinator: f.c, Apply: true, AutoApprove: true, Actor: registry.Actor{Kind: "agent", Name: "test"}}
 	repaired, err := Reconcile(ctx, rc)
 	if err != nil || repaired.Result != report.OK || f.state() != "a=a2 u=u2" {

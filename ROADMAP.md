@@ -125,10 +125,19 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       ([#106](https://github.com/yusukensanta/tfbraid/issues/106))
 - [x] An object that a plan moves is committed under both addresses
       ([#108](https://github.com/yusukensanta/tfbraid/issues/108))
-- [ ] A failed creation whose object the engine's state lacks although the
+- [x] A failed creation whose object the engine's state lacks although the
       engine ended by itself: a state that could not be written, a provider
       that was killed, an interrupt that came twice
       ([#117](https://github.com/yusukensanta/tfbraid/issues/117))
+- [x] A pull request cannot choose the state that it is applied to
+      ([#116](https://github.com/yusukensanta/tfbraid/issues/116))
+- [x] `land` asks git whether the base branch has the change
+      ([#90](https://github.com/yusukensanta/tfbraid/issues/90))
+- [ ] The history of an S3 coordinator is read without listing every event
+      ([#88](https://github.com/yusukensanta/tfbraid/issues/88))
+- [ ] A plan where the state has an object of a provider that the
+      configuration does not use
+      ([#121](https://github.com/yusukensanta/tfbraid/issues/121))
 - [ ] Moves in the JSON report; a landing with a pending move; the rollback of
       a `moved` block, and of a module call that got `count`
 - [ ] The record of an update that was not begun, where only the list of
@@ -155,8 +164,9 @@ Less to set up and less to wait for in CI.
 - [x] Action: download the release binary instead of building
       ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
 - [ ] Cache the plan of the base branch ([#40](https://github.com/yusukensanta/tfbraid/issues/40))
-- [ ] Per-agent audit trail, and a command that prints the whole record of
-      one transaction ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
+- [x] A command that prints the whole record of one transaction, `tfbraid show`
+- [ ] Per-agent audit trail: the transactions of one actor
+      ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
 - [ ] The engine as another user, or in a sandbox of its own, so that the
       code of a change cannot read what its job holds
 - [x] No unencrypted state file when a push fails ([#44](https://github.com/yusukensanta/tfbraid/issues/44))

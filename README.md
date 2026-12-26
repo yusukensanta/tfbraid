@@ -9,9 +9,9 @@ tfbraid runs the unmodified `terraform` or `tofu` binary and keeps your backend
 and your state as they are. It needs no server: jobs find each other through a
 prefix in an S3 bucket.
 
-**Status.** `plan`, `apply`, `land`, `status`, `recover`, `reconcile`,
-`rollback`, and `export` work. The GitHub Action runs all but `recover` and
-`rollback`. They are tested on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13,
+**Status.** `plan`, `apply`, `land`, `status`, `show`, `recover`,
+`reconcile`, `rollback`, and `export` work. The GitHub Action runs all but
+`show`, `recover`, and `rollback`. They are tested on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13,
 with built-in resources and with the AWS provider against an emulator, and the
 basic flow has run on a real AWS account with each engine. Two changes to one
 real object under different addresses, such as two rules of one security group,
@@ -57,7 +57,8 @@ tfbraid apply -base origin/main -coordinator sqlite:/tmp/tfbraid.db -auto-approv
 ```
 
 After the branch is merged, `tfbraid land`, run in a checkout of the base
-branch, releases what the change reserved. A plan on a base that does not have
+branch with its history, checks that the branch has the change and releases
+what it reserved. A plan on a base that does not have
 a change that has landed is refused: fetch and run it again.
 [docs/usage.md](docs/usage.md) has the whole flow, and the GitHub Action:
 
