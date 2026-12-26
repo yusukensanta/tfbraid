@@ -577,7 +577,7 @@ func reserveOver(reg registry.Registry, tx, reverted registry.Tx, queue bool, no
 	}
 	view := reg
 	view.Txs = slices.Delete(slices.Clone(reg.Txs), at, at+1)
-	tx.Claims = slices.Concat(tx.Claims, reverted.Claims)
+	tx.TakesOver = reverted.Claims
 	next, decision, err := registry.Reserve(view, tx, queue, now, opt)
 	if err != nil {
 		return reg, decision, err

@@ -264,6 +264,85 @@ func TestWaitingTransactionIsNotStarved(t *testing.T) {
 	t.Fatal("the exclusive transaction never ran")
 }
 
+// Who waits for what a transaction holds is no reason for that one to wait: it
+// would wait for itself.
+func TestHolderOvertakesWhoWaitsForIt(t *testing.T) {
+	late := t0.Add(2*opt.OvertakeTime + time.Minute)
+	// P has failed half way and holds a. W1 waits for that, W2 behind W1 for
+	// b, and W3 waits for something else, that X holds.
+	waiting := func(t *testing.T) Registry {
+		reg, _ := reserve(t, New(), newTx("P", 0, write("a")), t0, Granted)
+		reg = advance(t, reg, "P", t0, Applying, Partial)
+		reg, _ = reserve(t, reg, newTx("X", reg.Seq, write("x")), t0, Granted)
+		reg = advance(t, reg, "X", t0, Applying, Partial)
+		for now := t0; !now.After(late); now = now.Add(time.Minute) {
+			reg, _ = reserve(t, reg, newTx("W1", reg.Seq, write("a", "b")), now, Blocked)
+			reg, _ = reserve(t, reg, newTx("W3", reg.Seq, write("x", "y")), now.Add(time.Second), Blocked)
+			if now.Sub(t0) >= opt.OvertakeTime { // from now on W1 may not be overtaken
+				reg, _ = reserve(t, reg, newTx("W2", reg.Seq, write("b", "c")), now.Add(2*time.Second), Blocked)
+			}
+		}
+		slices.Reverse(reg.Tickets) // the order is that of their time
+		return reg
+	}
+	late = late.Add(3 * time.Second)
+	for _, tt := range []struct {
+		name   string
+		writes []string
+		want   Outcome
+		by     string
+	}{
+		{"what it holds", []string{"a"}, Granted, ""},
+		{"also what the one that waits for it wants", []string{"a", "b"}, Granted, ""},
+		{"also what one behind that wants", []string{"a", "c"}, Granted, ""},
+		{"what one wants that does not wait for it", []string{"a", "y"}, Blocked, "W3"},
+		{"what another holds", []string{"a", "x"}, Blocked, "X"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reg := waiting(t)
+			_, d := reserve(t, reg, after(reg, newTx("P", reg.Seq, write(tt.writes...))), late, tt.want)
+			if tt.by != "" && d.Blockers[0].TxID != tt.by {
+				t.Errorf("%+v", d)
+			}
+		})
+	}
+	t.Run("one that holds nothing waits", func(t *testing.T) {
+		reg := waiting(t)
+		reserve(t, reg, newTx("N", reg.Seq, write("c")), late, Blocked)
+	})
+	t.Run("one that takes over what P holds", func(t *testing.T) {
+		reg := waiting(t)
+		p, _ := reg.Find("P")
+		over := newTx("R", reg.Seq, write("c"))
+		over.TakesOver = p.Claims
+		reg.Txs = slices.DeleteFunc(slices.Clone(reg.Txs), func(x Tx) bool { return x.ID == "P" })
+		reg, _ = reserve(t, reg, over, late, Granted)
+		if r := status(t, reg, "R", Reserved); len(r.Claims) != 2 || r.TakesOver != nil {
+			t.Errorf("%+v", r)
+		}
+	})
+}
+
+// Two retries want x, and W waits for both. That W stands before B in the
+// queue is no reason to overtake B, which waits for x and not for A.
+func TestRetryDoesNotOvertakeAnotherRetry(t *testing.T) {
+	reg := New()
+	for _, name := range []string{"a", "b", "x"} {
+		reg, _ = reserve(t, reg, newTx("HAS-"+name, reg.Seq, write(name)), t0, Granted)
+		reg = advance(t, reg, "HAS-"+name, t0, Applying, Partial)
+	}
+	now := t0
+	for ; now.Sub(t0) <= 2*opt.OvertakeTime; now = now.Add(time.Minute) {
+		reg, _ = reserve(t, reg, newTx("W", reg.Seq, write("a", "b")), now, Blocked)
+		reg, _ = reserve(t, reg, after(reg, newTx("HAS-b", reg.Seq, write("x"))), now.Add(time.Second), Blocked)
+	}
+	reg = advance(t, reg, "HAS-x", now, Landed)
+	if _, d := reserve(t, reg, after(reg, newTx("HAS-a", reg.Seq, write("x"))), now, Blocked); len(d.Blockers) != 1 || d.Blockers[0].TxID != "HAS-b" {
+		t.Errorf("%+v", d)
+	}
+	reserve(t, reg, after(reg, newTx("HAS-b", reg.Seq, write("x"))), now, Granted)
+}
+
 func TestSilentTicketLosesItsPlace(t *testing.T) {
 	reg, _ := reserve(t, New(), newTx("A", 0, write("a")), t0, Granted)
 	reg = advance(t, reg, "A", t0, Applying, Partial) // holds without a lease

@@ -143,8 +143,9 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 // transaction is then the change's own and not in its way, and the footprint
 // that it kept from its earlier attempt is asked for with the new one, as the
 // retry will ask. Under an ID of its own, the plan of every retry would be
-// blocked by the transaction that the retry continues. Whatever else holds or
-// waits for something of either footprint is in the way as before.
+// blocked by the transaction that the retry continues. Whatever else holds
+// something of either footprint is in the way as before. Who waits for what
+// the transaction keeps is not.
 //
 // continues is the attempt that the plan was made after. If the transaction
 // has been through another one since, the answer is that the plan is stale,
