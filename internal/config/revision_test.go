@@ -78,9 +78,15 @@ i=0; while [ $i -lt 2000 ]; do printf 'blob\nmark :%d\ndata <<E\n%d\nE\n\n' $((i
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Not four digits that the commit has, too: git takes those for the commit.
+	// Its ID is another one in every run.
+	head, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
 	seen, twice := map[string]bool{}, ""
 	for id := range strings.Lines(string(out)) {
-		if seen[id[:4]] {
+		if seen[id[:4]] && id[:4] != string(head[:4]) {
 			twice = id[:4]
 		}
 		seen[id[:4]] = true
