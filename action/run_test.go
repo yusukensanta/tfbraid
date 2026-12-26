@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -388,7 +389,7 @@ cat "$FAKE/report"
 // its own, which the script takes out of the environment, and only when a
 // comment is to be written: as GH_TOKEN or GITHUB_TOKEN, tfbraid and the
 // engine would inherit it. The command comment has a step of its own, which
-// installs and runs nothing but its script.
+// installs and runs nothing but its script, and so has the command approval.
 func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "action.yml"))
 	if err != nil {
@@ -423,12 +424,14 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 			t.Errorf("the step %s is not told whose comments to replace: %q", step.ID, step.Env["INPUT_COMMENT_AUTHOR"])
 		}
 	}
+	// Neither a comment nor the check of an approval needs tfbraid.
+	const installs = "inputs.command != 'comment' && inputs.command != 'approval'"
 	steps := map[string]bool{}
 	for _, step := range action.Runs.Steps {
 		steps[step.ID] = true
 		switch step.ID {
 		case "run":
-			if !strings.Contains(step.Run, "action/run.sh") || step.If != "inputs.command != 'comment'" {
+			if !strings.Contains(step.Run, "action/run.sh") || step.If != installs {
 				t.Errorf("the step run runs %q if %q", step.Run, step.If)
 			}
 			for name, value := range step.Env {
@@ -454,18 +457,40 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 					t.Errorf("the step comment gets %s: %s", name, value)
 				}
 			}
+		case "approval":
+			// Without the environment, the commit, the pull request, or the
+			// base, the script refuses, so each has to reach it.
+			want := map[string]string{
+				"INPUT_ENVIRONMENT": "${{ inputs.environment }}", "INPUT_HEAD": "${{ inputs.head }}", "INPUT_PR": "${{ inputs.pr }}",
+				"INPUT_BASE": "${{ inputs.base }}", "INPUT_SELF_APPROVAL": "${{ inputs.self-approval }}", "INPUT_GITHUB_TOKEN": "${{ inputs.github-token }}",
+			}
+			if step.Run != `"$GITHUB_ACTION_PATH/action/approval.sh"` || step.If != "inputs.command == 'approval'" || !maps.Equal(step.Env, want) {
+				t.Errorf("the step approval: %+v", step)
+			}
 		default:
-			// Everything else installs tfbraid, which a comment does not need.
-			if !strings.HasPrefix(step.If, "inputs.command != 'comment'") {
-				t.Errorf("the step %q %s runs for the command comment: if %q", step.ID, step.Uses, step.If)
+			// Everything else installs tfbraid.
+			if !strings.HasPrefix(step.If, installs) {
+				t.Errorf("the step %q %s runs for a command that needs no tfbraid: if %q", step.ID, step.Uses, step.If)
 			}
 		}
 	}
-	if !steps["run"] || !steps["comment"] {
+	if !steps["run"] || !steps["comment"] || !steps["approval"] {
 		t.Fatalf("action.yml has the steps %v", steps)
 	}
 	// What a later step reads comes from whichever of the two ran.
-	for _, name := range []string{"result", "digest", "commit", "transaction", "report", "comment-file", "exit-code"} {
+	for name, want := range map[string]string{
+		"approver": "${{ steps.approval.outputs.approver }}", "approvable": "${{ steps.comment.outputs.approvable }}",
+		"commit": "${{ steps.run.outputs.commit || steps.comment.outputs.commit || steps.approval.outputs.commit }}",
+	} {
+		if action.Outputs[name].Value != want {
+			t.Errorf("the output %s is %q, want %q", name, action.Outputs[name].Value, want)
+		}
+	}
+	// Who may approve their own change is not decided by leaving it out.
+	if self := action.Inputs["self-approval"]; self.Default == nil || *self.Default != "false" {
+		t.Errorf("the input self-approval: %+v", self)
+	}
+	for _, name := range []string{"result", "digest", "transaction", "report", "comment-file", "exit-code"} {
 		if want := "${{ steps.run.outputs." + name + " || steps.comment.outputs." + name + " }}"; action.Outputs[name].Value != want {
 			t.Errorf("the output %s is %q, want %q", name, action.Outputs[name].Value, want)
 		}

@@ -218,7 +218,7 @@ func TestCommentGivesOnlyOutputsOfTheExpectedForm(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	want := "result=error\nexit-code=0\ndigest=\ncommit=" + approvedCommit + "\ntransaction=\n" +
-		"report=" + filepath.Join(a.fake, "tfbraid-comment-plan-report.json") + "\ncomment-file=" + a.env["INPUT_COMMENT_FILE"] + "\n"
+		"report=" + filepath.Join(a.fake, "tfbraid-comment-plan-report.json") + "\ncomment-file=" + a.env["INPUT_COMMENT_FILE"] + "\napprovable=false\n"
 	if output := a.read("output"); output != want {
 		t.Errorf("outputs:\n%s\nwant:\n%s", output, want)
 	}
