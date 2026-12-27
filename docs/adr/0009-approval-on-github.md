@@ -313,7 +313,12 @@ environment, a repeated run, and an approval by a second person.
   run", after a push with the token of a job. Expected: `github-actions[bot]`.
 - Whether a reviewer who only comments leaves an entry with the state `pending`.
   Such an entry refuses the run, also beside an approval.
-- What the list of approvals has in a repeated run. The checks refuse without a record, and refuse a second attempt.
+- What the list of approvals has in a repeated run. One observation, from the trial of
+  [ADR 0010](0010-merge-in-a-job-of-its-own.md): run 52105836981 was approved in its first
+  attempt, and `command: approval` passed there. After "Re-run failed jobs", which did not
+  start the approved job again, the list was empty. Whether that is so for every repeated
+  run is not known. Nothing depends on it: the checks refuse without a record, and refuse a
+  second attempt.
 - That GitHub names no pull request in `workflow_run` for a fork. docs/usage.md
   says so; no page that was read does.
 - What notice a reviewer gets.
