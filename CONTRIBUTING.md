@@ -94,7 +94,9 @@ does.
 An approval on GitHub is tried by the workflows `trial-approval-plan` and
 `trial-approval`, which run for a pull request that changes `e2e/approval` and
 then wait for the reviewer; [e2e/approval/](e2e/approval/README.md) has the
-cases. They reach no cloud.
+cases. They reach no cloud. An approval by a comment has a trial of its own,
+`trial-approval-comment`, in
+[e2e/approval-comment/](e2e/approval-comment/README.md).
 
 A merge after the apply is tried by `trial-merge-plan` and `trial-merge` in the
 same way, for pull requests to the branches of the trial and never to `main`;

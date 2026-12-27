@@ -111,6 +111,20 @@ if [ -n "$method" ]; then
   [[ $method =~ ^(merge|squash|rebase)$ ]] || fail "merge-method must be merge, squash, or rebase"
 fi
 
+# Where no environment has reviewers, a comment approves, which another
+# workflow answers (approval-comment.sh). The first paragraph then ends with
+# the line to copy.
+by_comment=${INPUT_APPROVAL_COMMENT:-false}
+case $by_comment in
+  false) ;;
+  true)
+    [ "$about" = plan ] || fail "approval-comment is for a comment about a plan: what was applied or landed needs no approval any more"
+    [ -z "$environment" ] || fail "give environment or approval-comment, not both: a plan is approved in one way"
+    [ -z "$method" ] || fail "merge-method does not go together with approval-comment yet: a workflow that a comment starts applies and does not merge. Merge by hand after the apply"
+    ;;
+  *) fail "approval-comment must be \"true\" or \"false\"" ;;
+esac
+
 report=${INPUT_REPORT_FILE:-}
 markdown=${INPUT_COMMENT_FILE:-}
 plain_file "$report" ||
@@ -168,10 +182,11 @@ if [ -z "$reported" ]; then
   digest=""
   commit=""
 fi
-# What the reviewers of the environment can say yes to: a digest of the commit
-# of the workflow, of a plan that an apply can carry out, now or after a wait.
+# What the reviewers of the environment, or a comment, can say yes to: a digest
+# of the commit of the workflow, of a plan that an apply can carry out, now or
+# after a wait.
 approvable=false
-if [ -n "$environment" ] && [ -n "$digest" ] && [[ $result =~ ^(ok|blocked)$ ]]; then approvable=true; fi
+if { [ -n "$environment" ] || [ "$by_comment" = true ]; } && [ -n "$digest" ] && [[ $result =~ ^(ok|blocked)$ ]]; then approvable=true; fi
 [ "$approvable" = true ] || method=""
 # Whether a job may merge what was applied: the report is of an apply of this
 # commit that ended well, and its transaction is a change, of this pull
@@ -213,7 +228,15 @@ fi
 banner="$banner The workflow wrote this paragraph and took the commit from its own event or input. Everything below the line comes from a job that ran the code of that commit, and is only as true as that code lets it be. Before you approve, read the commit itself, above all anything that runs when planning: an \`external\` data source, a provider, a module."
 # The digest is the one that the apply of this run is given. A digest further
 # down is text of the file, and can be another one.
-if [ "$approvable" = true ]; then
+if [ "$approvable" = true ] && [ "$by_comment" = true ]; then
+  # Alone in its block, so that the button of GitHub copies exactly the line.
+  # The words before it must not follow it: a comment with more is none.
+  banner="$banner **To approve,** compare the commit with the one that you read, and write this line, and nothing else, as a new comment. That applies this commit with this plan digest, whatever digest stands below, and nothing else.
+
+\`\`\`text
+tfbraid apply $head $digest
+\`\`\`"
+elif [ "$approvable" = true ]; then
   banner="$banner **To approve,** open $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and approve the environment \`$environment\`. That applies this commit with the plan digest \`$digest\`, whatever digest stands below,"
   if [ -z "$method" ]; then
     banner="$banner and nothing else."
@@ -222,6 +245,8 @@ if [ "$approvable" = true ]; then
   fi
 elif [ -n "$environment" ]; then
   banner="$banner There is nothing to approve in this run."
+elif [ "$by_comment" = true ]; then
+  banner="$banner There is nothing to approve in this plan."
 fi
 
 # One comment for each command and directory, replaced by every run: the
