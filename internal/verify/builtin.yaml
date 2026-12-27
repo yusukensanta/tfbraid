@@ -58,6 +58,14 @@
 #   parameter which forms it takes; it was read in the service models that AWS
 #   publishes (botocore 1.45.8).
 #
+# - `lower_case` is written for a type of which the reference of AWS says that a
+#   name "is stored as a lowercase string", or for IAM that names "are not
+#   distinguished by case" (botocore 1.45.8), so that MyDB and mydb are one. Of
+#   instance profiles the page "IAM and AWS STS quotas" says it (as a search engine
+#   showed it in December 2026). Of server certificates and option groups no source
+#   was found that does: they have the field because it only blocks more if it is
+#   wrong, and a missed conflict is worse.
+#
 # - `import_check` is written where AWS has one set of names for objects of
 #   several kinds: recover takes an object that it finds by such a name only if
 #   the attribute has the planned value (DESIGN.md 13.7).
@@ -66,7 +74,8 @@
 #   is empty when it does not. An attribute that the provider fills in when it
 #   is left out (the VPC of a security group) gets no entry: its value would
 #   be unknown in a plan although nobody creates the parent. The exceptions
-#   are marked "another name".
+#   are marked "another name", and an entry says `unset: none` where an argument
+#   that is left out makes no association and stands for no default.
 #
 # - "Another name": a type that is a second name for a kind of object, such
 #   as aws_alb for aws_lb, says `same_as`. A type that manages an object which
@@ -79,18 +88,23 @@ rules:
   # Names are unique in the account, whatever the path.
   - type: aws_iam_role
     natural_key: [name]
+    lower_case: true
     import_id: "{name}"
   - type: aws_iam_policy
     natural_key: [name]
+    lower_case: true
     # no import_id: imported by its ARN, which holds the account ID
   - type: aws_iam_user
     natural_key: [name]
+    lower_case: true
     import_id: "{name}"
   - type: aws_iam_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}"
   - type: aws_iam_instance_profile
     natural_key: [name]
+    lower_case: true
     import_id: "{name}"
     touches:
       - { attribute: role, as: aws_iam_role, mode: c }
@@ -102,6 +116,7 @@ rules:
     # no import_id: imported by its ARN, which holds the account ID
   - type: aws_iam_server_certificate
     natural_key: [name]
+    lower_case: true # no source says so: see the top
     import_id: "{name}"
     # An import cannot read the private key back: a retry replaces it.
 
@@ -180,11 +195,14 @@ rules:
     touches:
       - { attribute: group, as: aws_iam_group, mode: w }
       - { attribute: users, as: aws_iam_user, mode: c }
-  # Adds the user to the listed groups and leaves other memberships alone.
+  # Adds the user to the listed groups and leaves other memberships alone. Adding
+  # a user twice succeeds, and one end takes the user out for both: user and
+  # group are a domain, one for each group of the list.
   - type: aws_iam_user_group_membership
     touches:
       - { attribute: user, as: aws_iam_user, mode: c }
       - { attribute: groups, as: aws_iam_group, mode: c }
+      - { attributes: [user, groups], as: aws_iam_user_group_membership, mode: w }
   # What belongs to one user. A user cannot be deleted while it has them.
   - type: aws_iam_access_key
     touches:
@@ -262,19 +280,26 @@ rules:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
   # `subnet_ids` sets the one network ACL of each subnet, as
   # aws_network_acl_association does (ReplaceNetworkAclAssociation), and the
-  # last one wins in silence. It is filled in when the configuration leaves it
-  # out or empty, so a create without a subnet takes the whole state.
+  # last one wins in silence. Left out, no subnet is associated: the provider
+  # makes the calls for the subnets of the configuration only.
   - type: aws_network_acl
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
-      - { attribute: subnet_ids, as: aws_subnet, mode: c }
-      - { attribute: subnet_ids, as: aws_network_acl_association, mode: w }
+      - { attribute: subnet_ids, as: aws_subnet, mode: c, unset: none }
+      - { attribute: subnet_ids, as: aws_network_acl_association, mode: w, unset: none }
+  # A VPC has one at a time ("You can attach only one egress-only internet gateway
+  # to a VPC at a time", Amazon VPC quotas, as a search engine showed the page in
+  # December 2026): the last entry is that place.
   - type: aws_egress_only_internet_gateway
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: vpc_id, as: aws_egress_only_internet_gateway, mode: w }
+  # A gateway endpoint adds a route to each of its tables, by a call that names
+  # only what is added or removed. Left out, it has none.
   - type: aws_vpc_endpoint
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: route_table_ids, as: aws_route_table, mode: c, unset: none }
   # An endpoint has one policy, which aws_vpc_endpoint can set as well.
   - type: aws_vpc_endpoint_policy
     touches:
@@ -291,24 +316,33 @@ rules:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
       - { attribute: peer_vpc_id, as: aws_vpc, mode: c }
   # AttachInternetGateway and AttachVpnGateway are calls to the VPC as well.
-  # `vpc_id` is filled in when the configuration leaves it out, so a create
-  # without it takes the whole state: the exception to the rule at the top.
+  # Left out, the gateway is attached to nothing, not to the default VPC.
+  # A VPC has one internet gateway and one virtual private gateway at a time ("You
+  # can attach only one internet gateway to a VPC at a time", Amazon VPC quotas;
+  # "You can attach one virtual private gateway to a VPC at a time", AWS
+  # Site-to-Site VPN quotas; both as a search engine showed the pages in December
+  # 2026). The entries under the names of the attachments are these places.
   - type: aws_internet_gateway
     touches:
-      - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }
+      - { attribute: vpc_id, as: aws_internet_gateway_attachment, mode: w, unset: none }
   - type: aws_vpn_gateway
     touches:
-      - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }
+      - { attribute: vpc_id, as: aws_vpn_gateway_attachment, mode: w, unset: none }
   # A gateway is attached to one VPC at a time: the attachment sets the one
-  # value that the gateway has. To the VPC it is one more thing attached.
+  # value that the gateway has, and takes the one place that the VPC has. Beside
+  # everything else in the VPC it is one more thing.
   - type: aws_internet_gateway_attachment
     touches:
       - { attribute: internet_gateway_id, as: aws_internet_gateway, mode: w }
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: vpc_id, as: aws_internet_gateway_attachment, mode: w }
   - type: aws_vpn_gateway_attachment
     touches:
       - { attribute: vpn_gateway_id, as: aws_vpn_gateway, mode: w }
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: vpc_id, as: aws_vpn_gateway_attachment, mode: w }
   # A VPC has one set of DHCP options and one main route table. These set it,
   # and the last one wins: they do not add to the VPC, they change it.
   - type: aws_vpc_dhcp_options_association
@@ -407,9 +441,10 @@ rules:
   # ---- Security groups ---------------------------------------------------
   # The VPC is not touched: `vpc_id` is filled in by the provider when it is
   # left out, and DESIGN.md 13.4 gives a group the object only. The name is
-  # unique in its VPC.
+  # unique in its VPC. Left out, that is the default VPC.
   - type: aws_security_group
     natural_key: [vpc_id, name]
+    default_parts: [vpc_id]
     # no import_id: imported by its ID, which AWS makes
   # A rule is a call of its own (AuthorizeSecurityGroupIngress and Egress).
   # The rules that aws_security_group lists itself are covered by the group
@@ -517,13 +552,19 @@ rules:
       - { attributes: [target_group_arn, target_id], as: aws_lb_target_group_attachment, mode: w }
 
   # ---- DNS ---------------------------------------------------------------
-  # Two zones may have one name, so a zone has no natural key.
+  # Two zones may have one name, so a zone has no natural key. A private zone is
+  # associated with the VPC of each of its blocks, by calls of their own.
   - type: aws_route53_zone
+    touches:
+      - { attribute: vpc.*.vpc_id, as: aws_vpc, mode: c }
   # A record set is a change of its own in the zone. With `allow_overwrite`
   # a create replaces what is there, so zone, name, and type are a domain.
   # Records that differ only in `set_identifier` wait for each other: that is
   # more than is needed, and the identifier is empty for most records.
+  # `name` can be written with and without the name of the zone, which a plan does
+  # not tell, and with a dot at the end.
   - type: aws_route53_record
+    dns_name: name
     touches:
       - { attribute: zone_id, as: aws_route53_zone, mode: c }
       - { attributes: [zone_id, name, type], as: aws_route53_record, mode: w }
@@ -557,9 +598,12 @@ rules:
       - { attribute: hosted_zone_id, as: aws_route53_zone, mode: w }
 
   # ---- S3 ----------------------------------------------------------------
-  # `bucket` holds the name, and the name is the `id` of the bucket.
+  # `bucket` holds the name, and the name is the `id` of the bucket. For an
+  # object it can also be the ARN of an access point, which does not say the
+  # bucket: such a change takes the whole state.
   - type: aws_s3_bucket
     natural_key: [bucket]
+    arn_name: "arn:*:s3:::{name}"
     import_id: "{bucket}@{region}"
     stores_data: true
   # Another name, for what touches a bucket by its name: a policy, an
@@ -675,10 +719,17 @@ rules:
   # by a name can find an object of another engine: the provider asks for the
   # name alone.
   #
+  # Their cluster snapshots, subnet groups, and parameter groups are taken for
+  # one kind in the same way. AWS does not say so in a sentence, but both guides
+  # give them the ARNs of RDS, such as arn:aws:rds:<region>:<account>:subgrp:<name>
+  # ("Understanding Amazon DocumentDB ARNs", "Constructing an ARN for Neptune"; also
+  # from a search engine), and what has one ARN is one object.
+  #
   # The `id` of a DB instance is one that AWS makes. What refers to the
   # instance has its identifier, which only the ARN tells.
   - type: aws_db_instance
     natural_key: [identifier]
+    lower_case: true
     arn_name: "arn:*:rds:*:*:db:{name}"
     import_id: "{identifier}@{region}"
     import_check: [engine]
@@ -686,6 +737,7 @@ rules:
     one_way: [allocated_storage, engine_version]
   - type: aws_rds_cluster
     natural_key: [cluster_identifier]
+    lower_case: true
     import_id: "{cluster_identifier}@{region}"
     import_check: [engine]
     stores_data: true
@@ -698,7 +750,25 @@ rules:
       - { attribute: db_instance_identifier, as: aws_db_instance, mode: c }
   - type: aws_db_cluster_snapshot
     natural_key: [db_cluster_snapshot_identifier]
+    lower_case: true
     import_id: "{db_cluster_snapshot_identifier}@{region}"
+    import_check: [db_cluster_identifier]
+    stores_data: true
+    touches:
+      - { attribute: db_cluster_identifier, as: aws_rds_cluster, mode: c }
+  - type: aws_docdb_cluster_snapshot
+    same_as: aws_db_cluster_snapshot
+    natural_key: [db_cluster_snapshot_identifier]
+    import_id: "{db_cluster_snapshot_identifier}@{region}"
+    import_check: [db_cluster_identifier]
+    stores_data: true
+    touches:
+      - { attribute: db_cluster_identifier, as: aws_rds_cluster, mode: c }
+  - type: aws_neptune_cluster_snapshot
+    same_as: aws_db_cluster_snapshot
+    natural_key: [db_cluster_snapshot_identifier]
+    import_id: "{db_cluster_snapshot_identifier}@{region}"
+    import_check: [db_cluster_identifier]
     stores_data: true
     touches:
       - { attribute: db_cluster_identifier, as: aws_rds_cluster, mode: c }
@@ -723,16 +793,23 @@ rules:
   # resource to go down a version, so an update of it only goes up.
   - type: aws_elasticache_replication_group
     natural_key: [replication_group_id]
+    lower_case: true
     import_id: "{replication_group_id}@{region}"
     stores_data: true
     one_way: [engine_version]
+  # A cluster can join a replication group as one more replica. Left out, it is
+  # in none.
   - type: aws_elasticache_cluster
     natural_key: [cluster_id]
+    lower_case: true
     import_id: "{cluster_id}@{region}"
     stores_data: true
     one_way: [engine_version]
+    touches:
+      - { attribute: replication_group_id, as: aws_elasticache_replication_group, mode: c, unset: none }
   - type: aws_elasticache_serverless_cache
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
     stores_data: true
   - type: aws_memorydb_cluster
@@ -930,23 +1007,57 @@ rules:
   - type: aws_timestreamwrite_database
     natural_key: [database_name]
     import_id: "{database_name}@{region}"
+  # Another name, as for the clusters. A subnet group has nothing that tells its
+  # engine, and an import by the name finds the one group that has it.
   - type: aws_db_subnet_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
+  - type: aws_docdb_subnet_group
+    same_as: aws_db_subnet_group
+    natural_key: [name]
+    import_id: "{name}@{region}"
+  - type: aws_neptune_subnet_group
+    same_as: aws_db_subnet_group
+    natural_key: [name]
+    import_id: "{name}@{region}"
+  # The family of a parameter group tells the engine.
   - type: aws_db_parameter_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
+    import_check: [family]
+  - type: aws_neptune_parameter_group
+    same_as: aws_db_parameter_group
+    natural_key: [name]
+    import_id: "{name}@{region}"
+    import_check: [family]
   - type: aws_db_option_group
     natural_key: [name]
+    lower_case: true # no source says so: see the top
     import_id: "{name}@{region}"
   - type: aws_rds_cluster_parameter_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
+    import_check: [family]
+  - type: aws_docdb_cluster_parameter_group
+    same_as: aws_rds_cluster_parameter_group
+    natural_key: [name]
+    import_id: "{name}@{region}"
+    import_check: [family]
+  - type: aws_neptune_cluster_parameter_group
+    same_as: aws_rds_cluster_parameter_group
+    natural_key: [name]
+    import_id: "{name}@{region}"
+    import_check: [family]
   - type: aws_elasticache_subnet_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
   - type: aws_elasticache_parameter_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
 
   # ---- Parts of a queue, a topic, and a secret ---------------------------
@@ -997,8 +1108,12 @@ rules:
   - type: aws_lambda_permission
     natural_key: [function_name, statement_id]
     # no import_id: imported by another ID if it has a qualifier, which a template cannot leave out
+    # A function URL without authorization adds two statements with fixed names
+    # to the same policy, and takes them away with it. A rule cannot name a
+    # constant, so a permission claims the URL of the function instead.
     touches:
       - { attribute: function_name, as: aws_lambda_function, mode: c }
+      - { attribute: function_name, as: aws_lambda_function_url, mode: c }
   - type: aws_lambda_alias
     natural_key: [function_name, name]
     import_id: "{function_name}/{name}@{region}"

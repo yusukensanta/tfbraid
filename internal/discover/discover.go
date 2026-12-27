@@ -970,10 +970,11 @@ func realKeys(in Input, w *walker, writes []Write, claims claimSet) (string, []U
 	for _, write := range writes {
 		change := verify.Change{
 			Address: write.Address, Type: write.Type, Provider: write.Provider,
-			Before: write.Change.Before, After: write.Change.After, AfterUnknown: write.Change.AfterUnknown,
+			Before: write.Change.Before, After: write.Change.After, Replaced: write.Action == "replace", AfterUnknown: write.Change.AfterUnknown,
 			BeforeSensitive: write.Change.BeforeSensitive, AfterSensitive: write.Change.AfterSensitive,
 			OwnCreate: func(attribute string) bool { return w.ownCreate(in.Final, write.Address, attribute) },
 			Generated: func(attribute string) bool { return w.unset(write.Address, attribute) },
+			Filled:    func(attribute string) bool { return filled(in.HeadConfig, in.Final, write, attribute) },
 		}
 		found, why := in.Policy.Keys(change)
 		if why != "" {
@@ -989,7 +990,7 @@ func realKeys(in Input, w *walker, writes []Write, claims claimSet) (string, []U
 		for _, c := range found {
 			claims.add(c)
 		}
-		if c, ok := in.Policy.TypeKey(change); ok {
+		for _, c := range in.Policy.TypeKey(change) {
 			claims.add(c) // once for the type, whatever the number of its writes
 		}
 	}

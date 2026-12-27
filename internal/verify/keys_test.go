@@ -2,6 +2,7 @@ package verify
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -523,8 +524,8 @@ func TestKeysWithARuleThatDoesNotFit(t *testing.T) {
 			"aws_instance.i: net.0.subnet_id is named by the policy",
 		},
 		{
-			"a list as a part of a domain",
-			Change{Address: "aws_record.r", Type: "aws_record", Provider: awsProvider, After: object{"zone_id": "Z1", "name": []any{"a"}, "kind": "A"}},
+			"a list of lists as a part of a domain",
+			Change{Address: "aws_record.r", Type: "aws_record", Provider: awsProvider, After: object{"zone_id": "Z1", "name": []any{[]any{"a"}}, "kind": "A"}},
 			"aws_record.r: name is named by the policy with other attributes",
 		},
 		{
@@ -676,7 +677,8 @@ rules:
 
 // Two types for one kind of object (`same_as`): both give one key for one
 // object, by ID, by ARN, and by its name before it exists, and a create is a
-// create like any other.
+// create like any other. The type that has the field gives the same key under
+// its own name as well, for claims from before it had the field.
 func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 	policy := mustParse(t, kindPolicy)
 	const arn = "arn:aws:lb:eu-west-1:123456789012:balancer/app"
@@ -704,10 +706,11 @@ func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 		return c
 	}
 	existing := object{"id": arn, "arn": arn, "name": "app"}
-	want := []string{"w real:aws/aws_balancer/" + arn, "w real:aws/aws_balancer/name=app"}
+	common := []string{"w real:aws/aws_balancer/" + arn, "w real:aws/aws_balancer/name=app"}
+	want := append(slices.Clone(common), "w real:aws/aws_old_balancer/"+arn, "w real:aws/aws_old_balancer/name=app")
 
 	t.Run("an update under either name: the same keys", func(t *testing.T) {
-		for _, typ := range []string{"aws_balancer", "aws_old_balancer"} {
+		for typ, want := range map[string][]string{"aws_balancer": common, "aws_old_balancer": want} {
 			if got := keys(t, balancer(typ, existing, existing, object{})); !slices.Equal(got, want) {
 				t.Errorf("%s: %q, want %q", typ, got, want)
 			}
@@ -726,14 +729,14 @@ func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 		// Nobody can tell where the values come from, and nobody has to.
 		c := balancer("aws_old_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true})
 		c.OwnCreate = func(string) bool { return false }
-		if got := keys(t, c); !slices.Equal(got, []string{"w real:aws/aws_balancer/name=app"}) {
+		if got := keys(t, c); !slices.Equal(got, []string{"w real:aws/aws_balancer/name=app", "w real:aws/aws_old_balancer/name=app"}) {
 			t.Errorf("%q", got)
 		}
 	})
 	t.Run("two creates of one name under the two types collide", func(t *testing.T) {
 		a := keys(t, balancer("aws_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true}))
 		b := keys(t, balancer("aws_old_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true}))
-		if !slices.Equal(a, b) || len(a) != 1 {
+		if len(a) != 1 || !slices.Contains(b, a[0]) {
 			t.Errorf("%q and %q", a, b)
 		}
 	})
@@ -747,7 +750,10 @@ func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 		// `as` names the other type: the key is made under the one type all
 		// the same, and so is the domain that is named like it.
 		got := keys(t, listener("aws_old_listener"))
-		if !slices.Equal(got, []string{"c real:aws/aws_balancer/" + arn, "w real:aws/aws_balancer/balancer=" + encode(arn) + ",port=443"}) {
+		if !slices.Equal(got, []string{
+			"c real:aws/aws_balancer/" + arn, "c real:aws/aws_old_balancer/" + arn,
+			"w real:aws/aws_balancer/balancer=" + encode(arn) + ",port=443", "w real:aws/aws_old_balancer/balancer=" + encode(arn) + ",port=443",
+		}) {
 			t.Errorf("%q", got)
 		}
 		for _, child := range []string{"aws_listener", "aws_old_listener"} {
@@ -760,17 +766,38 @@ func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if cs := footprint.Conflicts(mine, theirs); len(cs) != 1 || cs[0].Code != footprint.RealResource {
+				want := 1
+				if child == "aws_old_listener" && parent == "aws_old_balancer" {
+					want = 2 // under their own name as well
+				}
+				if cs := footprint.Conflicts(mine, theirs); len(cs) != want || cs[0].Code != footprint.RealResource {
 					t.Errorf("%s and an update of its %s: %+v", child, parent, cs)
 				}
 			}
 		}
 	})
-	t.Run("nothing is claimed under the other name", func(t *testing.T) {
+	t.Run("a claim from before the rule had same_as is met", func(t *testing.T) {
+		before := mustParse(t, strings.Replace(kindPolicy, "    same_as: aws_balancer\n", "", 1))
+		for _, c := range []Change{balancer("aws_old_balancer", existing, existing, object{}), balancer("aws_old_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true})} {
+			old, err := footprint.New(mustClaims(t, before, c))
+			if err != nil {
+				t.Fatal(err)
+			}
+			now, err := footprint.New(mustClaims(t, policy, c))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(footprint.Conflicts(now, old)) == 0 || len(footprint.Conflicts(old, now)) == 0 {
+				t.Errorf("%+v runs beside what an older version reserved for it", c)
+			}
+		}
+	})
+	t.Run("the key under the own name is one under the common name", func(t *testing.T) {
 		for _, c := range []Change{balancer("aws_old_balancer", existing, existing, object{}), listener("aws_old_listener")} {
-			for _, key := range keys(t, c) {
-				if strings.Contains(key, "aws_old_") {
-					t.Errorf("%s: %s", c.Address, key)
+			got := keys(t, c)
+			for _, key := range got {
+				if common := strings.Replace(key, "/aws_old_balancer/", "/aws_balancer/", 1); !slices.Contains(got, common) {
+					t.Errorf("%s: %s and not %s: it would make something wait of its own", c.Address, key, common)
 				}
 			}
 		}
@@ -788,7 +815,7 @@ func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 	}
 	for _, c := range []Change{balancer("aws_balancer", existing, existing, object{}), listener("aws_listener")} {
 		for _, key := range mustClaims(t, chained, c) {
-			if !strings.HasPrefix(string(key.Key), "real:aws/acme_balancer/") {
+			if !strings.HasPrefix(string(key.Key), "real:aws/acme_balancer/") && !strings.HasPrefix(string(key.Key), "real:aws/aws_balancer/") {
 				t.Errorf("%s at the end of the chain: %s", c.Address, key.Key)
 			}
 		}
@@ -847,9 +874,15 @@ func TestTypeKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	for typ, want := range map[string]string{"known": "", "unknown": "real:test/unknown/*", "variant": "real:test/other/*", "other": "real:test/other/*"} {
-		c, ok := policy.TypeKey(Change{Address: typ + ".a", Type: typ, Provider: "example.com/x/test"})
-		if string(c.Key) != want || ok != (want != "") || ok && (c.Mode != footprint.Change || !slices.Equal(c.Addresses, []string{typ + ".a"})) {
-			t.Errorf("%s: %+v, %t", typ, c, ok)
+		var got string
+		for _, c := range policy.TypeKey(Change{Address: typ + ".a", Type: typ, Provider: "example.com/x/test"}) {
+			got += string(c.Key)
+			if c.Mode != footprint.Change || !slices.Equal(c.Addresses, []string{typ + ".a"}) {
+				t.Errorf("%s: %+v", typ, c)
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", typ, got, want)
 		}
 	}
 	// It holds no ID, so it is shown as it is; the ID of an object is not.
@@ -858,5 +891,594 @@ func TestTypeKey(t *testing.T) {
 	}
 	if got := (Shown{Policy: policy}).Key("real:test/unknown/secret"); got != "real:test/unknown/(withheld)" {
 		t.Error(got)
+	}
+}
+
+// Two providers that manage the same objects: what the one claims is met by
+// what the other claims, by ID, by name, through a parent, and by the type as a
+// whole. What an older version made, under the scope of each provider alone, is
+// still made.
+func TestKeysOfTwoProvidersOfOneObject(t *testing.T) {
+	const beta, google = "registry.terraform.io/hashicorp/google-beta", "registry.terraform.io/hashicorp/google"
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: google_network
+    natural_key: [name]
+  - type: google_route
+    touches:
+      - { attribute: network, as: google_network, mode: c }
+  - type: awscc_bucket
+    same_as: aws_bucket
+`)
+	const id = "projects/p/global/networks/main"
+	network := func(provider string) Change {
+		v := object{"id": id, "name": "main"}
+		return Change{Address: "google_network.n", Type: "google_network", Provider: provider, Before: v, After: v}
+	}
+	created := func(provider string) Change {
+		return Change{Address: "google_network.new", Type: "google_network", Provider: provider, After: object{"name": "main"}, AfterUnknown: object{"id": true}}
+	}
+	route := func(provider string) Change {
+		return Change{Address: "google_route.r", Type: "google_route", Provider: provider, After: object{"network": id}, AfterUnknown: object{"id": true}}
+	}
+	for _, one := range []string{beta, google} {
+		for _, other := range []string{beta, google} {
+			for _, pair := range [][2]Change{{network(one), network(other)}, {created(one), created(other)}, {route(one), network(other)}} {
+				if !meet(t, policy, pair[0], pair[1]) {
+					t.Errorf("%s of %s and %s of %s do not meet", pair[0].Address, one, pair[1].Address, other)
+				}
+			}
+			if meet(t, policy, route(one), route(other)) {
+				t.Errorf("two routes of one network wait: %s and %s", one, other)
+			}
+		}
+	}
+	keys := func(c Change) string {
+		var out []string
+		for _, claim := range mustClaims(t, policy, c) {
+			out = append(out, string(claim.Mode)+" "+string(claim.Key))
+		}
+		return strings.Join(out, ", ")
+	}
+	for _, tt := range []struct {
+		c    Change
+		want string
+	}{
+		{route(google), "c real:google/google_network/" + id},
+		{route(beta), "c real:google-beta/google_network/" + id + ", c real:google/google_network/" + id},
+		// The IDs of the two providers for AWS are compared only where a rule
+		// says that the types are one.
+		{Change{Address: "awscc_x.a", Type: "awscc_x", Provider: "registry.terraform.io/hashicorp/awscc", Before: object{"id": "x"}}, "w real:awscc/awscc_x/x"},
+		{Change{Address: "awscc_bucket.a", Type: "awscc_bucket", Provider: "registry.terraform.io/hashicorp/awscc", Before: object{"id": "b"}},
+			"w real:awscc/aws_bucket/b, w real:awscc/awscc_bucket/b, w real:aws/aws_bucket/b"},
+	} {
+		if got := keys(tt.c); got != tt.want {
+			t.Errorf("%s: %s, want %s", tt.c.Address, got, tt.want)
+		}
+	}
+	// A type without a rule, for strict mode.
+	var got []string
+	for _, c := range policy.TypeKey(Change{Address: "google_x.a", Type: "google_x", Provider: beta}) {
+		got = append(got, string(c.Mode)+" "+string(c.Key))
+	}
+	if !slices.Equal(got, []string{"c real:google-beta/google_x/*", "c real:google/google_x/*"}) {
+		t.Errorf("%q", got)
+	}
+}
+
+// `unset: none`: an argument that the configuration of a new object leaves out
+// names nothing. Every other unknown value is what it was.
+func TestKeysOfAnArgumentThatIsLeftOut(t *testing.T) {
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: aws_gate
+    touches:
+      - { attribute: net_id, as: aws_net, mode: c, unset: none }
+  - type: aws_plain
+    touches:
+      - { attribute: net_id, as: aws_net, mode: c }
+`)
+	yes, no := func(string) bool { return true }, func(string) bool { return false }
+	unknown := object{"id": true, "net_id": true}
+	for _, tt := range []struct {
+		name      string
+		c         Change
+		exclusive bool
+		want      []string
+	}{
+		{"left out", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown, Generated: yes}, false, nil},
+		{"left out, without the field", Change{Type: "aws_plain", After: object{}, AfterUnknown: unknown, Generated: yes}, true, nil},
+		{"written, and not known", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown, Generated: no}, true, nil},
+		{"nobody can tell", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown}, true, nil},
+		{"an update", Change{Type: "aws_gate", Before: object{"id": "g", "net_id": "n"}, After: object{"id": "g"}, AfterUnknown: object{"net_id": true}, Generated: yes}, true, nil},
+		{"a replacement", Change{Type: "aws_gate", Before: object{"id": "g", "net_id": "n"}, After: object{}, AfterUnknown: unknown, Replaced: true, Generated: yes}, false,
+			[]string{"w real:aws/aws_gate/g", "c real:aws/aws_net/n"}},
+		{"a replacement that sets it to nothing", Change{Type: "aws_gate", Before: object{"id": "g", "net_id": nil}, After: object{}, AfterUnknown: unknown, Replaced: true, Filled: yes}, false,
+			[]string{"w real:aws/aws_gate/g"}},
+		{"a replacement that keeps the value of the state", Change{Type: "aws_gate", Before: object{"id": "g", "net_id": "n"}, After: object{"net_id": "n"}, AfterUnknown: object{"id": true}, Replaced: true, Generated: yes}, false,
+			[]string{"w real:aws/aws_gate/g", "c real:aws/aws_net/n"}},
+		{"a replacement, written and not known", Change{Type: "aws_gate", Before: object{"id": "g", "net_id": "n"}, After: object{}, AfterUnknown: unknown, Replaced: true, Generated: no}, true, nil},
+		{"a replacement, without the field", Change{Type: "aws_plain", Before: object{"id": "g", "net_id": "n"}, After: object{}, AfterUnknown: unknown, Replaced: true, Generated: yes}, true, nil},
+		{"known", Change{Type: "aws_gate", After: object{"net_id": "n"}, AfterUnknown: object{"id": true}, Generated: no}, false, []string{"c real:aws/aws_net/n"}},
+		{"sensitive", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown, AfterSensitive: object{"net_id": true}, Generated: yes}, true, nil},
+		{"set to nothing", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown, Generated: no, Filled: yes}, false, nil},
+		{"set to nothing, in an update", Change{Type: "aws_gate", Before: object{"id": "g", "net_id": "n"}, After: object{"id": "g"}, AfterUnknown: object{"net_id": true}, Filled: yes}, true, nil},
+		{"set to nothing, without the field", Change{Type: "aws_plain", After: object{}, AfterUnknown: unknown, Filled: yes}, true, nil},
+		{"a list with an unknown element", Change{Type: "aws_gate", After: object{"net_id": []any{"n", nil}}, AfterUnknown: object{"net_id": []any{false, true}}, Generated: yes}, true, nil},
+	} {
+		tt.c.Address, tt.c.Provider = tt.c.Type+".a", awsProvider
+		claims, why := policy.Keys(tt.c)
+		var got []string
+		for _, claim := range claims {
+			got = append(got, string(claim.Mode)+" "+string(claim.Key))
+		}
+		if (why != "") != tt.exclusive || !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %q, %q; want %q, exclusive %t", tt.name, got, why, tt.want, tt.exclusive)
+		}
+	}
+}
+
+// `lower_case`: MyDB and mydb are one object of such a type, wherever a value names
+// it, and two objects of any other type.
+func TestKeysInLowerCase(t *testing.T) {
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: aws_db
+    natural_key: [name]
+    lower_case: true
+    arn_name: "arn:*:db:*:*:db/{name}"
+  - type: aws_other_db
+    same_as: aws_db
+    natural_key: [name]
+  - type: aws_shot
+    natural_key: [db, title]
+    touches:
+      - { attribute: db, as: aws_db, mode: c }
+      - { attribute: db, as: aws_shot_place, mode: w }
+  - type: aws_box
+    natural_key: [name]
+`)
+	const arn = "arn:aws:db:eu-west-1:123456789012:db/"
+	create := func(typ, name string) Change { return newChild(typ, object{"name": name}) }
+	shot := func(db, title string) Change { return newChild("aws_shot", object{"db": db, "title": title}) }
+	existing := func(typ, name string) Change {
+		return Change{Address: typ + ".old", Type: typ, Provider: awsProvider, Before: object{"id": name, "arn": arn + name, "name": name}}
+	}
+	for _, tt := range []struct {
+		name string
+		a, b Change
+		want bool
+	}{
+		{"two creates", create("aws_db", "MyDB"), create("aws_db", "mydb"), true},
+		{"two creates in two mixed forms", create("aws_db", "MyDB"), create("aws_db", "MYDB"), true},
+		{"under the other type", create("aws_other_db", "MyDB"), create("aws_db", "mydb"), true},
+		{"a reference and the object", shot("MyDB", "a"), existing("aws_db", "mydb"), true},
+		{"the other way round", shot("mydb", "a"), existing("aws_db", "MyDB"), true},
+		{"an ARN and a name", shot(arn+"MyDB", "a"), existing("aws_db", "mydb"), true},
+		{"a place", shot("MyDB", "a"), shot("mydb", "b"), true},
+		{"a place by an ARN", shot(arn+"MyDB", "a"), shot("mydb", "b"), true},
+		{"another name", create("aws_db", "MyDB"), create("aws_db", "mydb2"), false},
+		{"a type without the field", create("aws_box", "MyBox"), create("aws_box", "mybox"), false},
+	} {
+		if got := meet(t, policy, tt.a, tt.b); got != tt.want {
+			t.Errorf("%s: they meet: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+	// A part that refers to no such type keeps its case.
+	for _, claim := range mustClaims(t, policy, shot("MyDB", "Title")) {
+		if strings.Contains(string(claim.Key), "title=title") {
+			t.Errorf("%s: %s", claim.Key, claim.Reason)
+		}
+	}
+	// One more key for each, and none for a name that is in lower case.
+	if few, more := len(mustClaims(t, policy, create("aws_db", "mydb"))), len(mustClaims(t, policy, create("aws_db", "MyDB"))); few != 1 || more != 2 {
+		t.Errorf("%d and %d keys, want 1 and 2", few, more)
+	}
+}
+
+// docs/policy-aws.md lists the types whose names are one in upper and lower case.
+func TestBuiltinAWSLowerCaseDocumented(t *testing.T) {
+	page, err := os.ReadFile("../../docs/policy-aws.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(page), "\n## Upper and lower case\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	policy := builtinPolicy(t)
+	n := 0
+	for _, typ := range policy.Types() {
+		if rule, _ := policy.Rule(typ); rule.LowerCase {
+			if n++; !strings.Contains(section, "`"+typ+"`") {
+				t.Errorf("docs/policy-aws.md does not list %s", typ)
+			}
+		}
+	}
+	_, list, _ := strings.Cut(section, "\n- ")
+	if listed := strings.Count(list, "`aws_"); n == 0 || listed != n {
+		t.Errorf("docs/policy-aws.md lists %d types, and %d rules have lower_case", listed, n)
+	}
+}
+
+// `dns_name`: a record is one whichever way it is written, and the plan does not
+// tell the zone.
+func TestKeysOfADNSName(t *testing.T) {
+	policy := builtinPolicy(t)
+	record := func(name, typ string) Change {
+		return newChild("aws_route53_record", object{"zone_id": "Z1", "name": name, "type": typ})
+	}
+	for _, tt := range []struct {
+		name string
+		a, b Change
+		want bool
+	}{
+		{"short and whole", record("www", "A"), record("www.example.com", "A"), true},
+		{"a dot at the end", record("www.example.com.", "A"), record("www.example.com", "A"), true},
+		{"upper case", record("WWW.Example.com", "A"), record("www.example.com", "A"), true},
+		{"all of it", record("WWW", "A"), record("www.example.com.", "A"), true},
+		{"a zone of one label", record("db", "A"), record("db.internal", "A"), true},
+		{"a longer name in the zone", record("a.b", "A"), record("a.b.example.com", "A"), true},
+		{"a wildcard", record("*", "A"), record("*.example.com", "A"), true},
+		{"the zone itself, left empty", record("", "A"), record("example.com", "A"), true},
+		{"the zone itself, twice empty", record("", "A"), record(".", "A"), true},
+		{"what cannot be told: b could be a zone", record("a", "A"), record("a.b", "A"), true},
+
+		{"two whole names", record("a.example.com", "A"), record("b.example.com", "A"), false},
+		{"two whole names that begin alike", record("a.b.example.com", "A"), record("a.c.example.com", "A"), false},
+		{"the zone and a name in it", record("example.com", "A"), record("www.example.com", "A"), false},
+		{"two short names", record("a", "A"), record("b", "A"), false},
+		{"two types", record("www", "A"), record("www.example.com", "TXT"), false},
+		{"two zones", record("www", "A"), newChild("aws_route53_record", object{"zone_id": "Z2", "name": "www.example.com", "type": "A"}), false},
+	} {
+		if got := meet(t, policy, tt.a, tt.b); got != tt.want {
+			t.Errorf("%s: they meet: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+	// The zone, the name, and one for each dot in it and for none of it. A name of
+	// the greatest length that DNS has makes 128, and a longer one no key.
+	for name, want := range map[string]int{"www": 3, "www.example.com": 5, "WWW.example.com": 6, strings.Repeat("a.", 126) + "a": 129} {
+		if got := len(mustClaims(t, policy, record(name, "A"))); got != want {
+			t.Errorf("%d keys for %.20s, want %d", got, name, want)
+		}
+	}
+	for _, name := range []string{strings.Repeat("a", 256), strings.Repeat(".", 128)} {
+		if claims, why := policy.Keys(record(name, "A")); claims != nil || !strings.Contains(why, whyDNS) || strings.Contains(why, name[:9]) {
+			t.Errorf("a name of %d bytes: %d claims, %q", len(name), len(claims), why)
+		}
+	}
+	// Where a rule claims the place in a mode that others can share, the shorter
+	// names are claimed no weaker than the whole one.
+	shared := mustParse(t, `
+version: 1
+rules:
+  - type: aws_one
+    dns_name: name
+    touches:
+      - { attributes: [zone, name], as: aws_place, mode: w }
+  - type: aws_many
+    dns_name: name
+    touches:
+      - { attributes: [zone, name], as: aws_place, mode: c }
+`)
+	if !meet(t, shared, newChild("aws_one", object{"zone": "Z", "name": "www.example.com"}), newChild("aws_many", object{"zone": "Z", "name": "www"})) {
+		t.Error("a shared claim by the short name does not meet the whole name")
+	}
+}
+
+// The step "*": each block of a list gives what an element of a list gives, and
+// nothing about a block is passed over.
+func TestKeysOfEachBlock(t *testing.T) {
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: aws_zone
+    touches:
+      - { attribute: vpc.*.vpc_id, as: aws_vpc, mode: c }
+`)
+	block := func(id any) object { return object{"vpc_id": id, "region": "r"} }
+	own, notOwn := func(a string) bool { return a == "vpc.*.vpc_id" }, func(string) bool { return false }
+	for _, tt := range []struct {
+		name               string
+		after              object
+		unknown, sensitive any
+		own                func(string) bool
+		want, why          string
+		unfit              bool
+	}{
+		{name: "each block", after: object{"vpc": []any{block("a"), block("b")}}, want: "aws_vpc/a aws_vpc/b"},
+		{name: "no block", after: object{"vpc": []any{}}},
+		{name: "null", after: object{"vpc": nil}},
+		{name: "a block without a value", after: object{"vpc": []any{block(nil), block(""), block("b")}}, want: "aws_vpc/b"},
+		{name: "a list in each block", after: object{"vpc": []any{block([]any{"a", "b"}), block([]any{"c"})}}, want: "aws_vpc/a aws_vpc/b aws_vpc/c"},
+		{name: "a VPC that the plan creates", after: object{"vpc": []any{block("a"), object{"region": "r"}}}, unknown: object{"vpc": []any{object{}, object{"vpc_id": true}}}, own: own, want: "aws_vpc/a"},
+		{name: "another part that is not known", after: object{"vpc": []any{object{"vpc_id": "a"}}}, unknown: object{"vpc": []any{object{"region": true}}}, want: "aws_vpc/a"},
+		{name: "another part that is sensitive", after: object{"vpc": []any{block("a")}}, sensitive: object{"vpc": []any{object{"region": true}}}, want: "aws_vpc/a"},
+
+		{name: "an ID that is not known", after: object{"vpc": []any{block("a"), object{"region": "r"}}}, unknown: object{"vpc": []any{object{}, object{"vpc_id": true}}}, own: notOwn, why: whyUnknown},
+		{name: "a block that is not known", after: object{"vpc": []any{block("a"), nil}}, unknown: object{"vpc": []any{object{}, true}}, own: notOwn, why: whyUnknown},
+		{name: "a list in a block that is not known", after: object{"vpc": []any{block([]any{"a", nil})}}, unknown: object{"vpc": []any{object{"vpc_id": []any{false, true}}}}, own: notOwn, why: whyUnknown},
+		{name: "blocks that are not known", after: object{}, unknown: object{"vpc": true}, own: notOwn, why: whyUnknown},
+		{name: "an ID that is sensitive", after: object{"vpc": []any{block("a"), block("hidden")}}, sensitive: object{"vpc": []any{object{}, object{"vpc_id": true}}}, why: whySensitive},
+		{name: "blocks that are sensitive", after: object{"vpc": []any{block("hidden")}}, sensitive: object{"vpc": true}, why: whySensitive},
+		{name: "everything is sensitive", after: object{"vpc": []any{block("hidden")}}, sensitive: true, why: whySensitive},
+		{name: "a block without the attribute", after: object{"vpc": []any{block("a"), object{"id": "b"}}}, why: whyAbsent, unfit: true},
+		{name: "no such block", after: object{"net": nil}, why: whyAbsent, unfit: true},
+		{name: "one block and no list", after: object{"vpc": block("a")}, why: whyAbsent, unfit: true},
+		{name: "an object where the ID is", after: object{"vpc": []any{block(object{"x": "y"})}}, why: whyAbsent, unfit: true},
+	} {
+		c := Change{Address: "aws_zone.z", Type: "aws_zone", Provider: awsProvider, After: tt.after, AfterUnknown: tt.unknown, AfterSensitive: tt.sensitive, OwnCreate: tt.own}
+		claims, why := policy.Keys(c)
+		var got []string
+		for _, claim := range claims {
+			got = append(got, strings.TrimPrefix(string(claim.Key), "real:aws/"))
+		}
+		if strings.Join(got, " ") != tt.want || (why == "") != (tt.why == "") || !strings.Contains(why, tt.why) || strings.Contains(why, "hidden") {
+			t.Errorf("%s: %q, %q; want %q, %q", tt.name, got, why, tt.want, tt.why)
+		}
+		if unfit := policy.Unfit(c); (len(unfit) > 0) != tt.unfit {
+			t.Errorf("%s: unfit %q", tt.name, unfit)
+		}
+	}
+}
+
+// A part of a natural key that the configuration sets to nothing is a name that the
+// provider makes up only where it is certain to be a name. A parent that a default
+// can stand for is none.
+func TestKeysOfANameThatIsSetToNothing(t *testing.T) {
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: aws_role
+    natural_key: [name]
+  - type: aws_grp
+    natural_key: [net_id, name]
+  - type: aws_child
+    natural_key: [net_id, name]
+    touches:
+      - { attribute: net_id, as: aws_net, mode: c }
+  - type: aws_gate
+    natural_key: [net_id, name]
+    touches:
+      - { attribute: net_id, as: aws_net, mode: c, unset: none }
+  - type: aws_place
+    touches:
+      - { attributes: [net_id, name], as: aws_place, mode: w }
+`)
+	filled := func(attributes ...string) func(string) bool {
+		return func(a string) bool { return slices.Contains(attributes, a) }
+	}
+	for _, tt := range []struct {
+		name, typ      string
+		after, unknown object
+		filled         func(string) bool
+		want           string
+	}{
+		{"a name with a prefix", "aws_role", object{"name_prefix": "x-"}, object{"name": true}, filled("name"), ""},
+		{"beside a parent", "aws_grp", object{"net_id": "n", "name_prefix": "x-"}, object{"name": true}, filled("name"), ""},
+		{"a prefix that is not set", "aws_grp", object{"net_id": "n", "name_prefix": nil}, object{"name": true}, filled("name"), ""},
+		{"a prefix that is not known", "aws_grp", object{"net_id": "n"}, object{"name": true, "name_prefix": true}, filled("name"), ""},
+
+		{"a type that knows no prefix", "aws_role", object{}, object{"name": true}, filled("name"), "name is not known"},
+		{"a parent that can be a default", "aws_grp", object{"name": "a", "name_prefix": nil}, object{"net_id": true}, filled("net_id"), "net_id is not known"},
+		{"both", "aws_grp", object{"name_prefix": nil}, object{"net_id": true, "name": true}, filled("net_id", "name"), "net_id is not known"},
+		{"a parent with something like a prefix", "aws_child", object{"name": "a", "net_id_prefix": nil}, object{"net_id": true}, filled("net_id"), "net_id is not known"},
+		{"a parent that names nothing, and has something like a prefix", "aws_gate", object{"name": "a", "net_id_prefix": nil}, object{"net_id": true}, filled("net_id"), "net_id is not known"},
+		{"a domain that is no natural key", "aws_place", object{"net_id": "n", "name_prefix": nil}, object{"name": true}, filled("name"), "name is not known"},
+		{"a value that may be known later", "aws_role", object{"name_prefix": nil}, object{"name": true}, filled(), "name is not known"},
+		{"nobody can tell", "aws_role", object{"name_prefix": nil}, object{"name": true}, nil, "name is not known"},
+	} {
+		c := Change{Address: tt.typ + ".a", Type: tt.typ, Provider: awsProvider, After: tt.after, AfterUnknown: tt.unknown, Filled: tt.filled}
+		_, why := policy.Keys(c)
+		if (why == "") != (tt.want == "") || !strings.Contains(why, tt.want) {
+			t.Errorf("%s: %q, want %q", tt.name, why, tt.want)
+		}
+	}
+}
+
+// A VPC has one gateway of each kind, whichever type attaches it.
+func TestBuiltinAWSOneGatewayOfAVPC(t *testing.T) {
+	policy := builtinPolicy(t)
+	in := func(typ, vpc string) Change {
+		return newChild(typ, object{"vpc_id": vpc, "internet_gateway_id": "igw-" + vpc, "vpn_gateway_id": "vgw-" + vpc})
+	}
+	kinds := map[string]string{
+		"aws_internet_gateway": "internet", "aws_internet_gateway_attachment": "internet",
+		"aws_vpn_gateway": "vpn", "aws_vpn_gateway_attachment": "vpn", "aws_egress_only_internet_gateway": "egress",
+	}
+	for a, kind := range kinds {
+		for b, other := range kinds {
+			if got := meet(t, policy, in(a, "vpc-1"), in(b, "vpc-1")); got != (kind == other) {
+				t.Errorf("%s and %s in one VPC meet: %t", a, b, got)
+			}
+			if meet(t, policy, in(a, "vpc-1"), in(b, "vpc-2")) {
+				t.Errorf("%s and %s in two VPCs meet", a, b)
+			}
+		}
+	}
+}
+
+// `default_parts`: a creation that leaves out a part which stands for a default
+// meets every other one that has the rest of the key.
+func TestKeysWithoutADefaultPart(t *testing.T) {
+	policy := builtinPolicy(t)
+	yes := func(a string) bool { return a == "vpc_id" }
+	in := func(vpc, name string) Change {
+		return newChild("aws_security_group", object{"vpc_id": vpc, "name": name, "name_prefix": nil})
+	}
+	loose := func(name string) Change {
+		c := newChild("aws_security_group", object{"name": name, "name_prefix": nil})
+		c.AfterUnknown, c.Generated = object{"id": true, "arn": true, "vpc_id": true}, yes
+		return c
+	}
+	nothing := loose("web")
+	nothing.Generated, nothing.Filled = nil, yes
+	replaced := loose("web")
+	replaced.Before = object{"id": "sg-1", "arn": nil, "vpc_id": "vpc-1", "name": "old"}
+	old := object{"id": "sg-2", "arn": nil, "vpc_id": "vpc-9", "name": "web"}
+	existing := Change{Address: "aws_security_group.old", Type: "aws_security_group", Provider: awsProvider, Before: old, After: old}
+	for _, tt := range []struct {
+		name string
+		a, b Change
+		want bool
+	}{
+		{"two without a VPC", loose("web"), loose("web"), true},
+		{"one without, one with", loose("web"), in("vpc-1", "web"), true},
+		{"one that sets it to nothing", nothing, in("vpc-1", "web"), true},
+		{"a replacement without a VPC", replaced, loose("web"), true},
+		{"one without, and a group that exists", loose("web"), existing, true},
+		{"two in one VPC", in("vpc-1", "web"), in("vpc-1", "web"), true},
+		{"two in two VPCs", in("vpc-1", "web"), in("vpc-2", "web"), false},
+		{"another name", loose("web"), in("vpc-1", "db"), false},
+	} {
+		if got := meet(t, policy, tt.a, tt.b); got != tt.want {
+			t.Errorf("%s: they meet: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+	// A made-up name is nobody else's in any VPC.
+	prefixed := loose("")
+	prefixed.After, prefixed.AfterUnknown = object{"name_prefix": "web-"}, object{"id": true, "arn": true, "vpc_id": true, "name": true}
+	prefixed.Generated = func(a string) bool { return a == "vpc_id" || a == "name" }
+	if claims := mustClaims(t, policy, prefixed); len(claims) != 0 {
+		t.Errorf("a made-up name: %+v", claims)
+	}
+	// A VPC that is written and not known is none that was left out.
+	unknown := loose("web")
+	unknown.Generated = nil
+	if _, why := policy.Keys(unknown); !strings.Contains(why, "vpc_id "+whyUnknown) {
+		t.Errorf("a VPC that is not known: %q", why)
+	}
+	// By a name in an ARN the shared key is no weaker.
+	byARN := mustParse(t, `
+version: 1
+rules:
+  - type: aws_box
+    arn_name: "arn:*:x:*:*:box/{name}"
+  - type: aws_thing
+    natural_key: [net, box]
+    default_parts: [net]
+    touches:
+      - { attribute: box, as: aws_box, mode: c }
+`)
+	thing := newChild("aws_thing", object{"net": nil, "box": "arn:aws:x:eu-west-1:123456789012:box/b"})
+	if !meet(t, byARN, thing, newChild("aws_thing", object{"net": "n", "box": "b"})) {
+		t.Error("the rest of the key by an ARN does not meet it by the name")
+	}
+}
+
+// The arguments that the built-in rules say this of. A new one needs its reason
+// in docs/policy-aws.md, "Arguments that are left out".
+func TestBuiltinAWSArgumentsThatAreLeftOut(t *testing.T) {
+	policy := builtinPolicy(t)
+	var got []string
+	for _, typ := range policy.Types() {
+		rule, _ := policy.Rule(typ)
+		for _, touch := range rule.Touches {
+			if touch.UnsetNone {
+				got = append(got, typ+" "+touch.Attributes[0])
+			}
+		}
+	}
+	want := []string{"aws_elasticache_cluster replication_group_id", "aws_internet_gateway vpc_id", "aws_network_acl subnet_ids", "aws_vpc_endpoint route_table_ids", "aws_vpn_gateway vpc_id"}
+	if slices.Sort(got); !slices.Equal(slices.Compact(got), want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+	page, err := os.ReadFile("../../docs/policy-aws.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(page), "## Arguments that are left out\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	for _, entry := range want {
+		typ, attribute, _ := strings.Cut(entry, " ")
+		if !strings.Contains(section, "| `"+typ+"` | `"+attribute+"` | ") {
+			t.Errorf("docs/policy-aws.md does not say why %s names nothing when it is left out", entry)
+		}
+	}
+	if strings.Count(section, "\n| `") != len(want) {
+		t.Error("docs/policy-aws.md lists something that no rule says")
+	}
+}
+
+// A domain of one value and each element of a list: two transactions that add
+// one user to one group meet, whatever else each of them lists.
+func TestKeysOfAListInADomain(t *testing.T) {
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: aws_member
+    touches:
+      - { attributes: [user, groups], as: aws_membership, mode: w }
+  - type: aws_two_lists
+    touches:
+      - { attributes: [users, groups], as: aws_membership, mode: w }
+  - type: aws_named_by_list
+    natural_key: [user, groups]
+`)
+	member := func(typ string, after, unknown object) Change {
+		return Change{Address: typ + ".m", Type: typ, Provider: awsProvider, After: after, AfterUnknown: unknown}
+	}
+	keys := func(c Change) string {
+		t.Helper()
+		var out []string
+		for _, claim := range mustClaims(t, policy, c) {
+			out = append(out, string(claim.Mode)+" "+strings.TrimPrefix(string(claim.Key), "real:aws/aws_membership/"))
+		}
+		return strings.Join(out, "; ")
+	}
+	own, notOwn := func(string) bool { return true }, func(string) bool { return false }
+	for _, tt := range []struct {
+		name           string
+		after, unknown object
+		own            func(string) bool
+		want           string
+	}{
+		{"each element", object{"user": "u", "groups": []any{"a", "b,c"}}, nil, nil, "w user=u,groups=a; w user=u,groups=b%2Cc"},
+		{"null and empty elements", object{"user": "u", "groups": []any{nil, "", "a"}}, nil, nil, "w user=u,groups=a"},
+		{"an empty list", object{"user": "u", "groups": []any{}}, nil, nil, ""},
+		{"no list", object{"user": "u", "groups": nil}, nil, nil, ""},
+		{"no user", object{"user": nil, "groups": []any{"a"}}, nil, nil, ""},
+		{"one value where a list can be", object{"user": "u", "groups": "a"}, nil, nil, "w user=u,groups=a"},
+		{"a group that the plan creates", object{"user": "u", "groups": []any{"a", nil}}, object{"groups": []any{false, true}}, own, "w user=u,groups=a"},
+		{"a user that the plan creates", object{"groups": []any{"a"}}, object{"user": true}, own, ""},
+	} {
+		c := member("aws_member", tt.after, tt.unknown)
+		c.OwnCreate = tt.own
+		if got := keys(c); got != tt.want {
+			t.Errorf("%s: %s, want %s", tt.name, got, tt.want)
+		}
+	}
+	if !meet(t, policy, member("aws_member", object{"user": "u", "groups": []any{"a", "b"}}, nil), member("aws_member", object{"user": "u", "groups": []any{"c", "b"}}, nil)) {
+		t.Error("two memberships of one user in one group do not meet")
+	}
+	if meet(t, policy, member("aws_member", object{"user": "u", "groups": []any{"a"}}, nil), member("aws_member", object{"user": "u", "groups": []any{"b"}}, nil)) {
+		t.Error("memberships in two groups wait for each other")
+	}
+	// What cannot be told is no smaller claim.
+	for _, tt := range []struct {
+		name, want string
+		c          Change
+		unfit      []string
+	}{
+		{"an element that is not known", "groups is not known", member("aws_member", object{"user": "u", "groups": []any{"a", nil}}, object{"groups": []any{false, true}}), nil},
+		{"a list that is not known", "groups is not known", member("aws_member", object{"user": "u"}, object{"groups": true}), nil},
+		{"an element that is no value", "groups " + whyNotOne, member("aws_member", object{"user": "u", "groups": []any{object{"x": "y"}}}, nil), []string{"groups"}},
+		{"two lists", "groups " + whyLists, member("aws_two_lists", object{"users": []any{"u"}, "groups": []any{"a"}}, nil), []string{"groups"}},
+		{"a list in a natural key", "groups " + whyNotOne, member("aws_named_by_list", object{"user": "u", "groups": []any{"a"}}, nil), []string{"groups"}},
+	} {
+		tt.c.OwnCreate = notOwn
+		claims, why := policy.Keys(tt.c)
+		if claims != nil || !strings.HasPrefix(why, tt.c.Address+": "+tt.want) {
+			t.Errorf("%s: %d claims, %q, want %q", tt.name, len(claims), why, tt.want)
+		}
+		if got := policy.Unfit(tt.c); !slices.Equal(got, tt.unfit) {
+			t.Errorf("%s: unfit %q, want %q", tt.name, got, tt.unfit)
+		}
+	}
+	secret := member("aws_member", object{"user": "u", "groups": []any{"hidden"}}, nil)
+	secret.AfterSensitive = object{"groups": []any{true}}
+	if claims, why := policy.Keys(secret); claims != nil || !strings.Contains(why, whySensitive) || strings.Contains(why, "hidden") {
+		t.Errorf("a sensitive element: %d claims, %q", len(claims), why)
 	}
 }

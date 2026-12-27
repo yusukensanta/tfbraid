@@ -505,16 +505,19 @@ refuse it. Do it when `tfbraid status` lists nothing for the workspace, after
 
 The history of the workspace is lost with it: rollback, `show`, and the rates.
 
+Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that an
+older version reserved is met by what this version plans, but it lacks the claims
+that are new. So a conflict that only this version knows, such as that of the
+record `www` with a `www.example.com` that is being applied, is found once the
+older transaction has ended. The same goes for a security group without `vpc_id`
+beside one of its name in a VPC, and for an `aws_lambda_permission` that names its
+function by the name beside a function URL that names it by the ARN. If such changes
+are in flight, land them before you upgrade.
+
 Upgrading from v0.3.2 or older, if you use the AWS provider: **before you
 upgrade, end what is in flight**: land or recover every transaction that
-`tfbraid status` shows. The objects of five resource types have other keys now:
-`aws_rds_cluster_instance`, `aws_kms_external_key`, `aws_kms_replica_key`,
-`aws_kms_replica_external_key`, and `aws_alb_listener_rule`. A transaction that
-an older version reserved and that still holds has the old keys. A change that
-this version plans for the same object is found to conflict with it under the
-same address, and **not under another address**, where the older version would
-have found it. For the same reason, jobs that share a coordinator should all
-have one version. What an older version reserved also lacks the claims that are
+`tfbraid status` shows. Jobs that share a coordinator should all have one
+version. What an older version reserved also lacks the claims that are
 new in this version, such as that of a queue policy on its queue, and is
 protected as it was before. In strict mode it does not meet this version at all
 where a type has gained a rule, such as two policies of one queue: this version
@@ -720,7 +723,7 @@ where the ARN has the name, and both forms then claim one object:
 ```
 
 The built-in rules do that for Lambda functions, KMS keys, ECS clusters, secrets,
-and DB instances. If you have a rule of your own for one of these types, it
+DB instances, and S3 buckets. If you have a rule of your own for one of these types, it
 replaces the built-in one as a whole: add the line, which
 [policy-aws.md](policy-aws.md#one-object-two-forms) has.
 
@@ -730,12 +733,36 @@ The same goes for `same_as`. If you have a rule of your own for
 your type has keys of its own. A rule of yours whose `same_as` names one of these
 types makes a chain, and every change of its type takes the whole state until it
 names the type that the built-in rule names, `aws_rds_cluster`,
-`aws_db_instance`, or `aws_opensearch_domain`.
+`aws_db_instance`, or `aws_opensearch_domain`. After v0.4.1 the same holds for the
+cluster snapshots, subnet groups, and parameter groups of DocumentDB and Neptune,
+which are those of RDS.
+
+A rule of your own also has to repeat what else the built-in rule of its type says:
+`lower_case` for the types in
+[policy-aws.md](policy-aws.md#upper-and-lower-case), `dns_name` for
+`aws_route53_record`, `default_parts` for `aws_security_group`, and `unset: none`
+for the arguments in
+[policy-aws.md](policy-aws.md#arguments-that-are-left-out). Without them the type is
+treated as v0.4.1 treated it.
+
+Some fields came after the first version of the format. The file still says
+`version: 1`, and a tfbraid that does not know a field ends every plan and apply
+with an error that names it and the line. So **update every job before you merge a
+file that has one**:
+
+| Needs | What | For |
+|---|---|---|
+| a version after v0.4.1 | `unset: none` in an entry of `touches` | an argument that names nothing when a new resource leaves it out |
+| a version after v0.4.1 | `lower_case: true` | a type whose names are the same in upper and lower case |
+| a version after v0.4.1 | `dns_name` | an attribute with a DNS name, which can be written with and without its zone |
+| a version after v0.4.1 | `arn_name: "arn:*:s3:::{name}"` | an ARN without region, account, and kind |
+| a version after v0.4.1 | `default_parts` | a part of `natural_key` that stands for a default when it is left out |
+| a version after v0.4.1 | the step `*` in an `attribute`, as in `vpc.*.vpc_id` | the attribute of each block of a list |
 
 The claims show in the footprint of the JSON report as keys that begin with
 `real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,
-and the ID or name. The type is the one that `same_as` names, if the rule of
-the resource has it. Such a key holds an ID or a name as the plan has it. A
+and the ID or name. If the rule of the resource has `same_as`, there is one key
+with the type that it names, and one with the type itself. Such a key holds an ID or a name as the plan has it. A
 value that the plan marks sensitive is never put into one.
 
 For some types the ID is itself a secret value: the ID of a `random_string` is

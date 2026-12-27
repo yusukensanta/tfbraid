@@ -256,7 +256,8 @@ func involves(s applied, typ string) bool {
 	return s.Input.Final != nil && slices.ContainsFunc(s.Calls, func(c call) bool { return c.Type == typ })
 }
 
-// part is one statement of a rule about keys, and the rule without it.
+// part is one statement of a rule about keys, and the rule without it. How a name
+// can be written (lower_case, dns_name) is none: the cases write each in one way.
 type part struct {
 	name    string
 	without verify.Rule
@@ -276,7 +277,7 @@ func partsOf(rule verify.Rule) []part {
 	}
 	if len(rule.NaturalKey) > 0 {
 		less := rule
-		less.NaturalKey = nil
+		less.NaturalKey, less.DefaultParts = nil, nil
 		out = append(out, part{"natural_key", less})
 	}
 	for i, t := range rule.Touches {
@@ -317,6 +318,17 @@ func ruleText(rule verify.Rule) []byte {
 	if len(rule.NaturalKey) > 0 {
 		fmt.Fprintf(&b, "    natural_key: [%s]\n", strings.Join(rule.NaturalKey, ", "))
 	}
+	if len(rule.DefaultParts) > 0 {
+		fmt.Fprintf(&b, "    default_parts: [%s]\n", strings.Join(rule.DefaultParts, ", "))
+	}
+	if rule.LowerCase {
+		b.WriteString("    lower_case: true\n")
+	}
+	// The field needs an entry that has the attribute, which can be the part that
+	// is taken out.
+	if slices.ContainsFunc(rule.Touches, func(t verify.Touch) bool { return len(t.Attributes) > 1 && slices.Contains(t.Attributes, rule.DNSName) }) {
+		fmt.Fprintf(&b, "    dns_name: %s\n", rule.DNSName)
+	}
 	for i, t := range rule.Touches {
 		if i == 0 {
 			b.WriteString("    touches:\n")
@@ -324,6 +336,9 @@ func ruleText(rule verify.Rule) []byte {
 		field := "attribute: " + t.Attributes[0]
 		if len(t.Attributes) > 1 {
 			field = "attributes: [" + strings.Join(t.Attributes, ", ") + "]"
+		}
+		if t.UnsetNone {
+			field += ", unset: none"
 		}
 		fmt.Fprintf(&b, "      - { %s, as: %s, mode: %s }\n", field, t.As, t.Mode)
 	}

@@ -1370,7 +1370,8 @@ A `real:` key is `real:<scope>/<type>/<ID>`, and two such keys match only when
 they are equal: an ID has no structure that tfbraid knows of. So two
 transactions must write one object the same way, each from its own plan alone,
 and a key is made of nothing that only one of them could know. The scope is
-the type name of the provider, `aws` for `registry.terraform.io/hashicorp/aws`
+the type name of the provider (and for `google-beta` that of `google` as well,
+13.5), `aws` for `registry.terraform.io/hashicorp/aws`
 and for `registry.opentofu.org/hashicorp/aws` alike. It is not yet the account
 and region of 13.5: a plan does not tell those reliably, and a key with them
 in one plan and without them in another would be two keys for one object. The
@@ -2301,16 +2302,39 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `type` | The resource type. There is one rule per type |
 | `same_as` | Another type whose objects the objects of this type are: `aws_alb` is `aws_lb` under an older name. The keys of such an object are made under the type that the field names (13.5) |
 | `arn_name` | Where the ARN of an object of the type has the name that others can refer to it by, as in `"arn:*:ecs:*:*:cluster/{name}"`. A value that names such an object is then claimed under the name as well, whichever form it has ("One object, two forms", below) |
-| `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2) |
+| `lower_case` | `true` for a type whose names are one in upper and lower case, such as the identifier of a database. A value that names such an object is then claimed in lower case as well ("One name in several writings", below) |
+| `dns_name` | The attribute that holds a DNS name in a zone, which can be written with and without the name of the zone. It must be one of several attributes in an entry of `touches` or in `natural_key` |
+| `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. One of them can hold a list: each element then names a domain with the others. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2). `unset: none`, beside `attribute` only, says that an argument which the configuration of a new object leaves out names nothing ("An argument that is left out", below) |
 | `natural_key` | The attributes that name an object before it exists. Two creates with equal values for all of them collide |
+| `default_parts` | The attributes of `natural_key` that stand for an object which exists when the configuration leaves them out, such as the default VPC for `vpc_id` of a security group. At least one attribute of the key must be left. Two creates then collide also where one of them, or both, leave such a part out (13.5) |
 | `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
 | `one_way` | Attributes whose update cannot be undone. An update that changes one of them, or may change one, is irreversible |
 | `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
 | `import_id` | The ID by which the engine imports an object of the type, as a template: `{path}` stands for the value of the attribute at that path, and everything else is taken as written, as in `"{name}"` or `"{bucket}/{key}"`. `recover` imports by it (13.7). Without the field an object is imported by the ID that the apply reported for it |
 | `import_check` | Attributes that an object must have as planned before `recover` takes it for the one that a creation without a recorded end was to make (13.7). It is for a type whose names are shared with objects of another kind, such as the `engine` of a database cluster. Each is a text that the object itself has, not one inside another attribute. The field needs `natural_key` and `import_id` beside it |
 
+**An argument that is left out.** For many arguments the provider reads back
+what the cloud made of them. The plan of a creation that leaves such an
+argument out shows its value as not known, which is what it shows for a parent
+that a default stands for, too, and the change takes the whole state (13.5).
+For some of them nothing stands for it: a network ACL without `subnet_ids` is
+the ACL of no subnet. That is a statement about the provider and the API, and a
+plan cannot make it. So `unset: none` makes it for one attribute of one type.
+It counts only for a write that creates an object, a replacement included, and
+only where the configuration does not have the argument, or sets it to nothing
+(13.5, "An argument that is set to nothing"). A value that is not known
+although the argument is there takes the whole state as before, and so does an
+update. What a replaced object had is claimed from its values before the
+change. The field is wrong where a default takes the place, such as the default
+VPC for `vpc_id` of a security group: the claim that it leaves out would be
+missed.
+
 An attribute path is names joined by dots, with a number for an element of a
-list: `vpc_id`, `vpc_config.0.vpc_id`. A path must fit the planned object of
+list: `vpc_id`, `vpc_config.0.vpc_id`. In an `attribute` of `touches`, one step can
+be `*`, for each element of a list or set of blocks: `vpc.*.vpc_id` names what the
+`vpc_id` of every `vpc` block names, as a list of IDs would. A list of blocks that is
+not known, one ID in it that is not known, and one that is sensitive decide for the
+whole entry as in a list of IDs (13.5). A path must fit the planned object of
 the type. If the object has no attribute of that name, or has an object where
 the path ends, the write gets no keys and the change takes the whole state
 (13.5): a mistyped path must not pass for a parent that is not set. The plan
@@ -2351,10 +2375,13 @@ does not meet a change under the other. With it the kind has one name:
 - Every key that would be made under the type is made under the type that
   `same_as` names. That holds for the object itself by `id` and `arn`, for
   its natural key, and for an entry of `touches` in any rule that names the
-  type with `as`. So it does not matter which of the two names a rule uses,
-  and nothing is claimed under the other name.
+  type with `as`. So it does not matter which of the two names a rule uses.
+- The same key is made under the name of the type itself as well, in the same
+  mode. Nothing waits because of it: whatever has that key has the first one,
+  too. It is for transactions that were reserved while the type did not have
+  the field (below).
 - The natural keys of the two types meet only if both rules list the same
-  paths, because the paths are part of the key. A test holds the built-in
+  paths, because the paths are part of the key, and the same `default_parts`. A test holds the built-in
   rules to that.
 - The type that the field names has no `same_as` itself, and a type does not
   name itself. One file with such a chain is refused. A rule of the
@@ -2371,18 +2398,14 @@ does not meet a change under the other. With it the kind has one name:
 Like `import_id`, the field is optional and leaves the version at 1: an older
 tfbraid refuses a file that has it. A file without it means what it meant.
 
-A type that gets the field later has its keys under another name from then on.
-A transaction that was reserved before does not meet the new keys. The address
-still protects the object, and so do `id` and `arn` where the other
-transaction is of an older version, too. What is not found is a conflict of two
-addresses, one of them reserved before the upgrade: by the object, by its name,
-and in strict mode by the type as a whole (`/*`), and the same for what belongs
-to the object. This is accepted for the time of an upgrade, and for the five
-types that got the field after v0.3.3: `aws_docdb_cluster`,
-`aws_neptune_cluster`, `aws_docdb_cluster_instance`,
-`aws_neptune_cluster_instance`, and `aws_elasticsearch_domain`. So before the
-upgrade every open transaction ends that holds one of them or something that
-belongs to one.
+A type that gets the field later has its keys under another name from then on,
+and under its own name as before. So a transaction that was reserved before
+meets the new keys by the object, by its name, and by what belongs to it, and
+two versions of tfbraid can share a coordinator while a type gets the field.
+(Versions up to 0.4.1 made the first key alone. What one of them holds is met
+by it.) One claim is not met: that on the type as a whole (`/*`), which strict
+mode reserves for a type without a rule. It stands for what no rule says of the
+type, and a type that gets the field has a rule from then on.
 
 **One object, two forms.** Some APIs take the name of an object or its ARN: a
 Lambda function, a KMS key, an ECS cluster, a secret. Two changes that name one
@@ -2392,8 +2415,9 @@ rules of the types that refer to it.
 - *The pattern* has a fixed form: `arn:*:<service>:*:*:<kind>/{name}`, with a
   colon or a slash behind the kind, and at the end, in brackets, one part that a
   value can have behind the name: `[:*]` for the version or alias of a function,
-  `[-??????]` for the six characters at the end of the ARN of a secret. Anything
-  else is refused when the policy is read. It is no regular expression, and
+  `[-??????]` for the six characters at the end of the ARN of a secret. A second
+  form, `arn:*:<service>:::{name}`, is for an ARN without region, account, and kind,
+  such as that of a bucket. Anything else is refused when the policy is read. It is no regular expression, and
   reading a value takes time in proportion to its length.
 - *Keys are only added.* Every key that is made without the field is made with
   it, in the same mode. A value of which there is only one form has no further
@@ -2418,8 +2442,12 @@ rules of the types that refer to it.
   which fields are missing, does not tell which object it names, and the change
   takes the whole state. So does an ARN of the same service and another kind,
   such as a layer of Lambda: Lambda takes an ARN without the kind as well, and
-  then nothing tells the two apart. Only an ARN of another service, and one of
-  another kind with a slash, such as a runtime, keeps the one key that it had.
+  then nothing tells the two apart. So does the alias of a KMS key, as
+  `alias/...` or as an ARN: it stands for a key and does not say which, and a
+  change of the key would not meet it. Of the second form, so does each ARN of the
+  service with a region, an account, or a slash, and so does each other form of an
+  access point of S3: they lead to a bucket and do not say to which. Only an ARN of another service, and one
+  of another kind with a slash, such as a runtime, keeps the one key that it had.
 - *One entry joins four such values at most*, counted are those that can have a
   part behind the name. Each has two forms or more, and a key is made of every
   combination. A policy that asks for more is refused when it is read, also
@@ -2439,6 +2467,39 @@ A transaction that an older version reserved keeps its keys. A new claim by ARN
 meets an old one by the name; an old one by ARN does not meet a new one by the
 name, as before, until that transaction has ended. A rule of the repository for
 a type with the field replaces it as a whole and has to say it again.
+
+**One name in several writings.** Some values name one object although they
+differ. Two fields say so, and both only add keys: the value is claimed as it stands,
+as before.
+- *`lower_case`* stands in the rule of the type that is referred to, like
+  `arn_name`, and not beside `same_as`. Each value that names an object of the
+  type is claimed in lower case as well, in the same mode: the `id` and `arn`, a
+  parent, a part of a place, a name that is read from an ARN, and the natural key
+  of the type. Two objects of such a type cannot differ in case alone, so nothing
+  waits for no reason. A value that is in lower case has no further key.
+- *`dns_name`* stands in the rule that has the attribute. The name is claimed in
+  one form as well: in lower case, and without a dot at the end. And a record
+  `www.example.com` can be called `www`, which depends on the name of the zone, and
+  a plan has the ID of the zone only. So a name is also claimed by everything that
+  it can be called: `www.example`, `www`, and the empty name, which stands for the
+  zone itself. These claims are in mode `c` where the entry is `w`. So a whole name
+  meets a record that is written short, and two whole names that begin alike do
+  not meet. (If a rule claims the same place in another mode than `w`, they
+  keep the mode of the entry, as for a name in an ARN.) A name of more than 255
+  bytes or 127 parts is not one of DNS, and the change takes the whole state.
+
+  What it costs: two records that are both written short and of which one begins
+  with the other, such as `a` and `a.b`, wait for each other, because `b` could be
+  the zone. And a record with the empty name waits for every record of its type in
+  the zone. A name with n parts has n keys more than before, or n + 1 if it is
+  not in the one form already.
+
+A transaction that v0.4.1 reserved has the values as they stood. A new claim
+meets it where the value stands in one of the forms that the new claim has: a new
+`MyDB` meets an old `mydb`, and a new `www.example.com` an old `www`. The other way
+round it does not, as before, until that transaction has ended. The same holds for
+`default_parts`: a security group in a named VPC that v0.4.1 reserved has the whole
+key alone, and a new group of its name without `vpc_id` does not meet it.
 
 How an entry becomes a key is in 13.5. Two things follow from it for whoever
 writes rules. `attributes` with one path means the same as `attribute`. And
@@ -2466,7 +2527,8 @@ ships, and [policy-aws.md](policy-aws.md) gives the reasons by type:
   attachment joins. A reference is not a parent and gets no entry, and no rule
   uses mode `r`: references come from the configuration (13.1).
 - An attribute that the provider fills in when the configuration leaves it out
-  gets no entry. Its value is unknown in a plan although no transaction creates
+  gets no entry, unless nothing stands for it then (`unset: none`). Its value is
+  unknown in a plan although no transaction creates
   the parent, so nothing could be claimed for it but everything. The exceptions
   are few and named in policy-aws.md: where a call of the resource changes the
   parent, a change that nobody finds weighs more than a creation that runs
@@ -2494,7 +2556,10 @@ that the repository does not name keep the built-in rule.
 The file is read strictly. An unknown field, a field written twice, a second
 rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
 and a `version` other than 1 are errors that name the line and the rule, and
-the command stops. So are a `same_as` that names the type of its own rule or
+the command stops. So is an `unset` with another word than `none`, or beside
+`attributes`; a `lower_case` beside `same_as`; and a `dns_name` that is no part of an
+entry, or is one by itself; and `default_parts` with an attribute that is not in
+`natural_key`, or with all of them. So are a `same_as` that names the type of its own rule or
 a type that has `same_as` in the same file, an `arn_name` that has not the form
 above or stands beside `same_as`, an `import_check` without `natural_key` and
 `import_id`, and an `import_id` that cannot be read as a template:
@@ -2504,7 +2569,10 @@ or closes nothing, a dollar sign before a brace, as the configuration
 language writes an expression, and a control character. Skipping a mistyped line, or falling back to the built-in
 policy, would drop a check that the repository relies on without anyone
 noticing. A change of the format that an older tfbraid would misread gets a new
-version number, so that it refuses the file instead.
+version number, so that it refuses the file instead. A new field does not need
+one, because every version refuses a field that it does not know. A test reads what
+came after v0.4.1 with the reader of that version and expects its error, and
+[usage.md](usage.md#rules-for-resource-types) says which version a field needs.
 
 ### 13.5 Dry-run verification
 
@@ -2546,8 +2614,8 @@ command.
 | Key for | Made from | ID part | Mode |
 |---|---|---|---|
 | the object itself | the attributes `id` and `arn`, one key each | the value, under the type of the resource | `w` |
-| a parent: an entry of `touches` with `attribute` | the value at the path; for a list or set, each element | the value, under the type `as` | of the entry |
-| a domain: an entry of `touches` with `attributes` | the values at the paths | `name=value` for each path, joined by commas in the order of the rule, under the type `as` | of the entry |
+| a parent: an entry of `touches` with `attribute` | the value at the path; for a list or set, each element; for a path with `*`, that of each block | the value, under the type `as` | of the entry |
+| a domain: an entry of `touches` with `attributes` | the values at the paths; if one of them is a list or set, each element of it with the others | `name=value` for each path, joined by commas in the order of the rule, under the type `as` | of the entry |
 | the natural key | the values at the paths of `natural_key` | the same form, under the type of the resource | `w` |
 
 Where a value names an object of a type with an `arn_name`, more keys of the
@@ -2559,9 +2627,9 @@ here; what a plan reads is layer 2.
 
 Wherever the table says "under the type", the type is first looked up in the
 policy: if its rule has `same_as`, the key is made under the type that the
-field names (13.4). Both transactions read the policy of the base branch, so
-both give one kind of object the same name, whichever of its types their
-resources have. A type whose `same_as` leads to a type that has one itself
+field names (13.4), and once more under the type itself. Both transactions read
+the policy of the base branch, so both give one kind of object the same name,
+whichever of its types their resources have. A type whose `same_as` leads to a type that has one itself
 has no such name, and a write that needs a key under it takes the whole
 state.
 
@@ -2573,7 +2641,8 @@ state.
 - A value that is null or empty names nothing and is no reason to take the
   whole state: a parent that is not set does not exist for this resource. A
   domain or natural key with such a part does not apply to the object, and
-  there is no key, whatever its other parts are. Null and empty count alike,
+  there is no key, whatever its other parts are. An empty list is such a part.
+  Null and empty count alike,
   because what one plan has as null another has as an empty string. Numbers
   and booleans are written as text, a number without an exponent.
 - In the `name=value` form the characters `%`, `,`, `=`, `/`, and control
@@ -2661,7 +2730,8 @@ There is one note for a rule and attribute, however many resources of the
 type the change writes. "Does not fit" is: the object has no attribute of
 that name, the path goes on where the object has a value or ends where it
 has an object, and a value that is neither one value nor a list of values,
-or not one value where several attributes name a domain together. A plan
+a second list where several attributes name a domain together, and a list in a
+natural key, which names one object. A plan
 that is exclusive for a reason of its own, such as a moved resource, is not
 looked at for this, and gets the note once that reason is gone.
 
@@ -2672,10 +2742,53 @@ for it: the write gets no key for its natural key and stays as narrow as it
 was. For a parent this does not hold, because what a provider fills in there
 can be an object that exists, such as the default network.
 
-This lets one thing through. In a natural key of several parts, the part that
+**An argument that is set to nothing.** Shared modules write
+`name = var.use_name_prefix ? null : var.name`. The argument is there, and the
+provider makes the name up all the same. A plan does not say what the expression
+came to. That the name is made up rests on two things instead:
+- *An engine plans a value that is known and not null as it is.* So where the
+  value of the expression is certain to be known, and the planned value is not,
+  the expression came to null, or to something empty that the provider takes for
+  it. (An engine lets providers on the older SDK depart from this. One that
+  declares an argument unknown although it has a value would be misread here. For
+  a name the consequence is bounded as below.)
+- *The part is certain to be a name.* The planned object has an attribute of the
+  name with `_prefix` behind it, whether or not it is set, and the rule touches no
+  object by the part alone. A parent that a default can stand for is not a name
+  and is never taken for one in this way.
+
+What is certain to be known is a list of what is allowed, and anything else is
+unknown: constants, templates, operators, conditions, and the functions in the
+list `known` of the code, over
+- locals, `path`, `count.index`, `each.key`, and the name of the workspace;
+- `each.value`, if the `for_each` of the resource or of the module call is
+  certain;
+- variables: those of the root module, and in a module what each call on the way
+  gives them, or their default, with the defaults of `optional()`;
+- an output of a module that the reference names;
+- a loop, if what it goes over, its condition, and its result are certain;
+- an attribute of a resource whose instances the plan has and leaves as they are.
+
+So these are unknown: a data source, a resource that the plan changes or does not
+show, an ephemeral value, a variable or an output that is declared sensitive or
+ephemeral, a splat, an index that is computed, a module as a whole, and
+the functions `timestamp`, `uuid`, `bcrypt`, those that read a file or a template,
+and those of a provider. An import counts as no creation. In all of these cases the
+change takes the whole state. The same answer serves `unset: none` (13.4), for a
+creation and for a replacement.
+
+**A part that stands for a default.** In a natural key of several parts, a part that
 is not set can be a default and not a made-up name: a security group without
-`vpc_id` goes to the default network, and two creates of one group name there
-get no key. The plan cannot tell the two kinds of part apart. What follows is
+`vpc_id` goes to the default network. A plan does not tell the two kinds apart, so
+the rule does, with `default_parts` (13.4). A creation without such a part cannot
+say the whole key. So the other parts are a key of their own, `name=web`, which
+every write of the type claims: in mode `w` where the part is left out or set to
+nothing, and in mode `c` where it is known. So two groups of one name in the default
+network meet, and so do one that leaves the network out and one that names it, which
+may be the default one. Two that name their networks have the whole key for that,
+and do not wait for each other because of the shared one.
+
+Without the field, a part that is left out gives no key at all. What follows is
 bounded: a natural key is what the cloud itself keeps unique, so the second
 create is refused there, and that transaction ends PARTIAL with nothing
 overwritten. The other choice, the whole state for every create that leaves a
@@ -2763,9 +2876,75 @@ what AWS does with it, and it shows the calls of these configurations only.
 
 **Provider scope.** The design is account, project, or subscription plus
 region, and the provider configuration address if those are unknown. Built is
-the type name of the provider alone (13.2). Its limit: one object that two
-providers manage, such as `google` and `google-beta`, or `aws` and `awscc`,
-gets two keys, and a conflict between them is not found.
+the type name of the provider alone (13.2). One object can be managed through two
+providers. So a write through `google-beta` makes each of its keys twice, in one
+mode: under its own scope and under `google`, whose types and IDs it shares. A
+claim that an older version made under either scope is met as well. The same is
+done for `awscc` and `aws`, for a type that is named like one of `aws` only:
+its own types have other names and often other IDs, so a rule of the repository
+has to say `same_as: aws_...` first. Which providers belong together is a list in
+the code. Not found: a conflict between two providers that are not in it, and
+one between `awscc` and `aws` without such a rule or where the two IDs differ.
+
+**What the rules do not say.** These stay as they are. The first group only blocks
+more than is needed:
+- *A part of a domain that can be left out*, such as the port of a target or the
+  `set_identifier` of a record. It is in no key, so two records that differ in it
+  alone wait for each other.
+- *A rule that the objects of its type do not fit* takes the whole state, and the
+  plan says which one it is (above). To pass over it would lose a parent.
+- *Where a name is unique* (below).
+
+In the second group a conflict is not found:
+- *Ranges.* Two subnets whose address blocks overlap have two keys. The cloud
+  refuses the second, and that transaction ends PARTIAL.
+- *A constant.* A rule cannot name one. Where the provider makes something with a
+  fixed name, a rule can claim it from the other side, as `aws_lambda_permission`
+  claims the URL of its function (policy-aws.md).
+- *A value that leads to an object by a third way.* What is known to do so, such
+  as an access point of S3, takes the whole state (13.4, "One object, two forms").
+- *What the cloud allows once for several values together*, where a rule would need
+  an entry that the format cannot say: two private zones of one name in one VPC (a
+  value with each block of a list), two gateway endpoints of one service on one
+  route table (a list that can be left out, with another value), and a CNAME beside
+  a record of another type with the same name (which depends on the type). The
+  cloud refuses the second, that transaction ends PARTIAL, and nothing is
+  overwritten.
+
+**What takes the whole state since a rule names it.** An entry that came after
+v0.4.1 makes a write wait that ran beside others before, where its value is
+unknown and nothing says that this is without meaning, as with a data source
+that is read during the apply, or in an update that does not know the value.
+Every built-in type was compared with v0.4.1 for that, with each of its
+attributes known, null, empty, left out, and unknown. These differ:
+`route_table_ids` of `aws_vpc_endpoint`, `replication_group_id` of
+`aws_elasticache_cluster`, the `vpc_id` in the blocks of `aws_route53_zone`;
+the name, and the cluster of a snapshot, of the types of DocumentDB and Neptune
+that had no rule; and the name of a security group whose `vpc_id` is null or
+empty in the plan, which no provider was seen to plan. So does a value that is
+refused now: the alias of a KMS key, an access point in the place of a bucket,
+and a record name that is too long for DNS.
+
+**How many keys there are.** A write has two for its object, one for each value that
+its rule names, and more where one value has several forms: twice as many for a type
+with `same_as` or for `google-beta`, one more for a name with upper case, and one
+for each part of a DNS name. Each list in a rule makes one for each element. So the
+number is bounded by what the plan has, and by about 130 for one DNS name on each side of a change, or twice that
+where the key has two names. Measured in
+December 2026 with 2,000 writes of one kind in one transaction: records with names
+of five parts have 7.0 claims each (3.0 with v0.4.1) and 2.2 MB in the registry (0.6
+MB); target groups under `aws_alb_target_group` 5.0 (3.0) and 1.3 MB (0.7 MB); zones
+with ten VPCs 12.0 (2.0) and 2.2 MB (0.3 MB). To reserve one of them with SQLite took
+0.1 to 0.2 seconds (0.05 to 0.07).
+
+**Where a name is unique** is in no key: a natural key is compared as if every
+name were unique everywhere. That only blocks more, where one state has the same
+name in two regions or accounts. It stays so. The plan does not tell the account.
+Some providers have the region in each resource, but for many types the name is
+the `id` as well, which is claimed without a region: a key with the region would
+keep apart the creations of two such objects and no later change of them. Taking
+the region into the `id` too would lose what belongs to the object, whose own
+plan names it by the name alone.
 
 **Layer 2, observe reads (optional).** An HTTPS proxy with a per-run CA records
 calls during plan. It widens R with objects read by data sources and refresh.

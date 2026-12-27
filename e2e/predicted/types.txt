@@ -59,25 +59,18 @@ attempt aws_vpn_gateway_route_propagation: moto refuses the call (EnableVgwRoute
 exclusive aws_default_vpc: its create adopts a VPC that the plan cannot name
 exclusive aws_default_subnet: its create adopts a subnet that the plan cannot name
 exclusive aws_default_security_group: its create adopts a group that the plan cannot name
-exclusive aws_internet_gateway: the case creates one without a VPC, for the type that attaches it
-exclusive aws_vpn_gateway: as for aws_internet_gateway
 
 # ---- Writes that no rule predicts ------------------------------------------
 # docs/policy-aws.md, "What is left out", has these for users.
 unpredicted aws_security_group CreateSecurityGroup aws_vpc: DESIGN.md 13.4 gives a group the object only; the provider fills vpc_id in
-unpredicted aws_vpc_endpoint CreateVpcEndpoint aws_route_table: the provider fills route_table_ids in, so an entry would make every creation of an interface endpoint take the whole state
 unpredicted aws_vpc_endpoint CreateVpcEndpoint aws_subnet: what lives in a subnet refers to it, and the reference is found in the configuration (docs/policy-aws.md)
 unpredicted aws_lb CreateLoadBalancer aws_subnet: as for aws_vpc_endpoint
 unpredicted aws_alb CreateLoadBalancer aws_subnet: as for aws_vpc_endpoint
-unpredicted aws_elasticache_cluster CreateCacheCluster aws_elasticache_replication_group: the provider fills replication_group_id in, so an entry would make every other creation take the whole state
 unpredicted aws_sns_topic_subscription Subscribe aws_sns_topic_subscription: the endpoint can be an email address, a phone number, or a URL with a token, and keys are published
-unpredicted aws_route53_zone CreateHostedZone aws_vpc: the VPC is in a list of blocks, and a path cannot name every block of a list
-unpredicted aws_iam_user_group_membership AddUserToGroup aws_iam_user_group_membership: a pair of one value and each element of a list; the format has none
-unpredicted aws_iam_user_group_membership RemoveUserFromGroup aws_iam_user_group_membership: as for AddUserToGroup
 unpredicted aws_iam_role_policy_attachments_exclusive DetachRolePolicy aws_iam_policy: it detaches policies that are not in the configuration, which only AWS knows; the role is claimed as a whole
 unpredicted aws_iam_user_policy_attachments_exclusive DetachUserPolicy aws_iam_policy: as for roles
 unpredicted aws_iam_group_policy_attachments_exclusive DetachGroupPolicy aws_iam_policy: as for roles
-unpredicted aws_lambda_function_url AddPermission aws_lambda_permission: with the authorization type NONE the provider adds two statements with fixed names; a rule cannot name a constant
+unpredicted aws_lambda_function_url AddPermission aws_lambda_permission: with the authorization type NONE the provider adds two statements with fixed names; a rule cannot name a constant, so every permission claims the URL of its function instead
 unpredicted aws_main_route_table_association ReplaceRouteTableAssociation aws_route_table: a destroy gives the VPC the table back that it had, which a plan of the create does not know; the VPC is claimed as a whole
 unpredicted aws_network_acl_association ReplaceNetworkAclAssociation aws_network_acl: a destroy gives the subnet back to the default ACL of its VPC, which only AWS knows; the place of the subnet is claimed
 unpredicted aws_network_acl ReplaceNetworkAclAssociation aws_network_acl: as for aws_network_acl_association
@@ -86,6 +79,8 @@ unpredicted aws_network_acl ReplaceNetworkAclAssociation aws_network_acl: as for
 unseen aws_fsx_openzfs_volume parent_volume_id=aws_fsx_openzfs_volume:w: c would do; under the type of its own rule an entry is always w (docs/policy-aws.md)
 unseen aws_kms_key arn_name: a key claims its ID and its ARN itself, so what belongs to it meets it by either; the name is for two that belong to one key
 unseen aws_lambda_function arn_name: as for aws_kms_key, with the name of the function
+unseen aws_lambda_permission function_name=aws_lambda_function_url: it meets the statements that the URL adds, from the other side
+unseen aws_s3_bucket arn_name: what belongs to a bucket has its name in these cases; the field is for an object that names the bucket by an ARN, or an access point
 unseen aws_kms_replica_external_key same_as: moto cannot run the type to its end, and same_as shows when something belongs to the key
 unseen aws_s3_directory_bucket same_as: the provider sends no call that writes to moto
 unseen aws_s3_directory_bucket natural_key: the provider sends no call that writes to moto

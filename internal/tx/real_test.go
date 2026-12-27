@@ -303,10 +303,12 @@ rules:
 	if p := plans["create"]; has(p, "w", "*") || !slices.Equal(realKeys(p), []string{kind, "c real:terraform/load_balancer/s0"}) {
 		t.Errorf("a create of the second type: %+v", p.Footprint)
 	}
-	// The object is claimed under the one type, and under no other.
+	// The object is claimed under the one type, and once more under its own, for
+	// what was reserved before the type had the field.
+	own := "w real:terraform/terraform_data/" + f.id("balancer")
 	got := realKeys(plans["update"])
 	slices.Sort(got)
-	if want := []string{kind, "c real:terraform/load_balancer/b0", "c real:terraform/load_balancer/b1", "w " + balancer}; !slices.Equal(got, want) {
+	if want := []string{kind, "c real:terraform/load_balancer/b0", "c real:terraform/load_balancer/b1", "w " + balancer, own}; !slices.Equal(got, want) {
 		t.Errorf("an update of the second type: %q, want %q", got, want)
 	}
 	if got := realKeys(plans["listener"]); !slices.Equal(got, []string{kind, "c " + balancer}) {
