@@ -50,6 +50,12 @@ type Change struct {
 	// create can have it, and for an entry that says what an argument that is
 	// left out means (Touch.UnsetNone). Nil means that this cannot be told.
 	Generated func(attribute string) bool
+	// Filled reports the same of an argument that the configuration sets: it is
+	// certain to come to null, or to something empty that the provider takes for
+	// it. It does not tell a made-up name from a default that exists, so it counts
+	// only where that is certain, too (madeUp, leftOut). Nil means that this
+	// cannot be told.
+	Filled func(attribute string) bool
 }
 
 // maxID is the length up to which an ID is part of a key as it is. A longer
@@ -426,7 +432,22 @@ func (k *keys) parent(s side, rule Rule, t Touch) {
 // gives the argument no value, so that the plan does not know it only because the
 // provider will report one.
 func (k *keys) leftOut(attribute string) bool {
-	return k.change.Before == nil && k.change.Generated != nil && k.change.Generated(attribute)
+	return k.change.Before == nil && (k.change.Generated != nil && k.change.Generated(attribute) || k.change.Filled != nil && k.change.Filled(attribute))
+}
+
+// madeUp reports whether a part of a natural key that the plan does not know is a
+// name that the provider makes up, so that no other creation can ask for it.
+//
+// Where the configuration has the argument and it comes to nothing, the part must
+// be certain to be a name and not a parent that a default stands for: the object
+// has an attribute for the beginning of it, as name has name_prefix, and no entry of
+// the rule touches an object by it.
+func (k *keys) madeUp(s side, rule Rule, attribute string) bool {
+	if k.change.Generated != nil && k.change.Generated(attribute) {
+		return true
+	}
+	parent := slices.ContainsFunc(rule.Touches, func(t Touch) bool { return len(t.Attributes) == 1 && t.Attributes[0] == attribute })
+	return !parent && k.change.Filled != nil && s.look(attribute+"_prefix").state != isAbsent && k.change.Filled(attribute)
 }
 
 // unknown decides about a value that the plan does not know.
@@ -514,7 +535,7 @@ func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode f
 		case isUnknown:
 			// With a part that only this plan's own creates decide, nobody
 			// else can name the same domain yet.
-			if !natural || k.change.Generated == nil || !k.change.Generated(attribute) {
+			if !natural || !k.madeUp(s, rule, attribute) {
 				k.unknown(attribute)
 			}
 			unknown = true

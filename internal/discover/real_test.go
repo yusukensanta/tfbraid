@@ -573,3 +573,184 @@ resource "t" "r" {
 		}
 	}
 }
+
+// A name that the configuration sets to nothing, as `name = var.x ? null : ...`
+// does, is one that the provider makes up, and a creation needs no key for it.
+// That is certain only if everything that the expression reads is certain to be
+// known. Every other form takes the whole state, as before.
+func TestFootprintNameThatComesToNothing(t *testing.T) {
+	const child = `
+variable "name" { default = null }
+variable "known" { default = null }
+variable "changed" { default = null }
+variable "each" { default = null }
+variable "from_default" { default = null }
+variable "needed" {}
+variable "secret" {
+  default   = null
+  sensitive = true
+}
+variable "options" {
+  type    = object({ name = optional(string), prefix = optional(bool, true) })
+  default = {}
+}
+resource "t" "a" { name = var.name }
+resource "t" "b" { name = var.known }
+resource "t" "c" { name = var.changed }
+resource "t" "d" { name = var.each }
+resource "t" "e" { name = var.from_default }
+resource "t" "f" { name = var.options.prefix ? null : var.options.name }
+resource "t" "g" { name = var.secret }
+resource "t" "h" { name = var.needed }
+output "known" { value = var.name }
+output "changed" { value = var.changed }
+output "secret" {
+  value     = var.name
+  sensitive = true
+}
+`
+	const root = `
+variable "x" { default = true }
+variable "secret" {
+  default   = true
+  sensitive = true
+}
+variable "passing" {
+  default   = true
+  ephemeral = true
+}
+variable "list" { default = [] }
+locals {
+  none   = var.x ? null : "n"
+  deep   = local.none
+  late   = var.x ? null : uuid()
+  circle = local.circle
+}
+resource "t" "known" { input = "k" }
+resource "t" "source" { input = "s" }
+resource "t" "veiled" { input = "v" }
+resource "t" "null" { name = null }
+resource "t" "empty" { name = "" }
+resource "t" "cond" { name = var.x ? null : "n" }
+resource "t" "local" { name = local.deep }
+resource "t" "function" { name = var.x ? null : lower(format("%s-%s", "a", terraform.workspace)) }
+resource "t" "reads_known" { name = t.known.input == "k" ? null : "n" }
+resource "t" "each" {
+  for_each = { a = var.x ? null : "n" }
+  name     = each.value
+}
+resource "t" "each_key" {
+  for_each = { a = t.source.output }
+  name     = each.key == "a" ? null : "n"
+}
+resource "t" "counted" {
+  count = 1
+  name  = count.index == 0 ? null : "n"
+}
+resource "t" "output" { name = module.one.known }
+resource "t" "keyed_output" { name = module.m["k"].known }
+
+resource "t" "reads_changed" { name = t.source.input == "s" ? null : "n" }
+resource "t" "reads_missing" { name = t.gone.input == "s" ? null : "n" }
+resource "t" "gone" { input = "g" }
+resource "t" "reads_whole" { name = t.known == null ? null : "n" }
+resource "t" "reads_veiled" { name = t.veiled.input == "v" ? null : "n" }
+resource "t" "reads_data" { name = data.d.x.id }
+resource "t" "timestamp" { name = var.x ? null : timestamp() }
+resource "t" "uuid" { name = local.late }
+resource "t" "bcrypt" { name = var.x ? null : bcrypt("a") }
+resource "t" "template" { name = templatefile("${path.module}/t.tftpl", {}) }
+resource "t" "file" { name = var.x ? null : file("${path.module}/t.tftpl") }
+resource "t" "provider_function" { name = provider::p::f(1) }
+resource "t" "sensitive_function" { name = var.x ? null : sensitive("n") }
+resource "t" "secret_variable" { name = var.secret ? null : "n" }
+resource "t" "ephemeral_variable" { name = var.passing ? null : "n" }
+resource "t" "ephemeral_resource" { name = ephemeral.e.x.id }
+resource "t" "splat" { name = length(t.known[*].input) == 1 ? null : "n" }
+resource "t" "loop" { name = length([for v in var.list : v]) == 0 ? null : "n" }
+resource "t" "computed_index" { name = { a = null }[var.x ? "a" : "b"] }
+resource "t" "circle" { name = local.circle }
+resource "t" "undefined" { name = local.nowhere }
+resource "t" "each_changed" {
+  for_each = { a = t.source.output }
+  name     = each.value
+}
+resource "t" "changed_output" { name = module.m["k"].changed }
+resource "t" "secret_output" { name = module.one.secret }
+resource "t" "whole_module" { name = module.one == null ? null : "n" }
+resource "t" "no_output" { name = module.one.nowhere }
+data "d" "x" { arg = "a" }
+module "one" {
+  source = "./m"
+  needed = null
+}
+module "m" {
+  source   = "./m"
+  for_each = { k = t.source.output }
+  name     = var.x ? null : "n"
+  known    = t.known.input == "k" ? null : "n"
+  changed  = t.source.output
+  each     = each.value
+}
+`
+	cfg := config(t, "main.tf", root, "m/main.tf", child, "t.tftpl", "${timestamp()}",
+		".terraform/modules/modules.json", `{"Modules":[{"Key":"","Dir":"."},{"Key":"one","Dir":"m"},{"Key":"m","Dir":"m"}]}`)
+	policy, err := verify.Parse([]byte("version: 1\nrules:\n  - type: t\n    natural_key: [name]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	known := existing("t.known", "k-1", attrs{"input": "k"})
+	source := change("t.source", values(attrs{"id": "s-1", "input": "s"}), values(attrs{"id": "s-1", "input": "s2"}))
+	source.Change.AfterUnknown = attrs{"output": true}
+	hidden := existing("t.veiled", "v-1", attrs{"input": "v"})
+	hidden.Change.AfterSensitive = attrs{"input": true}
+	whole := func(rc *tfjson.ResourceChange) (bool, string) {
+		t.Helper()
+		if after, ok := rc.Change.After.(attrs); ok {
+			after["name_prefix"] = nil // the type has it
+		}
+		final := []*tfjson.ResourceChange{known, source, hidden, rc}
+		in := Input{Base: plan(), Head: plan(final), Final: plan(final), BaseConfig: cfg, HeadConfig: cfg, Policy: policy}
+		in.Delta.Targets = []string{"t.source", rc.Address}
+		slices.Sort(in.Delta.Targets)
+		res, err := Footprint(in)
+		if err != nil {
+			t.Fatalf("%s: %v", rc.Address, err)
+		}
+		return res.Claims[0].Key == footprint.All, res.Claims[0].Reason
+	}
+	for want, addresses := range map[bool][]string{
+		false: {
+			"t.null", "t.empty", "t.cond", "t.local", "t.function", "t.reads_known", `t.each["a"]`, `t.each_key["a"]`, "t.counted[0]", "t.output", "t.keyed_output",
+			`module.m["k"].t.a`, `module.m["k"].t.b`, `module.m["k"].t.e`, `module.m["k"].t.f`, "module.one.t.a", "module.one.t.h",
+		},
+		true: {
+			"t.reads_changed", "t.reads_missing", "t.reads_whole", "t.reads_veiled", "t.reads_data", "t.timestamp", "t.uuid", "t.bcrypt", "t.template", "t.file",
+			"t.provider_function", "t.sensitive_function", "t.secret_variable", "t.ephemeral_variable", "t.ephemeral_resource", "t.splat", "t.loop",
+			"t.computed_index", "t.circle", "t.undefined", `t.each_changed["a"]`, "t.changed_output", "t.secret_output", "t.whole_module", "t.no_output",
+			`module.m["k"].t.c`, `module.m["k"].t.d`, `module.m["k"].t.g`, `module.m["k"].t.h`,
+		},
+	} {
+		for _, address := range addresses {
+			if got, why := whole(create(address, nil, "name")); got != want {
+				t.Errorf("%s: the whole state: %t (%s), want %t", address, got, why, want)
+			}
+		}
+	}
+	// What makes no new object, or one that is there already.
+	update := change("t.cond", values(attrs{"id": "c-1", "name": "n"}), values(attrs{"id": "c-1"}))
+	update.Change.AfterUnknown = attrs{"name": true}
+	imported := create("t.cond", nil, "name")
+	imported.Change.Importing = &tfjson.Importing{ID: "c-1"}
+	for name, rc := range map[string]*tfjson.ResourceChange{"an update": update, "an import": imported} {
+		if got, _ := whole(rc); !got {
+			t.Errorf("%s: the name counts as made up", name)
+		}
+	}
+	replaced := change("t.cond", values(attrs{"id": "c-1", "name": "n"}), values(nil))
+	replaced.Change.Actions = tfjson.Actions{tfjson.ActionDelete, tfjson.ActionCreate}
+	replaced.Change.AfterUnknown = attrs{"id": true, "name": true}
+	if got, why := whole(replaced); got {
+		t.Errorf("a replacement: %s", why)
+	}
+}

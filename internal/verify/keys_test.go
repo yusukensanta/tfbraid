@@ -996,6 +996,9 @@ rules:
 		{"a replacement", Change{Type: "aws_gate", Before: object{"id": "g", "net_id": nil}, After: object{}, AfterUnknown: unknown, Generated: yes}, true, nil},
 		{"known", Change{Type: "aws_gate", After: object{"net_id": "n"}, AfterUnknown: object{"id": true}, Generated: no}, false, []string{"c real:aws/aws_net/n"}},
 		{"sensitive", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown, AfterSensitive: object{"net_id": true}, Generated: yes}, true, nil},
+		{"set to nothing", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown, Generated: no, Filled: yes}, false, nil},
+		{"set to nothing, in an update", Change{Type: "aws_gate", Before: object{"id": "g", "net_id": "n"}, After: object{"id": "g"}, AfterUnknown: object{"net_id": true}, Filled: yes}, true, nil},
+		{"set to nothing, without the field", Change{Type: "aws_plain", After: object{}, AfterUnknown: unknown, Filled: yes}, true, nil},
 		{"a list with an unknown element", Change{Type: "aws_gate", After: object{"net_id": []any{"n", nil}}, AfterUnknown: object{"net_id": []any{false, true}}, Generated: yes}, true, nil},
 	} {
 		tt.c.Address, tt.c.Provider = tt.c.Type+".a", awsProvider
@@ -1208,6 +1211,55 @@ rules:
 		}
 		if unfit := policy.Unfit(c); (len(unfit) > 0) != tt.unfit {
 			t.Errorf("%s: unfit %q", tt.name, unfit)
+		}
+	}
+}
+
+// A part of a natural key that the configuration sets to nothing is a name that the
+// provider makes up only where it is certain to be a name. A parent that a default
+// can stand for is none.
+func TestKeysOfANameThatIsSetToNothing(t *testing.T) {
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: aws_role
+    natural_key: [name]
+  - type: aws_grp
+    natural_key: [net_id, name]
+  - type: aws_child
+    natural_key: [net_id, name]
+    touches:
+      - { attribute: net_id, as: aws_net, mode: c }
+  - type: aws_place
+    touches:
+      - { attributes: [net_id, name], as: aws_place, mode: w }
+`)
+	filled := func(attributes ...string) func(string) bool {
+		return func(a string) bool { return slices.Contains(attributes, a) }
+	}
+	for _, tt := range []struct {
+		name, typ      string
+		after, unknown object
+		filled         func(string) bool
+		want           string
+	}{
+		{"a name with a prefix", "aws_role", object{"name_prefix": "x-"}, object{"name": true}, filled("name"), ""},
+		{"beside a parent", "aws_grp", object{"net_id": "n", "name_prefix": "x-"}, object{"name": true}, filled("name"), ""},
+		{"a prefix that is not set", "aws_grp", object{"net_id": "n", "name_prefix": nil}, object{"name": true}, filled("name"), ""},
+		{"a prefix that is not known", "aws_grp", object{"net_id": "n"}, object{"name": true, "name_prefix": true}, filled("name"), ""},
+
+		{"a type that knows no prefix", "aws_role", object{}, object{"name": true}, filled("name"), "name is not known"},
+		{"a parent that can be a default", "aws_grp", object{"name": "a", "name_prefix": nil}, object{"net_id": true}, filled("net_id"), "net_id is not known"},
+		{"both", "aws_grp", object{"name_prefix": nil}, object{"net_id": true, "name": true}, filled("net_id", "name"), "net_id is not known"},
+		{"a parent with something like a prefix", "aws_child", object{"name": "a", "net_id_prefix": nil}, object{"net_id": true}, filled("net_id"), "net_id is not known"},
+		{"a domain that is no natural key", "aws_place", object{"net_id": "n", "name_prefix": nil}, object{"name": true}, filled("name"), "name is not known"},
+		{"a value that may be known later", "aws_role", object{"name_prefix": nil}, object{"name": true}, filled(), "name is not known"},
+		{"nobody can tell", "aws_role", object{"name_prefix": nil}, object{"name": true}, nil, "name is not known"},
+	} {
+		c := Change{Address: tt.typ + ".a", Type: tt.typ, Provider: awsProvider, After: tt.after, AfterUnknown: tt.unknown, Filled: tt.filled}
+		_, why := policy.Keys(c)
+		if (why == "") != (tt.want == "") || !strings.Contains(why, tt.want) {
+			t.Errorf("%s: %q, want %q", tt.name, why, tt.want)
 		}
 	}
 }

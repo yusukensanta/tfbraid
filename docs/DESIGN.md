@@ -2306,7 +2306,7 @@ nothing stands for it: a network ACL without `subnet_ids` is the ACL of no subne
 That is a statement about the provider and the API, and a plan cannot make it. So
 `unset: none` makes it for one attribute of one type. It counts only for a write
 that creates an object, and only where the configuration does not have the
-argument. A value that is not known although the argument is there takes the whole
+argument, or sets it to nothing (13.5, "An argument that is set to nothing"). A value that is not known although the argument is there takes the whole
 state as before, and so does an update or a replacement. The field is wrong
 where a default takes the place, such as the default VPC for `vpc_id` of a
 security group: the claim that it leaves out would be missed.
@@ -2720,6 +2720,40 @@ The provider makes such a name up, so it is new and no other create can ask
 for it: the write gets no key for its natural key and stays as narrow as it
 was. For a parent this does not hold, because what a provider fills in there
 can be an object that exists, such as the default network.
+
+**An argument that is set to nothing.** Shared modules write
+`name = var.use_name_prefix ? null : var.name`. The argument is there, and the
+provider makes the name up all the same. A plan does not say what the expression
+came to. That the name is made up rests on two things instead:
+- *An engine plans a value that is known and not null as it is.* So where the
+  value of the expression is certain to be known, and the planned value is not,
+  the expression came to null, or to something empty that the provider takes for
+  it. (An engine lets providers on the older SDK depart from this. One that
+  declares an argument unknown although it has a value would be misread here. For
+  a name the consequence is bounded as below.)
+- *The part is certain to be a name.* The planned object has an attribute of the
+  name with `_prefix` behind it, whether or not it is set, and the rule touches no
+  object by the part alone. A parent that a default can stand for is not a name
+  and is never taken for one in this way.
+
+What is certain to be known is a list of what is allowed, and anything else is
+unknown: constants, templates, operators, conditions, and the functions in the
+list `known` of the code, over
+- locals, `path`, `count.index`, `each.key`, and the name of the workspace;
+- `each.value`, if the `for_each` of the resource or of the module call is
+  certain;
+- variables: those of the root module, and in a module what each call on the way
+  gives them, or their default, with the defaults of `optional()`;
+- an output of a module that the reference names;
+- an attribute of a resource whose instances the plan has and leaves as they are.
+
+So these are unknown: a data source, a resource that the plan changes or does not
+show, an ephemeral value, a variable or an output that is declared sensitive or
+ephemeral, a loop, a splat, an index that is computed, a module as a whole, and
+the functions `timestamp`, `uuid`, `bcrypt`, those that read a file or a template,
+and those of a provider. An import counts as no creation. In all of these cases the
+change takes the whole state. The same answer serves `unset: none` (13.4), for a
+creation only.
 
 This lets one thing through. In a natural key of several parts, the part that
 is not set can be a default and not a made-up name: a security group without

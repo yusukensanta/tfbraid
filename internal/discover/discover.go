@@ -974,6 +974,7 @@ func realKeys(in Input, w *walker, writes []Write, claims claimSet) (string, []U
 			BeforeSensitive: write.Change.BeforeSensitive, AfterSensitive: write.Change.AfterSensitive,
 			OwnCreate: func(attribute string) bool { return w.ownCreate(in.Final, write.Address, attribute) },
 			Generated: func(attribute string) bool { return w.unset(write.Address, attribute) },
+			Filled:    func(attribute string) bool { return filled(in.HeadConfig, in.Final, write, attribute) },
 		}
 		found, why := in.Policy.Keys(change)
 		if why != "" {

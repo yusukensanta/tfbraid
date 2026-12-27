@@ -76,6 +76,12 @@ type Symbol struct {
 	// or nested block that holds them, for the question where one value comes
 	// from. A dynamic block counts under the name of the block it makes.
 	Attrs map[string][]Ref
+	// Exprs are the arguments of a resource block, and the for_each of a module
+	// call, by name. The last definition counts, as for the engines.
+	Exprs map[string]hclsyntax.Expression
+	// Veiled reports a variable or an output that is declared sensitive or
+	// ephemeral, or may be.
+	Veiled bool
 	// Opaque names what makes an apply of a resource do things that no plan
 	// shows: a provisioner, or an action that it triggers. Empty for a resource
 	// without one and for every other definition.
@@ -440,10 +446,12 @@ func (l *loader) block(b *hclsyntax.Block) {
 		sym := l.add("var."+label(0), b.Range())
 		sym.collect(l, b.Body)
 		l.value(sym, b, "default", "type", "nullable")
+		sym.Veiled = sym.Veiled || veiled(b)
 	case "output":
 		sym := l.add("output."+label(0), b.Range())
 		sym.collect(l, b.Body)
 		l.value(sym, b, "value")
+		sym.Veiled = sym.Veiled || veiled(b)
 	case "data":
 		sym := l.add("data."+label(0)+"."+label(1), b.Range())
 		sym.collect(l, b.Body)
@@ -459,7 +467,7 @@ func (l *loader) block(b *hclsyntax.Block) {
 	case "resource":
 		sym := l.add(label(0)+"."+label(1), b.Range())
 		if sym.Attrs == nil {
-			sym.Attrs = map[string][]Ref{}
+			sym.Attrs, sym.Exprs = map[string][]Ref{}, map[string]hclsyntax.Expression{}
 		}
 		// under notes which references a name holds. A second definition of
 		// the name, as in an override file, adds to the first.
@@ -469,6 +477,7 @@ func (l *loader) block(b *hclsyntax.Block) {
 			sym.Attrs[name] = append(sym.Attrs[name], sym.Refs[from:]...)
 		}
 		for name, attr := range b.Body.Attributes {
+			sym.Exprs[name] = attr.Expr
 			if name != "depends_on" { // orders execution only
 				under(name, attr.Expr)
 			}
@@ -492,7 +501,10 @@ func (l *loader) block(b *hclsyntax.Block) {
 	case "module":
 		call := l.add("module."+label(0), b.DefRange())
 		if call.Args == nil {
-			call.Args = map[string]*Symbol{}
+			call.Args, call.Exprs = map[string]*Symbol{}, map[string]hclsyntax.Expression{}
+		}
+		if attr := b.Body.Attributes["for_each"]; attr != nil {
+			call.Exprs["for_each"] = attr.Expr
 		}
 		for _, name := range slices.Sorted(func(yield func(string) bool) {
 			for name := range b.Body.Attributes {
@@ -560,6 +572,19 @@ func (l *loader) block(b *hclsyntax.Block) {
 		}
 		l.m.Other[b.Type] = hash(l.m.Other[b.Type], l.digest(b.Range()))
 	}
+}
+
+// veiled reports whether a variable or an output is declared sensitive or
+// ephemeral with anything but false.
+func veiled(b *hclsyntax.Block) bool {
+	for _, name := range []string{"sensitive", "ephemeral"} {
+		if attr := b.Body.Attributes[name]; attr != nil {
+			if v, diags := attr.Expr.Value(nil); diags.HasErrors() || v != cty.False {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasBlock(b *hclsyntax.Block, typ string) bool {
