@@ -3628,8 +3628,9 @@ approval and the apply, ran on GitHub in
 [the trial of this repository](../e2e/approval/README.md), and with the merge and
 the landing after it in [another](../e2e/merge/README.md). A landing on a push and an
 [apply by hand](#apply-by-hand) ran in [a third](../e2e/land/README.md), the landing without
-its environment. All were without a cloud and with OpenTofu. **These were written and not run on GitHub:**
-[approve with a comment](#approve-with-a-comment), [land](#land) by hand,
+its environment. An [approval by a comment](#approve-with-a-comment) ran in
+[a fourth](../e2e/approval-comment/README.md). All were without a cloud and with OpenTofu. **These were written and not run on GitHub:**
+[land](#land) by hand,
 [reconcile](#reconcile),
 [one job with a token](#one-job-with-a-token), and the examples for `isolate`,
 `isolate-credentials`, and `accept-loss`.
@@ -4463,7 +4464,9 @@ is for an approval by reviewers only. Merge by hand after the apply, and the wor
 [Land](#land) runs on the push.
 
 What is said above about `concurrency` and about the merge goes for this apply, too.
-This workflow was not run on GitHub yet.
+This workflow ran on GitHub in
+[a trial of this repository](../e2e/approval-comment/README.md), without a cloud, in a
+public repository, and with one person who approved their own change.
 [ADR 0011](adr/0011-approval-by-comment.md) has the reasons, and what is not known.
 
 ### Apply by hand

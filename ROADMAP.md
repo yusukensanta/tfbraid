@@ -186,7 +186,7 @@ Less to set up and less to wait for in CI.
 - [ ] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36)).
       Built: the check of an approval, `command: approval`. Open: the try on
       GitHub, and the workflow in the documents
-- [ ] Approve by a comment ([#151](https://github.com/yusukensanta/tfbraid/issues/151))
+- [x] Approve by a comment ([#151](https://github.com/yusukensanta/tfbraid/issues/151))
 - [x] Action: download the release binary instead of building
       ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
 - Not planned: a cache of the plan of the base branch. Measured, it would save

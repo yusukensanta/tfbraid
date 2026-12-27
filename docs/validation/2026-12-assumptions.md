@@ -1539,7 +1539,7 @@ GitHub writes and no run here showed. All runs were without a cloud, but for `tr
 | Plan | `trial-approval-plan` 52078895173, `trial-merge-plan` 52105708168 |
 | Comment and apply | `trial-approval` 52078939339, with `self-approval` |
 | Merge and land in the same run | `trial-merge` 52105844146 (squash), 52105844804 (rebase), 52105857722 and 52105861791 (merge commit); the landing without an environment |
-| Approve with a comment | not run |
+| Approve with a comment | `trial-approval-comment` 52139063161, for pull request 190, with `self-approval`: applied with the digest of the comment, `COMMITTED`. Refused: a commit that is not the last (52139031051), a digest that is not that of the last plan (52139227818), and the approved run started again (its second attempt). [ADR 0011](../adr/0011-approval-by-comment.md#what-the-trial-showed) has what else it showed |
 | Apply by hand | `trial-apply` 52118423483, for pull request 208: started by hand and approved with the same account, applied with the digest that was given, and `COMMITTED` in its comment |
 | Land, on a push | `trial-land` 52117995154 (merge commit), 52118012214 (squash), 52118030535 (rebase), and 52117944836, a push without a pull request; without an environment |
 | Land, by hand | not run |
@@ -1561,7 +1561,8 @@ GitHub writes and no run here showed. All runs were without a cloud, but for `tr
 | `commits/{sha}/pulls` after a merge | asked afterwards, with the token of a person: a merge commit (f21a9bd), a squash (4036548), and a rebase (2b62b67) each give their pull request with `merged_at`. With the token of a job that has `pull-requests: read`, 11 to 22 seconds after the merge: the first step of the three runs of `trial-land` found 205, 206, and 207. For a push that no pull request made it found none, and every later step was skipped. That it fails without the permission, or is as quick in a large repository: not shown |
 | the token of a job writes as `github-actions[bot]` | all comments of the trials; one was replaced in place (pull request 191) |
 | `workflow_dispatch` runs the file of the branch it is started on | 52109640510 had a job that `main` did not have yet |
-| a comment by the token of a job starts no workflow | 15 such comments while `trial-approval-comment` was on `main`, and it has no run. No comment of a person in that time shows that one would |
+| a comment by the token of a job starts no workflow | 15 such comments while `trial-approval-comment` was on `main`, and no run of it. Later four comments of a person made one run each |
+| an edited comment starts nothing with `types: [created]` | comment 8125222467, edited 19 seconds after it was written: no second run |
 
 Corrected from this: the form of the subject, which docs/usage.md gave without the IDs;
 which examples ran; and that `ubuntu-latest`, Ubuntu 26.04 by then, does not let programs
@@ -1595,7 +1596,7 @@ between. The change planned to the same digest, and was applied.
 |---|---|
 | Reconcile as a workflow, on a schedule and with `apply-base`; land by hand | no trial of them was made. Their commands ran, but not these files |
 | the environment of the landing | `trial-land` runs on another branch than `main`, which such an environment refuses |
-| approve with a comment | it has a trial of its own, [e2e/approval-comment](../../e2e/approval-comment/README.md), which has not begun (issue 151) |
+| approve with a comment: somebody who is not on the list, a fork, an app, a comment that is edited before the check, the line to copy, and the rule of its environment | a second account, or a comment by a tool as the owner; the rest was not done or could not be read |
 | one job with a token; the examples for `isolate`, `isolate-credentials`, and `accept-loss` | no trial was made |
 | any of the examples with a cloud role | every trial of an example was without one. `trial-aws` took roles, in a workflow that is no example |
 | one commit in two pull requests; a draft, and one that becomes ready; the comment on a plan that failed | they can be tried here, and were left out |
