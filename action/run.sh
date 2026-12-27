@@ -442,6 +442,31 @@ fi
   echo "comment-file=$markdown"
 } >>"$GITHUB_OUTPUT"
 
+# How it ended, in one line of the log: the rest of what is said goes to the
+# summary, which nobody can read through the API. Here the runner takes a line
+# for a command again, and the code of a change can have written the report. So
+# only words of these lists, an ID of the form of one, and numbers are printed.
+said="tfbraid $cmd: ended with exit code $code, result"
+case $result in
+  ok | blocked | needs_attention | unsupported | error) said="$said $result" ;;
+  *) said="$said not known" ;;
+esac
+status=$(jq -r '.transaction.status // ""' <<<"$report_json" 2>/dev/null) || status=""
+if [[ $transaction =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
+  case $status in
+    PLANNED | WAITING | RESERVED | APPLYING | APPLIED | COMMITTED | PARTIAL | QUARANTINED | LANDED | ABORTED)
+      said="$said, transaction $transaction $status" ;;
+    *) said="$said, transaction $transaction" ;;
+  esac
+fi
+if [ "$cmd" = reconcile ]; then
+  for count in checked drifted repaired config_differences applied skipped; do
+    number=$(jq -r --arg count "$count" '.reconciliation[$count] // "" | tostring' <<<"$report_json" 2>/dev/null) || number=""
+    if [[ $number =~ ^[0-9]{1,12}$ ]]; then said="$said, $count $number"; fi
+  done
+fi
+echo "$said"
+
 if [ -n "$comment_text" ]; then
   printf '%s\n' "$comment_text" >>"$GITHUB_STEP_SUMMARY"
   # These are about no pull request: their report is the summary.
