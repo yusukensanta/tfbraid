@@ -46,7 +46,8 @@ git add -A && git commit -q -m change`)
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 	log := "sqlite:" + filepath.Join(t.TempDir(), "log.db")
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
 	tfbraid := func(wantCode int, args ...string) string {
 		t.Helper()
 		stdout.Reset()

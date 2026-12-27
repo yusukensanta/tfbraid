@@ -37,7 +37,8 @@ func TestIsolateEndsBeforeAnythingRuns(t *testing.T) {
 			if runtime.GOOS != "linux" && tt.args[0] == "-isolate" && len(tt.args) == 3 && tt.args[1] == "-isolate-file" {
 				t.Skip("there is no isolation, and the system says so first or not")
 			}
-			var out, errs bytes.Buffer
+			var out bytes.Buffer
+			var errs lockedBuffer
 			args := append([]string{"plan", "-dir", repo, "-base", "main", "-engine", engine, "-coordinator", "sqlite:" + log}, tt.args...)
 			if code := run(context.Background(), args, &out, &errs); code != exitError || !strings.Contains(errs.String(), tt.want) {
 				t.Errorf("exit %d: %s", code, errs.String())
@@ -80,7 +81,8 @@ git commit -q -a -m change`)
 	t.Setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "the-value")
 	t.Setenv("GITHUB_SOMETHING", "the-value")
 	t.Setenv("AWS_WEB_IDENTITY_TOKEN_FILE", filepath.Join(repo, "a.tf"))
-	var out, errs bytes.Buffer
+	var out bytes.Buffer
+	var errs lockedBuffer
 	args := []string{"plan", "-dir", repo, "-base", "main", "-engine", bin, "-coordinator", "sqlite:" + filepath.Join(t.TempDir(), "log.db"), "-isolate", "-isolate-env", "GITHUB_SOMETHING"}
 	if code := run(context.Background(), args, &out, &errs); code != exitOK || !strings.Contains(out.String(), "terraform_data.a") {
 		t.Fatalf("exit %d: %s\n%s", code, out.String(), errs.String())

@@ -76,7 +76,8 @@ printf 'keep_state: of-the-work-tree\n' > .tfbraid/config.yaml`)
 	}
 	tfbraid := func(wantCode int, args ...string) (result, string) {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		if code := run(context.Background(), append(args, "-dir", root, "-coordinator", log, "-json"), &stdout, &stderr); code != wantCode {
 			t.Fatalf("%v: exit code %d, want %d\n%s%s", args, code, wantCode, stdout.String(), stderr.String())
 		}

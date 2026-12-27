@@ -126,7 +126,8 @@ func TestRun(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
+			var stdout bytes.Buffer
+			var stderr lockedBuffer
 			plainEnvironment(t)
 			// Not in a repository: the one of tfbraid has nothing to say here.
 			t.Chdir(t.TempDir())
@@ -173,7 +174,8 @@ git commit -q -a -m change`)
 	plainEnvironment(t)
 	t.Setenv("TFBRAID_ENGINE", bin)
 	comment := filepath.Join(t.TempDir(), "comment.md")
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
 	args := []string{"plan", "-dir", dir, "-base", "main", "-json", "-markdown", comment, "-coordinator", "sqlite:" + filepath.Join(t.TempDir(), "log.db")}
 	if code := run(context.Background(), args, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit code %d\n%s", code, stderr.String())
@@ -472,7 +474,8 @@ git commit -q -a -m change
 echo 'engine: `+other+`' > .tfbraid/config.yaml`)
 	tfbraid := func(wantCode int, args ...string) string {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		if code := run(context.Background(), args, &stdout, &stderr); code != wantCode {
 			t.Fatalf("%v: exit code %d\n%s%s", args, code, stdout.String(), stderr.String())
 		}
@@ -542,7 +545,8 @@ echo 'engine: `+other+`' > .tfbraid/config.yaml`)
 		if tt.option != "" {
 			args = append(args, tt.option)
 		}
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		if code := run(context.Background(), args, &stdout, &stderr); code != tt.code {
 			t.Errorf("%s: exit code %d, want %d\n%s%s", tt.name, code, tt.code, stdout.String(), stderr.String())
 		}
@@ -642,7 +646,8 @@ echo 'checks: none' > .tfbraid/config.yaml`)
 	}
 	tfbraid := func(t *testing.T, wantCode int, args ...string) string {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		if code := run(context.Background(), args, &stdout, &stderr); code != wantCode {
 			t.Fatalf("%v: exit code %d, want %d\n%s%s", args, code, wantCode, stdout.String(), stderr.String())
 		}
@@ -935,7 +940,8 @@ git commit -q -a -m change`)
 	}
 	tfbraid := func(t *testing.T, wantCode int, args ...string) string {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		if code := run(context.Background(), args, &stdout, &stderr); code != wantCode {
 			t.Fatalf("%v: exit code %d, want %d\n%s%s", args, code, wantCode, stdout.String(), stderr.String())
 		}
@@ -1162,7 +1168,8 @@ echo 'resource "terraform_data" "a" { input = "1" }' > main.tf
 git commit -q -a -m change`)
 	tfbraid := func(wantCode int, args ...string) string {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		if code := run(context.Background(), args, &stdout, &stderr); code != wantCode {
 			t.Fatalf("%v: exit code %d\n%s%s", args, code, stdout.String(), stderr.String())
 		}
@@ -1269,7 +1276,8 @@ func TestRecoverForgetBase(t *testing.T) {
 	}
 	store.Close()
 
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
 	args := []string{"recover", "-forget-base", "-coordinator", "sqlite:" + path}
 	if code := run(ctx, args, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit code %d\n%s%s", code, stdout.String(), stderr.String())

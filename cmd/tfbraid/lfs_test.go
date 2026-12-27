@@ -45,7 +45,8 @@ echo 'resource "terraform_data" "a" { input = "1" }' > a.tf
 	log := "sqlite:" + filepath.Join(t.TempDir(), "log.db")
 	tfbraid := func(args ...string) result {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		run(context.Background(), append(args, "-dir", repo, "-coordinator", log, "-engine", bin, "-base", "main", "-json"), &stdout, &stderr)
 		var r result
 		if err := json.Unmarshal(stdout.Bytes(), &r); err != nil || r.Result == "error" {

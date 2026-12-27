@@ -105,7 +105,8 @@ func TestExportCommand(t *testing.T) {
 			where := open(t)
 			export := func(args ...string) string {
 				t.Helper()
-				var stdout, stderr bytes.Buffer
+				var stdout bytes.Buffer
+				var stderr lockedBuffer
 				if code := run(context.Background(), append([]string{"export", "-coordinator", where}, args...), &stdout, &stderr); code != exitOK || stderr.Len() != 0 {
 					t.Fatalf("%v: exit code %d\n%s", args, code, stderr.String())
 				}
@@ -171,7 +172,8 @@ echo .terraform > .gitignore && git add -A && git commit -q -m base`)
 	t.Setenv("GITHUB_ACTIONS", "true")
 	t.Setenv("RUNNER_ENVIRONMENT", "github-hosted")
 	db := filepath.Join(repo, ".terraform", "tfbraid.db")
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
 	if code := run(t.Context(), []string{"export", "-dir", repo}, &stdout, &stderr); code != exitError || stdout.Len() != 0 {
 		t.Fatalf("exit code %d: %s%s", code, stdout.String(), stderr.String())
 	}
