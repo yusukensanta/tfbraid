@@ -515,12 +515,20 @@ operation overwrites it". A part can belong to an alias or a version, which
 has just published, which no plan knows. So it is left out of the domains, and
 two parts of one function wait although they belong to two aliases.
 
+With `authorization_type = "NONE"` the provider adds two statements with fixed
+names for a function URL, to the policy that `aws_lambda_permission` adds
+statements to. A rule cannot name a constant, so a permission claims the place of
+the URL in mode `c`: a permission and the URL of one function wait for each other,
+whatever the statement is called, and two permissions run together. Because of
+this claim, the URLs of two functions that have one name in two Regions wait for
+each other also where both are named by their ARN.
+
 `aws_lambda_resource_policy` writes the whole policy (`PutResourcePolicy`), with
 whatever `AddPermission` added to it, so it is `w`.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
-| `aws_lambda_permission` | `aws_lambda_function` c by `function_name` | `function_name`, `statement_id` |  |
+| `aws_lambda_permission` | `aws_lambda_function` c by `function_name`; `aws_lambda_function_url` c by `function_name` | `function_name`, `statement_id` |  |
 | `aws_lambda_alias` | `aws_lambda_function` c by `function_name` | `function_name`, `name` |  |
 | `aws_lambda_function_url` | `aws_lambda_function` c by `function_name`; `aws_lambda_function_url` w by `function_name` |  |  |
 | `aws_lambda_function_event_invoke_config` | `aws_lambda_function` c by `function_name`; `aws_lambda_function_event_invoke_config` w by `function_name` |  |  |
@@ -758,10 +766,6 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   back, and the end of an `aws_network_acl_association` or `aws_network_acl` gives
   the subnets back to the default ACL, without a claim on that table or ACL. The
   role, user, group, VPC, or place of the subnet is claimed.
-- **Statements of a function URL.** With `authorization_type = "NONE"` the
-  provider adds two statements with fixed names to the policy of the function. A
-  rule cannot name a constant, so an `aws_lambda_permission` with one of these
-  names does not meet the URL.
 - **Two subscriptions of one endpoint.** Topic, protocol, and endpoint say which
   subscription it is, and two resources can manage one. The endpoint can be an
   email address, a phone number, or a URL with a token, so it is in no key.

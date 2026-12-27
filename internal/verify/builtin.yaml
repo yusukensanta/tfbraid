@@ -1051,8 +1051,12 @@ rules:
   - type: aws_lambda_permission
     natural_key: [function_name, statement_id]
     # no import_id: imported by another ID if it has a qualifier, which a template cannot leave out
+    # A function URL without authorization adds two statements with fixed names
+    # to the same policy, and takes them away with it. A rule cannot name a
+    # constant, so a permission claims the URL of the function instead.
     touches:
       - { attribute: function_name, as: aws_lambda_function, mode: c }
+      - { attribute: function_name, as: aws_lambda_function_url, mode: c }
   - type: aws_lambda_alias
     natural_key: [function_name, name]
     import_id: "{function_name}/{name}@{region}"

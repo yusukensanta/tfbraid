@@ -346,6 +346,41 @@ rules:
 	}
 }
 
+// The URL of a function adds statements with fixed names to its policy, so a
+// permission meets it, in whichever form each names the function, and also where
+// an older version reserved the URL. Permissions go side by side.
+func TestPermissionsAndTheURLOfAFunction(t *testing.T) {
+	policy := builtinPolicy(t)
+	const fn = "arn:aws:lambda:eu-west-1:123456789012:function:f"
+	permission := func(v string) Change {
+		return newChild("aws_lambda_permission", object{"function_name": v, "statement_id": "s-" + v})
+	}
+	for _, a := range []string{"f", fn, fn + ":live"} {
+		for _, b := range []string{"f", fn, fn + ":live"} {
+			if !meet(t, policy, permission(a), newChild("aws_lambda_function_url", object{"function_name": b})) {
+				t.Errorf("a permission for %s and the URL of %s do not meet", a, b)
+			}
+		}
+		if meet(t, policy, permission(a), permission("f:2")) {
+			t.Errorf("two permissions wait: %s", a)
+		}
+		if meet(t, policy, permission(a), newChild("aws_lambda_function_url", object{"function_name": "g"})) {
+			t.Errorf("a permission for %s meets the URL of another function", a)
+		}
+	}
+	old, err := footprint.New([]footprint.Claim{{Key: footprint.Real("aws", "aws_lambda_function_url", "f"), Mode: footprint.Write}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := footprint.New(mustClaims(t, policy, permission(fn)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(footprint.Conflicts(now, old)) == 0 {
+		t.Error("a permission does not meet the URL that v0.4.1 reserved")
+	}
+}
+
 // What cannot be read, or not be seen, is no reason to claim less.
 func TestARNNameInDoubt(t *testing.T) {
 	policy := builtinPolicy(t)

@@ -146,6 +146,8 @@ func TestKeysOfV033(t *testing.T) {
 		"aws_s3_directory_bucket",
 		// The user with each of the groups.
 		"aws_iam_user_group_membership",
+		// The URL of the function.
+		"aws_lambda_permission",
 	}
 	slices.Sort(want)
 	var got []string
@@ -176,6 +178,8 @@ var waitSince = map[string]int{
 	"ecs: aws_ecs_cluster_capacity_providers.a and ecs: aws_ecs_service.a": 9,
 	// A snapshot is taken of the instance.
 	"rds: aws_db_instance.a and rds: aws_db_snapshot.a": 6,
+	// The URL adds statements to the policy that the permission is one of.
+	"lambda: aws_lambda_function_url.a and lambda: aws_lambda_permission.a": 9,
 	// Two attempts that create domains of one name, under two types.
 	"aws_elasticsearch_domain: aws_elasticsearch_domain.a and aws_opensearch_domain: aws_opensearch_domain.a": 1,
 }

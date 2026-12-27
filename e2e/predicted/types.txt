@@ -75,7 +75,7 @@ unpredicted aws_route53_zone CreateHostedZone aws_vpc: the VPC is in a list of b
 unpredicted aws_iam_role_policy_attachments_exclusive DetachRolePolicy aws_iam_policy: it detaches policies that are not in the configuration, which only AWS knows; the role is claimed as a whole
 unpredicted aws_iam_user_policy_attachments_exclusive DetachUserPolicy aws_iam_policy: as for roles
 unpredicted aws_iam_group_policy_attachments_exclusive DetachGroupPolicy aws_iam_policy: as for roles
-unpredicted aws_lambda_function_url AddPermission aws_lambda_permission: with the authorization type NONE the provider adds two statements with fixed names; a rule cannot name a constant
+unpredicted aws_lambda_function_url AddPermission aws_lambda_permission: with the authorization type NONE the provider adds two statements with fixed names; a rule cannot name a constant, so every permission claims the URL of its function instead
 unpredicted aws_main_route_table_association ReplaceRouteTableAssociation aws_route_table: a destroy gives the VPC the table back that it had, which a plan of the create does not know; the VPC is claimed as a whole
 unpredicted aws_network_acl_association ReplaceNetworkAclAssociation aws_network_acl: a destroy gives the subnet back to the default ACL of its VPC, which only AWS knows; the place of the subnet is claimed
 unpredicted aws_network_acl ReplaceNetworkAclAssociation aws_network_acl: as for aws_network_acl_association
@@ -84,6 +84,7 @@ unpredicted aws_network_acl ReplaceNetworkAclAssociation aws_network_acl: as for
 unseen aws_fsx_openzfs_volume parent_volume_id=aws_fsx_openzfs_volume:w: c would do; under the type of its own rule an entry is always w (docs/policy-aws.md)
 unseen aws_kms_key arn_name: a key claims its ID and its ARN itself, so what belongs to it meets it by either; the name is for two that belong to one key
 unseen aws_lambda_function arn_name: as for aws_kms_key, with the name of the function
+unseen aws_lambda_permission function_name=aws_lambda_function_url: it meets the statements that the URL adds, from the other side
 unseen aws_kms_replica_external_key same_as: moto cannot run the type to its end, and same_as shows when something belongs to the key
 unseen aws_s3_directory_bucket same_as: the provider sends no call that writes to moto
 unseen aws_s3_directory_bucket natural_key: the provider sends no call that writes to moto
