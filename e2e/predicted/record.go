@@ -36,6 +36,7 @@ type recorder struct {
 	mu       sync.Mutex
 	requests []*request
 	refused  []string
+	first    chan struct{} // closed by the next request, if somebody waits for it
 	server   *http.Server
 }
 
@@ -98,6 +99,10 @@ func newRecorder(emulator *url.URL, account string) (*recorder, error) {
 		}
 		r.mu.Lock()
 		r.requests = append(r.requests, kept)
+		if r.first != nil {
+			close(r.first)
+			r.first = nil
+		}
 		r.mu.Unlock()
 		forward.ServeHTTP(w, in.WithContext(context.WithValue(in.Context(), requestKey{}, kept)))
 	})}
@@ -106,6 +111,14 @@ func newRecorder(emulator *url.URL, account string) (*recorder, error) {
 }
 
 func (r *recorder) close() { r.server.Close() }
+
+// next returns a channel that the next request closes. One caller at a time.
+func (r *recorder) next() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.first = make(chan struct{})
+	return r.first
+}
 
 // take returns what was recorded since the last call, and what was refused.
 func (r *recorder) take() ([]*request, []string) {
