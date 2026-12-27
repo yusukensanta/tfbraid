@@ -305,6 +305,6 @@ case ${now#open } in
     if [ "$how" = declined ]; then
       refuse declined "GitHub did not accept the request, for example because the repository does not allow the method \`$method\`, or because there were too many requests" "$by_hand."
     fi
-    refuse rules "GitHub refused the merge. A rule of \`$base\` is not met, such as a check that is not done or a review that is missing, or the repository does not allow the method \`$method\`, or the token may not change what the commit changes, such as a workflow file" "See what the page of the pull request asks for. $by_hand."
+    refuse rules "GitHub refused the merge. A rule of \`$base\` is not met, such as a check that is not done or a review that is missing, or the repository does not allow the method \`$method\`" "See what the page of the pull request asks for. $by_hand."
     ;;
 esac

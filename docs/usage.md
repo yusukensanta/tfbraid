@@ -3435,7 +3435,8 @@ pull request chooses, and that event would give it your secrets.
 
 These workflows are examples to adapt. The plan, and the comment with the
 approval and the apply, ran on GitHub in
-[the trial of this repository](../e2e/approval/README.md), without a cloud and
+[the trial of this repository](../e2e/approval/README.md), and with the merge and
+the landing after it in [another](../e2e/merge/README.md), both without a cloud and
 with OpenTofu. **The others were written and not run on GitHub.** The action itself is tested before every release with a local
 coordinator, for plan, apply, land, status, a reconcile that finds nothing,
 export, a comment that is posted to a stand-in, a plan with `isolate` on Linux, and
@@ -3922,8 +3923,9 @@ jobs:
           pr: ${{ github.repository }}#${{ needs.comment.outputs.number }}
 ```
 
-This was not run on GitHub yet. Keep the workflow "Land" beside it, for what a
-person merges.
+This ran on GitHub in [a trial](../e2e/merge/README.md) with each of the three
+methods, without a cloud, and without an environment for the job `land`. Keep the
+workflow "Land" beside it, for what a person merges.
 
 **What to know before you add it**
 
@@ -3931,6 +3933,18 @@ person merges.
   The merge asks for no more than the rules of that branch do: if they ask for a
   review or a check, it is needed; if they ask for nothing, nobody else is
   asked. Protect the branch.
+- *That can be a workflow file.* In the trial, the token of the job merged a pull
+  request that added a file in `.github/workflows`. What such a file says runs from
+  then on with the rights of the base branch, the environments that admit it
+  included. So do not count on GitHub to refuse it. What helps is a rule of the
+  branch: a `CODEOWNERS` file, on the base branch, that names the owners of
+  `/.github/`, and "Require review from Code Owners". The approval of the
+  environment is no such review, so the merge is refused with `rules` until an
+  owner has given one. A private repository needs GitHub Pro, Team, or Enterprise
+  for it. Without such a rule, whoever approves is the only one who looks. The
+  plan lists resources and no workflow files: the first paragraph of its comment
+  says that the approval also merges, and that is the word to read the whole
+  commit, `.github/` and `.tfbraid/` included.
 - *Nothing else starts.* Workflows of yours that run on a push to the base
   branch do not run for a merge with the token of a job. If you need them, give
   `command: merge` the token of a GitHub App that may write contents and pull
@@ -3957,7 +3971,7 @@ that comment. The word is also the output `refusal`:
 
 | Word | Why | What to do |
 |---|---|---|
-| `rules` | GitHub took the request and did not merge: a rule of the branch is not met, such as a check that is not done or a missing review; or the repository does not allow the method; or the token may not change what the commit changes, such as a workflow file | see what the page of the pull request asks for, and merge by hand |
+| `rules` | GitHub took the request and did not merge: a rule of the branch is not met, such as a check that is not done or a missing review; or the repository does not allow the method | see what the page of the pull request asks for, and merge by hand |
 | `declined` | GitHub did not accept the request, for example for the method, or because there were too many | merge by hand |
 | `unavailable` | the token may not merge, or it is an Enterprise Server | merge by hand |
 | `behind` | the rules ask for a branch that is up to date | above |

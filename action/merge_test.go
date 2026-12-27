@@ -881,8 +881,13 @@ func TestMergeRefusalsSayWhatToDo(t *testing.T) {
 			m.answers("pull", mergedPull(func(p object) { at(p, "base")["ref"] = "release" }))
 		}, []string{"`tfbraid status`", "`tfbraid rollback`", "so `main` does not have the change"}, "erge it by hand"},
 		"in the queue already": {put(result("enqueued")), []string{"in the merge queue of `main` already", "Wait for the queue; there is nothing to add."}, "Add it"},
-		"the token":            {put(failing{object{"status": "403"}}), []string{"does not let this token merge", "GitHub Enterprise Server"}, "did not accept"},
-		"the method":           {put(failing{object{"status": "422"}}), []string{"did not accept the request", "does not allow the method `squash`"}, "Enterprise"},
+		// The token of a job merged a workflow file in the trial, so that is no reason to name.
+		"a rule": {func(m *merge) {
+			m.answers("pull", openPull(func(p object) { p["mergeable_state"] = "blocked" }))
+			m.answers("result", result("failed"))
+		}, []string{"A rule of `main` is not met", "does not allow the method `squash`.", "See what the page of the pull request asks for."}, "workflow file"},
+		"the token":  {put(failing{object{"status": "403"}}), []string{"does not let this token merge", "GitHub Enterprise Server"}, "did not accept"},
+		"the method": {put(failing{object{"status": "422"}}), []string{"did not accept the request", "does not allow the method `squash`"}, "Enterprise"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMerge(t)
