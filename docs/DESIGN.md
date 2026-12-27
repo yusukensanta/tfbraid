@@ -2141,6 +2141,12 @@ rules:
   - type: aws_alb
     same_as: aws_lb              # another name for the same objects
     natural_key: [name]
+  - type: aws_ecs_cluster        # referred to by its name or by its ARN
+    arn_name: "arn:*:ecs:*:*:cluster/{name}"
+  - type: aws_rds_cluster
+    natural_key: [cluster_identifier]
+    import_id: "{cluster_identifier}"
+    import_check: [engine]       # clusters of other engines share the names
 ```
 
 Every write claims the object itself in mode `w`, whatever the policy says. A
@@ -2150,12 +2156,14 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 |---|---|
 | `type` | The resource type. There is one rule per type |
 | `same_as` | Another type whose objects the objects of this type are: `aws_alb` is `aws_lb` under an older name. The keys of such an object are made under the type that the field names (13.5) |
+| `arn_name` | Where the ARN of an object of the type has the name that others can refer to it by, as in `"arn:*:ecs:*:*:cluster/{name}"`. A value that names such an object is then claimed under the name as well, whichever form it has ("One object, two forms", below) |
 | `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2) |
 | `natural_key` | The attributes that name an object before it exists. Two creates with equal values for all of them collide |
 | `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
 | `one_way` | Attributes whose update cannot be undone. An update that changes one of them, or may change one, is irreversible |
 | `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
 | `import_id` | The ID by which the engine imports an object of the type, as a template: `{path}` stands for the value of the attribute at that path, and everything else is taken as written, as in `"{name}"` or `"{bucket}/{key}"`. `recover` imports by it (13.7). Without the field an object is imported by the ID that the apply reported for it |
+| `import_check` | Attributes that an object must have as planned before `recover` takes it for the one that a creation without a recorded end was to make (13.7). It is for a type whose names are shared with objects of another kind, such as the `engine` of a database cluster. Each is a text that the object itself has, not one inside another attribute. The field needs `natural_key` and `import_id` beside it |
 
 An attribute path is names joined by dots, with a number for an element of a
 list: `vpc_id`, `vpc_config.0.vpc_id`. A path must fit the planned object of
@@ -2219,6 +2227,75 @@ does not meet a change under the other. With it the kind has one name:
 Like `import_id`, the field is optional and leaves the version at 1: an older
 tfbraid refuses a file that has it. A file without it means what it meant.
 
+A type that gets the field later has its keys under another name from then on.
+A transaction that was reserved before does not meet the new keys. The address
+still protects the object, and so do `id` and `arn` where the other
+transaction is of an older version, too. What is not found is a conflict of two
+addresses, one of them reserved before the upgrade: by the object, by its name,
+and in strict mode by the type as a whole (`/*`), and the same for what belongs
+to the object. This is accepted for the time of an upgrade, and for the five
+types that got the field after v0.3.3: `aws_docdb_cluster`,
+`aws_neptune_cluster`, `aws_docdb_cluster_instance`,
+`aws_neptune_cluster_instance`, and `aws_elasticsearch_domain`. So before the
+upgrade every open transaction ends that holds one of them or something that
+belongs to one.
+
+**One object, two forms.** Some APIs take the name of an object or its ARN: a
+Lambda function, a KMS key, an ECS cluster, a secret. Two changes that name one
+function in two forms would have two keys. So the rule of the type that is
+referred to says with `arn_name` how to read its ARN, and nothing is said in the
+rules of the types that refer to it.
+- *The pattern* has a fixed form: `arn:*:<service>:*:*:<kind>/{name}`, with a
+  colon or a slash behind the kind, and at the end, in brackets, one part that a
+  value can have behind the name: `[:*]` for the version or alias of a function,
+  `[-??????]` for the six characters at the end of the ARN of a secret. Anything
+  else is refused when the policy is read. It is no regular expression, and
+  reading a value takes time in proportion to its length.
+- *Keys are only added.* Every key that is made without the field is made with
+  it, in the same mode. A value of which there is only one form has no further
+  key. A test holds this against the keys that v0.3.3 made for the changes of
+  `e2e/predicted`, for every type.
+- *Which attributes.* Those that the rule of a type touches alone with the type
+  that has the field, and the `id` and `arn` of the type itself. An attribute
+  has one meaning, so it is read in this way wherever the rule names it, in a
+  domain and in the natural key too.
+- *The object* that a value names is claimed by the value, by the ARN without
+  the part behind the name, and by the name, all in the mode of the entry.
+- *A place* that values name together, or that one value names under the type
+  of a place, such as the one URL of a function, is claimed in the same forms.
+  There the claim by the name is `c` where the value is an ARN with region and
+  account, and `w` where it is a name. A name meets both, since it does not
+  tell region and account, and two ARNs of two regions do not meet each other.
+  It is right only as long as everybody claims the place in mode `w`. If a rule
+  touches it in another mode, all claims keep the mode of their entry.
+- *Where the value does not tell which of two names it has*, because a name can
+  end like the part behind it, both are claimed.
+- *A value that is no name and no ARN that the pattern fits*, such as an ARN in
+  which fields are missing, does not tell which object it names, and the change
+  takes the whole state. So does an ARN of the same service and another kind,
+  such as a layer of Lambda: Lambda takes an ARN without the kind as well, and
+  then nothing tells the two apart. Only an ARN of another service, and one of
+  another kind with a slash, such as a runtime, keeps the one key that it had.
+- *One entry joins four such values at most*, counted are those that can have a
+  part behind the name. Each has two forms or more, and a key is made of every
+  combination. A policy that asks for more is refused when it is read, also
+  where only the built-in rules and those of the repository together do.
+
+What this costs: for an object, the name in an ARN is claimed in the mode of the
+entry, so a change of an ECS cluster and a change of a service in a cluster of
+the same name in another region wait for each other. It cannot be told apart by
+the mode: two children that have the name must run together in `c`, and one of
+them must meet a `w` by ARN, and then so does the `c` by another ARN. The region
+in the key would tell it. It is not there because a name has no region, and a
+provider before version 6 has none in its resources, so that some claims would
+have it and some not, and miss each other. The reason of such a claim says that
+it is made by the name.
+
+A transaction that an older version reserved keeps its keys. A new claim by ARN
+meets an old one by the name; an old one by ARN does not meet a new one by the
+name, as before, until that transaction has ended. A rule of the repository for
+a type with the field replaces it as a whole and has to say it again.
+
 How an entry becomes a key is in 13.5. Two things follow from it for whoever
 writes rules. `attributes` with one path means the same as `attribute`. And
 with several paths their names are part of the key, so every rule that touches
@@ -2274,8 +2351,9 @@ The file is read strictly. An unknown field, a field written twice, a second
 rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
 and a `version` other than 1 are errors that name the line and the rule, and
 the command stops. So are a `same_as` that names the type of its own rule or
-a type that has `same_as` in the same file, and an `import_id` that cannot be
-read as a template:
+a type that has `same_as` in the same file, an `arn_name` that has not the form
+above or stands beside `same_as`, an `import_check` without `natural_key` and
+`import_id`, and an `import_id` that cannot be read as a template:
 one that is empty or names no attribute, an empty placeholder, something
 other than an attribute path between the braces, a brace that is not closed
 or closes nothing, a dollar sign before a brace, as the configuration
@@ -2328,6 +2406,9 @@ command.
 | a domain: an entry of `touches` with `attributes` | the values at the paths | `name=value` for each path, joined by commas in the order of the rule, under the type `as` | of the entry |
 | the natural key | the values at the paths of `natural_key` | the same form, under the type of the resource | `w` |
 
+Where a value names an object of a type with an `arn_name`, more keys of the
+same form are made with the name in it ("One object, two forms", 13.4).
+
 Each is made from the values before the change and from those after it, so a
 write that moves from one parent to another claims both. Only writes get keys
 here; what a plan reads is layer 2.
@@ -2374,6 +2455,8 @@ reason that names the address and the attribute, never a value:
   elements are claimed all the same.
 - The planned object does not fit the path of a rule (13.4), or the plan does
   not name the provider of the resource.
+- The value names an object of a type with an `arn_name`, and is neither a name
+  nor an ARN that can be read (13.4).
 - The rule of the type, or of a type that it touches, has a `same_as` that
   leads to a type with a `same_as` of its own (13.4).
 
@@ -4535,8 +4618,12 @@ recover looks for it if the rule of the type has both a
 `natural_key` and an `import_id`: the first says that at most one object has
 these values, the second how to find it. It fills in the template from the
 planned values and tries the import in the private workspace.
-- The import succeeds: the object exists. It is committed with the other
-  instances, and the address is not in doubt.
+- The import succeeds: the object exists. If the rule has an `import_check`,
+  the object must have the planned value for each attribute there. Then it is
+  committed with the other instances, and the address is not in doubt. An
+  object that is not taken leaves the private state again. So where the old
+  object of a replacement is gone, its entry goes out of the shared state all
+  the same, and a person can put the right object there.
 - The engine says that there is no such object: the create did not happen.
   The address is not in doubt and stays out of the state, and a retry creates
   the object.
@@ -4582,9 +4669,40 @@ These stay IN_DOUBT:
 - An end in the journal that tells no ID, for an object that is then not
   found. The journal says that it exists, so recover is looking in the wrong
   place, such as another account or region.
+- An object that is found and differs from the plan in an attribute of the
+  `import_check` of its type, or for which that cannot be told, because the
+  plan does not know the value or marks it sensitive. AWS has one set of names
+  for the clusters of RDS, DocumentDB, and Neptune, and the provider finds a
+  cluster by its name whatever its engine. A creation that AWS refused, because
+  a cluster of another engine has the name, would be settled by that cluster,
+  and the retry would replace it.
+- The same for an object that reading again finds at the address of a
+  replacement: where the name is the ID, that is whichever
+  object has the name now. The planned value comes from a plan without that
+  object, since beside it an attribute that the configuration leaves out has the
+  value of the object as its planned one. The object is not compared if it is
+  the old one as the attempt found it, which the digest of the attempt says
+  ("The digest of the attempt", below): nothing was replaced then. A null that
+  reads back as an empty collection is no difference here, since providers
+  write the one after a creation and read the other later. An old object that
+  was changed since, or that the provider reads back in another form still, such
+  as a cluster that has got members, is another one to this comparison. So a
+  replacement that itself changes such an attribute, the engine of a cluster for
+  one, can be IN_DOUBT although the old object is still there. The state keeps
+  its entry meanwhile, and the report says to leave the object and the entry as
+  they are if it is the old one.
+- An object that somebody put into the state where the change was to create one,
+  if it certainly differs in such an attribute. What a person puts there is
+  believed otherwise.
+- An object that the journal names by its ID and that certainly has another
+  value there: somebody deleted what was created, and an object of another kind
+  has the name. If the values cannot be compared, the ID counts, because the
+  journal says that the change did create an object of that name.
+  Where the change had deleted the old object of a replacement, its entry goes
+  as well.
 - An object that is found and whose `id` the state already has at another
   address of the same type. It existed before the create and belongs there.
-  It was imported into the private state only, and is not committed.
+  It leaves the private state again.
 - An address at which the state had an object before the transaction and
   still has one, as that of a replacement, unless the state settles it ("The
   state decides first", below) or every part of that object's natural key has
@@ -4592,6 +4710,41 @@ These stay IN_DOUBT:
   doubt: this is how a replacement is settled for a type whose ID is its
   name. An old object that waits for its replacement has another name and
   stays in doubt, until the state has another object in its place.
+
+The report says for each address what a person does, and that depends on the
+reason. No advice says to import or delete an object without asking whose it is.
+For one that differs from the plan, or that is managed at another address: leave
+it alone, and choose another name or take the resource out of the change. For one
+that could not be compared: compare it first. For a creation that was reported as
+failed: the name can be taken, so what has it is probably somebody else's. For
+all others: only what the person knows that this change made, for example by when
+it was created. That holds for the way to settle a replacement by hand, too.
+
+**What the change deleted.** Where the journal of the last attempt has the end of
+a deletion, the object that the state has is gone, whatever reading again finds
+at its address. Where the name is the ID, as for a role, a bucket, or a database
+cluster, that is whatever has the name since. Taken for the old object, it would
+get into the shared state, and the retry would destroy it. So the entry goes out
+of the state, and where nothing is in doubt the report has a note
+(`DRIFT_IN_RANGE`, not blocking) that something was found there: another object,
+or the answer of a provider that finds whatever it is asked for, such as
+`random`. Where a creation at the address is in doubt, recover first asks whether
+what it found is the new object, as above, and if that is not certain, looks for
+the new one as where the state had none.
+- A deposed object is deleted under the address of the current one, and the
+  events tell them apart by the ID in the start of the deletion alone. The
+  current object counts as deleted only if every deletion that began at the
+  address has its end, and more ended than there are deposed objects, or more
+  began for its ID than deposed objects have it. Otherwise what was read stays,
+  as for an object that was not deleted.
+  Only the entry of the current object goes. The deposed ones stay in the state,
+  which is all that knows of them, and do not count as an object at the address
+  that could settle a creation.
+- An entry that the state got since the attempt is not the one of the deleted
+  object, and stays.
+- The built-in provider is left out. `terraform_data` has no real object, so
+  nothing of somebody else can be in its place, and its provider answers for
+  every ID. Its entry stays, and a retry deletes it again.
 
 **A creation without an event.** The journal is written beside the engine,
 which does not wait for it, and an event that the log refuses is only a

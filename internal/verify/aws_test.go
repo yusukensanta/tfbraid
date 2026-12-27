@@ -181,6 +181,9 @@ func TestBuiltinMatchesAWSSchema(t *testing.T) {
 		for _, path := range rule.OneWay {
 			check("one_way", path, nil)
 		}
+		for _, path := range rule.ImportCheck {
+			check("import_check", path, []string{"string"})
+		}
 	}
 	// The extract holds what the policy names and nothing else, so that it
 	// was written for this policy and stays small.
@@ -669,6 +672,11 @@ func TestBuiltinAWSDocumented(t *testing.T) {
 		inSection[line] = true
 	}
 	for _, typ := range policy.Types() {
+		if rule, _ := policy.Rule(typ); rule.ARNName != "" && !lines[fmt.Sprintf("| `%s` | `%s` |", typ, rule.ARNName)] {
+			t.Errorf("docs/policy-aws.md has no row under \"One object, two forms\" for %s and %s", typ, rule.ARNName)
+		}
+	}
+	for _, typ := range policy.Types() {
 		rule, _ := policy.Rule(typ)
 		switch {
 		case slices.Contains(importIDPending, typ):
@@ -744,11 +752,16 @@ func docRow(rule Rule) string {
 }
 
 // docImportRow is the row of docs/policy-aws.md for the import ID of a rule:
-// the template, or "none" and the reason that builtin.yaml gives.
+// the template with what recover compares before it takes the object, or
+// "none" and the reason that builtin.yaml gives.
 func docImportRow(rule Rule, reason string) string {
 	if rule.ImportID != "" {
 		// A bar would end the cell, in code as well.
-		return fmt.Sprintf("| `%s` | `%s` |  |", rule.Type, strings.ReplaceAll(rule.ImportID, "|", `\|`))
+		check := ""
+		if len(rule.ImportCheck) > 0 {
+			check = "only with the planned `" + strings.Join(rule.ImportCheck, "`, `") + "`"
+		}
+		return fmt.Sprintf("| `%s` | `%s` | %s |", rule.Type, strings.ReplaceAll(rule.ImportID, "|", `\|`), check)
 	}
 	return fmt.Sprintf("| `%s` | none | %s |", rule.Type, reason)
 }
@@ -873,11 +886,12 @@ func withoutImportID(t *testing.T) map[string]string {
 // or under other names than the attributes have. Each entry holds for the
 // template beside it, without the Region, and for no other.
 var importIDReadByAPerson = map[string]struct{ says, id string }{
-	"aws_iam_group_policy":       {"using the `group_name:group_policy_name`", "{group}:{name}"},
-	"aws_db_snapshot":            {"using the snapshot identifier", "{db_snapshot_identifier}"},
-	"aws_db_cluster_snapshot":    {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
-	"aws_iam_user_login_profile": {"via the IAM User name", "{user}"},
-	"aws_neptune_cluster":        {"using the cluster identifier", "{cluster_identifier}"},
+	"aws_iam_group_policy":         {"using the `group_name:group_policy_name`", "{group}:{name}"},
+	"aws_db_snapshot":              {"using the snapshot identifier", "{db_snapshot_identifier}"},
+	"aws_db_cluster_snapshot":      {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
+	"aws_iam_user_login_profile":   {"via the IAM User name", "{user}"},
+	"aws_neptune_cluster":          {"using the cluster identifier", "{cluster_identifier}"},
+	"aws_neptune_cluster_instance": {"using the instance identifier", "{identifier}"},
 	// The page's example of the identity is of another bucket than its
 	// example of the ID, so the two cannot be compared.
 	"aws_s3_directory_bucket": {"import S3 bucket using `bucket`", "{bucket}"},

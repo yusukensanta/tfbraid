@@ -24,3 +24,10 @@ resource "aws_lambda_event_source_mapping" "a" {
   event_source_arn = aws_sqs_queue.a.arn
   batch_size       = tonumber(var.v)
 }
+# The same function by its ARN.
+resource "aws_lambda_permission" "by_arn" {
+  function_name = aws_lambda_function.a.arn
+  statement_id  = "by-arn"
+  action        = "lambda:InvokeFunction"
+  principal     = "s3.amazonaws.com"
+}

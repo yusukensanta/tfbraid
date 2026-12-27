@@ -633,6 +633,27 @@ Write it only for a type whose create makes a new object. A type that takes
 over an object which exists, as the `aws_default_` types do, needs more:
 [policy-aws.md](policy-aws.md) says what the built-in rules do for those.
 
+Where an object can be named by its name or by its ARN, the rule of its type says
+where the ARN has the name, and both forms then claim one object:
+
+```yaml
+  - type: aws_ecs_cluster
+    arn_name: "arn:*:ecs:*:*:cluster/{name}"
+```
+
+The built-in rules do that for Lambda functions, KMS keys, ECS clusters, secrets,
+and DB instances. If you have a rule of your own for one of these types, it
+replaces the built-in one as a whole: add the line, which
+[policy-aws.md](policy-aws.md#one-object-two-forms) has.
+
+The same goes for `same_as`. If you have a rule of your own for
+`aws_docdb_cluster`, `aws_neptune_cluster`, an instance of one, or
+`aws_elasticsearch_domain`, add the `same_as` of the built-in rule: without it
+your type has keys of its own. A rule of yours whose `same_as` names one of these
+types makes a chain, and every change of its type takes the whole state until it
+names the type that the built-in rule names, `aws_rds_cluster`,
+`aws_db_instance`, or `aws_opensearch_domain`.
+
 The claims show in the footprint of the JSON report as keys that begin with
 `real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,
 and the ID or name. The type is the one that `same_as` names, if the rule of
@@ -684,13 +705,18 @@ for an object whose creation was cut off ("A job that died", below):
 Write both fields only from what the provider documents for the type: the
 natural key must be what the cloud keeps unique, and the import ID must find
 an object by exactly that. Recover takes an object that it finds this way for
-the one that the job was creating.
+the one that the job was creating. Where objects of several kinds share their
+names, as database clusters of several engines do, name the attribute that tells
+them apart with `import_check: [engine]`: an object without the planned value
+there is left to you.
 
 When a rule names a value that the plan cannot give, the change takes the
 whole state for itself, and the reason is on the key `*` of the footprint. That
 happens when the value is sensitive, when the type has no such attribute, and
 when the value is not known before the apply, unless it comes only from
-resources that the same pull request creates or replaces. A rule that names
+resources that the same pull request creates or replaces. It also happens when
+the value should name an object of a type with an `arn_name`, and is neither a
+name nor a complete ARN. A rule that names
 an attribute which is often computed makes many changes exclusive: name the
 attributes that the configuration sets.
 
@@ -949,6 +975,7 @@ provider.
 |---|---|---|
 | 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
 | 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed, or split off the addresses that the finding lists; it also names the key |
+| 3, `REAL_RESOURCE`, and the two objects are in different regions or accounts | the key is made of a name, which does not tell the region | wait until the other has landed: see [One name in two regions](#one-name-in-two-regions) |
 | 3, `REAL_RESOURCE` with a key that ends in `/*` | strict mode is on, or was when the other change was reserved, and the two write resources of one type that has no rule | wait until the other has landed, or give the type a rule: see [Strict mode](#strict-mode) |
 | 3, `OPAQUE_EFFECT` | this change and another one both run a provisioner or an external program | wait until the other has landed; see below |
 | 3, `STALE_BASE`, next action `fetch` | the base commit is older than a change that has landed: the clone was not fetched since | fetch the base branch (`git fetch origin main`) and run the command again; in CI, run the job again. See [below](#a-base-branch-that-is-behind) |
@@ -965,7 +992,7 @@ provider.
 | 1, "the registry is damaged" | what the coordinator has does not have the form that tfbraid writes; nothing was read from it or changed | find out what else writes to that place. Then, with no apply running, put back the newest `registry.json` that was right, from the versions of the bucket, or the SQLite file from a copy |
 | 1, `FOREIGN_WRITE` from recover or reconcile, beside an error | someone changed these resources in the state while the command ran. It wrote nothing of them there | reconcile: run it again. Recover: `tfbraid recover -show <tx>`, find out who writes the state, then recover again |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
-| 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the ID of each object that it knows, or for a type that no rule of the policy names the command that prints it, and what the engine said | look for it, import or delete it, then `tfbraid recover -release <tx>` |
+| 4, `IN_DOUBT` from recover, next action `ask_human` | a resource may exist that the state does not know, and recover could not find out. The finding lists the resources and numbers its reasons in their order; the log of the run has the ID of each object that it knows, or for a type that no rule of the policy names the command that prints it, and what the engine said | what the reason of the resource says; where it says nothing, look for the object and import or delete it. Then `tfbraid recover -release <tx>`. See [A job that died](#a-job-that-died) |
 | 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine or a provider was killed, the apply was interrupted while something was being created, the engine could not write its state, or its output was not read to its end, while tfbraid itself lived: a change has no known end, or the state may lack something, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS whose content is not there, or configuration that a filter of git changes | take it out of the repository, or out of the override file; for Git LFS, set it up in the job; see [Rules to keep](#rules-to-keep) |
 | 1, `UNSUPPORTED` from recover, beside an error | recover cannot work with the file of the applied change that the key names: a name of the private workspace, a backend in an override file, a pointer of Git LFS, or what a filter made or could not make. Taking it out of the repository does not help, since recover takes the commit that was applied | what the error says: make Git LFS or the filter work and recover again, or put the state right by hand and end the transaction with `tfbraid recover -release <tx>` |
@@ -1331,6 +1358,34 @@ state changes when a transaction is applied.
   resource up to date, which it does not do while a transaction holds it, or
   until a change writes the resource; until then each plan that depends on it
   is made twice. Only null against an empty list or map counts as this.
+
+### One name in two regions
+
+Why does a change of the ECS cluster `main` in one region wait for a change of a
+service in the cluster `main` of another? Because a configuration can name a
+cluster by its name or by its ARN, and the name does not tell the region or the
+account. tfbraid claims such an object by the ARN and by the name in it, so that
+both ways of writing it meet, and then objects that have only the name in common
+meet as well. The reason of the claim in the footprint says "by the name in its
+ARN". It holds for Lambda functions, ECS clusters, secrets, DB instances, and
+KMS keys, where only a key and its replica in another region have one ID.
+
+These wait for each other, if the names are equal:
+
+- a change of the object itself and a change of something that belongs to the
+  other one, such as its service, permission, or snapshot;
+- two changes of which each takes the whole object for itself, such as a new
+  version of each of two secrets;
+- whatever names its object by the name alone, and the same thing of the other
+  object, such as two services `web` in clusters named `main`.
+
+Two such things that both name their object by its ARN do not wait: a service
+`web` in the cluster `main` of each region, with `cluster = aws_ecs_cluster.x.arn`,
+can be changed side by side.
+
+Nothing is wrong when it happens: wait until the other change has landed. If it
+happens often, name the parent by its ARN, or give the objects different names
+in each region.
 
 ### Provisioners and external programs
 
@@ -1707,11 +1762,41 @@ apply: it believes what the provider tells it.
 
 Everything else is left to a person: a type without such a rule, a value of
 the import ID that the plan does not know or marks sensitive, an import that
-fails for another reason, and a creation that was reported as failed. Recover
-reports the resource as `IN_DOUBT`, says what stood in the way, and keeps the
-reservation, so that nobody creates the object a second time. Look for it,
-import or delete what you find, and release the transaction with
-`tfbraid recover -release <tx>`.
+fails for another reason, an object of that name that is of another kind, such as
+a cluster of another database engine, and a creation that was reported as failed.
+Recover reports the resource as `IN_DOUBT`, says what stood in the way, and keeps the
+reservation, so that nobody creates the object a second time. What you do
+depends on the reason:
+
+- *It differs from the plan*, such as in the engine of a database cluster. It is
+  probably not yours: do not import or delete it. Give the resource of the pull
+  request another name.
+- *Its creation was reported as failed.* Its name can be taken, which is an
+  ordinary reason for that. Do not import or delete the object that has the name,
+  unless you know that this change made it, for example by when it was created.
+- *It could not be compared*, because the plan does not know the value. Compare
+  it yourself. Import it only if it is the right one, and delete it only if this
+  change made it.
+- *It is in the state already, at another address.* It is managed there: do not
+  import or delete it. Give the resource of the pull request another name, or take
+  it out.
+- *The state has an object at the address, and it is not the planned one or could
+  not be compared.* If it is the old object of a replacement, or the right new
+  one, leave the object and its entry as they are. If it is somebody else's that
+  has the name now, take the entry of exactly this address out of the state with
+  `terraform state rm`, which changes no real object: with the entry, a later
+  apply would replace that object. Delete neither.
+- *Anything else.* Look for the object. Import or delete only what you know that
+  this change made.
+
+Then release the transaction with `tfbraid recover -release <tx>`.
+
+**Something has the name of an object that the change deleted.** Recover takes an
+object out of the state if the log has the end of its deletion. If it finds one
+there all the same, the report has a note, `DRIFT_IN_RANGE`: somebody made an
+object of that name since, or the provider answers for whatever it is asked, as
+`random` does. Look whose it is before you apply the pull request again: the
+creation meets that object.
 
 What that means after an ordinary crash in the middle of an apply with many
 creations: recover recovers what it can, and then lists as `IN_DOUBT` every
@@ -1721,7 +1806,8 @@ but tfbraid cannot know which. For each one, look in the cloud whether the
 object is there, by its name or its tags:
 
 - It is not there: nothing to do.
-- It is there: import it into the state (`terraform import` in the root
+- It is there, and this change made it, as you see for example by when it was
+  created: import it into the state (`terraform import` in the root
   module, with the configuration of the pull request checked out; the
   transaction still holds the address, so nobody else writes it), or delete
   it.
@@ -1745,8 +1831,8 @@ is listed, and the report says so; recover writes nothing at its address
 meanwhile. Look in the cloud for the old object and for a new one:
 
 - Only the old one is there: nothing was replaced. Leave the state as it is.
-- A new one is there, and the old one is gone: put the new one into the state
-  in the place of the old one. With the configuration of the pull request
+- A new one is there, which this change made, and the old one is gone: put the
+  new one into the state in the place of the old one. With the configuration of the pull request
   checked out, `terraform state rm <address>` and then `terraform import
   <address> <id>`.
 - Both are there, as they can be with `create_before_destroy`: delete the new
@@ -1829,7 +1915,7 @@ accordingly:
   while tfbraid itself lived: it ended PARTIAL, like any apply that failed
   part way, and no recover ran. If you have such a PARTIAL transaction,
   `tfbraid recover -show <tx>` lists the creation: look for that object, and
-  import or delete it, before you apply again.
+  import it, or delete it if that apply made it, before you apply again.
 
 `tfbraid recover -show <tx>` reads the log and changes nothing. It says how
 many resources have a start in the log, whether the log is known to be

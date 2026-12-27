@@ -153,6 +153,36 @@ func Addresses(data []byte) ([]string, error) {
 	return out, nil
 }
 
+// Current returns the addresses at which a state has a current object. One that
+// has nothing but deposed ones is not among them.
+func Current(data []byte) ([]string, error) {
+	f, err := parse(data)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range f.Resources {
+		for _, i := range r.instances {
+			if deposed, err := i.deposed(); err != nil {
+				return nil, err
+			} else if !deposed {
+				out = append(out, i.address)
+			}
+		}
+	}
+	return out, nil
+}
+
+// deposed reports whether an instance is an object that waits for its deletion
+// beside the current one of its address.
+func (i instance) deposed() (bool, error) {
+	var fields struct{ Deposed string }
+	if err := json.Unmarshal(i.raw, &fields); err != nil {
+		return false, errtext.Errorf("decode state: instance of %s: %w", errtext.Name(i.address), err)
+	}
+	return fields.Deposed != "", nil
+}
+
 // A Provider is a provider configuration as a state names it: the source
 // address, such as registry.terraform.io/hashicorp/aws, the alias, and the
 // module that has the block. Key is the instance of an alias that has many
@@ -250,6 +280,33 @@ func Attribute(data []byte, address, name string) (value string, found bool, err
 		}
 	}
 	return "", false, nil
+}
+
+// IDs returns the value that the attribute name has in each object at an
+// address, as text: that of the current object, and those of deposed ones. An
+// object without it gives an empty one; exists is false without a current one.
+func IDs(data []byte, address, name string) (current string, exists bool, deposed []string, err error) {
+	f, err := parse(data)
+	if err != nil {
+		return "", false, nil, err
+	}
+	for _, raw := range f.at(address) {
+		var inst struct {
+			Deposed    string
+			Attributes map[string]json.RawMessage
+		}
+		if err := json.Unmarshal(raw, &inst); err != nil {
+			return "", false, nil, fmt.Errorf("decode state: an object: %w", err)
+		}
+		var id string
+		json.Unmarshal(inst.Attributes[name], &id) // one that is no text stays empty
+		if inst.Deposed != "" {
+			deposed = append(deposed, id)
+		} else {
+			current, exists = id, true
+		}
+	}
+	return current, exists, deposed, nil
 }
 
 // Tainted reports whether the current object at an address is marked as the
@@ -686,6 +743,43 @@ func WithoutData(data []byte) ([]byte, error) {
 		if !r.data {
 			resources = append(resources, r.fields)
 		}
+	}
+	fields := maps(f.fields)
+	if fields["resources"], err = json.Marshal(resources); err != nil {
+		return nil, err
+	}
+	return json.MarshalIndent(fields, "", "  ")
+}
+
+// Without returns a state without the current object at an address. Deposed ones
+// have the same address and stay: they are other objects, and the state is all
+// that knows of them. A resource that has no other object goes, too.
+func Without(data []byte, address string) ([]byte, error) {
+	f, err := parse(data)
+	if err != nil || f.fields == nil {
+		return data, err
+	}
+	resources := []map[string]json.RawMessage{}
+	for _, r := range f.Resources {
+		raws := []json.RawMessage{}
+		for _, i := range r.instances {
+			if i.address == address {
+				if deposed, err := i.deposed(); err != nil {
+					return nil, err
+				} else if !deposed {
+					continue
+				}
+			}
+			raws = append(raws, i.raw)
+		}
+		if len(raws) == 0 && len(r.instances) > 0 {
+			continue
+		}
+		fields := maps(r.fields)
+		if fields["instances"], err = json.Marshal(raws); err != nil {
+			return nil, err
+		}
+		resources = append(resources, fields)
 	}
 	fields := maps(f.fields)
 	if fields["resources"], err = json.Marshal(resources); err != nil {

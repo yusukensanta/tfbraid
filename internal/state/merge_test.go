@@ -525,6 +525,50 @@ func TestDigestsAreOfTheContent(t *testing.T) {
 // refused push (DESIGN.md 13.7), and nothing else of it: without their data
 // sources, a merge of two states copies no data source instance and drops
 // none.
+func TestWithout(t *testing.T) {
+	all := st(9, "t.a=a0", "t.b[0]=b0", "t.b[1]=b1", "data.t.read=r9")
+	for address, want := range map[string]string{
+		"t.a":    "data.t.read=r9 t.b[0]=b0 t.b[1]=b1",
+		"t.b[0]": "data.t.read=r9 t.a=a0 t.b[1]=b1",
+		"t.c":    "data.t.read=r9 t.a=a0 t.b[0]=b0 t.b[1]=b1",
+	} {
+		less, err := Without(all, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := show(t, less); got != want {
+			t.Errorf("without %s: %s, want %s", address, got, want)
+		}
+	}
+	if less, err := Without(nil, "t.a"); err != nil || len(less) != 0 {
+		t.Errorf("an empty state: %s, %v", less, err)
+	}
+}
+
+// The deposed objects of an address are other objects than the current one.
+func TestWithoutKeepsDeposedObjects(t *testing.T) {
+	const in = `{"version": 4, "serial": 1, "lineage": "l", "outputs": {}, "resources": [
+		{"mode": "managed", "type": "t", "name": "a", "provider": "provider[\"x/y/z\"]", "instances": [
+			{"index_key": 0, "attributes": {"id": "current"}}, {"index_key": 0, "deposed": "abcd1234", "attributes": {"id": "old"}},
+			{"index_key": 1, "attributes": {"id": "other"}}]}]}`
+	less, err := Without([]byte(in), "t.a[0]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, exists, deposed, err := IDs(less, "t.a[0]", "id")
+	if err != nil || exists || current != "" || !slices.Equal(deposed, []string{"old"}) {
+		t.Errorf("%q, %t, %q, %v", current, exists, deposed, err)
+	}
+	for text, want := range map[string][]string{in: {"t.a[0]", "t.a[1]"}, string(less): {"t.a[1]"}} {
+		if got, err := Current([]byte(text)); err != nil || !slices.Equal(got, want) {
+			t.Errorf("current objects at %q, %v, want %q", got, err, want)
+		}
+	}
+	if all, err := Addresses(less); err != nil || !slices.Equal(all, []string{"t.a[0]", "t.a[1]"}) {
+		t.Errorf("all addresses: %q, %v", all, err)
+	}
+}
+
 func TestWithoutData(t *testing.T) {
 	theirs := st(9, "t.a=a0", "t.b=b9", "data.t.read=r9", "data.t.theirs=t9", "module.m.data.t.in=m9")
 	kept := st(6, "t.a=a1", "t.b=b0", "t.old=o0", "data.t.read=r1", "data.t.new=n1", "data.t.none=-")

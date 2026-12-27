@@ -353,22 +353,37 @@ of a virtual machine or of another volume claim what they are made in or from.
 An OpenZFS volume claims its parent in mode `w`: under the type of its own row
 an entry is a domain, so two new volumes under one parent wait.
 
+RDS, DocumentDB, and Neptune have one set of names for their clusters. The
+Amazon DocumentDB Developer Guide says so on the page [Creating an Amazon
+DocumentDB cluster](https://docs.aws.amazon.com/documentdb/latest/devguide/db-cluster-create.html):
+"Must be unique for all clusters across Amazon RDS, Neptune, and Amazon
+DocumentDB per AWS account, per Region". That text was seen in the result of a
+search in December 2026; the page itself was not read. So the three types are
+one kind here, and two creations of one identifier wait for each other whatever
+the engine.
+
+For `aws_elasticsearch_domain` and `aws_opensearch_domain` the same is
+**inferred**, and AWS does not state it: the APIs of both have one endpoint,
+each says that a domain name is unique across the domains of an account in a
+Region, and `CreateDomain` makes domains with Elasticsearch as well. If that is
+wrong, two creations of one name wait for no reason.
+
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
 | `aws_dynamodb_table` |  | `name` | stores data |
 | `aws_db_instance` |  | `identifier` | stores data; one-way: `allocated_storage`, `engine_version` |
 | `aws_rds_cluster` |  | `cluster_identifier` | stores data; one-way: `allocated_storage`, `engine_version` |
-| `aws_db_snapshot` |  | `db_snapshot_identifier` | stores data |
+| `aws_db_snapshot` | `aws_db_instance` c by `db_instance_identifier` | `db_snapshot_identifier` | stores data |
 | `aws_db_cluster_snapshot` | `aws_rds_cluster` c by `db_cluster_identifier` | `db_cluster_snapshot_identifier` | stores data |
-| `aws_docdb_cluster` |  | `cluster_identifier` | stores data |
-| `aws_neptune_cluster` |  | `cluster_identifier` | stores data |
+| `aws_docdb_cluster` | same as `aws_rds_cluster` | `cluster_identifier` | stores data |
+| `aws_neptune_cluster` | same as `aws_rds_cluster` | `cluster_identifier` | stores data |
 | `aws_redshift_cluster` |  | `cluster_identifier` | stores data |
 | `aws_elasticache_replication_group` |  | `replication_group_id` | stores data; one-way: `engine_version` |
 | `aws_elasticache_cluster` |  | `cluster_id` | stores data; one-way: `engine_version` |
 | `aws_elasticache_serverless_cache` |  | `name` | stores data |
 | `aws_memorydb_cluster` |  | `name` | stores data |
 | `aws_opensearch_domain` |  | `domain_name` | stores data; one-way: `engine_version` |
-| `aws_elasticsearch_domain` |  | `domain_name` | stores data; one-way: `elasticsearch_version` |
+| `aws_elasticsearch_domain` | same as `aws_opensearch_domain` | `domain_name` | stores data; one-way: `elasticsearch_version` |
 | `aws_ebs_volume` |  |  | stores data; one-way: `size` |
 | `aws_ebs_snapshot` |  |  | stores data |
 | `aws_efs_file_system` |  | `creation_token` | stores data |
@@ -408,7 +423,13 @@ address stays used.
 An instance of an Aurora cluster is a DB instance: `CreateDBInstance` makes "an
 RDS DB instance" or "a DB instance in an Aurora DB cluster", and refuses an
 identifier that a DB instance of the account has already. So
-`aws_rds_cluster_instance` is the same as `aws_db_instance` here.
+`aws_rds_cluster_instance` is the same as `aws_db_instance` here. The instances
+of DocumentDB and Neptune share these names: their identifier must be unique
+for all instances across Amazon RDS, Neptune, and Amazon DocumentDB per AWS
+account and Region ([Adding an Amazon DocumentDB instance to a
+cluster](https://docs.aws.amazon.com/documentdb/latest/devguide/db-instance-add.html),
+seen in the result of a search in December 2026, and not on the page). They
+claim their cluster as those of Aurora do.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
@@ -423,6 +444,8 @@ identifier that a DB instance of the account has already. So
 | `aws_sns_topic` |  | `name` |  |
 | `aws_ssm_parameter` |  | `name` |  |
 | `aws_rds_cluster_instance` | same as `aws_db_instance`; `aws_rds_cluster` c by `cluster_identifier` | `identifier` |  |
+| `aws_docdb_cluster_instance` | same as `aws_db_instance`; `aws_rds_cluster` c by `cluster_identifier` | `identifier` |  |
+| `aws_neptune_cluster_instance` | same as `aws_db_instance`; `aws_rds_cluster` c by `cluster_identifier` | `identifier` |  |
 | `aws_db_subnet_group` |  | `name` |  |
 | `aws_db_parameter_group` |  | `name` |  |
 | `aws_db_option_group` |  | `name` |  |
@@ -498,7 +521,7 @@ group has one data protection policy.
 | `aws_cloudwatch_log_stream` | `aws_cloudwatch_log_group` c by `log_group_name` | `log_group_name`, `name` |  |
 | `aws_cloudwatch_log_data_protection_policy` | `aws_cloudwatch_log_group` w by `log_group_name` |  |  |
 
-## ECS services
+## ECS clusters
 
 "Service names must be unique within a cluster." A service that leaves out
 `cluster` runs in the cluster `default`, which its plan does not name, so its
@@ -507,6 +530,42 @@ creation takes the whole state.
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
 | `aws_ecs_service` | `aws_ecs_cluster` c by `cluster` | `cluster`, `name` |  |
+| `aws_ecs_cluster_capacity_providers` | `aws_ecs_cluster` w by `cluster_name` |  |  |
+
+`PutClusterCapacityProviders` writes the whole list of a cluster, which has one,
+so a change of the list and a change of a service in the cluster wait for each
+other.
+
+## One object, two forms
+
+Some objects are named by their name in one place and by their ARN in another.
+For these types the rule says where the ARN has the name (`arn_name`,
+[DESIGN.md 13.4](DESIGN.md#134-shared-resource-classification)), and what
+refers to the object claims it by the name as well, whichever form the
+configuration has. Which parameters take which form is from the service models
+of AWS (botocore 1.45.8).
+
+| Type | Where the ARN has the name |
+|---|---|
+| `aws_lambda_function` | `arn:*:lambda:*:*:function:{name}[:*]` |
+| `aws_kms_key` | `arn:*:kms:*:*:key/{name}` |
+| `aws_ecs_cluster` | `arn:*:ecs:*:*:cluster/{name}` |
+| `aws_secretsmanager_secret` | `arn:*:secretsmanager:*:*:secret:{name}[-??????]` |
+| `aws_db_instance` | `arn:*:rds:*:*:db:{name}` |
+
+- The name of a KMS key is its key ID. That of a DB instance is its identifier:
+  its `id` is another one that AWS makes.
+- Behind the name of a function can be a version or an alias. It belongs to the
+  function, and is left out.
+- The ARN of a secret ends with six characters that AWS makes, and the API takes
+  one without them. A name can end like that, too, so both readings are claimed.
+- A name does not tell the account or the Region. Two objects of one name in two
+  Regions therefore wait for each other in some cases:
+  [usage.md](usage.md#one-name-in-two-regions) says in which.
+- A value that is neither a name nor such an ARN makes the change take the whole
+  state, and so does the ARN of another kind of the same service, such as a layer
+  of Lambda. One with a slash in it, such as a runtime in
+  `aws_lambda_resource_policy`, and one of another service claim what they did.
 
 ## Import IDs
 
@@ -519,6 +578,13 @@ provider finds it. Recover imports by the same ID what a job had finished
 creating. So every type above that has a natural key has an import ID here, or
 the reason why it has none. `{name}` stands for the value that the plan has for
 the attribute `name`.
+
+Where AWS has one set of names for objects of several engines, an import by the
+name finds whichever has it: the provider asks for the name and does not look at
+the engine. For these types the table says which attribute must have the planned
+value before recover takes the object (`import_check`). An engine or a version
+that the configuration leaves out can be unknown in the plan, and the creation
+then stays IN_DOUBT.
 
 How the IDs were written:
 
@@ -560,7 +626,7 @@ What an import ID changes beside that:
   schema. Imports were run for two of them, `aws_s3_bucket` and `aws_iam_role`,
   against an emulator (docs/validation), and for none against AWS.
 
-| Type | Import ID | Why none |
+| Type | Import ID | Why none, or what must match |
 |---|---|---|
 | `aws_iam_role` | `{name}` |  |
 | `aws_iam_policy` | none | imported by its ARN, which holds the account ID |
@@ -588,19 +654,19 @@ What an import ID changes beside that:
 | `aws_s3_bucket` | `{bucket}@{region}` |  |
 | `aws_s3_directory_bucket` | `{bucket}@{region}` |  |
 | `aws_dynamodb_table` | `{name}@{region}` |  |
-| `aws_db_instance` | `{identifier}@{region}` |  |
-| `aws_rds_cluster` | `{cluster_identifier}@{region}` |  |
+| `aws_db_instance` | `{identifier}@{region}` | only with the planned `engine` |
+| `aws_rds_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
 | `aws_db_snapshot` | `{db_snapshot_identifier}@{region}` |  |
 | `aws_db_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` |  |
-| `aws_docdb_cluster` | `{cluster_identifier}@{region}` |  |
-| `aws_neptune_cluster` | `{cluster_identifier}@{region}` |  |
+| `aws_docdb_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
+| `aws_neptune_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
 | `aws_redshift_cluster` | `{cluster_identifier}@{region}` |  |
 | `aws_elasticache_replication_group` | `{replication_group_id}@{region}` |  |
 | `aws_elasticache_cluster` | `{cluster_id}@{region}` |  |
 | `aws_elasticache_serverless_cache` | `{name}@{region}` |  |
 | `aws_memorydb_cluster` | `{name}@{region}` |  |
-| `aws_opensearch_domain` | `{domain_name}@{region}` |  |
-| `aws_elasticsearch_domain` | `{domain_name}@{region}` |  |
+| `aws_opensearch_domain` | `{domain_name}@{region}` | only with the planned `engine_version` |
+| `aws_elasticsearch_domain` | `{domain_name}@{region}` | only with the planned `elasticsearch_version` |
 | `aws_efs_file_system` | none | imported by its ID, which AWS makes |
 | `aws_backup_vault` | `{name}@{region}` |  |
 | `aws_glacier_vault` | `{name}@{region}` |  |
@@ -626,7 +692,9 @@ What an import ID changes beside that:
 | `aws_cloudwatch_metric_alarm` | `{alarm_name}@{region}` |  |
 | `aws_sns_topic` | none | imported by its ARN, which holds the account ID |
 | `aws_ssm_parameter` | `{name}@{region}` |  |
-| `aws_rds_cluster_instance` | `{identifier}@{region}` |  |
+| `aws_rds_cluster_instance` | `{identifier}@{region}` | only with the planned `engine` |
+| `aws_docdb_cluster_instance` | `{identifier}@{region}` | only with the planned `engine` |
+| `aws_neptune_cluster_instance` | `{identifier}@{region}` | only with the planned `engine` |
 | `aws_db_subnet_group` | `{name}@{region}` |  |
 | `aws_db_parameter_group` | `{name}@{region}` |  |
 | `aws_db_option_group` | `{name}@{region}` |  |
@@ -652,12 +720,6 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   `aws_security_group`, and none for `route_table_ids` of `aws_vpc_endpoint`: a
   gateway endpoint adds a route to each of these tables, and an entry would make
   every creation of an interface endpoint, which has none, take the whole state.
-- **Parents that go by another name.** `cluster_name` of
-  `aws_ecs_cluster_capacity_providers`, `cluster` of an ECS service that holds
-  the name and not the ARN, and `db_instance_identifier` of `aws_db_snapshot`:
-  the `id` and the ARN of the parent are something else, so the claim does not
-  meet a change of the parent. A reference in the configuration is found all the
-  same (DESIGN.md 13.1).
 - **What a call says in passing.** An interface endpoint and a load balancer get
   a network interface in each of their subnets, and claim none of them: see "What
   lives in a subnet" below. `aws_elasticache_cluster` can join a replication
@@ -691,17 +753,15 @@ a place where tfbraid blocks more than is needed, or keeps the default.
 - **Ranges.** Two subnets with overlapping CIDR blocks do not collide; AWS
   refuses the second.
 - **Names written in two ways.** A record `www` and a record `www.example.com`
-  in one zone are two domains to tfbraid. The same holds for a parent. A change
-  of the parent claims its ID and its ARN and meets a child that names it by
-  either, but **two children that name one parent in two forms do not meet each
-  other**: two `aws_lambda_function_event_invoke_config` of one function, one by
-  its name and one by its ARN, of which the later overwrites the earlier without
-  an error; two `aws_kms_key_policy`, by key ID and by ARN; two services of one
-  name in an ECS cluster, by the name and by the ARN of the cluster; two
-  policies of a secret, by its name and by its ARN. An ECS cluster or a secret by
-  its name does not even meet a change of the parent, and neither does a function
-  by the ARN of a version or an alias. Name a parent in one form in the whole
-  repository, best by a reference to its `id`: `aws_kms_key.main.id`.
+  in one zone are two domains to tfbraid. A name and an ARN are one object for
+  the types under [One object, two forms](#one-object-two-forms), and for no
+  other: the `bucket` of an `aws_s3_object` can be the ARN of an access point,
+  which does not name the bucket, and does not meet a change of it.
+- **Upper case in a database identifier.** AWS keeps these in lower case. An
+  `aws_db_snapshot` with `db_instance_identifier = "MyDB"` does not meet a change
+  of the instance `mydb`.
+- **Other names that DocumentDB, Neptune, and RDS may share.** Their snapshots,
+  subnet groups, and parameter groups have no common rule.
 - **Group memberships as pairs.** `aws_iam_user_group_membership` adds a user
   to several groups; the format has no domain of one value and each element of
   a list.

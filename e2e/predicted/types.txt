@@ -71,8 +71,6 @@ unpredicted aws_lb CreateLoadBalancer aws_subnet: as for aws_vpc_endpoint
 unpredicted aws_alb CreateLoadBalancer aws_subnet: as for aws_vpc_endpoint
 unpredicted aws_elasticache_cluster CreateCacheCluster aws_elasticache_replication_group: the provider fills replication_group_id in, so an entry would make every other creation take the whole state
 unpredicted aws_sns_topic_subscription Subscribe aws_sns_topic_subscription: the endpoint can be an email address, a phone number, or a URL with a token, and keys are published
-unpredicted aws_ecs_cluster_capacity_providers PutClusterCapacityProviders aws_ecs_cluster: cluster_name holds the name, and the id of a cluster is its ARN
-unpredicted aws_db_snapshot CreateDBSnapshot aws_db_instance: db_instance_identifier holds the identifier, and the id of an instance is another one that AWS makes
 unpredicted aws_route53_zone CreateHostedZone aws_vpc: the VPC is in a list of blocks, and a path cannot name every block of a list
 unpredicted aws_iam_user_group_membership AddUserToGroup aws_iam_user_group_membership: a pair of one value and each element of a list; the format has none
 unpredicted aws_iam_user_group_membership RemoveUserFromGroup aws_iam_user_group_membership: as for AddUserToGroup
@@ -86,6 +84,8 @@ unpredicted aws_network_acl ReplaceNetworkAclAssociation aws_network_acl: as for
 
 # ---- Parts of rules that no call shows -------------------------------------
 unseen aws_fsx_openzfs_volume parent_volume_id=aws_fsx_openzfs_volume:w: c would do; under the type of its own rule an entry is always w (docs/policy-aws.md)
+unseen aws_kms_key arn_name: a key claims its ID and its ARN itself, so what belongs to it meets it by either; the name is for two that belong to one key
+unseen aws_lambda_function arn_name: as for aws_kms_key, with the name of the function
 unseen aws_kms_replica_external_key same_as: moto cannot run the type to its end, and same_as shows when something belongs to the key
 unseen aws_s3_directory_bucket same_as: the provider sends no call that writes to moto
 unseen aws_s3_directory_bucket natural_key: the provider sends no call that writes to moto

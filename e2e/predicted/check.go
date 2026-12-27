@@ -269,6 +269,11 @@ func partsOf(rule verify.Rule) []part {
 		less.SameAs = ""
 		out = append(out, part{"same_as", less})
 	}
+	if rule.ARNName != "" {
+		less := rule
+		less.ARNName = ""
+		out = append(out, part{"arn_name", less})
+	}
 	if len(rule.NaturalKey) > 0 {
 		less := rule
 		less.NaturalKey = nil
@@ -305,6 +310,9 @@ func ruleText(rule verify.Rule) []byte {
 	fmt.Fprintf(&b, "version: 1\nrules:\n  - type: %s\n", rule.Type)
 	if rule.SameAs != "" {
 		fmt.Fprintf(&b, "    same_as: %s\n", rule.SameAs)
+	}
+	if rule.ARNName != "" {
+		fmt.Fprintf(&b, "    arn_name: %q\n", rule.ARNName)
 	}
 	if len(rule.NaturalKey) > 0 {
 		fmt.Fprintf(&b, "    natural_key: [%s]\n", strings.Join(rule.NaturalKey, ", "))

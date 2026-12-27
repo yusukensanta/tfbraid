@@ -85,6 +85,17 @@ type Rule struct {
 	OneWay []string
 	// StoresData says that the type holds data which a delete loses.
 	StoresData bool
+	// ARNName says where the ARN of an object of the type has the name that
+	// others can refer to it by, such as "arn:*:ecs:*:*:cluster/{name}".
+	// Everything that a value of a rule names under this type is then claimed
+	// under that name as well (arnname.go). Empty means that the objects of
+	// the type are referred to in one form. A type with SameAs has none: that
+	// of the other type counts.
+	ARNName string
+	// ImportCheck lists the attributes that an object must have as planned
+	// before recover takes it for the one that a creation was to make. It is
+	// for a type whose names are shared with objects of another kind.
+	ImportCheck []string
 	// ImportID is the template of the ID by which the engine imports an object
 	// of the type, with {attribute path} for the value of an attribute, such
 	// as "{bucket}/{key}". Empty means that an object is imported by the ID
@@ -155,6 +166,7 @@ func within(inner, outer string) bool {
 // made, so one Policy can be shared. A nil Policy has no rules.
 type Policy struct {
 	rules map[string]Rule
+	arns  map[string]arnPattern // by type, for the rules with ARNName
 }
 
 // Rule returns the rule for a resource type, and whether the policy names the
@@ -190,6 +202,17 @@ func (p *Policy) Kind(typ string) (kind string, ok bool) {
 	return rule.SameAs, true
 }
 
+// arnName returns the pattern by which values name objects of a type: that of
+// the type under which its keys are made.
+func (p *Policy) arnName(typ string) (pattern arnPattern, ok bool) {
+	if p == nil {
+		return pattern, false
+	}
+	kind, _ := p.Kind(typ)
+	pattern, ok = p.arns[kind]
+	return pattern, ok
+}
+
 // Types returns the resource types that the policy names, sorted.
 func (p *Policy) Types() []string {
 	if p == nil {
@@ -204,10 +227,17 @@ func (p *Policy) Types() []string {
 // Types that the repository does not name keep the built-in rule. Either
 // argument may be nil.
 func Merge(builtin, repository *Policy) *Policy {
-	out := &Policy{rules: map[string]Rule{}}
+	out := &Policy{rules: map[string]Rule{}, arns: map[string]arnPattern{}}
 	for _, p := range []*Policy{builtin, repository} {
-		if p != nil {
-			maps.Copy(out.rules, p.rules)
+		if p == nil {
+			continue
+		}
+		for typ, rule := range p.rules {
+			out.rules[typ] = rule
+			delete(out.arns, typ)
+			if pattern, ok := p.arns[typ]; ok {
+				out.arns[typ] = pattern
+			}
 		}
 	}
 	return out

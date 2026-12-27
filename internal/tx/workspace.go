@@ -220,6 +220,20 @@ func replaceState(root, workspace string, data []byte) error {
 	return replaceFile(dir, stateName(workspace), data)
 }
 
+// removeState takes the state of the private workspace in root away, as
+// replaceState writes it: what is under the name goes, and is not followed.
+func removeState(root, workspace string) error {
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if err := dir.Remove(stateName(workspace)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 // replaceFile puts a new file in the place of what is under the name, below
 // dir, and does not write through it.
 func replaceFile(dir *os.Root, name string, data []byte) error {

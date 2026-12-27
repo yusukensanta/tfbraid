@@ -59,6 +59,9 @@ import (
 //	                in "-other"
 //	<region>.own    it does not find an object by such an ID
 //	<region>.named  the object that it finds has the name "somebody"
+//
+// With a file "ids.names" there the ID of a new object is its name with "-1"
+// behind it, so that one name has one ID.
 const pluginEnv = "TFBRAID_TEST_PLUGIN"
 
 const pluginTF = `terraform {
@@ -273,6 +276,9 @@ func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan s
 			err = os.Remove(filepath.Join(dir, "objects", strings.TrimSuffix(id, "-other")))
 		case create:
 			id = fmt.Sprintf("%s-%d", name, time.Now().UnixNano())
+			if _, err := os.Stat(filepath.Join(dir, "how", "ids.names")); err == nil {
+				id = name + "-1"
+			}
 			region, _ := pluginRegion.Load().(string)
 			err = os.WriteFile(filepath.Join(dir, "objects", id), []byte(region), 0o600)
 		}
