@@ -656,8 +656,15 @@ func (s *Symbol) collect(l *loader, node hclsyntax.Node) {
 	})
 }
 
+// toRef returns what a reference names. The engines read resource.TYPE.NAME as
+// TYPE.NAME; the word in front is for a type that is called like something else.
 func toRef(t hcl.Traversal) Ref {
 	ref := Ref{Root: t.RootName()}
+	if ref.Root == "resource" && len(t) > 1 {
+		if typ, ok := t[1].(hcl.TraverseAttr); ok {
+			ref.Root, t = typ.Name, t[1:]
+		}
+	}
 	for _, step := range t[1:] {
 		switch step := step.(type) {
 		case hcl.TraverseAttr:

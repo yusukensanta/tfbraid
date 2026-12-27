@@ -1058,7 +1058,8 @@ block, then to the module.
 library and takes every reference in a definition, without evaluating anything.
 A name that only looks like a reference, such as the variable of a `for`
 expression, matches no definition and is dropped. A reference with a computed
-index reads the whole resource. A module output is followed into every instance
+index reads the whole resource. `resource.TYPE.NAME`, which the engines take for
+`TYPE.NAME`, is read as that. A module output is followed into every instance
 of the module that has resources. Paths given to `file`, `templatefile`,
 `fileset`, and the like are resolved when they consist of literals and
 `path.module`, `path.root`, or `path.cwd`; any other path reads every file
