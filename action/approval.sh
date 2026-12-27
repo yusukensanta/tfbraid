@@ -67,16 +67,9 @@ esac
 [[ ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ ]] || fail "GITHUB_RUN_ID is not the ID of a run"
 [[ ${GITHUB_REPOSITORY_ID:-} =~ ^[1-9][0-9]*$ ]] || fail "GITHUB_REPOSITORY_ID is not the ID of a repository"
 
-# The programs below answer with one line, whose first word is theirs.
-# An ID is a number, and written as one is: digits, without a fraction or an
-# exponent. In another form, one ID could pass for two. IDs are compared as
-# that text.
-common='
-  def id: type == "number" and (tostring | test("\\A[1-9][0-9]{0,15}\\z"));
-  def is($other): id and tostring == $other;
-  def person: type == "object" and (.id | id) and (.login | type) == "string";
-  def of_the_job: (.login | ascii_downcase) == "github-actions[bot]";
-'
+# What the programs below share, and who pushed.
+# shellcheck source=action/approval-pushes.sh
+. "$(dirname "${BASH_SOURCE[0]}")/approval-pushes.sh"
 
 nobody="is counted to github-actions[bot], the token of a job, and nobody can tell which person is behind it: who approves could be the same one. Where one person works alone, the input self-approval: \"true\" allows it"
 
@@ -158,29 +151,7 @@ else
   # that something was pushed onto the entry that brought it. This does not need
   # the order of the list. Who only deleted the branch pushed nothing.
   [ -n "$branch" ] || fail "what GitHub says about the pull request cannot be read: it names no branch"
-  most_pushes=1000
-  most_answer=8388608 # bytes, several times what so many entries have
-  pushed=""
-  GH_TOKEN=$token gh api --paginate "repos/$GITHUB_REPOSITORY/activity?ref=refs%2Fheads%2F$branch&per_page=100" 2>/dev/null |
-    head -c $((most_answer + 1)) >"$answer" || pushed=unknown
-  [ "$(wc -c <"$answer")" -le "$most_answer" ] || pushed=long
-  if [ -z "$pushed" ]; then
-    pushed=$(jq -rs --arg head "$head" --arg ref "refs%2Fheads%2F$branch" --argjson most "$most_pushes" "$common"'
-      def commit: type == "string" and test("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\z");
-      def nothing: test("\\A0+\\z");
-      if length == 0 or any(.[]; type != "array") then "unreadable" else
-        add |
-        if length > $most then "long"
-        elif length == 0 then "none"
-        elif any(.[]; type != "object" or (.ref | @uri) != $ref or (.activity_type | type) != "string"
-          or (.before | commit | not) or (.after | commit | not) or (.activity_type == "branch_deletion") != (.after | nothing)) then "unreadable"
-        elif any(.[]; .actor | person | not) then "who"
-        elif any(.[]; .after == $head) | not then "head"
-        elif (any(.[]; .before | nothing) | not) or (map(.before | select(nothing | not)) - map(.after)) != [] then "part"
-        else "ok " + (map(select(.activity_type != "branch_deletion") | .actor.id | tostring) | unique | join(" ")) end
-      end
-    ' "$answer" 2>/dev/null) || pushed=unreadable
-  fi
+  pushed=$(who_pushed "$branch" "$head")
   unsure="so nobody can tell whether the approver is one of them"
   case $pushed in
     "ok "*) approver=$(someone_else "$starters $author ${pushed#ok }") ;;
