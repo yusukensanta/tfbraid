@@ -2688,6 +2688,17 @@ only posted the comment. At a terminal it is what tfbraid printed beside the
 report: with `-json`, the report is on standard output and the log on standard
 error.
 
+The GitHub Action adds a line of its own when the command has ended, with the exit code,
+the result, the transaction and its status, and for `reconcile` the counts of the report:
+
+```
+tfbraid land: ended with exit code 0, result ok, transaction 01MAQBVGRQEW8DYRZNT5H5C3KE LANDED
+tfbraid reconcile: ended with exit code 0, result ok, checked 12, drifted 0, repaired 0, config_differences 0, applied 0, skipped 0
+```
+
+Up to v0.4.1 the log of a step that succeeded does not say this: there it is only in the
+summary of the job.
+
 How to read it: a line that begins with `tfbraid:` or `tfbraid <command>:`
 is tfbraid's own, and is one message. Text that tfbraid passes on, which is
 what an engine, a program that the engine started, or git printed, comes
