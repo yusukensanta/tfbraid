@@ -1,0 +1,88 @@
+name: temporary-114
+
+# TEMPORARY, for issue 114. This commit is for one pull request that is never
+# merged. GitHub takes this file from that pull request.
+#
+# What a run may do: read this repository, which is public, and in the job
+# subject get a token of GitHub that says who the job is, for an audience that
+# does not exist. It has no secret, no cloud, no environment, and no right to
+# write.
+#
+# The job plan is meant to fail, and the run with it. The job look says whether
+# all came as expected.
+on:
+  pull_request:
+    branches: [main]
+    paths: [.github/workflows/temporary-114.yml]
+
+permissions: {}
+
+jobs:
+  # The step is the one of docs/usage.md, "The subject of your token".
+  subject:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      # It prints three claims and never the token. No cloud knows this audience.
+      - shell: bash # with pipefail
+        run: |
+          curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=nobody.invalid" |
+            jq '.value | split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | {sub, aud, iss}'
+
+  # The example "Plan" of docs/usage.md without a cloud, of a change whose plan
+  # fails: does the upload after it still get the files?
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      TFBRAID_ALLOW_LOCAL_COORDINATOR: "1"
+    steps:
+      # Only read: what this image does by default (docs/usage.md, "What it needs").
+      - run: sysctl kernel.apparmor_restrict_unprivileged_userns || true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: ~1.13.0 }
+      - run: tofu init -input=false
+        working-directory: e2e/merge
+      - id: plan
+        uses: yusukensanta/tfbraid@8c1d826e8246537938f48ab36b1edb445969e03b # v0.4.1
+        with:
+          command: plan
+          working-directory: e2e/merge
+          coordinator: sqlite:${{ runner.temp }}/trial-log.db
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-plan
+          retention-days: 7
+          path: |
+            ${{ steps.plan.outputs.report }}
+            ${{ steps.plan.outputs.comment-file }}
+
+  look:
+    needs: plan
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfbraid-plan
+          path: ${{ runner.temp }}/tfbraid-plan
+      - env:
+          PLAN: ${{ needs.plan.result }}
+        run: |
+          cd "$RUNNER_TEMP/tfbraid-plan"
+          ls -l
+          jq '{result, error, head_sha}' tfbraid-plan-report.json
+          set -x
+          test "$PLAN" = failure
+          test "$(jq -r .result tfbraid-plan-report.json)" = error
+          grep -F '### tfbraid plan: error' tfbraid-plan-comment.md
