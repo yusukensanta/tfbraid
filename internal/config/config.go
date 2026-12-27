@@ -243,14 +243,22 @@ func built(name, v string, values ...string) error {
 	return nil
 }
 
+// Coordinators are the forms that -coordinator takes.
+const Coordinators = "s3://bucket/prefix, gcs://bucket/prefix, or sqlite:path"
+
 // CheckCoordinator reports whether where has a form that -coordinator takes.
 func CheckCoordinator(where string) error {
 	scheme, rest, _ := strings.Cut(where, ":")
 	bucket, _, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
-	if (scheme == "sqlite" && rest != "") || (scheme == "s3" && strings.HasPrefix(rest, "//") && bucket != "") {
+	if (scheme == "sqlite" && rest != "") || ((scheme == "s3" || scheme == "gcs") && strings.HasPrefix(rest, "//") && bucket != "") {
 		return nil
 	}
-	return errtext.Errorf("%q: want s3://bucket/prefix or sqlite:path", errtext.Name(where))
+	if scheme == "gs" {
+		// As gcloud and gsutil write it. Not taken for the same: one place would
+		// have two names, in reports and in the settings of the jobs.
+		return errtext.Errorf("%q: a coordinator in Google Cloud Storage is written gcs://bucket/prefix, as Terraform calls its backend, and not gs://", errtext.Name(where))
+	}
+	return errtext.Errorf("%q: want %s", errtext.Name(where), Coordinators)
 }
 
 // ReservedName reports whether a private workspace makes an entry of this
@@ -373,5 +381,5 @@ func CheckRunner(where string, getenv func(string) string) error {
 	}
 	return errors.New("a SQLite coordinator is a file on this runner, and a GitHub-hosted runner is a new machine " +
 		"for every job: other jobs would not see what this one reserves. Use object storage, such as " +
-		"s3://bucket/prefix, or set TFBRAID_ALLOW_LOCAL_COORDINATOR=1 if one job runs every tfbraid command")
+		"s3://bucket/prefix or gcs://bucket/prefix, or set TFBRAID_ALLOW_LOCAL_COORDINATOR=1 if one job runs every tfbraid command")
 }

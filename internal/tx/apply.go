@@ -962,7 +962,7 @@ func (h *holder) keepAlive() (stop func()) {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				err := h.opt.Coordinator.Heartbeat(ctx, h.id, h.epoch, h.opt.now().Add(h.opt.Registry.Lease))
+				err := h.renew(ctx)
 				if err != nil && ctx.Err() == nil {
 					h.opt.logf("warning: could not renew the lease: %v", err)
 				}
@@ -970,6 +970,16 @@ func (h *holder) keepAlive() (stop func()) {
 		}
 	}()
 	return func() { cancel(); <-done }
+}
+
+// renew renews the lease once. It has a third of the lease for it, however
+// patient the coordinator is with its store: the renewals begin after one third
+// and after two, so one that gets no answer still leaves the time for another
+// before the lease ends.
+func (h *holder) renew(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, h.opt.Registry.Lease/3)
+	defer cancel()
+	return h.opt.Coordinator.Heartbeat(ctx, h.id, h.epoch, h.opt.now().Add(h.opt.Registry.Lease))
 }
 
 // advance moves the transaction through the given statuses. If its lease ran

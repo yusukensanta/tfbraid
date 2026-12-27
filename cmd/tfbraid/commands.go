@@ -21,6 +21,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	gcscoord "github.com/yusukensanta/tfbraid/internal/coord/gcs"
 	s3coord "github.com/yusukensanta/tfbraid/internal/coord/s3"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/engine"
@@ -79,7 +80,7 @@ func bareCommand(name, usage string, stdout, stderr io.Writer) *command {
 		c.flags.PrintDefaults()
 	}
 	c.where = c.flags.String("coordinator", "",
-		"where transactions are registered: s3://bucket/prefix or sqlite:`path` (default: $TFBRAID_COORDINATOR, else "+config.Path+" of the base branch, else beside the state)")
+		"where transactions are registered: s3://bucket/prefix, gcs://bucket/prefix, or sqlite:`path` (default: $TFBRAID_COORDINATOR, else "+config.Path+" of the base branch, else beside the state)")
 	return c
 }
 
@@ -389,7 +390,7 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 	scheme, rest, _ := strings.Cut(where, ":")
 	switch {
 	case where == "" && required:
-		return nil, fmt.Errorf("-coordinator is required: s3://bucket/prefix or sqlite:path, here or as \"coordinator\" in %s of the base branch. None follows from the backend: %w", config.Path, c.underived)
+		return nil, fmt.Errorf("-coordinator is required: %s, here or as \"coordinator\" in %s of the base branch. None follows from the backend: %w", config.Coordinators, config.Path, c.underived)
 	case where == "":
 		c.logf("no coordinator, so no conflicts are forecast. None follows from the backend: %v", c.underived)
 		return nil, nil
@@ -418,8 +419,29 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 		}
 		store, err := s3coord.OpenReadOnly(ctx, client, bucket, prefix, s3coord.Log(c.logf))
 		return c.withoutLog(store, false, err)
+	case scheme == "gcs" && strings.HasPrefix(rest, "//"):
+		bucket, prefix, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
+		if err := config.NotInRepository(ctx, gcscoord.CredentialsFile()); err != nil {
+			return nil, fmt.Errorf("the credentials for Google Cloud, by %s or of gcloud: %w", gcscoord.CredentialsVariable, err)
+		}
+		client, err := gcscoord.FromEnvironment(ctx, c.logf)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !c.onlyReads():
+			return gcscoord.Open(ctx, client, bucket, prefix, gcscoord.Log(c.logf))
+		case c.makesKey():
+			store, err := gcscoord.OpenForPlan(ctx, client, bucket, prefix, gcscoord.Log(c.logf))
+			return c.withoutLog(store, false, err)
+		}
+		store, err := gcscoord.OpenReadOnly(ctx, client, bucket, prefix, gcscoord.Log(c.logf))
+		return c.withoutLog(store, false, err)
 	}
-	return nil, errtext.Errorf("coordinator %q: want s3://bucket/prefix or sqlite:path", errtext.Name(where))
+	if err := config.CheckCoordinator(where); err != nil {
+		return nil, fmt.Errorf("coordinator %w", err)
+	}
+	return nil, errtext.Errorf("coordinator %q: want %s", errtext.Name(where), config.Coordinators)
 }
 
 // s3Client is a client with the settings of AWS of the environment, and with
@@ -556,6 +578,12 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 		}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, nil); err != nil {
 			return report.Report{}, err
+		}
+		if opt.Isolate != nil && opt.Isolate.Keys != nil && strings.HasPrefix(*c.where, "gcs:") {
+			// They are of AWS, and the engine is given the variables of Google
+			// as they are. So nothing would keep the coordinator from it.
+			return report.Report{}, errors.New("-isolate-credentials is for AWS alone, and the coordinator is in Google Cloud Storage: " +
+				"the engine would have the credentials of Google that the job has, and the code of the change could read the coordinator with them")
 		}
 		store, err := c.coordinator(ctx, false)
 		if err != nil {

@@ -43,6 +43,30 @@ jobs:
           "$AWS_ENDPOINT_URL/$TFBRAID_S3_TEST_BUCKET"
       - run: go test -race -count=3 -run TestRealStore -v ./internal/coord/s3
 
+  # The coordinator in GCS against an emulator, which checks ifGenerationMatch
+  # for uploads. (Not for deletes, of which the coordinator sends none.) Go
+  # compares the source with its checksum database.
+  gcs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      STORAGE_EMULATOR_HOST: 127.0.0.1:4443
+      TFBRAID_GCS_TEST_BUCKET: bucket
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - run: go install github.com/fsouza/fake-gcs-server@v1.56.1
+      - name: Start the server and create the bucket
+        run: |
+          "$(go env GOPATH)/bin/fake-gcs-server" -scheme http -host 127.0.0.1 -port 4443 -backend memory >"$RUNNER_TEMP/gcs.log" 2>&1 &
+          curl -sS --fail --retry 30 --retry-all-errors --retry-delay 1 -H 'Content-Type: application/json' \
+            -d "{\"name\": \"$TFBRAID_GCS_TEST_BUCKET\"}" "http://$STORAGE_EMULATOR_HOST/storage/v1/b"
+      - run: go test -race -count=3 -run TestRealStore -v ./internal/coord/gcs
+
   # The whole flow with a real provider, the AWS provider against an emulator:
   # applies at the same time, a process killed during an apply, recover, retry,
   # land, and reconcile, and then what v0.2.1 to v0.2.3 fixed. The state and
