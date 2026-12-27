@@ -13,3 +13,7 @@ irreversible before apply.
 
 Consequences: Rollback gets the same conflict checks as any change. The log holds
 no attribute values. Rollback needs the Git history of the change.
+
+Note, 2026-12-27: the log has the IDs of objects, without which a rollback cannot
+tell which object it undoes, and some types have a value in their ID (DESIGN.md
+13.10). An irreversible write is not rolled back at all (13.8).

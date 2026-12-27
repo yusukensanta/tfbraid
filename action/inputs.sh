@@ -43,3 +43,32 @@ while IFS= read -r line; do
   [[ -z $line || $line =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] ||
     fail "isolate-env takes the names of variables, one on each line, and never a value: set the variable in env of the step or the job"
 done <<<"${INPUT_ISOLATE_ENV:-}"
+
+# What the next steps start before tfbraid can look, such as git, curl, gh, and
+# go, reads its settings where these lead, and a program that they name would
+# run outside of the isolation. So with isolate none leads into the checkout,
+# whether or not git tracks what is there.
+if [ "${INPUT_ISOLATE:-}" = true ]; then
+  workspace=${GITHUB_WORKSPACE:-}
+  [ -n "$workspace" ] || fail "isolate: GITHUB_WORKSPACE is not set, so nothing says where the checkout is"
+  inside=$(cd "$workspace" && pwd -P)
+  for name in HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GH_CONFIG_DIR CURL_HOME GOENV; do
+    value=${!name:-}
+    # A file counts by its directory, and "off" is a value of GOENV.
+    case $name=$value in *= | GOENV=off) continue ;; esac
+    case $value in
+      /*) ;;
+      *) fail "isolate: $name has to be an absolute path" ;;
+    esac
+    at=$value
+    [ -d "$at" ] || at=$(dirname "$at")
+    if ! at=$(cd "$at" 2>/dev/null && pwd -P); then at=$value; fi
+    # What a file leads to if it is a link itself.
+    if ! file=$(readlink -f -- "$value" 2>/dev/null); then file=$value; fi
+    for place in "$value/" "$at/" "$file/"; do
+      case $place in
+        "$workspace"/* | "$inside"/*) fail "isolate: $name leads into the checkout, where a change can bring settings that start a program outside of the isolation. Set it to a place outside of the workspace" ;;
+      esac
+    done
+  done
+fi

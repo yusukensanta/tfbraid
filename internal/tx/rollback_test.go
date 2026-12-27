@@ -3,6 +3,7 @@ package tx
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1061,4 +1062,79 @@ func TestRollbackPartialAndAgain(t *testing.T) {
 	f.run(f.repo, "git", "merge", "-q", "--ff-only", again.Rollback.RevertCommit)
 	f.land(LandOptions{TxID: id})
 	f.run(f.root, f.bin, "plan", "-detailed-exitcode")
+}
+
+// A rollback that is continued is planned with the inputs of its first
+// attempt, as an apply is: with others it would undo something else.
+func TestRollbackGoesOnWithItsInputs(t *testing.T) {
+	flag := filepath.Join(t.TempDir(), "fail")
+	const fromInput = "variable \"v\" { default = \"none\" }\nresource \"terraform_data\" \"v\" { input = var.v }"
+	files := base("a0", "b0", "d0", "e0")
+	files["p.tf"], files["v.tf"], files[".gitignore"] = failingWhile(flag), fromInput, ".terraform/\nterraform.tfstate*\n*.tfvars\n"
+	fx := newFixture(t, ".", "", files)
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	f := &applyFixture{fixture: fx, c: c}
+	f.branch("x", map[string]string{"p.tf": "", "v.tf": ""})
+	x := f.appliedAndLanded("x")
+
+	fx.write(map[string]string{"terraform.tfvars": `v = "given"`})
+	if err := os.WriteFile(flag, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opt := f.rollbackOptions(x)
+	opt.AcceptLoss = []string{"terraform_data.p", "terraform_data.q", "terraform_data.v"}
+	opt.Inputs = []string{"terraform.tfvars"}
+
+	rep := f.rollback(opt)
+	if rep.Transaction.Status != "PARTIAL" {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
+	id, given := rep.Transaction.ID, f.digest("v")
+	if err := os.Remove(flag); err != nil {
+		t.Fatal(err)
+	}
+	// Without an option, whatever the file of the base branch lists by now.
+	var log logLines
+	opt.Inputs, opt.DefaultInputs, opt.Log = []string{"missing.tfvars"}, true, &log
+	again := f.rollback(opt)
+	if again.Result != report.OK || again.Transaction.ID != id || strings.Join(f.tx(id).Inputs, " ") != "terraform.tfvars" {
+		t.Fatalf("%+v %+v", again, again.Findings)
+	}
+	if given == "" || f.digest("v") != given {
+		t.Errorf("v is not as the input says: %q, was %q", f.digest("v"), given)
+	}
+	if !strings.Contains(log.take(), "planning with the inputs that transaction "+id+" recorded: terraform.tfvars") {
+		t.Error("the rollback did not say which inputs it used")
+	}
+}
+
+// Whoever is asked to approve a rollback is told that it runs code whose
+// effect no plan shows, as for any plan: here a provisioner that the base
+// branch got after the transaction.
+func TestRollbackSaysThatItRunsAProvisioner(t *testing.T) {
+	const h = "resource \"terraform_data\" \"h\" {\n  triggers_replace = \"%s\"\n  # 1\n  # 2\n  # 3\n  # 4\n%s}\n"
+	files := base("a0", "b0", "d0", "e0")
+	files["h.tf"] = fmt.Sprintf(h, "old", "")
+	fx := newFixture(t, ".", "", files)
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	f := &applyFixture{fixture: fx, c: c}
+	f.branch("x", map[string]string{"h.tf": fmt.Sprintf(h, "new", "")})
+	x := f.appliedAndLanded("x")
+	fx.commit(map[string]string{"h.tf": fmt.Sprintf(h, "new", "  provisioner \"local-exec\" { command = \"true\" }\n")})
+
+	opt := f.rollbackOptions(x)
+	opt.AutoApprove, opt.AcceptLoss = false, []string{"terraform_data.h"}
+	rep := f.rollback(opt)
+	note := finding(rep, "OPAQUE_EFFECT")
+	if rep.Result != report.Blocked || finding(rep, "PLAN_CHANGED").Code == "" || note.Blocking || !slices.Equal(note.Addresses, []string{"terraform_data.h"}) {
+		t.Fatalf("%+v %+v", rep, rep.Findings)
+	}
 }

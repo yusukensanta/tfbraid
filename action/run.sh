@@ -38,7 +38,7 @@ comment_author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
 cmd=$INPUT_COMMAND
 case $cmd in
   plan | apply | land | status | reconcile | export) ;;
-  *) fail "command must be plan, apply, land, status, reconcile, or export" ;;
+  *) fail "command must be plan, apply, land, status, reconcile, export, comment, approval, or merge" ;;
 esac
 
 # pull_request_target runs with the secrets of the base repository. A plan runs
@@ -51,8 +51,9 @@ dir=$INPUT_WORKING_DIRECTORY
 [ -d "$dir" ] || fail "working-directory does not exist"
 
 # Every git command of this script that is about the repository. Only a .git
-# entry makes one, not the files of a directory (git 2.38 and newer).
-git_in_dir() { git -c safe.bareRepository=explicit -C "$dir" "$@"; }
+# entry makes one, not the files of a directory (git 2.38 and newer). No hook
+# and no monitor of files is started: the clone can name some in the checkout.
+git_in_dir() { git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" "$@"; }
 
 # The nearest directory with a .git entry, from $1 up, or nothing.
 repository_around() {
@@ -110,7 +111,7 @@ own_repository() {
   here=$(git_in_dir rev-parse --show-toplevel) || fail "git cannot read the repository of working-directory: see its message above"
   [ "$(cd "$here" && pwd -P)" = "$top" ] || fail "$own"
   here=$(git_in_dir rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
-  there=$(git -c safe.bareRepository=explicit -C "$top" rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
+  there=$(git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$top" rev-parse --absolute-git-dir) || fail "git cannot read the repository of working-directory: see its message above"
   [ "$(cd "$here" && pwd -P)" = "$(cd "$there" && pwd -P)" ] || fail "$own"
   local tab=$'\t' common inside="working-directory is in a submodule of another repository: run tfbraid in a clone of the repository of the root module itself. If it is in no submodule now, the repository around it has files at the same place: a submodule of an earlier checkout was left there, so remove that directory and check out again; or a clone was made there, which has to be elsewhere"
   around=$(git_in_dir rev-parse --show-superproject-working-tree) || fail "git cannot read the repository of working-directory: see its message above"
@@ -124,7 +125,7 @@ own_repository() {
     [ -n "$around" ] || return 0
     # Git keeps the repository of a submodule in that of the one around it.
     for part in --absolute-git-dir --git-common-dir; do
-      common=$(git -c safe.bareRepository=explicit -C "$around" rev-parse "$part") || fail "git cannot read the repository around the one of working-directory: see its message above"
+      common=$(git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$around" rev-parse "$part") || fail "git cannot read the repository around the one of working-directory: see its message above"
       case $common in
         /* | [A-Za-z]:*) ;;
         *) common=$around/$common ;;
@@ -138,16 +139,23 @@ own_repository() {
     done
     # Whatever is tracked at the place of the top or below it. Asked twice: the
     # exit code of the second one is lost.
-    git -c safe.bareRepository=explicit -C "$around" ls-files --stage >/dev/null || fail "git cannot read the repository around the one of working-directory: see its message above"
+    git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$around" ls-files --stage >/dev/null || fail "git cannot read the repository around the one of working-directory: see its message above"
     while IFS= read -r -d '' part; do
       if [[ $part == 160000\ * ]] && [ "$around/${part#*"$tab"}" -ef "$top" ]; then fail "$inside"; fi
-    done < <(git -c safe.bareRepository=explicit -C "$around" ls-files --stage -z)
+    done < <(git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$around" ls-files --stage -z)
     # tfbraid looks at this again, also where the case of a letter is another.
     part=${top#"$around"}
-    part=$(git -c safe.bareRepository=explicit -C "$around" --literal-pathspecs ls-files -- "${part#/}" | head -c 1) || true
+    part=$(git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$around" --literal-pathspecs ls-files -- "${part#/}" | head -c 1) || true
     [ -z "$part" ] || fail "$inside"
   done
 }
+
+# With isolate, settings of git from the repository could start a program of
+# the change in any command of git here, outside of the isolation. tfbraid
+# refuses them, so it is asked before the first one.
+if [ "${INPUT_ISOLATE:-false}" = true ]; then
+  "$TFBRAID_BIN" check-settings "$dir" || fail "nothing was planned: isolate is on, and settings of the repository could run a program outside of the isolation; see the message above"
+fi
 own_repository
 
 # Without the input, tfbraid chooses the engine: TFBRAID_ENGINE, then "engine"

@@ -221,7 +221,7 @@ it is on every page, and changes nothing else.
 
 Tests show that the code does what its author meant. Two more checks, each by a
 reader who did not write the code, show the rest. Both look at everything since
-the last release, and both are done on the commit that will be tagged:
+the last release, and both are done on what will be tagged:
 
 1. **The code.** Bugs, errors that are swallowed, races between transactions,
    what runs before it is verified, and tests that would still pass with the
@@ -232,13 +232,22 @@ the last release, and both are done on the commit that will be tagged:
    difference is settled one way or the other: the code changes, or the
    document does.
 
-What either check finds is fixed before the tag, or has an issue and a line
+Before a minor release (v0.5.0, v0.6.0, ...), a third check looks at the whole
+repository, and not only at what is new, since many small changes that are each
+right can still not fit together. Its readers ask three things: do the principles
+of [CLAUDE.md](CLAUDE.md) and [docs/DESIGN.md](docs/DESIGN.md) still hold in the
+sum of what was built; are names, defaults, and refusals alike in every command
+and in the action; and is a rule written once in the code. A question of design
+that either answer fits is not settled on the way: all of them go to the
+maintainer in one list, with the options and a recommendation.
+
+What a check finds is fixed before the tag, or has an issue and a line
 under "does not do yet" in the notes. A finding that touches the order
 reserve, verify, apply, reconcile is always fixed first. Then:
 
 3. All of `verify.yml` passes on that commit: start it on `main` after the
    last merge. The workflow `tag` refuses a commit without it.
-4. [docs/validation/](docs/validation/) says what the two checks covered, what
+4. [docs/validation/](docs/validation/) says what these checks covered, what
    they found, and what they did not look at.
 
 ### After a release

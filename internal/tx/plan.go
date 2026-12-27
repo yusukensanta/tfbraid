@@ -524,17 +524,18 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, err
 	}
 	rep.Engine = shared.String()
+	var named []string // the files that the backend of the work tree names
 	if opt.Isolate != nil {
 		// Before this engine reads the backend: it runs with everything that
 		// the job has.
-		if err := CheckSettings(ctx, opt.Dir); err != nil {
+		if err := CheckSettings(ctx, opt.Dir, rep.BaseSHA); err != nil {
 			return p, err
 		}
 		work, err := discover.WorkTreeOf(repo, rootDir)
 		if err != nil {
 			return p, err
 		}
-		named, err := work.NamedFiles(rootDir, shared.Kind == engine.OpenTofu)
+		named, err = work.NamedFiles(rootDir, shared.Kind == engine.OpenTofu)
 		if err != nil && !errors.As(err, new(*discover.UnreadableBackend)) { // that is refused below
 			return p, err
 		}
@@ -631,6 +632,14 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, fmt.Errorf("%w%s", err, inputHint)
 	} else if err != nil {
 		return p, err
+	}
+	if opt.Isolate != nil {
+		// Where the base has this root module, the comparison above has said so
+		// already, as a finding. One that the change adds was compared with
+		// itself.
+		if err := asTheBaseHas(ctx, repo, rep.BaseSHA, named, "the backend"); err != nil {
+			return p, err
+		}
 	}
 	state, err := pullState(ctx, shared)
 	if err != nil {

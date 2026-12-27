@@ -227,6 +227,9 @@ in a code block, so that the button of GitHub copies exactly the line. The outpu
 It is weaker than an environment with required reviewers, and each repository that
 has those should use them:
 
+- **It holds only if no other workflow leads around it.** The environment has no
+  reviewers, so any other workflow on the default branch that names it and that a
+  person can start applies without the list. docs/usage.md says to keep none.
 - **GitHub does not ask; a script of ours does.** The role trusts the environment,
   the environment admits the default branch, and what is on the default branch
   runs this check. Whoever can change the default branch can take it out.

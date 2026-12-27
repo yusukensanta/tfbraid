@@ -12,11 +12,14 @@ program can act on says why and what to do: wait, split, or plan again.
 
 tfbraid runs the unmodified `terraform` or `tofu` binary and keeps your backend
 and your state as they are. It needs no server: jobs find each other through a
-prefix in an S3 bucket.
+prefix in S3, Google Cloud Storage, or Azure Blob Storage. The last two were tried
+with emulators only.
 
 **Status.** `plan`, `apply`, `land`, `status`, `show`, `recover`,
 `reconcile`, `rollback`, `export`, and `mode` work. The GitHub Action runs all
-but `show`, `recover`, `rollback`, and `mode`. They are tested on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13,
+but `show`, `recover`, `rollback`, and `mode`. In it, an approval on GitHub starts the
+apply of exactly the plan that was approved, and the run can merge and land the pull
+request afterwards. The commands are tested on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13,
 with built-in resources and with the AWS provider against an emulator, and the
 basic flow has run on a real AWS account with each engine. Two changes to one
 real object under different addresses, such as two rules of one security group,

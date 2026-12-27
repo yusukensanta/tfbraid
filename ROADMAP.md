@@ -19,8 +19,8 @@ the coordinator. From 1.0 on they are kept compatible ([#29](https://github.com/
 | [v0.2.0](#v020-conflicts-on-real-resources) | rely on conflicts being found on real objects, such as two rules of one security group | built for AWS; in v0.1.0 |
 | [v0.3.0](#v030-reconciliation-and-measurement) | find, attribute, and repair drift; see block, conflict, and drift repair rates | reconcile is in v0.1.0, the rates in v0.2.0, strict mode in v0.3.0 |
 | [v0.4.0](#v040-rollback) | roll a transaction back | in v0.1.0 |
-| [v0.5.0](#v050-workflow-and-configuration) | configure by file, apply on merge, approve in the pull request; start faster | the config file is in v0.1.0, the faster start of the action in v0.2.0, the rest is planned |
-| [v0.6.0](#v060-more-clouds-and-coordinators) | use GCP and Azure, and a coordinator in GCS, Azure Blob, or Postgres | planned |
+| [v0.5.0](#v050-workflow-and-configuration) | configure by file, approve in the pull request, merge and land in the same run; start faster | the config file is in v0.1.0, the faster start of the action in v0.2.0, the approval and the merge in v0.5.0 |
+| [v0.6.0](#v060-more-clouds-and-coordinators) | use GCP and Azure, and a coordinator in GCS, Azure Blob, or Postgres | the coordinators in GCS and Azure Blob are in v0.5.0, the rest is planned |
 | [v0.7.0](#v070-observation) | observe what plans read and refuse writes to what others hold | planned |
 | [v1.0.0](#v100-stable) | upgrade without changes to workflows, reports, or the coordinator | planned |
 
@@ -36,8 +36,9 @@ parts were planned, and as the list of what each part still lacks. So a release
 can carry parts of several of them: what is in one is in its notes, such as
 those of [v0.2.0](docs/releases/v0.2.0.md),
 [v0.3.0](docs/releases/v0.3.0.md), [v0.3.1](docs/releases/v0.3.1.md),
-[v0.3.2](docs/releases/v0.3.2.md), [v0.3.3](docs/releases/v0.3.3.md), and
-[v0.4.0](docs/releases/v0.4.0.md).
+[v0.3.2](docs/releases/v0.3.2.md), [v0.3.3](docs/releases/v0.3.3.md),
+[v0.4.0](docs/releases/v0.4.0.md), [v0.4.1](docs/releases/v0.4.1.md), and
+[v0.5.0](docs/releases/v0.5.0.md).
 
 Built:
 - [x] Footprints from plan differences and configuration symbols; whole-state
@@ -83,10 +84,9 @@ it closes the gap in guarantee G3.
 - [x] The registry forgets finished transactions: those that hold nothing and
       ended more than 24 hours ago leave it when a reservation is granted, and
       the history keeps them ([#81](https://github.com/yusukensanta/tfbraid/issues/81))
-- [ ] Policy format and keys: what the first rules could not say ([#67](https://github.com/yusukensanta/tfbraid/issues/67)).
-      Built: another name for a type, one finding for one address, a replaced
-      parent, a note for a rule that does not fit. Open: the scope of a name,
-      domains over lists, normal forms, and the rest of the issue
+- [x] Policy format and keys: what the first rules could not say
+      ([#67](https://github.com/yusukensanta/tfbraid/issues/67)). What the keys still
+      do not say is a list in DESIGN.md 13.5
 - [x] Compare predicted real IDs with the calls the provider makes
       ([#55](https://github.com/yusukensanta/tfbraid/issues/55))
 - [x] One key for a parent that is named by its name in one place and by its ARN
@@ -159,10 +159,6 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
       ([#162](https://github.com/yusukensanta/tfbraid/issues/162))
 - [x] Reading again gets the values that a plan gets
       ([#155](https://github.com/yusukensanta/tfbraid/issues/155))
-- [ ] Moves in the JSON report; a landing with a pending move; the rollback of
-      a `moved` block, and of a module call that got `count`
-- [ ] The record of an update that was not begun, where only the list of
-      dependencies changed; a rollback after a retry that did not begin
 - [x] Strict mode when the drift repair rate passes the threshold
       ([#23](https://github.com/yusukensanta/tfbraid/issues/23))
 - [x] Copy refreshed data source instances at commit ([#24](https://github.com/yusukensanta/tfbraid/issues/24))
@@ -181,11 +177,8 @@ Less to set up and less to wait for in CI.
 - [x] `.tfbraid/config.yaml`, read from the base branch ([#33](https://github.com/yusukensanta/tfbraid/issues/33))
 - [x] Merge the pull request after the apply, and land, in the GitHub Action
       ([#34](https://github.com/yusukensanta/tfbraid/issues/34))
-- [ ] `apply_on: merge`: apply a change from the base branch after its merge
-      ([#184](https://github.com/yusukensanta/tfbraid/issues/184))
-- [ ] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36)).
-      Built: the check of an approval, `command: approval`. Open: the try on
-      GitHub, and the workflow in the documents
+- [x] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36))
+- [x] Nobody who pushed to a pull request approves it ([#185](https://github.com/yusukensanta/tfbraid/issues/185))
 - [x] Approve by a comment ([#151](https://github.com/yusukensanta/tfbraid/issues/151))
 - [x] Action: download the release binary instead of building
       ([#38](https://github.com/yusukensanta/tfbraid/issues/38))
@@ -211,8 +204,19 @@ Less to set up and less to wait for in CI.
 
 ## v0.6.0: More clouds and coordinators
 
-- [ ] GCS coordinator ([#35](https://github.com/yusukensanta/tfbraid/issues/35))
-- [ ] Azure Blob coordinator ([#37](https://github.com/yusukensanta/tfbraid/issues/37))
+- [x] GCS coordinator, tried with emulators only ([#35](https://github.com/yusukensanta/tfbraid/issues/35))
+- [x] Azure Blob coordinator, tried with an emulator only ([#37](https://github.com/yusukensanta/tfbraid/issues/37))
+- [ ] What the check of the whole repository found and what can wait ([#217](https://github.com/yusukensanta/tfbraid/issues/217))
+- [ ] The same options in every command: `land -actor`, `export -json`, both forms of `base` ([#220](https://github.com/yusukensanta/tfbraid/issues/220))
+- [ ] `recover`, then `rollback`, from the action ([#221](https://github.com/yusukensanta/tfbraid/issues/221))
+- [ ] A warning for an input that a command of the action does not use ([#222](https://github.com/yusukensanta/tfbraid/issues/222))
+- [ ] Merge and land after an approval by a comment ([#223](https://github.com/yusukensanta/tfbraid/issues/223))
+- [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))
+- [ ] Differences from outside counted in `export` ([#225](https://github.com/yusukensanta/tfbraid/issues/225))
+- [ ] One path for what apply and rollback both do ([#226](https://github.com/yusukensanta/tfbraid/issues/226)), and for what is a repository of its own ([#227](https://github.com/yusukensanta/tfbraid/issues/227))
+- [ ] One version of Go for binaries, image, and tests ([#228](https://github.com/yusukensanta/tfbraid/issues/228))
+- [ ] docs/usage.md split into pages ([#229](https://github.com/yusukensanta/tfbraid/issues/229))
+- [ ] The workflows of trials that ended removed ([#230](https://github.com/yusukensanta/tfbraid/issues/230))
 - [ ] Postgres coordinator ([#39](https://github.com/yusukensanta/tfbraid/issues/39))
 - [ ] Policy for GCP core types ([#41](https://github.com/yusukensanta/tfbraid/issues/41))
 - [ ] Policy for Azure core types ([#43](https://github.com/yusukensanta/tfbraid/issues/43))
@@ -232,11 +236,20 @@ that sees the provider's calls.
 The open questions of the design are closed, the numbers of a live trial are
 in, and the formats are frozen.
 
+- [ ] `apply_on: merge`: apply a change from the base branch after its merge
+      ([#184](https://github.com/yusukensanta/tfbraid/issues/184))
+- [ ] Moves in the JSON report; a landing with a pending move; the rollback of
+      a `moved` block, and of a module call that got `count`; the record of an
+      update that was not begun, where only the list of dependencies changed; a
+      rollback after a retry that did not begin
+      ([#216](https://github.com/yusukensanta/tfbraid/issues/216))
+- [ ] The example workflows that no trial covers
+      ([#212](https://github.com/yusukensanta/tfbraid/issues/212))
 - [ ] OpenTofu state encryption ([#25](https://github.com/yusukensanta/tfbraid/issues/25))
-- [ ] HCP Terraform: support state-only use or refuse for good
-      ([#26](https://github.com/yusukensanta/tfbraid/issues/26))
+- [ ] HCP Terraform as a store for the state alone: refused until somebody asks for it;
+      say so in the message and in docs/usage.md ([#26](https://github.com/yusukensanta/tfbraid/issues/26))
 - [ ] Commits on large states; batching if needed ([#27](https://github.com/yusukensanta/tfbraid/issues/27))
-- [ ] A coordination scope over several states ([#28](https://github.com/yusukensanta/tfbraid/issues/28))
+- [ ] One coordination scope is one state: write the decision and the limit down ([#28](https://github.com/yusukensanta/tfbraid/issues/28))
 - [ ] Freeze the formats and promise compatibility ([#29](https://github.com/yusukensanta/tfbraid/issues/29))
 - [ ] Footprints measured on public modules ([#30](https://github.com/yusukensanta/tfbraid/issues/30))
 - [ ] The thresholds met in a live trial ([#31](https://github.com/yusukensanta/tfbraid/issues/31))

@@ -311,6 +311,7 @@ runs:
         BIN_DIR: ${{ steps.binary.outputs.dir }}
         ACTION_REPOSITORY: ${{ github.action_repository }}
         ACTION_REF: ${{ github.action_ref }}
+        INPUT_ISOLATE: ${{ inputs.isolate }}
         # To read the attestation of the release. This step runs before any
         # code of a pull request does, and nothing of it stays: without a
         # token of the user it takes the token that the job has anyway.

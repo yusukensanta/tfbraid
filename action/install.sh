@@ -10,6 +10,7 @@
 #      ACTION_REPOSITORY  owner/repo of the action
 #      ACTION_REF         what the workflow pins; empty for a local action
 #      GH_TOKEN           for gh
+#      INPUT_ISOLATE      true: without the settings of git that the user has
 # Out: installed=true in $GITHUB_OUTPUT, when it was installed
 #
 # Needs git, curl, tar, and gh, as GitHub's runners have. It runs on macOS too:
@@ -73,6 +74,13 @@ esac
 
 # On the same file system as BIN_DIR, so that the last step is a rename.
 work=$(mktemp -d "$RUNNER_TEMP/tfbraid-install.XXXXXX")
+
+# action/inputs.sh has seen that no settings are in the checkout, but settings
+# can include others that are, and tfbraid, which looks at those, is not here
+# yet. Where they are needed, as for a proxy, the action builds from source.
+if [ "${INPUT_ISOLATE:-false}" = true ]; then
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+fi
 
 # In the new directory, where git finds no repository: the settings and the
 # credentials of the user's checkout have no part in this.

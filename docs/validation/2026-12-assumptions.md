@@ -1527,6 +1527,77 @@ on amd64 and for the image.
 Not checked: what the lines above leave out, and the list under "The checks
 before v0.4.1".
 
+## The checks before v0.5.0
+
+27 December 2026, on everything since v0.4.1. Each change was read by somebody who did
+not write it before it was merged. Then one reader took all of the code since v0.4.1 and
+another the documents, and the code was read once more after what they found was fixed.
+
+**Settings of git and an isolated plan.** `plan -isolate` of v0.4.0 and v0.4.1 did not
+look at settings of git. Where these come from a file of the checkout, a change could name
+a program there that ran outside of the isolation. The first correction was not enough,
+and both readers found that independently, by doing it:
+
+- With the root module below the top of the repository, the file was looked for in the
+  wrong place, and one that is not there counted as harmless.
+- The action ran git itself before tfbraid could refuse.
+- The clone of a submodule has settings of its own, and nobody asked for them.
+
+Two more readings found that a search for the names of programs in the other settings (of
+AWS, Google, kubectl, and the engine) does not end: there are always more ways to write
+one, such as a character by its number, and the engine started what they named. So such a
+file of the repository is now taken only if the base has the same. They also found the
+variable `GIT_CONFIG`, one more place in which the engine looks for settings, and two
+ordinary forms of a clone that were refused without need. A last reading of the comparison
+with the base found three more ways past it: a `~` that one reader takes for the home
+directory and another for a name, a path with a colon in it, and the backend of a root module
+that the base does not have. All are closed, with tests, and the attacks of the first reading
+were repeated and stop. What stays: a `~/.gitconfig` that
+a repository of one's own tracks, as with dotfiles, is refused as well.
+
+**Who approved.** Seventeen conditions were taken out of the check of an approval, one at
+a time, most of them about who pushed. The tests failed each time. What it does on GitHub
+is in the next section. Whether a job may ask GitHub who pushed was tried on GitHub: with a
+token that has `contents: read` and nothing else, it said so for five pull requests of this
+repository (run 52142832054, job `pushes`). A private repository was not tried.
+
+**Design against code.** One reader compared the documents with the code. Every link leads
+to a heading that exists, and the numbers of types and rules are right. Some changes that
+now hold the whole state were missing from the notes, and the reason to upgrade every job
+at once was wrong there. Both are corrected.
+
+**The whole, and not only the difference.** For the first time three readers took the whole
+repository: what a user meets, the design with its decisions, and the structure of the code.
+They found no contradiction that puts the state or a real object at risk, and three faults,
+each shown by doing it:
+
+- A rollback that was continued was planned without the inputs that it had recorded.
+- The plan of a rollback did not say that it runs a provisioner.
+- A plan did not end where the files behind a backend block were a link to a pipe.
+
+The first two come from steps that are written twice, once for apply and once for rollback.
+All three are corrected, with tests that fail without the correction. In the documents, most
+faults were sentences that a later change had made wrong. One was more: the example "Apply by
+hand" beside "Approve with a comment" leads around the list of those who may approve.
+docs/usage.md now says to keep only one of the two. What can wait is
+[#217](https://github.com/yusukensanta/tfbraid/issues/217).
+
+**What ran before the tag.** All tests without an engine, on the last state of the code. With
+OpenTofu 1.13.11: the packages of the command, the engine, and the discovery as a whole, and
+of the transactions all of it once and what was touched last again. The same for the
+transactions with Terraform 1.6.6. `verify.yml` runs all of it with eight engines, and a
+release is not tagged without it.
+
+**Known, and left as it is:** `status` without git installed fails with a coordinator in
+Google Cloud Storage if the file with the credentials lies untracked in a checkout. It
+says so and answers nothing wrong.
+
+**Not looked at** by the two readers: the clients of the stores as a whole, which had
+readers of their own, races, macOS, and a real cloud. The coordinators in Google Cloud
+Storage and Azure Blob Storage were tried with emulators alone. The readers of the whole did
+not read the SQLite coordinator, the registry, and most of the packages for the engine and
+for the keys of objects, which had readers when they were written.
+
 ## The example workflows on GitHub
 
 27 December 2026. The examples of docs/usage.md were written before v0.2.5 and not run

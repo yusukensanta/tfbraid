@@ -172,9 +172,9 @@ fi
 # 5. The plan that this workflow knows: the report of the run that started
 # last. Code of the change ran in the job that made it, so it is no proof, and
 # the digest that counts is the one that the apply computes. It finds a line
-# of another plan before anything is applied. A run that was started again keeps
-# what its earlier attempts left, and has the time of the last start: what is
-# older than that is no answer of the last attempt, which ended without one.
+# of another plan before anything is applied. A run that was started again has
+# the time of the last start. Should GitHub still list what an earlier attempt
+# left, it is older than that, and no answer of the last attempt.
 ask --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$artifact&per_page=100" ||
   fail "GitHub did not say what the plan left (permission actions: read?)"
 made=$(jq -rs --arg name "$artifact" --arg started "$started" --argjson most "$most_packed" "$common$whole"'

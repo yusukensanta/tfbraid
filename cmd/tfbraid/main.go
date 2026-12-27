@@ -45,8 +45,8 @@ Commands:
 
 Run "tfbraid <command> -help" for the options of a command.
 
-Exit codes: 0 ok, 1 error, 3 blocked by another transaction (safe to retry),
-4 a transaction needs attention, or reconcile found a difference that it does
+Exit codes: 0 ok, 1 error, 3 blocked: nothing was applied, and the report says
+whether to wait, to have the plan approved, or what else to do, 4 a transaction needs attention, or reconcile found a difference that it does
 not repair or switched strict mode on, 5 unsupported.
 `
 
@@ -85,6 +85,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return mode(ctx, args[1:], stdout, stderr)
 	case "export":
 		return export(ctx, args[1:], stdout, stderr)
+	case "check-settings":
+		return checkSettings(ctx, args[1:], stderr)
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return exitOK

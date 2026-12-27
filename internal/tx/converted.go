@@ -278,7 +278,7 @@ func (opt PlanOptions) extractWithLineEnds(ctx context.Context, repo, tree, dest
 	left := 0
 	var files []converted
 	var ends []string
-	err := extractTree(ctx, repo, tree, dest, parts{submodules: true, leave: below(opt.LeaveLFS), left: &left, converted: &files, lineEnds: &ends})
+	err := extractTree(ctx, repo, tree, dest, parts{submodules: true, apart: opt.Isolate != nil, leave: below(opt.LeaveLFS), left: &left, converted: &files, lineEnds: &ends})
 	if left > 0 {
 		opt.logf("%s: %d files of Git LFS are left as pointers, as lfs.leave of %s says", what, left, config.Path)
 	}

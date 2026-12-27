@@ -86,7 +86,7 @@ func Derive(files map[string][]byte, dir, workspace string) (string, error) {
 		}
 		return "s3://" + bucket + "/tfbraid/v1/" + key + "/workspaces/" + workspace, nil
 	default:
-		return "", errtext.Errorf("tfbraid has no coordinator for the backend %q", errtext.Name(kind))
+		return "", errtext.Errorf("tfbraid cannot take the coordinator from the backend %q: name one, with -coordinator, TFBRAID_COORDINATOR, or coordinator in .tfbraid/config.yaml", errtext.Name(kind))
 	}
 }
 

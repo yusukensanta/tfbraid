@@ -16,7 +16,7 @@ func TestRunAsksGitInOnePlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, line := range strings.Split(string(script), "\n") {
-		if strings.Contains(line, "git -C") || strings.Contains(line, "git -c") && !strings.Contains(line, "git -c safe.bareRepository=explicit -C") {
+		if strings.Contains(line, "git -C") || strings.Contains(line, "git -c") && !strings.Contains(line, "git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C") {
 			t.Errorf("%s", line)
 		}
 	}

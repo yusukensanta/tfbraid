@@ -216,8 +216,7 @@ of the root module on the base branch:
 
 "Anything else" includes a bucket or key that comes from `-backend-config` or a
 variable, a `local` backend with a `path`, and a root module that the base
-branch does not have yet. Apply, land, recover, status, show, export, and mode then stop
-and say so; plan goes on without a forecast. The S3 coordinator is opened with the region
+branch does not have yet. Every command but plan then stops and says so; plan goes on without a forecast. The S3 coordinator is opened with the region
 and credentials of the environment, not with those of the backend block.
 
 ### A coordinator in Google Cloud Storage
@@ -291,6 +290,10 @@ code of the change has what those credentials may do, the coordinator included,
 if they lead to it from there. Give a plan credentials that may only read.
 `-isolate-credentials` is for AWS, and is an error with this coordinator.
 
+**An emulator.** `STORAGE_EMULATOR_HOST`, which the libraries of Google read as well, takes
+one on this machine in place of Google, without credentials, and the log says so. Another
+address is an error. If a job sets it for something else, unset it for tfbraid.
+
 ### A coordinator in Azure Blob Storage
 
 ```bash
@@ -311,7 +314,8 @@ does not matter first.
   coordinator are replaced all the time. A command that writes refuses a
   container with either. If that of the state has one, use another container.
 - *No leases* on the objects of the coordinator, as a backup or another tool can take
-  them. A command waits for one to end, for about half a minute, and then ends with an error that says
+  them. A command that writes ends with an error if `registry.json` has one when it
+  starts. Later it waits for a lease to end, for about half a minute, and then ends with an error that says
   so. If that is an apply that has begun, it ends with exit code 4: its resources are
   changed, and `tfbraid recover` settles the transaction once the lease is gone.
 - *Soft delete and versioning* can stay on. They are the way back if somebody
@@ -394,7 +398,9 @@ that is already there, for a version that no blob has, and for a version where t
 whether a token for the one account is given and taken by each of the ways; and the roles above
 with their condition. [ADR 0013](adr/0013-azure-blob-over-the-rest-api.md) has what is expected and how that is known.
 
-**Workspaces.** A coordinator is for one state. When tfbraid derives it, every
+### Workspaces, and one coordinator for each state
+
+A coordinator is for one state. When tfbraid derives it, every
 workspace but `default` gets its own, so that changes to different workspaces
 do not wait for each other and `land -pr` finds the transaction of the selected
 workspace:
@@ -481,11 +487,12 @@ change the backend by hand, on the base branch, while nothing is in flight:
      `.tfbraid/config.yaml` to the old place, in the pull request of step 4.
      With workspaces, the file has one coordinator for all: use
      `TFBRAID_COORDINATOR` in the jobs, with one for each.
-   - To move it from one S3 place to another, copy every object below the old
+   - To move it from one place in a bucket or container to another of the same
+     kind, copy every object below the old
      prefix to the new one before anything uses the new one
-     (`aws s3 cp --recursive`); the workspaces are below the prefix of
+     (with S3, `aws s3 cp --recursive`); the workspaces are below the prefix of
      `default`. The objects do not name their place. A SQLite file is copied
-     as a file while no command runs. There is no way from SQLite to S3.
+     as a file while no command runs. There is no way from SQLite to one of the others.
    - A new, empty one works, too, since nothing is in flight. What is lost:
      strict mode, if `reconcile` had switched it on: the new one is aggressive;
      rollback and `land` of transactions from before, the causes that
@@ -508,17 +515,19 @@ found at the new place: pass the old one, as in the first table, with
 
 On a runner that GitHub hosts, every job is a new machine, so a SQLite
 coordinator would be empty in every job. Apply, land, recover, rollback, and
-reconcile refuse it there; the commands that only read (below) warn. If one job runs every tfbraid command, set
+reconcile refuse it there; the [commands that only read](#commands-that-only-read) warn. If one job runs every tfbraid command, set
 `TFBRAID_ALLOW_LOCAL_COORDINATOR=1`.
 
-**Commands that only read.** Plan, status, export, show, `mode` alone, `reconcile -dry-run`,
+### Commands that only read
+
+Plan, status, export, show, `mode` alone, `reconcile -dry-run`,
 and `recover -show` reserve nothing and record nothing, and leave the coordinator
-as it is. With S3, read access is enough. With SQLite, the file is opened
+as it is. In a bucket or a container, read access is enough. With SQLite, the file is opened
 read-only: they do not bring a file of an older tfbraid to the form of their
 own version, so looking at it locks nobody out.
 
 - **The one exception** is the key for digests, which a plan creates if there
-  is none and it may: without it a plan has no digest to approve. With S3 that
+  is none and it may: without it a plan has no digest to approve. In a bucket or a container that
   is the object `digest-key.json`. With SQLite, a plan makes the file if it is
   not there, with the key and no transaction, and says so on standard error:
   `there was no log at sqlite:..., and this plan made one`. A plan that may not
@@ -530,7 +539,7 @@ own version, so looking at it locks nobody out.
   recorded at the coordinator ...`. If you see that where changes were applied
   before, the path or the prefix is wrong. For a new place, the first apply
   ends it.
-- **`registry.json was deleted`** (S3): the list of transactions is gone and
+- **`registry.json was deleted`** (S3, GCS, Azure Blob): the list of transactions is gone and
   `probe.json` shows that there was one. Every command stops, a plan too,
   because it could not see a conflict. Restore the object, without the field
   `index` if it has one ("Upgrading from v0.2.7 or older" below says why).
@@ -546,7 +555,7 @@ own version, so looking at it locks nobody out.
 
 ### What can be deleted
 
-Every command reads the list of transactions, `registry.json` in S3. A
+Every command reads the list of transactions, `registry.json` in a bucket or a container. A
 transaction that has ended leaves that list with one of the applies from 24
 hours later on, so it stays small. A plan that was made from a state older
 than that is made again. Nothing is lost by it: tfbraid keeps every
@@ -554,8 +563,8 @@ transaction in its history, and `rollback`, `reconcile`, `land`, `recover`,
 `show`, and `export` find it there.
 
 tfbraid never deletes the history. It is small, a few small files for each
-transaction, so the safe choice is to keep it. If you want a lifecycle rule in
-S3, give it one of the prefixes below, never the prefix of the coordinator
+transaction, so the safe choice is to keep it. If you want a lifecycle rule for
+the bucket or the container, give it one of the prefixes below, never the prefix of the coordinator
 itself:
 
 | Under the prefix of the coordinator | May expire | What is lost |
@@ -565,7 +574,7 @@ itself:
 | `records/` | not before `tx/`: give both the same rule, or none | the index of the transactions under `tx/`: one without its entry is missing where the history is listed, and nothing says so in `export`, `show -pr`, or a second `land -pr` |
 | `verifications/` | after 90 days, if `tfbraid reconcile` runs on a schedule. The latest must stay: without it, reconcile takes every transaction for new | the drift repair rate of that time |
 | `attempts/` | after the longest time that you give to `tfbraid export -since` | the block and conflict rates of that time |
-| versions that are not current, in a bucket with versioning | at any time | nothing: tfbraid reads the current ones |
+| versions that are not current, in a bucket or container with versioning | at any time | nothing: tfbraid reads the current ones |
 
 **`tx/` holds what is in use, too.** A transaction that still holds its
 reservation has its journal and the record of its writes there, and a rule
@@ -592,14 +601,17 @@ state, and a workspace that is created again under the same name, as a preview
 environment is, has a new one: with the old coordinator, plan and apply
 refuse it. Do it when `tfbraid status` lists nothing for the workspace, after
 `terraform workspace delete`, with the place that the tables under
-[Workspaces](#the-coordinator) give:
+[Workspaces](#workspaces-and-one-coordinator-for-each-state) give:
 
-- S3: every object below the prefix of that workspace,
+- S3, Google Cloud Storage, or Azure Blob Storage: every object below the prefix of that workspace,
   `<prefix of default>/workspaces/<name>/`, with the slash at the end:
 
   ```bash
   aws s3 rm --recursive "s3://my-bucket/tfbraid/v1/prod/terraform/workspaces/preview-12/"
   ```
+
+  With the others that is `gcloud storage rm --recursive` or `az storage blob
+  delete-batch --pattern`, which were not tried here. Look first at what they would delete.
 
   Never do this with the prefix of `default`: the coordinators of all other
   workspaces are below it. Deleting `registry.json` alone does not work:
@@ -609,14 +621,19 @@ refuse it. Do it when `tfbraid status` lists nothing for the workspace, after
 
 The history of the workspace is lost with it: rollback, `show`, and the rates.
 
+### Upgrading
+
+**Before every upgrade, land or recover every transaction that `tfbraid status` shows,
+and upgrade all jobs that share a coordinator at once.** What follows says why, version
+by version.
+
 Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that an
 older version reserved is met by what this version plans, but it lacks the claims
 that are new. So a conflict that only this version knows, such as that of the
 record `www` with a `www.example.com` that is being applied, is found once the
 older transaction has ended. The same goes for a security group without `vpc_id`
 beside one of its name in a VPC, and for an `aws_lambda_permission` that names its
-function by the name beside a function URL that names it by the ARN. If such changes
-are in flight, land them before you upgrade.
+function by the name beside a function URL that names it by the ARN.
 
 Upgrading from v0.3.2 or older, if you use the AWS provider: **before you
 upgrade, end what is in flight**: land or recover every transaction that
@@ -769,8 +786,9 @@ the log of the run names the field.
 **The file counts as it is on the base branch.** Plan and apply read it from
 the commit `-base`, never from the pull request or the work tree, so a pull
 request cannot change the checks that apply to itself. A change to the file
-takes effect when it is merged. Land, status, show, recover, mode, and export read it from
-`HEAD`, and reconcile from its `-base`, which is `HEAD` unless you say otherwise:
+takes effect when it is merged. Rollback, land, recover, and
+reconcile read it from their `-base`, which is `HEAD` unless you say otherwise.
+Status, show, mode, and export read it from `HEAD`:
 run them in a checkout of the base branch. One consequence: a pull request that
 changes `coordinator` is applied with the old one, so land it with
 `-coordinator` and the old value.
@@ -837,7 +855,7 @@ The same goes for `same_as`. If you have a rule of your own for
 your type has keys of its own. A rule of yours whose `same_as` names one of these
 types makes a chain, and every change of its type takes the whole state until it
 names the type that the built-in rule names, `aws_rds_cluster`,
-`aws_db_instance`, or `aws_opensearch_domain`. After v0.4.1 the same holds for the
+`aws_db_instance`, or `aws_opensearch_domain`. From v0.5.0 on the same holds for the
 cluster snapshots, subnet groups, and parameter groups of DocumentDB and Neptune,
 which are those of RDS.
 
@@ -856,12 +874,12 @@ file that has one**:
 
 | Needs | What | For |
 |---|---|---|
-| a version after v0.4.1 | `unset: none` in an entry of `touches` | an argument that names nothing when a new resource leaves it out |
-| a version after v0.4.1 | `lower_case: true` | a type whose names are the same in upper and lower case |
-| a version after v0.4.1 | `dns_name` | an attribute with a DNS name, which can be written with and without its zone |
-| a version after v0.4.1 | `arn_name: "arn:*:s3:::{name}"` | an ARN without region, account, and kind |
-| a version after v0.4.1 | `default_parts` | a part of `natural_key` that stands for a default when it is left out |
-| a version after v0.4.1 | the step `*` in an `attribute`, as in `vpc.*.vpc_id` | the attribute of each block of a list |
+| v0.5.0 | `unset: none` in an entry of `touches` | an argument that names nothing when a new resource leaves it out |
+| v0.5.0 | `lower_case: true` | a type whose names are the same in upper and lower case |
+| v0.5.0 | `dns_name` | an attribute with a DNS name, which can be written with and without its zone |
+| v0.5.0 | `arn_name: "arn:*:s3:::{name}"` | an ARN without region, account, and kind |
+| v0.5.0 | `default_parts` | a part of `natural_key` that stands for a default when it is left out |
+| v0.5.0 | the step `*` in an `attribute`, as in `vpc.*.vpc_id` | the attribute of each block of a list |
 
 The claims show in the footprint of the JSON report as keys that begin with
 `real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,
@@ -969,7 +987,7 @@ provider.
 
   Give the same inputs to `plan` and `apply`; `land` needs none. A transaction
   records the paths of its inputs, not their content. `recover`, and an apply
-  that continues a transaction after `PARTIAL_APPLY`, use the recorded paths
+  or a rollback that continues its transaction after `PARTIAL_APPLY`, use the recorded paths
   when you give no `-input`, and say so. If you give others, those are used,
   with a warning.
 
@@ -1171,7 +1189,7 @@ provider.
   one, such as `*.tfbackend`.
 - Set `TF_PLUGIN_CACHE_DIR`. tfbraid initializes two private copies for each
   plan, and without the cache each one downloads the providers. Make the
-  cache anew in every job, as the example below does. A cache that jobs share
+  cache anew in every job. A cache that jobs share
   on a runner that is kept between them is a place that code of an earlier
   job could have written: commit the lock file, against whose hashes the
   engine checks a cached provider, or do not share it.
@@ -1183,7 +1201,12 @@ provider.
 
 | Exit code | Meaning | What to do |
 |---|---|---|
-| 3 | blocked by another transaction | wait and retry, or split the pull request as the report says |
+| 3 | blocked: nothing was applied. Another transaction is in the way, or the plan needs an approval or another base | what the next action of the finding says, in the list below this table |
+| 3, `WRITE_WRITE` | this change and another one write the same resource instance | wait until the other has landed, or split off the addresses that the finding lists |
+| 3, `READ_WRITE` | one of the two writes what the plan of the other depends on | the same |
+| 3, `CONFIG_SYMBOL` | one of the two changes a part of the configuration, such as a local, a variable, or a module call, that the other changes or depends on | the same |
+| 3, `EXCLUSIVE_CHANGE` | one of the two holds the whole state, because nothing says what it can touch; the plan says why | wait until the other has landed; if it is yours that holds everything, change what the plan names as the reason |
+| 3, `STALE_SNAPSHOT` | a change that conflicts with this one landed after the state was read | run the command again |
 | 3, `REAL_RESOURCE` | this change and another one touch the same real object, under different addresses | wait until the other has landed, or split off the addresses that the finding lists; it also names the key |
 | 3, `REAL_RESOURCE`, and the two objects are in different regions or accounts | the key is made of a name, which does not tell the region | wait until the other has landed: see [One name in two regions](#one-name-in-two-regions) |
 | 3, `REAL_RESOURCE` with a key that ends in `/*` | strict mode is on, or was when the other change was reserved, and the two write resources of one type that has no rule | wait until the other has landed, or give the type a rule: see [Strict mode](#strict-mode) |
@@ -1216,7 +1239,27 @@ provider.
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
 | 3, `DEPENDENT_TX` | a rollback: later transactions read or changed what the transaction wrote | roll those back first, the newest first: see [Rolling back](#rolling-back) |
 | 3 or 5, `NOT_REVERSIBLE` | a rollback: a write cannot be undone (5), or only with a loss (3) | for a loss, `-accept-loss <address>`; else decide by hand what puts things right |
+| 3, `MERGE_CONFLICT` from plan or apply | the change does not merge into the base branch | bring the branch up to date and solve the conflict |
 | 3, `MERGE_CONFLICT` from rollback | the change cannot be taken out of the base branch | write the revert as a pull request and apply it like any change |
+| `NOT_SETTLED`, a note | outputs, or resources that another transaction holds, were left as they are | nothing for now: `tfbraid reconcile`, in a checkout of the base branch, looks at them again |
+| `NOT_RESTORED` from rollback, a note | the rollback is done, and these resources are not as they were before | look whether what differs matters: an object that was created again has a new ID. See [Rolling back](#rolling-back) |
+
+A finding in the report has `next_actions`, for a program to act on. Where an action has
+a `command`, that is the command to run:
+
+| Next action | What to do |
+|---|---|
+| `retry` | run the `command` of the action; without one, the same command again |
+| `wait` | run it again once the transactions in `after_tx` have landed, or for `MERGED_NOT_APPLIED` have committed |
+| `split` | take the addresses in `split_addresses` out into a pull request of their own; the rest can go on |
+| `fetch` | fetch the base branch, bring the checkout or the `-base` of the command up to it, then run it again |
+| `rebase` | bring the branch up to date with the base branch and solve the conflict |
+| `reapprove` | have the plan in the report reviewed, then run it again with its digest, and an apply with its commit as well. If the report has no transaction, nothing was planned: take both from the approved plan |
+| `recover` | run the `command` of the action, which has the transaction and, where the state was kept, its file |
+| `rollback` | roll back the transactions that the finding names, the newest first |
+| `apply_base` | `tfbraid reconcile -apply` in a checkout of the base branch |
+| `repair_config` | change the configuration of the base branch: to what is really there, or for a rollback with the `command` of the action, which puts the revert there |
+| `ask_human` | the finding says what a person has to decide. A `command` beside it is for that person, not for an agent |
 
 ### A base branch that is behind
 
@@ -2656,7 +2699,7 @@ counted, and `tfbraid mode` says how many positions of the log are missing. So a
 lifecycle rule that deletes the history of the last 28 days can hold the switch
 back: see [what can be deleted](#what-can-be-deleted).
 
-With S3, a run of reconcile reads one object for each transaction of the last
+In a bucket or a container, a run of reconcile reads one object for each transaction of the last
 28 days, if there were enough of them for a switch: about 1,000 requests at
 1,000 landings. The GitHub Action has no command for `mode`.
 
@@ -2708,7 +2751,7 @@ What to know when you read the numbers:
   that transaction, and the records of their runs stay as they are.
 
 `-since` takes hours, minutes, and days (`d`). `-coordinator` and `-dir` are as
-for `tfbraid status`. Export only reads, so with S3 read access to the
+for `tfbraid status`. Export only reads, so in a bucket or a container read access to the
 coordinator is enough, and it needs no engine. tfbraid sends the numbers
 nowhere: for
 Prometheus, write them to a file of the textfile collector or push them
@@ -2899,7 +2942,7 @@ written for each attempt, so a retry adds another.
 
 The list that tfbraid decides on forgets a transaction a day after it ended
 (see [what can be deleted](#what-can-be-deleted)). Its record stays: in
-SQLite in the tables, in S3 as `tx/<id>/record.json`.
+SQLite in the tables, in a bucket or a container as `tx/<id>/record.json`.
 
 `tfbraid show <transaction>` prints all of that for one transaction. Here
 is one whose apply failed in part:
@@ -2971,7 +3014,7 @@ How to read it:
 
   | Note | Meaning |
   |---|---|
-  | `FORGOTTEN` | The registry forgot the transaction, a day after it ended. Its lines begin with `from the history`, which has no lease, inputs, or landing commit: SQLite does not keep them, S3 has them in `tx/<id>/record.json` |
+  | `FORGOTTEN` | The registry forgot the transaction, a day after it ended. Its lines begin with `from the history`, which has no lease, inputs, or landing commit: SQLite does not keep them, the others have them in `tx/<id>/record.json` |
   | `NO_RECORD` | The transaction was reserved or applied, and its record was removed, as by a lifecycle rule. What is left is shown |
   | `NEVER_RESERVED` | Only runs name this ID, and none of those listed applied anything: a blocked or refused run reported it |
   | `WAITING`, `TICKET_EXPIRED` | A run waits in the queue under this ID; or its place there has run out, and nothing waits |
@@ -3040,12 +3083,12 @@ sqlite3 .terraform/tfbraid.db "
   SELECT address, action, outcome FROM tx_writes WHERE tx_id = '01MAQBVGRQEW8DYRZNT5H5C3KE'"
 ```
 
-With S3, under the prefix of the coordinator: `registry.json` has the
+In a bucket or a container, under the prefix of the coordinator: `registry.json` has the
 transactions of the last day and all that hold something, and each
 transaction has `tx/<id>/record.json` once the list forgot it,
 `tx/<id>/events/<number>.json` for each event of its journal, and
 `tx/<id>/writes-<epoch>.json` for what it wrote. The names under `records/`
-are the time and the ID of each transaction that the list forgot:
+are the time and the ID of each transaction that the list forgot. With S3:
 
 ```bash
 aws s3 ls s3://my-bucket/tfbraid/v1/prod/tx/01MAQBVGRQEW8DYRZNT5H5C3KE/ --recursive
@@ -3133,10 +3176,25 @@ ends, as without the option.
 
 With `-isolate`, tfbraid stops if a file of settings in the repository names a program:
 one that the backend names, or that `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`,
-`TF_CLI_CONFIG_FILE`, or a variable of Google or kubectl leads to. Get credentials in
-a step of their own, and keep such settings out of the repository. If the engine is
+`TF_CLI_CONFIG_FILE`, or a variable of Google or kubectl leads to, or one in its usual
+place where the home directory is in the repository. It also stops if the backend, such a variable, or
+the home directory leads to a file of the repository that is not the same in the base
+commit, whatever it says; a file of git-crypt or Git LFS never is. And it stops if any
+settings of `az` are in the repository. Get credentials
+in a step of their own, and keep such settings out of the repository. If the engine is
 installed by a version manager, name the engine itself with `-engine`: a version manager
 can read files of the directory that it is started in.
+
+It also stops if git reads settings from a file of the repository, whatever they say:
+a `.gitconfig`, for example, where `HOME` is the checkout, or a file that the settings
+of the clone, or of that of a submodule, include. Set `HOME` to a directory outside of the
+checkout for the job. A `~/.gitconfig` that a repository of your own tracks, as with
+dotfiles, is refused as well: tfbraid cannot tell that no change alters it. Copy it, and
+name the copy with `GIT_CONFIG_GLOBAL`.
+With `isolate`, the action refuses every `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`,
+`GIT_CONFIG_SYSTEM`, `GH_CONFIG_DIR`, `CURL_HOME`, and `GOENV` in the workspace. It also
+installs without the settings of git of the machine: where those name a proxy that git
+needs, it builds from source and says so, which `HTTPS_PROXY` in the job avoids.
 
 **What the engine is given.** Of the variables: `PATH`, `HOME`, those for
 language, proxies, and certificates, and all that begin with `TF_`, `AWS_`,
@@ -3638,7 +3696,8 @@ of the default branch that is started by hand as well. **Never fill this input f
 a report, a comment, or an output of the plan**: the code of the change can write what
 stands there, and would accept the loss itself. The action takes it from nowhere else.
 The workflow [comment and apply](#comment-and-apply) has no place for it: apply
-such a change by hand.
+such a change by hand, but not with a workflow beside
+[an approval by a comment](#approve-with-a-comment): see the warning there.
 
 The action refuses to run on `pull_request_target`: a plan runs code that the
 pull request chooses, and that event would give it your secrets.
@@ -3718,10 +3777,11 @@ The settings that carry this, outside of any file of the repository:
   requests. The subject has more than one form, so do not write it from
   memory: [see what yours is](#the-subject-of-your-token) and put exactly that
   into the policy.
-- **The environments.** One for applies, with required reviewers and with
+- **The environments**, which the examples call `tfbraid-apply` and `tfbraid-base`.
+  One for applies, with required reviewers and with
   the default branch as the only branch that may deploy to it: the reviewers
   are who approves an apply, and the branch rule is what keeps a workflow
-  file of another branch away from the role. One for landing and
+  file of another branch away from the role. The other for landing and
   reconciling, with the same branch rule and without reviewers. Make both
   before the first run, and look at their rules: see below.
 - **The protection of the default branch**: changes only through a reviewed
@@ -3829,7 +3889,9 @@ you did not mean.
 
 On every push to a pull request, and when a draft becomes ready. This file runs as the pull request has it,
 and it runs the code of the pull request: everything that it produces is
-untrusted, and it is given nothing but the right to read.
+untrusted, and it is given nothing but the right to read. The examples below look for it as
+`.github/workflows/tfbraid-plan.yml` and by its `name`: with another name of the file, change
+`plan-workflow` in them.
 
 ```yaml
 name: tfbraid plan
@@ -4293,6 +4355,13 @@ person can give it: a personal access token, and as far as is known the login of
 command such as `gh`. GitHub does not show the difference. Only what an app writes
 for a person is told apart, and refused. So give agents and jobs an account or an
 app of their own, never the token of somebody on the list.
+
+**Keep no other workflow that names the environment of the applies and that a person can
+start**, such as [Apply by hand](#apply-by-hand) or the one that applies the base branch
+in [Reconcile](#reconcile-1). They count on the reviewers of the
+environment, which this one does not have: whoever may write to the repository could start
+them and apply without anybody on the list. For what cannot go through a comment, such as
+`accept-loss`, let somebody run tfbraid with a role of their own.
 
 It needs four things beside the workflows, in this order:
 
