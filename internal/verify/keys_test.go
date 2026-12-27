@@ -676,7 +676,8 @@ rules:
 
 // Two types for one kind of object (`same_as`): both give one key for one
 // object, by ID, by ARN, and by its name before it exists, and a create is a
-// create like any other.
+// create like any other. The type that has the field gives the same key under
+// its own name as well, for claims from before it had the field.
 func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 	policy := mustParse(t, kindPolicy)
 	const arn = "arn:aws:lb:eu-west-1:123456789012:balancer/app"
@@ -704,10 +705,11 @@ func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 		return c
 	}
 	existing := object{"id": arn, "arn": arn, "name": "app"}
-	want := []string{"w real:aws/aws_balancer/" + arn, "w real:aws/aws_balancer/name=app"}
+	common := []string{"w real:aws/aws_balancer/" + arn, "w real:aws/aws_balancer/name=app"}
+	want := append(slices.Clone(common), "w real:aws/aws_old_balancer/"+arn, "w real:aws/aws_old_balancer/name=app")
 
 	t.Run("an update under either name: the same keys", func(t *testing.T) {
-		for _, typ := range []string{"aws_balancer", "aws_old_balancer"} {
+		for typ, want := range map[string][]string{"aws_balancer": common, "aws_old_balancer": want} {
 			if got := keys(t, balancer(typ, existing, existing, object{})); !slices.Equal(got, want) {
 				t.Errorf("%s: %q, want %q", typ, got, want)
 			}
@@ -726,14 +728,14 @@ func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 		// Nobody can tell where the values come from, and nobody has to.
 		c := balancer("aws_old_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true})
 		c.OwnCreate = func(string) bool { return false }
-		if got := keys(t, c); !slices.Equal(got, []string{"w real:aws/aws_balancer/name=app"}) {
+		if got := keys(t, c); !slices.Equal(got, []string{"w real:aws/aws_balancer/name=app", "w real:aws/aws_old_balancer/name=app"}) {
 			t.Errorf("%q", got)
 		}
 	})
 	t.Run("two creates of one name under the two types collide", func(t *testing.T) {
 		a := keys(t, balancer("aws_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true}))
 		b := keys(t, balancer("aws_old_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true}))
-		if !slices.Equal(a, b) || len(a) != 1 {
+		if len(a) != 1 || !slices.Contains(b, a[0]) {
 			t.Errorf("%q and %q", a, b)
 		}
 	})
@@ -747,7 +749,10 @@ func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 		// `as` names the other type: the key is made under the one type all
 		// the same, and so is the domain that is named like it.
 		got := keys(t, listener("aws_old_listener"))
-		if !slices.Equal(got, []string{"c real:aws/aws_balancer/" + arn, "w real:aws/aws_balancer/balancer=" + encode(arn) + ",port=443"}) {
+		if !slices.Equal(got, []string{
+			"c real:aws/aws_balancer/" + arn, "c real:aws/aws_old_balancer/" + arn,
+			"w real:aws/aws_balancer/balancer=" + encode(arn) + ",port=443", "w real:aws/aws_old_balancer/balancer=" + encode(arn) + ",port=443",
+		}) {
 			t.Errorf("%q", got)
 		}
 		for _, child := range []string{"aws_listener", "aws_old_listener"} {
@@ -760,17 +765,38 @@ func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if cs := footprint.Conflicts(mine, theirs); len(cs) != 1 || cs[0].Code != footprint.RealResource {
+				want := 1
+				if child == "aws_old_listener" && parent == "aws_old_balancer" {
+					want = 2 // under their own name as well
+				}
+				if cs := footprint.Conflicts(mine, theirs); len(cs) != want || cs[0].Code != footprint.RealResource {
 					t.Errorf("%s and an update of its %s: %+v", child, parent, cs)
 				}
 			}
 		}
 	})
-	t.Run("nothing is claimed under the other name", func(t *testing.T) {
+	t.Run("a claim from before the rule had same_as is met", func(t *testing.T) {
+		before := mustParse(t, strings.Replace(kindPolicy, "    same_as: aws_balancer\n", "", 1))
+		for _, c := range []Change{balancer("aws_old_balancer", existing, existing, object{}), balancer("aws_old_balancer", nil, object{"name": "app"}, object{"id": true, "arn": true})} {
+			old, err := footprint.New(mustClaims(t, before, c))
+			if err != nil {
+				t.Fatal(err)
+			}
+			now, err := footprint.New(mustClaims(t, policy, c))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(footprint.Conflicts(now, old)) == 0 || len(footprint.Conflicts(old, now)) == 0 {
+				t.Errorf("%+v runs beside what an older version reserved for it", c)
+			}
+		}
+	})
+	t.Run("the key under the own name is one under the common name", func(t *testing.T) {
 		for _, c := range []Change{balancer("aws_old_balancer", existing, existing, object{}), listener("aws_old_listener")} {
-			for _, key := range keys(t, c) {
-				if strings.Contains(key, "aws_old_") {
-					t.Errorf("%s: %s", c.Address, key)
+			got := keys(t, c)
+			for _, key := range got {
+				if common := strings.Replace(key, "/aws_old_balancer/", "/aws_balancer/", 1); !slices.Contains(got, common) {
+					t.Errorf("%s: %s and not %s: it would make something wait of its own", c.Address, key, common)
 				}
 			}
 		}
@@ -788,7 +814,7 @@ func TestKeysOfTwoTypesForOneKind(t *testing.T) {
 	}
 	for _, c := range []Change{balancer("aws_balancer", existing, existing, object{}), listener("aws_listener")} {
 		for _, key := range mustClaims(t, chained, c) {
-			if !strings.HasPrefix(string(key.Key), "real:aws/acme_balancer/") {
+			if !strings.HasPrefix(string(key.Key), "real:aws/acme_balancer/") && !strings.HasPrefix(string(key.Key), "real:aws/aws_balancer/") {
 				t.Errorf("%s at the end of the chain: %s", c.Address, key.Key)
 			}
 		}
@@ -847,9 +873,15 @@ func TestTypeKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	for typ, want := range map[string]string{"known": "", "unknown": "real:test/unknown/*", "variant": "real:test/other/*", "other": "real:test/other/*"} {
-		c, ok := policy.TypeKey(Change{Address: typ + ".a", Type: typ, Provider: "example.com/x/test"})
-		if string(c.Key) != want || ok != (want != "") || ok && (c.Mode != footprint.Change || !slices.Equal(c.Addresses, []string{typ + ".a"})) {
-			t.Errorf("%s: %+v, %t", typ, c, ok)
+		var got string
+		for _, c := range policy.TypeKey(Change{Address: typ + ".a", Type: typ, Provider: "example.com/x/test"}) {
+			got += string(c.Key)
+			if c.Mode != footprint.Change || !slices.Equal(c.Addresses, []string{typ + ".a"}) {
+				t.Errorf("%s: %+v", typ, c)
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", typ, got, want)
 		}
 	}
 	// It holds no ID, so it is shown as it is; the ID of an object is not.

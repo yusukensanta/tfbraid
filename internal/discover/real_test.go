@@ -361,8 +361,9 @@ func TestFootprintRealKeysSameAs(t *testing.T) {
 			t.Errorf("an update does not claim the object under the other type: %q", got)
 		}
 	}
-	if got := realClaims(t, realInput(t, sameAs, update)); slices.ContainsFunc(got, func(c string) bool { return strings.Contains(c, "real:test/u/") }) {
-		t.Errorf("keys under the type's own name: %q", got)
+	// Under its own name as well, for what was reserved before the field.
+	if got := realClaims(t, realInput(t, sameAs, update)); !slices.Contains(got, "w real:test/u/g-1") {
+		t.Errorf("no key under the type's own name: %q", got)
 	}
 	mine, err := Footprint(realInput(t, sameAs, update))
 	if err != nil {

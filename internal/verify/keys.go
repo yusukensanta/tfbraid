@@ -72,11 +72,29 @@ func Scope(provider string) string {
 	return provider[strings.LastIndex(provider, "/")+1:]
 }
 
+// namespace is where the keys of the objects of a type stand.
+type namespace struct{ scope, typ string }
+
+// namespaces returns every namespace under which an object of a type is claimed. The
+// first is the scope of the provider and the type that the policy has for such
+// objects (Policy.Kind). The second is the type itself, where the policy has
+// another one: a transaction that was reserved before the rule got its
+// `same_as` has that key. It is met, and nothing waits that would not wait
+// for the first.
+func (p *Policy) namespaces(scope, typ string) []namespace {
+	kind, _ := p.Kind(typ) // derive has made sure that there is one
+	out := []namespace{{scope, kind}}
+	if kind != typ {
+		out = append(out, namespace{scope, typ})
+	}
+	return out
+}
+
 // Keys returns the claims on real objects for one write: the object itself by
 // ID and by ARN, the objects that the rule of its type says it touches, and
 // its natural key. Each comes from the values before the change and from
-// those after it. The object itself and its natural key are claimed under
-// the type that the rule names with `same_as`, if it names one.
+// those after it, and is made under every name that the kind of object has
+// (namespaces).
 //
 // If exclusive is not empty, no such claims can stand for the write, and the
 // change must hold the whole state. It says why, and names the address and
@@ -89,22 +107,26 @@ func (p *Policy) Keys(c Change) (claims []footprint.Claim, exclusive string) {
 	return k.claims, ""
 }
 
-// TypeKey returns the claim that every write of a type without a rule makes on
+// TypeKey returns the claims that every write of a type without a rule makes on
 // the type as a whole (DESIGN.md 13.4): nobody has said which other objects
 // such a write touches. It is a shared change, in every mode, so that a
 // transaction that was reserved before a switch to strict mode is met by one
-// that comes after it. ok is false for a type that has a rule. Where a rule
+// that comes after it. There is none for a type that has a rule. Where a rule
 // says that a type is the same as one without a rule, the write is one of
 // that type.
-func (p *Policy) TypeKey(c Change) (claim footprint.Claim, ok bool) {
+func (p *Policy) TypeKey(c Change) []footprint.Claim {
 	kind, single := p.Kind(c.Type)
 	if _, listed := p.Rule(kind); listed || !single {
-		return claim, false // without a single name, the change holds the whole state
+		return nil // without a single name, the change holds the whole state
 	}
-	return footprint.Claim{
-		Key: footprint.Type(Scope(c.Provider), kind), Mode: footprint.Change,
-		Reason: "the policy has no rule for the type " + kind, Addresses: []string{c.Address},
-	}, true
+	var claims []footprint.Claim
+	for _, at := range p.namespaces(Scope(c.Provider), kind) {
+		claims = append(claims, footprint.Claim{
+			Key: footprint.Type(at.scope, at.typ), Mode: footprint.Change,
+			Reason: "the policy has no rule for the type " + kind, Addresses: []string{c.Address},
+		})
+	}
+	return claims
 }
 
 // Unfit returns the attribute paths that the rule of the write's type names
@@ -201,24 +223,21 @@ type keys struct {
 	unfit []string
 }
 
-// add claims the object id of the type typ. The key is made under the type
-// that the policy has for objects of typ (Policy.Kind), so that two names of
-// one kind of object give one key.
+// add claims the object id of the type typ, under every name that such an
+// object has, so that two names of one kind of object meet.
 func (k *keys) add(typ, id string, mode footprint.Mode, reason string) {
-	typ, _ = k.policy.Kind(typ) // Keys has made sure that there is one
 	if len(id) > maxID {
 		sum := sha256.Sum256([]byte(id))
 		id = "sha256:" + hex.EncodeToString(sum[:])
 	}
-	claim := footprint.Claim{
-		Key: footprint.Real(k.scope, typ, id), Mode: mode, Reason: reason, Addresses: []string{k.change.Address},
-	}
-	for _, have := range k.claims {
-		if have.Key == claim.Key && have.Mode == claim.Mode {
-			return // the same before and after the change
+	for _, at := range k.policy.namespaces(k.scope, typ) {
+		claim := footprint.Claim{
+			Key: footprint.Real(at.scope, at.typ, id), Mode: mode, Reason: reason, Addresses: []string{k.change.Address},
+		}
+		if !slices.ContainsFunc(k.claims, func(have footprint.Claim) bool { return have.Key == claim.Key && have.Mode == claim.Mode }) {
+			k.claims = append(k.claims, claim) // else the same before and after the change
 		}
 	}
-	k.claims = append(k.claims, claim)
 }
 
 // byName is the end of the reason of a claim that is made of the name in an

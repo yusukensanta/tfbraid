@@ -431,14 +431,8 @@ The history of the workspace is lost with it: rollback, `show`, and the rates.
 
 Upgrading from v0.3.2 or older, if you use the AWS provider: **before you
 upgrade, end what is in flight**: land or recover every transaction that
-`tfbraid status` shows. The objects of five resource types have other keys now:
-`aws_rds_cluster_instance`, `aws_kms_external_key`, `aws_kms_replica_key`,
-`aws_kms_replica_external_key`, and `aws_alb_listener_rule`. A transaction that
-an older version reserved and that still holds has the old keys. A change that
-this version plans for the same object is found to conflict with it under the
-same address, and **not under another address**, where the older version would
-have found it. For the same reason, jobs that share a coordinator should all
-have one version. What an older version reserved also lacks the claims that are
+`tfbraid status` shows. Jobs that share a coordinator should all have one
+version. What an older version reserved also lacks the claims that are
 new in this version, such as that of a queue policy on its queue, and is
 protected as it was before. In strict mode it does not meet this version at all
 where a type has gained a rule, such as two policies of one queue: this version
@@ -658,8 +652,8 @@ names the type that the built-in rule names, `aws_rds_cluster`,
 
 The claims show in the footprint of the JSON report as keys that begin with
 `real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,
-and the ID or name. The type is the one that `same_as` names, if the rule of
-the resource has it. Such a key holds an ID or a name as the plan has it. A
+and the ID or name. If the rule of the resource has `same_as`, there is one key
+with the type that it names, and one with the type itself. Such a key holds an ID or a name as the plan has it. A
 value that the plan marks sensitive is never put into one.
 
 For some types the ID is itself a secret value: the ID of a `random_string` is

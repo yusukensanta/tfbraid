@@ -2337,8 +2337,11 @@ does not meet a change under the other. With it the kind has one name:
 - Every key that would be made under the type is made under the type that
   `same_as` names. That holds for the object itself by `id` and `arn`, for
   its natural key, and for an entry of `touches` in any rule that names the
-  type with `as`. So it does not matter which of the two names a rule uses,
-  and nothing is claimed under the other name.
+  type with `as`. So it does not matter which of the two names a rule uses.
+- The same key is made under the name of the type itself as well, in the same
+  mode. Nothing waits because of it: whatever has that key has the first one,
+  too. It is for transactions that were reserved while the type did not have
+  the field (below).
 - The natural keys of the two types meet only if both rules list the same
   paths, because the paths are part of the key. A test holds the built-in
   rules to that.
@@ -2357,18 +2360,14 @@ does not meet a change under the other. With it the kind has one name:
 Like `import_id`, the field is optional and leaves the version at 1: an older
 tfbraid refuses a file that has it. A file without it means what it meant.
 
-A type that gets the field later has its keys under another name from then on.
-A transaction that was reserved before does not meet the new keys. The address
-still protects the object, and so do `id` and `arn` where the other
-transaction is of an older version, too. What is not found is a conflict of two
-addresses, one of them reserved before the upgrade: by the object, by its name,
-and in strict mode by the type as a whole (`/*`), and the same for what belongs
-to the object. This is accepted for the time of an upgrade, and for the five
-types that got the field after v0.3.3: `aws_docdb_cluster`,
-`aws_neptune_cluster`, `aws_docdb_cluster_instance`,
-`aws_neptune_cluster_instance`, and `aws_elasticsearch_domain`. So before the
-upgrade every open transaction ends that holds one of them or something that
-belongs to one.
+A type that gets the field later has its keys under another name from then on,
+and under its own name as before. So a transaction that was reserved before
+meets the new keys by the object, by its name, and by what belongs to it, and
+two versions of tfbraid can share a coordinator while a type gets the field.
+(Versions up to 0.4.1 made the first key alone. What one of them holds is met
+by it.) One claim is not met: that on the type as a whole (`/*`), which strict
+mode reserves for a type without a rule. It stands for what no rule says of the
+type, and a type that gets the field has a rule from then on.
 
 **One object, two forms.** Some APIs take the name of an object or its ARN: a
 Lambda function, a KMS key, an ECS cluster, a secret. Two changes that name one
@@ -2545,9 +2544,9 @@ here; what a plan reads is layer 2.
 
 Wherever the table says "under the type", the type is first looked up in the
 policy: if its rule has `same_as`, the key is made under the type that the
-field names (13.4). Both transactions read the policy of the base branch, so
-both give one kind of object the same name, whichever of its types their
-resources have. A type whose `same_as` leads to a type that has one itself
+field names (13.4), and once more under the type itself. Both transactions read
+the policy of the base branch, so both give one kind of object the same name,
+whichever of its types their resources have. A type whose `same_as` leads to a type that has one itself
 has no such name, and a write that needs a key under it takes the whole
 state.
 

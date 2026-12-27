@@ -1192,7 +1192,12 @@ func TestBuiltinAWSOtherNames(t *testing.T) {
 			out = append(out, string(claim.Mode)+" "+string(claim.Key))
 		}
 		slices.Sort(out)
-		return out
+		// The same keys under the type's own name, for claims from before the
+		// rule had same_as, are left out: each has one under the usual type.
+		return slices.DeleteFunc(out, func(key string) bool {
+			kind, _ := policy.Kind(c.Type)
+			return kind != c.Type && slices.Contains(out, strings.Replace(key, "/"+c.Type+"/", "/"+kind+"/", 1)) && strings.Contains(key, "/"+c.Type+"/")
+		})
 	}
 	conflict := func(t *testing.T, a, b Change) bool {
 		t.Helper()
