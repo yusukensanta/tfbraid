@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -8,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tfjson "github.com/hashicorp/terraform-json"
 
@@ -106,6 +110,56 @@ func TestLoopback(t *testing.T) {
 }
 
 // Nothing of the caller's settings may lead a call elsewhere.
+// The time of an attempt begins with its first request, however long the engine
+// took to get there.
+func TestLimited(t *testing.T) {
+	const long = time.Hour
+	first := make(chan struct{})
+	ctx, cancel := limited(context.Background(), first, long, 0)
+	defer cancel()
+	select {
+	case <-ctx.Done():
+		t.Fatal("it ended before the first request")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(first)
+	<-ctx.Done()
+
+	silent, cancel := limited(context.Background(), make(chan struct{}), 0, long)
+	defer cancel()
+	<-silent.Done()
+}
+
+func TestRecorderTellsOfTheNextRequest(t *testing.T) {
+	emulator := httptest.NewServer(http.NotFoundHandler())
+	defer emulator.Close()
+	address, err := url.Parse(emulator.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := newRecorder(address, "100000000001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.close()
+	for range 2 {
+		first := r.next()
+		select {
+		case <-first:
+			t.Fatal("told of a request that nobody sent")
+		default:
+		}
+		for range 2 { // the second one meets nobody who waits
+			resp, err := http.Get(r.URL + "/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+		}
+		<-first
+	}
+}
+
 func TestEnvironment(t *testing.T) {
 	env := environment([]string{
 		"PATH=/bin", "TF_CLI_CONFIG_FILE=/rc", "AWS_PROFILE=prod", "AWS_ACCESS_KEY_ID=real", "aws_session_token=real",

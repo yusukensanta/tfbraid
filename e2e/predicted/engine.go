@@ -141,9 +141,49 @@ type step struct {
 	Attempt bool
 }
 
-// attemptTime is how long an attempt may take: some do not fail, but wait for
-// something that the emulator never answers.
-const attemptTime = 90 * time.Second
+// Some attempts do not fail, but wait for something that the emulator never
+// answers. So a command of an attempt may take attemptTime from the first
+// request that the provider sends in it. It does not count from its start: on a
+// busy machine the engine and the provider can take longer than that to get
+// there, and an attempt that is ended before its write shows nothing. startTime
+// is the limit for one that sends nothing at all.
+const (
+	attemptTime = 90 * time.Second
+	startTime   = 10 * time.Minute
+)
+
+var errCut = errors.New("ended, because it only waited")
+
+// limited returns a context that ends when an attempt has had its time.
+func limited(ctx context.Context, first <-chan struct{}, start, attempt time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		defer cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(start):
+			return
+		case <-first:
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(attempt):
+		}
+	}()
+	return ctx, cancel
+}
+
+// attempt is run for a command of an attempt.
+func (w *workspace) attempt(ctx context.Context, extra []string, args ...string) ([]byte, error) {
+	short, cancel := limited(ctx, w.recorder.next(), startTime, attemptTime)
+	defer cancel()
+	out, err := w.run(short, extra, args...)
+	if err != nil && short.Err() != nil && ctx.Err() == nil {
+		err = fmt.Errorf("%w: %w", errCut, err)
+	}
+	return out, err
+}
 
 // apply plans and applies one step and returns what happened.
 func (w *workspace) apply(ctx context.Context, s step) (applied, error) {
@@ -153,13 +193,7 @@ func (w *workspace) apply(ctx context.Context, s step) (applied, error) {
 		return out, err
 	}
 	log := filepath.Join(w.dir, fmt.Sprintf("log-%d", w.steps))
-	limited := ctx
-	if s.Attempt {
-		var cancel context.CancelFunc
-		limited, cancel = context.WithTimeout(ctx, attemptTime)
-		defer cancel()
-	}
-	if err := w.change(limited, s, log, &out); err != nil {
+	if err := w.change(ctx, s, log, &out); err != nil {
 		if !s.Attempt || ctx.Err() != nil {
 			return out, err
 		}
@@ -186,7 +220,7 @@ func (w *workspace) apply(ctx context.Context, s step) (applied, error) {
 	out.Associations = maps.Clone(w.known)
 	// A call that was refused is in the log, and so is one that an interrupt
 	// ended before it arrived.
-	whole := len(refused) == 0 && limited.Err() == nil
+	whole := len(refused) == 0 && !errors.Is(out.Failed, errCut)
 	out.Calls, err = calls(requests, log, whole)
 	return out, err
 }
@@ -213,7 +247,11 @@ func (w *workspace) write(files []string) error {
 // that the one before has just written.
 func (w *workspace) change(ctx context.Context, s step, log string, out *applied) error {
 	logged := []string{"TF_LOG_PROVIDER=DEBUG", "TF_LOG_PATH=" + log}
-	if _, err := w.run(ctx, logged, "plan", "-input=false", "-no-color", "-refresh=false", "-lock=false", "-var", "v="+s.V, "-out=tfplan"); err != nil {
+	run := w.run
+	if s.Attempt {
+		run = w.attempt
+	}
+	if _, err := run(ctx, logged, "plan", "-input=false", "-no-color", "-refresh=false", "-lock=false", "-var", "v="+s.V, "-out=tfplan"); err != nil {
 		return err
 	}
 	shown, err := w.run(ctx, nil, "show", "-json", "tfplan")
@@ -229,7 +267,7 @@ func (w *workspace) change(ctx context.Context, s step, log string, out *applied
 		return err
 	}
 	out.Input = discover.Input{Head: &plan, Final: &plan, BaseConfig: config, HeadConfig: config}
-	_, err = w.run(ctx, logged, "apply", "-input=false", "-no-color", "-lock=false", "tfplan")
+	_, err = run(ctx, logged, "apply", "-input=false", "-no-color", "-lock=false", "tfplan")
 	return err
 }
 
