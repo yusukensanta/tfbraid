@@ -1369,7 +1369,8 @@ A `real:` key is `real:<scope>/<type>/<ID>`, and two such keys match only when
 they are equal: an ID has no structure that tfbraid knows of. So two
 transactions must write one object the same way, each from its own plan alone,
 and a key is made of nothing that only one of them could know. The scope is
-the type name of the provider, `aws` for `registry.terraform.io/hashicorp/aws`
+the type name of the provider (and for `google-beta` that of `google` as well,
+13.5), `aws` for `registry.terraform.io/hashicorp/aws`
 and for `registry.opentofu.org/hashicorp/aws` alike. It is not yet the account
 and region of 13.5: a plan does not tell those reliably, and a key with them
 in one plan and without them in another would be two keys for one object. The
@@ -2748,9 +2749,24 @@ what AWS does with it, and it shows the calls of these configurations only.
 
 **Provider scope.** The design is account, project, or subscription plus
 region, and the provider configuration address if those are unknown. Built is
-the type name of the provider alone (13.2). Its limit: one object that two
-providers manage, such as `google` and `google-beta`, or `aws` and `awscc`,
-gets two keys, and a conflict between them is not found.
+the type name of the provider alone (13.2). One object can be managed through two
+providers. So a write through `google-beta` makes each of its keys twice, in one
+mode: under its own scope and under `google`, whose types and IDs it shares. A
+claim that an older version made under either scope is met as well. The same is
+done for `awscc` and `aws`, for a type that is named like one of `aws` only:
+its own types have other names and often other IDs, so a rule of the repository
+has to say `same_as: aws_...` first. Which providers belong together is a list in
+the code. Not found: a conflict between two providers that are not in it, and
+one between `awscc` and `aws` without such a rule or where the two IDs differ.
+
+**Where a name is unique** is in no key: a natural key is compared as if every
+name were unique everywhere. That only blocks more, where one state has the same
+name in two regions or accounts. It stays so. The plan does not tell the account.
+Some providers have the region in each resource, but for many types the name is
+the `id` as well, which is claimed without a region: a key with the region would
+keep apart the creations of two such objects and no later change of them. Taking
+the region into the `id` too would lose what belongs to the object, whose own
+plan names it by the name alone.
 
 **Layer 2, observe reads (optional).** An HTTPS proxy with a per-run CA records
 calls during plan. It widens R with objects read by data sources and refresh.

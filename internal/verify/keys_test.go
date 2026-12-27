@@ -892,3 +892,76 @@ func TestTypeKey(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// Two providers that manage the same objects: what the one claims is met by
+// what the other claims, by ID, by name, through a parent, and by the type as a
+// whole. What an older version made, under the scope of each provider alone, is
+// still made.
+func TestKeysOfTwoProvidersOfOneObject(t *testing.T) {
+	const beta, google = "registry.terraform.io/hashicorp/google-beta", "registry.terraform.io/hashicorp/google"
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: google_network
+    natural_key: [name]
+  - type: google_route
+    touches:
+      - { attribute: network, as: google_network, mode: c }
+  - type: awscc_bucket
+    same_as: aws_bucket
+`)
+	const id = "projects/p/global/networks/main"
+	network := func(provider string) Change {
+		v := object{"id": id, "name": "main"}
+		return Change{Address: "google_network.n", Type: "google_network", Provider: provider, Before: v, After: v}
+	}
+	created := func(provider string) Change {
+		return Change{Address: "google_network.new", Type: "google_network", Provider: provider, After: object{"name": "main"}, AfterUnknown: object{"id": true}}
+	}
+	route := func(provider string) Change {
+		return Change{Address: "google_route.r", Type: "google_route", Provider: provider, After: object{"network": id}, AfterUnknown: object{"id": true}}
+	}
+	for _, one := range []string{beta, google} {
+		for _, other := range []string{beta, google} {
+			for _, pair := range [][2]Change{{network(one), network(other)}, {created(one), created(other)}, {route(one), network(other)}} {
+				if !meet(t, policy, pair[0], pair[1]) {
+					t.Errorf("%s of %s and %s of %s do not meet", pair[0].Address, one, pair[1].Address, other)
+				}
+			}
+			if meet(t, policy, route(one), route(other)) {
+				t.Errorf("two routes of one network wait: %s and %s", one, other)
+			}
+		}
+	}
+	keys := func(c Change) string {
+		var out []string
+		for _, claim := range mustClaims(t, policy, c) {
+			out = append(out, string(claim.Mode)+" "+string(claim.Key))
+		}
+		return strings.Join(out, ", ")
+	}
+	for _, tt := range []struct {
+		c    Change
+		want string
+	}{
+		{route(google), "c real:google/google_network/" + id},
+		{route(beta), "c real:google-beta/google_network/" + id + ", c real:google/google_network/" + id},
+		// The IDs of the two providers for AWS are compared only where a rule
+		// says that the types are one.
+		{Change{Address: "awscc_x.a", Type: "awscc_x", Provider: "registry.terraform.io/hashicorp/awscc", Before: object{"id": "x"}}, "w real:awscc/awscc_x/x"},
+		{Change{Address: "awscc_bucket.a", Type: "awscc_bucket", Provider: "registry.terraform.io/hashicorp/awscc", Before: object{"id": "b"}},
+			"w real:awscc/aws_bucket/b, w real:awscc/awscc_bucket/b, w real:aws/aws_bucket/b"},
+	} {
+		if got := keys(tt.c); got != tt.want {
+			t.Errorf("%s: %s, want %s", tt.c.Address, got, tt.want)
+		}
+	}
+	// A type without a rule, for strict mode.
+	var got []string
+	for _, c := range policy.TypeKey(Change{Address: "google_x.a", Type: "google_x", Provider: beta}) {
+		got = append(got, string(c.Mode)+" "+string(c.Key))
+	}
+	if !slices.Equal(got, []string{"c real:google-beta/google_x/*", "c real:google/google_x/*"}) {
+		t.Errorf("%q", got)
+	}
+}

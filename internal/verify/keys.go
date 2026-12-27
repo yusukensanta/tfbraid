@@ -72,20 +72,36 @@ func Scope(provider string) string {
 	return provider[strings.LastIndex(provider, "/")+1:]
 }
 
+// manages has the providers that manage the objects of another one, by their
+// scopes: what google-beta calls google_compute_network is what google calls
+// so, with the same ID.
+var manages = map[string]string{"google-beta": "google", "awscc": "aws"}
+
 // namespace is where the keys of the objects of a type stand.
 type namespace struct{ scope, typ string }
 
-// namespaces returns every namespace under which an object of a type is claimed. The
-// first is the scope of the provider and the type that the policy has for such
-// objects (Policy.Kind). The second is the type itself, where the policy has
-// another one: a transaction that was reserved before the rule got its
-// `same_as` has that key. It is met, and nothing waits that would not wait
-// for the first.
+// namespaces returns every namespace under which an object of a type is
+// claimed. The first is the scope of the provider and the type that the policy has for such
+// objects (Policy.Kind). The others only add keys, all in the same mode:
+//   - under the type itself, where the policy has another one: a transaction
+//     that was reserved before the rule got its `same_as` has that key;
+//   - under the scope of the provider whose objects these are (manages), for a
+//     type that is named as that provider names its own.
+//
+// So no key is ever left out in favour of another, and a claim that an older
+// version stored is met as before.
 func (p *Policy) namespaces(scope, typ string) []namespace {
 	kind, _ := p.Kind(typ) // derive has made sure that there is one
 	out := []namespace{{scope, kind}}
 	if kind != typ {
 		out = append(out, namespace{scope, typ})
+	}
+	if other, ok := manages[scope]; ok {
+		for _, at := range slices.Clone(out) {
+			if strings.HasPrefix(at.typ, other+"_") {
+				out = append(out, namespace{other, at.typ})
+			}
+		}
 	}
 	return out
 }
