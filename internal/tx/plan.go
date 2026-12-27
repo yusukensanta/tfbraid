@@ -710,14 +710,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return len(without) > 0, err
 	}
 	side := func(s *side, cfg discover.Config) discover.Side {
-		return discover.Side{Config: cfg, Checkout: s.checkout, Root: rootDir}
+		return discover.Side{Config: cfg, Checkout: s.checkout, Root: rootDir, Workspace: workspace}
 	}
 	in.Resettled = !sides[0].missing &&
 		(discover.SettingsDiffer(withValues(side(sides[0], in.BaseConfig)), withValues(side(sides[1], in.HeadConfig)), tofu) ||
-			// The change of a file can be one of the settings where nobody can
-			// tell which file a provider block reads.
-			slices.ContainsFunc(in.ChangedFiles, func(f string) bool { return !discover.IsConfigFile(path.Base(f)) }) &&
-				discover.ReadsSomewhere(withValues(side(sides[0], in.BaseConfig)), withValues(side(sides[1], in.HeadConfig)), tofu))
+			discover.ReadsSomewhere(withValues(side(sides[0], in.BaseConfig)), withValues(side(sides[1], in.HeadConfig)), tofu, in.ChangedFiles))
 	delta, err := discover.Diff(in)
 	if err != nil {
 		return p, err

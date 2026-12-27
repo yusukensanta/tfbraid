@@ -77,6 +77,8 @@ func TestRecoverKeepsWhatOtherSettingsDoNotFind(t *testing.T) {
 		{"such a file under a path", stubUSWith(`"${path.module}/config"`), map[string]string{"config": "us"}, map[string]string{"config": "far", "p.tf": p2}, "stub_object.p", false, true},
 		// The provider looked where it looked before: what is not found is gone.
 		{"the same settings", stubUS, nil, map[string]string{"p.tf": p2}, "stub_object.p", true, false},
+		{"the same file for the workspace", stubUSWith(`file("env/${terraform.workspace}")`), map[string]string{"env/default": "us", "env/prod": "us"},
+			map[string]string{"env/prod": "far", "p.tf": p2}, "stub_object.p", true, false},
 		{"the same settings in other words", stubUS, nil, map[string]string{"us.tf": "# moved\n", "z.tf": "# the same\n\n" + stubUS, "p.tf": p2}, "stub_object.p", true, false},
 		{"the block of another provider", stubUS, nil, map[string]string{"a_stub.tf": stubRegion + strings.Replace(stubEU, `= "eu"`+"\n}", `= "far"`+"\n}", 1), "p.tf": p2}, "stub_object.p", true, false},
 		{"another version", stubUS, nil, map[string]string{"versions.tf": strings.Replace(pluginTF, "stub\" }", "stub\", version = \"~> 1.0\" }", 1), "p.tf": p2}, "stub_object.p", true, false},

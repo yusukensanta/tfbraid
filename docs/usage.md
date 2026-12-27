@@ -1491,6 +1491,14 @@ the last resource of a provider. What to know:
     `default_tags` reads counts, too, and so does another key of an object in a local
     that the block reads. To change tags without that, put them at the resources, or
     into a local that no `provider` block reads.
+  - A file that the block reads counts as well. Where tfbraid cannot work out which
+    file that is, as with the ID of a resource in the path, every file below the part of
+    the path that it knows counts: below `env/` for `file("env/${...}.yaml")`. So begin
+    such a path with a directory of its own. The name of the workspace, variables,
+    locals, and the functions `join`, `format`, `lower`, `trimprefix`, `trimsuffix`,
+    `basename`, `dirname`, and `pathexpand` are worked out, and others, such as `abspath`,
+    `coalesce`, or `try`, are not: do not begin the path with one. A file outside of the
+    repository, such as `credentials = file("~/key.json")`, never counts.
   - Where the provider gets a value from a resource, a data source, or `-var`,
     tfbraid cannot compare it. The plan then shows the resources that the change
     alters otherwise and no others: look yourself at what else uses the provider.

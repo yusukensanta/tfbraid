@@ -1238,10 +1238,30 @@ region or account, where the object need not be. So tfbraid looks itself.
     local that no provider block reads costs nothing.
   - A provider can read a file whose path is made of locals, variables, and arguments. It
     is followed, with the value of a variable from its files, from `TF_VAR_<name>`, or
-    from its default. If the path cannot be told, as with an output of a resource in it or
-    a value from `-var`, a change of any file that is no configuration holds the whole
-    state: it can be that one.
+    from its default, with the name of the workspace, and with a few functions that are
+    the same in every engine: `join`, `format` (without a width or an index), `lower`,
+    `trimprefix`, `trimsuffix`, `basename`, `dirname`, and `pathexpand`.
+    - A path that is null reads nothing, and one outside of the repository (absolute, or
+      with `~`) is in no change: both are known, and hold nothing.
+    - Of another path that cannot be told, as with an output of a resource in it, a value
+      from `-var`, or another function, only the beginning counts: with
+      `"env/${...}.yaml"`, a change of any file below `env/` holds the whole state, for it
+      can be that one. For `fileset` that is its directory. Without a constant beginning
+      it is any file of the repository, and the same where a link lies on the way to the
+      beginning or below it. The unknown part is not expected to have a `..`.
+    - A file of the configuration does not count there, for what it says is compared, and
+      neither does a `.md`.
+    - Known means the same as in the engine. `path.module` is `.` for the engine and an
+      absolute path elsewhere, so each path is evaluated with both, and one that does
+      not come to the same file, as with `basename(path.module)`, is not known. The value
+      of any other function is not known either, for some differ between the engines and
+      the libraries that tfbraid has (`coalesce`, `replace`), and `try` and `can` would
+      take what tfbraid does not know for an error. So a path that begins with such a
+      call, as `file(abspath("env/x"))` or `file(coalesce(var.a, "x"))`, can be any file.
   - What a data source is asked with counts, too, if a provider block reads what it finds.
+    Its `depends_on` does not: with `[module.eks]`, every new output of the module would
+    hold the whole state. The resources behind it are still among those that the settings
+    can depend on (13.9, "Settings from a resource").
   - Limit: what the configurations do not say does not count (13.7, "What cannot be
     told"). A provider can get its endpoint or role from a resource, a data source,
     or `-var`. If each change of such a configuration took the whole state, many
@@ -4371,8 +4391,8 @@ branch as it is.
   `required_providers`, not in the lock file, and not in the block.
 - *What cannot be told* counts as other settings: a value from a resource, a
   data source, or an ephemeral resource, which is in no configuration; a path
-  that constants do not make (locals, variables with their values, and arguments are
-  followed, functions are not), a directory, or a file that is not there; `path.module`
+  that constants do not make (what is followed is in 13.1, "Another provider"), one
+  outside of the repository, a directory, or a file that is not there; `path.module`
   and its like outside the path of a function that reads a file; the function of a
   provider; a file that is not a regular one, is larger than 4 MiB, or is reached
   by a link out of the checkout, none of which is read; a `-var-file` with an
@@ -5554,10 +5574,16 @@ this costs nothing, and a difference of representation only is believed.
   that was up to date has that very tree: it is looked for among the commits of the base
   branch from the base of the attempt to the landed one. If it is not there, or if the
   attempt is from before that field, the landed commit stands for what was applied, on
-  three conditions: every commit up to it on the first-parent history gives every
-  provider the settings of the base, for the change can have been taken back before the
-  landing was recorded; no more than 20 of them change a file other than `.md`; and the
-  attempt had the head that landed, for an earlier one can have had another. A provider
+  three conditions: every commit between the two, also in a branch that was merged, gives
+  every provider the settings of the base, for the change can have been taken back before
+  the landing was recorded; no more than 20 of them have to be compared; and the attempt
+  had the head that landed, for an earlier one can have had another. A commit does not
+  have to be compared if its first parent is one of them, or the base, and if it changes
+  neither a file of the configuration or of values nor one that the settings read or can
+  read (13.1). A landing at the base or before it says nothing, and neither does a clone
+  that is cut off in between. A squash that changed the settings of a provider and has
+  another commit between it and the base of the attempt is not known, and what is not
+  found of any provider then stays in the state (limit). A provider
   block in a module that one side alone has is a difference, and a module in JSON syntax
   or a file that nobody knows makes it unknown. The same holds for a transaction of a
   version from before `approval_checked`, if it had one attempt. Else nothing is known.

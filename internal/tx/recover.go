@@ -1117,9 +1117,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		left := slices.Collect(maps.Values(moved))
 		earlier := applications{
 			plan: plan, c: c, binary: opt.Engine, dir: opt.Dir, repo: repo, rootDir: rootDir, tmp: tmp, tofu: tofu,
-			inputs: inputs, otherInputs: opt.otherInputs(tx), tx: tx, events: events, applied: tree, others: []selection{used},
+			inputs: inputs, otherInputs: opt.otherInputs(tx), tx: tx, events: events, applied: tree, others: []selection{used}, workspace: workspace,
 		}
-		now := discover.Side{Config: cfg, Checkout: checkout, Root: rootDir}
+		now := discover.Side{Config: cfg, Checkout: checkout, Root: rootDir, Workspace: workspace}
 		if keep, another, err = earlier.entries(ctx, head, now, snapshot, ours(), key, moved, stillThere, without(touched, left)); err != nil {
 			return rep, err
 		}

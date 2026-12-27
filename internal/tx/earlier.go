@@ -367,36 +367,44 @@ const maxBetween = 20
 // applied, if the journal has it: a commit between the base and the one that the
 // landing recorded can be that very tree. Else it is the tree of the landing, if
 // the base and every commit up to there give every provider the same settings.
-// The ends alone do not say that: the change can have been taken back between.
+// The ends alone do not say that: the change can have been taken back between,
+// also in a branch that was merged. A landing at the base or before it says
+// nothing of what was applied.
 func (l *lookBack) stands(ctx context.Context, baseSHA, merged, landedSHA string) (string, bool) {
 	base, ok := l.ofBase(ctx, baseSHA)
 	landed, too := l.ofBase(ctx, landedSHA)
 	if !ok || !too {
 		return "", false
 	}
-	out, err := git(ctx, l.from.repo, "log", "--first-parent", "--format=%T", baseSHA+".."+landedSHA)
+	out, err := git(ctx, l.from.repo, "log", "--topo-order", "--reverse", "--format=%H %T %P", baseSHA+".."+landedSHA)
 	if err != nil {
 		return "", false
 	}
-	between := strings.Fields(out)
-	if merged != "" && slices.Contains(between, merged) {
-		return merged, true
-	}
-	different := map[string]bool{}
-	before := base
-	slices.Reverse(between) // the oldest first
-	for _, tree := range between {
-		files, err := changedFiles(ctx, l.from.repo, before, tree)
-		if err != nil {
+	// like has, by commit, a tree with the same settings: its own, or that of
+	// its parent if it changes nothing that they depend on.
+	like, different := map[string]string{baseSHA: base}, map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 { // no commit at all, or one without a parent: the clone is cut off there
 			return "", false
 		}
-		// A commit of texts for people changes no setting.
-		if slices.ContainsFunc(files, func(f string) bool { return path.Ext(f) != ".md" }) {
+		if f[1] == merged {
+			return merged, true
+		}
+		tree := f[1]
+		if parent := like[f[2]]; parent != "" {
+			files, err := changedFiles(ctx, l.from.repo, f[2], f[0])
+			if err != nil {
+				return "", false
+			}
+			if !l.touches(ctx, parent, files) {
+				tree = parent
+			}
+		}
+		if like[f[0]] = tree; tree != base {
 			different[tree] = true
 		}
-		before = tree
 	}
-	delete(different, base)
 	if len(different) > maxBetween {
 		return "", false
 	}
@@ -408,9 +416,26 @@ func (l *lookBack) stands(ctx context.Context, baseSHA, merged, landedSHA string
 	return landed, true
 }
 
+// touches reports whether a change of files on top of a tree can change the
+// settings of a provider, as far as that can be told without a comparison.
+func (l *lookBack) touches(ctx context.Context, tree string, files []string) bool {
+	if slices.ContainsFunc(files, func(f string) bool { return discover.IsConfigFile(path.Base(f)) }) || len(files) == 0 {
+		return len(files) > 0
+	}
+	e := l.checkout(ctx, tree)
+	if e.err != nil || !e.all && l.start(ctx, e) != nil || e.json() { // a module that only init brings
+		return true
+	}
+	return withValues(e.side).Touches(files, l.from.tofu)
+}
+
 // alike reports whether two trees are known to give every provider the same
 // settings. A block in a module that only one of them has is a difference.
 func (l *lookBack) alike(ctx context.Context, a, b string) bool {
+	files, err := changedFiles(ctx, l.from.repo, a, b)
+	if err != nil {
+		return false
+	}
 	x, y := l.checkout(ctx, a), l.checkout(ctx, b)
 	if x.err != nil || y.err != nil {
 		return false
@@ -431,7 +456,7 @@ func (l *lookBack) alike(ctx context.Context, a, b string) bool {
 	}
 	return !alone(x.side.Config, y.side.Config) && !alone(y.side.Config, x.side.Config) &&
 		!discover.SettingsDiffer(withValues(x.side), withValues(y.side), l.from.tofu) &&
-		!discover.ReadsSomewhere(withValues(x.side), withValues(y.side), l.from.tofu)
+		!discover.ReadsSomewhere(withValues(x.side), withValues(y.side), l.from.tofu, files)
 }
 
 // earlierSide is the checkout of an earlier configuration.
@@ -465,7 +490,7 @@ func (l *lookBack) checkout(ctx context.Context, tree string) *earlierSide {
 	if e.files, e.err = l.from.stage(ctx, tree, e.at); e.err != nil {
 		return e
 	}
-	e.side = discover.Side{Checkout: e.at, Root: l.from.rootDir}
+	e.side = discover.Side{Checkout: e.at, Root: l.from.rootDir, Workspace: l.from.workspace}
 	if e.side.Config, e.all, e.err = discover.LoadFiles(e.at, l.from.rootDir, l.from.tofu); e.err == nil && lfsPointerRead(e.at, e.side.Config) != "" {
 		e.err = errors.New("it reads a pointer of Git LFS")
 	}

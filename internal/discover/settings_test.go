@@ -374,14 +374,14 @@ func TestMayRead(t *testing.T) {
 	files := map[string]string{
 		"main.tf": "module \"m\" { source = \"./m\" }\nresource \"t_x\" \"in-hcl\" {}\nresource \"t_x\" \"alone\" {}\nlocals { l = t_x.in-hcl.id }\n",
 		"x.tf.json": `{"locals": {"a": "${ t_x . spaced.id }", "a": "%{ if t_x.twice.on }1%{ endif }", "b": ["${values(t_x.keyed)[0].r}"], "${t_x.key.id}": 1, "c": "\u0024{t_x.escaped.id}",
-			"d": "t_x.text", "e": "${data.t_x.data.id}${t_x.longer_name.id}"}, "resource": {"t_x": {"json": {"n": 1}}}, "output": {"o": {"value": "${module.m.o}"}}}`,
+			"d": "t_x.text", "e": "${data.t_x.data.id}${t_x.longer_name.id}", "f": "${resource.t_x.prefixed.id}${data.resource.t_x.no.id}${my_resource.t_x.neither.id}"}, "resource": {"t_x": {"json": {"n": 1}}}, "output": {"o": {"value": "${module.m.o}"}}}`,
 		"m/main.tf": "output \"o\" { value = [for k, v in t_x.inner : v.id] }\nresource \"t_x\" \"inner\" {}\nresource \"t_x\" \"other\" {}\n",
 		manifestAt:  `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"}]}`,
 	}
 	place := side(t, files).Place(Provider{Source: "registry.terraform.io/hashicorp/t"}, false)
 	for resource, want := range map[string]bool{
 		"t_x.in-hcl": true, "t_x.alone": false, "t_x.spaced": true, "t_x.twice": true, "t_x.keyed": true, "t_x.key": true, "t_x.escaped": true,
-		"t_x.text": false, "t_x.data": false, "t_x.longer": false, "t_x.longer_name": true, "t_x.json": false,
+		"t_x.prefixed": true, "t_x.no": false, "t_x.neither": false, "t_x.text": false, "t_x.data": false, "t_x.longer": false, "t_x.longer_name": true, "t_x.json": false,
 		"module.m.t_x.inner": true, "module.m.t_x.other": false, "module.gone.t_x.a": true,
 	} {
 		if got := place.MayRead(resource); got != want {
@@ -400,6 +400,11 @@ func TestPathThatGrows(t *testing.T) {
 		"a list":  `[local.%[1]s, local.%[1]s, local.%[1]s]`,
 		"a loop":  `[for a in [1, 2, 3, 4] : [for b in local.%[1]s : [for c in local.%[1]s : [b, c]]]]`,
 		"a chain": `local.%s`,
+		"replace": `replace(local.%[1]s, "", local.%[1]s)`,
+		"join":    `join(local.%[1]s, ["", "", "", ""])`,
+		"nested":  strings.Repeat("join(", 200) + "local.%s" + strings.Repeat(`, ["", "", ""])`, 200),
+		"width":   `format("%%99999999s", local.%s)`,
+		"format":  `format("%%[1]s%%[1]s%%[1]s", local.%s)`,
 	} {
 		config := "provider \"t\" { region = file(\"${local.x0}\") }\nlocals {\n"
 		for i := range 60 {
@@ -410,7 +415,7 @@ func TestPathThatGrows(t *testing.T) {
 		go func() { done <- s.Place(Provider{Source: "registry.terraform.io/hashicorp/t"}, false) }()
 		select {
 		case place := <-done:
-			if place.All != (name == "a chain") || place.Somewhere == place.All {
+			if place.All != (name == "a chain") || (len(place.Somewhere) > 0) == place.All {
 				t.Errorf("%s: %+v", name, place)
 			}
 		case <-time.After(20 * time.Second):
@@ -435,7 +440,7 @@ func TestPathFromTheEnvironment(t *testing.T) {
 		files := map[string]string{"main.tf": fmt.Sprintf(config, tt.variable), "terraform.tfvars": tt.values, "prod": "us", "dev": "us"}
 		p := Provider{Source: "registry.terraform.io/hashicorp/t"}
 		place := side(t, files).Place(p, false)
-		if _, reads := place.Told["\x00file infra/"+tt.reads]; reads != (tt.reads != "") || place.Somewhere != (tt.reads == "") {
+		if _, reads := place.Told["\x00file infra/"+tt.reads]; reads != (tt.reads != "") || (len(place.Somewhere) > 0) != (tt.reads == "") {
 			t.Errorf("%s: %+v", name, place)
 		}
 	}

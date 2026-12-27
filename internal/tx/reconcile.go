@@ -361,7 +361,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 				plan: plan, c: c, binary: opt.Engine, dir: opt.Dir, repo: repo, rootDir: rootDir, tmp: tmp, tofu: tofu,
 				inputs: inputs, others: []selection{used}, workspace: workspace, snapshot: snapshot,
 			},
-			base: rep.BaseSHA, tree: tree, now: discover.Side{Config: cfg, Checkout: checkout, Root: rootDir},
+			base: rep.BaseSHA, tree: tree, now: discover.Side{Config: cfg, Checkout: checkout, Root: rootDir, Workspace: workspace},
 			reg: reg, seq: seq, verified: verified, under: w.origins, drift: filter(found.addresses(), func(a string) bool { return found[a].drift }),
 			again: func(ctx context.Context, addresses []string) ([]byte, error) {
 				return w.readAgain(ctx, root, workspace, addresses)

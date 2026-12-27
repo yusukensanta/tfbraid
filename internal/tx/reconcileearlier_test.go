@@ -5,6 +5,7 @@ package tx
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -191,9 +192,10 @@ func TestReconcileAfterAModuleCame(t *testing.T) {
 }
 
 // The file that a provider reads is chosen by a function, which is not followed. A
-// change of any file can be one of the settings, and then of the whole state.
+// change of a file that it can be is one of the settings, and then of the whole
+// state, and no other change is.
 func TestPlanWithAFileThatNobodyKnows(t *testing.T) {
-	f, _ := newSettingsFixture(t, stubUSWith(`file("${path.module}/env/${lower("PROD")}")`), map[string]string{"env/prod": "us"})
+	f, _ := newSettingsFixture(t, stubUSWith(`file("${path.module}/env/${sort(["prod"])[0]}")`), map[string]string{"env/prod": "us"})
 	whole := func(files map[string]string, name string) bool {
 		f.branch(name, files)
 		rep := must(Plan(ctx, f.options(name).PlanOptions))
@@ -202,8 +204,154 @@ func TestPlanWithAFileThatNobodyKnows(t *testing.T) {
 	if !whole(map[string]string{"env/prod": "far"}, "file") {
 		t.Error("a change of a file does not hold the whole state")
 	}
-	if whole(map[string]string{"x.tf": "resource \"terraform_data\" \"x\" {}\n"}, "other") {
-		t.Error("a change of the configuration alone holds it")
+	if whole(map[string]string{"x.tf": "resource \"terraform_data\" \"x\" {}\n", "env/README.md": "x", "app/x.py": "x"}, "other") {
+		t.Error("a change of something else holds it")
+	}
+}
+
+// The file of the workspace that is used counts, and that of another does not.
+func TestPlanWithAFileForTheWorkspace(t *testing.T) {
+	f, _ := newSettingsFixture(t, stubUSWith(`file("env/${terraform.workspace}")`), map[string]string{"env/prod": "us", "env/default": "us"})
+	f.run(f.root, f.bin, "workspace", "new", "prod")
+	for name, want := range map[string]bool{"prod": true, "default": false} {
+		f.branch(name, map[string]string{"env/" + name: "far"})
+		rep := must(Plan(ctx, f.options(name).PlanOptions))
+		if got := slices.ContainsFunc(rep.Footprint, func(k report.Key) bool { return k.Key == "*" }); got != want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
+// ordinary are providers as many repositories have them, whose settings no
+// change here touches: with a file for the workspace, with credentials outside of
+// the repository or without any, and with a data source that waits for a module.
+func ordinary(t *testing.T) map[string]map[string]string {
+	dir := t.TempDir()
+	key, remote := filepath.Join(dir, "key.json"), filepath.Join(dir, "net.tfstate")
+	for name, content := range map[string]string{key: "us",
+		remote: `{"version":4,"terraform_version":"1.6.0","serial":1,"lineage":"x","outputs":{"r":{"value":"us","type":"string"}},"resources":[]}`} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return map[string]map[string]string{
+		"a file for the workspace": {"us.tf": stubUSWith(`yamldecode(file("env/${terraform.workspace}.yaml")).r`), "env/default.yaml": "r: us\n"},
+		"credentials":              {"us.tf": stubUSWith("file(var.x)"), "x.tf": "variable \"x\" { default = \"" + key + "\" }\n"},
+		"no credentials":           {"us.tf": stubUSWith(`var.x == null ? "us" : file(var.x)`), "x.tf": "variable \"x\" { default = null }\n"},
+		"a remote state": {"us.tf": stubUSWith("data.terraform_remote_state.r.outputs.r"),
+			"x.tf": "data \"terraform_remote_state\" \"r\" {\n  backend    = \"local\"\n  config     = { path = \"" + remote + "\" }\n  depends_on = [terraform_data.w]\n}\n"},
+	}
+}
+
+// Two changes that have nothing to do with each other go side by side.
+func TestPlanWithOrdinaryProviders(t *testing.T) {
+	for name, files := range ordinary(t) {
+		t.Run(name, func(t *testing.T) {
+			files["w.tf"] = "resource \"terraform_data\" \"w\" { input = 1 }\n"
+			f, _ := newSettingsFixture(t, files["us.tf"], files)
+			f.branch("one", map[string]string{"w.tf": "resource \"terraform_data\" \"w\" { input = 2 }\n", "app/one.py": "1", "README.md": "1"})
+			f.branch("two", map[string]string{"two.tf": "resource \"terraform_data\" \"two\" {}\n", "app/two.py": "2"})
+			f.ok(f.apply(f.options("one")), "update terraform_data.w")
+			f.ok(f.apply(f.options("two")), "create terraform_data.two")
+		})
+	}
+}
+
+// With the same providers, reconcile takes out what somebody deleted: after many
+// commits, a squash with others between, and another change under way.
+func TestReconcileWithOrdinaryProviders(t *testing.T) {
+	for name, files := range ordinary(t) {
+		t.Run(name, func(t *testing.T) {
+			files["w.tf"], files["q.tf"] = "resource \"terraform_data\" \"w\" {}\n", stubObject("q", inUS)
+			f, p := newPlaceFixture(t, files)
+			gone := func(object string) {
+				id := p.objects(object)[0]
+				if err := os.Remove(filepath.Join(p.dir, "objects", id)); err != nil {
+					t.Fatal(err)
+				}
+				if rep := f.compare(); rep.Reconciliation.Repaired != 1 || strings.Contains(f.raw(), id) {
+					t.Errorf("%s: %+v", object, rep.Findings)
+				}
+			}
+			f.branch("q", map[string]string{"q.tf": renamed(stubObject("q", inUS), "q", "q2")})
+			f.branch("v", map[string]string{"v.tf": "resource \"terraform_data\" \"v\" {}\n"})
+			id := f.apply(f.options("q")).Transaction.ID
+			for i := range maxBetween + 5 {
+				f.merge(map[string]string{fmt.Sprintf("app%d.py", i): "x"})
+			}
+			f.run(f.repo, "git", "merge", "-q", "--squash", "q")
+			f.run(f.repo, "git", "commit", "-q", "-m", "squash")
+			f.prune("q")
+			f.land(LandOptions{TxID: id})
+			f.ok(f.apply(f.options("v")), "create terraform_data.v")
+			gone("q")
+			gone("p")
+		})
+	}
+}
+
+// Which tree stands for a commit that is gone: none where the settings were
+// another in between, on whatever way, and none where the landing says nothing.
+func TestWhatStandsForACommit(t *testing.T) {
+	region := func(r string) map[string]string { return map[string]string{"l.tf": "locals { r = \"" + r + "\" }\n"} }
+	other := map[string]string{"n.tf": "resource \"terraform_data\" \"n\" {}\n"}
+	for name, tt := range map[string]struct {
+		do   func(f *applyFixture)
+		want bool
+	}{
+		"nothing between":  {func(*applyFixture) {}, false},
+		"another resource": {func(f *applyFixture) { f.merge(other) }, true},
+		"there and back":   {func(f *applyFixture) { f.merge(region("eu")); f.merge(region("us")) }, false},
+		"many of other files": {func(f *applyFixture) {
+			for i := range maxBetween + 5 {
+				f.merge(map[string]string{fmt.Sprintf("app%d.py", i): "x"})
+			}
+		}, true},
+		"many of the configuration": {func(f *applyFixture) {
+			for i := range maxBetween + 1 {
+				f.merge(map[string]string{fmt.Sprintf("n%d.tf", i): "# x\n"})
+			}
+		}, false},
+		"there and back in a branch": {func(f *applyFixture) {
+			f.run(f.repo, "git", "checkout", "-q", "-b", "side")
+			f.commit(region("eu"))
+			f.commit(region("us"))
+			f.run(f.repo, "git", "checkout", "-q", "main")
+			f.merge(other)
+			f.run(f.repo, "git", "merge", "-q", "--no-ff", "--no-edit", "side")
+		}, false},
+		"a file that can be read": {func(f *applyFixture) { f.merge(map[string]string{"env/a": "x"}) }, false},
+		"there and back in a branch that is cut off": {func(f *applyFixture) {
+			f.run(f.repo, "git", "checkout", "-q", "-b", "side")
+			f.commit(region("eu"))
+			f.commit(region("us"))
+			cut := f.sha("side")
+			f.run(f.repo, "git", "checkout", "-q", "main")
+			f.run(f.repo, "git", "merge", "-q", "--no-ff", "--no-edit", "side")
+			if err := os.WriteFile(filepath.Join(f.repo, ".git", "shallow"), []byte(cut+"\n"), 0o600); err != nil {
+				f.t.Fatal(err)
+			}
+		}, false},
+		"a branch from before the base": {func(f *applyFixture) {
+			f.run(f.repo, "git", "checkout", "-q", "-b", "side", "main~1")
+			f.commit(map[string]string{"app.py": "x"}) // it has the region of that time
+			f.run(f.repo, "git", "checkout", "-q", "main")
+			f.run(f.repo, "git", "merge", "-q", "--no-ff", "--no-edit", "side")
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := newSettingsFixture(t, stubUSWith("local.r"), region("eu"))
+			f.merge(map[string]string{"l.tf": region("us")["l.tf"], "z.tf": "provider \"stub\" {\n  alias  = \"z\"\n  region = file(\"env/${terraform_data.z.id}\")\n}\n"})
+			base := f.sha("main")
+			tt.do(f)
+			landed := f.sha("main")
+			l := &lookBack{from: applications{c: f.c, repo: f.repo, rootDir: ".", tmp: t.TempDir(), binary: "/no/engine"}, base: landed}
+			l.remember()
+			tree, ok := l.stands(ctx, base, "", landed)
+			if want := strings.TrimSpace(f.run(f.repo, "git", "rev-parse", landed+"^{tree}")); ok != tt.want || ok && tree != want {
+				t.Errorf("%q, %t; want %t", tree, ok, tt.want)
+			}
+		})
 	}
 }
 

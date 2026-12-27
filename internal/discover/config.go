@@ -44,13 +44,16 @@ type Symbol struct {
 	// Expr is the value of a local, of an argument, or of what Value is about.
 	Paths []hclsyntax.Expression
 	Expr  hclsyntax.Expression
-	// Value has the part of a variable or an output that its value depends on:
-	// not a description or a check. Nil for every other definition. Source is
+	// Value has the part of a variable, an output, or a data source that its
+	// value depends on: not a description or a check. Nil for every other definition. Source is
 	// where a module call finds its module, if that is a constant.
 	Value  *Symbol
 	Source string
-	// Typed reports, in the Value of a variable, a type other than string.
-	Typed bool
+	// Type is, in the Value of a variable, its type. After are, in the Value of a
+	// data source, the references to what it waits for (depends_on), which count
+	// nowhere else in it.
+	Type  hclsyntax.Expression
+	After []Ref
 	// Texts are the constant strings in it, any of which can be the path of a
 	// file for whoever gets the value. Place reports a path.module, path.root,
 	// or path.cwd that is not in the path of Files, and Unread the function of
@@ -111,9 +114,6 @@ type Module struct {
 // Config is the configuration by static module path: "" for the root module,
 // "module.a.module.b" for a module called from module a.
 type Config map[string]*Module
-
-// repoRoot stands for the repository while file paths are evaluated.
-const repoRoot = "/tfbraid-repository"
 
 const manifestFile = ".terraform/modules/modules.json"
 
@@ -410,18 +410,13 @@ func StateOverride(dir string) (file, block string, err error) {
 }
 
 type loader struct {
-	m        *Module
-	src      []byte
-	pathVars cty.Value
-	cwd      string
+	m    *Module
+	src  []byte
+	root string // the root module, relative to the repository
 }
 
 func newLoader(m *Module, root string) loader {
-	return loader{m: m, pathVars: cty.ObjectVal(map[string]cty.Value{
-		"module": cty.StringVal(path.Join(repoRoot, m.Dir)),
-		"root":   cty.StringVal(path.Join(repoRoot, root)),
-		"cwd":    cty.StringVal(path.Join(repoRoot, root)),
-	}), cwd: path.Join(repoRoot, root)}
+	return loader{m: m, root: root}
 }
 
 // callArgs are the arguments of a module block that concern the call itself.
@@ -450,7 +445,17 @@ func (l *loader) block(b *hclsyntax.Block) {
 		sym.collect(l, b.Body)
 		l.value(sym, b, "value")
 	case "data":
-		l.add("data."+label(0)+"."+label(1), b.Range()).collect(l, b.Body)
+		sym := l.add("data."+label(0)+"."+label(1), b.Range())
+		sym.collect(l, b.Body)
+		if sym.Value == nil {
+			sym.Value = &Symbol{}
+		}
+		l.parts(sym.Value, b, "depends_on")
+		if attr := b.Body.Attributes["depends_on"]; attr != nil {
+			after := &Symbol{}
+			after.collect(l, attr.Expr)
+			sym.Value.After = append(sym.Value.After, after.Refs...)
+		}
 	case "resource":
 		sym := l.add(label(0)+"."+label(1), b.Range())
 		if sym.Attrs == nil {
@@ -585,7 +590,7 @@ func (l *loader) value(sym *Symbol, b *hclsyntax.Block, names ...string) {
 		}
 		sym.Value.Digest = hash(sym.Value.Digest, l.digest(attr.SrcRange))
 		if name == "type" { // written like a value, and none
-			sym.Value.Typed = hcl.ExprAsKeyword(attr.Expr) != "string"
+			sym.Value.Type = attr.Expr
 		} else {
 			sym.Value.collect(l, attr.Expr)
 		}
@@ -675,25 +680,23 @@ func toRef(t hcl.Traversal) Ref {
 }
 
 // filePath evaluates a path that is built from literals and path.module,
-// path.root, or path.cwd. It returns "" for any other path, and for one outside
-// the repository.
+// path.root, or path.cwd. It returns "" for any other path, for one outside the
+// repository, and for one that is not the same file in every frame.
 func (l *loader) filePath(expr hclsyntax.Expression) string {
-	return pathIn(expr, map[string]cty.Value{"path": l.pathVars}, l.cwd)
-}
-
-// pathIn is filePath with the values of more names.
-func pathIn(expr hclsyntax.Expression, names map[string]cty.Value, cwd string) string {
-	value, diags := expr.Value(&hcl.EvalContext{Variables: names})
-	if diags.HasErrors() || !value.IsKnown() || value.IsNull() || value.Type() != cty.String {
-		return ""
+	names := map[string]bool{}
+	for _, f := range frames {
+		value, diags := expr.Value(&hcl.EvalContext{Variables: map[string]cty.Value{"path": f.directories(l.m.Dir, l.root)}})
+		if diags.HasErrors() || !value.IsKnown() || value.IsNull() || value.Type() != cty.String {
+			return ""
+		}
+		p := value.AsString()
+		if !path.IsAbs(p) {
+			p = path.Join(f.repo, l.root, p)
+		}
+		rel, _ := strings.CutPrefix(path.Clean(p), f.repo+"/")
+		if names[rel] = true; path.IsAbs(rel) || len(names) > 1 {
+			return ""
+		}
 	}
-	p := value.AsString()
-	if !path.IsAbs(p) {
-		p = path.Join(cwd, p)
-	}
-	rel, ok := strings.CutPrefix(path.Clean(p), repoRoot+"/")
-	if !ok {
-		return ""
-	}
-	return rel
+	return slices.Collect(maps.Keys(names))[0]
 }

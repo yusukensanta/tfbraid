@@ -61,8 +61,8 @@ type applications struct {
 	applied            string        // the tree that tx applied
 	otherInputs        bool          // this run has other inputs than tx recorded
 	others             []selection   // for the versions of providers
-	// workspace and snapshot are what the checkouts start from. Without them,
-	// they have no state.
+	// workspace and snapshot are what the checkouts start from. Without a
+	// snapshot, they have no state.
 	workspace string
 	snapshot  []byte
 }
@@ -207,7 +207,7 @@ func (from applications) start(ctx context.Context, files conversions, checkout 
 	if err := files.configuration(checkout, modules(cfg)...); err != nil {
 		return none, nil, err
 	}
-	return discover.Side{Config: cfg, Checkout: checkout, Root: from.rootDir}, dir, nil
+	return discover.Side{Config: cfg, Checkout: checkout, Root: from.rootDir, Workspace: from.workspace}, dir, nil
 }
 
 // withOtherSettings returns those of the addresses at which a plan did not read

@@ -128,7 +128,8 @@ func (m *Module) names(typ, name string) bool {
 				break
 			}
 			end := i + len(want)
-			if (i == 0 || !part(text[i-1]) && text[i-1] != '.') && (end == len(text) || !part(text[end])) {
+			before := strings.TrimSuffix(text[:i], "resource.") // both ways to name it are valid
+			if (before == "" || !part(before[len(before)-1]) && before[len(before)-1] != '.') && (end == len(text) || !part(text[end])) {
 				return true
 			}
 			text = text[i+1:]

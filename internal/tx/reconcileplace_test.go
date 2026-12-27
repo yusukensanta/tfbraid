@@ -401,7 +401,14 @@ func (f *applyFixture) squash(name string, files map[string]string) (id string) 
 // Many changes of a resource, and none of its provider: what drifted is
 // repaired, and no earlier configuration is initialized for it.
 func TestReconcileAfterManyChanges(t *testing.T) {
-	f, p := newPlaceFixture(t, nil)
+	t.Run("a constant", func(t *testing.T) { afterManyChanges(t, nil) })
+	t.Run("a file for the workspace", func(t *testing.T) {
+		afterManyChanges(t, map[string]string{"us.tf": stubUSWith(`file("env/${terraform.workspace}")`), "env/default": "us"})
+	})
+}
+
+func afterManyChanges(t *testing.T, files map[string]string) {
+	f, p := newPlaceFixture(t, files)
 	for i := range 6 {
 		f.merge(map[string]string{"doc.md": strings.Repeat("x", i+1)})
 		f.squash("c"+strconv.Itoa(i), map[string]string{"p.tf": renamed(stubObject("p", inUS), "p", "p"+strconv.Itoa(i))})
