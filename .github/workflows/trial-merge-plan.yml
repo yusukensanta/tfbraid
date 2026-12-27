@@ -28,7 +28,7 @@ jobs:
       - run: tofu init -input=false
         working-directory: e2e/merge
       - id: plan
-        uses: yusukensanta/tfbraid@b4530e341937493f69497ecfa1a185fbabc41d53
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
         with:
           command: plan
           working-directory: e2e/merge

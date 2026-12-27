@@ -81,7 +81,7 @@ jobs:
           path: ${{ runner.temp }}/tfbraid-plan
       - id: comment
         if: steps.pr.outputs.number != ''
-        uses: yusukensanta/tfbraid@b4530e341937493f69497ecfa1a185fbabc41d53
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
         with:
           command: comment
           about: plan
@@ -113,7 +113,7 @@ jobs:
       # First, before anything of the pull request is here. If it refuses, no
       # later step runs.
       - id: approval
-        uses: yusukensanta/tfbraid@b4530e341937493f69497ecfa1a185fbabc41d53
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
         with:
           command: approval
           environment: approval-trial
@@ -135,7 +135,7 @@ jobs:
       - run: tofu init -input=false
         working-directory: e2e/merge
       - id: apply
-        uses: yusukensanta/tfbraid@b4530e341937493f69497ecfa1a185fbabc41d53
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
         with:
           command: apply
           working-directory: e2e/merge
@@ -179,7 +179,7 @@ jobs:
           name: tfbraid-apply
           path: ${{ runner.temp }}/tfbraid-apply
       - id: applied
-        uses: yusukensanta/tfbraid@b4530e341937493f69497ecfa1a185fbabc41d53
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
         with:
           command: comment
           about: apply
@@ -208,7 +208,7 @@ jobs:
       # The only step. This job has the strongest token of the workflow: no
       # checkout, no artifact, and nothing that is installed.
       - id: merge
-        uses: yusukensanta/tfbraid@b4530e341937493f69497ecfa1a185fbabc41d53
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
         with:
           command: merge
           head: ${{ needs.comment.outputs.commit }}
@@ -243,7 +243,7 @@ jobs:
       - run: tofu init -input=false
         working-directory: e2e/merge
       - id: land
-        uses: yusukensanta/tfbraid@b4530e341937493f69497ecfa1a185fbabc41d53
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
         with:
           command: land
           working-directory: e2e/merge
