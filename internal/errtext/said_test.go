@@ -308,6 +308,7 @@ var said = []group{
 		`internal/isolate.KeysFrom: idName`,
 		`internal/isolate.KeysFrom: keysPrefix`,
 		`internal/isolate: f.By`,
+		`internal/tx.startNothing: by`,
 		`internal/isolate: strings.Join(missing, ", ")`,
 		`cmd/tfbraid.withoutLog: check`,
 		`cmd/tfbraid: config.Path`,

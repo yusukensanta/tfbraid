@@ -1015,7 +1015,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, convertedChange("recover has done nothing", tx.ID, err)
 	}
 	// And the state of this work tree is the one that it was applied to.
-	applied, err := backendOf(checkout, rootDir, tofu)
+	applied, err := backendOf(repo, checkout, rootDir, tofu)
 	if err != nil {
 		return rep, refuse(err)
 	}

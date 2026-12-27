@@ -3276,6 +3276,17 @@ that they replace. It is read statically, before init.
   whose arguments are written out has none of these.
 - Only a digest of each block is kept in memory after reading, because a block
   can hold credentials. It is stored and printed nowhere.
+- A file of the repository that an argument names is part of the content, with
+  both engines: `shared_config_files` and `custom_ca_bundle` of s3,
+  `credentials` of gcs, `config_path` of kubernetes, and every argument whose name
+  ends in `_file`, `_files`, `_path`, `_paths`, or `_dir`. It can name another
+  server for the same bucket, and a program (13.10). The names are taken from the
+  block and from what init recorded in `.terraform`, which also has the arguments of
+  `-backend-config` and those that OpenTofu evaluated. A path is followed as in the
+  work tree, through links, `..`, and variables of the environment, and the links
+  count as well. A file outside of the repository is the job's and does not count. Nor
+  does one that git does not track in the work tree and that the commit does not
+  have: the job wrote it. The state of the local backend is no such file.
 - The inputs outside git are in place on both sides of the first comparison,
   and on the side of the commit in the second. A job that writes the backend
   into a file that git does not track names that file with `-input`; if it
@@ -6138,8 +6149,33 @@ does not allow it, both before the coordinator is read or an engine is run.
 | Network | that of the job |
 
 The engine in the directory of the user stays outside. It reads the shared state
-(`version`, `workspace show`, `state pull`), and with both engines none of these
-starts a program of the change.
+(`version`, `workspace show`, `state pull`), with everything that the job has. None
+of the three starts a provider; that was tried with Terraform 1.6.6, 1.15.9, and
+1.17.3 and with OpenTofu 1.6.3, 1.11.14, and 1.13.11. But `state pull`, like `init`,
+does start a program that the settings of the backend name: with all six, a
+`credential_process` in a file of `shared_config_files`. `exec` in a kubeconfig does the
+same (`init` with all six; `state pull` was tried with Terraform 1.6.6 and OpenTofu 1.6.3
+and 1.13.11), and so does, where a variable of the job allows it, an `executable` in
+credentials of Google (`init` with all six). Such a file can be in the repository, and a change can alter it
+while the backend block stays the same. So:
+- A file of the repository that an argument of the backend names belongs to the
+  backend configuration, with and without `-isolate` (13.7). A change that alters it is
+  refused before the state is read.
+- With `-isolate` it is an error if such a file, or one in the repository that a
+  variable of the environment names, names a program itself, since what that starts
+  can be of the change: settings of AWS and of Google, a kubeconfig, and the
+  `credentials_helper` of a CLI configuration. The variables are looked at before
+  the coordinator is opened, because tfbraid reads the settings of AWS as well.
+  It is a search for words, so a comment counts.
+- The best way is to have no file of the change on disk: `plan -head <commit>` reads
+  the change from git, and the work tree can be the base commit, initialized there.
+  That was tried with Terraform 1.6.6 and OpenTofu 1.13.11.
+
+Left: settings outside of the repository that name a program in it by a path; a
+program of a version manager, which the name of the engine can lead to, and which
+reads files of the directory (name the engine itself with `-engine`); `TF_ENCRYPTION`
+of the job with a program of the repository; files that `conn_str` of the backend `pg`
+names; and the `init` of the job, if it runs on files of the change.
 
 What this does not do. *It does not make a plan true*: code that runs beside the
 engine as the same user can write into the plan file, and the report is then of
@@ -6205,6 +6241,9 @@ digests and the transactions of others, and whatever else the bucket has.
   not take the credentials themselves, which is a 403 with another code, and
   on every other answer. This finds one role used twice, whose keys differ, and
   a second role with too many rights.
+- *A root module that the base does not have* is an error. The change alone says then
+  which state tfbraid reads with its own credentials and gives to the code of the
+  change, and it can name that of another root module.
 - *What is not tried* is in the log, in one line: a coordinator that is a file,
   which the engine does not see, and a state whose place is not known, as with a
   partial block, `endpoints` in the block, or another backend. What was given to

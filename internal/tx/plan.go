@@ -359,6 +359,12 @@ func (opt PlanOptions) isolation(tmp string) (*isolate.Settings, error) {
 	return &apart, nil
 }
 
+// errAddsRoot is the error of a plan with credentials of its own for the engine
+// where the base commit does not have the root module (DESIGN.md 13.10).
+var errAddsRoot = errors.New("-isolate-credentials: the base commit does not have this root module, so the change alone says which state is read. " +
+	"It could name the state of another root module, and tfbraid would read that with its own credentials and give it to the code of the change. " +
+	"Merge the root module with its backend block and without resources first, or plan it without -isolate-credentials and with a role that can read nothing else")
+
 // refuse turns the error of a configuration that tfbraid cannot work with
 // into the result of the report, and says so. Any other error it returns.
 func refuse(rep *report.Report, err error, logf func(string, ...any)) (refused bool, _ error) {
@@ -507,6 +513,24 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, err
 	}
 	rep.Engine = shared.String()
+	if opt.Isolate != nil {
+		// Before this engine reads the backend: it runs with everything that
+		// the job has.
+		if err := CheckSettings(ctx, opt.Dir); err != nil {
+			return p, err
+		}
+		work, err := discover.WorkTreeOf(repo, rootDir)
+		if err != nil {
+			return p, err
+		}
+		named, err := work.NamedFiles(rootDir, shared.Kind == engine.OpenTofu)
+		if err != nil && !errors.As(err, new(*discover.UnreadableBackend)) { // that is refused below
+			return p, err
+		}
+		if err := startNothing(named, "the backend"); err != nil {
+			return p, err
+		}
+	}
 	if shared.Untested() {
 		logf("warning: tfbraid was not tested with %s; apply will refuse it", shared)
 	}
@@ -560,7 +584,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if err := s.converted.configuration(s.checkout, rootDir); err != nil {
 			return err
 		}
-		s.backend, err = backendOf(s.checkout, rootDir, tofu)
+		s.backend, err = backendOf(repo, s.checkout, rootDir, tofu)
 		return err
 	})
 	if refused || err != nil {
@@ -582,6 +606,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	// keeps the backend, and the work tree has it, too. A root module that
 	// the base does not have is compared with the change itself.
 	warnOfInitArguments(files, logf)
+	if sides[0].missing && opt.Isolate != nil && opt.Isolate.Keys != nil {
+		return p, errAddsRoot
+	}
 	want, of := sides[1].backend, "the change, which adds this root module"
 	if !sides[0].missing {
 		if refused, err := refuse(rep, changesBackend(rootDir, sides[0].backend, sides[1].backend), logf); refused || err != nil {

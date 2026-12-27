@@ -173,3 +173,38 @@ git commit -q -a -m change`)
 		t.Errorf("the log:\n%s", log)
 	}
 }
+
+// tfbraid itself reads the settings of AWS when it opens the coordinator, and
+// would start the program that they name.
+func TestIsolateSettingsAreLookedAtFirst(t *testing.T) {
+	plainEnvironment(t)
+	needsNamespaces(t)
+	store := s3test.New(t)
+	mark := filepath.Join(t.TempDir(), "started")
+	repo := gitRepository(t, keysRoot+`
+printf '[default]\ncredential_process = sh `+filepath.ToSlash(mark)+`.sh\n' > aws.conf
+git add -A && git commit -q -m settings`)
+	if err := os.WriteFile(mark+".sh", []byte("touch '"+mark+"'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(repo, "aws.conf"))
+	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+		os.Unsetenv(name) // Setenv of the store puts it back
+	}
+	bin, calls := fakeEngines(t)
+	for _, apart := range []bool{true, false} {
+		os.Remove(mark)
+		args := []string{"plan", "-dir", repo, "-base", "main", "-engine", filepath.Join(bin, "tofu")}
+		if apart {
+			args = append(args, "-isolate")
+		}
+		var out, errs bytes.Buffer
+		run(context.Background(), args, &out, &errs)
+		_, err := os.Stat(mark)
+		if apart && (err == nil || len(calls()) > 0 || len(store.Take()) > 0 || !strings.Contains(errs.String(), "names a program")) {
+			t.Errorf("something ran first: %v\n%s", err, errs.String())
+		} else if !apart && err != nil {
+			t.Errorf("the program does not start without -isolate, so this shows nothing: %s", errs.String())
+		}
+	}
+}

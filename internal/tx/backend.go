@@ -19,8 +19,16 @@ import (
 
 // backendOf reads which backend configuration a root module has. A block that
 // cannot be read is unsupported: nothing could be compared with it.
-func backendOf(checkout, rootDir string, tofu bool) ([]discover.Backend, error) {
-	blocks, err := discover.Backends(checkout, rootDir, tofu)
+//
+// checkout has the files, and repo is the work tree in which the engine runs
+// that reads the shared state: what init recorded there names files that
+// belong to the configuration, too.
+func backendOf(repo, checkout, rootDir string, tofu bool) ([]discover.Backend, error) {
+	work, err := discover.WorkTreeOf(repo, rootDir)
+	if err != nil {
+		return nil, err
+	}
+	blocks, err := discover.BackendsIn(checkout, rootDir, tofu, work)
 	var bad *discover.UnreadableBackend
 	if errors.As(err, &bad) {
 		return nil, unsupported{file: path.Join(filepath.ToSlash(rootDir), bad.File), detail: bad.Detail,
@@ -71,12 +79,16 @@ type workTree struct {
 //
 // The error names nothing of either configuration. The log names the file.
 func (w workTree) has(want []discover.Backend, what string) error {
-	got, err := backendOf(w.repo, w.rootDir, w.tofu)
+	got, err := backendOf(w.repo, w.repo, w.rootDir, w.tofu)
 	if bad := (unsupported{}); errors.As(err, &bad) {
 		w.logf("the work tree: %v", bad)
 		return errors.New("the backend configuration of the work tree in which tfbraid runs cannot be read. The log of the run names the file")
 	} else if err != nil {
 		return fmt.Errorf("read the backend configuration of the work tree: %w", err)
+	}
+	// A file that the job wrote, such as one with credentials, is of no commit.
+	if err := discover.LeaveOut(got, want, w.tracks); err != nil {
+		return err
 	}
 	b, added, differ := discover.OtherBackend(want, got)
 	if !differ {
@@ -91,6 +103,13 @@ func (w workTree) has(want []discover.Backend, what string) error {
 	}
 	w.logf("the backend configuration of the work tree is not that of %s: a %s block in %q, line %d: %s", what, b.Kind, b.File, b.Line, side)
 	return otherBackendError{what}
+}
+
+// tracks reports whether git has a file of the work tree, or one below it, in a
+// submodule as well.
+func (w workTree) tracks(file string) (bool, error) {
+	out, err := git(context.Background(), w.repo, "ls-files", "-z", "--recurse-submodules", "--", ":(top,literal)"+file)
+	return out != "", err
 }
 
 // otherBackendError says that the work tree has another backend configuration
@@ -132,7 +151,7 @@ func (w workTree) backendAt(ctx context.Context, commit, dir string, inputs []st
 	if err := copyInputs(dir, filepath.Join(checkout, w.rootDir), inputs); err != nil {
 		return nil, err
 	}
-	return backendOf(checkout, w.rootDir, w.tofu)
+	return backendOf(w.repo, checkout, w.rootDir, w.tofu)
 }
 
 // hasCommit checks that the work tree has the backend configuration of a

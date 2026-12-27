@@ -541,6 +541,11 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 		if err := checkChange(&opt); err != nil {
 			return report.Report{}, err
 		}
+		if opt.Isolate != nil {
+			if err := tx.CheckSettings(ctx, opt.Dir); err != nil {
+				return report.Report{}, err
+			}
+		}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}

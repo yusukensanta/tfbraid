@@ -168,7 +168,7 @@ git update-ref HEAD $(git commit-tree -m change $(printf '040000 tree %s\t..\0' 
 		"a reserved name":             in(`touch "tfbraid_override.$(printf %s "$NAME" | tr / _)"`, staged),
 		"a root module behind a link": in(`ln -s "$NAME" root`, func(dir string) error { return stagedRoot(dir, "root") }),
 		"an override of the backend":  in(block+` > "${NAME}_override.tf"`, func(dir string) error { return supported(dir, ".", true) }),
-		"a backend that is not read":  in(`printf 'terraform {\n  backend "%s" {\n' x > "$NAME.tf"`, func(dir string) error { _, err := backendOf(dir, ".", true); return err }),
+		"a backend that is not read":  in(`printf 'terraform {\n  backend "%s" {\n' x > "$NAME.tf"`, func(dir string) error { _, err := backendOf(t.TempDir(), dir, ".", true); return err }),
 		"what discover says of it":    func(*testing.T) error { return &discover.UnreadableBackend{File: hostile, Detail: "line 1"} },
 		"another backend": func(*testing.T) error {
 			return changesBackend(".", nil, []discover.Backend{{Kind: "backend", File: hostile}})

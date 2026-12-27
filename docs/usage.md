@@ -267,7 +267,9 @@ nothing is reserved or written. Then:
 
 tfbraid refuses a pull request that changes where the state is kept
 (`unsupported`): the state and the coordinator of a root module belong
-together, and an apply would write a state that nobody else looks at. You
+together, and an apply would write a state that nobody else looks at. The same
+holds for a file of the repository that the backend names, such as one of
+`shared_config_files`: it can lead to another state, and start a program. You
 change the backend by hand, on the base branch, while nothing is in flight:
 
 1. **Stop every job that runs tfbraid** for this root module: plan, apply,
@@ -2845,7 +2847,18 @@ ends, as without the option.
   a metadata service with credentials of the machine included, and can send
   away what it reads.
 - **It is about tfbraid's own engines.** What the job runs beside tfbraid is as
-  it was, `terraform init` included.
+  it was, `terraform init` included. An `init` on the files of the change can start a
+  program of the change, with everything that the job has: the backend can name
+  settings with a `credential_process`, for example. So **run `init` on the base
+  commit, and do not check out the change**: tfbraid reads it from git, by `-head`. The
+  example [below](#other-credentials-for-the-engine) does so.
+
+With `-isolate`, tfbraid stops if a file of settings in the repository names a program:
+one that the backend names, or that `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`,
+`TF_CLI_CONFIG_FILE`, or a variable of Google or kubectl leads to. Get credentials in
+a step of their own, and keep such settings out of the repository. If the engine is
+installed by a version manager, name the engine itself with `-engine`: a version manager
+can read files of the directory that it is started in.
 
 **What the engine is given.** Of the variables: `PATH`, `HOME`, those for
 language, proxies, and certificates, and all that begin with `TF_`, `AWS_`,
@@ -2912,13 +2925,22 @@ engine a second set of AWS credentials and keeps the first from it.
 - **Other clouds.** It is for AWS. `GOOGLE_*`, `ARM_*`, and all of `TF_*`, such as
   `TF_HTTP_PASSWORD`, are given to the engine as before.
 - **An apply.** Like `-isolate`, it is for `plan` only.
+- **A job that runs `init` on the change.** That runs with tfbraid's credentials,
+  outside of any isolation, and can start a program of the change, which then has
+  them. The order in the example matters.
 
 **How to use it.** Leave tfbraid's credentials in the plain `AWS_*` variables or
 wherever they are, since `terraform init` needs them as well. Put those of
-the engine into three variables, all of them required:
+the engine into three variables, all of them required. Check out the base commit and
+nothing of the change; `-head` names the change, and git has it:
 
 ```yaml
 # Not run on GitHub: an example.
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  with:            # the base, not the change; with the history of all branches
+    ref: ${{ github.event.pull_request.base.ref }}
+    fetch-depth: 0
+    persist-credentials: false
 - id: engine       # may read the resources, and nothing of the state's bucket
   uses: aws-actions/configure-aws-credentials@<full commit SHA>
   with:
@@ -2931,8 +2953,9 @@ the engine into three variables, all of them required:
     role-to-assume: <role of tfbraid>
     aws-region: <region>
 - run: terraform init
-- run: tfbraid plan -base origin/main -isolate -isolate-credentials
+- run: tfbraid plan -base HEAD -head "$CHANGE" -isolate -isolate-credentials
   env:
+    CHANGE: ${{ github.event.pull_request.head.sha }}
     TFBRAID_ISOLATED_AWS_ACCESS_KEY_ID: ${{ steps.engine.outputs.aws-access-key-id }}
     TFBRAID_ISOLATED_AWS_SECRET_ACCESS_KEY: ${{ steps.engine.outputs.aws-secret-access-key }}
     TFBRAID_ISOLATED_AWS_SESSION_TOKEN: ${{ steps.engine.outputs.aws-session-token }}
@@ -2940,6 +2963,14 @@ the engine into three variables, all of them required:
 
 The action of this repository has no input for `-isolate` yet, so this example runs
 the binary.
+
+The commit of a pull request from a fork is in no branch of the repository: fetch
+`refs/pull/<number>/head` first, which checks out nothing.
+
+A pull request that adds the root module cannot be planned this way, because its own
+backend block would say which state tfbraid reads and gives to its code. Merge the root
+module with its backend block and without resources first, or plan it without
+`-isolate-credentials` and with a role that can read nothing else.
 
 **What the role of the engine needs:** to read the resources, as the provider
 does in a plan, and nothing on the coordinator or the state of this root module. Two
