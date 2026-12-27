@@ -2910,12 +2910,18 @@ In the second group a conflict is not found:
   overwritten.
 
 **What takes the whole state since a rule names it.** An entry that came after
-v0.4.1 makes a creation wait that ran beside others before, where its value is
-unknown and nothing says that this is without meaning: `route_table_ids` of an
-endpoint, `replication_group_id` of a cache cluster, and the VPCs of a private zone,
-if they come from what the plan does not know, such as a data source that is read
-during the apply. So does a value that is refused now: the alias of a KMS key, an
-access point in the place of a bucket, and a record name that is too long for DNS.
+v0.4.1 makes a write wait that ran beside others before, where its value is
+unknown and nothing says that this is without meaning, as with a data source
+that is read during the apply, or in an update that does not know the value.
+Every built-in type was compared with v0.4.1 for that, with each of its
+attributes known, null, empty, left out, and unknown. These differ:
+`route_table_ids` of `aws_vpc_endpoint`, `replication_group_id` of
+`aws_elasticache_cluster`, the `vpc_id` in the blocks of `aws_route53_zone`;
+the name, and the cluster of a snapshot, of the types of DocumentDB and Neptune
+that had no rule; and the name of a security group whose `vpc_id` is null or
+empty in the plan, which no provider was seen to plan. So does a value that is
+refused now: the alias of a KMS key, an access point in the place of a bucket,
+and a record name that is too long for DNS.
 
 **How many keys there are.** A write has two for its object, one for each value that
 its rule names, and more where one value has several forms: twice as many for a type
