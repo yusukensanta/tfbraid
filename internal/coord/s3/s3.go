@@ -106,6 +106,9 @@ func (p place) Get(ctx context.Context, key string) ([]byte, string, error) {
 
 // Put leaves it to the SDK to repeat a request whose response was lost.
 func (p place) Put(ctx context.Context, key string, body []byte, when object.Condition) error {
+	if err := when.Check(); err != nil {
+		return err
+	}
 	in := &s3.PutObjectInput{
 		Bucket: &p.bucket, Key: aws.String(p.prefix + key), Body: bytes.NewReader(body),
 		ContentType: aws.String("application/json"),

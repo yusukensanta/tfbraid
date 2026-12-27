@@ -304,6 +304,12 @@ var said = []group{
 	}},
 	{"text of tfbraid's own: constants, and variables that only get such text", []string{
 		`cmd/tfbraid: strings.Join(given, ", ")`,
+		`cmd/tfbraid: config.Coordinators`,
+		`cmd/tfbraid: gcscoord.CredentialsVariable`,
+		`internal/config.CheckCoordinator: Coordinators`,
+		`internal/coord/gcs.emulator: EmulatorVariable`,
+		`internal/coord/gcs.noCredentials: what`,
+		`internal/coord/gcs.replaceable: why`,
 		`internal/coord/object: about.Absent`,
 		`internal/coord/object: about.Version`,
 		`internal/coord/s3.Refused: code`, // one of badCredentials
@@ -395,6 +401,7 @@ var said = []group{
 	{"a Text already, or what Public made", []string{
 		`internal/coord/s3: errtext.Public(err)`,
 		`internal/coord/s3.Refused: name`,
+		`internal/coord/gcs: object.KeyText(key)`,
 		`internal/coord/s3: object.KeyText(key)`,
 		`internal/coord/object: KeyText(key)`,
 		`internal/coord/sqlite: idText(a.ID)`,
@@ -407,6 +414,9 @@ var said = []group{
 		`internal/verify: labels[typ]`,
 		`internal/verify: shown(other.SameAs)`,
 		`internal/verify: shown(r.SameAs)`,
+	}},
+	{"a report gets what briefOf makes of its methods: the operation, the status, and the reason", []string{
+		`internal/coord/gcs: the type failure without a method Brief`,
 	}},
 	{"its text is fixed, and the error that it wraps is found by Public", []string{
 		`internal/tx: the type strangeProvider without a method Brief`,

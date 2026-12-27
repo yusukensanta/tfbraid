@@ -38,6 +38,18 @@ TFBRAID_S3_TEST_BUCKET=bucket AWS_ENDPOINT_URL=http://127.0.0.1:9000 go test -ru
 AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
 ```
 
+The GCS coordinator against an emulator, which must have the bucket:
+
+```bash
+go install github.com/fsouza/fake-gcs-server@v1.56.1
+fake-gcs-server -scheme http -host 127.0.0.1 -port 4443 -backend memory
+curl -H 'Content-Type: application/json' -d '{"name": "bucket"}' http://127.0.0.1:4443/storage/v1/b
+TFBRAID_GCS_TEST_BUCKET=bucket STORAGE_EMULATOR_HOST=127.0.0.1:4443 go test -run TestRealStore ./internal/coord/gcs
+```
+
+Without `STORAGE_EMULATOR_HOST`, that test writes to a real bucket, with the
+credentials of the environment.
+
 `TestRefusedRealStore` checks how a store says that somebody may not read. It
 needs an object, `TFBRAID_S3_TEST_OBJECT=bucket/key`, and two profiles of the AWS
 configuration: `TFBRAID_S3_TEST_MAY`, which may read it, and
@@ -121,6 +133,7 @@ is merged. The workflows are kept small so that merging stays fast:
 |---|---|
 | `contract` | the engine behaviours the design relies on (`spikes/assumptions/check.sh`) and every test that runs an engine, on Terraform 1.6 and its three newest minors and the same for OpenTofu |
 | `s3` | the S3 coordinator against RustFS |
+| `gcs` | the GCS coordinator against fake-gcs-server |
 | `e2e` | `e2e/aws.sh` against moto, with `E2E_FULL=1` |
 | `predicted` | `e2e/predicted` against moto, with OpenTofu 1.13: the calls of the AWS provider against the built-in policy |
 | `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS; a plan with `isolate` on Linux, where a program of the change looks for a variable of the job, and its refusal on macOS |
