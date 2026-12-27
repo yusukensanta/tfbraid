@@ -88,7 +88,7 @@ digest check of tfbraid has the last word; the head is a full commit ID.
 | Push after the approval | commit and digest are in the comment: the old plan or none | the review has a `commit_id` to compare | the run holds the old commit and digest: that plan or none |
 | Stolen or edited comment | a stolen account approves. An edit does nothing if only `created` starts the job | the same; `edited` and `dismissed` are events, too | no comment decides anything. A stolen account of a reviewer approves |
 | Forks | can comment, and are refused by the script | can review, and are refused by the script | the run names no pull request, so nothing is offered |
-| Own change | the script can compare the author of the pull request, not everyone who pushed | GitHub is known to refuse the approval of the author (not found in what was read), not of others who pushed | "Prevent self-review" compares who initiated the run; our check compares who started the plan and who opened the pull request |
+| Own change | the script can compare the author of the pull request, and everyone who pushed to its branch (check 6) | GitHub is known to refuse the approval of the author (not found in what was read), not of others who pushed | "Prevent self-review" compares who initiated the run; our check compares who started the plan, who opened the pull request, and who pushed to its branch |
 | Set up | the script and its list of approvers; an environment for `main` alone, for the role | the same, and a second workflow: the first runs the file of the pull request, at a ref that the environment refuses | the environment and its reviewers |
 | Private repository | needs Pro or Team | needs Pro or Team | **needs Enterprise** |
 | The person | copies a line into a comment | approves; the same click also counts for the merge | opens the link in the plan comment, reads, clicks "Approve and deploy" |
@@ -150,17 +150,58 @@ certain:
    and goes to the branch that the workflow names as its base. A pull request to
    another branch would bring its own `.tfbraid/` as the base.
 5. Its last commit is the approved one.
+6. The approver never pushed to the branch of the pull request ("Who pushed",
+   below). `self-approval` switches this off, too, and then it is not asked.
 
-It asks for the pull request last, since its head is what can move. It fails
+It asks for the pull request after all else but check 6, since its head is what can
+move; check 6 needs the name of its branch. It fails
 closed: whatever ends the script before the last line ends it with exit code 1
 and without outputs, and the apply takes its commit from those. Nothing that
 GitHub answers is printed, but the login of the approver after its form was
 checked. That login becomes the actor of the transaction, which otherwise would
 be whoever the run is counted to.
 
-**What check 3 is worth:** it stops a mistake and the plain case. It does not
-hold back a reviewer who may also push and wants to get round it, with a commit
-pushed to a pull request of someone else, or with the token of another app. Who
+**Who pushed** (issue 185) is said by "List repository activities" for the branch, with
+`contents: read` [23]. The first version of this record did not know of it. One text of
+code asks it for both ways of approving, this one and that of
+[ADR 0011](0011-approval-by-comment.md):
+
+- **Every push counts,** whether or not its commit is still in the branch: a push, a
+  push by force, the creation of the branch, and a merge into it, by whatever kind
+  GitHub names. That is stricter than "since it left the base branch", and needs no
+  order of commits. A merge of the base branch ("Update branch") counts as well. What
+  a person does then: someone else approves. Only a deletion of the branch does not
+  count, since it brings no commit.
+- **The list has to be whole.** It has an entry whose `after` is the approved commit,
+  an entry with nothing before it, which is the creation of the branch, and for every
+  other `before` an entry with that `after`. So a list that ends early, or has a gap,
+  is a refusal. This was so for each of the 48 branches of this repository, with 469
+  entries, on 27 December 2026 (seen), and does not depend on the order of the list or on
+  how far back GitHub keeps it, which no page says.
+- **Also a refusal,** each with its own message: an answer that is an error (the
+  permission is named), an empty list, an entry without an actor, and more than 1000
+  entries, or 8 MiB. The longest list here had 167 for a branch that was used for
+  many pull requests. A list of another form is one, too, or of another branch.
+- **A branch that was deleted and made again** has one list for its name (seen for the
+  deletion: it is an entry, and what was before it stays). Everyone who pushed to the
+  earlier one counts. That is more than is needed, and on the safe side.
+- **A branch that is renamed** closes its pull request [24]. A new pull request
+  from the new name is needed, and what the list has for that name was not tried. If it lacks what was
+  before, the check for a whole list refuses; if GitHub writes the new name as a new branch, it
+  passes, and who pushed under the old name is not known. That is the limit below.
+- **The name of the branch** is text of who made it. It leaves jq as it stands in a URL, and
+  is compared so with the name in each entry.
+- **An app** has an actor of its own, and so has the token of a job. Such a push is
+  taken as it is: who made the app push is not known. Unlike in check 3, this goes for
+  `github-actions[bot]`, too, so that a workflow that formats the files of a branch
+  does not keep everyone from approving it. If its push is the last one, check 3 refuses.
+
+**What checks 3 and 6 are worth:** they stop a mistake and the plain case, also a commit
+of the approver under one of somebody else. They do not
+hold back a reviewer who may also push and wants to get round it. The list is of one
+branch: who pushed the same commits to another one, from which this one was made, which
+was merged into it, or which had another name then, is not known. Nor is it known who is behind
+an app or the token of a job that pushed. Who
 must be held back is not made a reviewer, or not given write access. Nor can it
 tell a person from a token that acts for that person: GitHub lets such a token
 approve and records the person. A token of a reviewer belongs to no agent and no
@@ -191,7 +232,7 @@ before any code of the change has run with the credentials of the apply.
 |---|---|---|
 | Anyone with a fork | open a pull request, comment, review | get a run to approve: the event names no pull request, and the checkout refuses |
 | Someone who can push a branch | rewrite the plan workflow, upload any text and digest, edit or imitate comments, cause waiting runs | start an apply. A workflow of their branch is refused by the environment; a false digest ends in `PLAN_CHANGED`; a true digest under a false text needs a reviewer who does not read the commit |
-| A reviewer, or a stolen account of one | approve what others pushed, or a pull request of someone else to which they pushed a commit themselves, or through another app, if the plan is not counted to them | approve a plan that they started, or a pull request that they opened, unless the workflow has `self-approval` |
+| A reviewer, or a stolen account of one | approve what others pushed, or commits of their own that came to the branch by way of another branch or an app, if the plan is not counted to them | approve a plan that they started, a pull request that they opened, or one to whose branch they ever pushed, unless the workflow has `self-approval` |
 | The approved commit | everything that the role of the apply may do | nothing holds it back: that is what approving means |
 | Someone who can change the default branch or the settings | everything | nothing here; protect both |
 
@@ -307,6 +348,10 @@ environment, a repeated run, and an approval by a second person.
 
 ## Not checked
 
+- Check 6 in a run on GitHub. The API was read for this repository with the token of a
+  person's app, not with that of a job, and for no private repository. Not known either:
+  how soon a push is in the list (if the run is faster, it is refused, and the message
+  says to try again), and what the list has after a renaming.
 - Whom "Prevent self-review" takes for the initiator of a run on `workflow_run`.
   Check 3 compares by itself, so nothing depends on it.
 - Whom GitHub names as the actor of a plan that waited for "Approve workflows to
@@ -355,3 +400,8 @@ commit 4810584 of 23 December 2026. Paths are below `content/`.
 20. `data/reusables/actions/actions-group-concurrency.md` (from the top)
 21. REST API, "Merge a pull request"
 22. REST API, "Create or update an environment", the parameter `reviewers`
+23. REST API, "List repository activities", in `github/rest-api-description`,
+    `descriptions/api.github.com/api.github.com.json`, read on 27 December 2026. It lets
+    `actor` be null. The permission is from the header `X-Accepted-GitHub-Permissions` of an answer.
+24. `repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/renaming-a-branch.md`,
+    read on `main` on 27 December 2026

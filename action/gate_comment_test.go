@@ -40,6 +40,7 @@ case "$*" in
     say zip
     if [ -e "$FAKE/zip-endless" ]; then head -c 67108864 /dev/zero && touch "$FAKE/zip-fetched"; fi ;;
   "api repos/o/r/pulls/7") say pull ;;
+` + fakePushes + `
   *) echo "unexpected call" >&2; exit 1 ;;
 esac
 exit 0
@@ -49,7 +50,7 @@ exit 0
 	// What the questions are, in their order.
 	asksList, asksComment, asksRuns = "/contents/", "/issues/comments/", "/runs?"
 	asksArtifacts, asksZip          = "/artifacts?", "/zip"
-	asksPull                        = "/pulls/"
+	asksPull, asksPushes            = "/pulls/", "/activity?"
 )
 
 // commentGate is one use of command approval for a comment. As
@@ -169,6 +170,7 @@ func (g *commentGate) ask() (string, int) {
 			g.write(name, content)
 		}
 	}
+	g.writePushes()
 	return g.run()
 }
 
@@ -228,11 +230,12 @@ func TestCommentApproves(t *testing.T) {
 		"repos/o/r/contents/.tfbraid/approvers.json", "repos/o/r/issues/comments/5150",
 		"--paginate repos/o/r/actions/workflows/tfbraid-plan.yml/runs?event=pull_request&head_sha=" + approvedCommit + "&per_page=100",
 		"--paginate repos/o/r/actions/runs/4141/artifacts?name=tfbraid-plan&per_page=100", "repos/o/r/actions/artifacts/616/zip", "repos/o/r/pulls/7",
+		"--paginate repos/o/r/activity?ref=refs%2Fheads%2Fchange&per_page=100",
 	} {
 		want += "gh token=" + actionToken + " api " + q + "\n"
 	}
 	if calls := g.read("gh"); calls != want {
-		t.Errorf("calls of gh:\n%s\nwant the list first and the pull request last:\n%s", calls, want)
+		t.Errorf("calls of gh:\n%s\nwant the list first, and the pull request and its branch last:\n%s", calls, want)
 	}
 
 	for name, change := range map[string]func(*commentGate){

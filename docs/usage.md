@@ -3401,9 +3401,9 @@ action builds from source at the pinned commit.
 | `head`, `digest`, `actor` | approval by a comment | what an earlier job of the same run found: the outputs `commit` and `digest`, and `human:` with the output `approver`. All three or none; they have to be the same again |
 | `base` | approval | required: the branch that pull requests are applied for, by its bare name, such as `main` |
 | `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment` |
-| `self-approval` | approval | `true` also takes the approval of who started the plan or opened the pull request; default `false` |
-| `github-token` | approval after a review | required: a token with `actions: read` and `pull-requests: read` |
-| `github-token` | approval by a comment | required: a token with `actions: read`, `contents: read` for the list of approvers, and `pull-requests: read` |
+| `self-approval` | approval | `true` also takes the approval of who started the plan, opened the pull request, or pushed to its branch; default `false` |
+| `github-token` | approval after a review | required: a token with `actions: read`, `contents: read` for who pushed to the branch, and `pull-requests: read` |
+| `github-token` | approval by a comment | required: a token with `actions: read`, `contents: read` for the list of approvers and for who pushed to the branch, and `pull-requests: read` |
 | `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, by its bare name |
 | `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval |
 | `github-token` | merge | required: a token with `contents: write` and `pull-requests: write`, the second for the comment on a refusal. The token of the job, or of a GitHub App that may bypass no rule; never that of an administrator |
@@ -3489,12 +3489,32 @@ is certain:
   as Dependabot, may have started the plan. `self-approval: "true"` switches
   this off, for a repository where one person works alone;
 - the pull request is among those that GitHub names for the plan, is open, is for the branch `base`, and has `head` as its
-  last commit.
+  last commit;
+- that user never pushed to the branch of the pull request, as far as GitHub's
+  list of the activity of that branch goes, and the list is whole. A push, a push
+  by force, a merge into the branch, and its creation all count, whether or not
+  the commit is still in it, and so does "Update branch", which merges the base
+  branch. `self-approval: "true"` switches this off as well, and then the list is
+  not asked for.
+
+**If the approver pushed, someone else approves**, who never pushed to that
+branch. For a reviewer that means: ask for a change, and do not push it, nor
+press "Update branch". The list counts by the name of the branch, so pushes to an
+earlier branch of the same name count, too. It is refused, with a message of its own, if
+GitHub does not give the list (the token needs `contents: read`), if it is empty or
+does not have the approved commit, if an entry has no actor, if a part is missing
+between the creation of the branch and that commit, and if it has more than
+1000 entries. Where the message says so, a pull request from a new branch helps.
 
 **What the comparison of people is worth.** It stops a mistake, and the plain
-case of someone who approves their own change. It does not hold back a reviewer
-who may also push and wants to get round it: they can push a commit to a pull
-request of someone else, or let another app push for them. Whoever has to be
+case of someone who approves their own change, also with a commit under those of
+someone else. It does not hold back a reviewer who may also push and wants to get
+round it. Who pushed is known for this branch alone: not who pushed the same
+commits to another branch before, from which this one was made or which was merged
+into it, or which had another name then (GitHub closes a pull request whose branch is
+renamed, and a new one has to be opened). And a push by an app, or by a workflow with
+the token of its job, is counted to the app, and nobody can tell who made it push.
+Whoever has to be
 held back is not made a reviewer, or is not given write access. And **a token
 that acts for a reviewer can approve as that reviewer**: GitHub records the
 person, and nothing tells the two apart. So give such a token to no agent and to
@@ -3963,7 +3983,7 @@ jobs:
     environment: tfbraid-apply
     permissions:
       actions: read # for the approvals of this run
-      contents: read
+      contents: read # for who pushed to the branch, and the checkout
       id-token: write
       pull-requests: read
     outputs:
@@ -4042,8 +4062,9 @@ with `PLAN_CHANGED`.
 
 **What is refused**, before anything is checked out: a run that nobody approved, or
 that somebody rejected, or that an administrator started without an approval; the
-approval of who started the plan or opened the pull
-request; a commit that is not the last one of the pull request any more. The
+approval of who started the plan, opened the pull
+request, or ever pushed to its branch, "Update branch" included (someone else
+approves then); a commit that is not the last one of the pull request any more. The
 page of the run says which it was. See `command: approval` under
 [GitHub Actions](#github-actions). To try again after any of these, or after an
 apply that failed or was blocked, run the plan again: that makes a new run to
@@ -4335,7 +4356,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read # for the runs of the plan and its artifact
-      contents: read # for the list of approvers
+      contents: read # for the list of approvers, and who pushed to the branch
       pull-requests: read
     outputs:
       approver: ${{ steps.approval.outputs.approver }}
@@ -4432,7 +4453,8 @@ nothing else in it. The result comes as a comment.
 
 **What is refused**: a comment of anyone who is not on the list, of a bot, or of an
 app; one that was edited or deleted before the check; the approval of who started a
-plan of this commit or opened the pull request (`self-approval: "true"` in both
+plan of this commit, opened the pull request, or ever pushed to its branch, "Update
+branch" included: someone else on the list approves then (`self-approval: "true"` in both
 steps `approval` allows it, for one person who works alone); a digest that is not
 that of the last plan of the commit; a commit that is not the last one of the pull
 request any more; a fork; a run that is started again. A comment that is edited into

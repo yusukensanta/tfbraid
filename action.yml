@@ -157,7 +157,7 @@ inputs:
       the pull request that runs in such a job can read whatever the job holds, this token
       included, so it is for repositories where only trusted people can open pull requests.
       Required for command comment, and for command approval, which only reads with it
-      (actions: read, pull-requests: read). Required for command merge (contents: write, and
+      (actions: read, contents: read, pull-requests: read). Required for command merge (contents: write, and
       pull-requests: write for the comment on a refusal): the token of the job, or of an app
       that may bypass no rule, never that of an administrator.
     default: ""
@@ -193,8 +193,8 @@ inputs:
     default: ""
   self-approval:
     description: >-
-      For approval, "true" also takes the approval of who started the plan or opened the pull
-      request, for a repository where one person works alone. By default it is refused.
+      For approval, "true" also takes the approval of who started the plan, opened the pull
+      request, or pushed to its branch, for a repository where one person works alone. By default it is refused.
     default: "false"
   merge-method:
     description: >-
