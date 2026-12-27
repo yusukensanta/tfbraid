@@ -5,6 +5,7 @@ package action
 import (
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -227,5 +228,62 @@ func TestCommentTrialRecordsNoText(t *testing.T) {
 		if code != 0 || strings.Contains(summary+out, typed) || t.Failed() {
 			t.Errorf("exit %d\n%s\n%s", code, out, summary)
 		}
+	}
+}
+
+// The trial tries the check that is here: the commit that it pins has the same
+// scripts and the same step. Whoever changes them moves the pin, in a commit
+// after that change.
+func TestCommentTrialPinsThisCheck(t *testing.T) {
+	_, text := readTrial(t, commentRun)
+	pins := map[string]bool{}
+	for _, m := range regexp.MustCompile(`yusukensanta/tfbraid@([0-9a-f]{40}) # ADR 0011`).FindAllStringSubmatch(text, -1) {
+		pins[m[1]] = true
+	}
+	if len(pins) != 1 {
+		t.Fatalf("the trial pins %v", pins)
+	}
+	for pin := range pins {
+		if out, err := exec.Command("git", "-C", "..", "cat-file", "-e", pin+"^{commit}").CombinedOutput(); err != nil {
+			t.Skipf("this clone does not have the commit %s, as a shallow one: %v %s", pin, err, out)
+		}
+		step := func(action []byte) string {
+			_, rest, _ := strings.Cut(string(action), "    - id: approval\n")
+			return rest
+		}
+		for _, name := range []string{"action.yml", "action/approval.sh", "action/approval-comment.sh", "action/approval-review.sh"} {
+			there, err := exec.Command("git", "-C", "..", "show", pin+":"+name).Output()
+			if err != nil {
+				t.Fatalf("%s at %s: %v", name, pin, err)
+			}
+			here, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(name)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, b := string(there), string(here)
+			if name == "action.yml" {
+				if a, b = step(there), step(here); a == "" {
+					t.Errorf("%s at %s has no step approval", name, pin)
+				}
+			}
+			if a != b {
+				t.Errorf("%s is not as at %s, which the trial pins: move the pin to a commit that has it", name, pin)
+			}
+		}
+	}
+}
+
+// Both plans run for a draft that becomes ready, which is a plan to approve.
+func TestPlanRunsForADraftThatIsReady(t *testing.T) {
+	const types = "types: [opened, synchronize, reopened, ready_for_review]\n"
+	page, err := os.ReadFile(filepath.Join("..", "docs", "usage.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, example, _ := strings.Cut(string(page), "\n```yaml\nname: tfbraid plan\n")
+	example, _, _ = strings.Cut(example, "\njobs:\n")
+	_, trial := readTrial(t, "trial-approval-plan.yml")
+	if !strings.Contains(example, types) || !strings.Contains(trial, types) {
+		t.Errorf("a plan does not run for %s", types)
 	}
 }

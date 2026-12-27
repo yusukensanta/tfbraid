@@ -65,13 +65,20 @@ fi
 # login has to fit as well, since it is what people read who review the list.
 ask "repos/$GITHUB_REPOSITORY/contents/$approvers" ||
   fail "there is no list of approvers, $approvers on the default branch, or GitHub did not give it (permission contents: read?)"
-listed=$(jq -rs --arg path "$approvers" --arg id "$author_id" --arg login "$author_login" "$common"'
+# Where a key stands twice in an object, jq takes the last one, and who
+# reviews the list can have read the first. Read piece by piece, the list then
+# has more values than it has as a whole.
+pieces=$(jq -rj '.content | gsub("[\\r\\n]"; "") | @base64d' "$answer" 2>/dev/null |
+  jq -n --stream '[inputs | select(length == 2)] | length' 2>/dev/null) || pieces=0
+[[ $pieces =~ ^[0-9]+$ ]] || pieces=0
+listed=$(jq -rs --argjson pieces "$pieces" --arg path "$approvers" --arg id "$author_id" --arg login "$author_login" "$common"'
   if length != 1 or (.[0] | type) != "object" or .[0].type != "file" or .[0].path != $path or .[0].encoding != "base64"
     or (.[0].content | type) != "string" then "unreadable"
   else .[0].content | gsub("[\\r\\n]"; "") | @base64d | fromjson |
     if type != "object" or keys != ["approvers", "version"] or .version != 1 or (.approvers | type) != "array"
       or any(.approvers[]; type != "object" or keys != ["id", "login"] or (.id | id | not) or (.login | type) != "string"
         or (.login | test("\\A[A-Za-z0-9][A-Za-z0-9_-]{0,99}\\z") | not)) then "unreadable"
+    elif ([tostream | select(length == 2)] | length) != $pieces then "twice"
     elif (.approvers | length) == 0 then "empty"
     elif any(.approvers[]; (.id | is($id)) and (.login | ascii_downcase) == ($login | ascii_downcase)) then "ok"
     elif any(.approvers[]; .id | is($id)) then "renamed"
@@ -81,6 +88,7 @@ listed=$(jq -rs --arg path "$approvers" --arg id "$author_id" --arg login "$auth
 case $listed in
   ok) ;;
   empty) fail "the list of approvers, $approvers on the default branch, is empty: nobody can approve with a comment" ;;
+  twice) fail "the list of approvers, $approvers on the default branch, has a key twice in one object, so it says two things: nobody can approve with a comment until it is corrected" ;;
   renamed) fail "the list of approvers, $approvers on the default branch, has the author of the comment under another login. Correct it there: ID and login both have to fit" ;;
   stranger) fail "the author of the comment is not on the list of approvers, $approvers on the default branch" ;;
   *) fail "the list of approvers, $approvers on the default branch, cannot be read. It is an object with version 1 and approvers, each with login and id (a number), and nothing else" ;;
@@ -142,13 +150,13 @@ plan=$(jq -rs --arg head "$head" --arg number "$number" --arg repo "$GITHUB_REPO
       else
         ([.[] | .actor.id, .triggering_actor.id] | unique | map(tostring) | join(" ")) as $starters |
         map(select(any(.pull_requests[]; .number | is($number)))) |
-        if length == 0 then "none" else "ok \(max_by([.run_started_at, .id]).id) \($starters)" end
+        if length == 0 then "none" else max_by([.run_started_at, .id]) | "ok \(.id) \(.run_started_at) \($starters)" end
       end
     end
   end
 ' "$answer" 2>/dev/null) || plan=unreadable
 case $plan in
-  "ok "*) read -r _ run starters <<<"$plan" ;;
+  "ok "*) read -r _ run started starters <<<"$plan" ;;
   none) fail "GitHub has no plan of commit $head for this pull request by the workflow $plan_workflow. A fork is not applied. Otherwise approve the plan of the last commit" ;;
   running) fail "a plan of commit $head has not ended yet: wait for it, read it, and write a new comment" ;;
   job) fail "the start of a plan of this commit $nobody. Otherwise push to the pull request as a person, which makes a new plan" ;;
@@ -164,19 +172,22 @@ fi
 # 5. The plan that this workflow knows: the report of the run that started
 # last. Code of the change ran in the job that made it, so it is no proof, and
 # the digest that counts is the one that the apply computes. It finds a line
-# of another plan before anything is applied.
+# of another plan before anything is applied. A run that was started again keeps
+# what its earlier attempts left, and has the time of the last start: what is
+# older than that is no answer of the last attempt, which ended without one.
 ask --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$artifact&per_page=100" ||
   fail "GitHub did not say what the plan left (permission actions: read?)"
-made=$(jq -rs --arg name "$artifact" --argjson most "$most_packed" "$common$whole"'
+made=$(jq -rs --arg name "$artifact" --arg started "$started" --argjson most "$most_packed" "$common$whole"'
   all_of("artifacts") | if type == "string" then . else
-    if any(.[]; .name != $name or (.expired | type) != "boolean" or (.size_in_bytes | type) != "number" or (.created_at | type) != "string") then "unreadable"
-    else map(select(.expired | not)) |
+    if any(.[]; .name != $name or (.expired | type) != "boolean" or (.size_in_bytes | type) != "number" or (.created_at | type) != "string"
+      or (.created_at | test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z") | not)) then "unreadable"
+    else map(select((.expired | not) and .created_at >= $started)) |
       if length == 0 then "none"
       else max_by([.created_at, .id]) | if .size_in_bytes > $most then "large" else "ok \(.id)" end end
     end
   end
 ' "$answer" 2>/dev/null) || made=unreadable
-gone="the plan of this commit left no report, or GitHub does not keep it any more: plan again, and approve that plan"
+gone="the last plan of this commit left no report, or GitHub does not keep it any more: plan again, and approve that plan"
 case $made in
   "ok "*) made=${made#ok } ;;
   none) fail "$gone" ;;

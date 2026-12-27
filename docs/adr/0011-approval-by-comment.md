@@ -127,7 +127,9 @@ in 0009. Whoever is not on the list costs one question to the API.
 5. **The plan.** The report in the artifact `tfbraid-plan` of the one of those runs
    that started last, read as data as `command: comment` does, is of a plan, `ok`
    or `blocked`, and names the commit and the digest of the comment. An artifact that
-   is gone, after seven days in the example, refuses: plan again.
+   is gone, after seven days in the example, refuses: plan again. So does one from
+   before the last start of its run: a run that is started again keeps what the attempt
+   before left, and its last attempt then ended without a plan.
 6. **The pull request,** last, since its head can move: open, of this repository,
    for the branch that `base` names, its last commit is the one of the comment, and
    the approver did not open it.
@@ -190,6 +192,10 @@ the pull request or the comment names, nor from its base branch:
   and an entry with the name of one person and the ID of another would pass them.
   The price is that somebody who changes their login is refused until the list
   says so.
+- **A key that stands twice** in one object refuses the whole list, in whatever
+  spelling: a reader sees one value, and jq takes the last. The script counts the values
+  while it reads piece by piece, and again in the whole. This was tried with jq 1.6,
+  1.7.1, and 1.8.1.
 - **The whole list refuses** if it is missing, empty, larger than the API gives in
   one answer, no JSON, or has another version, a field that is not known, or an
   entry of another form. JSON, because the script has jq and no reader of YAML.
@@ -256,6 +262,12 @@ A private repository on the Free plan has neither that rule nor protected branch
 
 This way is not for such a repository, and docs/usage.md says so: start applies
 outside of GitHub Actions, with credentials that only those have who may apply.
+The same happens on Pro and Team where the environment was never made, or the workflow
+writes its name in another way: GitHub makes one without a rule, and the approval by a
+comment works and notices nothing. A review cannot be missing in that way, since 0009
+asks for its record. So docs/usage.md makes the environment the first step, and has its
+rule tried once with a branch.
+
 The check does not look for the rule. What the API answers where a rule is kept
 and ignored is not known, and a check that passes there would promise too much.
 
@@ -263,7 +275,7 @@ and ignored is not known, and a check that passes there would promise too much.
 
 | Who | Can | Cannot |
 |---|---|---|
-| Anyone who can comment | write the exact form, which starts the first job and ends there | get into the environment, have their text run, or see it in a log |
+| Anyone who can comment | write the exact form, which starts the first job and ends there | get into the environment, have their text run, or have a script print it. GitHub's own log of a job may show the `if` with its values, and so the text ("What only the trial can show") |
 | Anyone with a fork | the same on their own pull request, and have an approver comment there | get it applied: step 4 finds no run of this repository, step 6 refuses the fork |
 | Someone who can push a branch | what 0009 says; edit the comment with the plan; delete or edit the comment of an approver, which refuses it | make an approval out of a comment: an edit starts nothing, and the text that counts is that of the event |
 | An approver | approve what others pushed, and more by the ways above | approve a plan that they started or a pull request that they opened, without `self-approval` |
@@ -296,7 +308,8 @@ and ignored is not known, and a check that passes there would promise too much.
   two applies of one pull request, where the second
   waits or is told that the plan changed (DESIGN.md 13.7).
 - An approver who runs a failed plan again counts as one who started it, and is
-  refused. Someone else runs it, or pushes.
+  refused. Someone else runs it, or pushes. The same goes for who marks a draft as
+  ready: the example of the plan runs for that, too, since a draft is not offered.
 - One root module for each repository, as in the examples of docs/usage.md. With
   several, each would have a workflow, and each of them would answer every comment.
   The name of the artifact is fixed for the same reason.
@@ -331,7 +344,7 @@ workflow.
 | | What is done | Expected | Who |
 |---|---|---|---|
 | A | the exact line for the last commit | applied, `COMMITTED`; without `self-approval` refused | the owner |
-| B | an ordinary comment | a run, all jobs skipped | the owner |
+| B | an ordinary comment | a run, all jobs skipped; look whether GitHub's log shows the text of the comment | the owner |
 | C | the line with another digit in the digest | refused in the first job, no entry of a deployment | the owner |
 | D | the line of the commit before the last | refused: not the last commit | the owner; the pushes are prepared |
 | E | the comment of B is edited into the exact line | no run | the owner |
@@ -351,6 +364,10 @@ docs/usage.md goes on saying "as far as is known" and "expected".
 - Whether `performed_via_github_app` is in the event and in the answer of the API for a
   comment of a person, and what it has in H and I. The check refuses if the field is
   missing, so an answer without it would refuse everyone.
+- Whether GitHub's own log of a job shows the `if` as it was evaluated, with the text of
+  the comment in it. This was said from memory and not shown. It would be a line of
+  GitHub and not of a step, about a text that whoever sees the log can mostly read
+  anyway. Case B looks.
 - That a run whose jobs are all skipped uses no runner, and what the page shows.
 - How soon a finished run and its artifact are in the lists of the API, and what
   `pull_requests` has while the pull request is open.

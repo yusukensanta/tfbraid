@@ -29,7 +29,7 @@ plans: `tfbraid apply`, the commit, and the digest.
 
 | | What the owner does on the pull request | Expected |
 |---|---|---|
-| B | comments with a few words | a run, every job skipped |
+| B | comments with a few words | a run, every job skipped. Whoever reads the results looks whether the log of the run has the words (its archive, and that of A) |
 | E | edits that comment into the line of the last commit | no run |
 | D | comments with the line of the first commit | `approval` fails: not the last commit |
 | C | comments with the line of the last commit, one digit of the digest changed | `approval` fails: not the digest of the last plan |

@@ -264,6 +264,8 @@ func TestCommentApproves(t *testing.T) {
 			other := planRun(4150, person(pusher, "pusher"), person(pusher, "pusher"))
 			other["run_started_at"], other["pull_requests"] = "2026-12-27T08:40:00Z", []any{object{"number": 8}}
 			g.runs = inPages("workflow_runs", planRun(4145, person(pusher, "pusher"), person(pusher, "pusher")), late, other)
+			// In the second in which the run started, and not older.
+			g.artifacts["artifacts"].([]any)[0].(object)["created_at"] = "2026-12-27T08:30:00Z"
 		},
 		"several artifacts": func(g *commentGate) {
 			late, gone := planArtifact(616), planArtifact(618)
@@ -382,6 +384,7 @@ func TestCommentIsOfSomebodyOnTheList(t *testing.T) {
 	one := object{"login": "reviewer", "id": reviewer}
 	of := func(entries ...any) object { return object{"version": 1, "approvers": append([]any{}, entries...)} }
 	const stranger, renamed, unreadable = "is not on the list of approvers", "under another login", "the list of approvers, .tfbraid/approvers.json on the default branch, cannot be read"
+	const twice = "has a key twice in one object"
 	for name, c := range map[string]struct {
 		list any
 		want string
@@ -403,9 +406,19 @@ func TestCommentIsOfSomebodyOnTheList(t *testing.T) {
 		"another field at the top":   {object{"version": 1, "approvers": []any{one}, "teams": []any{}}, unreadable},
 		"approvers in an object":     {object{"version": 1, "approvers": object{"x": one}}, unreadable},
 		"a bare list":                {[]any{one}, unreadable},
-		"two values":                 {`{"version": 1, "approvers": []} {"version": 1, "approvers": [{"login": "reviewer", "id": 21}]}`, unreadable},
-		"an empty file":              {"", unreadable},
-		"no JSON":                    {"::warning::forged", unreadable},
+		// Of a key that stands twice, a reader of the list can see the one and
+		// jq take the other.
+		"an ID twice":              {`{"version": 1, "approvers": [{"id": 5, "login": "reviewer", "id": 21}]}`, twice},
+		"an ID twice, one escaped": {`{"version": 1, "approvers": [{"id": 5, "login": "reviewer", "\u0069d": 21}]}`, twice},
+		"a login twice":            {`{"version": 1, "approvers": [{"login": "second", "id": 21, "login": "reviewer"}]}`, twice},
+		"twice in another entry":   {`{"version": 1, "approvers": [{"login": "reviewer", "id": 21}, {"id": 5, "login": "second", "id": 22}]}`, twice},
+		"the approvers twice":      {`{"version": 1, "approvers": [{"login": "second", "id": 22}], "approvers": [{"login": "reviewer", "id": 21}]}`, twice},
+		"an empty list before":     {`{"version": 1, "approvers": [], "approvers": [{"login": "reviewer", "id": 21}]}`, twice},
+		"an empty list after":      {`{"version": 1, "approvers": [{"login": "reviewer", "id": 21}], "approvers": []}`, twice},
+		"the same twice":           {`{"version": 1, "version": 1, "approvers": [{"login": "reviewer", "id": 21}]}`, twice},
+		"two values":               {`{"version": 1, "approvers": []} {"version": 1, "approvers": [{"login": "reviewer", "id": 21}]}`, unreadable},
+		"an empty file":            {"", unreadable},
+		"no JSON":                  {"::warning::forged", unreadable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newCommentGate(t)
@@ -613,10 +626,16 @@ func TestCommentIsOfTheLastPlan(t *testing.T) {
 		"another name":             {artifact("name", "tfbraid-plan-2"), "what GitHub says about the artifact", asksArtifacts},
 		"an ID that is a path":     {artifact("id", "616/../1"), "what GitHub says about the artifact", asksArtifacts},
 		"expired":                  {artifact("expired", true), "GitHub does not keep it any more: plan again", asksArtifacts},
-		"none":                     {func(g *commentGate) { g.artifacts = inPages("artifacts") }, "the plan of this commit left no report", asksArtifacts},
-		"a page is missing":        {func(g *commentGate) { g.artifacts["total_count"] = 2 }, "GitHub did not give the whole list", asksArtifacts},
-		"an error of the list":     {func(g *commentGate) { g.write("artifacts-fail", "") }, "GitHub did not say what the plan left", asksArtifacts},
-		"an error of the file":     {func(g *commentGate) { g.write("zip-fail", "") }, "GitHub did not give the artifact", asksZip},
+		// The run was started again and ended before tfbraid did: what is there
+		// is of the attempt before.
+		"of an earlier attempt": {func(g *commentGate) {
+			g.runs["workflow_runs"].([]any)[0].(object)["run_started_at"] = "2026-12-27T08:01:01Z"
+		}, "the last plan of this commit left no report, or GitHub does not keep it any more: plan again", asksArtifacts},
+		"a time of another form": {artifact("created_at", "yesterday"), "what GitHub says about the artifact", asksArtifacts},
+		"none":                   {func(g *commentGate) { g.artifacts = inPages("artifacts") }, "the last plan of this commit left no report", asksArtifacts},
+		"a page is missing":      {func(g *commentGate) { g.artifacts["total_count"] = 2 }, "GitHub did not give the whole list", asksArtifacts},
+		"an error of the list":   {func(g *commentGate) { g.write("artifacts-fail", "") }, "GitHub did not say what the plan left", asksArtifacts},
+		"an error of the file":   {func(g *commentGate) { g.write("zip-fail", "") }, "GitHub did not give the artifact", asksZip},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newCommentGate(t)

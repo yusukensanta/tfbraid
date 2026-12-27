@@ -3153,23 +3153,29 @@ action builds from source at the pinned commit.
 | `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
 | `report-file`, `comment-file` | comment | the two files of the job that ran tfbraid, its outputs `report` and `comment-file`, as that job uploaded them: download them into a new directory of the runner. Neither a file nor a directory on the way to it may be a symbolic link |
 | `comment-author` | plan, apply, land, comment | the login that the token writes comments as; default `github-actions[bot]`, the token of a job. Only a comment of this author is replaced |
+| `approval-comment` | comment about a plan | `true` says that a comment approves the plan: the first paragraph then ends with the line to copy. Not together with `environment`; default `false` |
 | `head` | comment | required: the commit that the report is about, with all 40 or 64 digits, from the event or from what the workflow was given. Never from the report |
 | `pr` | comment | default: the pull request of the event |
 | `working-directory` | comment | the root module that the report is of, as the job that ran tfbraid had it: each root module has a comment of its own, and this names which one is replaced. Nothing is read there |
 | `github-token` | comment | required: a token with `pull-requests: write` |
 | `environment` | comment about a plan | the environment whose reviewers approve the apply, where a later job of the same run applies. The first paragraph then has the digest and the link to the run |
-| `environment` | approval | required: the environment that the job names, written as in the settings |
-| `head`, `pr` | approval | required: the commit that was planned, by its full ID, and the pull request |
+| `environment` | approval after a review | required: the environment that the job names, written as in the settings |
+| `head`, `pr` | approval after a review | required: the commit that was planned, by its full ID, and the pull request |
+| `environment`, `pr` | approval by a comment | refused: the comment is on the pull request, and no reviewers are asked |
+| `plan-workflow` | approval by a comment | required: the file name of the workflow that plans, such as `tfbraid-plan.yml`. Refused after a review |
+| `head`, `digest`, `actor` | approval by a comment | what an earlier job of the same run found: the outputs `commit` and `digest`, and `human:` with the output `approver`. All three or none; they have to be the same again |
 | `base` | approval | required: the branch that pull requests are applied for, by its bare name, such as `main` |
 | `self-approval` | approval | `true` also takes the approval of who started the plan or opened the pull request; default `false` |
-| `github-token` | approval | required: a token with `actions: read` and `pull-requests: read` |
+| `github-token` | approval after a review | required: a token with `actions: read` and `pull-requests: read` |
+| `github-token` | approval by a comment | required: a token with `actions: read`, `contents: read` for the list of approvers, and `pull-requests: read` |
 | `fail-on-blocked` | all | default: `false` for plan, `true` otherwise |
 
-Outputs: `result`, `exit-code`, `digest`, `commit` (for plan and apply, the
+Outputs: `result`, `exit-code`, `digest` (for an approval by a comment, the one that
+was approved), `commit` (for plan and apply, the
 commit that was planned: with `digest`, what an approval names; for approval,
 the commit that was approved), `transaction`, `report` (path of the JSON),
-`comment-file`, `approvable` (for a comment with `environment`: whether there
-is something to approve), and `approver` (for approval: the login of who
+`comment-file`, `approvable` (for a comment with `environment` or
+`approval-comment`: whether there is something to approve), and `approver` (for approval: the login of who
 approved).
 
 **What a job is given.** Code of the pull request runs in every job that
@@ -3388,8 +3394,11 @@ its documentation has them in December 2026:
   private repository has no environments, and one that was public and becomes
   private has its rules ignored.
 
-`command: approval`, as the first step of the job that applies, refuses in all
-three cases, since nobody approved the run. A workflow without that step has no
+After a review, that is in a run on `workflow_run`, `command: approval` as the first
+step of the job that applies refuses in all three cases, since nobody approved the
+run. **An approval by [a comment](#approve-with-a-comment) notices none of the
+three.** There the environment asks nobody: it only keeps other branches away from
+the role, and if it does not, everything works and nothing says so. A workflow without that step has no
 such guard, and [apply by hand](#apply-by-hand) is one: there the job runs, with
 the role. Switch the bypass off with either. GitHub then does not start the job
 at all, and nothing depends on a step of a workflow. An administrator can switch
@@ -3418,13 +3427,17 @@ digest in the summary of the run, and at the commit itself.
 
 ### Plan
 
-On every push to a pull request. This file runs as the pull request has it,
+On every push to a pull request, and when a draft becomes ready. This file runs as the pull request has it,
 and it runs the code of the pull request: everything that it produces is
 untrusted, and it is given nothing but the right to read.
 
 ```yaml
 name: tfbraid plan
-on: pull_request
+on:
+  pull_request:
+    # Those that GitHub takes without this line, and a draft that becomes ready:
+    # a draft is not offered for approval, and without a new plan it never is.
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions: {}
 jobs:
   plan:
@@ -3715,11 +3728,17 @@ command such as `gh`. GitHub does not show the difference. Only what an app writ
 for a person is told apart, and refused. So give agents and jobs an account or an
 app of their own, never the token of somebody on the list.
 
-It needs four things beside the workflows:
+It needs four things beside the workflows, in this order:
 
-- **The environment** `tfbraid-apply`, with the default branch as the only branch
-  that may deploy, by its name, and without reviewers. The role of the apply trusts
-  the subject of this environment alone.
+- **The environment, first.** Make `tfbraid-apply` before any workflow names it, with
+  the default branch as the only branch that may deploy, by its name, and without
+  reviewers. The role of the apply trusts the subject of this environment alone. Look
+  at the rule on its page, and compare the name with the one in the workflow, letter by
+  letter. **Then try once that a branch is refused**: push a branch with a workflow on
+  `push` whose one job names this environment and does nothing but `echo`. GitHub must
+  not start the job. If it starts, any branch gets the role, and nothing else tells you
+  so: an environment that is missing or has another name is made by GitHub without a
+  rule, and everything below works all the same. Delete the branch afterwards.
 - **The protection of the default branch.** Whoever can change it can change the
   list, and the workflow that asks.
 - **The list**, `.tfbraid/approvers.json` on the default branch. It has people, by
@@ -3877,8 +3896,15 @@ the line starts nothing. See `command: approval` under
 
 A refusal is no answer on the pull request: it is a failed run under "Actions", with
 the reason under "Annotations", and GitHub notifies whoever wrote the comment, if
-their settings say so. After a refusal write a new comment. Who runs a failed plan
-again has started it, and cannot approve it: let somebody else do that.
+their settings say so. After a refusal write a new comment.
+
+**After an apply that was blocked, waited too long, or failed**, do not run it again:
+that is refused. Write the line once more as a new comment. If the answer was
+`PLAN_CHANGED`, or a part was applied, the digest is another one: that needs a new
+plan, and the line from its comment. **Somebody who is not the approver has to start
+that plan**, with a push or by running the workflow of the plan again. Who does either
+counts as one who started it and cannot approve it, and so does who marks a draft as
+ready.
 
 An ordinary comment makes a run in which every job is skipped. If your organization
 restricts which events or people may start workflows, `issue_comment` and every
