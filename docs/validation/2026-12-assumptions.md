@@ -1411,6 +1411,36 @@ Not checked: a real AWS account for anything above, provider settings with a rea
 provider, a repository with a long history, and Windows and macOS beyond the unit
 tests.
 
+## The release v0.4.0
+
+27 December 2026, the tag `v0.4.0` on commit 1bb01ee, made by the workflow
+`tag`. Before it, `verify.yml` passed on that commit in every job (run
+52040494774), but not at once:
+
+- The run on the commit before (52037390500) failed in `predicted`: two attempts
+  were ended before the provider had sent a write. Their time began with the
+  command, and the runner was slow. It begins with the first request now. That
+  the time was the cause is read from the log: the old code passed here, also
+  with twice the number of cases at a time.
+- In the run on 1bb01ee the job for OpenTofu 1.13 was stopped after its 50 minutes, with
+  no log of any step, and without the end that `go test` makes after 45. It
+  looks like a runner that was lost, which cannot be shown. The job alone ran
+  again on the same commit, and passed in 16 minutes. Here the tests that isolate,
+  interrupt, and kill processes ran 5 to 15 times with OpenTofu 1.13.11, as root,
+  with none that hung and no growth of memory or processes.
+
+The release run (52048434544) tested the commit once more, in every job, and
+published.
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.4.0` print `tfbraid v0.4.0`; the image tags `0.4.0`, `0.4`,
+and `latest` name one image; GitHub has an attestation for the archive for Linux
+on amd64 and for the image; the notes are `docs/releases/v0.4.0.md`.
+
+Not checked: what the lines above leave out, and the list under "The checks
+before v0.4.0".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
