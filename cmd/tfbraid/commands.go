@@ -21,6 +21,7 @@ import (
 
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/azblob"
 	gcscoord "github.com/yusukensanta/tfbraid/internal/coord/gcs"
 	s3coord "github.com/yusukensanta/tfbraid/internal/coord/s3"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
@@ -80,7 +81,7 @@ func bareCommand(name, usage string, stdout, stderr io.Writer) *command {
 		c.flags.PrintDefaults()
 	}
 	c.where = c.flags.String("coordinator", "",
-		"where transactions are registered: s3://bucket/prefix, gcs://bucket/prefix, or sqlite:`path` (default: $TFBRAID_COORDINATOR, else "+config.Path+" of the base branch, else beside the state)")
+		"where transactions are registered: s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or sqlite:`path` (default: $TFBRAID_COORDINATOR, else "+config.Path+" of the base branch, else beside the state)")
 	return c
 }
 
@@ -437,11 +438,60 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 		}
 		store, err := gcscoord.OpenReadOnly(ctx, client, bucket, prefix, gcscoord.Log(c.logf))
 		return c.withoutLog(store, false, err)
+	case scheme == "azblob" && strings.HasPrefix(rest, "//"):
+		client, err := azureClient(ctx, strings.TrimPrefix(rest, "//"), c.logf)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !c.onlyReads():
+			return azblob.Open(ctx, client, azblob.Log(c.logf))
+		case c.makesKey():
+			store, err := azblob.OpenForPlan(ctx, client, azblob.Log(c.logf))
+			return c.withoutLog(store, false, err)
+		}
+		store, err := azblob.OpenReadOnly(ctx, client, azblob.Log(c.logf))
+		return c.withoutLog(store, false, err)
 	}
 	if err := config.CheckCoordinator(where); err != nil {
 		return nil, fmt.Errorf("coordinator %w", err)
 	}
 	return nil, errtext.Errorf("coordinator %q: want %s", errtext.Name(where), config.Coordinators)
+}
+
+// azureApart refuses what -isolate cannot do with a coordinator in Azure.
+func (c *command) azureApart(set *isolate.Settings) error {
+	switch {
+	case set == nil || !strings.HasPrefix(*c.where, "azblob:"):
+	case set.Keys != nil:
+		// As for Google Cloud Storage.
+		return errors.New("-isolate-credentials is for AWS alone, and the coordinator is in Azure Blob Storage: " +
+			"the engine would have the credentials of Azure that the job has, and the code of the change could read the coordinator with them")
+	case azblob.UsesCLI():
+		return errors.New("-isolate and the login of az do not go together: az would run outside of the isolation, with settings of the home directory. " +
+			"Unset AZURE_TOKEN_CREDENTIALS and give the job credentials of its own")
+	}
+	return nil
+}
+
+// azureClient is a client for the address behind azblob://. What decides who
+// the job is, and az where the login of az is asked for, must not be of the
+// repository: a change could have made it.
+func azureClient(ctx context.Context, where string, logf func(string, ...any)) (*azblob.Client, error) {
+	at, err := azblob.Parse(where)
+	if err != nil {
+		return nil, err
+	}
+	files, err := azblob.Files()
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		if err := config.NotInRepository(ctx, file); err != nil {
+			return nil, fmt.Errorf("the credentials for Azure: %w", err)
+		}
+	}
+	return azblob.FromEnvironment(at, logf)
 }
 
 // s3Client is a client with the settings of AWS of the environment, and with
@@ -584,6 +634,9 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 			// as they are. So nothing would keep the coordinator from it.
 			return report.Report{}, errors.New("-isolate-credentials is for AWS alone, and the coordinator is in Google Cloud Storage: " +
 				"the engine would have the credentials of Google that the job has, and the code of the change could read the coordinator with them")
+		}
+		if err := c.azureApart(opt.Isolate); err != nil {
+			return report.Report{}, err
 		}
 		store, err := c.coordinator(ctx, false)
 		if err != nil {

@@ -244,7 +244,7 @@ func built(name, v string, values ...string) error {
 }
 
 // Coordinators are the forms that -coordinator takes.
-const Coordinators = "s3://bucket/prefix, gcs://bucket/prefix, or sqlite:path"
+const Coordinators = "s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or sqlite:path"
 
 // CheckCoordinator reports whether where has a form that -coordinator takes.
 func CheckCoordinator(where string) error {
@@ -252,6 +252,16 @@ func CheckCoordinator(where string) error {
 	bucket, _, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
 	if (scheme == "sqlite" && rest != "") || ((scheme == "s3" || scheme == "gcs") && strings.HasPrefix(rest, "//") && bucket != "") {
 		return nil
+	}
+	if scheme == "azblob" && strings.HasPrefix(rest, "//") {
+		if account, container, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/"); account != "" && strings.Trim(container, "/") != "" {
+			return nil
+		}
+	}
+	if slices.Contains([]string{"azurerm", "az", "azure", "abfs", "abfss", "wasb", "wasbs", "http", "https"}, scheme) {
+		// Not repeated: an address of Azure can have a signature in it.
+		return errors.New("a coordinator in Azure Blob Storage is written azblob://account/container/prefix, with the name of the storage account and no host. " +
+			"Other addresses are " + Coordinators)
 	}
 	if scheme == "gs" {
 		// As gcloud and gsutil write it. Not taken for the same: one place would
@@ -381,5 +391,5 @@ func CheckRunner(where string, getenv func(string) string) error {
 	}
 	return errors.New("a SQLite coordinator is a file on this runner, and a GitHub-hosted runner is a new machine " +
 		"for every job: other jobs would not see what this one reserves. Use object storage, such as " +
-		"s3://bucket/prefix or gcs://bucket/prefix, or set TFBRAID_ALLOW_LOCAL_COORDINATOR=1 if one job runs every tfbraid command")
+		"s3://bucket/prefix, gcs://bucket/prefix, or azblob://account/container/prefix, or set TFBRAID_ALLOW_LOCAL_COORDINATOR=1 if one job runs every tfbraid command")
 }
