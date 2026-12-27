@@ -84,6 +84,10 @@ type Rule struct {
 	// NaturalKey lists the attributes that name an object before it exists. Two
 	// creates with equal values for all of them collide. Empty means none.
 	NaturalKey []string
+	// DefaultParts are the attributes of NaturalKey that name an object which
+	// exists when the configuration leaves them out, such as the default VPC for the
+	// vpc_id of a security group (keys.natural). The others are never empty.
+	DefaultParts []string
 	// Rollback holds the classes that the policy sets by action, for "create",
 	// "update", "replace", and "delete". Use RollbackClass to ask for a class.
 	Rollback map[string]Class
@@ -234,6 +238,11 @@ func (p *Policy) lowerCase(typ string) bool {
 	kind, _ := p.Kind(typ)
 	rule, _ := p.Rule(kind)
 	return rule.LowerCase
+}
+
+// rest returns the attributes of the natural key that are not default parts.
+func (r Rule) rest() []string {
+	return slices.DeleteFunc(slices.Clone(r.NaturalKey), func(a string) bool { return slices.Contains(r.DefaultParts, a) })
 }
 
 // Types returns the resource types that the policy names, sorted.

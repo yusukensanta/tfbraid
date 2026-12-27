@@ -661,6 +661,7 @@ file that has one**:
 | a version after v0.4.1 | `lower_case: true` | a type whose names are the same in upper and lower case |
 | a version after v0.4.1 | `dns_name` | an attribute with a DNS name, which can be written with and without its zone |
 | a version after v0.4.1 | `arn_name: "arn:*:s3:::{name}"` | an ARN without region, account, and kind |
+| a version after v0.4.1 | `default_parts` | a part of `natural_key` that stands for a default when it is left out |
 | a version after v0.4.1 | the step `*` in an `attribute`, as in `vpc.*.vpc_id` | the attribute of each block of a list |
 
 The claims show in the footprint of the JSON report as keys that begin with

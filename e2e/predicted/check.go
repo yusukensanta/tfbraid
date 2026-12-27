@@ -277,7 +277,7 @@ func partsOf(rule verify.Rule) []part {
 	}
 	if len(rule.NaturalKey) > 0 {
 		less := rule
-		less.NaturalKey = nil
+		less.NaturalKey, less.DefaultParts = nil, nil
 		out = append(out, part{"natural_key", less})
 	}
 	for i, t := range rule.Touches {
@@ -317,6 +317,9 @@ func ruleText(rule verify.Rule) []byte {
 	}
 	if len(rule.NaturalKey) > 0 {
 		fmt.Fprintf(&b, "    natural_key: [%s]\n", strings.Join(rule.NaturalKey, ", "))
+	}
+	if len(rule.DefaultParts) > 0 {
+		fmt.Fprintf(&b, "    default_parts: [%s]\n", strings.Join(rule.DefaultParts, ", "))
 	}
 	if rule.LowerCase {
 		b.WriteString("    lower_case: true\n")

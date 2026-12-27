@@ -143,7 +143,7 @@ func shown(name string) errtext.Text {
 
 func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 	var r Rule
-	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name", "import_check", "lower_case", "dns_name")
+	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name", "import_check", "lower_case", "dns_name", "default_parts")
 	if err != nil {
 		return r, err
 	}
@@ -177,6 +177,20 @@ func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 	if v := f["natural_key"]; v != nil {
 		if r.NaturalKey, err = paths(v, at.Then(errtext.Own(": natural_key"))); err != nil {
 			return r, err
+		}
+	}
+	if v := f["default_parts"]; v != nil {
+		if r.DefaultParts, err = paths(v, at.Then(errtext.Own(": default_parts"))); err != nil {
+			return r, err
+		}
+		if len(r.DefaultParts) == 0 {
+			return r, fail(v, at.Then(errtext.Own(": default_parts")), "must name at least one attribute")
+		}
+		if i := slices.IndexFunc(r.DefaultParts, func(p string) bool { return !slices.Contains(r.NaturalKey, p) }); i >= 0 {
+			return r, fail(v, at.Then(errtext.Own(": default_parts")), "%q is not in natural_key", errtext.Name(r.DefaultParts[i]))
+		}
+		if len(r.rest()) == 0 {
+			return r, fail(v, at.Then(errtext.Own(": default_parts")), "names every attribute of natural_key; one must be left that tells the objects of one parent apart")
 		}
 	}
 	if v := f["one_way"]; v != nil {

@@ -1264,6 +1264,74 @@ rules:
 	}
 }
 
+// `default_parts`: a creation that leaves out a part which stands for a default
+// meets every other one that has the rest of the key.
+func TestKeysWithoutADefaultPart(t *testing.T) {
+	policy := builtinPolicy(t)
+	yes := func(a string) bool { return a == "vpc_id" }
+	in := func(vpc, name string) Change {
+		return newChild("aws_security_group", object{"vpc_id": vpc, "name": name, "name_prefix": nil})
+	}
+	loose := func(name string) Change {
+		c := newChild("aws_security_group", object{"name": name, "name_prefix": nil})
+		c.AfterUnknown, c.Generated = object{"id": true, "arn": true, "vpc_id": true}, yes
+		return c
+	}
+	nothing := loose("web")
+	nothing.Generated, nothing.Filled = nil, yes
+	replaced := loose("web")
+	replaced.Before = object{"id": "sg-1", "arn": nil, "vpc_id": "vpc-1", "name": "old"}
+	old := object{"id": "sg-2", "arn": nil, "vpc_id": "vpc-9", "name": "web"}
+	existing := Change{Address: "aws_security_group.old", Type: "aws_security_group", Provider: awsProvider, Before: old, After: old}
+	for _, tt := range []struct {
+		name string
+		a, b Change
+		want bool
+	}{
+		{"two without a VPC", loose("web"), loose("web"), true},
+		{"one without, one with", loose("web"), in("vpc-1", "web"), true},
+		{"one that sets it to nothing", nothing, in("vpc-1", "web"), true},
+		{"a replacement without a VPC", replaced, loose("web"), true},
+		{"one without, and a group that exists", loose("web"), existing, true},
+		{"two in one VPC", in("vpc-1", "web"), in("vpc-1", "web"), true},
+		{"two in two VPCs", in("vpc-1", "web"), in("vpc-2", "web"), false},
+		{"another name", loose("web"), in("vpc-1", "db"), false},
+	} {
+		if got := meet(t, policy, tt.a, tt.b); got != tt.want {
+			t.Errorf("%s: they meet: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+	// A made-up name is nobody else's in any VPC.
+	prefixed := loose("")
+	prefixed.After, prefixed.AfterUnknown = object{"name_prefix": "web-"}, object{"id": true, "arn": true, "vpc_id": true, "name": true}
+	prefixed.Generated = func(a string) bool { return a == "vpc_id" || a == "name" }
+	if claims := mustClaims(t, policy, prefixed); len(claims) != 0 {
+		t.Errorf("a made-up name: %+v", claims)
+	}
+	// A VPC that is written and not known is none that was left out.
+	unknown := loose("web")
+	unknown.Generated = nil
+	if _, why := policy.Keys(unknown); !strings.Contains(why, "vpc_id "+whyUnknown) {
+		t.Errorf("a VPC that is not known: %q", why)
+	}
+	// By a name in an ARN the shared key is no weaker.
+	byARN := mustParse(t, `
+version: 1
+rules:
+  - type: aws_box
+    arn_name: "arn:*:x:*:*:box/{name}"
+  - type: aws_thing
+    natural_key: [net, box]
+    default_parts: [net]
+    touches:
+      - { attribute: box, as: aws_box, mode: c }
+`)
+	thing := newChild("aws_thing", object{"net": nil, "box": "arn:aws:x:eu-west-1:123456789012:box/b"})
+	if !meet(t, byARN, thing, newChild("aws_thing", object{"net": "n", "box": "b"})) {
+		t.Error("the rest of the key by an ARN does not meet it by the name")
+	}
+}
+
 // The arguments that the built-in rules say this of. A new one needs its reason
 // in docs/policy-aws.md, "Arguments that are left out".
 func TestBuiltinAWSArgumentsThatAreLeftOut(t *testing.T) {

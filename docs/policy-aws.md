@@ -259,7 +259,10 @@ error. The entry under the name `aws_network_acl_association` is that place.
 Two transactions that add rules to one group run together. A change of the
 group waits for them, and so does a resource that lists all rules of the group.
 The group claims the object only, as DESIGN.md 13.4 has it: `vpc_id` is filled
-in by the provider when the configuration leaves it out.
+in by the provider when the configuration leaves it out. It is then the default
+VPC, which the rule says with `default_parts`. So a new group without `vpc_id`
+waits for every other change of a group with its name, in whichever VPC, because
+that VPC can be the default one.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|

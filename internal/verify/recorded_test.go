@@ -178,6 +178,8 @@ func TestKeysOfV033(t *testing.T) {
 		"aws_lambda_permission",
 		// The VPC of a private zone.
 		"aws_route53_zone",
+		// The name without the VPC.
+		"aws_security_group",
 		// A record by what it is called without its zone.
 		"aws_route53_record",
 		// The route tables, and the replication group.
@@ -256,7 +258,13 @@ func TestReservedByV041(t *testing.T) {
 			t.Errorf("%s: what v0.4.1 reserved is not met", tt.name)
 		}
 	}
-	// Documented (DESIGN.md 13.5): it made no key of a shorter name, so a record that
+	// So does a group in a VPC, by the whole key.
+	group := Change{Type: "aws_security_group", After: object{"vpc_id": "vpc-1", "name": "web"}, AfterUnknown: object{"id": true, "arn": true}}
+	whole := reserved([]string{"w real:aws/aws_security_group/vpc_id=vpc-1,name=web"})
+	if len(footprint.Conflicts(planned(group), whole)) == 0 {
+		t.Error("a group of one name in one VPC: what v0.4.1 reserved is not met")
+	}
+	// Documented (DESIGN.md 13.4): it made no key of a shorter name, so a record that
 	// is written short does not meet it until that transaction has ended.
 	old := reserved([]string{"w real:aws/aws_route53_record/zone_id=Z1,name=www.example.com,type=A"})
 	if len(footprint.Conflicts(planned(Change{Type: "aws_route53_record", After: object{"zone_id": "Z1", "name": "www", "type": "A"}}), old)) > 0 {

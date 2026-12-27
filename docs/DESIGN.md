@@ -2292,6 +2292,7 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `dns_name` | The attribute that holds a DNS name in a zone, which can be written with and without the name of the zone. It must be one of several attributes in an entry of `touches` or in `natural_key` |
 | `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. One of them can hold a list: each element then names a domain with the others. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2). `unset: none`, beside `attribute` only, says that an argument which the configuration of a new object leaves out names nothing ("An argument that is left out", below) |
 | `natural_key` | The attributes that name an object before it exists. Two creates with equal values for all of them collide |
+| `default_parts` | The attributes of `natural_key` that stand for an object which exists when the configuration leaves them out, such as the default VPC for `vpc_id` of a security group. At least one attribute of the key must be left. Two creates then collide also where one of them, or both, leave such a part out (13.5) |
 | `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
 | `one_way` | Attributes whose update cannot be undone. An update that changes one of them, or may change one, is irreversible |
 | `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
@@ -2363,7 +2364,7 @@ does not meet a change under the other. With it the kind has one name:
   too. It is for transactions that were reserved while the type did not have
   the field (below).
 - The natural keys of the two types meet only if both rules list the same
-  paths, because the paths are part of the key. A test holds the built-in
+  paths, because the paths are part of the key, and the same `default_parts`. A test holds the built-in
   rules to that.
 - The type that the field names has no `same_as` itself, and a type does not
   name itself. One file with such a chain is refused. A rule of the
@@ -2538,7 +2539,8 @@ rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
 and a `version` other than 1 are errors that name the line and the rule, and
 the command stops. So is an `unset` with another word than `none`, or beside
 `attributes`; a `lower_case` beside `same_as`; and a `dns_name` that is no part of an
-entry, or is one by itself. So are a `same_as` that names the type of its own rule or
+entry, or is one by itself; and `default_parts` with an attribute that is not in
+`natural_key`, or with all of them. So are a `same_as` that names the type of its own rule or
 a type that has `same_as` in the same file, an `arn_name` that has not the form
 above or stands beside `same_as`, an `import_check` without `natural_key` and
 `import_id`, and an `import_id` that cannot be read as a template:
@@ -2755,10 +2757,18 @@ and those of a provider. An import counts as no creation. In all of these cases 
 change takes the whole state. The same answer serves `unset: none` (13.4), for a
 creation only.
 
-This lets one thing through. In a natural key of several parts, the part that
+**A part that stands for a default.** In a natural key of several parts, a part that
 is not set can be a default and not a made-up name: a security group without
-`vpc_id` goes to the default network, and two creates of one group name there
-get no key. The plan cannot tell the two kinds of part apart. What follows is
+`vpc_id` goes to the default network. A plan does not tell the two kinds apart, so
+the rule does, with `default_parts` (13.4). A creation without such a part cannot
+say the whole key. So the other parts are a key of their own, `name=web`, which
+every write of the type claims: in mode `w` where the part is left out or set to
+nothing, and in mode `c` where it is known. So two groups of one name in the default
+network meet, and so do one that leaves the network out and one that names it, which
+may be the default one. Two that name their networks have the whole key for that,
+and do not wait for each other because of the shared one.
+
+Without the field, a part that is left out gives no key at all. What follows is
 bounded: a natural key is what the cloud itself keeps unique, so the second
 create is refused there, and that transaction ends PARTIAL with nothing
 overwritten. The other choice, the whole state for every create that leaves a

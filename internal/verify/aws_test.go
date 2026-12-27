@@ -626,7 +626,7 @@ func TestBuiltinAWSInvariants(t *testing.T) {
 		// collide with a create of the same name under the other, which it
 		// does only if both rules have one natural key.
 		other, listed := policy.Rule(rule.SameAs)
-		if !listed || !slices.Equal(rule.NaturalKey, other.NaturalKey) {
+		if !listed || !slices.Equal(rule.NaturalKey, other.NaturalKey) || !slices.Equal(rule.DefaultParts, other.DefaultParts) {
 			t.Errorf("%s is the same as %s, with the natural key %v against %v: one name would get two keys",
 				typ, rule.SameAs, rule.NaturalKey, other.NaturalKey)
 		}

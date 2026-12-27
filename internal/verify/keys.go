@@ -200,7 +200,7 @@ func (p *Policy) derive(c Change) keys {
 			}
 		}
 		if len(rule.NaturalKey) > 0 {
-			k.domain(s, rule, rule.NaturalKey, c.Type, Self, true, "natural key of "+c.Address)
+			k.natural(s, rule)
 		}
 	}
 	return k
@@ -432,7 +432,13 @@ func (k *keys) parent(s side, rule Rule, t Touch) {
 // gives the argument no value, so that the plan does not know it only because the
 // provider will report one.
 func (k *keys) leftOut(attribute string) bool {
-	return k.change.Before == nil && (k.change.Generated != nil && k.change.Generated(attribute) || k.change.Filled != nil && k.change.Filled(attribute))
+	return k.change.Before == nil && k.unvalued(attribute)
+}
+
+// unvalued reports whether the configuration leaves an argument out or sets it to
+// nothing.
+func (k *keys) unvalued(attribute string) bool {
+	return k.change.Generated != nil && k.change.Generated(attribute) || k.change.Filled != nil && k.change.Filled(attribute)
 }
 
 // madeUp reports whether a part of a natural key that the plan does not know is a
@@ -455,6 +461,31 @@ func (k *keys) unknown(attribute string) {
 	if k.change.OwnCreate == nil || !k.change.OwnCreate(attribute) {
 		k.fail(attribute, whyUnknown)
 	}
+}
+
+// natural claims the natural key of the object.
+//
+// Where the rule says that a part stands for a default when it is left out, the
+// plan of an object that leaves it out does not know the whole key. So the other
+// parts are a key of their own. An object without the part claims it for writing,
+// and one that names its parent shares it. The two meet, whatever the parent is
+// called, and two objects that both name their parents do not.
+func (k *keys) natural(s side, rule Rule) {
+	reason := "natural key of " + k.change.Address
+	if len(rule.DefaultParts) > 0 {
+		mode := footprint.Change
+		for _, attribute := range rule.DefaultParts {
+			v := s.look(attribute)
+			if v.state == isNull || v.state == isKnown && v.value == "" || v.state == isUnknown && k.unvalued(attribute) {
+				mode = footprint.Write
+			}
+		}
+		k.domain(s, rule, rule.rest(), k.change.Type, mode, true, reason+", without "+strings.Join(rule.DefaultParts, ", "))
+		if mode == footprint.Write {
+			return
+		}
+	}
+	k.domain(s, rule, rule.NaturalKey, k.change.Type, Self, true, reason)
 }
 
 // domain claims what several attributes name together, or the natural key of
@@ -755,6 +786,9 @@ func times(rows [][]string, values []string) [][]string {
 func (p *Policy) onlyWritten(typ string, attributes []string) bool {
 	kind, _ := p.Kind(typ)
 	for _, rule := range p.rules {
+		if own, _ := p.Kind(rule.Type); own == kind && len(rule.DefaultParts) > 0 && slices.Equal(attributes, rule.rest()) {
+			return false // natural shares it
+		}
 		for _, t := range rule.Touches {
 			if as, _ := p.Kind(t.As); as != kind || t.Mode == footprint.Write {
 				continue

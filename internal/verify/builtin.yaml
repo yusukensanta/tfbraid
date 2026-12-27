@@ -421,9 +421,10 @@ rules:
   # ---- Security groups ---------------------------------------------------
   # The VPC is not touched: `vpc_id` is filled in by the provider when it is
   # left out, and DESIGN.md 13.4 gives a group the object only. The name is
-  # unique in its VPC.
+  # unique in its VPC. Left out, that is the default VPC.
   - type: aws_security_group
     natural_key: [vpc_id, name]
+    default_parts: [vpc_id]
     # no import_id: imported by its ID, which AWS makes
   # A rule is a call of its own (AuthorizeSecurityGroupIngress and Egress).
   # The rules that aws_security_group lists itself are covered by the group
