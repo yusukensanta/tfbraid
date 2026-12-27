@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -414,6 +415,29 @@ func TestRecoverImportsTheNewWhereTheOldNameIsTaken(t *testing.T) {
 	}
 }
 
+// leftOver puts a deposed object into the shared state, beside the current one
+// of a stub_object.
+func (f *applyFixture) leftOver(name, old string) {
+	f.t.Helper()
+	var st map[string]any
+	file := filepath.Join(f.root, "terraform.tfstate")
+	if err := json.Unmarshal([]byte(f.raw()), &st); err != nil {
+		f.t.Fatal(err)
+	}
+	for _, r := range st["resources"].([]any) {
+		if r := r.(map[string]any); r["name"] == name {
+			r["instances"] = append(r["instances"].([]any), map[string]any{"schema_version": 0, "deposed": "abcd1234", "attributes": map[string]any{"id": old, "name": "old"}})
+		}
+	}
+	data, err := json.Marshal(st)
+	if err == nil {
+		err = os.WriteFile(file, data, 0o600)
+	}
+	if err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // An earlier replacement left an old object behind, deposed. The change updates
 // the current one, and the engine deletes the deposed one beside it, under the
 // same address. The current one lives, and stays.
@@ -423,23 +447,7 @@ func TestRecoverKeepsTheCurrentObjectWhereADeposedOneWent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(p.dir, "objects", old), []byte("us"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var st map[string]any
-	file := filepath.Join(f.root, "terraform.tfstate")
-	if err := json.Unmarshal([]byte(f.raw()), &st); err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range st["resources"].([]any) {
-		if r := r.(map[string]any); r["name"] == "p" {
-			r["instances"] = append(r["instances"].([]any), map[string]any{"schema_version": 0, "deposed": "abcd1234", "attributes": map[string]any{"id": old, "name": "old"}})
-		}
-	}
-	data, err := json.Marshal(st)
-	if err == nil {
-		err = os.WriteFile(file, data, 0o600)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	f.leftOver("p", old)
 	f.branch("other", map[string]string{"p.tf": renamed(stubObject("p", inUS), "p", "p2")})
 	current := ""
 	for _, o := range p.objects("p") {
@@ -677,5 +685,70 @@ func TestRecoverDropsTheDeletedObjectThatLooksTheSame(t *testing.T) {
 	rep, _ := f.recoverLogged(id)
 	if doubt := finding(rep, "IN_DOUBT"); !slices.Contains(doubt.Addresses, "stub_object.n") || !strings.Contains(doubt.Message, adviceCompare) {
 		t.Errorf("%+v", rep.Findings)
+	}
+}
+
+// The current object was deleted, the deposed one beside it was not, and
+// somebody has the ID of the current one since. Its entry goes, whether or not a
+// creation is in doubt, and the deposed one stays: nothing else knows of it.
+// Another recover does not take that for the object of the creation.
+func TestRecoverKeepsTheDeposedObjectWhereTheCurrentOneWent(t *testing.T) {
+	const trigger = "  depends_on = [stub_object.g]\n  lifecycle {\n    replace_triggered_by = [terraform_data.v]\n  }\n"
+	for _, doubt := range []bool{false, true} {
+		t.Run(map[bool]string{false: "nothing created", true: "a creation in doubt"}[doubt], func(t *testing.T) {
+			f, p := newSettingsFixture(t, stubUS, map[string]string{"g.tf": stubObject("g", inUS), "p.tf": stubObject("p", inUS+trigger), "v.tf": strings.Replace(newVersion, "2", "1", 1)})
+			was := p.objects("p")[0]
+			const old = "older-1"
+			if err := os.WriteFile(filepath.Join(p.dir, "objects", old), []byte("us"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.leftOver("p", old)
+			files := map[string]string{"v.tf": newVersion}
+			if doubt {
+				files["p.tf"] = renamed(stubObject("p", inUS+trigger), "p", "p2")
+				p.will("p2", "killed")
+			} else {
+				_, files["g.tf"] = gated(p)
+			}
+			f.branch("other", files)
+			id := f.dies(f.options("other"))
+			if slices.Contains(p.objects("p"), was) || !slices.Equal(p.objects("older"), []string{old}) {
+				t.Fatalf("the current object was to go alone: %v, %v", p.objects("p"), p.objects("older"))
+			}
+			p.takenBySomebody(was)
+			// The first recover dies between its commit and its record, so the
+			// log does not say what it left there.
+			done := make(chan struct{})
+			crashPoint = func(point string) {
+				if point == "recover:committed" {
+					runtime.Goexit()
+				}
+			}
+			go func() {
+				defer close(done)
+				f.recover(id, 24*time.Hour)
+			}()
+			<-done
+			crashPoint = nil
+			for i := range 2 {
+				rep, err := f.recover(id, time.Duration(i+2)*24*time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				current, exists, deposed, err := state.IDs([]byte(f.raw()), "stub_object.p", "id")
+				if err != nil || exists || !slices.Equal(deposed, []string{old}) {
+					t.Fatalf("the state has %q, and deposed %q, %v", current, deposed, err)
+				}
+				if strings.Contains(finding(rep, "IN_DOUBT").Message, stillOld) {
+					t.Errorf("the state has no old object that was to be replaced: %+v", rep.Findings)
+				}
+				if got := slices.Contains(finding(rep, "IN_DOUBT").Addresses, "stub_object.p"); got != doubt {
+					t.Errorf("in doubt: %t, want %t: %+v", got, doubt, rep.Findings)
+				}
+				if f.status(id) != registry.Quarantined {
+					break // a transaction that has ended is not recovered again
+				}
+			}
+		})
 	}
 }

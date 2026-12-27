@@ -1191,7 +1191,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		// old entry. Reading again has just found it gone. Taken for the
 		// object of the creation, it would end the doubt with nothing looked
 		// for, and the retry would create blindly.
-		stillThere, err := state.Addresses(ours())
+		// A deposed object at the address is none that settles anything, here
+		// and below.
+		stillThere, err := state.Current(ours())
 		if err != nil {
 			return rep, err
 		}
@@ -1330,7 +1332,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		if err != nil {
 			return rep, err
 		}
-		after, _ := state.Addresses(ours())
+		after, _ := state.Current(ours())
 		// A creation that failed leaves its object marked in the state. If that
 		// state was pushed before the process died, the object is known.
 		tainted, err := state.Tainted(ours(), a)
@@ -1481,7 +1483,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if unread != nil {
 		return rep, fmt.Errorf("read the private state: %w", unread)
 	}
-	after, err := state.Addresses(private)
+	after, err := state.Current(private)
 	if err != nil {
 		return rep, err
 	}

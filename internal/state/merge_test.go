@@ -545,6 +545,30 @@ func TestWithout(t *testing.T) {
 	}
 }
 
+// The deposed objects of an address are other objects than the current one.
+func TestWithoutKeepsDeposedObjects(t *testing.T) {
+	const in = `{"version": 4, "serial": 1, "lineage": "l", "outputs": {}, "resources": [
+		{"mode": "managed", "type": "t", "name": "a", "provider": "provider[\"x/y/z\"]", "instances": [
+			{"index_key": 0, "attributes": {"id": "current"}}, {"index_key": 0, "deposed": "abcd1234", "attributes": {"id": "old"}},
+			{"index_key": 1, "attributes": {"id": "other"}}]}]}`
+	less, err := Without([]byte(in), "t.a[0]")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, exists, deposed, err := IDs(less, "t.a[0]", "id")
+	if err != nil || exists || current != "" || !slices.Equal(deposed, []string{"old"}) {
+		t.Errorf("%q, %t, %q, %v", current, exists, deposed, err)
+	}
+	for text, want := range map[string][]string{in: {"t.a[0]", "t.a[1]"}, string(less): {"t.a[1]"}} {
+		if got, err := Current([]byte(text)); err != nil || !slices.Equal(got, want) {
+			t.Errorf("current objects at %q, %v, want %q", got, err, want)
+		}
+	}
+	if all, err := Addresses(less); err != nil || !slices.Equal(all, []string{"t.a[0]", "t.a[1]"}) {
+		t.Errorf("all addresses: %q, %v", all, err)
+	}
+}
+
 func TestWithoutData(t *testing.T) {
 	theirs := st(9, "t.a=a0", "t.b=b9", "data.t.read=r9", "data.t.theirs=t9", "module.m.data.t.in=m9")
 	kept := st(6, "t.a=a1", "t.b=b0", "t.old=o0", "data.t.read=r1", "data.t.new=n1", "data.t.none=-")

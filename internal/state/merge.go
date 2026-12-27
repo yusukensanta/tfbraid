@@ -153,6 +153,36 @@ func Addresses(data []byte) ([]string, error) {
 	return out, nil
 }
 
+// Current returns the addresses at which a state has a current object. One that
+// has nothing but deposed ones is not among them.
+func Current(data []byte) ([]string, error) {
+	f, err := parse(data)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range f.Resources {
+		for _, i := range r.instances {
+			if deposed, err := i.deposed(); err != nil {
+				return nil, err
+			} else if !deposed {
+				out = append(out, i.address)
+			}
+		}
+	}
+	return out, nil
+}
+
+// deposed reports whether an instance is an object that waits for its deletion
+// beside the current one of its address.
+func (i instance) deposed() (bool, error) {
+	var fields struct{ Deposed string }
+	if err := json.Unmarshal(i.raw, &fields); err != nil {
+		return false, errtext.Errorf("decode state: instance of %s: %w", errtext.Name(i.address), err)
+	}
+	return fields.Deposed != "", nil
+}
+
 // A Provider is a provider configuration as a state names it: the source
 // address, such as registry.terraform.io/hashicorp/aws, the alias, and the
 // module that has the block. Key is the instance of an alias that has many
@@ -721,8 +751,9 @@ func WithoutData(data []byte) ([]byte, error) {
 	return json.MarshalIndent(fields, "", "  ")
 }
 
-// Without returns a state without the instance at an address. A resource that
-// has no other goes, too.
+// Without returns a state without the current object at an address. Deposed ones
+// have the same address and stay: they are other objects, and the state is all
+// that knows of them. A resource that has no other object goes, too.
 func Without(data []byte, address string) ([]byte, error) {
 	f, err := parse(data)
 	if err != nil || f.fields == nil {
@@ -732,9 +763,14 @@ func Without(data []byte, address string) ([]byte, error) {
 	for _, r := range f.Resources {
 		raws := []json.RawMessage{}
 		for _, i := range r.instances {
-			if i.address != address {
-				raws = append(raws, i.raw)
+			if i.address == address {
+				if deposed, err := i.deposed(); err != nil {
+					return nil, err
+				} else if !deposed {
+					continue
+				}
 			}
+			raws = append(raws, i.raw)
 		}
 		if len(raws) == 0 && len(r.instances) > 0 {
 			continue

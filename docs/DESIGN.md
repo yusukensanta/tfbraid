@@ -4736,6 +4736,9 @@ the new one as where the state had none.
   address has its end, and more ended than there are deposed objects, or more
   began for its ID than deposed objects have it. Otherwise what was read stays,
   as for an object that was not deleted.
+  Only the entry of the current object goes. The deposed ones stay in the state,
+  which is all that knows of them, and do not count as an object at the address
+  that could settle a creation.
 - An entry that the state got since the attempt is not the one of the deleted
   object, and stays.
 - The built-in provider is left out. `terraform_data` has no real object, so
