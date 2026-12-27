@@ -222,23 +222,31 @@ func TestIsolateCredentialsTryWhatInitRecorded(t *testing.T) {
 	}
 	needsNamespaces(t)
 	for name, tt := range map[string]struct {
-		edit  string // of the block
-		where []string
+		edit     string // of the block
+		selected string // a workspace
+		where    []string
+		object   string
 	}{
-		"another key than the block": {edit: "true"},
-		"a key that the block lacks": {edit: "sed -i '/^ *key /d' a.tf", where: []string{"-coordinator", "s3://shared/log"}},
+		"another key than the block":  {edit: "true", object: "shared/prod/real.tfstate"},
+		"a key that the block lacks":  {edit: "sed -i '/^ *key /d' a.tf", where: []string{"-coordinator", "s3://shared/log"}, object: "shared/prod/real.tfstate"},
+		"a workspace":                 {edit: "true", selected: "w", object: "shared/env:/w/prod/real.tfstate"},
+		"a workspace, with no prefix": {edit: `sed -i 's/^ *region .*/&\n    workspace_key_prefix = ""/' a.tf`, selected: "w", where: []string{"-coordinator", "s3://shared/log"}, object: "shared/w/prod/real.tfstate"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			plainEnvironment(t)
 			store := s3test.New(t)
 			may := false
 			store.May = func(who, _, object string) bool {
-				return who == "tfbraid" || may && object == "shared/prod/real.tfstate"
+				return who == "tfbraid" || may && object == tt.object
 			}
 			store.NewKeys("tfbraid").Set(t, "")
+			workspace := "true"
+			if tt.selected != "" {
+				workspace = "'" + bin + "' workspace new " + tt.selected + " >/dev/null"
+			}
 			repo := gitRepository(t, keysRoot+tt.edit+`
 git commit -q -a -m partial --allow-empty
-'`+bin+`' init -backend-config=key=prod/real.tfstate >/dev/null && '`+bin+`' apply -auto-approve >/dev/null
+'`+bin+`' init -backend-config=key=prod/real.tfstate >/dev/null && `+workspace+` && '`+bin+`' apply -auto-approve >/dev/null
 git checkout -q -b change
 sed -i 's/input = "0"/input = "1"/' a.tf
 git commit -q -a -m change`)
@@ -248,12 +256,26 @@ git commit -q -a -m change`)
 				code := run(context.Background(), append([]string{"plan", "-dir", repo, "-base", "main", "-engine", bin, "-isolate", "-isolate-credentials"}, tt.where...), &out, &errs)
 				return code, errs.String()
 			}
+			store.Take()
 			if code, log := plan(); code != exitOK || !strings.Contains(log, "to read the coordinator and the state. Whether") {
 				t.Errorf("refused: exit %d:\n%s", code, log)
+			}
+			asked := store.Take()
+			for _, who := range []string{"engine", "tfbraid"} { // tried, and read: one object
+				if !slices.ContainsFunc(asked, func(r s3test.Request) bool { return r.Who == who && r.Op == "GET" && r.Object == tt.object }) {
+					t.Errorf("%s did not ask for %s: %+v", who, tt.object, asked)
+				}
 			}
 			may = true
 			if code, log := plan(); code != exitError || !strings.Contains(log, "real.tfstate") {
 				t.Errorf("may read it: exit %d:\n%s", code, log)
+			}
+			// A name of the server that only the engines know.
+			may = false
+			t.Setenv("AWS_S3_ENDPOINT", store.URL)
+			os.Unsetenv("AWS_ENDPOINT_URL_S3") // the store has set it, and puts it back
+			if code, log := plan(); code != exitOK || !strings.Contains(log, "Not tried: the state (AWS_S3_ENDPOINT") {
+				t.Errorf("another server: exit %d:\n%s", code, log)
 			}
 		})
 	}

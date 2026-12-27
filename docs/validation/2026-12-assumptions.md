@@ -1485,12 +1485,14 @@ that file was changed on the base branch by hand, `land`, `reconcile`, and `appl
 and a `rollback` is planned.
 
 **Design against code.** About 80 statements that the two changes touch, by somebody who
-did not write them, mostly by reading. One was wrong in the code: with
-`init -backend-config` the credentials of the engine were tried at the state that the
-backend block names, and the log called the state refused where the engine could read
-the real one. The place that `init` recorded is tried now. Nine others were corrected in
-the documents. The two changes work together: where an earlier configuration is asked
-for a resource, its engine runs apart and has the credentials of the engine too.
+did not write them, mostly by reading. One was wrong in the code: with `init
+-backend-config` the credentials of the engine were tried at the state that the backend
+block names, and the log called the state refused where the engine could read the real
+one. The place that `init` recorded is tried now. A reader of that fix found the same
+with an empty `workspace_key_prefix` and with `AWS_S3_ENDPOINT`: the first is tried at
+the right place, the second is said not to be tried. Nine others were corrected in the
+documents. The two changes work together: where an earlier configuration is asked for a
+resource, its engine runs apart and has the credentials of the engine too.
 
 **What ran.** The suites with an engine in full on OpenTofu 1.13.11 and Terraform
 1.6.6, with both changes together. The last commit, on which state is tried, came after
