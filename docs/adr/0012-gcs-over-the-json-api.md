@@ -25,7 +25,7 @@ linux/amd64 with `-trimpath -ldflags '-s -w'`:
 | Client | Binary | Modules in it | Packages |
 |---|---|---|---|
 | none | 20.8 MB | 37 | 389 |
-| `net/http` and `golang.org/x/oauth2/google` v0.38.0 | 21.2 MB | 39 | 400 |
+| `net/http` and `golang.org/x/oauth2/google` v0.38.0 (chosen) | 21.2 MB | 39 | 400 |
 | `net/http` and `cloud.google.com/go/auth` v0.24.8 | 32.3 MB | 58 | 602 |
 | `cloud.google.com/go/storage` v1.72.0 | 52.7 MB | 79 | 867 |
 
@@ -43,7 +43,7 @@ one place would have two names.
 | Question | Answer | What tfbraid does |
 |---|---|---|
 | The condition | `ifGenerationMatch`: 0 only if there is no live object, a number only if that is the generation (from the API description that Google publishes with its Go modules). It fails with 412 (not read at the source [1]) | The generation is the version. It comes from the header `X-Goog-Generation` of the answer that has the content. A write without a condition has to say so: a version that is empty or 0 is an error, and nothing is sent |
-| More than one write a second of one object | 429 (not read at the source [2]) | The same write is sent again after 1, 2, 4, 8, 16, and 16 seconds, each shortened at random by up to half, and no more after a minute. This also meets the probe, which every opening to write sends twice. A 429 is never taken for a refused condition. Whether a refused write counts for the limit is not known |
+| More than one write a second of one object | 429 (not read at the source [2]) | The same write is sent again after 1, 2, 4, 8, 16, and 16 seconds, each shortened at random by up to half. No wait begins later than a minute after the first try, so one request takes 106 seconds at most. This also meets the probe, which every opening to write sends twice. A 429 is never taken for a refused condition. Whether a refused write counts for the limit is not known |
 | 408, 5xx, a failure of the network | may be sent again (not read at the source [3]) | The same. Nothing found says that such a write was not stored, so it counts as unknown, and the ID in the content tells |
 | 409 | may be sent again after a look at the object (not read at the source [4]) | The same: the condition goes with it |
 | Reading after a write, and listing | strongly consistent; an object that everybody may read can come from a cache (not read at the source [5]) | Objects are stored with `Cache-Control: no-store` |
@@ -59,8 +59,25 @@ of the backend of Terraform (`GOOGLE_CREDENTIALS`, `GOOGLE_BACKEND_CREDENTIALS`,
 `GOOGLE_OAUTH_ACCESS_TOKEN`) are not read. google-github-actions/auth writes its
 file into the checkout, so one there is taken. One that git tracks, or that is
 reached through a link that git tracks, is refused: a change could name a server
-of its own for the exchange of the token of the job. A token is fetched as long
-as the process runs, also after an interrupt.
+of its own for the exchange of the token of the job. The way to the file is
+gone step by step, as the system goes it, so `link/../file` is where the link
+leads. The same holds for the file of the login of gcloud below the home
+directory.
+
+The token is kept by tfbraid, not by the library, whose sources hold a lock and
+the context that they were made with while they fetch one. It is renewed five
+minutes before it ends, beside the requests, which go on with the old one. A
+request that needs a new one waits no longer than its own context. A failure to
+get one is tried again like any other, unless a server refused with a 4xx other
+than 408 and 429, or the file with the token of the job cannot be read: the
+library makes plain text of a cut connection, so what is not known counts as
+something that passes. Tokens are fetched as long as the process runs, also
+after an interrupt.
+
+**HTTP/1.1 only.** The HTTP/2 of Go keeps its one connection after a request on
+it has timed out. One that went silent would take every repetition for many
+minutes. With HTTP/1.1 the connection is closed, and before another try the idle
+ones are, too.
 
 **An emulator** is named by `STORAGE_EMULATOR_HOST`, as for the libraries of
 Google. It has to be on this machine, gets no credentials, and is named in the

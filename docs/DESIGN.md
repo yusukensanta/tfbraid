@@ -1447,7 +1447,9 @@ waits for what they hold, nor behind one that holds nothing and waits behind
 that one: neither can start before they have ended. Up to v0.2.7 they did, and both sides waited
 for each other until the ticket gave up.
 
-**Leases.** The holder renews a lease (default 5 minutes). Expiry in RESERVED
+**Leases.** The holder renews a lease (default 5 minutes). It does so each
+third of the lease, and a renewal is given up after another third, whichever
+the coordinator: one that gets no answer leaves the time for a second. Expiry in RESERVED
 releases the footprint: nothing has happened yet. Expiry in APPLYING or later
 never does, because cloud APIs do not check who still holds a lease and the
 lost process may still be running. Those become QUARANTINED and need
@@ -2928,12 +2930,16 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   the same rules; only the requests differ. The version is the generation, and
   creating is `ifGenerationMatch=0`. It takes about one write a second of one
   object and answers 429 to more: that, 409, 5xx, and a failure of the network
-  are sent again with the same condition, for at most a minute, which is well
-  below a lease. A bucket that does not exist is told from a missing object by a
-  listing. A registry under a retention policy or a hold is refused when a
+  are sent again with the same condition. The last try of a request begins after
+  76 seconds at the latest and ends after 106. That is for one request, with the
+  wait for a token, and a call of the coordinator can make several. What keeps
+  the lease meanwhile is its renewal, which has a deadline of its own (13.2). A
+  bucket that does not exist is told from a missing object by a listing. A
+  registry under a retention policy or a hold is refused when a
   command that writes opens it: it could take a reservation and then refuse what
   the apply has to record. Replacing an object takes the right to delete it.
-  The file with the credentials must not be one that git tracks. It was tried
+  The file with the credentials must not be one that git tracks, nor be reached
+  through a link that git tracks. It was tried
   with an emulator, and not with a real bucket.
 
 **Who asked, in the history.** A retry can be asked for by another actor, and

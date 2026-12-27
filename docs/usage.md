@@ -265,18 +265,22 @@ bucket:
   bucket. Bind it without the condition, or use a bucket for the coordinator alone.
 
 **The credentials** are the Application Default Credentials: the file that
-`GOOGLE_APPLICATION_CREDENTIALS` names, else those of gcloud, else those of the
-machine. In GitHub Actions, run
+`GOOGLE_APPLICATION_CREDENTIALS` names; else, if it is there, the file that
+`gcloud auth application-default login` writes,
+`$HOME/.config/gcloud/application_default_credentials.json`, and on Windows
+`%APPDATA%\gcloud\application_default_credentials.json` (`CLOUDSDK_CONFIG` is not
+read); else those of the machine from its metadata server. In GitHub Actions, run
 [google-github-actions/auth](https://github.com/google-github-actions/auth) with
 workload identity federation after the checkout and before tfbraid. It writes a
 file `gha-creds-….json` into the checkout; add `gha-creds-*.json` to `.gitignore`.
-tfbraid refuses a file that git tracks. The variables of the backend of Terraform,
+tfbraid refuses a file that git tracks, or that is reached through a link that git
+tracks. The variables of the backend of Terraform,
 such as `GOOGLE_CREDENTIALS` and `GOOGLE_BACKEND_CREDENTIALS`, are not read for the
 coordinator.
 
 **Limits.** Google Cloud Storage takes about one write a second of one object, and
 every reservation, apply, and landing changes the list of transactions of its
-state. tfbraid waits and tries again, for up to a minute. So a few applies at the
+state. tfbraid waits and tries again, for a minute or a little more. So a few applies at the
 same moment take some seconds longer; many in a row are too much for it. Give
 each state a coordinator of its own.
 
