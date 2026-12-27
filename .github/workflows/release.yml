@@ -102,13 +102,14 @@ jobs:
       - if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+        # Without a title, the page shows the message of the commit in its place.
         # The notes are written for a release that has some, in the repository
         # at the tag, and made from the pull requests otherwise.
         run: |
           if [ -f "docs/releases/$VERSION.md" ]; then
-            gh release create "$VERSION" dist/* --verify-tag --notes-file "docs/releases/$VERSION.md"
+            gh release create "$VERSION" dist/* --verify-tag --title "$VERSION" --notes-file "docs/releases/$VERSION.md"
           else
-            gh release create "$VERSION" dist/* --verify-tag --generate-notes
+            gh release create "$VERSION" dist/* --verify-tag --title "$VERSION" --generate-notes
           fi
 
   image:

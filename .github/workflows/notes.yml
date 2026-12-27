@@ -1,8 +1,8 @@
 name: notes
 
 # Puts docs/releases/vX.Y.Z.md of main on the page of that release, where the
-# notes were changed after the release was made. It changes the text of a
-# release that exists and nothing else: no tag, no file, no other release. It
+# notes were changed after the release was made, with the version as the title.
+# It changes the text and the title of a release that exists and nothing else: no tag, no file, no other release. It
 # starts only by hand. What it checks is in release/notes.sh.
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       publish:
-        description: "Replace the text. Without it, only the difference is shown"
+        description: "Replace the text and the title. Without it, only the difference is shown"
         type: boolean
         default: false
 
