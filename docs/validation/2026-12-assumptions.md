@@ -1441,6 +1441,65 @@ on amd64 and for the image; the notes are `docs/releases/v0.4.0.md`.
 Not checked: what the lines above leave out, and the list under "The checks
 before v0.4.0".
 
+## The checks before v0.4.1
+
+27 December 2026, on everything since v0.4.0: a later change of a resource whose
+provider moved without an apply (issue 162), and credentials of its own for the
+engine of an isolated plan (issue 166). Each was read twice by somebody who did
+not write it, before it was merged, and once more after what they found was fixed.
+
+**A provider that moved without an apply.** The first reading found two ways to lose
+an object without a word, and one false alarm:
+
+- A value outside of the resource block, such as a local that `count` reads, dropped
+  an instance, and nobody asked about it.
+- A landed change that had added another instance of a resource counted as a reading
+  of all of them. So the later change created the object again. The same rule let
+  `reconcile` take the entry of a live object out of the state in v0.4.0.
+- An empty value that reads back as null counted as drift of the resource that a
+  provider gets its settings from.
+
+All are closed, with tests. Of the tests of the reader, four cases still fail, and are
+meant to: an entry that is only deposed (two), a `removed` block with `destroy = false`,
+and a rollback that has nothing to create (13.1, 13.8).
+
+By hand, with the AWS provider 6.75.0, the state and the coordinator in S3 on moto, on
+OpenTofu 1.13.11 and Terraform 1.17.3: a role of another account is merged without an
+apply. The next change of the resources stops, and so does one that drops an instance
+by a value. A new instance goes on. An apply without the accepted losses stops, and with
+them it goes on; the old objects are still there then.
+
+**Credentials of its own.** Tested with a stand-in for S3 that knows who asks, and with
+MinIO and moto with real policies: both answer a read that is denied with 403 and
+`AccessDenied`. A provider that the plan starts looked for keys in its environment, in
+`/proc`, and in files. With `-isolate` alone it read the state, the registry, and the key
+of the digests; with credentials of its own it got 403 for all three. The place of a
+derived coordinator is the same as before over 400,000 made-up configurations.
+Closed after the reading: a secret key that begins with a slash was not looked for in
+other variables, and `AWS_PAGER` refused a plan.
+
+**The order in usage.md** (`init` on the base, `plan -base HEAD -head <commit> -isolate`),
+with S3 on moto, on the same two engines: a change of a module and a change that adds the
+AWS provider are planned, and a change of a file that the backend names is refused. After
+that file was changed on the base branch by hand, `land`, `reconcile`, and `apply` go on,
+and a `rollback` is planned.
+
+**Design against code.** About 80 statements that the two changes touch, by somebody who
+did not write them, mostly by reading. One was wrong in the code: with
+`init -backend-config` the credentials of the engine were tried at the state that the
+backend block names, and the log called the state refused where the engine could read
+the real one. The place that `init` recorded is tried now. Nine others were corrected in
+the documents. The two changes work together: where an earlier configuration is asked
+for a resource, its engine runs apart and has the credentials of the engine too.
+
+**What ran.** The suites with an engine in full on OpenTofu 1.13.11 and Terraform
+1.6.6, with both changes together. The last commit, on which state is tried, came after
+that: the packages it touches ran again. `verify.yml` runs on the commit that is tagged.
+
+Not checked: a real AWS account or IAM, the example of usage.md on GitHub, RustFS with
+credentials that are refused, `exec` of a kubeconfig against a cluster, and Windows and
+macOS beyond the unit tests.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform

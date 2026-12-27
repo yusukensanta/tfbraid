@@ -155,7 +155,7 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
 - [x] A change of the settings of a provider that comes only through a local, a
       variable, or a module argument, in a plan and in reconcile
       ([#152](https://github.com/yusukensanta/tfbraid/issues/152))
-- [ ] A later change of a resource whose provider moved without an apply
+- [x] A later change of a resource whose provider moved without an apply
       ([#162](https://github.com/yusukensanta/tfbraid/issues/162))
 - [x] Reading again gets the values that a plan gets
       ([#155](https://github.com/yusukensanta/tfbraid/issues/155))
@@ -197,7 +197,7 @@ Less to set up and less to wait for in CI.
 - [x] The engine of a plan apart from the job, `plan -isolate`, so that the code
       of a change cannot read what its job holds; for an apply it is not
       planned ([#115](https://github.com/yusukensanta/tfbraid/issues/115))
-- [ ] Other credentials for the engine of a plan than for tfbraid itself
+- [x] Other credentials for the engine of a plan than for tfbraid itself
       ([#166](https://github.com/yusukensanta/tfbraid/issues/166))
 - [x] No unencrypted state file when a push fails ([#44](https://github.com/yusukensanta/tfbraid/issues/44))
 - [x] Checkouts: submodules, export-ignore, inputs outside git ([#45](https://github.com/yusukensanta/tfbraid/issues/45))
