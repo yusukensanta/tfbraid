@@ -170,9 +170,17 @@ func TestBuiltinMatchesAWSSchema(t *testing.T) {
 				check(field, touch.Attributes[0], parentKinds)
 				continue
 			}
-			// Several values name one thing together, so each is one value.
+			// Several values name one thing together, so each is one value,
+			// but for one list, whose elements each name one with the others.
+			lists := 0
 			for _, path := range touch.Attributes {
-				check(field, path, scalarKinds)
+				check(field, path, slices.Concat(scalarKinds, parentKinds))
+				if kind, _ := schema.kindOf(typ, path); !slices.Contains(scalarKinds, kind) {
+					lists++
+				}
+			}
+			if lists > 1 {
+				t.Errorf("%s: %s: %d lists; every write would take the whole state", typ, field, lists)
 			}
 		}
 		for _, path := range rule.NaturalKey {
@@ -420,6 +428,7 @@ func TestBuiltinAWSDomains(t *testing.T) {
 		"aws_iam_role_policy_attachment":            {"aws_iam_role_policy_attachment: role policy_arn"},
 		"aws_iam_user_policy_attachment":            {"aws_iam_user_policy_attachment: user policy_arn"},
 		"aws_iam_group_policy_attachment":           {"aws_iam_group_policy_attachment: group policy_arn"},
+		"aws_iam_user_group_membership":             {"aws_iam_user_group_membership: user groups"},
 		"aws_route_table_association":               {"aws_route_table_association: subnet_id", "aws_route_table_association: gateway_id"},
 		"aws_network_acl_association":               {"aws_network_acl_association: subnet_id"},
 		"aws_lb_target_group_attachment":            {"aws_lb_target_group_attachment: target_group_arn target_id"},

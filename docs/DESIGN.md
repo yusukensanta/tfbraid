@@ -2288,7 +2288,7 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `type` | The resource type. There is one rule per type |
 | `same_as` | Another type whose objects the objects of this type are: `aws_alb` is `aws_lb` under an older name. The keys of such an object are made under the type that the field names (13.5) |
 | `arn_name` | Where the ARN of an object of the type has the name that others can refer to it by, as in `"arn:*:ecs:*:*:cluster/{name}"`. A value that names such an object is then claimed under the name as well, whichever form it has ("One object, two forms", below) |
-| `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2) |
+| `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. One of them can hold a list: each element then names a domain with the others. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2) |
 | `natural_key` | The attributes that name an object before it exists. Two creates with equal values for all of them collide |
 | `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
 | `one_way` | Attributes whose update cannot be undone. An update that changes one of them, or may change one, is irreversible |
@@ -2533,7 +2533,7 @@ command.
 |---|---|---|---|
 | the object itself | the attributes `id` and `arn`, one key each | the value, under the type of the resource | `w` |
 | a parent: an entry of `touches` with `attribute` | the value at the path; for a list or set, each element | the value, under the type `as` | of the entry |
-| a domain: an entry of `touches` with `attributes` | the values at the paths | `name=value` for each path, joined by commas in the order of the rule, under the type `as` | of the entry |
+| a domain: an entry of `touches` with `attributes` | the values at the paths; if one of them is a list or set, each element of it with the others | `name=value` for each path, joined by commas in the order of the rule, under the type `as` | of the entry |
 | the natural key | the values at the paths of `natural_key` | the same form, under the type of the resource | `w` |
 
 Where a value names an object of a type with an `arn_name`, more keys of the
@@ -2559,7 +2559,8 @@ state.
 - A value that is null or empty names nothing and is no reason to take the
   whole state: a parent that is not set does not exist for this resource. A
   domain or natural key with such a part does not apply to the object, and
-  there is no key, whatever its other parts are. Null and empty count alike,
+  there is no key, whatever its other parts are. An empty list is such a part.
+  Null and empty count alike,
   because what one plan has as null another has as an empty string. Numbers
   and booleans are written as text, a number without an exponent.
 - In the `name=value` form the characters `%`, `,`, `=`, `/`, and control
@@ -2647,7 +2648,8 @@ There is one note for a rule and attribute, however many resources of the
 type the change writes. "Does not fit" is: the object has no attribute of
 that name, the path goes on where the object has a value or ends where it
 has an object, and a value that is neither one value nor a list of values,
-or not one value where several attributes name a domain together. A plan
+a second list where several attributes name a domain together, and a list in a
+natural key, which names one object. A plan
 that is exclusive for a reason of its own, such as a moved resource, is not
 looked at for this, and gets the note once that reason is gone.
 

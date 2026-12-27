@@ -306,7 +306,7 @@ func (k *keys) fail(attribute, why string) {
 	if k.exclusive == "" {
 		k.exclusive = fmt.Sprintf("%s: %s %s", k.change.Address, attribute, why)
 	}
-	if why == whyAbsent || why == whyShape || why == whyNotOne {
+	if why == whyAbsent || why == whyShape || why == whyNotOne || why == whyLists {
 		// The rule and the object disagree, which no other plan of the
 		// same resource would mend: worth telling apart from a value that
 		// this one plan does not show.
@@ -322,6 +322,7 @@ const (
 	whyShape     = "is named by the policy and is neither a value nor a list of values"
 	whyForm      = "is neither a name nor an ARN that the policy can read (arn_name), so the plan does not tell which real object it names"
 	whyNotOne    = "is named by the policy with other attributes and is not a single value"
+	whyLists     = "is a second list among the attributes that the policy names together"
 )
 
 // own claims the object itself by one of its identity attributes. A type
@@ -361,29 +362,19 @@ func (k *keys) parent(s side, rule Rule, t Touch) {
 	if !isList {
 		values = []any{v.value}
 	}
-	unknown := false
-	for i, value := range values {
-		if isList && anyTrue(child(v.unknown, strconv.Itoa(i))) {
-			unknown = true // the others still name their objects
-			continue
-		}
-		if value == nil {
-			continue
-		}
-		id, ok := text(value)
-		if !ok {
-			k.fail(attribute, whyShape)
-			return
-		}
-		if id != "" {
-			if pattern, ok := k.policy.arnName(t.As); !ok {
-				if pattern, ok = k.policy.refersTo(rule, attribute); ok {
-					k.place(t.Attributes, t.As, t.Mode, []string{id}, []*arnPattern{&pattern}, func(parts []string) string { return parts[0] }, attribute+" of "+k.change.Address)
-					continue
-				}
+	ids, unknown, ok := texts(values, v.unknown) // a single value has no marks: it is known
+	if !ok {
+		k.fail(attribute, whyShape)
+		return
+	}
+	for _, id := range ids { // beside an unknown one, the others still name their objects
+		if pattern, ok := k.policy.arnName(t.As); !ok {
+			if pattern, ok = k.policy.refersTo(rule, attribute); ok {
+				k.place(t.Attributes, t.As, t.Mode, []string{id}, []*arnPattern{&pattern}, func(parts []string) string { return parts[0] }, attribute+" of "+k.change.Address)
+				continue
 			}
-			k.object(t.As, attribute, id, t.Mode)
 		}
+		k.object(t.As, attribute, id, t.Mode)
 	}
 	if unknown {
 		k.unknown(attribute)
@@ -404,6 +395,10 @@ func (k *keys) unknown(attribute string) {
 // and empty count alike, because what one plan has as null another has as an
 // empty string.
 //
+// One of the attributes can hold a list or a set, such as the groups that a
+// user is added to: each element is then a domain with the others. The natural
+// key has one value for each attribute, since it names one object.
+//
 // natural says that the attributes are the natural key. Then a part that is
 // unknown because the configuration does not set it is a name that the
 // provider makes up (as with name_prefix): it is new, nobody else can ask for
@@ -423,6 +418,7 @@ func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode f
 		return
 	}
 	parts := make([]string, len(attributes))
+	list, elements, unknownElement := -1, []string(nil), false
 	patterns := make([]*arnPattern, len(attributes))
 	for i, attribute := range attributes {
 		if pattern, ok := k.policy.refersTo(rule, attribute); ok {
@@ -432,6 +428,22 @@ func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode f
 		case isNull:
 			return
 		case isKnown:
+			if values, isList := found[i].value.([]any); isList && !natural {
+				if list >= 0 {
+					k.fail(attribute, whyLists)
+					return
+				}
+				list = i
+				var ok bool
+				if elements, unknownElement, ok = texts(values, found[i].unknown); !ok {
+					k.fail(attribute, whyNotOne)
+					return
+				}
+				if len(elements) == 0 && !unknownElement {
+					return
+				}
+				continue
+			}
 			value, ok := text(found[i].value)
 			if !ok {
 				k.fail(attribute, whyNotOne)
@@ -459,7 +471,17 @@ func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode f
 			unknown = true
 		}
 	}
-	if !unknown {
+	if unknown {
+		return
+	}
+	if unknownElement {
+		k.unknown(attributes[list]) // the others still name their domains
+	}
+	if list < 0 {
+		list, elements = 0, parts[:1]
+	}
+	for _, element := range slices.Clone(elements) {
+		parts[list] = element
 		k.place(attributes, typ, mode, parts, patterns, func(parts []string) string {
 			var b strings.Builder
 			for i, part := range parts {
@@ -471,6 +493,29 @@ func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode f
 			return b.String()
 		}, reason)
 	}
+}
+
+// texts returns the elements of a list as they stand in a key, without those
+// that are null or empty, and whether one is not known. ok is false if one is
+// no single value.
+func texts(values []any, marks any) (out []string, unknown, ok bool) {
+	for i, value := range values {
+		if anyTrue(child(marks, strconv.Itoa(i))) {
+			unknown = true
+			continue
+		}
+		if value == nil {
+			continue
+		}
+		s, ok := text(value)
+		if !ok {
+			return nil, false, false
+		}
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out, unknown, true
 }
 
 // maxTails is how many values with a part behind the name one entry of a rule

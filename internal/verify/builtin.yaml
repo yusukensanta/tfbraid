@@ -180,11 +180,14 @@ rules:
     touches:
       - { attribute: group, as: aws_iam_group, mode: w }
       - { attribute: users, as: aws_iam_user, mode: c }
-  # Adds the user to the listed groups and leaves other memberships alone.
+  # Adds the user to the listed groups and leaves other memberships alone. Adding
+  # a user twice succeeds, and one end takes the user out for both: user and
+  # group are a domain, one for each group of the list.
   - type: aws_iam_user_group_membership
     touches:
       - { attribute: user, as: aws_iam_user, mode: c }
       - { attribute: groups, as: aws_iam_group, mode: c }
+      - { attributes: [user, groups], as: aws_iam_user_group_membership, mode: w }
   # What belongs to one user. A user cannot be deleted while it has them.
   - type: aws_iam_access_key
     touches:

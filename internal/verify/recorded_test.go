@@ -144,6 +144,8 @@ func TestKeysOfV033(t *testing.T) {
 		"aws_alb", "aws_alb_listener", "aws_alb_listener_rule", "aws_alb_target_group", "aws_docdb_cluster", "aws_elasticsearch_domain",
 		"aws_kms_external_key", "aws_kms_replica_external_key", "aws_kms_replica_key", "aws_neptune_cluster", "aws_rds_cluster_instance",
 		"aws_s3_directory_bucket",
+		// The user with each of the groups.
+		"aws_iam_user_group_membership",
 	}
 	slices.Sort(want)
 	var got []string

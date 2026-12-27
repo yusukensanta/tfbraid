@@ -523,8 +523,8 @@ func TestKeysWithARuleThatDoesNotFit(t *testing.T) {
 			"aws_instance.i: net.0.subnet_id is named by the policy",
 		},
 		{
-			"a list as a part of a domain",
-			Change{Address: "aws_record.r", Type: "aws_record", Provider: awsProvider, After: object{"zone_id": "Z1", "name": []any{"a"}, "kind": "A"}},
+			"a list of lists as a part of a domain",
+			Change{Address: "aws_record.r", Type: "aws_record", Provider: awsProvider, After: object{"zone_id": "Z1", "name": []any{[]any{"a"}}, "kind": "A"}},
 			"aws_record.r: name is named by the policy with other attributes",
 		},
 		{
@@ -963,5 +963,87 @@ rules:
 	}
 	if !slices.Equal(got, []string{"c real:google-beta/google_x/*", "c real:google/google_x/*"}) {
 		t.Errorf("%q", got)
+	}
+}
+
+// A domain of one value and each element of a list: two transactions that add
+// one user to one group meet, whatever else each of them lists.
+func TestKeysOfAListInADomain(t *testing.T) {
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: aws_member
+    touches:
+      - { attributes: [user, groups], as: aws_membership, mode: w }
+  - type: aws_two_lists
+    touches:
+      - { attributes: [users, groups], as: aws_membership, mode: w }
+  - type: aws_named_by_list
+    natural_key: [user, groups]
+`)
+	member := func(typ string, after, unknown object) Change {
+		return Change{Address: typ + ".m", Type: typ, Provider: awsProvider, After: after, AfterUnknown: unknown}
+	}
+	keys := func(c Change) string {
+		t.Helper()
+		var out []string
+		for _, claim := range mustClaims(t, policy, c) {
+			out = append(out, string(claim.Mode)+" "+strings.TrimPrefix(string(claim.Key), "real:aws/aws_membership/"))
+		}
+		return strings.Join(out, "; ")
+	}
+	own, notOwn := func(string) bool { return true }, func(string) bool { return false }
+	for _, tt := range []struct {
+		name           string
+		after, unknown object
+		own            func(string) bool
+		want           string
+	}{
+		{"each element", object{"user": "u", "groups": []any{"a", "b,c"}}, nil, nil, "w user=u,groups=a; w user=u,groups=b%2Cc"},
+		{"null and empty elements", object{"user": "u", "groups": []any{nil, "", "a"}}, nil, nil, "w user=u,groups=a"},
+		{"an empty list", object{"user": "u", "groups": []any{}}, nil, nil, ""},
+		{"no list", object{"user": "u", "groups": nil}, nil, nil, ""},
+		{"no user", object{"user": nil, "groups": []any{"a"}}, nil, nil, ""},
+		{"one value where a list can be", object{"user": "u", "groups": "a"}, nil, nil, "w user=u,groups=a"},
+		{"a group that the plan creates", object{"user": "u", "groups": []any{"a", nil}}, object{"groups": []any{false, true}}, own, "w user=u,groups=a"},
+		{"a user that the plan creates", object{"groups": []any{"a"}}, object{"user": true}, own, ""},
+	} {
+		c := member("aws_member", tt.after, tt.unknown)
+		c.OwnCreate = tt.own
+		if got := keys(c); got != tt.want {
+			t.Errorf("%s: %s, want %s", tt.name, got, tt.want)
+		}
+	}
+	if !meet(t, policy, member("aws_member", object{"user": "u", "groups": []any{"a", "b"}}, nil), member("aws_member", object{"user": "u", "groups": []any{"c", "b"}}, nil)) {
+		t.Error("two memberships of one user in one group do not meet")
+	}
+	if meet(t, policy, member("aws_member", object{"user": "u", "groups": []any{"a"}}, nil), member("aws_member", object{"user": "u", "groups": []any{"b"}}, nil)) {
+		t.Error("memberships in two groups wait for each other")
+	}
+	// What cannot be told is no smaller claim.
+	for _, tt := range []struct {
+		name, want string
+		c          Change
+		unfit      []string
+	}{
+		{"an element that is not known", "groups is not known", member("aws_member", object{"user": "u", "groups": []any{"a", nil}}, object{"groups": []any{false, true}}), nil},
+		{"a list that is not known", "groups is not known", member("aws_member", object{"user": "u"}, object{"groups": true}), nil},
+		{"an element that is no value", "groups " + whyNotOne, member("aws_member", object{"user": "u", "groups": []any{object{"x": "y"}}}, nil), []string{"groups"}},
+		{"two lists", "groups " + whyLists, member("aws_two_lists", object{"users": []any{"u"}, "groups": []any{"a"}}, nil), []string{"groups"}},
+		{"a list in a natural key", "groups " + whyNotOne, member("aws_named_by_list", object{"user": "u", "groups": []any{"a"}}, nil), []string{"groups"}},
+	} {
+		tt.c.OwnCreate = notOwn
+		claims, why := policy.Keys(tt.c)
+		if claims != nil || !strings.HasPrefix(why, tt.c.Address+": "+tt.want) {
+			t.Errorf("%s: %d claims, %q, want %q", tt.name, len(claims), why, tt.want)
+		}
+		if got := policy.Unfit(tt.c); !slices.Equal(got, tt.unfit) {
+			t.Errorf("%s: unfit %q, want %q", tt.name, got, tt.unfit)
+		}
+	}
+	secret := member("aws_member", object{"user": "u", "groups": []any{"hidden"}}, nil)
+	secret.AfterSensitive = object{"groups": []any{true}}
+	if claims, why := policy.Keys(secret); claims != nil || !strings.Contains(why, whySensitive) || strings.Contains(why, "hidden") {
+		t.Errorf("a sensitive element: %d claims, %q", len(claims), why)
 	}
 }

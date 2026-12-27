@@ -106,7 +106,9 @@ Attachments and inline policies run together on one role, user, or group, and
 a change of the role itself waits for them. `role`, `user`, and `group` hold
 names, and the name is the `id` of the parent. Attaching a policy twice
 succeeds at AWS, so the pair of role and policy is a domain. A policy cannot be
-deleted while it is attached, so an attachment claims it in mode `c`.
+deleted while it is attached, so an attachment claims it in mode `c`. Adding a
+user to a group twice succeeds as well, so the user with each of the groups is a
+domain.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
@@ -124,7 +126,7 @@ deleted while it is attached, so an attachment claims it in mode `c`.
 | `aws_iam_group_policy_attachments_exclusive` | `aws_iam_group` w by `group_name`; `aws_iam_policy` c by `policy_arns` |  |  |
 | `aws_iam_policy_attachment` | `aws_iam_policy` w by `policy_arn`; `aws_iam_role` c by `roles`; `aws_iam_user` c by `users`; `aws_iam_group` c by `groups` |  |  |
 | `aws_iam_group_membership` | `aws_iam_group` w by `group`; `aws_iam_user` c by `users` |  |  |
-| `aws_iam_user_group_membership` | `aws_iam_user` c by `user`; `aws_iam_group` c by `groups` |  |  |
+| `aws_iam_user_group_membership` | `aws_iam_user` c by `user`; `aws_iam_group` c by `groups`; `aws_iam_user_group_membership` w by `user`, `groups` |  |  |
 | `aws_iam_access_key` | `aws_iam_user` c by `user` |  |  |
 | `aws_iam_user_login_profile` | `aws_iam_user` c by `user` | `user` |  |
 | `aws_iam_user_ssh_key` | `aws_iam_user` c by `username` |  |  |
@@ -789,9 +791,6 @@ a place where tfbraid blocks more than is needed, or keeps the default.
 - **Copies of a snapshot.** `aws_rds_cluster_snapshot_copy` and
   `aws_db_snapshot_copy` name the copy that they make by another attribute, and
   have no rule. A copy does not meet a snapshot of its name.
-- **Group memberships as pairs.** `aws_iam_user_group_membership` adds a user
-  to several groups; the format has no domain of one value and each element of
-  a list.
 - **Data that depends on the configuration.** `aws_instance` is not marked as
   holding data, though its disks may. `aws_elasticache_cluster` is marked,
   though Memcached holds nothing that lasts. A rule cannot ask for the value of
