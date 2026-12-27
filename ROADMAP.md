@@ -207,6 +207,7 @@ Less to set up and less to wait for in CI.
 - [x] GCS coordinator, tried with emulators only ([#35](https://github.com/yusukensanta/tfbraid/issues/35))
 - [x] Azure Blob coordinator, tried with an emulator only ([#37](https://github.com/yusukensanta/tfbraid/issues/37))
 - [ ] What the check of the whole repository found and what can wait ([#217](https://github.com/yusukensanta/tfbraid/issues/217))
+- [ ] Settings of AWS that the change brings refused without `-isolate` as well ([#232](https://github.com/yusukensanta/tfbraid/issues/232))
 - [ ] The same options in every command: `land -actor`, `export -json`, both forms of `base` ([#220](https://github.com/yusukensanta/tfbraid/issues/220))
 - [ ] `recover`, then `rollback`, from the action ([#221](https://github.com/yusukensanta/tfbraid/issues/221))
 - [ ] A warning for an input that a command of the action does not use ([#222](https://github.com/yusukensanta/tfbraid/issues/222))

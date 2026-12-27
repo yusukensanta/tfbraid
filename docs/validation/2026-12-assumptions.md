@@ -1598,6 +1598,24 @@ Storage and Azure Blob Storage were tried with emulators alone. The readers of t
 not read the SQLite coordinator, the registry, and most of the packages for the engine and
 for the keys of objects, which had readers when they were written.
 
+## The release v0.5.0
+
+27 December 2026, the tag `v0.5.0` on commit 185f220, made by the workflow
+`tag`. Before it, `verify.yml` passed on that commit in all 20 jobs (run
+52146258142). The release run (52149619077) tested the commit once more, in every
+job, and published. It is the first release that was made with its version as the
+title; the workflow `notes` gave the ones before it theirs on the same day.
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.5.0` print `tfbraid v0.5.0`; the image tags `0.5.0`, `0.5`,
+and `latest` name one image, and `0.4.1` names the one it did; GitHub has an
+attestation for the archive for Linux on amd64 and for the image; the page has the
+text of docs/releases/v0.5.0.md.
+
+Not checked: what the lines above leave out, and what "The checks before v0.5.0"
+names as not checked.
+
 ## The example workflows on GitHub
 
 27 December 2026. The examples of docs/usage.md were written before v0.2.5 and not run
