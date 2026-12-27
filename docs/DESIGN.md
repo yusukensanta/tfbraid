@@ -6262,7 +6262,8 @@ credentials of Google (`init` with all six). Such a file can be in the repositor
 while the backend block stays the same. So:
 - A file of the repository that an argument of the backend names belongs to the
   backend configuration, with and without `-isolate` (13.7). A change that alters it is
-  refused before the state is read.
+  refused before the state is read. v0.4.0, the first version with `-isolate`, did not
+  see that.
 - With `-isolate` it is an error if such a file, or one in the repository that a
   variable of the environment names, names a program itself, since what that starts
   can be of the change: settings of AWS and of Google, a kubeconfig, and the

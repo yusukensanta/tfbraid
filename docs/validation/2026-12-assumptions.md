@@ -1502,6 +1502,31 @@ Not checked: a real AWS account or IAM, the example of usage.md on GitHub, RustF
 credentials that are refused, `exec` of a kubeconfig against a cluster, and Windows and
 macOS beyond the unit tests.
 
+## The release v0.4.1
+
+27 December 2026, the tag `v0.4.1` on commit 8c1d826, made by the workflow
+`tag`. Before it, `verify.yml` passed on that commit in all 16 jobs (run
+52075710348). A run on the commit before (52074250629) was stopped, because a reader had
+found a mistake in the last change by then. The release run (52078681860) tested the
+commit once more, in every job, and published.
+
+**What the notes did not say at first.** With `plan -isolate` in v0.4.0, a change could
+have a program of its own started by `state pull`, outside of the isolation, through a
+file of the repository that the backend names. It was found while issue 166 was built,
+and was tried with six engines: Terraform 1.6.6, 1.15.9, and 1.17.3, OpenTofu 1.6.3,
+1.11.14, and 1.13.11. A reader who did not write the fix looked for ways past it, twice,
+and found none but the limits that 13.10 names. The details went onto the
+page of the release once it was out.
+
+Checked from outside, as for the releases before: the six archives pass
+`sha256sum -c checksums.txt`; the binary for Linux on amd64 and the one from
+`go install …@v0.4.1` print `tfbraid v0.4.1`; the image tags `0.4.1`, `0.4`,
+and `latest` name one image; GitHub has an attestation for the archive for Linux
+on amd64 and for the image.
+
+Not checked: what the lines above leave out, and the list under "The checks
+before v0.4.1".
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
