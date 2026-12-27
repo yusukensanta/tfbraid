@@ -39,7 +39,7 @@ jobs:
       digest: ${{ steps.approval.outputs.digest }}
     steps:
       - id: approval
-        uses: yusukensanta/tfbraid@411e7b64e0d106877191b044841a4bbd49cf59fb # ADR 0011
+        uses: yusukensanta/tfbraid@2796fa4e58892bf7a54a68e1f779a71dcf6cd81f # ADR 0011
         with:
           command: approval
           base: main
@@ -67,7 +67,7 @@ jobs:
       # First, before anything of the pull request is here: the same again, and
       # with the same answer. If it refuses, no later step runs.
       - id: approval
-        uses: yusukensanta/tfbraid@411e7b64e0d106877191b044841a4bbd49cf59fb # ADR 0011
+        uses: yusukensanta/tfbraid@2796fa4e58892bf7a54a68e1f779a71dcf6cd81f # ADR 0011
         with:
           command: approval
           base: main
@@ -179,7 +179,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - id: strict
         continue-on-error: true # a refusal is an answer here
-        uses: yusukensanta/tfbraid@411e7b64e0d106877191b044841a4bbd49cf59fb # ADR 0011
+        uses: yusukensanta/tfbraid@2796fa4e58892bf7a54a68e1f779a71dcf6cd81f # ADR 0011
         with:
           command: approval
           base: main
