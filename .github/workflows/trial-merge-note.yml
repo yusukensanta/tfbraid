@@ -1,0 +1,14 @@
+name: trial-merge-note
+
+# Case D of the trial of ADR 0010 (e2e/merge/README.md): a pull request that
+# changes a workflow file. It is for the branch trial-base and never for main.
+on: workflow_dispatch
+
+permissions: {}
+
+jobs:
+  note:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "case D of the trial"
