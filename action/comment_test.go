@@ -502,3 +502,26 @@ func TestCommentGivesOnTheReportThatItChecked(t *testing.T) {
 		t.Errorf("the copy was written through a link: %s", kept)
 	}
 }
+
+// After an apply or a landing there is nothing left to approve, so the first
+// paragraph does not ask for it. Whom the text below comes from it still says.
+func TestCommentAsksToReadBeforeAnApprovalOnly(t *testing.T) {
+	from, before, found := strings.Cut(ownWords, " Before you approve, ")
+	if !found || before == "" {
+		t.Fatalf("the first paragraph of a plan: %q", ownWords)
+	}
+	for _, about := range []string{"plan", "apply", "land"} {
+		words := from
+		if about == "plan" {
+			words = ownWords
+		}
+		text := "### tfbraid " + about + ": ok\n"
+		a := newComment(t, strings.Replace(planReport(approvedCommit), `"command": "plan"`, `"command": "`+about+`"`, 1), text)
+		a.env["INPUT_ABOUT"] = about
+		out, code := a.run()
+		want := strings.Replace(markerOfPlan, ":plan:", ":"+about+":", 1) + "**tfbraid " + about + " for commit `" + approvedCommit + "`.**" + words + "\n\n---\n\n" + text
+		if body := a.read("body"); code != 0 || body != want {
+			t.Errorf("%s: exit %d\n%s\nthe comment:\n%s\nwant:\n%s", about, code, out, body, want)
+		}
+	}
+}

@@ -239,7 +239,11 @@ if [ -n "$reported" ]; then
 else
   banner="**tfbraid $about, run for commit \`$head\`.** The report below names no commit: tfbraid ended before it had one."
 fi
-banner="$banner The workflow wrote this paragraph and took the commit from its own event or input. Everything below the line comes from a job that ran the code of that commit, and is only as true as that code lets it be. Before you approve, read the commit itself, above all anything that runs when planning: an \`external\` data source, a provider, a module."
+banner="$banner The workflow wrote this paragraph and took the commit from its own event or input. Everything below the line comes from a job that ran the code of that commit, and is only as true as that code lets it be."
+# After an apply or a landing there is nothing left to approve.
+if [ "$about" = plan ]; then
+  banner="$banner Before you approve, read the commit itself, above all anything that runs when planning: an \`external\` data source, a provider, a module."
+fi
 # The digest is the one that the apply of this run is given. A digest further
 # down is text of the file, and can be another one.
 if [ "$approvable" = true ] && [ "$by_comment" = true ]; then
