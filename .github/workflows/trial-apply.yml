@@ -1,0 +1,157 @@
+name: trial-apply
+
+# The trial of an apply that a person starts by hand: e2e/land/README.md says
+# what is tried and how. This is the example "Apply by hand" of docs/usage.md.
+# What differs, and why:
+# - It has no id-token and no credentials. The coordinator is the file that the
+#   plan job of trial-approval-plan uploaded, which the job trial-log hands on:
+#   so the job that applies needs no right that the example does not give it.
+#   Only a trial that has nothing to lose may take that file.
+# - The environment is approval-trial: one reviewer, and main as the only branch.
+#
+# What it can do: read this repository, which is public; run the code of the
+# commit that was approved, on a runner of GitHub that is thrown away; and write
+# a comment on the pull request, in a job that runs none of that code. The state
+# is a file of the runner and ends with it, so every run starts from nothing and
+# changes nothing that lasts. What stays are the artifacts, for 7 and 30 days.
+#
+# What it cannot do: push, merge, or approve; take a cloud role, or read a secret
+# of the repository. Whoever may write to the repository can start it. The job
+# apply waits for the reviewer, and the environment has nothing else to give.
+run-name: apply pull request ${{ inputs.pr }} at ${{ inputs.commit }} with ${{ inputs.digest }}
+on:
+  workflow_dispatch:
+    inputs:
+      pr: { description: Number of the pull request, required: true }
+      commit: { description: "Commit that was planned and approved, all 40 digits", required: true }
+      digest: { description: "Plan digest that was approved, sha256: and 64 digits", required: true }
+permissions: {}
+# Two applies of one pull request must not overlap. Different pull requests may.
+concurrency: trial-apply-${{ inputs.pr }}
+jobs:
+  # What the reviewer reads before the approval. No environment, no
+  # credentials, and no code of the pull request.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.pr }}
+          COMMIT: ${{ inputs.commit }}
+          DIGEST: ${{ inputs.digest }}
+          BASE: main
+        run: |
+          refuse() { echo "::error::$1"; exit 1; }
+          [[ $NUMBER =~ ^[1-9][0-9]*$ ]] || refuse "pr is not the number of a pull request"
+          [[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || refuse "commit is not the full ID of a commit"
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || refuse "digest is not the digest of a plan"
+          now=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" \
+            --jq '"\(.state) \(.head.repo.id) \(.head.sha) \(.base.ref)"') || refuse "the pull request cannot be read"
+          [ "$now" = "open $GITHUB_REPOSITORY_ID $COMMIT $BASE" ] ||
+            refuse "the commit is not the last one of an open pull request of this repository for $BASE"
+          {
+            echo "### To be applied, if you approve"
+            echo
+            echo "- Pull request: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$NUMBER, for \`$BASE\`"
+            echo "- Commit: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$COMMIT"
+            echo "- Plan digest: \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+  # Of the trial alone: the file of the coordinator, from the last plan of the
+  # commit that was checked.
+  trial-log:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/trial-approval-plan.yml/runs?event=pull_request&head_sha=$COMMIT" --jq '.workflow_runs | max_by(.run_started_at).id')
+          [[ $run =~ ^[0-9]+$ ]]
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trial-log
+          run-id: ${{ steps.plan.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/trial-log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-log
+          retention-days: 7
+          if-no-files-found: error
+          path: ${{ runner.temp }}/trial-log/trial-log.db
+
+  apply:
+    needs: [check, trial-log]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Required reviewers, and the default branch as the only one that may
+    # deploy.
+    environment: approval-trial
+    permissions:
+      contents: read
+    env:
+      TFBRAID_ALLOW_LOCAL_COORDINATOR: "1"
+    steps:
+      # The full ID of a commit, as the first job checked: a name that can move
+      # is no approval. tfbraid refuses one as well, later.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, ref: "${{ inputs.commit }}" }
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: ~1.13.0 }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trial-log
+          path: ${{ runner.temp }}/trial-log
+      - run: tofu init -input=false
+        working-directory: e2e/approval
+      - id: apply
+        uses: yusukensanta/tfbraid@8c1d826e8246537938f48ab36b1edb445969e03b # v0.4.1
+        with:
+          command: apply
+          working-directory: e2e/approval
+          coordinator: sqlite:${{ runner.temp }}/trial-log/trial-log.db
+          base: origin/main
+          pr: ${{ github.repository }}#${{ inputs.pr }}
+          head: ${{ inputs.commit }}
+          digest: ${{ inputs.digest }}
+          wait: 15m
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-apply
+          retention-days: 30
+          path: |
+            ${{ steps.apply.outputs.report }}
+            ${{ steps.apply.outputs.comment-file }}
+  comment:
+    needs: apply
+    if: ${{ !cancelled() && needs.apply.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      # No checkout: this job runs nothing of the pull request.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfbraid-apply
+          path: ${{ runner.temp }}/tfbraid-apply
+      - uses: yusukensanta/tfbraid@8c1d826e8246537938f48ab36b1edb445969e03b # v0.4.1
+        with:
+          command: comment
+          working-directory: e2e/approval
+          about: apply
+          report-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-report.json
+          comment-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-comment.md
+          head: ${{ inputs.commit }}
+          pr: ${{ github.repository }}#${{ inputs.pr }}
+          github-token: ${{ github.token }}

@@ -6647,7 +6647,7 @@ kills PID 1, and the kernel everything else in the namespace.
 
 *The GitHub Action* has inputs for it, for `plan` alone (13.11). It adds nothing to
 what is above and takes nothing away: where the machine does not allow it the step
-fails, and the setting that Ubuntu 24.04 needs stays a step of the workflow, because
+fails, and the setting that Ubuntu 24.04 and later need stays a step of the workflow, because
 it opens something for every program of the machine. The action names that setting
 in its error and never changes it.
 

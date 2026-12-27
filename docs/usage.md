@@ -4623,6 +4623,12 @@ pull request from a fork is refused by the job `check`: after reading its
 commit, someone who may write pushes that to a branch of the repository and
 opens a pull request of it.
 
+**Start one run for a pull request, and wait for its end.** The runs of one pull request
+are a `concurrency` group. By GitHub's documentation, one run of a group goes on, one
+more waits, and when a third comes GitHub cancels the one that waits. A run that waits
+for its approval has begun and counts as the one that goes on. So of three that were
+started, the second is gone, though nobody rejected it. This was read and not tried.
+
 What is said above about `concurrency` and about the merge goes for this apply, too.
 
 ### Land

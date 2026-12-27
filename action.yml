@@ -106,8 +106,8 @@ inputs:
     description: >-
       For plan, "true" runs the engine, and the code of the change that it starts, apart from the
       processes, files, and variables of the job. Linux only. Where the machine does not allow
-      it, the step fails and nothing is planned. On Ubuntu 24.04 a step of the workflow has to
-      allow it first (docs/usage.md, "Running the engine apart"): the action changes no setting
+      it, the step fails and nothing is planned. On Ubuntu 24.04 and later a step of the
+      workflow has to allow it first (docs/usage.md, "Running the engine apart"): the action changes no setting
       of the machine. With another command it is refused.
     default: "false"
   isolate-env:

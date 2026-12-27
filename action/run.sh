@@ -482,7 +482,7 @@ fi
 # The action changes no setting of the machine, so it says which one is missing.
 if [ "$code" = 1 ] && [ "${INPUT_ISOLATE:-false}" = true ] &&
   [[ $(jq -r '.error // ""' <<<"$report_json" 2>/dev/null) == *"this machine does not let tfbraid make the namespaces"* ]]; then
-  echo "::error title=tfbraid::isolate: this machine does not allow what it needs, and nothing was planned. On Ubuntu 24.04 a step of the workflow before this one can allow it: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0. The action does not do so by itself, because every program of the machine can then make user namespaces: docs/usage.md, \"Running the engine apart\""
+  echo "::error title=tfbraid::isolate: this machine does not allow what it needs, and nothing was planned. On Ubuntu 24.04 and later a step of the workflow before this one can allow it: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0. The action does not do so by itself, because every program of the machine can then make user namespaces: docs/usage.md, \"Running the engine apart\""
 fi
 
 fail_on_blocked=$INPUT_FAIL_ON_BLOCKED
