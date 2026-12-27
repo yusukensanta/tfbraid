@@ -34,7 +34,7 @@ jobs:
       - run: tofu init -input=false
         working-directory: e2e/approval
       - id: plan
-        uses: yusukensanta/tfbraid@1bb01ee660531ac1fac5125c611e317cd6d1ca4b # v0.4.0
+        uses: yusukensanta/tfbraid@8c1d826e8246537938f48ab36b1edb445969e03b # v0.4.1
         with:
           command: plan
           working-directory: e2e/approval

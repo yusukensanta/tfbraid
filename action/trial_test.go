@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -200,48 +201,79 @@ func TestTrialAppliesWhatWasApproved(t *testing.T) {
 	}
 }
 
-// The steps of the examples are there as docs/usage.md has them.
+// The jobs of the trial are those of docs/usage.md, step by step, but for what
+// the comment at the top of each file names.
 func TestTrialIsTheExample(t *testing.T) {
-	plan, _ := readTrial(t, "trial-approval-plan.yml")
-	run, _ := readTrial(t, "trial-approval.yml")
-	of := func(steps []trialStep, prefix string) (found []map[string]string) {
-		for _, s := range steps {
-			if strings.HasPrefix(s.Uses, prefix) {
-				found = append(found, s.With)
-			}
-		}
-		return found
-	}
-	examples := map[string]trialWorkflow{}
 	page, err := os.ReadFile(filepath.Join("..", "docs", "usage.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"tfbraid plan", "tfbraid comment", "tfbraid apply"} {
+	example := func(name string) trialWorkflow {
 		_, rest, _ := strings.Cut(string(page), "\n```yaml\nname: "+name+"\n")
 		text, _, _ := strings.Cut(rest, "```\n")
-		var w struct {
-			Jobs map[string]struct{ Steps []trialStep }
-		}
-		if err := yaml.Unmarshal([]byte(text), &w); err != nil || len(w.Jobs) == 0 {
+		_, jobs, found := strings.Cut(text, "\njobs:\n")
+		var w trialWorkflow
+		if err := yaml.Unmarshal([]byte("jobs:\n"+jobs), &w); err != nil || !found {
 			t.Fatalf("the example %q: %v", name, err)
 		}
-		e := trialWorkflow{}
-		if err := yaml.Unmarshal([]byte("jobs:"+strings.SplitN(text, "\njobs:", 2)[1]), &e); err != nil {
-			t.Fatal(err)
-		}
-		examples[name] = e
+		return w
 	}
-	for what, pair := range map[string][2][]map[string]string{
-		"the checkout of the plan":     {of(plan.Jobs["plan"].Steps, "actions/checkout@"), of(examples["tfbraid plan"].Jobs["plan"].Steps, "actions/checkout@")},
-		"the upload of the plan":       {of(plan.Jobs["plan"].Steps, "actions/upload-artifact@")[:1], of(examples["tfbraid plan"].Jobs["plan"].Steps, "actions/upload-artifact@")},
-		"the download for the comment": {of(run.Jobs["comment"].Steps, "actions/download-artifact@"), of(examples["tfbraid comment"].Jobs["comment"].Steps, "actions/download-artifact@")},
-		"the upload of the apply":      {of(run.Jobs["apply"].Steps, "actions/upload-artifact@"), of(examples["tfbraid apply"].Jobs["apply"].Steps, "actions/upload-artifact@")},
-		"the download after the apply": {of(run.Jobs["applied"].Steps, "actions/download-artifact@"), of(examples["tfbraid apply"].Jobs["comment"].Steps, "actions/download-artifact@")},
-	} {
-		if len(pair[0]) == 0 || !slices.EqualFunc(pair[0], pair[1], func(a, b map[string]string) bool { return maps.Equal(a, b) }) {
-			t.Errorf("%s is\n%v\nand in docs/usage.md\n%v", what, pair[0], pair[1])
+	plan, _ := readTrial(t, "trial-approval-plan.yml")
+	run, _ := readTrial(t, "trial-approval.yml")
+	pin := regexp.MustCompile(`^yusukensanta/tfbraid@(.*)$`)
+	// same leaves of the steps of a job what both are to have.
+	same := func(steps []trialStep) (left []trialStep) {
+		for _, s := range steps {
+			switch {
+			case strings.HasPrefix(s.Uses, "opentofu/setup-opentofu@"), s.With["name"] == "trial-log":
+				continue // the engine, and the coordinator that is a file
+			case s.Run == "tofu init -input=false":
+				s.Run = "terraform init"
+			}
+			s.Uses = pin.ReplaceAllString(s.Uses, "yusukensanta/tfbraid")
+			s.Run = strings.ReplaceAll(s.Run, "approval-trial", "tfbraid-apply")
+			with := map[string]string{}
+			for k, v := range s.With {
+				if k != "working-directory" && k != "coordinator" && k != "self-approval" {
+					with[k] = strings.TrimSpace(strings.ReplaceAll(v, "approval-trial", "tfbraid-apply"))
+				}
+			}
+			s.With = with
+			left = append(left, s)
 		}
+		return left
+	}
+	for _, c := range []struct {
+		job     string
+		trial   trialWorkflow
+		example trialWorkflow
+	}{
+		{"plan", plan, example("tfbraid plan")}, {"comment", run, example("tfbraid comment and apply")},
+		{"apply", run, example("tfbraid comment and apply")}, {"applied", run, example("tfbraid comment and apply")},
+	} {
+		a, b := c.trial.Jobs[c.job], c.example.Jobs[c.job]
+		if got, want := same(a.Steps), same(b.Steps); len(want) == 0 || !reflect.DeepEqual(got, want) {
+			t.Errorf("the steps of the job %s are\n%+v\nand in docs/usage.md\n%+v", c.job, got, want)
+		}
+		if !reflect.DeepEqual(a.If, b.If) || !reflect.DeepEqual(a.Needs, b.Needs) || (a.Environment == nil) != (b.Environment == nil) {
+			t.Errorf("the job %s: if %v, needs %v, environment %v, and in docs/usage.md %v, %v, %v", c.job, a.If, a.Needs, a.Environment, b.If, b.Needs, b.Environment)
+		}
+		for name, value := range b.Outputs {
+			if a.Outputs[name] != value {
+				t.Errorf("the output %s of the job %s is %q, and in docs/usage.md %q", name, c.job, a.Outputs[name], value)
+			}
+		}
+		// A real one takes a cloud role, and nothing else is more.
+		want := maps.Clone(b.Permissions)
+		delete(want, "id-token")
+		if !maps.Equal(a.Permissions, want) {
+			t.Errorf("the job %s may %v, and in docs/usage.md %v", c.job, a.Permissions, b.Permissions)
+		}
+	}
+	// One person works on the trial. The example does not allow that.
+	apply := example("tfbraid comment and apply").Jobs["apply"].Steps[0]
+	if _, ok := apply.With["self-approval"]; ok || apply.With["command"] != "approval" {
+		t.Errorf("the first step of the apply in docs/usage.md: %+v", apply)
 	}
 }
 
