@@ -1540,9 +1540,10 @@ GitHub writes and no run here showed. All runs were without a cloud, but for `tr
 | Comment and apply | `trial-approval` 52078939339, with `self-approval` |
 | Merge and land in the same run | `trial-merge` 52105844146 (squash), 52105844804 (rebase), 52105857722 and 52105861791 (merge commit); the landing without an environment |
 | Approve with a comment | not run |
-| Apply by hand | not run; the script of its job `check` is tested with a stand-in for `gh` |
-| Land, on a push and by hand | not run; `command: land` ran in the runs of `trial-merge` |
-| Reconcile, on a schedule and with `apply-base` | not run; `command: reconcile` runs in `verify.yml` (52109640510) |
+| Apply by hand | `trial-apply` 52118423483, for pull request 208: started by hand and approved with the same account, applied with the digest that was given, and `COMMITTED` in its comment |
+| Land, on a push | `trial-land` 52117995154 (merge commit), 52118012214 (squash), 52118030535 (rebase), and 52117944836, a push without a pull request; without an environment |
+| Land, by hand | not run |
+| Reconcile, on a schedule and with `apply-base` | not run; `command: reconcile` ran after each landing of `trial-land`, and runs in `verify.yml` (52109640510) |
 | One job with a token, `isolate-credentials`, `accept-loss` | not run. `isolate` runs in `verify.yml`, in another workflow than the example |
 
 | What the examples rest on | Shown by |
@@ -1555,9 +1556,9 @@ GitHub writes and no run here showed. All runs were without a cloud, but for `tr
 | the pinned commits are the versions beside them | the job `pins` of `verify.yml`, new with this record: 52114823929, job 161145896955, asked for the tags of the four that docs/usage.md and `action.yml` pin (the other jobs of that run were cancelled) |
 | outputs of a failed step | `verify.yml` 52109640510: `blocked 3 failure`, and the report of a failed step read by a later one. 52114827077: a plan failed, the upload after it had both files, and the next job read them. The report has the result `error` and no `head_sha`. How `command: comment` posts such a report on GitHub: not shown |
 | the subject of a token | with an environment: 51433355729 printed the form with IDs, and 51795553416 took both roles with it. For `pull_request`: 52114827077 printed `repo:<owner>@<owner ID>/<repo>@<repo ID>:pull_request`. On `workflow_run`, and the form without IDs: documentation |
-| an environment for the default branch alone stops another branch | not shown: every deployment so far was from `main` |
+| an environment for the default branch alone stops another branch | 52117335047: a push to another branch, whose job names `approval-trial`. GitHub ended the job without a step: "Branch "trial-environment" is not allowed to deploy to approval-trial due to environment protection rules." |
 | "Prevent self-review" | documentation; off in the trial |
-| `commits/{sha}/pulls` after a merge | asked afterwards, with the token of a person: a merge commit (f21a9bd), a squash (4036548), and a rebase (2b62b67) each give their pull request with `merged_at`. With the token of a job, and right after the push: not shown |
+| `commits/{sha}/pulls` after a merge | asked afterwards, with the token of a person: a merge commit (f21a9bd), a squash (4036548), and a rebase (2b62b67) each give their pull request with `merged_at`. With the token of a job that has `pull-requests: read`, 11 to 22 seconds after the merge: the first step of the three runs of `trial-land` found 205, 206, and 207. For a push that no pull request made it found none, and every later step was skipped. That it fails without the permission, or is as quick in a large repository: not shown |
 | the token of a job writes as `github-actions[bot]` | all comments of the trials; one was replaced in place (pull request 191) |
 | `workflow_dispatch` runs the file of the branch it is started on | 52109640510 had a job that `main` did not have yet |
 | a comment by the token of a job starts no workflow | 15 such comments while `trial-approval-comment` was on `main`, and it has no run. No comment of a person in that time shows that one would |
@@ -1571,11 +1572,36 @@ Run 52114827077 was of a temporary workflow in pull request 201, which was close
 merged. Its plan was meant to fail, so the run is red. It printed the claims of a token for
 an audience that does not exist, and had no secret and no right to write.
 
-Not shown, and not planned: one commit in two pull requests; a draft, and a draft that
-becomes ready; "Prevent self-review". Not possible with one account and this repository: a
-pull request from a fork, an approval by a second person, and a private repository, where
-the action cannot fetch without the token of the checkout and the plan of GitHub decides
-which rules an environment has.
+**What the runs of `trial-land` say, and what they do not.** Every step was green. For
+`land` and `reconcile` that means exit code 0, since the action fails the step on every other
+one of these two commands. The log also has the transaction that the apply before made. That
+the transaction became LANDED, and what reconcile counted, stands in the summary of each job
+alone, which the API does not give and which was not read for this record. The same steps, run
+on a machine with OpenTofu 1.13.11 and a local repository, ended LANDED, with three instances
+checked and none that differs, for all three ways to merge. Because of this gap the action now
+says in its log how each command ended; the runs were with v0.4.1, which does not.
+
+The job `check` of `trial-apply` refused, each time with its own message, and all other jobs
+were skipped: a number with a text (52118057139), a branch for the commit (52118083190), a
+digest without `sha256:` (52118117450), a pull request that does not exist (52118263166), one
+that is closed (52118290760), and a commit that is not the last (52118326048).
+
+The approved apply (52118423483) began 84 minutes after its plan, and `main` had moved in
+between. The change planned to the same digest, and was applied.
+
+**What stays open of issue 114, and why.**
+
+| Open | Why |
+|---|---|
+| Reconcile as a workflow, on a schedule and with `apply-base`; land by hand | no trial of them was made. Their commands ran, but not these files |
+| the environment of the landing | `trial-land` runs on another branch than `main`, which such an environment refuses |
+| approve with a comment | it has a trial of its own, [e2e/approval-comment](../../e2e/approval-comment/README.md), which has not begun (issue 151) |
+| one job with a token; the examples for `isolate`, `isolate-credentials`, and `accept-loss` | no trial was made |
+| any of the examples with a cloud role | every trial of an example was without one. `trial-aws` took roles, in a workflow that is no example |
+| one commit in two pull requests; a draft, and one that becomes ready; the comment on a plan that failed | they can be tried here, and were left out |
+| "Prevent self-review"; an approval by a second person; `pull_requests` for a fork | they need a second account |
+| that a file on `pull_request` can raise its permissions, that a step fails without a permission it needs, the subject without IDs and on `workflow_run` | documentation only |
+| a private repository, where the action cannot fetch without the token of the checkout, and where the plan of GitHub decides which rules an environment has | this repository is public |
 
 ## One-off checks
 
