@@ -312,6 +312,8 @@ jobs:
       # is what the state has, so the resource changes only if the program ran
       # and did not find the variable. It fails if it does not find, in both
       # places, the variable that isolate-env names: so it does look.
+      # The coordinator is one of its own: that of the job has landings of the
+      # other repository, which this base lacks (STALE_BASE).
       - name: Make a repository with a change that looks around
         env:
           GIT_AUTHOR_NAME: ci
@@ -353,6 +355,7 @@ jobs:
         with:
           command: plan
           working-directory: ${{ runner.temp }}/apart
+          coordinator: sqlite:${{ runner.temp }}/apart.db
           base: main
           head: pr
           isolate: "true"
@@ -374,6 +377,7 @@ jobs:
         with:
           command: apply
           working-directory: ${{ runner.temp }}/apart
+          coordinator: sqlite:${{ runner.temp }}/apart.db
           base: main
           head: pr
           auto-approve: "true"
@@ -396,6 +400,7 @@ jobs:
         with:
           command: plan
           working-directory: ${{ runner.temp }}/apart
+          coordinator: sqlite:${{ runner.temp }}/apart.db
           base: main
           head: pr
           isolate: "true"
@@ -414,6 +419,7 @@ jobs:
         with:
           command: plan
           working-directory: ${{ runner.temp }}/apart
+          coordinator: sqlite:${{ runner.temp }}/apart.db
           base: main
           head: pr
       - name: The program saw the variable of the job only without isolate
