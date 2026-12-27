@@ -3046,10 +3046,9 @@ installed by a version manager, name the engine itself with `-engine`.
 **What it needs.** Linux 5.12 or newer that lets you make user namespaces. If
 it does not, tfbraid ends with an error (exit code 1) before it runs anything:
 it never goes on without isolation. Many containers do not allow it. Ubuntu 24.04
-does not by default, and by the reports of others neither do GitHub's runners
-with it. `ubuntu-latest` was Ubuntu 26.04 in December 2026; what it does by default
-was not looked at. This line of a workflow allows it on both, and with it the tests of
-`-isolate` pass on `ubuntu-latest`:
+does not by default, and neither does `ubuntu-latest` of GitHub, which was Ubuntu 26.04
+when it was looked at in December 2026. This line of a workflow allows it, and with it
+the tests of `-isolate` pass there:
 
 ```yaml
 - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -3443,7 +3442,7 @@ steps:
       persist-credentials: false
   # ... read-only credentials, setup-terraform ...
   - run: terraform init
-  # Ubuntu 24.04 needs this line, and maybe later ones. The action does not run it for you.
+  # Ubuntu 24.04 and ubuntu-latest (26.04) need this line. The action does not run it for you.
   - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
   - id: plan
     uses: yusukensanta/tfbraid@<full commit SHA>
@@ -3654,8 +3653,9 @@ a job with an environment they are:
 Opting in is a setting for OpenID Connect of the repository or the organization. The
 same settings can put other claims into the subject. So one name can give another
 subject tomorrow: after a rename, a transfer, or a change of these settings, look
-again. One observation: this repository was made in December 2026, and
-[its trial](../e2e/trial/README.md) got the first form.
+again. One observation: this repository was made in December 2026, and got the first
+form, with an environment in [its trial](../e2e/trial/README.md) and on `pull_request`.
+There the end is `:pull_request` in the place of `:environment:<name>`.
 
 Before you write a policy, let a job print the subject. It has to be a job like the one
 that takes the role: on the same event, and with the same `environment`, or without

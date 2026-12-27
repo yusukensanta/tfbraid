@@ -1547,14 +1547,14 @@ GitHub writes and no run here showed. All runs were without a cloud, but for `tr
 
 | What the examples rest on | Shown by |
 |---|---|
-| `pull_request` runs the workflow file of the pull request | 52078262100: it ran a file that the default branch got five minutes later. That the file can also raise its permissions: documentation |
+| `pull_request` runs the workflow file of the pull request | 52078262100: it ran a file that the default branch got five minutes later. 52114827077 ran one that `main` never had. That the file can also raise its permissions: documentation |
 | `workflow_run` runs the file of the default branch | every run of `trial-approval` is counted to the commit of `main`. The plan above ended while that file was in the pull request only, and started nothing |
 | `workflow_run.head_sha` is the head of the pull request, and `head_sha` of the report | the job `record` of 52078939339; its apply got a digest, which `command: comment` gives only if the two are equal |
 | `workflow_run.pull_requests` | one entry for a pull request of this repository, in five runs. For a fork, and for one commit in two pull requests: not shown |
 | the inputs of the two artifact actions, with `actions: read` | the job `comment` of 52105844146 took the artifact of 52105708168. That it fails without the permission: not shown |
-| the pinned commits are the versions beside them | the job `pins` of `verify.yml`, new with this record |
-| outputs of a failed step | `verify.yml` 52109640510: `blocked 3 failure`, and the report of a failed step read by a later one. An upload after a failed plan: not shown |
-| the subject of a token | with an environment: 51433355729 printed the form with IDs, and 51795553416 took both roles with it. For `pull_request`: documentation |
+| the pinned commits are the versions beside them | the job `pins` of `verify.yml`, new with this record: 52114823929, job 161145896955, asked for the tags of the four that docs/usage.md and `action.yml` pin (the other jobs of that run were cancelled) |
+| outputs of a failed step | `verify.yml` 52109640510: `blocked 3 failure`, and the report of a failed step read by a later one. 52114827077: a plan failed, the upload after it had both files, and the next job read them. The report has the result `error` and no `head_sha`. How `command: comment` posts such a report on GitHub: not shown |
+| the subject of a token | with an environment: 51433355729 printed the form with IDs, and 51795553416 took both roles with it. For `pull_request`: 52114827077 printed `repo:<owner>@<owner ID>/<repo>@<repo ID>:pull_request`. On `workflow_run`, and the form without IDs: documentation |
 | an environment for the default branch alone stops another branch | not shown: every deployment so far was from `main` |
 | "Prevent self-review" | documentation; off in the trial |
 | `commits/{sha}/pulls` after a merge | asked afterwards, with the token of a person: a merge commit (f21a9bd), a squash (4036548), and a rebase (2b62b67) each give their pull request with `merged_at`. With the token of a job, and right after the push: not shown |
@@ -1563,7 +1563,13 @@ GitHub writes and no run here showed. All runs were without a cloud, but for `tr
 | a comment by the token of a job starts no workflow | 15 such comments while `trial-approval-comment` was on `main`, and it has no run. No comment of a person in that time shows that one would |
 
 Corrected from this: the form of the subject, which docs/usage.md gave without the IDs;
-and which examples ran.
+which examples ran; and that `ubuntu-latest`, Ubuntu 26.04 by then, does not let programs
+make user namespaces either (`kernel.apparmor_restrict_unprivileged_userns = 1` in
+52114827077).
+
+Run 52114827077 was of a temporary workflow in pull request 201, which was closed and not
+merged. Its plan was meant to fail, so the run is red. It printed the claims of a token for
+an audience that does not exist, and had no secret and no right to write.
 
 Not shown, and not planned: one commit in two pull requests; a draft, and a draft that
 becomes ready; "Prevent self-review". Not possible with one account and this repository: a
