@@ -429,6 +429,12 @@ refuse it. Do it when `tfbraid status` lists nothing for the workspace, after
 
 The history of the workspace is lost with it: rollback, `show`, and the rates.
 
+Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that an
+older version reserved is met by what this version plans, but it lacks the claims
+that are new. So a conflict that only this version knows, such as that of the
+record `www` with a `www.example.com` that is being applied, is found once the
+older transaction has ended.
+
 Upgrading from v0.3.2 or older, if you use the AWS provider: **before you
 upgrade, end what is in flight**: land or recover every transaction that
 `tfbraid status` shows. Jobs that share a coordinator should all have one
@@ -638,7 +644,7 @@ where the ARN has the name, and both forms then claim one object:
 ```
 
 The built-in rules do that for Lambda functions, KMS keys, ECS clusters, secrets,
-and DB instances. If you have a rule of your own for one of these types, it
+DB instances, and S3 buckets. If you have a rule of your own for one of these types, it
 replaces the built-in one as a whole: add the line, which
 [policy-aws.md](policy-aws.md#one-object-two-forms) has.
 
@@ -648,7 +654,17 @@ The same goes for `same_as`. If you have a rule of your own for
 your type has keys of its own. A rule of yours whose `same_as` names one of these
 types makes a chain, and every change of its type takes the whole state until it
 names the type that the built-in rule names, `aws_rds_cluster`,
-`aws_db_instance`, or `aws_opensearch_domain`.
+`aws_db_instance`, or `aws_opensearch_domain`. After v0.4.1 the same holds for the
+cluster snapshots, subnet groups, and parameter groups of DocumentDB and Neptune,
+which are those of RDS.
+
+A rule of your own also has to repeat what else the built-in rule of its type says:
+`lower_case` for the types in
+[policy-aws.md](policy-aws.md#upper-and-lower-case), `dns_name` for
+`aws_route53_record`, `default_parts` for `aws_security_group`, and `unset: none`
+for the arguments in
+[policy-aws.md](policy-aws.md#arguments-that-are-left-out). Without them the type is
+treated as v0.4.1 treated it.
 
 Some fields came after the first version of the format. The file still says
 `version: 1`, and a tfbraid that does not know a field ends every plan and apply
