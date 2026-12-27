@@ -999,6 +999,7 @@ provider.
 | 5, `UNSUPPORTED`, "another backend configuration than its base" | the change adds, removes, or changes where the state is kept. Nothing was read or planned; the log says which block | take it out of the pull request; to change the backend, see [Changing the backend](#changing-the-backend) |
 | 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name an untracked file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
 | 5, `UNSUPPORTED` with addresses | the change destroys or replaces resources with a provider whose settings its configuration does not have any more, or of which nothing says whether it had any | keep the `provider` block until the resources are destroyed; see [Providers that come and go](#providers-that-come-and-go) |
+| 4, `STATE_DRIFT` with the next action `ask_human` | reconcile did not find a resource where the base branch says, and it may be where its provider looked before | look there first: see [Reconcile](#reconcile) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 4, `STRICT_MODE` from reconcile | this run switched strict mode on: too many of the changes that landed caused drift | look at the transactions that `tfbraid mode` names, then switch back: see [Strict mode](#strict-mode) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
@@ -1537,12 +1538,32 @@ the last resource of a provider. What to know:
 - **Other settings of a provider**, such as another region or role in its block:
   tfbraid reads every resource with them. Where an object is not found, the plan
   creates another, with the note `DRIFT_IN_RANGE` and the class `lossy`, and the
-  old object stays and is in no state any more: to keep it, do not apply. If the
-  region comes from a local or a variable and only that is changed, the plan
-  shows the resources that the change alters otherwise and no others: look
-  yourself at what else uses the provider, before `tfbraid reconcile` or a later
-  `recover` takes out of the state what the new settings do not find
-  ([#152](https://github.com/yusukensanta/tfbraid/issues/152)). A rollback that
+  old object stays and is in no state any more: to keep it, do not apply. The same
+  holds where only a local, a variable, or an argument of a module is changed that
+  the block reads.
+  - Such a change takes the whole state, so it waits for every other change, and
+    they for it. tfbraid does not know which argument is a place: a local that only
+    `default_tags` reads counts, too, and so does another key of an object in a local
+    that the block reads. To change tags without that, put them at the resources, or
+    into a local that no `provider` block reads.
+  - A file that the block reads counts as well. Where tfbraid cannot work out which
+    file that is, as with the ID of a resource in the path, every file below the part of
+    the path that it knows counts: below `env/` for `file("env/${...}.yaml")`. So begin
+    such a path with a directory of its own. The name of the workspace, variables,
+    locals, and the functions `join`, `format`, `lower`, `trimprefix`, `trimsuffix`,
+    `basename`, `dirname`, and `pathexpand` are worked out, and others, such as `abspath`,
+    `coalesce`, or `try`, are not: do not begin the path with one. A file outside of the
+    repository, such as `credentials = file("~/key.json")`, never counts. Name a file
+    of the repository by a relative path, for by an absolute one, such as
+    `$GITHUB_WORKSPACE/keys/x.json` in a variable, tfbraid does not notice its change.
+  - Where the provider gets a value from a resource, a data source, or `-var`,
+    tfbraid cannot compare it. The plan then shows the resources that the change
+    alters otherwise and no others: look yourself at what else uses the provider.
+  - Apply it before the merge. Merged without an apply, nothing has looked for the
+    resources with the new settings. `tfbraid reconcile` then keeps what they do not
+    find and asks you ([below](#reconcile)); a later `recover` does not.
+
+  A rollback that
   does not find what the pull request created leaves it and names it in
   `NOT_RESTORED`: destroy it yourself. If it finds something else in the old place
   than the state has, it stops with `NOT_REVERSIBLE`, for that may be another object
@@ -1642,10 +1663,9 @@ What is in no file of the repository, tfbraid cannot compare. Run recover with t
 credentials, the region, the variables, and the inputs that the apply had: with
 those of another account it finds nothing and takes the entries out. Nor does it
 see settings that the base branch had changed before the pull request, where the
-state still has a resource from before that. If a local or a variable that the
-provider reads was changed lately, also by a pull request that was applied and
-landed, look for the objects under the old settings before you recover
-([#152](https://github.com/yusukensanta/tfbraid/issues/152)).
+state still has a resource from before that. If the settings of a provider were
+changed lately by a pull request that was merged without an apply, look for the
+objects under the old settings before you recover.
 
 A recover that could not plan the change again, or whose import failed, says
 so without the words of the engine: those are in the log of the run.
@@ -2159,6 +2179,46 @@ compares three things:
     run finds no difference.
   - `apply_base`: the configuration is right. `tfbraid reconcile -apply` makes
     the resources follow it: see [Applying the base branch](#applying-the-base-branch).
+- **A resource may be in another place** (`STATE_DRIFT`, blocking, exit code 4). The
+  base branch gives a provider another region or role, or a resource another alias,
+  and nobody applied that. Reading then finds nothing, or another resource. So
+  where something drifted, reconcile compares the settings with those of its last
+  complete run and of what was applied since, and reads the resource with the old
+  ones, too. If it is there, or the old place cannot be read, the state keeps its
+  entry, and every run says so until it is settled. **Look first where the resource
+  is**, with the old settings and credentials that may read there:
+  - It is there and is to stay: put the old settings back, or give the resource a
+    provider block that has them.
+  - It is there and is to go: delete it. The next run takes the entry out.
+  - It is there and you want another one in the new place, or it is gone and reconcile
+    cannot tell: accept what the base branch finds.
+
+    ```bash
+    tfbraid reconcile -accept-loss aws_sqs_queue.jobs          # the state follows
+    tfbraid reconcile -apply                                   # plans what is missing now
+    ```
+
+    Name each address as the finding has it. Who ran it is in the log. An object that
+    is still in the old place is in no state then: delete it yourself.
+
+  `-apply` leaves such a resource alone. If the repair of another one would write there
+  as well, it is `blocked` until you have settled this.
+
+  For this, reconcile runs `init` and reads with earlier commits of the base branch
+  and with changes that were applied. Run it with the credentials, the inputs, and
+  the `TF_CLI_ARGS_plan` that applies have. If the log has neither a run nor a
+  transaction yet, there is nothing to compare with, and the finding says so.
+  - If the provider gets its region or role from a resource of the same state, and any
+    attribute of that was changed since, tfbraid cannot find the old place. The entry
+    stays, also of a resource that is really gone, until you apply something at it or say
+    `-accept-loss`. The engines advise against such a provider as well: take the value
+    from a variable or a file.
+  - Not noticed, so apply such a change before the merge: a data source that finds
+    another region with the same arguments, a resource that says the region and was
+    applied without tfbraid, and a module from git whose `ref` is a branch.
+  - A module with two names for one provider source in `required_providers` keeps every
+    drifted entry of that provider: engines find such objects in one plan and not in the
+    next. Remove one of the names.
 - **What a transaction holds is left alone** (`NOT_SETTLED`). A change that is
   applied and not merged yet always differs from the base branch. Reconcile
   lists such addresses with their transactions and looks again in the next run.
@@ -2676,7 +2736,8 @@ not listed: the record of such a run has no pull request. Its ID is in the
 report of that run.
 
 Who ran `tfbraid recover` or `recover -release` for it is in the journal, as
-`recover_run` and `release_run` with the name. Not in it: what the engine
+`recover_run` and `release_run` with the name, and who accepted a loss for
+`reconcile` as `accept_loss`. Not in it: what the engine
 printed.
 
 `tfbraid status` shows the transactions that hold or wait for something,

@@ -40,6 +40,20 @@ type Symbol struct {
 	// to the repository. An empty entry stands for a path that cannot be told
 	// without evaluating the configuration.
 	Files []string
+	// Paths are the paths of the empty entries, for whoever can evaluate more.
+	// Expr is the value of a local, of an argument, or of what Value is about.
+	Paths []hclsyntax.Expression
+	Expr  hclsyntax.Expression
+	// Value has the part of a variable, an output, or a data source that its
+	// value depends on: not a description or a check. Nil for every other definition. Source is
+	// where a module call finds its module, if that is a constant.
+	Value  *Symbol
+	Source string
+	// Type is, in the Value of a variable, its type. After are, in the Value of a
+	// data source, the references to what it waits for (depends_on), which count
+	// nowhere else in it.
+	Type  hclsyntax.Expression
+	After []Ref
 	// Texts are the constant strings in it, any of which can be the path of a
 	// file for whoever gets the value. Place reports a path.module, path.root,
 	// or path.cwd that is not in the path of Files, and Unread the function of
@@ -90,6 +104,9 @@ type Module struct {
 	// JSONProviders is what they say about the choice of providers.
 	JSON          bool
 	JSONProviders []string
+	// jsonNames are the texts in those files that have an expression
+	// (templates): a resource can be read there only by its type and name.
+	jsonNames []string
 	// Unsupported names a feature in use that tfbraid cannot work with.
 	Unsupported string
 }
@@ -97,9 +114,6 @@ type Module struct {
 // Config is the configuration by static module path: "" for the root module,
 // "module.a.module.b" for a module called from module a.
 type Config map[string]*Module
-
-// repoRoot stands for the repository while file paths are evaluated.
-const repoRoot = "/tfbraid-repository"
 
 const manifestFile = ".terraform/modules/modules.json"
 
@@ -145,6 +159,40 @@ func load(repo, root string, tofu bool, data []byte, err error) (Config, error) 
 	}
 	return cfg, nil
 }
+
+// LoadFiles is Load for a root module that is not initialized: it follows the
+// module calls with a source in the repository. all is false if there is a call
+// that it cannot follow, whose module is then missing, or a file in JSON syntax.
+func LoadFiles(repo, root string, tofu bool) (cfg Config, all bool, err error) {
+	cfg, all = Config{}, true
+	type found struct{ at, dir string }
+	for open := []found{{"", filepath.ToSlash(root)}}; len(open) > 0; open = open[1:] {
+		at, dir := open[0].at, open[0].dir
+		m, err := loadModule(filepath.Join(repo, filepath.FromSlash(dir)), dir, filepath.ToSlash(root), tofu)
+		if err != nil {
+			return nil, false, err
+		}
+		cfg[at] = m
+		all = all && !m.JSON
+		for key, sym := range m.Symbols {
+			if !strings.HasPrefix(key, "module.") {
+				continue
+			}
+			inside := path.Join(dir, sym.Source)
+			local := strings.HasPrefix(sym.Source, "./") || strings.HasPrefix(sym.Source, "../")
+			if !local || !filepath.IsLocal(filepath.FromSlash(inside)) || strings.Count(at, "module.") > maxDepth {
+				all = false
+				continue
+			}
+			open = append(open, found{strings.TrimPrefix(at+"."+key, "."), inside})
+		}
+	}
+	return cfg, all, nil
+}
+
+// maxDepth is how deep LoadFiles follows module calls. The engines refuse a
+// module that calls itself, and a commit need not have passed through one.
+const maxDepth = 20
 
 // Unsupported names a feature that the root module uses and tfbraid cannot work
 // with, or returns "". It needs no initialized directory.
@@ -222,6 +270,7 @@ func loadModule(abs, dir, root string, tofu bool) (*Module, error) {
 			return nil, err
 		}
 		if strings.HasSuffix(name, ".json") {
+			m.jsonNames = append(m.jsonNames, templates(src)...)
 			if file, diags := parseFile(src, name); diags.HasErrors() {
 				m.JSONProviders = append(m.JSONProviders, string(src))
 			} else {
@@ -361,18 +410,13 @@ func StateOverride(dir string) (file, block string, err error) {
 }
 
 type loader struct {
-	m        *Module
-	src      []byte
-	pathVars cty.Value
-	cwd      string
+	m    *Module
+	src  []byte
+	root string // the root module, relative to the repository
 }
 
 func newLoader(m *Module, root string) loader {
-	return loader{m: m, pathVars: cty.ObjectVal(map[string]cty.Value{
-		"module": cty.StringVal(path.Join(repoRoot, m.Dir)),
-		"root":   cty.StringVal(path.Join(repoRoot, root)),
-		"cwd":    cty.StringVal(path.Join(repoRoot, root)),
-	}), cwd: path.Join(repoRoot, root)}
+	return loader{m: m, root: root}
 }
 
 // callArgs are the arguments of a module block that concern the call itself.
@@ -388,14 +432,30 @@ func (l *loader) block(b *hclsyntax.Block) {
 	switch b.Type {
 	case "locals":
 		for name, attr := range b.Body.Attributes {
-			l.add("local."+name, attr.SrcRange).collect(l, attr.Expr)
+			sym := l.add("local."+name, attr.SrcRange)
+			sym.collect(l, attr.Expr)
+			sym.Expr = attr.Expr
 		}
 	case "variable":
-		l.add("var."+label(0), b.Range()).collect(l, b.Body)
+		sym := l.add("var."+label(0), b.Range())
+		sym.collect(l, b.Body)
+		l.value(sym, b, "default", "type", "nullable")
 	case "output":
-		l.add("output."+label(0), b.Range()).collect(l, b.Body)
+		sym := l.add("output."+label(0), b.Range())
+		sym.collect(l, b.Body)
+		l.value(sym, b, "value")
 	case "data":
-		l.add("data."+label(0)+"."+label(1), b.Range()).collect(l, b.Body)
+		sym := l.add("data."+label(0)+"."+label(1), b.Range())
+		sym.collect(l, b.Body)
+		if sym.Value == nil {
+			sym.Value = &Symbol{}
+		}
+		l.parts(sym.Value, b, "depends_on")
+		if attr := b.Body.Attributes["depends_on"]; attr != nil {
+			after := &Symbol{}
+			after.collect(l, attr.Expr)
+			sym.Value.After = append(sym.Value.After, after.Refs...)
+		}
 	case "resource":
 		sym := l.add(label(0)+"."+label(1), b.Range())
 		if sym.Attrs == nil {
@@ -444,6 +504,12 @@ func (l *loader) block(b *hclsyntax.Block) {
 			attr := b.Body.Attributes[name]
 			if slices.Contains(callArgs, name) {
 				call.Digest = hash(call.Digest, l.digest(attr.SrcRange))
+				if name == "source" {
+					call.Source = ""
+					if v, diags := attr.Expr.Value(nil); !diags.HasErrors() && v.IsWhollyKnown() && !v.IsNull() && v.Type() == cty.String {
+						call.Source = v.AsString()
+					}
+				}
 				if name == "providers" {
 					call.Providers = hash(call.Providers, l.digest(attr.SrcRange))
 					// The engines leave an empty map of an override file out.
@@ -456,7 +522,7 @@ func (l *loader) block(b *hclsyntax.Block) {
 				}
 				continue
 			}
-			arg := &Symbol{Digest: l.digest(attr.SrcRange)}
+			arg := &Symbol{Digest: l.digest(attr.SrcRange), Expr: attr.Expr}
 			arg.collect(l, attr.Expr)
 			// An override file replaces the argument, and only as long as it is
 			// there: another change can take it away. So both count.
@@ -464,6 +530,7 @@ func (l *loader) block(b *hclsyntax.Block) {
 				arg.Digest = hash(before.Digest, arg.Digest)
 				arg.Refs, arg.Files = append(before.Refs, arg.Refs...), append(before.Files, arg.Files...)
 				arg.Texts, arg.Place, arg.Unread = append(before.Texts, arg.Texts...), before.Place || arg.Place, before.Unread || arg.Unread
+				arg.Paths = append(before.Paths, arg.Paths...)
 			}
 			call.Args[name] = arg
 		}
@@ -511,6 +578,28 @@ func (l *loader) add(key string, r hcl.Range) *Symbol {
 	return sym
 }
 
+// value notes in a symbol the arguments of its block that say what its value is.
+func (l *loader) value(sym *Symbol, b *hclsyntax.Block, names ...string) {
+	if sym.Value == nil {
+		sym.Value = &Symbol{}
+	}
+	for _, name := range names {
+		attr := b.Body.Attributes[name]
+		if attr == nil {
+			continue
+		}
+		sym.Value.Digest = hash(sym.Value.Digest, l.digest(attr.SrcRange))
+		if name == "type" { // written like a value, and none
+			sym.Value.Type = attr.Expr
+		} else {
+			sym.Value.collect(l, attr.Expr)
+		}
+		if name == names[0] {
+			sym.Value.Expr = attr.Expr
+		}
+	}
+}
+
 func hash(parts ...string) string {
 	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:])
@@ -549,7 +638,11 @@ func (s *Symbol) collect(l *loader, node hclsyntax.Node) {
 			}
 		case *hclsyntax.FunctionCallExpr:
 			if slices.Contains(fileFuncs, strings.TrimPrefix(e.Name, "core::")) && len(e.Args) > 0 {
-				s.Files, read = append(s.Files, l.filePath(e.Args[0])), append(read, e.Args[0].Range())
+				name := l.filePath(e.Args[0])
+				s.Files, read = append(s.Files, name), append(read, e.Args[0].Range())
+				if name == "" {
+					s.Paths = append(s.Paths, e.Args[0])
+				}
 			}
 			s.Unread = s.Unread || strings.HasPrefix(e.Name, "provider::")
 		case *hclsyntax.TemplateExpr:
@@ -594,20 +687,23 @@ func toRef(t hcl.Traversal) Ref {
 }
 
 // filePath evaluates a path that is built from literals and path.module,
-// path.root, or path.cwd. It returns "" for any other path, and for one outside
-// the repository.
+// path.root, or path.cwd. It returns "" for any other path, for one outside the
+// repository, and for one that is not the same file in every frame.
 func (l *loader) filePath(expr hclsyntax.Expression) string {
-	value, diags := expr.Value(&hcl.EvalContext{Variables: map[string]cty.Value{"path": l.pathVars}})
-	if diags.HasErrors() || !value.IsKnown() || value.IsNull() || value.Type() != cty.String {
-		return ""
+	names := map[string]bool{}
+	for _, f := range frames {
+		value, diags := expr.Value(&hcl.EvalContext{Variables: map[string]cty.Value{"path": f.directories(l.m.Dir, l.root)}})
+		if diags.HasErrors() || !value.IsKnown() || value.IsNull() || value.Type() != cty.String {
+			return ""
+		}
+		p := value.AsString()
+		if !path.IsAbs(p) {
+			p = path.Join(f.repo, l.root, p)
+		}
+		rel, _ := strings.CutPrefix(path.Clean(p), f.repo+"/")
+		if names[rel] = true; path.IsAbs(rel) || len(names) > 1 {
+			return ""
+		}
 	}
-	p := value.AsString()
-	if !path.IsAbs(p) {
-		p = path.Join(l.cwd, p)
-	}
-	rel, ok := strings.CutPrefix(path.Clean(p), repoRoot+"/")
-	if !ok {
-		return ""
-	}
-	return rel
+	return slices.Collect(maps.Keys(names))[0]
 }

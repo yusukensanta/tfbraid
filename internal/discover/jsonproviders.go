@@ -1,7 +1,11 @@
 package discover
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -85,4 +89,66 @@ func constant(expr hcl.Expression, src []byte) string {
 		}
 	}
 	return string(expr.Range().SliceBytes(src))
+}
+
+// aroundDots is what an expression can have in the middle of a reference.
+var aroundDots = regexp.MustCompile(`\s*\.\s*`)
+
+// templates returns the texts of a file in JSON syntax that have an expression,
+// without white space around a dot. Every text counts, also a key, and one that is there
+// twice under a key. Of a file that cannot be read it returns the whole.
+func templates(src []byte) (out []string) {
+	dec := json.NewDecoder(bytes.NewReader(src))
+	for {
+		token, err := dec.Token()
+		if err == io.EOF {
+			return out
+		} else if err != nil {
+			return append(out, aroundDots.ReplaceAllString(string(src), "."))
+		}
+		if text, ok := token.(string); ok && (strings.Contains(text, "${") || strings.Contains(text, "%{")) {
+			out = append(out, aroundDots.ReplaceAllString(text, "."))
+		}
+	}
+}
+
+// names reports whether an expression of the module can name a resource of it:
+// in a text of a file in JSON syntax, or as a reference of another file.
+func (m *Module) names(typ, name string) bool {
+	if m == nil {
+		return true
+	}
+	part := func(c byte) bool {
+		return c == '_' || c == '-' || c >= 0x80 || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+	}
+	for _, text := range m.jsonNames {
+		for want := typ + "." + name; ; {
+			i := strings.Index(text, want)
+			if i < 0 {
+				break
+			}
+			end := i + len(want)
+			before := strings.TrimSuffix(text[:i], "resource.") // both ways to name it are valid
+			if (before == "" || !part(before[len(before)-1]) && before[len(before)-1] != '.') && (end == len(text) || !part(text[end])) {
+				return true
+			}
+			text = text[i+1:]
+		}
+	}
+	reads := func(sym *Symbol) bool {
+		return slices.ContainsFunc(sym.Refs, func(r Ref) bool { return r.Root == typ && len(r.Path) > 0 && r.Path[0] == name })
+	}
+	for _, symbols := range []map[string]*Symbol{m.Symbols, m.Settings} {
+		for _, sym := range symbols {
+			if reads(sym) {
+				return true
+			}
+			for _, arg := range sym.Args {
+				if reads(arg) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

@@ -30,11 +30,16 @@ type approval struct {
 	// "auto-approve" for one that applied whatever the plan was.
 	By string `json:"by"`
 	// Base and Head are the commits of the transaction, and Tree is the tree
-	// of the configuration that was applied as the head:
-	// git rev-parse <head>^{tree}.
+	// of the head by itself: git rev-parse <head>^{tree}. What was applied is
+	// the head merged into the base (mergedTree), which is another tree where
+	// the head is behind.
 	Base string `json:"base"`
 	Head string `json:"head"`
 	Tree string `json:"tree"`
+	// Merged is that other tree, what was applied: the commit of a pull request
+	// can be gone after a squash, and the base branch has its tree. A tfbraid
+	// from before this field passes it over.
+	Merged string `json:"merged,omitempty"`
 	// PlanDigest is the digest of the plan that was applied.
 	PlanDigest string `json:"plan_digest"`
 	// Fetched is the keyed digest of what init fetched, the value that the
@@ -80,7 +85,7 @@ func fetchedDigest(key []byte, fetched string) string {
 
 // approvalOf says what the attempt of this process is approved for.
 func (opt ApplyOptions) approvalOf(key []byte, epoch int64, base, head, digest string, p *prepared) approval {
-	a := approval{Epoch: epoch, By: "digest", Base: base, Head: head, Tree: p.headTree, PlanDigest: digest, Rebound: p.found.Rebound, Inputs: inputPaths(opt.Inputs)}
+	a := approval{Epoch: epoch, By: "digest", Base: base, Head: head, Tree: p.headTree, Merged: p.mergedTree, PlanDigest: digest, Rebound: p.found.Rebound, Inputs: inputPaths(opt.Inputs)}
 	if a.Inputs == nil {
 		a.Inputs = []string{}
 	}

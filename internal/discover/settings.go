@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,6 +27,8 @@ import (
 type Side struct {
 	Config         Config
 	Checkout, Root string
+	// Workspace is the name of the workspace that it is used in, if it is known.
+	Workspace string
 	// VarFiles are the files of values that the engine is told to read beside
 	// those that it reads by itself, relative to Root and in order. GivenVars
 	// are the variables that it is told the value of by itself: that value is
@@ -48,24 +51,166 @@ type Side struct {
 // either, and nobody is told: the environment and its credentials, and the
 // values of variables that come from there.
 func (s Side) Settings(p Provider, tofu bool) (told map[string]string, all bool) {
-	r := settingsReader{side: s, told: map[string]string{}, all: true}
-	module := r.module(p.Module)
-	if module == nil {
-		return r.told, false
+	place := s.Place(p, tofu)
+	return place.Told, place.All
+}
+
+// A Place is what a configuration says about where a provider looks.
+type Place struct {
+	// Told and All are what Settings returns.
+	Told map[string]string
+	All  bool
+	// Reads are the resources that the settings get values from, directly or
+	// through other definitions and data sources, without keys. Vague reports
+	// that there may be others, by way of a module that cannot be read. MayRead
+	// answers for both.
+	Reads []string
+	Vague bool
+	// Unseen reports something in the checkout that could not be read here, so
+	// that two checkouts that tell the same can differ in it.
+	Unseen bool
+	// Somewhere are the beginnings of the names of files, relative to the
+	// repository, where one is read and it is not known which. An empty one
+	// stands for any file.
+	Somewhere []string
+
+	// looks are the files that are asked for, whether or not they are there. A
+	// name with a slash at the end stands for all below it. linked reports that
+	// one of them is a link, or reached through one.
+	looks  map[string]bool
+	linked bool
+	config Config
+}
+
+// MayRead reports whether the settings can get a value from a resource
+// (ResourceOf): it is one of Reads, or, where these may not be all, some
+// expression of its module names it.
+func (p Place) MayRead(resource string) bool {
+	if slices.Contains(p.Reads, resource) || !p.Vague {
+		return slices.Contains(p.Reads, resource)
 	}
-	var blocks []*Symbol
-	for ref, sym := range module.Settings {
-		if local, alias, _ := strings.Cut(ref, "."); alias == p.Alias && module.source(local, tofu) == p.Source {
-			blocks = append(blocks, sym)
+	inst, rest, err := splitAddress(resource)
+	return err != nil || len(rest) < 2 || p.config[static(inst)].names(rest[0], rest[1])
+}
+
+// NamedTwice reports whether a module on the way from a provider block to the
+// resource at an address has two local names for the source of the provider. The
+// engines warn of that and then take either: Terraform 1.17.3 read one object
+// with its settings in one plan and without in the next.
+func (cfg Config) NamedTwice(p Provider, address string, tofu bool) bool {
+	inst, _, err := splitAddress(address)
+	if err != nil {
+		return true
+	}
+	for n := range len(inst) + 1 {
+		at := static(inst[:n])
+		if cfg[at] == nil || p.Module != "" && at != p.Module && !strings.HasPrefix(at, p.Module+".") {
+			continue
+		}
+		names := 0
+		for local := range cfg[at].Required {
+			if cfg[at].source(local, tofu) == p.Source {
+				names++
+			}
+		}
+		if names > 1 {
+			return true
 		}
 	}
-	switch {
-	case len(blocks) > 1: // two local names for one source: which one counts, nothing says
-		return r.told, false
-	case len(blocks) == 1 && blocks[0].Digest != "":
-		r.add(p.Module, "provider", blocks[0])
+	return false
+}
+
+// Place returns what the configuration says about the settings of a provider,
+// and what it leaves open.
+func (s Side) Place(p Provider, tofu bool) Place {
+	r := settingsReader{side: s, told: map[string]string{}, all: true, given: map[string]cty.Value{}, constants: map[constantKey]cty.Value{},
+		looks: map[string]bool{}, passed: map[string]string{}}
+	if module := r.module(p.Module); module != nil {
+		var blocks []*Symbol
+		for ref, sym := range module.Settings {
+			if local, alias, _ := strings.Cut(ref, "."); alias == p.Alias && module.source(local, tofu) == p.Source {
+				blocks = append(blocks, sym)
+			}
+		}
+		switch {
+		case len(blocks) > 1: // two local names for one source: which one counts, nothing says
+			r.all, r.unseen = false, true
+		case len(blocks) == 1 && blocks[0].Digest != "":
+			r.add(p.Module, "provider", blocks[0])
+		}
 	}
-	return r.told, r.all
+	slices.Sort(r.reads)
+	return Place{Told: r.told, All: r.all, Reads: slices.Compact(r.reads), Vague: r.vague, Unseen: r.unseen, Somewhere: r.somewhere,
+		looks: r.looks, linked: r.linkedLook, config: s.Config}
+}
+
+// SettingsDiffer reports whether two sides are known to give a provider other
+// settings, whether or not a resource uses it: the block of any provider, in a
+// module that both have, or something that the block reads. What cannot be told
+// does not count (DESIGN.md 13.1, "Another provider").
+func SettingsDiffer(base, head Side, tofu bool) bool {
+	return anyProvider(base, head, tofu, func(was, is Place) bool { return !maps.Equal(was.Told, is.Told) })
+}
+
+// ReadsSomewhere reports whether one of the files that changed can be one that
+// the settings of a provider depend on, where nobody can tell here which file
+// that is. A file of the configuration does not count, for what it says is
+// compared, and neither does a text for people (.md).
+func ReadsSomewhere(base, head Side, tofu bool, changed []string) bool {
+	changed = slices.DeleteFunc(slices.Clone(changed), func(f string) bool { return IsConfigFile(path.Base(f)) || path.Ext(f) == ".md" })
+	return len(changed) > 0 && anyProvider(base, head, tofu, func(was, is Place) bool {
+		return slices.ContainsFunc(slices.Concat(was.Somewhere, is.Somewhere), func(begin string) bool {
+			// A submodule changes under the name of its directory.
+			return slices.ContainsFunc(changed, func(f string) bool { return strings.HasPrefix(f, begin) || strings.HasPrefix(begin, f+"/") })
+		})
+	})
+}
+
+// Touches reports whether a commit on top of this side that changes these files
+// can change the settings of a provider: a file of the configuration or of
+// values, or one that the settings read. Every module has to be known.
+func (s Side) Touches(changed []string, tofu bool) bool {
+	for _, f := range changed {
+		name := path.Base(f)
+		info, err := os.Lstat(filepath.Join(s.Checkout, filepath.FromSlash(f)))
+		if IsConfigFile(name) || strings.HasSuffix(name, ".tfvars") || strings.HasSuffix(name, ".tfvars.json") ||
+			name == ".gitattributes" || name == ".gitmodules" || err == nil && info.IsDir() || // a submodule
+			slices.ContainsFunc(s.VarFiles, func(v string) bool { return path.Join(filepath.ToSlash(s.Root), filepath.ToSlash(v)) == f }) {
+			return true
+		}
+	}
+	return ReadsSomewhere(s, s, tofu, changed) || anyProvider(s, s, tofu, func(p, _ Place) bool {
+		return slices.ContainsFunc(changed, func(f string) bool {
+			if p.looks[f] || p.linked && path.Ext(f) != ".md" {
+				return true
+			}
+			for i, c := range f {
+				if c == '/' && p.looks[f[:i+1]] {
+					return true
+				}
+			}
+			return false
+		})
+	})
+}
+
+func anyProvider(base, head Side, tofu bool, holds func(was, is Place) bool) bool {
+	for path, module := range base.Config {
+		after := head.Config[path]
+		if after == nil {
+			continue
+		}
+		for ref := range union(module.Settings, after.Settings) {
+			local, alias, _ := strings.Cut(ref, ".")
+			for _, source := range []string{module.source(local, tofu), after.source(local, tofu)} {
+				p := Provider{Module: path, Source: source, Alias: alias}
+				if holds(base.Place(p, tofu), head.Place(p, tofu)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // settings notes what a provider block says. The alias names the block, and a
@@ -76,17 +221,16 @@ func (l *loader) settings(ref string, b *hclsyntax.Block) {
 		sym = &Symbol{}
 		l.m.Settings[ref] = sym
 	}
-	var names []string
-	for name := range b.Body.Attributes {
-		if name != "alias" && name != "version" {
-			names = append(names, name)
+	l.parts(sym, b, "alias", "version")
+}
+
+// parts adds what is in a block, without some of its arguments.
+func (l *loader) parts(sym *Symbol, b *hclsyntax.Block, without ...string) {
+	for _, name := range slices.Sorted(maps.Keys(b.Body.Attributes)) {
+		if attr := b.Body.Attributes[name]; !slices.Contains(without, name) {
+			sym.Digest = hash(sym.Digest, l.digest(attr.SrcRange))
+			sym.collect(l, attr.Expr)
 		}
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		attr := b.Body.Attributes[name]
-		sym.Digest = hash(sym.Digest, l.digest(attr.SrcRange))
-		sym.collect(l, attr.Expr)
 	}
 	for _, nested := range b.Body.Blocks {
 		sym.Digest = hash(sym.Digest, l.digest(nested.Range()))
@@ -100,13 +244,24 @@ type settingsReader struct {
 	side Side
 	told map[string]string
 	all  bool
+	// given are the values of variables of the root module that value found, and
+	// constants what constant did, by the frame that is evaluated in.
+	given     map[string]cty.Value
+	constants map[constantKey]cty.Value
+	frame     int
+	// The others are as in Place.
+	reads, somewhere          []string
+	vague, unseen, linkedLook bool
+	looks                     map[string]bool
+	// passed is told for the time that after follows what is waited for.
+	passed map[string]string
 }
 
 // module returns a module that can be read, or nil.
 func (r *settingsReader) module(path string) *Module {
 	m := r.side.Config[path]
 	if m == nil || m.JSON {
-		r.all = false
+		r.all, r.vague, r.unseen = false, true, true
 		return nil
 	}
 	return m
@@ -118,18 +273,34 @@ func at(path, key string) string { return path + "\x00" + key }
 // add notes a definition of a module, and what it reads.
 func (r *settingsReader) add(module, key string, sym *Symbol) {
 	if sym == nil {
-		r.all = false
+		r.all, r.unseen = false, true
 		return
+	}
+	if sym.Value != nil {
+		sym = sym.Value
 	}
 	if _, seen := r.told[at(module, key)]; seen {
 		return
 	}
 	r.told[at(module, key)] = sym.Digest
 	if sym.Place || sym.Unread {
-		r.all = false
+		r.all, r.unseen = false, true
 	}
 	for _, file := range sym.Files {
-		r.file(file)
+		if file != "" {
+			r.file(file)
+		}
+	}
+	for _, expr := range sym.Paths {
+		switch t := r.target(module, expr); t.how {
+		case outside: // like the environment, it is in no configuration
+			r.all = false
+		case inside:
+			r.file(t.name)
+		case below:
+			r.all, r.unseen = false, true
+			r.below(t.name)
+		}
 	}
 	for _, text := range sym.Texts {
 		r.text(text)
@@ -137,14 +308,41 @@ func (r *settingsReader) add(module, key string, sym *Symbol) {
 	for _, ref := range sym.Refs {
 		r.ref(module, ref)
 	}
+	for _, ref := range sym.After {
+		r.after(module, ref)
+	}
 }
 
-// file notes the content of a file. One that is not there or cannot be read
-// here (read), and a path that needs an evaluation, are not told.
+// after notes the resources that a data source waits for. It can find something
+// else once they are written, but what they and the modules around them say is no
+// setting.
+func (r *settingsReader) after(module string, ref Ref) {
+	was := *r
+	r.told = r.passed // one for all of them, so that each is followed once
+	r.ref(module, ref)
+	was.reads, was.vague = r.reads, r.vague
+	*r = was
+}
+
+// below notes the beginning of the paths of which one is read.
+func (r *settingsReader) below(name string) {
+	if name = strings.TrimPrefix(name, "./"); name != "" && (r.linked(name) || r.linkedBelow(name)) {
+		name = ""
+	}
+	r.somewhere = append(r.somewhere, name)
+}
+
+// file notes the content of a file. One that is not there or cannot be read here
+// (read) is not told. Of a directory, what is in it counts.
 func (r *settingsReader) file(name string) {
+	r.looks[name], r.looks[name+"/"] = true, true
+	r.linkedLook = r.linkedLook || r.linked(name)
+	if info, err := os.Stat(filepath.Join(r.side.Checkout, filepath.FromSlash(name))); err == nil && info.IsDir() {
+		r.below(name + "/")
+	}
 	content, err := r.read(name)
-	if name == "" || err != nil {
-		r.all = false
+	if err != nil {
+		r.all, r.unseen = false, true
 		return
 	}
 	r.told["\x00file "+name] = hash(string(content))
@@ -158,6 +356,7 @@ func (r *settingsReader) text(text string) {
 		return
 	}
 	name := path.Join(filepath.ToSlash(r.side.Root), text)
+	r.looks[name] = true
 	if info, err := os.Lstat(filepath.Join(r.side.Checkout, filepath.FromSlash(name))); err == nil && !info.IsDir() && filepath.IsLocal(filepath.FromSlash(name)) {
 		r.file(name)
 	}
@@ -218,12 +417,25 @@ func (r *settingsReader) ref(path string, ref Ref) {
 	case "module":
 		r.outputs(path, module, name, ref.Path)
 	case "data", "ephemeral":
+		// What it finds is in no configuration. What it is asked with is, and
+		// counts like the rest.
 		r.all = false
+		if key := "data." + name + "." + second(ref.Path); module.Symbols[key] != nil {
+			r.add(path, key, module.Symbols[key])
+		}
 	default:
 		if module.Symbols[ref.Root+"."+name] != nil { // a resource, and not the variable of a loop
 			r.all = false
+			r.reads = append(r.reads, strings.TrimPrefix(path+"."+ref.Root+"."+name, "."))
 		}
 	}
+}
+
+func second(path []string) string {
+	if len(path) < 2 {
+		return ""
+	}
+	return path[1]
 }
 
 // argument notes what a module call gives a variable of the module at path.
@@ -237,7 +449,7 @@ func (r *settingsReader) argument(path, variable string) {
 	}
 	call := above.Symbols[name]
 	if call == nil {
-		r.all = false
+		r.all, r.unseen = false, true
 		return
 	}
 	arg := call.Args[variable]
@@ -257,7 +469,7 @@ func (r *settingsReader) outputs(path string, module *Module, name string, ref [
 	inside := strings.TrimPrefix(path+".module."+name, ".")
 	child := r.module(inside)
 	if child == nil || module.Symbols["module."+name] == nil {
-		r.all = false
+		r.all, r.unseen = false, true
 		return
 	}
 	r.add(path, "module."+name, module.Symbols["module."+name])
@@ -299,15 +511,15 @@ func (r *settingsReader) value(variable string) {
 		name := path.Join(filepath.ToSlash(r.side.Root), filepath.ToSlash(file))
 		content, err := r.read(name)
 		if err != nil || path.IsAbs(filepath.ToSlash(file)) || filepath.IsAbs(file) {
-			r.all = false
+			r.all, r.unseen = false, true
 			continue
 		}
-		digest, texts, has, parsed := valueIn(content, file, variable)
+		digest, given, texts, has, parsed := valueIn(content, file, variable)
 		switch {
 		case !parsed:
 			r.file(name)
 		case has:
-			r.told[key] = digest
+			r.told[key], r.given[variable] = digest, given
 			for _, text := range texts {
 				r.text(text)
 			}
@@ -316,31 +528,36 @@ func (r *settingsReader) value(variable string) {
 }
 
 // valueIn returns a digest of the value that a file of values has for a
-// variable, and every text in the value, in a list or an object as well.
-func valueIn(content []byte, file, variable string) (digest string, texts []string, has, parsed bool) {
+// variable, the value itself, which from JSON it does for a text only, and every
+// text in it, in a list or an object as well.
+func valueIn(content []byte, file, variable string) (digest string, given cty.Value, texts []string, has, parsed bool) {
 	if strings.HasSuffix(file, ".json") {
 		var values map[string]json.RawMessage
 		if json.Unmarshal(content, &values) != nil {
-			return "", nil, false, false
+			return "", cty.DynamicVal, nil, false, false
 		}
 		raw, has := values[variable]
+		given = cty.DynamicVal
 		var value any
 		if has && json.Unmarshal(raw, &value) != nil {
-			return "", nil, false, false
+			return "", cty.DynamicVal, nil, false, false
 		}
-		return hash(string(raw)), textsIn(value, nil), has, true
+		if text, ok := value.(string); ok {
+			given = cty.StringVal(text)
+		}
+		return hash(string(raw)), given, textsIn(value, nil), has, true
 	}
 	parsedFile, diags := hclsyntax.ParseConfig(content, file, hcl.InitialPos)
 	if diags.HasErrors() {
-		return "", nil, false, false
+		return "", cty.DynamicVal, nil, false, false
 	}
 	attr := parsedFile.Body.(*hclsyntax.Body).Attributes[variable]
 	if attr == nil {
-		return "", nil, false, true
+		return "", cty.DynamicVal, nil, false, true
 	}
 	v, diags := attr.Expr.Value(nil)
 	if diags.HasErrors() {
-		return "", nil, false, false // no value that an engine takes
+		return "", cty.DynamicVal, nil, false, false // no value that an engine takes
 	}
 	cty.Walk(v, func(_ cty.Path, part cty.Value) (bool, error) {
 		if part.Type() == cty.String && part.IsKnown() && !part.IsNull() {
@@ -348,7 +565,7 @@ func valueIn(content []byte, file, variable string) (digest string, texts []stri
 		}
 		return true, nil
 	})
-	return hash(constant(attr.Expr, content)), texts, true, true
+	return hash(constant(attr.Expr, content)), v, texts, true, true
 }
 
 // textsIn adds the texts in a value from JSON.

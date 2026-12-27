@@ -77,6 +77,8 @@ func TestRecoverKeepsWhatOtherSettingsDoNotFind(t *testing.T) {
 		{"such a file under a path", stubUSWith(`"${path.module}/config"`), map[string]string{"config": "us"}, map[string]string{"config": "far", "p.tf": p2}, "stub_object.p", false, true},
 		// The provider looked where it looked before: what is not found is gone.
 		{"the same settings", stubUS, nil, map[string]string{"p.tf": p2}, "stub_object.p", true, false},
+		{"the same file for the workspace", stubUSWith(`file("env/${terraform.workspace}")`), map[string]string{"env/default": "us", "env/prod": "us"},
+			map[string]string{"env/prod": "far", "p.tf": p2}, "stub_object.p", true, false},
 		{"the same settings in other words", stubUS, nil, map[string]string{"us.tf": "# moved\n", "z.tf": "# the same\n\n" + stubUS, "p.tf": p2}, "stub_object.p", true, false},
 		{"the block of another provider", stubUS, nil, map[string]string{"a_stub.tf": stubRegion + strings.Replace(stubEU, `= "eu"`+"\n}", `= "far"`+"\n}", 1), "p.tf": p2}, "stub_object.p", true, false},
 		{"another version", stubUS, nil, map[string]string{"versions.tf": strings.Replace(pluginTF, "stub\" }", "stub\", version = \"~> 1.0\" }", 1), "p.tf": p2}, "stub_object.p", true, false},
@@ -251,6 +253,44 @@ func TestPlanWithOtherSettings(t *testing.T) {
 			}
 		})
 	}
+	// Nothing but what the block reads is changed, and no text of a resource: the
+	// whole state is read with the new settings, and held.
+	t.Run("only what the block reads", func(t *testing.T) {
+		inM := map[string]string{"us.tf": moduleM("  r = local.r\n"), "l.tf": "locals { r = \"us\" }\n",
+			"m/m.tf": pluginTF + "variable \"r\" {}\nprovider \"stub\" { region = var.r }\n" + stubObject("p", ""), "p.tf": ""}
+		for name, tt := range map[string]struct {
+			files, other map[string]string
+			address      string
+		}{
+			"a local":     {map[string]string{"us.tf": stubUSWith("local.r"), "l.tf": "locals { r = \"us\" }\n"}, map[string]string{"l.tf": "locals { r = \"far\" }\n"}, "stub_object.p"},
+			"a default":   {map[string]string{"us.tf": stubUSWith("var.r"), "l.tf": "variable \"r\" { default = \"us\" }\n"}, map[string]string{"l.tf": "variable \"r\" { default = \"far\" }\n"}, "stub_object.p"},
+			"a value":     {map[string]string{"us.tf": stubUSWith("var.r"), "l.tf": "variable \"r\" {}\n", "terraform.tfvars": "r = \"us\"\n"}, map[string]string{"terraform.tfvars": "r = \"far\"\n"}, "stub_object.p"},
+			"an argument": {inM, map[string]string{"l.tf": "locals { r = \"far\" }\n"}, "module.m.stub_object.p"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				f, p := newSettingsFixture(t, tt.files["us.tf"], tt.files)
+				p.will("far", "empty")
+				f.branch("other", tt.other)
+				rep := f.ok(f.apply(f.options("other")), "create "+tt.address)
+				if fd := finding(rep, "DRIFT_IN_RANGE"); !slices.Equal(fd.Addresses, []string{tt.address}) || !strings.Contains(fd.Message, "other settings") || rep.Writes[0].RollbackClass != "lossy" {
+					t.Errorf("%+v %+v", rep.Writes, rep.Findings)
+				}
+				if !slices.ContainsFunc(rep.Footprint, func(k report.Key) bool {
+					return k.Key == "*" && k.Mode == "w" && k.Reason == "what a provider block reads changed"
+				}) {
+					t.Errorf("%+v", rep.Footprint)
+				}
+			})
+		}
+	})
+	t.Run("a local that no provider reads", func(t *testing.T) {
+		f, _ := newSettingsFixture(t, stubUSWith("local.r"), map[string]string{"l.tf": "locals {\n  r = \"us\"\n  n = 1\n}\n"})
+		f.branch("other", map[string]string{"l.tf": "locals {\n  r = \"us\"\n  n = 2\n}\n"})
+		rep := must(Plan(ctx, f.options("other").PlanOptions))
+		if rep.Result != report.OK || len(rep.Writes) != 0 || slices.ContainsFunc(rep.Footprint, func(k report.Key) bool { return k.Key == "*" }) {
+			t.Errorf("%+v", rep)
+		}
+	})
 	// The change drops the resource as well. Nothing destroys the object, so the
 	// state keeps it.
 	t.Run("dropped", func(t *testing.T) {

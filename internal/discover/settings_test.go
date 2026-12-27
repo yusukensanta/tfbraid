@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // side writes files, given as names and contents in turn, over those of the
@@ -137,6 +139,39 @@ func TestSettingsOfVarFiles(t *testing.T) {
 	}
 }
 
+// A change of what a block reads is one of the block. What cannot be told is
+// none, and neither is what no block reads.
+func TestSettingsDiffer(t *testing.T) {
+	files := map[string]string{
+		"main.tf": "provider \"t\" { region = local.r }\nlocals {\n  r = \"us\"\n  n = 1\n}\nresource \"t_x\" \"x\" { n = 1 }\n" +
+			"provider \"u\" {\n  alias = \"a\"\n  key = t_x.x.key\n  region = local.s\n  zone = data.t_y.d.zone\n}\nlocals { s = 1 }\ndata \"t_y\" \"d\" { ask = 1 }\n",
+	}
+	change := func(from, to string) Side {
+		return side(t, files, "main.tf", strings.Replace(files["main.tf"], from, to, 1))
+	}
+	base := side(t, files)
+	for name, tt := range map[string]struct {
+		head Side
+		want bool
+	}{
+		"nothing":                            {side(t, files), false},
+		"a local that a block reads":         {change(`r = "us"`, `r = "eu"`), true},
+		"a local that no block reads":        {change("n = 1\n}", "n = 2\n}"), false},
+		"the resource that a block reads":    {change("{ n = 1 }", "{ n = 2 }"), false},
+		"what a data source is asked with":   {side(t, files, "main.tf", strings.Replace(files["main.tf"], "ask = 1", "ask = 2", 1)), true},
+		"what is told beside what is not":    {change("s = 1", "s = 2"), true},
+		"a block that is gone":               {change("provider \"t\" { region = local.r }", ""), true},
+		"a module that is new, with a block": {side(t, files, "m/m.tf", "provider \"t\" { region = \"x\" }\n"), false},
+	} {
+		if got := SettingsDiffer(base, tt.head, false); got != tt.want {
+			t.Errorf("%s: %t", name, got)
+		}
+		if got := exclusive(Input{BaseConfig: base.Config, HeadConfig: tt.head.Config, Resettled: tt.want}); (got != "") != tt.want {
+			t.Errorf("%s: exclusive for %q", name, got)
+		}
+	}
+}
+
 // What counts as other settings of a provider, and what cannot be told.
 func TestSettings(t *testing.T) {
 	const (
@@ -207,7 +242,18 @@ func TestSettings(t *testing.T) {
 		{"a file that stays", p, file, nil, same},
 		{"a file that is not there", p, root(`region = fileexists("${path.module}/gone") ? "eu" : "us"`, ""), nil, untold},
 		{"a path that is computed", p, root(`region = file(local.f)`, "locals { f = \"infra/region.txt\" }\n"), nil, untold},
+		{"a path that a local, a variable, and a value make", p, with(root(`region = file("${path.module}/env/${local.e}-${var.v}.txt")`, "locals { e = \"${var.w}\" }\nvariable \"v\" { default = \"a\" }\nvariable \"w\" {}\n"),
+			"terraform.tfvars", "w = \"prod\"\n", "env/prod-a.txt", "us"), []string{"env/prod-a.txt", "eu"}, other},
+		{"another file beside that", p, with(root(`region = file("${path.module}/env/${local.e}.txt")`, "locals { e = \"prod\" }\n"), "env/prod.txt", "us", "env/dev.txt", "us"), []string{"env/dev.txt", "eu"}, same},
+		{"a path that an argument makes", inM, module("module \"m\" {\n  source = \"./m\"\n  e = local.e\n}\nlocals { e = \"prod\" }\n", "provider \"t\" { region = file(\"${path.root}/${var.e}.txt\") }\nvariable \"e\" {}\n"),
+			[]string{"prod.txt", "eu"}, untold},
+		{"a path that a resource makes", p, root("region = file(\"${t_x.r.id}\")", "resource \"t_x\" \"r\" {}\n"), nil, untold},
+		{"a path that goes in a circle", p, root("region = file(local.a)", "locals {\n a = local.b\n b = local.a\n}\n"), nil, untold},
+		{"the description and the checks of a variable", p, root("region = var.r", "variable \"r\" { default = \"us\" }\n"),
+			[]string{"main.tf", block("region = var.r") + "variable \"r\" {\n  default = \"us\"\n  description = \"x\"\n  sensitive = true\n  validation {\n    condition = var.r != local.x\n    error_message = \"no\"\n  }\n}\nlocals { x = 1 }\n"}, same},
+		{"the type of a variable", p, root("region = var.r", "variable \"r\" { default = \"us\" }\n"), []string{"main.tf", block("region = var.r") + "variable \"r\" {\n  default = \"us\"\n  type = string\n}\n"}, other},
 		{"a resource", p, root("region = t_x.r.region", "resource \"t_x\" \"r\" {}\n"), nil, untold},
+		{"what a data source is asked with", p, root("region = data.t_x.r.region", "data \"t_x\" \"r\" { of = local.o }\nlocals { o = 1 }\n"), nil, untold},
 		{"a data source", p, root("region = data.t_x.r.region", "data \"t_x\" \"r\" {}\n"), nil, untold},
 		{"an ephemeral resource", p, root("token = ephemeral.t_x.r.token", ""), nil, untold},
 		{"what is not defined", p, root("region = local.gone", ""), nil, untold},
@@ -216,6 +262,7 @@ func TestSettings(t *testing.T) {
 		{"the value behind an output", p, output, []string{"main.tf", strings.Replace(output["main.tf"], `a = "us"`, `a = "eu"`, 1)}, other},
 		{"another argument beside an output", p, output, []string{"main.tf", strings.Replace(output["main.tf"], `"x"`, `"y"`, 1)}, same},
 		{"the output itself", p, output, []string{"m/main.tf", strings.Replace(output["m/main.tf"], "value = var.in", "value = \"eu\"", 1)}, other},
+		{"the description of an output", p, output, []string{"m/main.tf", strings.Replace(output["m/main.tf"], "{ value = var.in }", "{\n  value = var.in\n  description = \"x\"\n}", 1)}, same},
 		{"how many instances", p, count(0), []string{"main.tf", count(1)["main.tf"]}, other},
 		{"another module", p, output, []string{"main.tf", strings.Replace(output["main.tf"], "\"./m\"", "\"./m/\"", 1)}, other},
 		{"a block in a module", inM, inside, nil, same},
@@ -238,6 +285,163 @@ func TestSettings(t *testing.T) {
 		}
 		if got != tt.want {
 			t.Errorf("%s: %d, want %d\n%v\n%v", tt.name, got, tt.want, x, y)
+		}
+	}
+}
+
+// Which resources the settings come from, and what else is left open.
+func TestPlace(t *testing.T) {
+	p := Provider{Source: "registry.terraform.io/hashicorp/t"}
+	inM := Provider{Module: "module.m", Source: p.Source}
+	call := "module \"m\" {\n  source = \"./m\"\n  r = local.r\n}\nresource \"t_x\" \"a\" {}\nlocals { r = t_x.a.id }\n"
+	inside := "provider \"t\" { region = var.r }\nvariable \"r\" {}\n"
+	const calls = `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"}]}`
+	for name, tt := range map[string]struct {
+		p     Provider
+		files map[string]string
+		reads []string
+		want  Place
+	}{
+		"nothing":  {p, map[string]string{"main.tf": "provider \"t\" { region = \"us\" }\n"}, nil, Place{All: true}},
+		"argument": {inM, map[string]string{"main.tf": call, "m/main.tf": inside, manifestAt: calls}, []string{"t_x.a"}, Place{}},
+		"in a module": {inM, map[string]string{"main.tf": "module \"m\" { source = \"./m\" }\n", "m/main.tf": "provider \"t\" { region = t_x.b[0].id }\nresource \"t_x\" \"b\" { count = 1 }\n", manifestAt: calls},
+			[]string{"module.m.t_x.b"}, Place{}},
+		"data source": {p, map[string]string{"main.tf": "provider \"t\" { region = data.t_y.d.r }\ndata \"t_y\" \"d\" { of = [t_x.a.id, data.t_y.d.r] }\nresource \"t_x\" \"a\" {}\n"}, []string{"t_x.a"}, Place{}},
+		"JSON":        {p, map[string]string{"main.tf": "provider \"t\" { region = \"us\" }\n", "x.tf.json": "{}"}, nil, Place{Vague: true, Unseen: true}},
+	} {
+		got := side(t, tt.files).Place(tt.p, false)
+		if !slices.Equal(got.Reads, tt.reads) || got.All != tt.want.All || got.Vague != tt.want.Vague || got.Unseen != tt.want.Unseen {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// The modules that are in the repository are found without init, and a module
+// that only init brings is said to be missing.
+func TestLoadFiles(t *testing.T) {
+	files := map[string]string{
+		"main.tf": "module \"m\" { source = \"./m\" }\n", "m/main.tf": "module \"n\" { source = \"../n\" }\n", "n/main.tf": "locals { x = 1 }\n",
+		manifestAt: `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"},{"Key":"m.n","Dir":"n"}]}`,
+	}
+	initialized := side(t, files)
+	cfg, all, err := LoadFiles(initialized.Checkout, "infra", false)
+	if err != nil || !all || !slices.Equal(slices.Sorted(maps.Keys(cfg)), slices.Sorted(maps.Keys(initialized.Config))) || cfg["module.m.module.n"].Dir != "infra/n" {
+		t.Errorf("%v, %t, %v", cfg, all, err)
+	}
+	for name, change := range map[string]string{
+		"a registry":          "module \"m\" { source = \"a/b/c\" }\n",
+		"no constant":         "module \"m\" { source = local.x }\n",
+		"out of the checkout": "module \"m\" { source = \"../../x\" }\n",
+		"itself":              "module \"m\" { source = \"./\" }\n",
+	} {
+		if _, all, err := LoadFiles(side(t, map[string]string{"main.tf": change}).Checkout, "infra", false); err != nil || all {
+			t.Errorf("%s: %t, %v", name, all, err)
+		}
+	}
+}
+
+// Two local names for one source count where the provider passes, and nowhere
+// else.
+func TestNamedTwice(t *testing.T) {
+	const once, twice = "terraform {\n  required_providers {\n    t = { source = \"hashicorp/t\" }\n  }\n}\n",
+		"terraform {\n  required_providers {\n    t = { source = \"hashicorp/t\" }\n    u = { source = \"hashicorp/t\" }\n  }\n}\n"
+	calls := `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"},{"Key":"m.n","Dir":"n"},{"Key":"o","Dir":"o"}]}`
+	p := Provider{Source: "registry.terraform.io/hashicorp/t"}
+	for name, tt := range map[string]struct {
+		at   string // the file with two names
+		p    Provider
+		want map[string]bool
+	}{
+		"root":            {"main.tf", p, map[string]bool{"t_x.a": true, `module.m["k"].module.n.t_x.a`: true}},
+		"middle":          {"m/main.tf", p, map[string]bool{"t_x.a": false, `module.m["k"].t_x.a`: true, `module.m["k"].module.n.t_x.a[0]`: true, "module.o.t_x.a": false}},
+		"above the block": {"main.tf", Provider{Module: "module.m", Source: p.Source}, map[string]bool{`module.m["k"].module.n.t_x.a`: false}},
+		"another source":  {"main.tf", Provider{Source: "registry.terraform.io/hashicorp/u"}, map[string]bool{"t_x.a": false}},
+	} {
+		files := map[string]string{"main.tf": once, "m/main.tf": once, "n/main.tf": once, "o/main.tf": once, manifestAt: calls}
+		files[tt.at] = twice
+		cfg := side(t, files).Config
+		for address, want := range tt.want {
+			if got := cfg.NamedTwice(tt.p, address, false); got != want {
+				t.Errorf("%s, %s: %t", name, address, got)
+			}
+		}
+	}
+}
+
+// Where a module cannot be read, a resource counts only if an expression of its
+// module names it.
+func TestMayRead(t *testing.T) {
+	files := map[string]string{
+		"main.tf": "module \"m\" { source = \"./m\" }\nresource \"t_x\" \"in-hcl\" {}\nresource \"t_x\" \"alone\" {}\nlocals { l = t_x.in-hcl.id }\n",
+		"x.tf.json": `{"locals": {"a": "${ t_x . spaced.id }", "a": "%{ if t_x.twice.on }1%{ endif }", "b": ["${values(t_x.keyed)[0].r}"], "${t_x.key.id}": 1, "c": "\u0024{t_x.escaped.id}",
+			"d": "t_x.text", "e": "${data.t_x.data.id}${t_x.longer_name.id}", "f": "${resource.t_x.prefixed.id}${data.resource.t_x.no.id}${my_resource.t_x.neither.id}"}, "resource": {"t_x": {"json": {"n": 1}}}, "output": {"o": {"value": "${module.m.o}"}}}`,
+		"m/main.tf": "output \"o\" { value = [for k, v in t_x.inner : v.id] }\nresource \"t_x\" \"inner\" {}\nresource \"t_x\" \"other\" {}\n",
+		manifestAt:  `{"Modules":[{"Key":"","Dir":"."},{"Key":"m","Dir":"m"}]}`,
+	}
+	place := side(t, files).Place(Provider{Source: "registry.terraform.io/hashicorp/t"}, false)
+	for resource, want := range map[string]bool{
+		"t_x.in-hcl": true, "t_x.alone": false, "t_x.spaced": true, "t_x.twice": true, "t_x.keyed": true, "t_x.key": true, "t_x.escaped": true,
+		"t_x.prefixed": true, "t_x.no": false, "t_x.neither": false, "t_x.text": false, "t_x.data": false, "t_x.longer": false, "t_x.longer_name": true, "t_x.json": false,
+		"module.m.t_x.inner": true, "module.m.t_x.other": false, "module.gone.t_x.a": true,
+	} {
+		if got := place.MayRead(resource); got != want {
+			t.Errorf("%s: %t", resource, got)
+		}
+	}
+	if place := side(t, map[string]string{"x.tf.json": `{}`}).Place(Provider{}, false); place.MayRead("t_x.a") {
+		t.Error("an empty file names a resource")
+	}
+}
+
+// A few lines that name each other again and again are given up at once.
+func TestPathThatGrows(t *testing.T) {
+	for name, expr := range map[string]string{
+		"text":    `"${local.%[1]s}${local.%[1]s}${local.%[1]s}"`,
+		"a list":  `[local.%[1]s, local.%[1]s, local.%[1]s]`,
+		"a loop":  `[for a in [1, 2, 3, 4] : [for b in local.%[1]s : [for c in local.%[1]s : [b, c]]]]`,
+		"a chain": `local.%s`,
+		"replace": `replace(local.%[1]s, "", local.%[1]s)`,
+		"join":    `join(local.%[1]s, ["", "", "", ""])`,
+		"nested":  strings.Repeat("join(", 200) + "local.%s" + strings.Repeat(`, ["", "", ""])`, 200),
+		"width":   `format("%%99999999s", local.%s)`,
+		"format":  `format("%%[1]s%%[1]s%%[1]s", local.%s)`,
+	} {
+		config := "provider \"t\" { region = file(\"${local.x0}\") }\nlocals {\n"
+		for i := range 60 {
+			config += fmt.Sprintf("  x%d = ", i) + fmt.Sprintf(expr, fmt.Sprintf("x%d", i+1)) + "\n"
+		}
+		s := side(t, map[string]string{"main.tf": config + "  x60 = \"key\"\n}\n", "key": "us"})
+		done := make(chan Place, 1)
+		go func() { done <- s.Place(Provider{Source: "registry.terraform.io/hashicorp/t"}, false) }()
+		select {
+		case place := <-done:
+			if place.All != (name == "a chain") || (len(place.Somewhere) > 0) == place.All {
+				t.Errorf("%s: %+v", name, place)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: it does not end", name)
+		}
+	}
+}
+
+// The environment gives a variable of the root module its value, before the
+// default and after the files.
+func TestPathFromTheEnvironment(t *testing.T) {
+	t.Setenv("TF_VAR_e", "prod")
+	config := "provider \"t\" { region = file(\"${path.module}/${var.e}\") }\nvariable \"e\" {%s}\n"
+	for name, tt := range map[string]struct {
+		variable, values, reads string
+	}{
+		"a default": {`default = "dev"`, "", "prod"},
+		"a value":   {`default = "dev"`, `e = "dev"`, "dev"},
+		"a string":  {"type = string", "", "prod"},
+		"a number":  {"type = number", "", ""},
+	} {
+		files := map[string]string{"main.tf": fmt.Sprintf(config, tt.variable), "terraform.tfvars": tt.values, "prod": "us", "dev": "us"}
+		p := Provider{Source: "registry.terraform.io/hashicorp/t"}
+		place := side(t, files).Place(p, false)
+		if _, reads := place.Told["\x00file infra/"+tt.reads]; reads != (tt.reads != "") || (len(place.Somewhere) > 0) != (tt.reads == "") {
+			t.Errorf("%s: %+v", name, place)
 		}
 	}
 }

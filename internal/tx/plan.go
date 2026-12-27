@@ -96,6 +96,9 @@ type PlanOptions struct {
 	// transaction all the same, as what an earlier attempt wrote belongs to a
 	// retry, and the transaction is of kind repair.
 	repair []string
+	// away are the addresses at which reconcile keeps the entries of objects
+	// that may be where their provider looked before (lookBack).
+	away []string
 }
 
 // baseBranch is a commit of the base branch, and how the user named it.
@@ -253,8 +256,10 @@ type prepared struct {
 	// headTree is the tree of the commit that is planned as the head, and
 	// fetchedBy what init fetched for its workspace, by name: for the record
 	// of what an apply ran with (approval), whatever the digest covers.
-	headTree  string
-	fetchedBy fetchedSet
+	headTree string
+	// mergedTree is the tree of that commit merged into the base: what runs.
+	mergedTree string
+	fetchedBy  fetchedSet
 	// movedObjects has, for each address to which the plan moves an object,
 	// the digest of that object as the snapshot has it under the address
 	// that it comes from, without the key of its instance. recordPlanned
@@ -458,6 +463,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if err != nil {
 		return p, err
 	}
+	p.mergedTree = tree
 	files, err := changedFiles(ctx, repo, rep.BaseSHA, tree)
 	if err != nil {
 		return p, err
@@ -703,6 +709,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		}
 		return len(without) > 0, err
 	}
+	side := func(s *side, cfg discover.Config) discover.Side {
+		return discover.Side{Config: cfg, Checkout: s.checkout, Root: rootDir, Workspace: workspace}
+	}
+	in.Resettled = !sides[0].missing &&
+		(discover.SettingsDiffer(withValues(side(sides[0], in.BaseConfig)), withValues(side(sides[1], in.HeadConfig)), tofu) ||
+			discover.ReadsSomewhere(withValues(side(sides[0], in.BaseConfig)), withValues(side(sides[1], in.HeadConfig)), tofu, in.ChangedFiles))
 	delta, err := discover.Diff(in)
 	if err != nil {
 		return p, err
@@ -750,12 +762,13 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 
 	var resettled []string // what was read with other settings of its provider
 	if !sides[0].missing {
-		side := func(s *side, cfg discover.Config) discover.Side {
-			return discover.Side{Config: cfg, Checkout: s.checkout, Root: rootDir}
-		}
 		if resettled, err = withOtherSettings(&found, side(sides[0], in.BaseConfig), side(sides[1], in.HeadConfig), state, read, tofu, command == "rollback"); err != nil {
 			return p, err
 		}
+	}
+	if kept := filter(found.Touched(), func(a string) bool { return slices.Contains(opt.away, a) }); len(kept) > 0 {
+		rep.Result, rep.Findings = report.Blocked, []report.Finding{writesAtKept(kept)}
+		return p, nil
 	}
 	for _, w := range found.Writes {
 		rep.Writes = append(rep.Writes, report.Write{
@@ -784,7 +797,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if resettled = filter(resettled, func(a string) bool { return !slices.Contains(elsewhere, a) }); len(resettled) > 0 {
 		rep.Findings = append(rep.Findings, readWithOtherSettings(resettled))
 	}
-	if outside := filter(read, func(a string) bool { return !slices.Contains(elsewhere, a) && !slices.Contains(resettled, a) }); len(outside) > 0 {
+	if outside := filter(read, func(a string) bool {
+		return !slices.Contains(elsewhere, a) && !slices.Contains(resettled, a)
+	}); len(outside) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "DRIFT_IN_RANGE", Addresses: outside,

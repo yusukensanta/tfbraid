@@ -1083,7 +1083,8 @@ not seen if neither names a file of the other.
 
 **Whole-state changes.** These get the exclusive key `*`:
 `moved` blocks (while one is pending, unrelated targeted plans fail **[A9]**),
-provider configuration or version changes, lock file changes, and
+provider configuration or version changes, a change of what a provider block
+reads ("Another provider", below), lock file changes, and
 engine version changes. `removed` and `import` blocks are ordinary writes. The
 same holds for what is not analysed: a changed `terraform` block, a block type
 that tfbraid does not know, such as `action`, and configuration in JSON syntax.
@@ -1211,7 +1212,11 @@ region or account, where the object need not be. So tfbraid looks itself.
 - *Other settings of the same provider*, such as another region in its block, are
   not another provider, and the state does not name them. A change of a
   `provider` block holds the whole state and reads every resource with the new
-  settings. Where they do not find an object, the plan creates it, as that of the
+  settings. So does a change of anything that a block reads: a local, a variable
+  and its value in a file, the argument of a module call, the output of a module,
+  a file. The settings of base and head are compared for the block of every
+  provider in every module that both have, whether or not a resource uses it, as
+  for the block itself. Where they do not find an object, the plan creates it, as that of the
   engine alone would, and the old object stays where it is, in no state. So the
   settings of base and head are compared (13.7, "The settings of the provider"),
   and where they differ, the note `DRIFT_IN_RANGE` says so in words of its own,
@@ -1226,12 +1231,53 @@ region or account, where the object need not be. So tfbraid looks itself.
     refused: whoever approves the plan sees both.
   - An object that the change drops as well, and that the new settings do not
     find, is not destroyed. The state keeps its entry, and the note names it.
-  - Limit: where only something differs that the block reads, such as a local,
-    the block itself does not. The change then does not hold the whole state, and
-    nothing is read but what it changes otherwise. A resource that it does not
-    change keeps its entry and is named nowhere. When the change is merged,
-    reconcile reads that resource with the new settings, and takes an entry out
-    whose object they do not find (13.9).
+  - The cost: which argument says where a provider looks is not known, so a local
+    that only `default_tags` reads counts like one that `region` reads, and such a
+    change waits for every other one and the other way round. A local counts as a
+    whole: another key of the object that it holds is a change of it. Of a variable
+    only the default, the type, and `nullable` count, and of an output the value. A
+    local that no provider block reads costs nothing.
+  - A provider can read a file whose path is made of locals, variables, and arguments. It
+    is followed, with the value of a variable from its files, from `TF_VAR_<name>`, or
+    from its default, with the name of the workspace, and with a few functions that are
+    the same in every engine: `join`, `format` (without a width or an index), `lower`,
+    `trimprefix`, `trimsuffix`, `basename`, `dirname`, and `pathexpand`.
+    - A path that is null reads nothing, and one outside of the repository (absolute, or
+      with `~`) is in no change: both are known, and hold nothing. Limit: an absolute
+      path into the work tree of the job counts as outside, too. The plans of base and
+      head both read the file that the job has there, so a change of it by the pull
+      request is not noticed.
+    - Of another path that cannot be told, as with an output of a resource in it, a value
+      from `-var`, or another function, only the beginning counts: with
+      `"env/${...}.yaml"`, a change of any file below `env/` holds the whole state, for it
+      can be that one. For `fileset` that is its directory. Without a constant beginning
+      it is any file of the repository, and the same where a link lies on the way to the
+      beginning or below it. The unknown part is not expected to have a `..`.
+    - A file of the configuration does not count there, for what it says is compared, and
+      neither does a `.md`.
+    - Known means the same as in the engine. `path.module` is `.` for the engine and an
+      absolute path elsewhere, so each path is evaluated with both, and one that does
+      not come to the same file, as with `basename(path.module)`, is not known. The value
+      of any other function is not known either, for some differ between the engines and
+      the libraries that tfbraid has (`coalesce`, `replace`), and `try` and `can` would
+      take what tfbraid does not know for an error. So a path that begins with such a
+      call, as `file(abspath("env/x"))` or `file(coalesce(var.a, "x"))`, can be any file.
+  - What a data source is asked with counts, too, if a provider block reads what it finds.
+    Its `depends_on` does not: with `[module.eks]`, every new output of the module would
+    hold the whole state. The resources behind it are still among those that the settings
+    can depend on (13.9, "Settings from a resource").
+  - Limit: what the configurations do not say does not count (13.7, "What cannot be
+    told"). A provider can get its endpoint or role from a resource, a data source,
+    or `-var`. If each change of such a configuration took the whole state, many
+    would wait for nothing. So the change holds what it changes otherwise, and where
+    the value turns out to be another one, only that is read with it. What is told
+    beside such a value is compared all the same.
+  - Limit: a change that is merged and was not applied. The plan of its pull request
+    is made without reading the objects then, shows nothing, and ends `ok`
+    ("A head that the base has already", above). Reconcile keeps the entries that the
+    new settings do not find (13.9, "Other settings of a provider"). The plan of a
+    later change that touches such a resource shows a creation, as of an object that
+    was deleted outside.
 
 ### 13.2 Transaction model
 
@@ -1649,7 +1695,9 @@ normative schema. Its principles:
     be stored or nothing is applied and the reservation is given up. It has
     no address, `approval` in the column of the ID key, and a JSON object in
     the column of the ID: `epoch`, `by` (`digest` or `auto-approve`), `base`,
-    `head`, `tree` (the tree of the head commit), `plan_digest`, and
+    `head`, `tree` (the tree of the head commit), `merged` (the tree of the head
+    merged into the base, which is what runs; absent in an event of a version from
+    before the field, and passed over by one), `plan_digest`, and
     `fetched`, the keyed digest of what init fetched, as the plan digest
     covers it, absent if init fetched nothing, and `rebound`, the addresses
     that the attempt gives another provider (13.1), absent without any, and
@@ -1691,6 +1739,8 @@ normative schema. Its principles:
   - `state_base` and `state_kept` tie a state that was kept after a refused
     push to its transaction (13.7). They are written after the file, and
     their value is a keyed digest, in the column of the ID.
+  - `accept_loss` says who ran `tfbraid reconcile -accept-loss` for an address that the
+    transaction repairs (13.9): the address, and the actor as in the next two.
   - `recover_run` and `release_run` say who ran `tfbraid recover` and
     `tfbraid recover -release` for the transaction: no address, `actor` in the
     column of the ID key, and `kind:name`, as `-actor` said, in the column of
@@ -4428,7 +4478,8 @@ branch as it is.
   `required_providers`, not in the lock file, and not in the block.
 - *What cannot be told* counts as other settings: a value from a resource, a
   data source, or an ephemeral resource, which is in no configuration; a path
-  that needs an evaluation, a directory, or a file that is not there; `path.module`
+  that constants do not make (what is followed is in 13.1, "Another provider"), one
+  outside of the repository, a directory, or a file that is not there; `path.module`
   and its like outside the path of a function that reads a file; the function of a
   provider; a file that is not a regular one, is larger than 4 MiB, or is reached
   by a link out of the checkout, none of which is read; a `-var-file` with an
@@ -4467,14 +4518,11 @@ branch as it is.
     taken to have had the inputs that the registry has. One that had others is not
     told apart.
   - A difference that is not of the transaction is not seen: settings that the
-    base branch had already at its base commit. That needs no mistake. A change of
-    a local that the block reads can be applied and landed without a word about a
-    resource that uses the provider (13.1, "Other settings of the same provider"),
-    and the entry is then from before the settings of the base. If a later change
-    of that resource dies, recover does not find the object and takes the entry
-    out. The same follows from a merge without an apply. That such a change goes
-    unseen is the cause
-    ([#152](https://github.com/yusukensanta/tfbraid/issues/152)).
+    base branch had already at its base commit, as after a merge without an apply, or
+    after a change of a value that no configuration says (13.1, "Other settings of the
+    same provider"). The entry is then from before the settings of the base. If a
+    later change of that resource dies before reconcile has run, recover does not find
+    the object and takes the entry out. Reconcile compares with more (13.9).
 
 **The last attempt.** The journal of a retried transaction has the events of
 every attempt, and only the last attempt is the one that died. Recover reads
@@ -5647,7 +5695,170 @@ PARTIAL was recovered ([usage.md](usage.md)). A run does this, in this order:
    repaired. Instances of representation only are among those compared and in
    no other number of the record; the report has how many there were.
 
-`-dry-run` does steps 1, 2, and 6, and reports. It reserves nothing, leaves the
+**Other settings of a provider.** Between steps 2 and 3, a run asks of each
+drifted object whether its provider looked where it looked before. A change can
+give a provider another region, in its block or in what the block reads, or a
+resource another alias. Merged without an apply, it makes the plan of step 1 look in
+the new place. It finds nothing, or another object with the same ID, and the entry
+of a live object would leave the state (seen with Terraform 1.6.6 in all three
+forms). Only drift of a provider that is not built in is asked about; without drift
+this costs nothing, and a difference of representation only is believed.
+- *What is compared.* The source of the provider and its settings as in 13.7 ("The
+  settings of the provider"), of the provider that each configuration resolves for the
+  resource, or that the state names where the configuration does not have it. Another
+  source with the same settings is another place.
+- *With which configurations.* With those that the object can have been read with
+  last:
+  - the commit of the newest verification that left nothing open at the address. It
+    repaired all that it found (`drifted` = `repaired`), and it skipped nothing, or no
+    transaction that ended since touches the address and can have hidden it. A run
+    that kept an entry is never one: it had the new settings, and the next run would
+    compare them with themselves;
+  - for each transaction that ended since and wrote the address or held `*`, the base
+    commit of every attempt and what it merged into it (`approval_checked`). The last
+    landed commit alone does not do: it can have the new settings already. The field
+    `tree` of `approval_checked` does not either: it is that of the head by itself, which
+    can be behind its base.
+  - If no verification is such a one, all of them and all transactions of the history
+    that wrote the address. If none wrote it, the object is from before the log, and the
+    base commits of the oldest transaction are asked, one for each attempt. Only if the log has neither a run
+    nor a transaction, the object is believed, and `STATE_DRIFT` says that nothing was
+    compared.
+
+  The tree that is compared is left out, and one that is there twice counts once.
+- *What a squash leaves.* A scheduled job may not have the commit of the pull request.
+  The journal has the tree that was applied (`merged`), and a squash of a pull request
+  that was up to date has that very tree: it is looked for among the commits of the base
+  branch from the base of the attempt to the landed one. If it is not there, or if the
+  attempt is from before that field, the landed commit stands for what was applied, on
+  three conditions: every commit between the two, also in a branch that was merged, gives
+  every provider the settings of the base, for the change can have been taken back before
+  the landing was recorded; no more than 20 of them have to be compared; and the attempt
+  had the head that landed, for an earlier one can have had another. A commit does not
+  have to be compared if its first parent is one of them, or the base, and if it changes
+  neither a file of the configuration or of values nor one that the settings read or can
+  read (13.1). A landing at the base or before it says nothing, and neither does a clone
+  that is cut off in between. A squash that changed the settings of a provider and has
+  another commit between it and the base of the attempt is not known, and what is not
+  found of any provider then stays in the state (limit). A provider
+  block in a module that one side alone has is a difference, and a module in JSON syntax
+  or a file that nobody knows makes it unknown. The same holds for a transaction of a
+  version from before `approval_checked`, if it had one attempt. Else nothing is known.
+- *If the settings are the same*, the object is believed, and step 3 goes on. The files
+  of the two commits say so: modules in the repository are followed without `init`, so
+  an old commit that asks for another engine is no trouble, and nothing runs. `init`
+  runs only where the settings differ, or where a module that it brings has them.
+- *If they differ, or if that cannot be told*, reality is asked: the object is read once
+  more with the earlier configuration, in a private workspace of its own with the
+  snapshot (`apply -refresh-only` with targets), once for each different set of
+  settings. Nothing real changes, and nothing of it is committed. With more than 10
+  sets for one address, nothing is known.
+
+  | With an earlier configuration | As the base branch says | What follows |
+  |---|---|---|
+  | there, whatever became of it | gone | alive: the entry stays |
+  | there | there, and not the same | two objects: the entry stays |
+  | there | there, and the same | one object, which somebody changed: repaired |
+  | gone | gone | gone: the entry goes |
+  | gone | there | the object is in the new place: repaired |
+  | cannot be read | either | not known: the entry stays |
+
+  Of several earlier configurations, one that keeps the entry is enough, and the
+  others are then not asked. An object that the base branch moves cannot be compared
+  between the two, so it stays if the old place has it.
+- *Settings from a resource.* The old configuration is read with the state of today. If
+  its region is the output of a resource, and a change of that resource was applied, the
+  old configuration looks in the new place, too, and "gone" says nothing. So where
+  either side has settings that are not all told, the resources are listed that they
+  get values from, through locals, variables, arguments, outputs, and data sources. If
+  one of them was written since that run, by a transaction that has landed or not or by
+  a repair of the state, or drifted in this run, the entry stays. If none was, the
+  object is read as above. In a module that cannot be read (JSON syntax), a resource
+  counts if an expression of its own module names it: a text with `${` or `%{` in a JSON
+  file that has its type and name, or a reference in another file. Only such an
+  expression can bring its value out of the module.
+
+  It is not asked which attribute was written: a tag of that resource counts like its
+  region. So a gone object under such a provider can stay in the state until something is
+  applied at its address, or until `-accept-loss`. The reason is a provider that gets its
+  settings from a resource of the same state, which the engines advise against as well.
+- *Cannot be read* is any failure: a commit that is not there or is not of the base
+  branch, a configuration that is refused or does not initialize, a pending move, an
+  error of the provider. "Not found" is an answer, and an error is none. Objects are
+  read by provider, so one that refuses says nothing about the others.
+- *Two names for one source.* Where a module on the way from the provider block to the
+  resource has two local names for the source of the
+  provider in `required_providers`, the engines warn of it and then take either. Seen
+  without tfbraid: Terraform 1.17.3 found an object in 21 of 32 plans of one directory,
+  and called it deleted in the others. What such a configuration finds is not believed,
+  and the entry stays, until one of the names is gone.
+- *An earlier configuration that says nothing* has neither the resource nor settings
+  for its provider, as the base of the change that brought both, or a run while the
+  base branch lacked them; or it has not the module that has the provider block. Such a provider is not believed (13.7), so it is passed
+  over, and what was before it is asked. If nothing is left, nothing was compared. A
+  module in JSON syntax is never taken for one that says nothing.
+- *Whose code runs there.* `init` runs for an earlier configuration, and its
+  providers, and the data sources and `external` programs that the targets depend on.
+  So only two kinds are used: commits in the history of the commit that is compared,
+  among them the base of every attempt, and what an attempt merged into its base after
+  its approval was checked, which has run with the credentials of an apply. That it was
+  is known from the journal alone, and git cannot check it: a squash leaves the commit
+  of a pull request on no branch. Who may write the coordinator can name any commit that
+  the clone has, and have its code run in the job of reconcile (13.10). The checkout passes every check that one of a plan does:
+  links, reserved names, override files with a backend, submodules, filters, Git LFS,
+  modules, and the local backend after `init`. What the engine prints is in the log
+  only.
+- *A kept entry is reported by every run*, a dry run included: `STATE_DRIFT`, blocking,
+  with words of its own, the next action `ask_human`, and the result `needs_attention`
+  (exit code 4). Where the configuration differs as well, `CONFIG_DRIFT` says that
+  `-apply` leaves it alone. An output that reads it is not settled. It is among `drifted` and
+  not among `repaired`, in each run.
+- *It never counts against a transaction.* Its cause is `unknown`, for both kinds of
+  difference. So however many runs report it, it is in no drift repair rate and
+  cannot switch strict mode on. A scheduled job fails each time, which is meant.
+- *The ways out.* The object goes from the old place: the next run finds it in neither
+  and takes the entry out by itself. The settings come back, or the resource gets a
+  provider that has them. Or a person who has looked says `-accept-loss <address>`, once
+  for each: the state then follows what the base branch finds, and `-apply`, in the same
+  run or later, makes another object in the new place. An address that the run did not
+  keep ends it with an error, before anything is written. The repair of the state has an
+  event `accept_loss` with the address and `-actor` in its journal, written before the
+  objects are read; what cannot be recorded is not done.
+- *`-apply` does not touch a kept entry.* Its addresses are not among those of the
+  repair. If the plan of the repair writes there all the same, because another resource
+  depends on it, nothing is reserved, and `STATE_DRIFT` names the addresses (result
+  `blocked`).
+- *The cost.* A checkout for each earlier tree, and an `init` and a reading for each set
+  of settings that differs, only where something drifted.
+- *Limits.*
+  - The old place is read with the credentials and the environment of today, `-var` and
+    `-input` included. A provider that finds nothing with those of another account,
+    and does not refuse, says "gone". The record of a run does not say its inputs, and
+    neither does an attempt of a version from before `inputs`: they count as the same.
+  - What a data source finds is in no configuration, and nobody knows what it found
+    before. What it is asked with is compared like every setting. If that stays, and it says the region, and says another one since, the old configuration
+    looks in the new place, and an object that is not there is taken for gone.
+  - While one entry is kept, no run is a reference for any address, for the record of a
+    run does not say which it kept: that would take a new column, and a schema version
+    that every job must have at once (13.3). Another address is then compared with an
+    older run. That costs nothing where its provider kept its settings. It is kept, too,
+    if its provider got others since that run and the old place cannot be read, or if a
+    resource that says its settings was written since that run (above).
+  - A resource that says the region and that somebody applied with the engine itself is in
+    no journal and is no drift. The old configuration then looks in the new place, and an
+    object that is not there is taken for gone.
+  - A module from git with a branch as `ref` is what the branch has now, for the old
+    commit as well. If its provider block has another region since, nobody sees that. A tag
+    or a commit as `ref` is told apart.
+  - Where both places have an object with one ID and the same attributes, the two are
+    taken for one.
+  - An object that is gone from the old place while another with its ID is in the new
+    one is taken for the same.
+  - A plan or a recover of another change that comes before reconcile compares with its
+    own base only (13.1, 13.7).
+
+`-dry-run` does steps 1, 2, and 6, and reports. It asks for other settings of a
+provider as well, since that only reads. It reserves nothing, leaves the
 state and the outputs as they are, and records nothing; a difference of either
 kind gives exit code 4. A difference of representation only is neither: the
 report has how many a run would bring up to date, and the exit code is 0 if
@@ -5885,7 +6096,7 @@ Limits of the rates:
 | A change points the private workspace at the real backend, and its apply writes the shared state outside the commit protocol | An override file with a `backend`, `cloud`, or `state_store` block, in any form that an engine reads, is refused before init, and so is any entry under a name that begins with `tfbraid_override.`; after init the recorded backend must be the local one of tfbraid, or nothing is planned (13.7). The options of `TF_CLI_ARGS` that choose a backend are refused (13.6). Left: a way to choose a backend that a later engine adds and that neither check knows |
 | A change points the shared state at another backend: in a checkout of the change that is initialized there, tfbraid would plan against and write a state that the coordinator does not belong to | A change whose root module has another `backend`, `cloud`, or `state_store` block than its base is refused before a state is read, by content, with what OpenTofu makes an argument of; and the work tree must have the blocks of the commit that the command works with (13.7, "The backend of a change and of the work tree"). Whatever a path or a block says, the state must have the lineage that the transactions of the coordinator have (13.7, "One state for one coordinator"), and the root module must be the directory that was named (13.7, "Which root module"). Left: `-backend-config` and variables that the job gives to init, which are in no block, above all from a file of the checkout; a change that adds the root module, which has no base; a coordinator without a transaction that has a lineage, as before the second apply, and a copy of the state, which has the same lineage: there the comparison of the blocks stands alone; a landing or a recover without `-base` in a checkout of another branch or of an old commit; code of the change that rewrites the work tree and its `.terraform` while it is planned |
 | A change makes tfbraid or the engine write outside the private workspace: a link under the name of the state leaves a copy of the state where it points | The names that a private workspace makes itself are refused in a commit, as file, directory, or link; the root module must not be reached through a link; tfbraid creates its files as new ones through a handle that cannot leave the root module (13.7). Left: code of a commit that runs can write wherever the user of the job can; names that a file system folds otherwise than by case |
-| Code of the change that ran leaves something else where tfbraid reads afterwards: a link that makes tfbraid read a file of the job and take it for the state, or a pipe from which reading never ends | What tfbraid reads in a private workspace after an engine ran there (the private state, `errored.tfstate`, the lock file, the record of the backend, the list of modules, and the files of the modules that init downloaded) is read only as a regular file in its own place: neither the file nor a directory on the way may be a link, one that stays inside included, and what was opened is compared with what stood under the name, so that nothing can be exchanged in between (`internal/regular`; reconcile still reads the private state after its refresh by name). A state that cannot be read so is not committed: `STATE_NOT_COMMITTED`, and `recover` reads the real objects. The plan is read from the file that tfbraid made and the engine wrote to, not by its name; if something else is under the name, or nothing was written, the plan is refused; and what is shown and applied is a new copy of it. Configuration files may be links in a commit and are followed, but only to regular files. Left: this is about where tfbraid reads and not about what is there. Code that runs beside the engine as the same user can write into the plan file or the state itself, or into the memory of the engine, and a process that it leaves behind can exchange the copy before the engine opens it, or have the engine wait on a pipe |
+| Code of the change that ran leaves something else where tfbraid reads afterwards: a link that makes tfbraid read a file of the job and take it for the state, or a pipe from which reading never ends | What tfbraid reads in a private workspace after an engine ran there (the private state, `errored.tfstate`, the lock file, the record of the backend, the list of modules, and the files of the modules that init downloaded) is read only as a regular file in its own place: neither the file nor a directory on the way may be a link, one that stays inside included, and what was opened is compared with what stood under the name, so that nothing can be exchanged in between (`internal/regular`). A state that cannot be read so is not committed: `STATE_NOT_COMMITTED`, and `recover` reads the real objects. The plan is read from the file that tfbraid made and the engine wrote to, not by its name; if something else is under the name, or nothing was written, the plan is refused; and what is shown and applied is a new copy of it. Configuration files may be links in a commit and are followed, but only to regular files. Left: this is about where tfbraid reads and not about what is there. Code that runs beside the engine as the same user can write into the plan file or the state itself, or into the memory of the engine, and a process that it leaves behind can exchange the copy before the engine opens it, or have the engine wait on a pipe |
 | A change makes the filters of git run its code, send credentials to a server of its choice, or write elsewhere (13.7, "Filters") | A commit chooses among the drivers of the git configuration by `.gitattributes` and defines none. Git runs with a work tree of tfbraid's own that has only the attributes and an empty `.lfsconfig`: a relative command finds no file of the commit, and the server and the settings of Git LFS come from the git configuration alone. In a submodule that configuration has the URL of the submodule, which `git submodule` took from `.gitmodules` when it was checked out: so a commit that was checked out with its submodules can name a host there, and Git LFS asks it with the credentials that git has for that host, as the checkout of the submodule did before. The URLs in what a filter printed are logged without user, password, and query. tfbraid writes the files, through a handle that cannot leave the checkout. A driver that fails, and a pointer without its content that the base branch has not declared (`lfs.leave`), stop the command; what they printed is in the log and in no report, and neither is the name of a file for which a filter failed, but as a key of a finding of recover. Left: the commit chooses which file goes through which driver, and by the hash in a pointer which object of the configured server is fetched, as in any checkout, so a driver that decrypts, or a server with objects that others may not read, gives the change what the credentials of the job can read; a git configuration that includes a file of the work tree (`include.path`), or a driver that looks for programs there by an absolute path, lets the checked-out commit define what runs, for tfbraid as for git |
 | PR weakens its own checks | `.tfbraid/` is read from the base branch: from the commit `-base`, never from the commit of the change or the work tree (13.11) |
 | Secrets in log or reports | No attributes stored; paths and keyed digests only. The IDs of objects are stored, and for some types the ID is itself a secret value: whoever reads the coordinator reads it. What leaves for people writes an ID of a `real:` key as it is only for a type that a rule of the policy names, and a keyed digest otherwise (13.5); `tfbraid show` prints the others only with `-object-ids`. The log of `recover` names an object by the same rule. What an engine printed is in no report, neither in a message of a finding nor in `error` nor in the comment: an engine prints the output of a provisioner that failed, with whatever it was given, and a comment on a pull request is masked by nobody. A finding says that the apply, the rollback, or a plan of recover failed and at which addresses the engine reported it, and the text of the engine goes to standard error, where the job log is; of an error that ends a command, the report has the command of the engine and how it ended. The IDs and names in `real:` keys of types that a rule names are the exception, and a value that the plan marks sensitive never becomes part of any key (13.5). An import ID that `recover` makes from planned values (13.7) is passed to the engine as an argument and goes nowhere else, and no sensitive value becomes part of one either. Digest key is held in the coordinator, so that low-entropy values cannot be guessed from a published report. A read of the coordinator gives the key and the digests together, so the digests protect the log only where it is passed on without the key. Attempts (13.3) hold no digest and no name of anything, and an export holds counts and times only: not even an ID |
@@ -5900,6 +6111,7 @@ Limits of the rates:
 | Text of a change passes for a line of tfbraid in the log | Every message of the log is written by one function (`internal/logline`). A message of tfbraid is one line that begins with `tfbraid:` or `tfbraid <command>:`. tfbraid reads all output of an engine through pipes and prints none of it as it comes: what an engine, a program that it started, or git printed reaches the log only inside an error, and every line of an error after the first is written behind a mark of its own, two spaces and a bar, which no message begins with. A name that a change chose (a file, an address, a module and its source, a provider) is an argument of a message and stays on its line: every character that is not printable is written as an escape, which covers line breaks, carriage returns, the escape sequences of a terminal, the line and paragraph separators and the next-line character of Unicode, and the controls of the direction of text; the names of files, modules, sources, and providers are quoted as well, so that it shows where they end, but for those in an error of a library that is passed on, which can bring marked lines of its own. Left: this holds for what goes through tfbraid. Code of the change that runs in the job is a process of the same user and can write to the output of the job by itself |
 | A pull request brings strict mode about, to slow down everyone else | A plan writes neither a landing nor a verification, so a pull request that is not applied has no part in it. One that is merged and never applied has none either: the transaction before it is not at fault (13.9). One that is approved, applied, and landed can cause drift, and at 100 to 199 landings in 28 days one or two such changes are enough. What it gains is fewer changes side by side, not one check less. The record names the transactions, and a person switches back (13.9) |
 | A pull request keeps strict mode from coming, or takes it away | The stored mode is in no file: nothing that is merged lifts it. `mode` and the rules of `.tfbraid/` count from the base branch (13.11), so a change to them counts after its merge: one that is merged can take `mode: strict` out of the file, or give a type a rule and so end that its changes run one at a time. Review `.tfbraid/` like the workflows. Left: many small changes that land make the rate smaller; a pull request whose applied commit is gone from the clone is not at fault for what it left (13.9); drift that shows as `outside`, as through a second address of one object, is in no rate (13.9); and the code of an approved commit runs with the credentials of the apply, which may write the registry |
+| A scheduled run of reconcile runs the code of a commit that nobody approved | Reconcile reads an object that it does not find with the configuration that it was made with (13.9). It takes commits from the history of the base branch, and what the journal says was applied to one of them. Who may write the coordinator can add an event that names another commit, such as one of a fork that the clone has: its providers and programs then run in that job, which may read every resource and write the state. That is no more than an apply gives who may write the coordinator and start one, but it needs no apply: give that right to the role of the applies alone |
 | Who switched strict mode off is not who the record says | The name and the kind of an actor are what the command was given. The record is evidence against mistakes. Who may switch is who may write the coordinator: give that right to the role of the applies and to people who may decide this, and to no job that plans |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | A name that is not who it says | The actor of a transaction, and of a recovery, is what `-actor` or the environment of the job said. It is a record for people, and nothing is allowed or refused by it. Who may do what is decided by the roles of the store and of the backend; what was approved is in `approval_checked`. Left: tfbraid authenticates nobody |
@@ -6130,8 +6342,8 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
   can itself be a secret value.
   - In the journal the value of the ID is printed only for the types whose
     value tfbraid made: `journal_begun`, `journal_complete`, and
-    `journal_settled` (an epoch or a count), `approval_checked`, `recover_run`
-    and `release_run` (who ran the command), and the keyed
+    `journal_settled` (an epoch or a count), `approval_checked`, `recover_run`,
+    `release_run`, and `accept_loss` (who ran the command), and the keyed
     digests of `write_planned`, `state_base`, and `state_kept`. For every other
     type, those of the engine and any that this version does not know, the
     value is left out: in JSON `id_value` is absent and `id_withheld` is true,
