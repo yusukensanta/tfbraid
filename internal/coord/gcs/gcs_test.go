@@ -297,14 +297,11 @@ func TestOneWriteInASecond(t *testing.T) {
 	}
 }
 
-// All waits and tries of one request together are well below a lease.
-func TestTheWaitsEndBeforeALease(t *testing.T) {
-	var sum time.Duration
-	for _, d := range waits {
-		sum += d
-	}
-	if longest := patience + waits[len(waits)-1] + perTry; longest > registry.DefaultOptions().Lease/2 || sum > patience {
-		t.Errorf("%s in waits, %s in all", sum, longest)
+// One request ends within what client.go and the documents say. A call of the
+// coordinator that makes several has no such bound but its context.
+func TestTheLongestRequest(t *testing.T) {
+	if longest := patience + waits[len(waits)-1] + perTry; longest != 106*time.Second {
+		t.Errorf("%s", longest)
 	}
 }
 
@@ -471,6 +468,25 @@ func TestAnswersThatAreNone(t *testing.T) {
 	}
 }
 
+// A page of a listing can be empty and have a successor. Taken for the end, it
+// would let a registry that is new be marked as one with a complete index.
+func TestEmptyPages(t *testing.T) {
+	asked := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		w.Write([]byte([]string{`{"nextPageToken":"a"}`, `{"nextPageToken":"b","items":[]}`, `{"items":[{"name":"` + prefix + `/tx/A/record.json"}]}`}[(asked-1)%3]))
+	}))
+	defer server.Close()
+	p, _ := at(newClient(server.URL, nil), gcstest.Bucket, prefix)
+	if any, err := p.Any(ctx, "tx/"); !any || err != nil || asked != 3 {
+		t.Errorf("Any: %t, %v after %d requests", any, err, asked)
+	}
+	var keys []string
+	if err := p.List(ctx, "tx/", "", func(o object.Listed) { keys = append(keys, o.Key) }); err != nil || !slices.Equal(keys, []string{"tx/A/record.json"}) {
+		t.Errorf("List: %v, %v", keys, err)
+	}
+}
+
 func TestObjectsAreNotCached(t *testing.T) {
 	s := gcstest.New(t)
 	reserve(t, open(t, s), "A")
@@ -487,6 +503,11 @@ func TestNamesOfBuckets(t *testing.T) {
 		for _, bucket := range []string{"", "ab", "a/b", "..", "A-B", "bucket?x=1", "bucket\n", "-bucket"} {
 			if c, err := open(ctx, clientOf(s), bucket, prefix); err == nil || c != nil {
 				t.Errorf("%s: %q was taken", name, bucket)
+			}
+		}
+		for _, bad := range []string{"team/\xff", "team\n", "a\x00b", "\u0085x"} {
+			if c, err := open(ctx, clientOf(s), gcstest.Bucket, bad); err == nil || c != nil || errors.Is(err, coord.ErrNoLog) || !strings.Contains(err.Error(), "the prefix") {
+				t.Errorf("%s: %q: %v", name, bad, err)
 			}
 		}
 		if _, err := open(ctx, clientOf(s), gcstest.Bucket, "/"); err == nil || errors.Is(err, coord.ErrNoLog) {

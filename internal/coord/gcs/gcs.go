@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/object"
@@ -97,6 +99,10 @@ func at(client *Client, bucket, prefix string) (place, error) {
 	}
 	if p.prefix == "/" {
 		return p, errors.New("open GCS coordinator: empty prefix")
+	}
+	// Else the JSON of a write would name another object than a read asks for.
+	if !utf8.ValidString(prefix) || strings.ContainsFunc(prefix, unicode.IsControl) {
+		return p, errtext.Errorf("open GCS coordinator: the prefix %s has characters that no name of an object can have", errtext.Name(prefix))
 	}
 	return p, nil
 }
@@ -228,13 +234,23 @@ func (p place) List(ctx context.Context, prefix, after string, visit func(object
 	if after != "" {
 		query.Set("startOffset", p.prefix+after) // with that key itself, which object passes over
 	}
-	for {
-		got, err := p.page(ctx, query)
-		if err != nil {
-			return err
-		}
+	return p.pages(ctx, query, func(got page) error {
 		for _, o := range got.Items {
 			visit(object.Listed{Key: strings.TrimPrefix(o.Name, p.prefix), Modified: o.TimeCreated})
+		}
+		return nil
+	})
+}
+
+// pages calls visit with each page of a listing, until that returns an error.
+func (p place) pages(ctx context.Context, query url.Values, visit func(page) error) error {
+	for {
+		got, err := p.page(ctx, query)
+		if err == nil {
+			err = visit(got)
+		}
+		if err != nil {
+			return err
 		}
 		switch got.NextPageToken {
 		case "":
@@ -247,8 +263,18 @@ func (p place) List(ctx context.Context, prefix, after string, visit func(object
 }
 
 func (p place) Any(ctx context.Context, prefix string) (bool, error) {
-	got, err := p.page(ctx, url.Values{"prefix": {p.prefix + prefix}, "maxResults": {"1"}})
-	return len(got.Items) > 0, err
+	// A page can be empty and not be the last.
+	found := errors.New("found")
+	err := p.pages(ctx, url.Values{"prefix": {p.prefix + prefix}, "maxResults": {"1"}}, func(got page) error {
+		if len(got.Items) > 0 {
+			return found
+		}
+		return nil
+	})
+	if err == found {
+		return true, nil
+	}
+	return false, err
 }
 
 // replaceable fails if the bucket or the object keeps an object from being

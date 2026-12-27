@@ -100,7 +100,15 @@ git add -A && git commit -q -m base`)
 	if code != exitError || asked == 0 || strings.Contains(stderr, "of-the-change") || !strings.Contains(stderr, "no credentials for Google Cloud") {
 		t.Errorf("exit code %d\n%s", code, stderr)
 	}
-	for _, name := range []string{file, filepath.Join(repo, file)} {
+	// The login of gcloud, where the home directory is in the checkout.
+	gitScript(t, repo, "mkdir -p home/.config/gcloud && cp "+file+" home/.config/gcloud/application_default_credentials.json && git add -A && git commit -q -m home")
+	t.Setenv("HOME", filepath.Join(repo, "home"))
+	t.Setenv("APPDATA", filepath.Join(repo, "home", ".config"))
+	asked = 0
+	if code, _, stderr := runCommand(t, "status", "-coordinator", inGCS); code != exitError || asked != 0 || !strings.Contains(stderr, "is one of the repository") {
+		t.Errorf("exit code %d\n%s", code, stderr)
+	}
+	for _, name := range []string{file, filepath.Join(repo, file), "home/../" + file} {
 		t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", name)
 		code, stdout, stderr := runCommand(t, "status", "-json", "-coordinator", inGCS)
 		if code != exitError || !strings.Contains(stderr, "is one of the repository") || strings.Contains(stdout, "gha-creds") {

@@ -95,7 +95,8 @@ func NoCredentials(t *testing.T) {
 	home := t.TempDir()
 	for name, value := range map[string]string{
 		"GOOGLE_APPLICATION_CREDENTIALS": "", "GOOGLE_CREDENTIALS": "", "GOOGLE_BACKEND_CREDENTIALS": "", "GOOGLE_OAUTH_ACCESS_TOKEN": "",
-		"CLOUDSDK_CONFIG": home, "STORAGE_EMULATOR_HOST": "",
+		// Where the login of gcloud is looked for.
+		"HOME": home, "APPDATA": home, "STORAGE_EMULATOR_HOST": "",
 		// Nobody listens there, if something asks for the metadata server.
 		"GCE_METADATA_HOST": "127.0.0.1:1",
 		"NO_PROXY":          "127.0.0.1", "no_proxy": "127.0.0.1",

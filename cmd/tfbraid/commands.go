@@ -421,8 +421,8 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 		return c.withoutLog(store, false, err)
 	case scheme == "gcs" && strings.HasPrefix(rest, "//"):
 		bucket, prefix, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
-		if err := config.NotInRepository(ctx, os.Getenv(gcscoord.CredentialsVariable)); err != nil {
-			return nil, fmt.Errorf("%s: %w", gcscoord.CredentialsVariable, err)
+		if err := config.NotInRepository(ctx, gcscoord.CredentialsFile()); err != nil {
+			return nil, fmt.Errorf("the credentials for Google Cloud, by %s or of gcloud: %w", gcscoord.CredentialsVariable, err)
 		}
 		client, err := gcscoord.FromEnvironment(ctx, c.logf)
 		if err != nil {

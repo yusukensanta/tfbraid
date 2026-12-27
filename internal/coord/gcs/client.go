@@ -3,7 +3,6 @@ package gcs
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -11,12 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strings"
 	"time"
-
-	"golang.org/x/oauth2"
-	"golang.org/x/oauth2/google"
 
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
@@ -30,12 +25,11 @@ const (
 	// EmulatorVariable names a server on this machine that stands in for GCS,
 	// as it does for the libraries of Google.
 	EmulatorVariable = "STORAGE_EMULATOR_HOST"
-	// CredentialsVariable names the file with the credentials of the job.
-	CredentialsVariable = "GOOGLE_APPLICATION_CREDENTIALS"
-
-	// perTry is how long one request may take, and patience for how long
-	// after the first one another is begun. Together with the waits that is
-	// well below the five minutes of a lease.
+	// perTry is how long one try of a request may take, with the wait for a
+	// token, and patience for how long after the first one another is begun.
+	// So a request ends after 106 seconds at the latest, or before that with
+	// its context. A call of the coordinator can make several: the renewal of
+	// a lease has a deadline of its own (package tx).
 	perTry   = 30 * time.Second
 	patience = time.Minute
 )
@@ -48,7 +42,8 @@ var waits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * t
 type Client struct {
 	http   *http.Client
 	base   string
-	tokens oauth2.TokenSource // nil for an emulator, which gets no credentials
+	tokens *tokens // nil for an emulator, which gets no credentials
+	perTry time.Duration
 	sleep  func(context.Context, time.Duration) error
 }
 
@@ -67,23 +62,29 @@ func FromEnvironment(ctx context.Context, logf func(format string, args ...any))
 		c.http.Transport.(*http.Transport).Proxy = nil
 		return c, nil
 	}
-	// Tokens are fetched as long as the client is used, also after ctx is
-	// canceled: an apply that was interrupted still records what it did.
-	ctx = context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, &http.Client{Timeout: perTry})
-	found, err := google.FindDefaultCredentials(ctx, scope)
+	tokens, err := environmentTokens(ctx)
 	if err != nil {
-		return nil, noCredentials(err)
+		return nil, err
 	}
-	if found.JSON != nil { // else they are of the machine, and asking costs a request
-		if universe, err := found.GetUniverseDomain(); err != nil || universe != "googleapis.com" {
-			return nil, errors.New("the credentials for Google Cloud are for another universe than googleapis.com, which tfbraid does not know")
-		}
-	}
-	return newClient(endpoint, found.TokenSource), nil
+	return newClient(endpoint, tokens), nil
 }
 
-func newClient(base string, tokens oauth2.TokenSource) *Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+// newTransport returns one for HTTP/1.1 alone. HTTP/2 puts all requests on one
+// connection, and keeps it after a request on it has timed out: one that went
+// silent would take every repetition as well, for a quarter of an hour. With
+// HTTP/1.1 a request that times out closes its connection.
+func newTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
+	t.ForceAttemptHTTP2 = false
+	t.MaxIdleConnsPerHost = 16 // as many as package object asks at once
+	t.ResponseHeaderTimeout = perTry
+	return t
+}
+
+func newClient(base string, tokens *tokens) *Client {
+	transport := newTransport()
 	transport.DisableCompression = true
 	return &Client{
 		http: &http.Client{
@@ -91,7 +92,7 @@ func newClient(base string, tokens oauth2.TokenSource) *Client {
 			// No answer of the API is one, and a token goes nowhere else.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		base: base, tokens: tokens, sleep: sleep,
+		base: base, tokens: tokens, sleep: sleep, perTry: perTry,
 	}
 }
 
@@ -130,21 +131,6 @@ func noCredentials(err error) error {
 	return errtext.Hide(what, fmt.Errorf(what+": %w", err))
 }
 
-// failedForNow finds the statuses that another try can help with in an error of
-// the library that has no type for them, as for workload identity.
-var failedForNow = regexp.MustCompile(`status code (408|429|5[0-9][0-9])\b`)
-
-// mayPass reports whether asking for a token again can help: not where the
-// server of tokens refused.
-func mayPass(err error) bool {
-	var said *oauth2.RetrieveError
-	if errors.As(err, &said) && said.Response != nil {
-		return said.Response.StatusCode == 429 || said.Response.StatusCode >= 500
-	}
-	var network net.Error
-	return errors.As(err, &network) || failedForNow.MatchString(err.Error())
-}
-
 // answer is one with a status of success, read as a whole.
 type answer struct {
 	header http.Header
@@ -164,16 +150,18 @@ func (c *Client) do(ctx context.Context, operation, method, path string, query u
 		if err == nil || !again || try == len(waits) || ctx.Err() != nil || time.Since(began) > patience {
 			return got, err
 		}
+		// Other connections can be as dead as the one that failed.
+		c.http.CloseIdleConnections()
 		// At random, so that processes that got in each other's way do not again.
 		if stopped := c.sleep(ctx, waits[try]/2+rand.N(waits[try]/2)); stopped != nil {
-			return got, stopped
+			return got, fmt.Errorf("%w; and no time is left for another try: %w", err, stopped)
 		}
 	}
 }
 
 // once sends a request once and says whether another try can help.
 func (c *Client) once(ctx context.Context, operation, method, path string, query url.Values, contentType string, body []byte) (got answer, again bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, perTry)
+	ctx, cancel := context.WithTimeout(ctx, c.perTry)
 	defer cancel()
 	r, err := http.NewRequestWithContext(ctx, method, c.base+path+"?"+query.Encode(), bytes.NewReader(body))
 	if err != nil {
@@ -183,9 +171,9 @@ func (c *Client) once(ctx context.Context, operation, method, path string, query
 		r.Header.Set("Content-Type", contentType)
 	}
 	if c.tokens != nil {
-		token, err := c.tokens.Token()
+		token, err := c.tokens.get(ctx)
 		if err != nil {
-			return got, mayPass(err), noCredentials(err)
+			return got, !refusedForGood(err), noCredentials(err)
 		}
 		token.SetAuthHeader(r)
 	}
