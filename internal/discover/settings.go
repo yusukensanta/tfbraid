@@ -201,7 +201,7 @@ func (s Side) Touches(changed []string, tofu bool) bool {
 // module has to be known.
 func (s Side) InputCounts(name string, tofu bool) bool {
 	below := func(f string) bool { return strings.HasPrefix(f, name+"/") } // of a directory
-	return s.Touches([]string{name}, tofu) || // also for a directory of the commit, as of a module
+	return s.Touches([]string{name}, tofu) ||                              // also for a directory of the commit, as of a module
 		slices.ContainsFunc(s.VarFiles, func(v string) bool { return below(path.Join(filepath.ToSlash(s.Root), filepath.ToSlash(v))) }) ||
 		anyProvider(s, s, tofu, func(p, _ Place) bool {
 			return !p.All || slices.ContainsFunc(slices.Collect(maps.Keys(p.looks)), below)
