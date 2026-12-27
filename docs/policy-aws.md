@@ -624,11 +624,11 @@ of AWS (botocore 1.45.8).
   function, and is left out.
 - The ARN of a secret ends with six characters that AWS makes, and the API takes
   one without them. A name can end like that, too, so both readings are claimed.
-- Where a bucket is named, an access point can stand: its ARN, or an alias that
-  ends with `-s3alias`, `--ol-s3`, or `--xa-s3`. It does not say which bucket it
-  leads to, so the change takes the whole state. The ARN of an access point of
-  another service, such as `s3-object-lambda`, keeps the one key that it had, and
-  does not meet the bucket.
+- Where a bucket is named, an access point can stand: its ARN, also one of
+  `s3-object-lambda` or `s3express`, or an alias that ends with `-s3alias`,
+  `--ol-s3`, or `--xa-s3`. It does not say which bucket it leads to, so the change
+  takes the whole state. The ARN of an access point of S3 on Outposts keeps the
+  one key that it had: its buckets are of another type.
 - A name does not tell the account or the Region. Two objects of one name in two
   Regions therefore wait for each other in some cases:
   [usage.md](usage.md#one-name-in-two-regions) says in which.

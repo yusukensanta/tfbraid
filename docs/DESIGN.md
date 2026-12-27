@@ -2443,8 +2443,8 @@ rules of the types that refer to it.
   then nothing tells the two apart. So does the alias of a KMS key, as
   `alias/...` or as an ARN: it stands for a key and does not say which, and a
   change of the key would not meet it. Of the second form, so does each ARN of the
-  service with a region, an account, or a slash, and so does the alias of an
-  access point of S3: both lead to a bucket and do not say to which. Only an ARN of another service, and one
+  service with a region, an account, or a slash, and so does each other form of an
+  access point of S3: they lead to a bucket and do not say to which. Only an ARN of another service, and one
   of another kind with a slash, such as a runtime, keeps the one key that it had.
 - *One entry joins four such values at most*, counted are those that can have a
   part behind the name. Each has two forms or more, and a key is made of every
@@ -2495,7 +2495,9 @@ as before.
 A transaction that v0.4.1 reserved has the values as they stood. A new claim
 meets it where the value stands in one of the forms that the new claim has: a new
 `MyDB` meets an old `mydb`, and a new `www.example.com` an old `www`. The other way
-round it does not, as before, until that transaction has ended.
+round it does not, as before, until that transaction has ended. The same holds for
+`default_parts`: a security group in a named VPC that v0.4.1 reserved has the whole
+key alone, and a new group of its name without `vpc_id` does not meet it.
 
 How an entry becomes a key is in 13.5. Two things follow from it for whoever
 writes rules. `attributes` with one path means the same as `attribute`. And
@@ -2897,15 +2899,30 @@ In the second group a conflict is not found:
 - *A constant.* A rule cannot name one. Where the provider makes something with a
   fixed name, a rule can claim it from the other side, as `aws_lambda_permission`
   claims the URL of its function (policy-aws.md).
-- *A value that leads to an object by a third way*, such as an access point of
-  another service than S3. What is known to do so is refused (13.4, "One object, two
-  forms").
+- *A value that leads to an object by a third way.* What is known to do so, such
+  as an access point of S3, takes the whole state (13.4, "One object, two forms").
+- *What the cloud allows once for several values together*, where a rule would need
+  an entry that the format cannot say: two private zones of one name in one VPC (a
+  value with each block of a list), two gateway endpoints of one service on one
+  route table (a list that can be left out, with another value), and a CNAME beside
+  a record of another type with the same name (which depends on the type). The
+  cloud refuses the second, that transaction ends PARTIAL, and nothing is
+  overwritten.
+
+**What takes the whole state since a rule names it.** An entry that came after
+v0.4.1 makes a creation wait that ran beside others before, where its value is
+unknown and nothing says that this is without meaning: `route_table_ids` of an
+endpoint, `replication_group_id` of a cache cluster, and the VPCs of a private zone,
+if they come from what the plan does not know, such as a data source that is read
+during the apply. So does a value that is refused now: the alias of a KMS key, an
+access point in the place of a bucket, and a record name that is too long for DNS.
 
 **How many keys there are.** A write has two for its object, one for each value that
 its rule names, and more where one value has several forms: twice as many for a type
 with `same_as` or for `google-beta`, one more for a name with upper case, and one
 for each part of a DNS name. Each list in a rule makes one for each element. So the
-number is bounded by what the plan has, and by 128 for one DNS name. Measured in
+number is bounded by what the plan has, and by about 130 for one DNS name on each side of a change, or twice that
+where the key has two names. Measured in
 December 2026 with 2,000 writes of one kind in one transaction: records with names
 of five parts have 7.0 claims each (3.0 with v0.4.1) and 2.2 MB in the registry (0.6
 MB); target groups under `aws_alb_target_group` 5.0 (3.0) and 1.3 MB (0.7 MB); zones

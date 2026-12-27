@@ -268,6 +268,15 @@ func TestReservedByV041(t *testing.T) {
 	}
 	// Documented (DESIGN.md 13.4): it made no key of a shorter name, so a record that
 	// is written short does not meet it until that transaction has ended.
+	loose := Change{Type: "aws_security_group", After: object{"name": "web"}, AfterUnknown: object{"id": true, "arn": true, "vpc_id": true}, Generated: func(a string) bool { return a == "vpc_id" }}
+	if len(footprint.Conflicts(planned(loose), whole)) > 0 {
+		t.Error("a group without a VPC meets a named one that v0.4.1 reserved, and the documents say that it does not")
+	}
+	url := reserved([]string{"w real:aws/aws_lambda_function_url/arn:aws:lambda:eu-west-1:123456789012:function:f", "c real:aws/aws_lambda_function_url/f"})
+	permission := Change{Type: "aws_lambda_permission", After: object{"function_name": "f", "statement_id": "s"}, AfterUnknown: object{"id": true}}
+	if len(footprint.Conflicts(planned(permission), url)) > 0 {
+		t.Error("a permission by name meets the URL by ARN that v0.4.1 reserved, and the documents say that it does not")
+	}
 	old := reserved([]string{"w real:aws/aws_route53_record/zone_id=Z1,name=www.example.com,type=A"})
 	if len(footprint.Conflicts(planned(Change{Type: "aws_route53_record", After: object{"zone_id": "Z1", "name": "www", "type": "A"}}), old)) > 0 {
 		t.Error("the short name of a record meets the whole one that v0.4.1 reserved, and the documents say that it does not")

@@ -437,7 +437,10 @@ Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that 
 older version reserved is met by what this version plans, but it lacks the claims
 that are new. So a conflict that only this version knows, such as that of the
 record `www` with a `www.example.com` that is being applied, is found once the
-older transaction has ended.
+older transaction has ended. The same goes for a security group without `vpc_id`
+beside one of its name in a VPC, and for an `aws_lambda_permission` that names its
+function by the name beside a function URL that names it by the ARN. If such changes
+are in flight, land them before you upgrade.
 
 Upgrading from v0.3.2 or older, if you use the AWS provider: **before you
 upgrade, end what is in flight**: land or recover every transaction that

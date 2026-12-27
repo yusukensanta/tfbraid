@@ -123,7 +123,10 @@ func TestReadARNName(t *testing.T) {
 		{s3ARNs, "ap-hrzrlukc5m36ft7okagglf3gmwluquse1b-s3alias", refused, true},
 		{s3ARNs, "ap--ol-s3", refused, true},
 		{s3ARNs, "ap--euw1-az1--xa-s3", refused, true},
-		{s3ARNs, "arn:aws:s3express:eu-west-1:123456789012:bucket/logs--euw1-az1--x-s3", refused, false}, // of another service
+		{s3ARNs, "arn:aws:s3express:eu-west-1:123456789012:bucket/logs--euw1-az1--x-s3", refused, false}, // the bucket itself, in another form
+		{s3ARNs, "arn:aws:s3express:eu-west-1:123456789012:accesspoint/ap--euw1-az1--xa-s3", refused, true},
+		{s3ARNs, "arn:aws:s3-object-lambda:eu-west-1:123456789012:accesspoint/ap", refused, true},
+		{s3ARNs, "arn:aws:sqs:eu-west-1:123456789012:accesspoint", refused, false},
 		{ecsARNs, "main-s3alias", reading{names: []string{"main-s3alias"}}, false},
 
 		// Hostile values.
@@ -448,7 +451,7 @@ func TestARNNameInDoubt(t *testing.T) {
 		}
 	}
 	// An access point leads to a bucket, and does not say to which.
-	for _, bucket := range []string{"arn:aws:s3:eu-west-1:123456789012:accesspoint/private", "private-s3alias"} {
+	for _, bucket := range []string{"arn:aws:s3:eu-west-1:123456789012:accesspoint/private", "arn:aws:s3-object-lambda:eu-west-1:123456789012:accesspoint/private", "private-s3alias"} {
 		c := newChild("aws_s3_object", object{"bucket": bucket, "key": "k"})
 		if claims, why := policy.Keys(c); claims != nil || !strings.HasPrefix(why, c.Address+": bucket "+whyForm) || strings.Contains(why, "private") {
 			t.Errorf("an access point where a bucket is named: %v, %q", claims, why)

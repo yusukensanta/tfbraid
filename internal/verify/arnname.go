@@ -136,6 +136,9 @@ func (p arnPattern) read(value string) (reading, error) {
 		// It is of something that leads to the object and does not say to
 		// which, such as an access point of a bucket, or of a part of one.
 		return reading{}, errARNForm
+	case p.service == "s3" && (f[2] == "s3-object-lambda" || f[2] == "s3express" && strings.HasPrefix(f[5], "accesspoint")):
+		// An access point again, of a service with a name of its own.
+		return reading{}, errARNForm
 	case f[2] != p.service || !ours && strings.Contains(f[5], "/"):
 		return reading{}, nil // of another kind, such as a runtime of Lambda
 	case !ours:
