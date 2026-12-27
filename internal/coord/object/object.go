@@ -71,11 +71,28 @@ type Backend interface {
 	About() About
 }
 
-// Condition is what a Put asks for: that the object does not exist, or has
-// this version. The zero value asks for nothing.
+// Condition is what a Put asks for: exactly one of that the object does not
+// exist, that it has this version, and nothing. A Backend calls Check and sends
+// nothing if it fails, so a version that is empty by mistake, as is the zero
+// value, never makes a write without a condition.
 type Condition struct {
 	Absent  bool
 	Version string
+	Always  bool // whatever is there
+}
+
+// Check says why a condition cannot be asked for.
+func (c Condition) Check() error {
+	set := 0
+	for _, is := range []bool{c.Absent, c.Version != "", c.Always} {
+		if is {
+			set++
+		}
+	}
+	if set != 1 {
+		return errors.New("a write needs one condition, or the word that it has none")
+	}
+	return nil
 }
 
 // Listed is an object that a listing shows.
@@ -342,7 +359,7 @@ func (s *Store) Put(ctx context.Context, key string, v any, version string) erro
 // holder of a transaction writes, and for final records, which are the same
 // whoever writes them.
 func (s *Store) Replace(ctx context.Context, key string, v any) error {
-	return s.patiently(ctx, key, v, Condition{})
+	return s.patiently(ctx, key, v, Condition{Always: true})
 }
 
 // patiently sends a write again while the store answers that another write
