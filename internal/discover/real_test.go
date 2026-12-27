@@ -667,7 +667,23 @@ resource "t" "secret_variable" { name = var.secret ? null : "n" }
 resource "t" "ephemeral_variable" { name = var.passing ? null : "n" }
 resource "t" "ephemeral_resource" { name = ephemeral.e.x.id }
 resource "t" "splat" { name = length(t.known[*].input) == 1 ? null : "n" }
-resource "t" "loop" { name = length([for v in var.list : v]) == 0 ? null : "n" }
+resource "t" "loop" { name = length([for v in var.list : v if v != var.x]) == 0 ? null : "n" }
+resource "t" "nested_loop" { name = length([for v in var.list : [for w in v : "${v}-${w}" if local.none == null]]) == 0 ? null : "n" }
+resource "t" "shadowed" { name = length({ for t, local in var.list : t => local.late if local.source != null }) == 0 ? null : "n" }
+resource "t" "each_of_a_loop" {
+  for_each = { for k, v in { a = { kind = "x" } } : k => v if var.x }
+  name     = try(each.value.kind, "y") == "x" ? lookup(each.value, "name", null) : null
+}
+resource "t" "loop_over_changed" { name = length([for v in t.source.output : 1]) == 0 ? null : "n" }
+resource "t" "loop_if_changed" { name = length([for v in var.list : v if t.source.output == v]) == 0 ? null : "n" }
+resource "t" "loop_of_changed" { name = length([for v in var.list : t.source.output]) == 0 ? null : "n" }
+resource "t" "loop_with_uuid" { name = length({ for v in var.list : uuid() => v }) == 0 ? null : "n" }
+resource "t" "loop_in_changed" { name = length([for v in var.list : [for w in t.source.output : w]]) == 0 ? null : "n" }
+resource "t" "outside_its_loop" { name = length([for t in var.list : t]) == 0 && t.source.output == "s" ? null : "n" }
+resource "t" "each_of_a_changed_loop" {
+  for_each = { for k, v in { a = "x" } : k => t.source.output }
+  name     = each.value
+}
 resource "t" "computed_index" { name = { a = null }[var.x ? "a" : "b"] }
 resource "t" "circle" { name = local.circle }
 resource "t" "undefined" { name = local.nowhere }
@@ -721,12 +737,15 @@ module "m" {
 	}
 	for want, addresses := range map[bool][]string{
 		false: {
-			"t.null", "t.empty", "t.cond", "t.local", "t.function", "t.reads_known", `t.each["a"]`, `t.each_key["a"]`, "t.counted[0]", "t.output", "t.keyed_output",
+			"t.null", "t.empty", "t.cond", "t.local", "t.function", "t.reads_known", `t.each["a"]`, `t.each_key["a"]`, "t.counted[0]", "t.output",
+			"t.loop", "t.nested_loop", "t.shadowed", `t.each_of_a_loop["a"]`, "t.keyed_output",
 			`module.m["k"].t.a`, `module.m["k"].t.b`, `module.m["k"].t.e`, `module.m["k"].t.f`, "module.one.t.a", "module.one.t.h",
 		},
 		true: {
 			"t.reads_changed", "t.reads_missing", "t.reads_whole", "t.reads_veiled", "t.reads_data", "t.timestamp", "t.uuid", "t.bcrypt", "t.template", "t.file",
-			"t.provider_function", "t.sensitive_function", "t.secret_variable", "t.ephemeral_variable", "t.ephemeral_resource", "t.splat", "t.loop",
+			"t.provider_function", "t.sensitive_function", "t.secret_variable", "t.ephemeral_variable", "t.ephemeral_resource", "t.splat",
+			"t.loop_over_changed", "t.loop_if_changed", "t.loop_of_changed", "t.loop_with_uuid", "t.loop_in_changed", "t.outside_its_loop",
+			`t.each_of_a_changed_loop["a"]`,
 			"t.computed_index", "t.circle", "t.undefined", `t.each_changed["a"]`, "t.changed_output", "t.secret_output", "t.whole_module", "t.no_output",
 			`module.m["k"].t.c`, `module.m["k"].t.d`, `module.m["k"].t.g`, `module.m["k"].t.h`,
 		},
@@ -752,5 +771,72 @@ module "m" {
 	replaced.Change.AfterUnknown = attrs{"id": true, "name": true}
 	if got, why := whole(replaced); got {
 		t.Errorf("a replacement: %s", why)
+	}
+}
+
+// The usual module for VPC endpoints: an interface endpoint has no route tables,
+// which its configuration says with a loop and a condition. Its creation is as
+// narrow as it was before the rule named them, and a gateway endpoint claims them.
+func TestFootprintOfAModuleForEndpoints(t *testing.T) {
+	const child = `
+variable "endpoints" { default = {} }
+resource "aws_vpc_endpoint" "this" {
+  for_each        = { for k, v in var.endpoints : k => v if lookup(v, "create", true) }
+  vpc_id          = "vpc-1"
+  route_table_ids = try(each.value.service_type, "Interface") == "Gateway" ? lookup(each.value, "route_table_ids", null) : null
+}
+`
+	load := func(tables string) Config {
+		return config(t, "main.tf", `
+module "endpoints" {
+  source = "./m"
+  endpoints = {
+    s3  = { service_type = "Gateway", route_table_ids = `+tables+` }
+    ec2 = { service_type = "Interface" }
+  }
+}
+data "d" "x" {}
+`, "m/main.tf", child, ".terraform/modules/modules.json", `{"Modules":[{"Key":"","Dir":"."},{"Key":"endpoints","Dir":"m"}]}`)
+	}
+	policy, err := verify.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint := func(key string, after attrs, unknown attrs) *tfjson.ResourceChange {
+		rc := change(`module.endpoints.aws_vpc_endpoint.this["`+key+`"]`, nil, after)
+		rc.Change.AfterUnknown = unknown
+		return rc
+	}
+	claims := func(cfg Config, final ...*tfjson.ResourceChange) string {
+		in := Input{Base: plan(), Head: plan(final), Final: plan(final), BaseConfig: cfg, HeadConfig: cfg, Policy: policy}
+		for _, rc := range final {
+			in.Delta.Targets = append(in.Delta.Targets, rc.Address)
+		}
+		res, err := Footprint(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range res.Claims {
+			if c.Key == footprint.All {
+				return c.Reason
+			}
+			if strings.HasPrefix(string(c.Key), "real:") {
+				out = append(out, string(c.Mode)+" "+string(c.Key)[len("real:test/"):])
+			}
+		}
+		return strings.Join(out, ", ")
+	}
+	none := endpoint("ec2", attrs{"vpc_id": "vpc-1"}, attrs{"id": true, "arn": true, "route_table_ids": true})
+	if got := claims(load(`["rtb-1"]`), none); got != "c aws_vpc/vpc-1" {
+		t.Errorf("an interface endpoint: %s", got)
+	}
+	gateway := endpoint("s3", attrs{"vpc_id": "vpc-1", "route_table_ids": []any{"rtb-1"}}, attrs{"id": true, "arn": true})
+	if got := claims(load(`["rtb-1"]`), gateway); got != "c aws_route_table/rtb-1, c aws_vpc/vpc-1" {
+		t.Errorf("a gateway endpoint: %s", got)
+	}
+	// Where the tables come from a data source, nobody can say what is unknown.
+	if got := claims(load("data.d.x.ids"), endpoint("ec2", attrs{"vpc_id": "vpc-1"}, attrs{"id": true, "arn": true, "route_table_ids": true})); !strings.Contains(got, "route_table_ids is not known") {
+		t.Errorf("tables from a data source: %s", got)
 	}
 }

@@ -81,9 +81,13 @@ func (k certain) expr(at scope, expr hclsyntax.Expression) bool {
 		case *hclsyntax.LiteralValueExpr, *hclsyntax.TemplateExpr, *hclsyntax.TemplateWrapExpr, *hclsyntax.ScopeTraversalExpr,
 			*hclsyntax.ParenthesesExpr, *hclsyntax.ConditionalExpr, *hclsyntax.BinaryOpExpr, *hclsyntax.UnaryOpExpr,
 			*hclsyntax.TupleConsExpr, *hclsyntax.ObjectConsExpr, *hclsyntax.ObjectConsKeyExpr:
+		case *hclsyntax.ForExpr, hclsyntax.ChildScope:
+			// A loop is known if all that it reads is: what it goes over, its
+			// condition, and its result. Its own variables are parts of the
+			// first, and Variables leaves them out, whatever else has their name.
 		case *hclsyntax.FunctionCallExpr:
 			ok = ok && slices.Contains(known, strings.TrimPrefix(n.Name, "core::"))
-		default: // a loop, a splat, an index that is computed, or what came later
+		default: // a splat, an index that is computed, or what came later
 			ok = false
 		}
 		return nil

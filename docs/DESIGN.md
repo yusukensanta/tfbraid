@@ -2759,11 +2759,12 @@ list `known` of the code, over
 - variables: those of the root module, and in a module what each call on the way
   gives them, or their default, with the defaults of `optional()`;
 - an output of a module that the reference names;
+- a loop, if what it goes over, its condition, and its result are certain;
 - an attribute of a resource whose instances the plan has and leaves as they are.
 
 So these are unknown: a data source, a resource that the plan changes or does not
 show, an ephemeral value, a variable or an output that is declared sensitive or
-ephemeral, a loop, a splat, an index that is computed, a module as a whole, and
+ephemeral, a splat, an index that is computed, a module as a whole, and
 the functions `timestamp`, `uuid`, `bcrypt`, those that read a file or a template,
 and those of a provider. An import counts as no creation. In all of these cases the
 change takes the whole state. The same answer serves `unset: none` (13.4), for a
