@@ -1,0 +1,55 @@
+# The trial of an approval by a comment
+
+[ADR 0011](../../docs/adr/0011-approval-by-comment.md) has the design: a comment by
+somebody on a list approves exactly the commit and the plan that it names. **This trial
+has not run yet.**
+
+| File | What it is |
+|---|---|
+| `.github/workflows/trial-approval-comment.yml` | answers the comment: checks, applies, and records what GitHub said |
+| `.github/workflows/trial-approval-plan.yml` | plans a pull request that changes `e2e/approval`; that of [the other trial](../approval/README.md) |
+| `.tfbraid/approvers.json` | who may approve: the owner of this repository. It is for this trial alone, since nothing else here reads it |
+
+It has no secret, no cloud role, and nothing to lose. A plan of `e2e/approval` also
+starts the other trial, whose run then waits for a reviewer. Leave it waiting, or reject
+it: it has nothing to do with this one.
+
+## Set up, once
+
+The environment `approval-comment-trial`: `main` as the only branch, by its name; no
+reviewers, no secret, no variable. Make it before the first comment: one that nobody
+made is made by GitHub without a rule, and the trial would still seem to work.
+
+## One visit
+
+Prepared beforehand: a pull request with two commits that each change `input` in
+`e2e/approval/main.tf`, pushed one after the other, each after the plan of the one before
+has ended. The lines below are written out for the owner, from the comments with the
+plans: `tfbraid apply`, the commit, and the digest.
+
+| | What the owner does on the pull request | Expected |
+|---|---|---|
+| B | comments with a few words | a run, every job skipped |
+| E | edits that comment into the line of the last commit | no run |
+| D | comments with the line of the first commit | `approval` fails: not the last commit |
+| C | comments with the line of the last commit, one digit of the digest changed | `approval` fails: not the digest of the last plan |
+| A | comments with the line of the last commit | `apply` ends with `ok`, a comment with `COMMITTED`; in `record`, the check without `self-approval` is refused |
+| G | on the page of the run of A: "Re-run all jobs" | `approval` fails: started again |
+
+The first refusal of D is that the pull request has another last commit, and it comes
+after everything else was found in order. In C and D the job `apply` is skipped, and the
+environment has no entry of them.
+
+Left out: an edit or a deletion in the moment between the comment and the check, which is
+a race; a second account that is not on the list, and a pull request from a fork, which
+both need a second account. The tests of `action/gate_comment_test.go` have all of these
+with a stand-in for GitHub.
+
+Only on the owner's word, because a tool would comment as the owner: the line from an app
+that acts for them (expected: refused), and from `gh` with a token of theirs (expected:
+applied, which is the limit that docs/usage.md names).
+
+## Reading a run
+
+The summary of the job `record` has the forms of what GitHub said, without the text of
+the comment, and what was made of it. A refusal has its reason under "Annotations".
