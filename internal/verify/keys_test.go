@@ -1096,7 +1096,8 @@ func TestBuiltinAWSLowerCaseDocumented(t *testing.T) {
 			}
 		}
 	}
-	if listed := strings.Count(section, "`aws_"); n == 0 || listed != n {
+	_, list, _ := strings.Cut(section, "\n- ")
+	if listed := strings.Count(list, "`aws_"); n == 0 || listed != n {
 		t.Errorf("docs/policy-aws.md lists %d types, and %d rules have lower_case", listed, n)
 	}
 }

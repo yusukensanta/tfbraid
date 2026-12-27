@@ -646,12 +646,18 @@ For these types the rule says `lower_case`
 `mydb` are one name, also where another resource refers to the object. The reference
 of AWS says of the name that it "is stored as a lowercase string", and for IAM that
 "names are not distinguished by case" (service models of botocore 1.45.8). A type
-that is the same as one of them is meant as well.
+that is the same as one of them is meant as well. Of `aws_iam_instance_profile` the
+page [IAM and AWS STS
+quotas](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)
+says it, seen in the result of a search. Of `aws_iam_server_certificate` and
+`aws_db_option_group` no source was found. They are in the list all the same: if
+that is wrong, two names that differ in case alone wait for no reason.
 
-- `aws_iam_role`, `aws_iam_user`, `aws_iam_group`, `aws_iam_policy`
+- `aws_iam_role`, `aws_iam_user`, `aws_iam_group`, `aws_iam_policy`,
+  `aws_iam_instance_profile`, `aws_iam_server_certificate`
 - `aws_db_instance`, `aws_rds_cluster`, `aws_db_cluster_snapshot`,
   `aws_db_subnet_group`, `aws_db_parameter_group`,
-  `aws_rds_cluster_parameter_group`
+  `aws_rds_cluster_parameter_group`, `aws_db_option_group`
 - `aws_elasticache_cluster`, `aws_elasticache_replication_group`,
   `aws_elasticache_serverless_cache`, `aws_elasticache_subnet_group`,
   `aws_elasticache_parameter_group`
@@ -843,9 +849,8 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   the types under [One object, two forms](#one-object-two-forms), and for no
   other.
 - **Upper case in other names.** Only the types under [Upper and lower
-  case](#upper-and-lower-case) are compared without it. `aws_db_snapshot` and
-  `aws_db_option_group` are not among them, because the reference does not say it
-  of their names.
+  case](#upper-and-lower-case) are compared without it. `aws_db_snapshot` is not
+  among them, because the reference does not say it of its name.
 - **Copies of a snapshot.** `aws_rds_cluster_snapshot_copy` and
   `aws_db_snapshot_copy` name the copy that they make by another attribute, and
   have no rule. A copy does not meet a snapshot of its name.

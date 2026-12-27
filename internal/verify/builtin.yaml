@@ -60,7 +60,11 @@
 #
 # - `lower_case` is written for a type of which the reference of AWS says that a
 #   name "is stored as a lowercase string", or for IAM that names "are not
-#   distinguished by case" (botocore 1.45.8), so that MyDB and mydb are one.
+#   distinguished by case" (botocore 1.45.8), so that MyDB and mydb are one. Of
+#   instance profiles the page "IAM and AWS STS quotas" says it (as a search engine
+#   showed it in December 2026). Of server certificates and option groups no source
+#   was found that does: they have the field because it only blocks more if it is
+#   wrong, and a missed conflict is worse.
 #
 # - `import_check` is written where AWS has one set of names for objects of
 #   several kinds: recover takes an object that it finds by such a name only if
@@ -100,6 +104,7 @@ rules:
     import_id: "{name}"
   - type: aws_iam_instance_profile
     natural_key: [name]
+    lower_case: true
     import_id: "{name}"
     touches:
       - { attribute: role, as: aws_iam_role, mode: c }
@@ -111,6 +116,7 @@ rules:
     # no import_id: imported by its ARN, which holds the account ID
   - type: aws_iam_server_certificate
     natural_key: [name]
+    lower_case: true # no source says so: see the top
     import_id: "{name}"
     # An import cannot read the private key back: a retry replaces it.
 
@@ -1028,6 +1034,7 @@ rules:
     import_check: [family]
   - type: aws_db_option_group
     natural_key: [name]
+    lower_case: true # no source says so: see the top
     import_id: "{name}@{region}"
   - type: aws_rds_cluster_parameter_group
     natural_key: [name]
