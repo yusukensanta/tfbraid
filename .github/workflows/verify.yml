@@ -566,3 +566,14 @@ jobs:
           persist-credentials: false
       - run: docker build -t tfbraid .
       - run: docker run --rm tfbraid --help
+
+  # The commits that docs/usage.md tells users to pin, and those of action.yml,
+  # are the versions named beside them. It asks each repository for one tag.
+  pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: e2e/pins.sh docs/usage.md action.yml

@@ -1527,6 +1527,50 @@ on amd64 and for the image.
 Not checked: what the lines above leave out, and the list under "The checks
 before v0.4.1".
 
+## The example workflows on GitHub
+
+27 December 2026. The examples of docs/usage.md were written before v0.2.5 and not run
+("The checks before v0.2.5"). Since then trials ran in this repository. This is what their
+runs show, read from the logs and the API, and what they do not. "Documentation" is what
+GitHub writes and no run here showed. All runs were without a cloud, but for `trial-aws`.
+
+| Example | Ran as |
+|---|---|
+| Plan | `trial-approval-plan` 52078895173, `trial-merge-plan` 52105708168 |
+| Comment and apply | `trial-approval` 52078939339, with `self-approval` |
+| Merge and land in the same run | `trial-merge` 52105844146 (squash), 52105844804 (rebase), 52105857722 and 52105861791 (merge commit); the landing without an environment |
+| Approve with a comment | not run |
+| Apply by hand | not run; the script of its job `check` is tested with a stand-in for `gh` |
+| Land, on a push and by hand | not run; `command: land` ran in the runs of `trial-merge` |
+| Reconcile, on a schedule and with `apply-base` | not run; `command: reconcile` runs in `verify.yml` (52109640510) |
+| One job with a token, `isolate-credentials`, `accept-loss` | not run. `isolate` runs in `verify.yml`, in another workflow than the example |
+
+| What the examples rest on | Shown by |
+|---|---|
+| `pull_request` runs the workflow file of the pull request | 52078262100: it ran a file that the default branch got five minutes later. That the file can also raise its permissions: documentation |
+| `workflow_run` runs the file of the default branch | every run of `trial-approval` is counted to the commit of `main`. The plan above ended while that file was in the pull request only, and started nothing |
+| `workflow_run.head_sha` is the head of the pull request, and `head_sha` of the report | the job `record` of 52078939339; its apply got a digest, which `command: comment` gives only if the two are equal |
+| `workflow_run.pull_requests` | one entry for a pull request of this repository, in five runs. For a fork, and for one commit in two pull requests: not shown |
+| the inputs of the two artifact actions, with `actions: read` | the job `comment` of 52105844146 took the artifact of 52105708168. That it fails without the permission: not shown |
+| the pinned commits are the versions beside them | the job `pins` of `verify.yml`, new with this record |
+| outputs of a failed step | `verify.yml` 52109640510: `blocked 3 failure`, and the report of a failed step read by a later one. An upload after a failed plan: not shown |
+| the subject of a token | with an environment: 51433355729 printed the form with IDs, and 51795553416 took both roles with it. For `pull_request`: documentation |
+| an environment for the default branch alone stops another branch | not shown: every deployment so far was from `main` |
+| "Prevent self-review" | documentation; off in the trial |
+| `commits/{sha}/pulls` after a merge | asked afterwards, with the token of a person: a merge commit (f21a9bd), a squash (4036548), and a rebase (2b62b67) each give their pull request with `merged_at`. With the token of a job, and right after the push: not shown |
+| the token of a job writes as `github-actions[bot]` | all comments of the trials; one was replaced in place (pull request 191) |
+| `workflow_dispatch` runs the file of the branch it is started on | 52109640510 had a job that `main` did not have yet |
+| a comment by the token of a job starts no workflow | 15 such comments while `trial-approval-comment` was on `main`, and it has no run. No comment of a person in that time shows that one would |
+
+Corrected from this: the form of the subject, which docs/usage.md gave without the IDs;
+and which examples ran.
+
+Not shown, and not planned: one commit in two pull requests; a draft, and a draft that
+becomes ready; "Prevent self-review". Not possible with one account and this repository: a
+pull request from a fork, an approval by a second person, and a private repository, where
+the action cannot fetch without the token of the checkout and the plan of GitHub decides
+which rules an environment has.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform
