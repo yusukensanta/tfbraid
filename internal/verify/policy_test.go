@@ -221,6 +221,14 @@ func TestParseRefuses(t *testing.T) {
 			[]string{"line 6", "touches, entry 2: mode", `unknown mode "rw"`},
 		},
 
+		{"each block of nothing", touch("{ attribute: \"*.vpc_id\", as: aws_vpc, mode: c }"), []string{"line 5", "attribute", "not an attribute path"}},
+		{"each block and no attribute", touch("{ attribute: \"vpc.*\", as: aws_vpc, mode: c }"), []string{"attribute", "not an attribute path"}},
+		{"each block of each block", touch("{ attribute: \"a.*.b.*.c\", as: aws_vpc, mode: c }"), []string{"attribute", `"a.*.b.*.c"`, "stands once"}},
+		{"a star in a name", touch("{ attribute: \"vpc*.vpc_id\", as: aws_vpc, mode: c }"), []string{"not an attribute path"}},
+		{"each block among several attributes", touch("{ attributes: [zone_id, vpc.*.vpc_id], as: aws_vpc, mode: c }"), []string{"attributes", "not an attribute path"}},
+		{"each block in a natural key", rule("    natural_key: [vpc.*.vpc_id]\n"), []string{"natural_key", "not an attribute path"}},
+		{"each block in one_way", rule("    one_way: [vpc.*.vpc_id]\n"), []string{"one_way", "not an attribute path"}},
+		{"each block in an import ID", rule("    import_id: \"{vpc.*.vpc_id}\"\n"), []string{"import_id", "not an attribute path"}},
 		{"unset with another word", touch("{ attribute: vpc_id, as: aws_vpc, mode: c, unset: default }"), []string{"line 5", "touches, entry 1: unset", `unknown word "default"`, "write none"}},
 		{"unset is a boolean", touch("{ attribute: vpc_id, as: aws_vpc, mode: c, unset: false }"), []string{"touches, entry 1: unset: must be a string"}},
 		{"unset beside several attributes", touch("{ attributes: [vpc_id, name], as: aws_vpc, mode: c, unset: none }"), []string{"touches, entry 1: unset", "beside several attributes"}},
@@ -293,7 +301,8 @@ func TestParseRefuses(t *testing.T) {
 func TestReaderOfV041RefusesWhatCameLater(t *testing.T) {
 	head := "version: 1\nrules:\n  - type: aws_x\n"
 	for name, tt := range map[string]struct{ text, want string }{
-		"unset": {head + "    touches:\n      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }\n", `line 5: rule 1 (aws_x): touches, entry 1: unknown field "unset"`},
+		"unset":      {head + "    touches:\n      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }\n", `line 5: rule 1 (aws_x): touches, entry 1: unknown field "unset"`},
+		"each block": {head + "    touches:\n      - { attribute: vpc.*.vpc_id, as: aws_vpc, mode: c }\n", `line 5: rule 1 (aws_x): touches, entry 1: attribute: "vpc.*.vpc_id" is not an attribute path`},
 	} {
 		if _, err := Parse([]byte(tt.text)); err != nil {
 			t.Errorf("%s: this version refuses it: %v", name, err)

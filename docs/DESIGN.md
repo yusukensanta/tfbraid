@@ -2310,7 +2310,11 @@ where a default takes the place, such as the default VPC for `vpc_id` of a
 security group: the claim that it leaves out would be missed.
 
 An attribute path is names joined by dots, with a number for an element of a
-list: `vpc_id`, `vpc_config.0.vpc_id`. A path must fit the planned object of
+list: `vpc_id`, `vpc_config.0.vpc_id`. In an `attribute` of `touches`, one step can
+be `*`, for each element of a list or set of blocks: `vpc.*.vpc_id` names what the
+`vpc_id` of every `vpc` block names, as a list of IDs would. A list of blocks that is
+not known, one ID in it that is not known, and one that is sensitive decide for the
+whole entry as in a list of IDs (13.5). A path must fit the planned object of
 the type. If the object has no attribute of that name, or has an object where
 the path ends, the write gets no keys and the change takes the whole state
 (13.5): a mistyped path must not pass for a parent that is not set. The plan
@@ -2552,7 +2556,7 @@ command.
 | Key for | Made from | ID part | Mode |
 |---|---|---|---|
 | the object itself | the attributes `id` and `arn`, one key each | the value, under the type of the resource | `w` |
-| a parent: an entry of `touches` with `attribute` | the value at the path; for a list or set, each element | the value, under the type `as` | of the entry |
+| a parent: an entry of `touches` with `attribute` | the value at the path; for a list or set, each element; for a path with `*`, that of each block | the value, under the type `as` | of the entry |
 | a domain: an entry of `touches` with `attributes` | the values at the paths; if one of them is a list or set, each element of it with the others | `name=value` for each path, joined by commas in the order of the rule, under the type `as` | of the entry |
 | the natural key | the values at the paths of `natural_key` | the same form, under the type of the resource | `w` |
 

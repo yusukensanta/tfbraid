@@ -67,7 +67,6 @@ unpredicted aws_vpc_endpoint CreateVpcEndpoint aws_subnet: what lives in a subne
 unpredicted aws_lb CreateLoadBalancer aws_subnet: as for aws_vpc_endpoint
 unpredicted aws_alb CreateLoadBalancer aws_subnet: as for aws_vpc_endpoint
 unpredicted aws_sns_topic_subscription Subscribe aws_sns_topic_subscription: the endpoint can be an email address, a phone number, or a URL with a token, and keys are published
-unpredicted aws_route53_zone CreateHostedZone aws_vpc: the VPC is in a list of blocks, and a path cannot name every block of a list
 unpredicted aws_iam_role_policy_attachments_exclusive DetachRolePolicy aws_iam_policy: it detaches policies that are not in the configuration, which only AWS knows; the role is claimed as a whole
 unpredicted aws_iam_user_policy_attachments_exclusive DetachUserPolicy aws_iam_policy: as for roles
 unpredicted aws_iam_group_policy_attachments_exclusive DetachGroupPolicy aws_iam_policy: as for roles

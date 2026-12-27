@@ -80,6 +80,12 @@ func (s awsSchema) kindOf(typ, path string) (string, error) {
 	kinds := s.Resources[typ]
 	var at []string
 	for _, step := range strings.Split(path, ".") {
+		if step == every {
+			if k := kinds[strings.Join(at, ".")]; k != "block list" && k != "block set" && !strings.HasPrefix(k, "list of object") && !strings.HasPrefix(k, "set of object") {
+				return "", fmt.Errorf("%q takes each element of what is %s and not a list of blocks", path, orMissing(k))
+			}
+			continue
+		}
 		if !isNumber(step) {
 			at = append(at, step)
 			continue

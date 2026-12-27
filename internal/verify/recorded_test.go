@@ -57,6 +57,8 @@ var later = map[string]object{
 	"aws_vpc_endpoint.a":         {"route_table_ids": "unset"},
 	"aws_vpc_endpoint.child":     {"route_table_ids": []any{"rtb-a"}},
 	"aws_vpc_endpoint.interface": {"route_table_ids": "unset"},
+	"aws_route53_zone.a":         {"vpc": []any{}},
+	"aws_route53_zone.private":   {"vpc": []any{object{"vpc_id": "vpc-a"}}},
 	"aws_elasticache_cluster.a":  {"replication_group_id": "attempt-group"},
 }
 
@@ -174,6 +176,8 @@ func TestKeysOfV033(t *testing.T) {
 		"aws_iam_user_group_membership",
 		// The URL of the function.
 		"aws_lambda_permission",
+		// The VPC of a private zone.
+		"aws_route53_zone",
 		// The route tables, and the replication group.
 		"aws_vpc_endpoint", "aws_elasticache_cluster",
 	}

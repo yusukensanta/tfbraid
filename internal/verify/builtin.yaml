@@ -523,8 +523,11 @@ rules:
       - { attributes: [target_group_arn, target_id], as: aws_lb_target_group_attachment, mode: w }
 
   # ---- DNS ---------------------------------------------------------------
-  # Two zones may have one name, so a zone has no natural key.
+  # Two zones may have one name, so a zone has no natural key. A private zone is
+  # associated with the VPC of each of its blocks, by calls of their own.
   - type: aws_route53_zone
+    touches:
+      - { attribute: vpc.*.vpc_id, as: aws_vpc, mode: c }
   # A record set is a change of its own in the zone. With `allow_overwrite`
   # a create replaces what is there, so zone, name, and type are a domain.
   # Records that differ only in `set_identifier` wait for each other: that is

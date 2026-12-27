@@ -114,6 +114,10 @@ var (
 	attributePath = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$`)
 )
 
+// every is the step of an attribute path that stands for each element of a list
+// or set of blocks.
+const every = "*"
+
 // ruleLabel names a rule in an error by its position and, where it can be
 // read, its type, so that the message helps even if the rule is malformed.
 func ruleLabel(n *yaml.Node, i int) errtext.Text {
@@ -234,7 +238,7 @@ func parseTouch(n *yaml.Node, at errtext.Text) (Touch, error) {
 	case one != nil && several != nil:
 		return t, fail(n, at, "has both attribute and attributes; write one of them")
 	case one != nil:
-		p, err := path(one, at.Then(errtext.Own(": attribute")))
+		p, err := eachPath(one, at.Then(errtext.Own(": attribute")))
 		if err != nil {
 			return t, err
 		}
@@ -362,6 +366,23 @@ func path(n *yaml.Node, at errtext.Text) (string, error) {
 	}
 	if !attributePath.MatchString(s) {
 		return "", fail(n, at, "%q is not an attribute path, such as vpc_id or vpc_config.0.vpc_id", errtext.Name(s))
+	}
+	return s, nil
+}
+
+// eachPath reads an attribute path in which one step can be "*". It has a list of
+// blocks before it and an attribute of the blocks behind it.
+func eachPath(n *yaml.Node, at errtext.Text) (string, error) {
+	s, err := str(n, at)
+	if err != nil {
+		return "", err
+	}
+	before, after, found := strings.Cut(s, "."+every+".")
+	if !found {
+		return path(n, at)
+	}
+	if !attributePath.MatchString(before) || !attributePath.MatchString(after) {
+		return "", fail(n, at, "%q is not an attribute path; the step * stands once, between a list of blocks and an attribute of each, as in vpc.*.vpc_id", errtext.Name(s))
 	}
 	return s, nil
 }

@@ -33,7 +33,7 @@ that. A type that is in no table claims the object and nothing else.
 
 | Column | Meaning |
 |---|---|
-| Also claims | `` `aws_x` c by `attr` ``: the object of type `aws_x` whose ID or ARN the attribute `attr` holds, in mode `c`. Two changes that claim one object in mode `c` run together. A claim in mode `w` runs together with no other claim on that object. An attribute that holds a list claims every element. `` same as `aws_x` ``: the objects of the type are objects of `aws_x`, so the claim on the object itself and the natural key are made under `aws_x`, too, and meet whatever claims an `aws_x` |
+| Also claims | `` `aws_x` c by `attr` ``: the object of type `aws_x` whose ID or ARN the attribute `attr` holds, in mode `c`. Two changes that claim one object in mode `c` run together. A claim in mode `w` runs together with no other claim on that object. An attribute that holds a list claims every element, and `vpc.*.vpc_id` is the `vpc_id` of every `vpc` block. `` same as `aws_x` ``: the objects of the type are objects of `aws_x`, so the claim on the object itself and the natural key are made under `aws_x`, too, and meet whatever claims an `aws_x` |
 | Natural key | The attributes that name the object at AWS. Two transactions that both create an object with the same values wait for each other. A value that is unknown in the plan, such as a name that the provider generates, collides with nothing |
 | Undo | `stores data`: a create is lossy to undo, a delete and a replace are irreversible. `one-way`: an update that changes the attribute is irreversible. `delete: irreversible`: the class of that action. Empty: the classes of DESIGN.md 13.8 for the action alone |
 
@@ -316,7 +316,7 @@ the entry under the name `aws_route53_query_log` is that place.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
-| `aws_route53_zone` |  |  |  |
+| `aws_route53_zone` | `aws_vpc` c by `vpc.*.vpc_id` |  |  |
 | `aws_route53_record` | `aws_route53_zone` c by `zone_id`; `aws_route53_record` w by `zone_id`, `name`, `type` |  |  |
 | `aws_route53_records_exclusive` | `aws_route53_zone` w by `zone_id` |  |  |
 | `aws_route53_zone_association` | `aws_route53_zone` c by `zone_id`; `aws_vpc` c by `vpc_id`; `aws_route53_zone_association` w by `zone_id`, `vpc_id` |  |  |
@@ -790,8 +790,6 @@ a place where tfbraid blocks more than is needed, or keeps the default.
 - **Two subscriptions of one endpoint.** Topic, protocol, and endpoint say which
   subscription it is, and two resources can manage one. The endpoint can be an
   email address, a phone number, or a URL with a token, so it is in no key.
-- **Parents in a list of blocks.** `aws_route53_zone` associates the VPCs of its
-  `vpc` blocks with the zone. A path cannot name every block of a list.
 - **Two rules for one permission.** AWS keeps one rule of a security group for
   one permission, and refuses a second. What makes the permission is a set of
   values that an entry cannot name.

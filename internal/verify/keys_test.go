@@ -1010,6 +1010,62 @@ rules:
 	}
 }
 
+// The step "*": each block of a list gives what an element of a list gives, and
+// nothing about a block is passed over.
+func TestKeysOfEachBlock(t *testing.T) {
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: aws_zone
+    touches:
+      - { attribute: vpc.*.vpc_id, as: aws_vpc, mode: c }
+`)
+	block := func(id any) object { return object{"vpc_id": id, "region": "r"} }
+	own, notOwn := func(a string) bool { return a == "vpc.*.vpc_id" }, func(string) bool { return false }
+	for _, tt := range []struct {
+		name               string
+		after              object
+		unknown, sensitive any
+		own                func(string) bool
+		want, why          string
+		unfit              bool
+	}{
+		{name: "each block", after: object{"vpc": []any{block("a"), block("b")}}, want: "aws_vpc/a aws_vpc/b"},
+		{name: "no block", after: object{"vpc": []any{}}},
+		{name: "null", after: object{"vpc": nil}},
+		{name: "a block without a value", after: object{"vpc": []any{block(nil), block(""), block("b")}}, want: "aws_vpc/b"},
+		{name: "a list in each block", after: object{"vpc": []any{block([]any{"a", "b"}), block([]any{"c"})}}, want: "aws_vpc/a aws_vpc/b aws_vpc/c"},
+		{name: "a VPC that the plan creates", after: object{"vpc": []any{block("a"), object{"region": "r"}}}, unknown: object{"vpc": []any{object{}, object{"vpc_id": true}}}, own: own, want: "aws_vpc/a"},
+		{name: "another part that is not known", after: object{"vpc": []any{object{"vpc_id": "a"}}}, unknown: object{"vpc": []any{object{"region": true}}}, want: "aws_vpc/a"},
+		{name: "another part that is sensitive", after: object{"vpc": []any{block("a")}}, sensitive: object{"vpc": []any{object{"region": true}}}, want: "aws_vpc/a"},
+
+		{name: "an ID that is not known", after: object{"vpc": []any{block("a"), object{"region": "r"}}}, unknown: object{"vpc": []any{object{}, object{"vpc_id": true}}}, own: notOwn, why: whyUnknown},
+		{name: "a block that is not known", after: object{"vpc": []any{block("a"), nil}}, unknown: object{"vpc": []any{object{}, true}}, own: notOwn, why: whyUnknown},
+		{name: "a list in a block that is not known", after: object{"vpc": []any{block([]any{"a", nil})}}, unknown: object{"vpc": []any{object{"vpc_id": []any{false, true}}}}, own: notOwn, why: whyUnknown},
+		{name: "blocks that are not known", after: object{}, unknown: object{"vpc": true}, own: notOwn, why: whyUnknown},
+		{name: "an ID that is sensitive", after: object{"vpc": []any{block("a"), block("hidden")}}, sensitive: object{"vpc": []any{object{}, object{"vpc_id": true}}}, why: whySensitive},
+		{name: "blocks that are sensitive", after: object{"vpc": []any{block("hidden")}}, sensitive: object{"vpc": true}, why: whySensitive},
+		{name: "everything is sensitive", after: object{"vpc": []any{block("hidden")}}, sensitive: true, why: whySensitive},
+		{name: "a block without the attribute", after: object{"vpc": []any{block("a"), object{"id": "b"}}}, why: whyAbsent, unfit: true},
+		{name: "no such block", after: object{"net": nil}, why: whyAbsent, unfit: true},
+		{name: "one block and no list", after: object{"vpc": block("a")}, why: whyAbsent, unfit: true},
+		{name: "an object where the ID is", after: object{"vpc": []any{block(object{"x": "y"})}}, why: whyAbsent, unfit: true},
+	} {
+		c := Change{Address: "aws_zone.z", Type: "aws_zone", Provider: awsProvider, After: tt.after, AfterUnknown: tt.unknown, AfterSensitive: tt.sensitive, OwnCreate: tt.own}
+		claims, why := policy.Keys(c)
+		var got []string
+		for _, claim := range claims {
+			got = append(got, strings.TrimPrefix(string(claim.Key), "real:aws/"))
+		}
+		if strings.Join(got, " ") != tt.want || (why == "") != (tt.why == "") || !strings.Contains(why, tt.why) || strings.Contains(why, "hidden") {
+			t.Errorf("%s: %q, %q; want %q, %q", tt.name, got, why, tt.want, tt.why)
+		}
+		if unfit := policy.Unfit(c); (len(unfit) > 0) != tt.unfit {
+			t.Errorf("%s: unfit %q", tt.name, unfit)
+		}
+	}
+}
+
 // The arguments that the built-in rules say this of. A new one needs its reason
 // in docs/policy-aws.md, "Arguments that are left out".
 func TestBuiltinAWSArgumentsThatAreLeftOut(t *testing.T) {

@@ -658,6 +658,7 @@ file that has one**:
 | Needs | What | For |
 |---|---|---|
 | a version after v0.4.1 | `unset: none` in an entry of `touches` | an argument that names nothing when a new resource leaves it out |
+| a version after v0.4.1 | the step `*` in an `attribute`, as in `vpc.*.vpc_id` | the attribute of each block of a list |
 
 The claims show in the footprint of the JSON report as keys that begin with
 `real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,

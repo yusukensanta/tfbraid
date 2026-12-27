@@ -345,7 +345,7 @@ func (k *keys) own(s side, attribute string) {
 // for each element of a list or set.
 func (k *keys) parent(s side, rule Rule, t Touch) {
 	attribute := t.Attributes[0]
-	v := s.look(attribute)
+	v := s.each(attribute)
 	switch v.state {
 	case isSensitive:
 		k.fail(attribute, whySensitive)
@@ -757,6 +757,58 @@ func (s side) look(path string) looked {
 		return looked{state: isNull}
 	}
 	return looked{state: isKnown, value: v}
+}
+
+// each finds the values at a path that has the step "*", which stands for every
+// element of a list or set of blocks: vpc.*.vpc_id is a list of the vpc_id of each
+// block. Without the step it is look.
+//
+// An answer is a list of all that the blocks have there, or none: a list of blocks
+// that is not known is not known here, one element that is not known is marked in
+// the answer, and one that is sensitive, or lacks the attribute, decides for all.
+func (s side) each(path string) looked {
+	before, after, found := strings.Cut(path, "."+every+".")
+	if !found {
+		return s.look(path)
+	}
+	marks := s.sensitive
+	for _, step := range strings.Split(before, ".") {
+		if marks == true {
+			break
+		}
+		marks = child(marks, step)
+	}
+	if marks == true {
+		return looked{state: isSensitive}
+	}
+	blocks := side{values: s.values, unknown: s.unknown}.look(before)
+	if blocks.state != isKnown {
+		return blocks
+	}
+	list, ok := blocks.value.([]any)
+	if !ok {
+		return looked{state: isAbsent}
+	}
+	values, unknown := []any{}, []any{}
+	for i, block := range list {
+		at := strconv.Itoa(i)
+		v := side{values: block, unknown: child(blocks.unknown, at), sensitive: child(marks, at)}.look(after)
+		switch v.state {
+		case isSensitive, isAbsent:
+			return v
+		case isUnknown:
+			values, unknown = append(values, nil), append(unknown, true)
+		case isKnown:
+			elements, isList := v.value.([]any)
+			if !isList {
+				elements = []any{v.value}
+			}
+			for j, element := range elements {
+				values, unknown = append(values, element), append(unknown, anyTrue(child(v.unknown, strconv.Itoa(j))))
+			}
+		}
+	}
+	return looked{state: isKnown, value: values, unknown: unknown}
 }
 
 // child returns the marks below one step of a path. Marks have the shape of

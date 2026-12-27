@@ -52,7 +52,8 @@ var rollbackActions = []string{"create", "update", "replace", "delete"}
 type Touch struct {
 	// Attributes are the paths whose planned values identify the object. One
 	// path is the usual case: the ID of a parent. Several paths name one domain
-	// together, such as zone, name, and type of a DNS record.
+	// together, such as zone, name, and type of a DNS record. One path alone can
+	// have the step "*", for each element of a list of blocks.
 	Attributes []string
 	// As is the type of the object touched, such as aws_security_group. Two
 	// rules that touch one object must use the same name for it.
