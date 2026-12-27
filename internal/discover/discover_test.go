@@ -437,6 +437,19 @@ func TestFootprintSymbols(t *testing.T) {
 			Delta: Delta{Targets: []string{"t.n"}}, BaseConfig: base, HeadConfig: head,
 		}, "t.n create diff", "w addr:t.n", "r cfg:local.l", "c real:test/t/*")
 	})
+	// The engines read resource.t.a as t.a.
+	for expr, read := range map[string]string{
+		"resource.t.a.output": "t.a#output", "resource.t.a[0].output": "t.a[0]#output", "resource.t.a": "t.a", "[for r in resource.t.a[*] : r.output]": "t.a",
+	} {
+		t.Run("new reader with "+expr, func(t *testing.T) {
+			head := config(t, "main.tf", skew+`resource "t" "n" { input = `+expr+` }`)
+			create := change("t.n", nil, attrs{"input": "a0"})
+			check(t, Input{
+				Base: plan(noop("t.a")), Head: plan(noop("t.a"), one(create)), Final: plan(one(create)),
+				Delta: Delta{Targets: []string{"t.n"}}, BaseConfig: base, HeadConfig: head,
+			}, "t.n create diff", "w addr:t.n", "r addr:"+read, "c real:test/t/*")
+		})
+	}
 	t.Run("changed local", func(t *testing.T) {
 		head := config(t, "main.tf", strings.Replace(skew, `"v"`, `"w"`, 1))
 		update := change("t.g", attrs{"input": "v"}, attrs{"input": "w"})
