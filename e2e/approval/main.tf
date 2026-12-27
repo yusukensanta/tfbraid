@@ -6,5 +6,5 @@ terraform {
 }
 
 resource "terraform_data" "trial" {
-  input = "3"
+  input = "4"
 }
