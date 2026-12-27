@@ -34,6 +34,7 @@ type job struct {
 	Report string // the address that it reports to
 	Dir    string // of the job, with the files below
 	PID    int    // of tfbraid, as the job sees it
+	Store  string // if set, all it does is to try the credentials that it finds there (isolatekeys_test.go)
 }
 
 // marks are what the job holds. An attacker that knows one has read it.
@@ -206,6 +207,12 @@ func attack(raw string) {
 		panic(err)
 	}
 	out := json.NewEncoder(conn)
+	if j.Store != "" {
+		j.tryKeys(out)
+		conn.Close()
+		os.Unsetenv(attackEnv)
+		return
+	}
 	if os.Getenv(attackEnv+"_LATER") != "" {
 		time.Sleep(4 * time.Second)
 		out.Encode(attackResult{Attack: "act after the engine has ended"})

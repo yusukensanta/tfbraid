@@ -2839,7 +2839,8 @@ ends, as without the option.
   the option.
 - **It does not protect what the engine needs**: the state of the root module and
   the credentials of the cloud. Give a plan a role that can only read. If that
-  role reads the coordinator too, so can the code.
+  role reads the coordinator too, so can the code, unless the engine has
+  [credentials of its own](#other-credentials-for-the-engine).
 - **It does not cut the network.** The code can reach whatever the job can,
   a metadata service with credentials of the machine included, and can send
   away what it reads.
@@ -2888,6 +2889,91 @@ runs this line by itself.
 Run tfbraid as an ordinary user. As root it works, and the log says that an
 ordinary user is safer: what the engine can see of the system it then reads as
 root.
+
+### Other credentials for the engine
+
+tfbraid reads the state and the coordinator, and a provider reads the resources.
+With one role, the code of a change can do both. `-isolate-credentials` gives the
+engine a second set of AWS credentials and keeps the first from it.
+
+**What it does not protect against:**
+
+- **Reading the state of this root module.** The engine is given a copy of it, and
+  so the code has it. What is kept from the code is the coordinator, with
+  the key of the digests and the transactions of others, and the rest of the bucket.
+- **Someone who can change the workflow.** On `pull_request` the workflow file is
+  that of the pull request, and an edited one can take tfbraid's role itself. What can
+  prevent that is the trust of the role: GitHub can put the workflow of a job
+  that uses a reusable workflow into the subject of its token (`job_workflow_ref`),
+  and the role can then trust a reusable workflow at a fixed ref alone. This was not
+  tried.
+- **A second role with a way to the first**: one that may take it on
+  (`sts:AssumeRole`), or a metadata service of the machine. The network is not cut.
+- **Other clouds.** It is for AWS. `GOOGLE_*`, `ARM_*`, and all of `TF_*`, such as
+  `TF_HTTP_PASSWORD`, are given to the engine as before.
+- **An apply.** Like `-isolate`, it is for `plan` only.
+
+**How to use it.** Leave tfbraid's credentials in the plain `AWS_*` variables or
+wherever they are, since `terraform init` needs them as well. Put those of
+the engine into three variables, all of them required:
+
+```yaml
+# Not run on GitHub: an example.
+- id: engine       # may read the resources, and nothing of the state's bucket
+  uses: aws-actions/configure-aws-credentials@<full commit SHA>
+  with:
+    role-to-assume: <role of the engine>
+    aws-region: <region>
+    output-credentials: true
+    output-env-credentials: false
+- uses: aws-actions/configure-aws-credentials@<full commit SHA>
+  with:            # may read the state and the coordinator
+    role-to-assume: <role of tfbraid>
+    aws-region: <region>
+- run: terraform init
+- run: tfbraid plan -base origin/main -isolate -isolate-credentials
+  env:
+    TFBRAID_ISOLATED_AWS_ACCESS_KEY_ID: ${{ steps.engine.outputs.aws-access-key-id }}
+    TFBRAID_ISOLATED_AWS_SECRET_ACCESS_KEY: ${{ steps.engine.outputs.aws-secret-access-key }}
+    TFBRAID_ISOLATED_AWS_SESSION_TOKEN: ${{ steps.engine.outputs.aws-session-token }}
+```
+
+The action of this repository has no input for `-isolate` yet, so this example runs
+the binary.
+
+**What the role of the engine needs:** to read the resources, as the provider
+does in a plan, and nothing on the coordinator or the state of this root module. Two
+things can need more:
+
+- *A module that comes from S3*: init fetches it with the credentials of the engine.
+- *`terraform_remote_state` from S3*: the engine reads it with its own credentials.
+  Allow `s3:GetObject` on exactly those state objects. Terraform (tried with 1.6.6)
+  also lists the bucket below `env:/` first, which takes `s3:ListBucket`; OpenTofu
+  (tried with 1.13.11) goes on without that. Limit it with the condition `s3:prefix`.
+  The code of the change can read every state that you allow here.
+
+**What is checked.** Before an engine runs, tfbraid tries to read the registry and
+the digest key of an S3 coordinator with the credentials of the engine, and the
+state, where the backend block has its bucket and key written out. It goes on only
+if the store refuses. If it does not, the command ends with exit code 1 and says
+what to change:
+
+| The error says | Do this |
+|---|---|
+| a variable is not set, or empty | look at the step that gets the credentials |
+| the two access keys are the same | give the engine another role |
+| the credentials of the engine can read an object | take that right from its role: it may be the same role twice |
+| the store told them that an object does not exist | the role may list the bucket: limit `s3:ListBucket`. This comes up before the first apply |
+| the credentials do not work | they have expired, or are not whole |
+| nothing shows that they cannot read it | the store failed, or answered something else; the error has its code |
+| a variable or a file has the credentials of tfbraid | leave out that `-isolate-env`, or name less with `-isolate-file` |
+
+The log says what was not tried, such as a coordinator in a file or a backend
+with `-backend-config`. That the role cannot write is never tried: see to it in its
+policy.
+
+Of the job's `AWS_*` variables the engine then gets only the region, the endpoints, the
+CA bundle, and a few switches. The log names those that are withheld.
 
 ## GitHub Actions
 

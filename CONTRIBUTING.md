@@ -38,6 +38,11 @@ TFBRAID_S3_TEST_BUCKET=bucket AWS_ENDPOINT_URL=http://127.0.0.1:9000 go test -ru
 AWS_ENDPOINT_URL=http://127.0.0.1:5000 e2e/aws.sh
 ```
 
+`TestRefusedRealStore` checks how a store says that somebody may not read. It
+needs an object, `TFBRAID_S3_TEST_OBJECT=bucket/key`, and two profiles of the AWS
+configuration: `TFBRAID_S3_TEST_MAY`, which may read it, and
+`TFBRAID_S3_TEST_MAY_NOT`.
+
 The end-to-end test also needs the AWS CLI. As it is, it covers two pull
 requests at once, a change that is blocked, landing, a job that is killed and
 recovered, reconcile, and, against an emulator, two changes to one security

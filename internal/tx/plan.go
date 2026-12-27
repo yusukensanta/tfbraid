@@ -329,8 +329,23 @@ func (opt PlanOptions) isolation(tmp string) (*isolate.Settings, error) {
 		opt.logf("-isolate: tfbraid runs as root, and so does the engine that is kept apart: an ordinary user is safer")
 	}
 	env := os.Environ()
+	inputs := make([]isolate.Shown, len(opt.Inputs))
+	for i, name := range opt.Inputs { // each is copied to where the engine works
+		inputs[i] = isolate.Shown{By: "the input", Path: filepath.Join(opt.Dir, name)}
+	}
+	if err := apart.CheckKeys(env, inputs...); err != nil {
+		return nil, err
+	}
 	_, left := apart.Variables(env, isolate.Run)
 	_, never := apart.Variables(env, isolate.Init)
+	if apart.Keys != nil {
+		withheld := slices.DeleteFunc(slices.Clone(never), func(name string) bool { return !apart.Withheld(name) })
+		left, never = without(left, withheld), without(never, withheld)
+		opt.logf("-isolate-credentials: the engine is given credentials of its own")
+		if len(withheld) > 0 {
+			opt.logf("-isolate-credentials: the engine is not given these variables of the job, which can lead to the credentials of tfbraid: %s", strings.Join(withheld, ", "))
+		}
+	}
 	if fetching := without(left, never); len(fetching) > 0 {
 		opt.logf("-isolate: only init is given these variables, and not the engine that plans: %s", strings.Join(fetching, ", "))
 	}
