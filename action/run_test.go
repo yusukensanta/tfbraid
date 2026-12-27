@@ -420,12 +420,12 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 		t.Errorf("the input comment-author: %+v", author)
 	}
 	for _, step := range action.Runs.Steps {
-		if (step.ID == "run" || step.ID == "comment") && step.Env["INPUT_COMMENT_AUTHOR"] != "${{ inputs.comment-author }}" {
+		if (step.ID == "run" || step.ID == "comment" || step.ID == "merge") && step.Env["INPUT_COMMENT_AUTHOR"] != "${{ inputs.comment-author }}" {
 			t.Errorf("the step %s is not told whose comments to replace: %q", step.ID, step.Env["INPUT_COMMENT_AUTHOR"])
 		}
 	}
-	// Neither a comment nor the check of an approval needs tfbraid.
-	const installs = "inputs.command != 'comment' && inputs.command != 'approval'"
+	// Neither a comment, nor the check of an approval, nor a merge needs tfbraid.
+	const installs = "inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge'"
 	steps := map[string]bool{}
 	for _, step := range action.Runs.Steps {
 		steps[step.ID] = true
@@ -467,6 +467,7 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 			if step.Run != `"$GITHUB_ACTION_PATH/action/approval.sh"` || step.If != "inputs.command == 'approval'" || !maps.Equal(step.Env, want) {
 				t.Errorf("the step approval: %+v", step)
 			}
+		case "merge": // TestActionRunsTheMerge
 		default:
 			// Everything else installs tfbraid.
 			if !strings.HasPrefix(step.If, installs) {

@@ -1,8 +1,12 @@
 # ADR 0010: Merge the pull request in a job that runs none of its code
 
-Status: proposed
+Status: accepted
 
-Nothing of this is built yet. A number in brackets is a source at the end,
+Built: `command: merge` of the action, the outputs `committed` and `merge-method`
+and the input `merge-method` of `command: comment`, tested with a stand-in for
+`gh`; the example in docs/usage.md; and the workflows of a trial
+([e2e/merge/](../../e2e/merge/README.md)), which did not run on GitHub yet.
+`apply_on: merge` is not built. A number in brackets is a source at the end,
 which was read. "Reasoned" marks what follows from those and was not tried.
 "For the trial" marks what only a run on GitHub can show.
 
@@ -93,8 +97,7 @@ coordinator has, and reconcile reports the rest. The same code had the role
 that writes the coordinator, so no other check in this run would know better.
 
 An apply that found nothing to write has no transaction. Nothing is merged
-then: a person merges, as for any pull
-request.
+then: a person merges, as for any pull request.
 
 ### What `command: merge` does
 
@@ -109,10 +112,14 @@ checks nothing out, and prints nothing that GitHub answers.
 2. If it is merged already, with that last commit and into that branch, the
    command succeeds: somebody was faster, or this is a second run.
 3. In a second attempt of the run it goes no further (below).
-4. It calls `merge-async` with `sha`, the method, `merge_action: direct_merge`,
+4. It asks for the rules of the branch (`GET .../rules/branches/{branch}` [8]) and
+   refuses if one is `merge_queue`, so that nothing depends on what GitHub makes of
+   `direct_merge` there. An answer that cannot be read is a refusal, and so is a
+   list of 100 rules, which is a full page and may not be all.
+5. It calls `merge-async` with `sha`, the method, `merge_action: direct_merge`,
    and `bypass_rules: false`, and asks for the result, for up to five minutes. A
    request that was pending already is waited for, not made again.
-5. Whatever the answer was, it asks for the pull request again, and only that
+6. Whatever the answer was, it asks for the pull request again, and only that
    decides: merged, with this last commit, into this branch.
 
 The outputs are `merged` (`true` or `false`), `merge-commit`, and `refusal`, one
@@ -171,7 +178,10 @@ then; it is of an approved commit, by the rules of that branch.
   commit cannot be merged without a new one, and a new one needs a plan, an
   approval, and an apply, which the transaction of the first blocks. That rule
   does not go together with several changes at once. The documentation says so.
-- **Merge queue.** Not used by the command. What a queue merges is decided
+- **Merge queue.** Not used by the command, which refuses if the rules of the
+  branch name one. They are those of rulesets; a queue from a classic branch
+  protection may not be listed there. `direct_merge` is then all that stands
+  against passing it by, and its description does not say what it does. What a queue merges is decided
   later, and it can throw the pull request out, so the run could not land. By
   hand it works as today, with the limit that docs/usage.md names: the landing
   looks at the last commit of a push only.
@@ -187,7 +197,8 @@ then; it is of an approved commit, by the rules of that branch.
   landed since, settling the outputs with the older files would put back an old
   value. Should the checkout not have the merge yet, `land` refuses, and running
   the job again helps. Its environment is that of the workflow "Land", whose
-  rule admits the default branch, which a run on `workflow_run` has (reasoned).
+  rule admits the default branch. The trial of ADR 0009 showed that such a rule
+  admits a run on `workflow_run`.
 - **No other workflow starts.** With the token of the job, nothing that runs on
   a push to the base branch runs for this merge, the user's own CI included. Who
   needs that gives `command: merge` the token of a GitHub App, in the job
@@ -214,8 +225,10 @@ then; it is of an approved commit, by the rules of that branch.
 The first paragraph of the plan comment says today that an approval applies the
 commit "and nothing else". With the input `merge-method` given to `command:
 comment` as well, it says that the run then merges the pull request with that
-method, if the rules of the branch allow it, and lands. Without the input
-nothing changes. The approval of the environment is no review: if the branch
+method, by the rules of the branch, and lands. Without the input nothing changes.
+The method goes to the merge as an output of that comment and from nowhere else,
+and the output is empty if the paragraph does not say it. So a comment cannot
+promise less than the run does. The approval of the environment is no review: if the branch
 asks for reviews, they are still needed. If it asks for nothing, the approval
 alone brings the commit into the base branch, workflow files perhaps included.
 That is one more reason to protect it.
@@ -223,9 +236,9 @@ That is one more reason to protect it.
 ## `apply_on: merge`: an issue of its own
 
 This half is larger than the other, and shares nothing with it but the title. It
-is not a switch of a workflow, but another way to say what a change is. Proposal:
-split it off, and leave `apply_on: merge` refused in `.tfbraid/config.yaml` as
-"not built yet". What makes it large:
+is not a switch of a workflow, but another way to say what a change is. It is split
+off, and `apply_on: merge` stays refused in `.tfbraid/config.yaml` as "not built
+yet". What makes it large:
 
 - **Base and head.** A change that is merged adds nothing to its base, and
   tfbraid compares with the newest base branch on purpose (13.1). The commit
@@ -268,6 +281,8 @@ takes all differences as one transaction, without saying whose they are.
   job before it can have changed those: use runners of GitHub (docs/usage.md,
   "Whom a workflow can trust").
 - A merge without a landing (killed in between) waits for a person.
+- A pull request over several root modules has an apply for each. The merge knows
+  of one, so the workflow is not for such a pull request.
 
 ## How it can be tested
 
@@ -282,23 +297,13 @@ takes all differences as one transaction, without saying whose they are.
 3. **The example** in docs/usage.md, by a test of its structure: the job that
    merges has no checkout and no cloud, the job that applies has no right to
    write, and each `if` is as above.
-4. **A trial on GitHub,** in `e2e/approval`, with a branch of its own as the base,
-   `trial-base`, so that nothing is merged into `main`. It needs the owner: a
-   ruleset for that branch, and an approval for each run. The cases:
-
-| Case | Expected |
-|---|---|
-| approved, no rule in the way, once for each method | merged at the approved commit, by `github-actions[bot]`; the job `land` ends LANDED |
-| a push between the approval and the merge | `moved`, by the command or by GitHub |
-| a required check that is missing | `rules`; which `mergeable_state` GitHub gives |
-| the pull request behind, with the rule for it | `behind` |
-| a method that the repository does not allow | `rules` |
-| a pull request that changes a workflow file | not known. A refusal is expected |
-| a merge queue on the branch | not known: whether `direct_merge` is refused. If GitHub merges past the queue, the command has to ask for the rules of the branch first |
-| the job `merge` cancelled after its request, then "Re-run failed jobs" | the merge is found, and it lands |
-
-   The coordinator of the trial is a file that each run hands on, so the landing
-   can be shown in one run only, and not what a second pull request sees.
+4. **A trial on GitHub,** in [e2e/merge](../../e2e/merge/README.md), with branches
+   of its own as the base, so that nothing is merged into `main`. It has the cases,
+   what is expected, and what only the owner can do. It is to show a merge with
+   each method, a rule that is not met, a push during the apply, a second attempt
+   after a merge by hand, and what is not known: whether the token of a job may
+   merge a pull request that changes a workflow file. A merge queue cannot be tried
+   there, since GitHub has none for a repository of a user [9].
 
 Not planned: an administrator's token with `bypass_rules: false`. It would need a
 secret in the trial.
@@ -329,3 +334,5 @@ Read on 27 December 2026: `github/rest-api-description` at 969698b, and
 5. `repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets.md`
 6. `data/reusables/actions/actions-do-not-trigger-workflows.md` (from the top)
 7. `actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs.md`
+8. Source 1, "Get rules for a branch"
+9. `data/reusables/gated-features/merge-queue.md` (from the top)

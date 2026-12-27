@@ -8,14 +8,16 @@ branding:
 inputs:
   command:
     description: >-
-      plan, apply, land, status, reconcile, export, comment, or approval. export writes the block rate, the
+      plan, apply, land, status, reconcile, export, comment, approval, or merge. export writes the block rate, the
       conflict rate, and the drift repair rate of the last 28 days to the output report and the
       step summary. comment posts the report of a plan, an apply, or a land that another job
       made, for a job that runs no code of the pull request: it takes report-file, comment-file,
       about, head, pr, and github-token, and installs nothing. approval refuses a run that nobody
       approved: it is the first step of a job that applies after the reviewers of an environment
       said yes, takes environment, head, pr, base, self-approval, and github-token, and installs
-      nothing either.
+      nothing either. merge merges the pull request whose change was applied, in a job of its
+      own that runs no code of it: it takes head, pr, base, merge-method, and github-token, and
+      installs nothing.
     required: true
   working-directory:
     description: Root module directory. It must be initialized (terraform init) before this action runs.
@@ -33,7 +35,7 @@ inputs:
       compared, which defaults to HEAD. For land, the commit to record as the one of the base
       branch that has the change, which defaults to HEAD: set it where the checkout of the job
       is not the base branch. For approval it is required: the bare name of the branch that
-      pull requests are applied for, such as main.
+      pull requests are applied for, such as main; for merge as well.
     default: ""
   head:
     description: >-
@@ -42,10 +44,11 @@ inputs:
       40 or 64 digits of its ID. The comment of the plan shows it beside the digest, and plan
       gives it as the output commit. For comment it is required: the commit that the workflow
       knows from its event or its input, never from the report, which must name the same. For
-      approval it is required as well: the commit that was planned.
+      approval it is required as well: the commit that was planned. For merge, too: the commit
+      that was applied, and no other is merged.
     default: ""
   pr:
-    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event, but for approval, which needs it.
+    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event, but for approval and merge, which need it.
     default: ""
   digest:
     description: >-
@@ -115,7 +118,9 @@ inputs:
       the pull request that runs in such a job can read whatever the job holds, this token
       included, so it is for repositories where only trusted people can open pull requests.
       Required for command comment, and for command approval, which only reads with it
-      (actions: read, pull-requests: read).
+      (actions: read, pull-requests: read). Required for command merge (contents: write, and
+      pull-requests: write for the comment on a refusal): the token of the job, or of an app
+      that may bypass no rule, never that of an administrator.
     default: ""
   comment-author:
     description: >-
@@ -152,6 +157,13 @@ inputs:
       For approval, "true" also takes the approval of who started the plan or opened the pull
       request, for a repository where one person works alone. By default it is refused.
     default: "false"
+  merge-method:
+    description: >-
+      merge, squash, or rebase. For comment about a plan with environment, it says that the run
+      also merges the pull request with this method after the apply, and lands: the first
+      paragraph then says so, and the output merge-method is what to give to merge. For merge it
+      is required: that output, so that the run does what the comment said.
+    default: ""
 
 outputs:
   result:
@@ -181,6 +193,30 @@ outputs:
       names the commit of the workflow, has a digest, and its result is ok or blocked. The job
       that applies runs only then.
     value: ${{ steps.comment.outputs.approvable }}
+  committed:
+    description: >-
+      For comment about an apply, "true" if the report says that the change of this commit and
+      this pull request is applied: its result is ok, and its transaction is COMMITTED. The job
+      that merges runs only then.
+    value: ${{ steps.comment.outputs.committed }}
+  merge-method:
+    description: >-
+      For comment about a plan, the method of merging that the first paragraph names, for the job
+      that merges. Empty where the comment does not say that the run merges.
+    value: ${{ steps.comment.outputs.merge-method }}
+  merged:
+    description: >-
+      For merge, "true" if the pull request is merged at the commit that was applied, by this
+      run or by someone else. "false" after a refusal, and the step has failed then.
+    value: ${{ steps.merge.outputs.merged }}
+  merge-commit:
+    description: For merge, the commit of the base branch that GitHub names for the merge
+    value: ${{ steps.merge.outputs.merge-commit }}
+  refusal:
+    description: >-
+      For merge, why it was refused, in one word: closed, moved, base, fork, draft, stack, queue,
+      behind, conflict, rules, again, unavailable, unfinished, or unreadable
+    value: ${{ steps.merge.outputs.refusal }}
   approver:
     description: For approval, the login of who approved. Empty if nobody did, and the step has failed then.
     value: ${{ steps.approval.outputs.approver }}
@@ -196,14 +232,14 @@ runs:
     # built from that commit; otherwise it is built here. A second use in the
     # same job finds it in place.
     - id: binary
-      if: inputs.command != 'comment' && inputs.command != 'approval'
+      if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge'
       shell: bash
       run: |
         dir="$RUNNER_TEMP/tfbraid-bin"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         if [ -x "$dir/tfbraid" ]; then echo "built=true" >> "$GITHUB_OUTPUT"; fi
     - id: release
-      if: inputs.command != 'comment' && inputs.command != 'approval' && steps.binary.outputs.built != 'true'
+      if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge' && steps.binary.outputs.built != 'true'
       shell: bash
       env:
         BIN_DIR: ${{ steps.binary.outputs.dir }}
@@ -215,7 +251,7 @@ runs:
         GH_TOKEN: ${{ inputs.github-token || github.token }}
       run: '"$GITHUB_ACTION_PATH/action/install.sh"'
     # Only for a build: it replaces the Go version of the job.
-    - if: inputs.command != 'comment' && inputs.command != 'approval' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
+    - if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ github.action_path }}/go.mod
@@ -223,7 +259,7 @@ runs:
         # setup-go does not look. Executables are not cached either: a cache
         # that someone else can fill is a way into a job with cloud credentials.
         cache: false
-    - if: inputs.command != 'comment' && inputs.command != 'approval' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
+    - if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       shell: bash
       env:
         CGO_ENABLED: "0"
@@ -235,7 +271,7 @@ runs:
     # Inputs reach the script through the environment only: text placed into a
     # script by ${{ }} would be run as code.
     - id: run
-      if: inputs.command != 'comment' && inputs.command != 'approval'
+      if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge'
       shell: bash
       env:
         TFBRAID_BIN: ${{ steps.binary.outputs.dir }}/tfbraid
@@ -284,6 +320,7 @@ runs:
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_MERGE_METHOD: ${{ inputs.merge-method }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
     # Whether a person approved this run, asked before anything of the pull
@@ -299,3 +336,17 @@ runs:
         INPUT_SELF_APPROVAL: ${{ inputs.self-approval }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: '"$GITHUB_ACTION_PATH/action/approval.sh"'
+    # The merge of what was applied, by a job that runs no code of the pull
+    # request. Nothing is installed for it, either.
+    - id: merge
+      if: inputs.command == 'merge'
+      shell: bash
+      env:
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_PR: ${{ inputs.pr }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_MERGE_METHOD: ${{ inputs.merge-method }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+      run: '"$GITHUB_ACTION_PATH/action/merge.sh"'
