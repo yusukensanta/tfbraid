@@ -468,6 +468,8 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 				t.Errorf("the step approval: %+v", step)
 			}
 		case "merge": // TestActionRunsTheMerge
+		case "inputs":
+			// It runs for every command and installs nothing: TestActionLooksAtTheInputsFirst.
 		default:
 			// Everything else installs tfbraid.
 			if !strings.HasPrefix(step.If, installs) {

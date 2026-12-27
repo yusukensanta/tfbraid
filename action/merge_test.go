@@ -614,6 +614,13 @@ func TestActionRunsTheMerge(t *testing.T) {
 					t.Errorf("%s is %q", name, s.Env[name])
 				}
 			}
+		} else if s.ID == "inputs" {
+			// It looks at the inputs of every command, and has no token.
+			for name, value := range s.Env {
+				if strings.Contains(strings.ToLower(name+value), "token") {
+					t.Errorf("the step inputs gets %s: %s", name, value)
+				}
+			}
 		} else if !strings.Contains(s.If, "inputs.command != 'merge'") && !strings.HasPrefix(s.If, "inputs.command == '") {
 			t.Errorf("a step runs for merge, too: if %q, %s%s", s.If, s.Uses, s.Run)
 		}

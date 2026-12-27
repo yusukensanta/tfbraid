@@ -96,6 +96,39 @@ inputs:
       does not track, such as terraform.tfvars: one path on each line, relative to
       working-directory. They add to "inputs" in .tfbraid/config.yaml of the base branch.
     default: ""
+  isolate:
+    description: >-
+      For plan, "true" runs the engine, and the code of the change that it starts, apart from the
+      processes, files, and variables of the job. Linux only. Where the machine does not allow
+      it, the step fails and nothing is planned. On Ubuntu 24.04 a step of the workflow has to
+      allow it first (docs/usage.md, "Running the engine apart"): the action changes no setting
+      of the machine. With another command it is refused.
+    default: "false"
+  isolate-env:
+    description: >-
+      For plan with isolate, names of variables that the engine is given as well, one on each
+      line. Names only, never a value: the code of the change can read these variables.
+    default: ""
+  isolate-file:
+    description: >-
+      For plan with isolate, files and directories outside of the root module that the engine can
+      read as well: one absolute path on each line. The code of the change can read them, too.
+    default: ""
+  isolate-credentials:
+    description: >-
+      For plan with isolate, "true" gives the engine credentials of AWS of its own, and none of
+      the job. They come from the variables TFBRAID_ISOLATED_AWS_ACCESS_KEY_ID,
+      TFBRAID_ISOLATED_AWS_SECRET_ACCESS_KEY, and TFBRAID_ISOLATED_AWS_SESSION_TOKEN in env of
+      the step, never from an input.
+    default: "false"
+  accept-loss:
+    description: >-
+      For plan and apply, addresses of resources that were not found and whose objects may be
+      where the provider looked before (STATE_DRIFT), one on each line: go on all the same. It is
+      the word of a person who has looked, about one change: leave it out of a workflow that runs
+      by itself, and never fill it from a report or a comment. An apply needs the same addresses
+      as the plan whose digest was approved.
+    default: ""
   comment:
     description: >-
       For plan, apply, and land with a github-token: "true" writes the report as a comment on
@@ -227,6 +260,18 @@ outputs:
 runs:
   using: composite
   steps:
+    # Before everything else, for every command: an input that the command does
+    # not take ends the run here.
+    - id: inputs
+      shell: bash
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_ISOLATE: ${{ inputs.isolate }}
+        INPUT_ISOLATE_ENV: ${{ inputs.isolate-env }}
+        INPUT_ISOLATE_FILE: ${{ inputs.isolate-file }}
+        INPUT_ISOLATE_CREDENTIALS: ${{ inputs.isolate-credentials }}
+        INPUT_ACCEPT_LOSS: ${{ inputs.accept-loss }}
+      run: '"$GITHUB_ACTION_PATH/action/inputs.sh"'
     # What is trusted is the commit that the workflow pins. If it is the commit of
     # a release, action/install.sh downloads the binary and proves that it was
     # built from that commit; otherwise it is built here. A second use in the
@@ -291,6 +336,11 @@ runs:
         INPUT_UNMERGED: ${{ inputs.unmerged }}
         INPUT_ENGINE: ${{ inputs.engine }}
         INPUT_INPUTS: ${{ inputs.inputs }}
+        INPUT_ISOLATE: ${{ inputs.isolate }}
+        INPUT_ISOLATE_ENV: ${{ inputs.isolate-env }}
+        INPUT_ISOLATE_FILE: ${{ inputs.isolate-file }}
+        INPUT_ISOLATE_CREDENTIALS: ${{ inputs.isolate-credentials }}
+        INPUT_ACCEPT_LOSS: ${{ inputs.accept-loss }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_FAIL_ON_BLOCKED: ${{ inputs.fail-on-blocked }}
         # By default there is no token here at all. One that the user gives

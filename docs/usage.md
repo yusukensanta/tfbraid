@@ -1414,8 +1414,9 @@ apply compare the settings of its provider with those of the last complete run o
   says so. Look for the resource before you approve.
 
 `tfbraid rollback` asks the same. Where it would create the resource again, it stops with
-`NOT_REVERSIBLE`; where it was to destroy it, it goes on and names it in `NOT_RESTORED`. The GitHub Action has no
-input for `-accept-loss`: run the command yourself, or accept it once for all with
+`NOT_REVERSIBLE`; where it was to destroy it, it goes on and names it in `NOT_RESTORED`. The GitHub Action has the
+input `accept-loss` for a plan and an apply
+([below](#a-loss-that-a-person-accepts)). Or accept it once for all with
 `tfbraid reconcile -accept-loss`, after which every job finds the state without the
 entry. What reconcile [cannot notice](#reconcile), a plan does not notice either, and it
 does not compare a resource that it does find. To need none of this, apply a change of
@@ -2958,7 +2959,9 @@ namespaces, and with them reach parts of the kernel that are otherwise for root,
 where there have been bugs. On a runner of GitHub, which is new for every job
 and where the job can become root anyway, that changes little. On a machine that you
 keep, weigh it, or give tfbraid alone a profile of AppArmor. The action never
-runs this line by itself.
+runs this line by itself. Without it, a plan with the input `isolate` fails, and the
+error of the step has this line. How to ask the action for all of this is
+[below](#a-plan-that-is-kept-apart).
 
 Run tfbraid as an ordinary user. As root it works, and the log says that an
 ordinary user is safer: what the engine can see of the system it then reads as
@@ -3014,16 +3017,22 @@ nothing of the change; `-head` names the change, and git has it:
     role-to-assume: <role of tfbraid>
     aws-region: <region>
 - run: terraform init
-- run: tfbraid plan -base HEAD -head "$CHANGE" -isolate -isolate-credentials
+- run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 # see above
+- uses: yusukensanta/tfbraid@<full commit SHA>
+  with:
+    command: plan
+    base: HEAD
+    head: ${{ github.event.pull_request.head.sha }}
+    isolate: "true"
+    isolate-credentials: "true"
   env:
-    CHANGE: ${{ github.event.pull_request.head.sha }}
     TFBRAID_ISOLATED_AWS_ACCESS_KEY_ID: ${{ steps.engine.outputs.aws-access-key-id }}
     TFBRAID_ISOLATED_AWS_SECRET_ACCESS_KEY: ${{ steps.engine.outputs.aws-secret-access-key }}
     TFBRAID_ISOLATED_AWS_SESSION_TOKEN: ${{ steps.engine.outputs.aws-session-token }}
 ```
 
-The action of this repository has no input for `-isolate` yet, so this example runs
-the binary.
+The credentials reach tfbraid through `env` of the step. The action has no input for
+them and never will: an input is no place for a secret.
 
 The commit of a pull request from a fork is in no branch of the repository: fetch
 `refs/pull/<number>/head` first, which checks out nothing.
@@ -3152,6 +3161,11 @@ action builds from source at the pinned commit.
 | `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is |
 | `wait` | apply | how long to queue, such as `15m` |
 | `actor` | apply, reconcile with `apply-base` | `kind:name`; default: who started the workflow |
+| `isolate` | plan | `true` runs the engine apart from the job (`-isolate`): see [a plan that is kept apart](#a-plan-that-is-kept-apart). Default `false`; anything else than these two is an error |
+| `isolate-env` | plan with `isolate` | names of variables that the engine is given as well, one on each line (`-isolate-env`). A name, never a value |
+| `isolate-file` | plan with `isolate` | files and directories that the engine can read as well, one absolute path on each line (`-isolate-file`) |
+| `isolate-credentials` | plan with `isolate` | `true` gives the engine AWS credentials of its own (`-isolate-credentials`), from the three variables `TFBRAID_ISOLATED_AWS_*` in `env` of the step. Default `false`; anything else than these two is an error |
+| `accept-loss` | plan, apply | addresses of resources that were not found and whose loss a person accepts, one on each line (`-accept-loss`): see [a loss that a person accepts](#a-loss-that-a-person-accepts) |
 | `github-token` | plan, apply, land | default: none, and no comment is written. With a token the job that ran tfbraid writes the comment itself: see [one job with a token](#one-job-with-a-token) |
 | `comment` | plan, apply, land | with a `github-token`: `false` writes no comment, and the step that runs tfbraid is then given no token |
 | `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
@@ -3294,6 +3308,83 @@ Files that git ignores and the plan needs, for plan and apply alike:
       build
 ```
 
+#### A plan that is kept apart
+
+[Running the engine apart](#running-the-engine-apart) says what `-isolate` does, and
+what it does not. With the action it is the input `isolate`, for `plan`, on a runner
+with Linux:
+
+```yaml
+steps:
+  - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    with:            # the base, not the change; with the history of all branches
+      ref: ${{ github.event.pull_request.base.ref }}
+      fetch-depth: 0
+      persist-credentials: false
+  # ... read-only credentials, setup-terraform ...
+  - run: terraform init
+  # Ubuntu 24.04 needs this line. The action does not run it for you.
+  - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+  - id: plan
+    uses: yusukensanta/tfbraid@<full commit SHA>
+    with:
+      command: plan
+      isolate: "true"
+      # Only if a provider needs them. The code of the change can then read them.
+      isolate-env: |
+        DATADOG_HOST
+      isolate-file: |
+        /opt/hostedtoolcache/Python
+```
+
+- **It isolates or it fails.** On macOS, and on a machine that does not allow it, the
+  step fails with exit code 1 and nothing is planned, whatever `fail-on-blocked` says.
+- With another command than `plan`, each of the four inputs is an error before
+  anything is installed. So is a value of `isolate` that is neither `true` nor
+  `false`, such as an empty one from a variable that is not set.
+- The checkout is the base, so that the `init` of the job runs nothing of the change. The
+  action takes the change from the pull request of the event, and tfbraid reads it from git.
+- A version of the action without these inputs, v0.4.1 and older, plans **without**
+  isolation, and GitHub only warns of an unexpected input. Look at the log once: with
+  isolation it has a line that begins with `tfbraid: -isolate: the engine is not given`.
+
+Credentials for the engine alone are the input `isolate-credentials`:
+[other credentials for the engine](#other-credentials-for-the-engine) has the example.
+
+#### A loss that a person accepts
+
+A plan that stops with `STATE_DRIFT` says that a resource was not found, and that it may
+be where its provider looked before. Look there first:
+[a resource that is not found](#a-resource-that-is-not-found) says how. To go on all the
+same, name the address in `accept-loss`, for the plan and again for the apply. An apply
+that lacks one of them stops with `STATE_DRIFT` again. One that names more than the
+approved plan did applies nothing either: the digest is another one (`PLAN_CHANGED`), or
+there is nothing to accept at that address, which is an error.
+
+It is the word of a person about one change, so let a person type it into a run that is
+started by hand. In the workflow under [apply by hand](#apply-by-hand) that is one more
+input, passed on as it is:
+
+```yaml
+on:
+  workflow_dispatch:
+    inputs:
+      # ... pr, commit, digest ...
+      accept-loss: { description: "Address of a resource whose loss you accept, as STATE_DRIFT names it" }
+# ... and in the step of the apply:
+    with:
+      command: apply
+      # ...
+      accept-loss: ${{ inputs.accept-loss }}
+```
+
+Make the plan with the same address: on your machine with `-accept-loss`, or in a workflow
+of the default branch that is started by hand as well. **Never fill this input from
+a report, a comment, or an output of the plan**: the code of the change can write what
+stands there, and would accept the loss itself. The action takes it from nowhere else.
+The workflow [comment and apply](#comment-and-apply) has no place for it: apply
+such a change by hand.
+
 The action refuses to run on `pull_request_target`: a plan runs code that the
 pull request chooses, and that event would give it your secrets.
 
@@ -3302,7 +3393,8 @@ approval and the apply, ran on GitHub in
 [the trial of this repository](../e2e/approval/README.md), without a cloud and
 with OpenTofu. **The others were written and not run on GitHub.** The action itself is tested before every release with a local
 coordinator, for plan, apply, land, status, a reconcile that finds nothing,
-export, and a comment that is posted to a stand-in. Every action in them is
+export, a comment that is posted to a stand-in, a plan with `isolate` on Linux, and
+its refusal on macOS. Every action in them is
 pinned to a commit, with its version beside it: do the same in yours, and for
 this action too.
 
