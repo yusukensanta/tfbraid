@@ -102,6 +102,15 @@ if [ -n "$environment" ]; then
     fail "with environment, the comment links to this run, and GITHUB_SERVER_URL or GITHUB_RUN_ID does not name it"
 fi
 
+# Whether the run also merges, after the apply. The paragraph says it, and the
+# job that merges takes the method from the output of this one: so the comment
+# never promises less than the run does.
+method=${INPUT_MERGE_METHOD:-}
+if [ -n "$method" ]; then
+  [ "$about" = plan ] || fail "merge-method is for a comment about a plan: it says what an approval leads to"
+  [[ $method =~ ^(merge|squash|rebase)$ ]] || fail "merge-method must be merge, squash, or rebase"
+fi
+
 # Where no environment has reviewers, a comment approves, which another
 # workflow answers (approval-comment.sh). The first paragraph then ends with
 # the line to copy.
@@ -111,6 +120,7 @@ case $by_comment in
   true)
     [ "$about" = plan ] || fail "approval-comment is for a comment about a plan: what was applied or landed needs no approval any more"
     [ -z "$environment" ] || fail "give environment or approval-comment, not both: a plan is approved in one way"
+    [ -z "$method" ] || fail "merge-method does not go together with approval-comment yet: a workflow that a comment starts applies and does not merge. Merge by hand after the apply"
     ;;
   *) fail "approval-comment must be \"true\" or \"false\"" ;;
 esac
@@ -172,10 +182,21 @@ if [ -z "$reported" ]; then
   digest=""
   commit=""
 fi
-# What the reviewers of the environment, or a comment, can say yes to: a digest of the commit
-# of the workflow, of a plan that an apply can carry out, now or after a wait.
+# What the reviewers of the environment, or a comment, can say yes to: a digest
+# of the commit of the workflow, of a plan that an apply can carry out, now or
+# after a wait.
 approvable=false
 if { [ -n "$environment" ] || [ "$by_comment" = true ]; } && [ -n "$digest" ] && [[ $result =~ ^(ok|blocked)$ ]]; then approvable=true; fi
+[ "$approvable" = true ] || method=""
+# Whether a job may merge what was applied: the report is of an apply of this
+# commit that ended well, and its transaction is a change, of this pull
+# request, and COMMITTED. Whatever is missing or otherwise is a no.
+committed=false
+if [ "$about" = apply ] && [ -n "$commit" ] && [ "$result" = ok ] && [ -n "$transaction" ] &&
+  [ "$(jq -r --arg pr "$GITHUB_REPOSITORY#$number" '
+    .transaction | .kind == "change" and .status == "COMMITTED" and .pr_ref == $pr' <<<"$report_json" 2>/dev/null)" = true ]; then
+  committed=true
+fi
 # The report that later steps get is the one that was checked: what jq read,
 # written out again by this job. A file with a key twice reads differently in
 # a reader that takes the first, and that reader must not see another commit
@@ -192,6 +213,8 @@ rm -f "$checked"
   echo "report=$checked"
   echo "comment-file=$markdown"
   echo "approvable=$approvable"
+  echo "committed=$committed"
+  echo "merge-method=$method"
 } >>"$GITHUB_OUTPUT"
 
 # The first paragraph, which is this script's own. It has no square bracket,
@@ -214,7 +237,12 @@ if [ "$approvable" = true ] && [ "$by_comment" = true ]; then
 tfbraid apply $head $digest
 \`\`\`"
 elif [ "$approvable" = true ]; then
-  banner="$banner **To approve,** open $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and approve the environment \`$environment\`. That applies this commit with the plan digest \`$digest\`, whatever digest stands below, and nothing else."
+  banner="$banner **To approve,** open $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and approve the environment \`$environment\`. That applies this commit with the plan digest \`$digest\`, whatever digest stands below,"
+  if [ -z "$method" ]; then
+    banner="$banner and nothing else."
+  else
+    banner="$banner and no other. **It also merges:** when the apply has succeeded, the run merges this pull request at this commit into its base branch, with the method \`$method\` and by the rules of the branch, and lands the change."
+  fi
 elif [ -n "$environment" ]; then
   banner="$banner There is nothing to approve in this run."
 elif [ "$by_comment" = true ]; then

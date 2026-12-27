@@ -1,0 +1,49 @@
+name: trial-merge-plan
+
+# The first half of the trial of ADR 0010: e2e/merge/README.md says what is
+# tried and how. It is the workflow trial-approval-plan for another directory,
+# and for pull requests to the two branches of the trial only. None goes to
+# main. It uploads the file of the coordinator, which only a trial that has
+# nothing to lose may do.
+on:
+  pull_request:
+    branches: [trial-base, trial-base-rules]
+    paths: [e2e/merge/**]
+
+permissions: {}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      TFBRAID_ALLOW_LOCAL_COORDINATOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: ~1.13.0 }
+      - run: tofu init -input=false
+        working-directory: e2e/merge
+      - id: plan
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
+        with:
+          command: plan
+          working-directory: e2e/merge
+          coordinator: sqlite:${{ runner.temp }}/trial-log.db
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-plan
+          retention-days: 7
+          path: |
+            ${{ steps.plan.outputs.report }}
+            ${{ steps.plan.outputs.comment-file }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-log
+          retention-days: 7
+          if-no-files-found: error
+          path: ${{ runner.temp }}/trial-log.db

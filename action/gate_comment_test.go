@@ -808,6 +808,7 @@ func TestCommentShowsTheLineToCopy(t *testing.T) {
 	for name, c := range map[string]struct{ input, value, want string }{
 		"about an apply":      {"INPUT_ABOUT", "apply", "approval-comment is for a comment about a plan"},
 		"with an environment": {"INPUT_ENVIRONMENT", gateEnvironment, "not both"},
+		"with a merge":        {"INPUT_MERGE_METHOD", "squash", "merge-method does not go together with approval-comment yet"},
 		"another word":        {"INPUT_APPROVAL_COMMENT", "yes", "approval-comment must be"},
 	} {
 		t.Run(name, func(t *testing.T) {

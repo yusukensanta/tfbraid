@@ -313,7 +313,12 @@ and ignored is not known, and a check that passes there would promise too much.
 - One root module for each repository, as in the examples of docs/usage.md. With
   several, each would have a workflow, and each of them would answer every comment.
   The name of the artifact is fixed for the same reason.
-- Issue 34 can follow `apply` in this run, as in that of 0009.
+- **Left out: the merge in the same run** ([ADR 0010](0010-merge-in-a-job-of-its-own.md)).
+  `command: comment` refuses `merge-method` together with `approval-comment`, so no
+  comment promises a merge that nothing does. `command: merge` could follow `apply`
+  here, too. But the method that the approver read would have to come from the run that
+  wrote the comment, and the run that a comment starts does not know it. Until that is
+  designed, a person merges.
 - CodeQL looks at checkouts on `issue_comment` and takes the environment as
   protection for a commit by its ID [17]. Its result for the new workflow has to be
   seen before the merge.
@@ -358,6 +363,9 @@ workflow.
 
 For the owner that is one visit: four comments, one edit, and one click. Without H and I
 docs/usage.md goes on saying "as far as is known" and "expected".
+
+`TestCommentTrialPinsThisCheck` keeps the pin of the trial at the check as it is, and makes
+work for whoever changes those scripts. It goes when the trial has ended.
 
 ### What only the trial can show
 

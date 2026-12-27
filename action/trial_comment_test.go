@@ -233,7 +233,8 @@ func TestCommentTrialRecordsNoText(t *testing.T) {
 
 // The trial tries the check that is here: the commit that it pins has the same
 // scripts and the same step. Whoever changes them moves the pin, in a commit
-// after that change.
+// after that change. This is for the trial alone: when it has ended and its
+// result is in ADR 0011, this test goes.
 func TestCommentTrialPinsThisCheck(t *testing.T) {
 	_, text := readTrial(t, commentRun)
 	pins := map[string]bool{}
@@ -249,7 +250,10 @@ func TestCommentTrialPinsThisCheck(t *testing.T) {
 		}
 		step := func(action []byte) string {
 			_, rest, _ := strings.Cut(string(action), "    - id: approval\n")
-			return rest
+			text, _, _ := strings.Cut(rest, "\n    - ")
+			// The words before the next step are about that one.
+			text, _, _ = strings.Cut(text, "\n    #")
+			return strings.TrimSpace(text)
 		}
 		for _, name := range []string{"action.yml", "action/approval.sh", "action/approval-comment.sh", "action/approval-review.sh"} {
 			there, err := exec.Command("git", "-C", "..", "show", pin+":"+name).Output()
