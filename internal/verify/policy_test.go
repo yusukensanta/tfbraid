@@ -229,6 +229,12 @@ func TestParseRefuses(t *testing.T) {
 		{"each block in a natural key", rule("    natural_key: [vpc.*.vpc_id]\n"), []string{"natural_key", "not an attribute path"}},
 		{"each block in one_way", rule("    one_way: [vpc.*.vpc_id]\n"), []string{"one_way", "not an attribute path"}},
 		{"each block in an import ID", rule("    import_id: \"{vpc.*.vpc_id}\"\n"), []string{"import_id", "not an attribute path"}},
+		{"lower_case as a word", rule("    lower_case: yes\n"), []string{"line 4", "rule 1 (aws_x): lower_case: must be true or false"}},
+		{"lower_case beside same_as", rule("    same_as: aws_y\n    lower_case: true\n"), []string{"line 5", "lower_case", "beside same_as"}},
+		{"dns_name is a list", rule("    natural_key: [zone, name]\n    dns_name: [name]\n"), []string{"line 5", "dns_name: must be a string"}},
+		{"dns_name that no entry has", rule("    natural_key: [zone, name]\n    dns_name: title\n"), []string{"line 5", "dns_name", `"title" must be one of several`}},
+		{"dns_name by itself in the natural key", rule("    natural_key: [name]\n    dns_name: name\n"), []string{"line 5", "dns_name", "beside its zone"}},
+		{"dns_name by itself in an entry", rule("    touches:\n      - { attribute: name, as: aws_y, mode: w }\n      - { attributes: [zone, name], as: aws_z, mode: w }\n    dns_name: name\n"), []string{"line 7", "dns_name", "by itself"}},
 		{"unset with another word", touch("{ attribute: vpc_id, as: aws_vpc, mode: c, unset: default }"), []string{"line 5", "touches, entry 1: unset", `unknown word "default"`, "write none"}},
 		{"unset is a boolean", touch("{ attribute: vpc_id, as: aws_vpc, mode: c, unset: false }"), []string{"touches, entry 1: unset: must be a string"}},
 		{"unset beside several attributes", touch("{ attributes: [vpc_id, name], as: aws_vpc, mode: c, unset: none }"), []string{"touches, entry 1: unset", "beside several attributes"}},
@@ -302,6 +308,8 @@ func TestReaderOfV041RefusesWhatCameLater(t *testing.T) {
 	head := "version: 1\nrules:\n  - type: aws_x\n"
 	for name, tt := range map[string]struct{ text, want string }{
 		"unset":      {head + "    touches:\n      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }\n", `line 5: rule 1 (aws_x): touches, entry 1: unknown field "unset"`},
+		"lower_case": {head + "    lower_case: true\n", `line 4: rule 1 (aws_x): unknown field "lower_case"`},
+		"dns_name":   {head + "    natural_key: [zone, name]\n    dns_name: name\n", `line 5: rule 1 (aws_x): unknown field "dns_name"`},
 		"each block": {head + "    touches:\n      - { attribute: vpc.*.vpc_id, as: aws_vpc, mode: c }\n", `line 5: rule 1 (aws_x): touches, entry 1: attribute: "vpc.*.vpc_id" is not an attribute path`},
 	} {
 		if _, err := Parse([]byte(tt.text)); err != nil {

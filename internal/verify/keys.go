@@ -261,6 +261,14 @@ func (k *keys) add(typ, id string, mode footprint.Mode, reason string) {
 // ARN. The key has the name alone, so it is also that of another object.
 const byName = ", by the name in its ARN; an object of that name in another account or region has the same key"
 
+// inLowerCase and byRecord are the ends of the reasons of claims that are made of
+// a name in another form than the plan has it.
+const (
+	inLowerCase = ", in lower case; the names of its type are the same in both"
+	inOneForm   = ", as DNS reads it"
+	byRecord    = ", which a record can be called without the name of its zone"
+)
+
 // object claims the object that a value names under the type typ: by the
 // value as it stands, and, where the rule of that type says how its ARN has
 // the name (`arn_name`), by the name as well. So whoever has the name meets
@@ -269,7 +277,13 @@ const byName = ", by the name in its ARN; an object of that name in another acco
 // for one of them would tell from w.
 func (k *keys) object(typ, attribute, id string, mode footprint.Mode) {
 	reason := attribute + " of " + k.change.Address
-	k.add(typ, id, mode, reason)
+	add := func(id, reason string) {
+		k.add(typ, id, mode, reason)
+		if lower := strings.ToLower(id); lower != id && k.policy.lowerCase(typ) {
+			k.add(typ, lower, mode, reason+inLowerCase)
+		}
+	}
+	add(id, reason)
 	pattern, ok := k.policy.arnName(typ)
 	if !ok {
 		return
@@ -280,11 +294,11 @@ func (k *keys) object(typ, attribute, id string, mode footprint.Mode) {
 		return
 	}
 	for _, arn := range r.arns {
-		k.add(typ, arn, mode, reason)
+		add(arn, reason)
 	}
 	for _, name := range r.names {
 		if name != id {
-			k.add(typ, name, mode, reason+byName)
+			add(name, reason+byName)
 		}
 	}
 }
@@ -301,6 +315,29 @@ func (p *Policy) refersTo(rule Rule, attribute string) (pattern arnPattern, ok b
 		}
 	}
 	return pattern, false
+}
+
+// refersToLower reports the same of a type whose names are one in upper and lower
+// case.
+func (p *Policy) refersToLower(rule Rule, attribute string) bool {
+	return slices.ContainsFunc(rule.Touches, func(t Touch) bool {
+		return len(t.Attributes) == 1 && t.Attributes[0] == attribute && p.lowerCase(t.As)
+	})
+}
+
+// aspect is what is known of one of the attributes that name a place.
+type aspect struct {
+	arn   *arnPattern // of the type that the value refers to, or nil
+	lower bool        // upper and lower case are one
+	dns   bool        // it is a DNS name in a zone
+}
+
+func (p *Policy) aspect(rule Rule, attribute string) aspect {
+	out := aspect{lower: p.refersToLower(rule, attribute), dns: attribute == rule.DNSName}
+	if pattern, ok := p.refersTo(rule, attribute); ok {
+		out.arn = &pattern
+	}
+	return out
 }
 
 func (k *keys) fail(attribute, why string) {
@@ -322,6 +359,7 @@ const (
 	whyAbsent    = "is named by the policy, and the planned object does not fit that path"
 	whyShape     = "is named by the policy and is neither a value nor a list of values"
 	whyForm      = "is neither a name nor an ARN that the policy can read (arn_name), so the plan does not tell which real object it names"
+	whyDNS       = "is longer than a DNS name can be"
 	whyNotOne    = "is named by the policy with other attributes and is not a single value"
 	whyLists     = "is a second list among the attributes that the policy names together"
 )
@@ -371,9 +409,9 @@ func (k *keys) parent(s side, rule Rule, t Touch) {
 		return
 	}
 	for _, id := range ids { // beside an unknown one, the others still name their objects
-		if pattern, ok := k.policy.arnName(t.As); !ok {
-			if pattern, ok = k.policy.refersTo(rule, attribute); ok {
-				k.place(t.Attributes, t.As, t.Mode, []string{id}, []*arnPattern{&pattern}, func(parts []string) string { return parts[0] }, attribute+" of "+k.change.Address)
+		if _, ok := k.policy.arnName(t.As); !ok && !k.policy.lowerCase(t.As) {
+			if p := k.policy.aspect(rule, attribute); p.arn != nil || p.lower {
+				k.place(t.Attributes, t.As, t.Mode, []string{id}, []aspect{p}, func(parts []string) string { return parts[0] }, attribute+" of "+k.change.Address)
 				continue
 			}
 		}
@@ -429,10 +467,11 @@ func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode f
 	}
 	parts := make([]string, len(attributes))
 	list, elements, unknownElement := -1, []string(nil), false
-	patterns := make([]*arnPattern, len(attributes))
+	about := make([]aspect, len(attributes))
 	for i, attribute := range attributes {
-		if pattern, ok := k.policy.refersTo(rule, attribute); ok {
-			patterns[i] = &pattern
+		about[i] = k.policy.aspect(rule, attribute)
+		if natural && k.policy.lowerCase(typ) {
+			about[i].lower = true // the names of the type itself
 		}
 		switch found[i].state {
 		case isNull:
@@ -459,7 +498,7 @@ func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode f
 				k.fail(attribute, whyNotOne)
 				return
 			}
-			if value == "" {
+			if value == "" && !about[i].dns { // an empty one is the name of the zone
 				return
 			}
 			parts[i] = value
@@ -492,7 +531,7 @@ func (k *keys) domain(s side, rule Rule, attributes []string, typ string, mode f
 	}
 	for _, element := range slices.Clone(elements) {
 		parts[list] = element
-		k.place(attributes, typ, mode, parts, patterns, func(parts []string) string {
+		k.place(attributes, typ, mode, parts, about, func(parts []string) string {
 			var b strings.Builder
 			for i, part := range parts {
 				if i > 0 {
@@ -559,23 +598,55 @@ func (p *Policy) tails(rule Rule) bool {
 	return many(rule.NaturalKey) || slices.ContainsFunc(rule.Touches, func(t Touch) bool { return many(t.Attributes) })
 }
 
+// A DNS name has 255 bytes at most, and so 127 parts between dots. Each makes a
+// key, so a longer one is not taken for a name.
+const maxName, maxLabels = 255, 127
+
+// dnsForm returns a DNS name as every writing of it gives it: in lower case and
+// without the dot at the end.
+func dnsForm(name string) string { return strings.ToLower(strings.TrimSuffix(name, ".")) }
+
+// shorter returns what a record can be called in place of its whole name, whatever
+// its zone is: www.example.com is "www" in the zone example.com, "www.example" in
+// the zone com, and nothing at all in a zone of its own name.
+func shorter(name string) []string {
+	out := []string{""}
+	for i := range len(name) {
+		if name[i] == '.' {
+			out = append(out, name[:i])
+		}
+	}
+	return out
+}
+
 // place claims what values name together under typ, or one value that names a
-// place and no parent. patterns has, for a value that refers to an object with
-// an `arn_name`, the pattern, and nil for the others; join makes the ID.
+// place and no parent. about says what is known of each value: the pattern of the
+// object that it refers to, and in which forms a name can be written; join makes
+// the ID.
 //
 // The place is claimed by the values as they stand, and by the names in them.
 // Whoever claims a place excludes everybody else there, so the claim by name
 // can be weaker for two whole ARNs than for a name: it meets every claim that
 // was made from a name alone, which does not tell the account and the region,
 // and not the claim from an ARN of another account or region.
-func (k *keys) place(attributes []string, typ string, mode footprint.Mode, values []string, patterns []*arnPattern, join func([]string) string, reason string) {
+//
+// Every such claim is made once more with the names in the one form that upper and
+// lower case, or the writings of a DNS name, have in common. A record is then also
+// claimed by what it can be called without the name of its zone, which no plan
+// tells. That claim is weaker again: it meets a record that is written so, and not
+// another whole name that begins alike.
+func (k *keys) place(attributes []string, typ string, mode footprint.Mode, values []string, about []aspect, join func([]string) string, reason string) {
 	same, named := [][]string{nil}, [][]string{nil}
 	refers, whole := false, true
 	for i, value := range values {
+		if about[i].dns && (len(value) > maxName || strings.Count(value, ".") > maxLabels) {
+			k.fail(attributes[i], whyDNS)
+			return
+		}
 		r := reading{names: []string{value}, whole: true}
-		if patterns[i] != nil {
+		if about[i].arn != nil {
 			var err error
-			if r, err = patterns[i].read(value); err != nil {
+			if r, err = about[i].arn.read(value); err != nil {
 				k.fail(attributes[i], whyForm)
 				return
 			}
@@ -587,22 +658,64 @@ func (k *keys) place(attributes []string, typ string, mode footprint.Mode, value
 		}
 		same, named = times(same, append([]string{value}, r.arns...)), times(named, r.names)
 	}
-	have := map[string]bool{}
-	for _, parts := range same {
-		have[join(parts)] = true
-		k.add(typ, join(parts), mode, reason)
+	weaker := mode
+	if mode == footprint.Write && k.policy.onlyWritten(typ, attributes) {
+		weaker = footprint.Change
 	}
+	have := map[string]bool{}
+	claim := func(rows [][]string, mode footprint.Mode, reason string) {
+		for _, row := range rows {
+			if id := join(row); !have[id] {
+				have[id] = true
+				k.add(typ, id, mode, reason)
+			}
+			one, why := oneForm(row, about)
+			if id := join(one); !have[id] {
+				have[id] = true
+				k.add(typ, id, mode, reason+why)
+			}
+			for i, p := range about {
+				if !p.dns || one[i] == "" {
+					continue
+				}
+				for _, name := range shorter(one[i]) {
+					called := slices.Clone(one)
+					called[i] = name
+					k.add(typ, join(called), weaker, reason+byRecord)
+				}
+			}
+		}
+	}
+	claim(same, mode, reason)
 	if !refers {
 		return
 	}
-	if whole && mode == footprint.Write && k.policy.onlyWritten(typ, attributes) {
-		mode = footprint.Change
+	if whole {
+		mode = weaker
 	}
-	for _, parts := range named {
-		if id := join(parts); !have[id] {
-			k.add(typ, id, mode, reason+byName)
+	claim(named, mode, reason+byName)
+}
+
+// oneForm returns what values name together in the form that all writings of it
+// have in common, and why it is not as it stands, if it is not.
+func oneForm(row []string, about []aspect) (out []string, why string) {
+	out = slices.Clone(row)
+	for i, p := range about {
+		switch {
+		case p.dns:
+			out[i] = dnsForm(row[i])
+		case p.lower:
+			out[i] = strings.ToLower(row[i])
+		}
+		switch {
+		case out[i] == row[i]:
+		case p.dns:
+			why = inOneForm
+		case why == "":
+			why = inLowerCase
 		}
 	}
+	return out, why
 }
 
 // times returns every row with each of the values behind it.

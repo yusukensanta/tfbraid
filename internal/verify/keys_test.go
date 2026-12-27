@@ -1010,6 +1010,152 @@ rules:
 	}
 }
 
+// `lower_case`: MyDB and mydb are one object of such a type, wherever a value names
+// it, and two objects of any other type.
+func TestKeysInLowerCase(t *testing.T) {
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: aws_db
+    natural_key: [name]
+    lower_case: true
+    arn_name: "arn:*:db:*:*:db/{name}"
+  - type: aws_other_db
+    same_as: aws_db
+    natural_key: [name]
+  - type: aws_shot
+    natural_key: [db, title]
+    touches:
+      - { attribute: db, as: aws_db, mode: c }
+      - { attribute: db, as: aws_shot_place, mode: w }
+  - type: aws_box
+    natural_key: [name]
+`)
+	const arn = "arn:aws:db:eu-west-1:123456789012:db/"
+	create := func(typ, name string) Change { return newChild(typ, object{"name": name}) }
+	shot := func(db, title string) Change { return newChild("aws_shot", object{"db": db, "title": title}) }
+	existing := func(typ, name string) Change {
+		return Change{Address: typ + ".old", Type: typ, Provider: awsProvider, Before: object{"id": name, "arn": arn + name, "name": name}}
+	}
+	for _, tt := range []struct {
+		name string
+		a, b Change
+		want bool
+	}{
+		{"two creates", create("aws_db", "MyDB"), create("aws_db", "mydb"), true},
+		{"two creates in two mixed forms", create("aws_db", "MyDB"), create("aws_db", "MYDB"), true},
+		{"under the other type", create("aws_other_db", "MyDB"), create("aws_db", "mydb"), true},
+		{"a reference and the object", shot("MyDB", "a"), existing("aws_db", "mydb"), true},
+		{"the other way round", shot("mydb", "a"), existing("aws_db", "MyDB"), true},
+		{"an ARN and a name", shot(arn+"MyDB", "a"), existing("aws_db", "mydb"), true},
+		{"a place", shot("MyDB", "a"), shot("mydb", "b"), true},
+		{"a place by an ARN", shot(arn+"MyDB", "a"), shot("mydb", "b"), true},
+		{"another name", create("aws_db", "MyDB"), create("aws_db", "mydb2"), false},
+		{"a type without the field", create("aws_box", "MyBox"), create("aws_box", "mybox"), false},
+	} {
+		if got := meet(t, policy, tt.a, tt.b); got != tt.want {
+			t.Errorf("%s: they meet: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+	// A part that refers to no such type keeps its case.
+	for _, claim := range mustClaims(t, policy, shot("MyDB", "Title")) {
+		if strings.Contains(string(claim.Key), "title=title") {
+			t.Errorf("%s: %s", claim.Key, claim.Reason)
+		}
+	}
+	// One more key for each, and none for a name that is in lower case.
+	if few, more := len(mustClaims(t, policy, create("aws_db", "mydb"))), len(mustClaims(t, policy, create("aws_db", "MyDB"))); few != 1 || more != 2 {
+		t.Errorf("%d and %d keys, want 1 and 2", few, more)
+	}
+}
+
+// docs/policy-aws.md lists the types whose names are one in upper and lower case.
+func TestBuiltinAWSLowerCaseDocumented(t *testing.T) {
+	page, err := os.ReadFile("../../docs/policy-aws.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(page), "\n## Upper and lower case\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	policy := builtinPolicy(t)
+	n := 0
+	for _, typ := range policy.Types() {
+		if rule, _ := policy.Rule(typ); rule.LowerCase {
+			if n++; !strings.Contains(section, "`"+typ+"`") {
+				t.Errorf("docs/policy-aws.md does not list %s", typ)
+			}
+		}
+	}
+	if listed := strings.Count(section, "`aws_"); n == 0 || listed != n {
+		t.Errorf("docs/policy-aws.md lists %d types, and %d rules have lower_case", listed, n)
+	}
+}
+
+// `dns_name`: a record is one whichever way it is written, and the plan does not
+// tell the zone.
+func TestKeysOfADNSName(t *testing.T) {
+	policy := builtinPolicy(t)
+	record := func(name, typ string) Change {
+		return newChild("aws_route53_record", object{"zone_id": "Z1", "name": name, "type": typ})
+	}
+	for _, tt := range []struct {
+		name string
+		a, b Change
+		want bool
+	}{
+		{"short and whole", record("www", "A"), record("www.example.com", "A"), true},
+		{"a dot at the end", record("www.example.com.", "A"), record("www.example.com", "A"), true},
+		{"upper case", record("WWW.Example.com", "A"), record("www.example.com", "A"), true},
+		{"all of it", record("WWW", "A"), record("www.example.com.", "A"), true},
+		{"a zone of one label", record("db", "A"), record("db.internal", "A"), true},
+		{"a longer name in the zone", record("a.b", "A"), record("a.b.example.com", "A"), true},
+		{"a wildcard", record("*", "A"), record("*.example.com", "A"), true},
+		{"the zone itself, left empty", record("", "A"), record("example.com", "A"), true},
+		{"the zone itself, twice empty", record("", "A"), record(".", "A"), true},
+		{"what cannot be told: b could be a zone", record("a", "A"), record("a.b", "A"), true},
+
+		{"two whole names", record("a.example.com", "A"), record("b.example.com", "A"), false},
+		{"two whole names that begin alike", record("a.b.example.com", "A"), record("a.c.example.com", "A"), false},
+		{"the zone and a name in it", record("example.com", "A"), record("www.example.com", "A"), false},
+		{"two short names", record("a", "A"), record("b", "A"), false},
+		{"two types", record("www", "A"), record("www.example.com", "TXT"), false},
+		{"two zones", record("www", "A"), newChild("aws_route53_record", object{"zone_id": "Z2", "name": "www.example.com", "type": "A"}), false},
+	} {
+		if got := meet(t, policy, tt.a, tt.b); got != tt.want {
+			t.Errorf("%s: they meet: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+	// The zone, the name, and one for each dot in it and for none of it. A name of
+	// the greatest length that DNS has makes 128, and a longer one no key.
+	for name, want := range map[string]int{"www": 3, "www.example.com": 5, "WWW.example.com": 6, strings.Repeat("a.", 126) + "a": 129} {
+		if got := len(mustClaims(t, policy, record(name, "A"))); got != want {
+			t.Errorf("%d keys for %.20s, want %d", got, name, want)
+		}
+	}
+	for _, name := range []string{strings.Repeat("a", 256), strings.Repeat(".", 128)} {
+		if claims, why := policy.Keys(record(name, "A")); claims != nil || !strings.Contains(why, whyDNS) || strings.Contains(why, name[:9]) {
+			t.Errorf("a name of %d bytes: %d claims, %q", len(name), len(claims), why)
+		}
+	}
+	// Where a rule claims the place in a mode that others can share, the shorter
+	// names are claimed no weaker than the whole one.
+	shared := mustParse(t, `
+version: 1
+rules:
+  - type: aws_one
+    dns_name: name
+    touches:
+      - { attributes: [zone, name], as: aws_place, mode: w }
+  - type: aws_many
+    dns_name: name
+    touches:
+      - { attributes: [zone, name], as: aws_place, mode: c }
+`)
+	if !meet(t, shared, newChild("aws_one", object{"zone": "Z", "name": "www.example.com"}), newChild("aws_many", object{"zone": "Z", "name": "www"})) {
+		t.Error("a shared claim by the short name does not meet the whole name")
+	}
+}
+
 // The step "*": each block of a list gives what an element of a list gives, and
 // nothing about a block is passed over.
 func TestKeysOfEachBlock(t *testing.T) {

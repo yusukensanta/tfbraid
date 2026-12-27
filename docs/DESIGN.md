@@ -2288,6 +2288,8 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `type` | The resource type. There is one rule per type |
 | `same_as` | Another type whose objects the objects of this type are: `aws_alb` is `aws_lb` under an older name. The keys of such an object are made under the type that the field names (13.5) |
 | `arn_name` | Where the ARN of an object of the type has the name that others can refer to it by, as in `"arn:*:ecs:*:*:cluster/{name}"`. A value that names such an object is then claimed under the name as well, whichever form it has ("One object, two forms", below) |
+| `lower_case` | `true` for a type whose names are one in upper and lower case, such as the identifier of a database. A value that names such an object is then claimed in lower case as well ("One name in several writings", below) |
+| `dns_name` | The attribute that holds a DNS name in a zone, which can be written with and without the name of the zone. It must be one of several attributes in an entry of `touches` or in `natural_key` |
 | `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. One of them can hold a list: each element then names a domain with the others. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2). `unset: none`, beside `attribute` only, says that an argument which the configuration of a new object leaves out names nothing ("An argument that is left out", below) |
 | `natural_key` | The attributes that name an object before it exists. Two creates with equal values for all of them collide |
 | `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
@@ -2445,6 +2447,37 @@ meets an old one by the name; an old one by ARN does not meet a new one by the
 name, as before, until that transaction has ended. A rule of the repository for
 a type with the field replaces it as a whole and has to say it again.
 
+**One name in several writings.** Some values name one object although they
+differ. Two fields say so, and both only add keys: the value is claimed as it stands,
+as before.
+- *`lower_case`* stands in the rule of the type that is referred to, like
+  `arn_name`, and not beside `same_as`. Each value that names an object of the
+  type is claimed in lower case as well, in the same mode: the `id` and `arn`, a
+  parent, a part of a place, a name that is read from an ARN, and the natural key
+  of the type. Two objects of such a type cannot differ in case alone, so nothing
+  waits for no reason. A value that is in lower case has no further key.
+- *`dns_name`* stands in the rule that has the attribute. The name is claimed in
+  one form as well: in lower case, and without a dot at the end. And a record
+  `www.example.com` can be called `www`, which depends on the name of the zone, and
+  a plan has the ID of the zone only. So a name is also claimed by everything that
+  it can be called: `www.example`, `www`, and the empty name, which stands for the
+  zone itself. These claims are in mode `c` where the entry is `w`. So a whole name
+  meets a record that is written short, and two whole names that begin alike do
+  not meet. (If a rule claims the same place in another mode than `w`, they
+  keep the mode of the entry, as for a name in an ARN.) A name of more than 255
+  bytes or 127 parts is not one of DNS, and the change takes the whole state.
+
+  What it costs: two records that are both written short and of which one begins
+  with the other, such as `a` and `a.b`, wait for each other, because `b` could be
+  the zone. And a record with the empty name waits for every record of its type in
+  the zone. A name with n parts has n keys more than before, or n + 1 if it is
+  not in the one form already.
+
+A transaction that v0.4.1 reserved has the values as they stood. A new claim
+meets it where the value stands in one of the forms that the new claim has: a new
+`MyDB` meets an old `mydb`, and a new `www.example.com` an old `www`. The other way
+round it does not, as before, until that transaction has ended.
+
 How an entry becomes a key is in 13.5. Two things follow from it for whoever
 writes rules. `attributes` with one path means the same as `attribute`. And
 with several paths their names are part of the key, so every rule that touches
@@ -2501,7 +2534,8 @@ The file is read strictly. An unknown field, a field written twice, a second
 rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
 and a `version` other than 1 are errors that name the line and the rule, and
 the command stops. So is an `unset` with another word than `none`, or beside
-`attributes`. So are a `same_as` that names the type of its own rule or
+`attributes`; a `lower_case` beside `same_as`; and a `dns_name` that is no part of an
+entry, or is one by itself. So are a `same_as` that names the type of its own rule or
 a type that has `same_as` in the same file, an `arn_name` that has not the form
 above or stands beside `same_as`, an `import_check` without `natural_key` and
 `import_id`, and an `import_id` that cannot be read as a template:

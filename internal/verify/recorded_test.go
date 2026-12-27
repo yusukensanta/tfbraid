@@ -178,6 +178,8 @@ func TestKeysOfV033(t *testing.T) {
 		"aws_lambda_permission",
 		// The VPC of a private zone.
 		"aws_route53_zone",
+		// A record by what it is called without its zone.
+		"aws_route53_record",
 		// The route tables, and the replication group.
 		"aws_vpc_endpoint", "aws_elasticache_cluster",
 	}
@@ -189,6 +191,76 @@ func TestKeysOfV033(t *testing.T) {
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("new keys for %q, want %q", got, want)
+	}
+}
+
+// What v0.4.1 reserved is met by what this version plans, for each rule and each
+// form of a key that came since. The claims are those that the code of v0.4.1 made
+// of a change of the object that is named first; they are not computed here.
+func TestReservedByV041(t *testing.T) {
+	const googleProvider, betaProvider = "registry.terraform.io/hashicorp/google", "registry.terraform.io/hashicorp/google-beta"
+	policy := builtinPolicy(t)
+	reserved := func(keys []string) *footprint.Footprint {
+		var claims []footprint.Claim
+		for _, k := range keys {
+			mode, key, _ := strings.Cut(k, " ")
+			claims = append(claims, footprint.Claim{Key: footprint.Key(key), Mode: footprint.Mode(mode)})
+		}
+		fp, err := footprint.New(claims)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fp
+	}
+	planned := func(c Change) *footprint.Footprint {
+		c.Address = c.Type + ".new"
+		if c.Provider == "" {
+			c.Provider = awsProvider
+		}
+		fp, err := footprint.New(mustClaims(t, policy, c))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fp
+	}
+	for _, tt := range []struct {
+		name string
+		keys []string
+		c    Change
+	}{
+		{"google-beta, and the object through google-beta", []string{"w real:google-beta/google_compute_network/projects/p/global/networks/n", "c real:google-beta/google_compute_network/*"},
+			Change{Type: "google_compute_network", Provider: betaProvider, Before: object{"id": "projects/p/global/networks/n"}}},
+		{"google, and the object through google-beta", []string{"w real:google/google_compute_network/projects/p/global/networks/n", "c real:google/google_compute_network/*"},
+			Change{Type: "google_compute_network", Provider: betaProvider, Before: object{"id": "projects/p/global/networks/n"}}},
+		{"a type that got same_as", []string{"w real:aws/aws_docdb_subnet_group/main", "w real:aws/aws_docdb_subnet_group/arn:aws:rds:eu-west-1:123456789012:subgrp:main", "c real:aws/aws_docdb_subnet_group/*"},
+			Change{Type: "aws_docdb_subnet_group", Before: object{"id": "main", "arn": "arn:aws:rds:eu-west-1:123456789012:subgrp:main", "name": "main"}}},
+		{"the type that same_as names", []string{"w real:aws/aws_db_subnet_group/name=main"},
+			Change{Type: "aws_neptune_subnet_group", After: object{"name": "main"}, AfterUnknown: object{"id": true, "arn": true}}},
+		{"a group, and a membership in it", []string{"w real:aws/aws_iam_group/ops", "w real:aws/aws_iam_group/arn:aws:iam::123456789012:group/ops", "w real:aws/aws_iam_group/name=ops"},
+			Change{Type: "aws_iam_user_group_membership", After: object{"user": "u", "groups": []any{"dev", "ops"}}, AfterUnknown: object{"id": true}}},
+		{"a URL, and a permission of its function", []string{"c real:aws/aws_lambda_function/f", "w real:aws/aws_lambda_function_url/f"},
+			Change{Type: "aws_lambda_permission", After: object{"function_name": "f", "statement_id": "s"}, AfterUnknown: object{"id": true}}},
+		{"a route table, and an endpoint with a route in it", []string{"w real:aws/aws_route_table/rtb-1", "w real:aws/aws_route_table/arn:aws:ec2:eu-west-1:123456789012:route-table/rtb-1", "c real:aws/aws_vpc/vpc-1"},
+			Change{Type: "aws_vpc_endpoint", After: object{"vpc_id": "vpc-1", "route_table_ids": []any{"rtb-1"}}, AfterUnknown: object{"id": true, "arn": true}}},
+		{"a VPC, and a private zone", []string{"w real:aws/aws_vpc/vpc-1", "w real:aws/aws_vpc/arn:aws:ec2:eu-west-1:123456789012:vpc/vpc-1"},
+			Change{Type: "aws_route53_zone", After: object{"vpc": []any{object{"vpc_id": "vpc-1"}}}, AfterUnknown: object{"id": true, "arn": true}}},
+		{"an instance, and a snapshot that names it in upper case", []string{"w real:aws/aws_db_instance/db-ABC", "w real:aws/aws_db_instance/arn:aws:rds:eu-west-1:123456789012:db:mydb", "w real:aws/aws_db_instance/mydb", "w real:aws/aws_db_instance/identifier=mydb"},
+			Change{Type: "aws_db_snapshot", After: object{"db_instance_identifier": "MyDB", "db_snapshot_identifier": "s"}, AfterUnknown: object{"id": true}}},
+		{"a record, and its whole name", []string{"c real:aws/aws_route53_zone/Z1", "w real:aws/aws_route53_record/zone_id=Z1,name=www,type=A"},
+			Change{Type: "aws_route53_record", After: object{"zone_id": "Z1", "name": "WWW.example.com.", "type": "A"}, AfterUnknown: object{"id": true}}},
+		{"a record, and the same one", []string{"c real:aws/aws_route53_zone/Z1", "w real:aws/aws_route53_record/zone_id=Z1,name=www.example.com,type=A"},
+			Change{Type: "aws_route53_record", After: object{"zone_id": "Z1", "name": "www.example.com", "type": "A"}, AfterUnknown: object{"id": true}}},
+	} {
+		old, now := reserved(tt.keys), planned(tt.c)
+		if len(footprint.Conflicts(now, old)) == 0 || len(footprint.Conflicts(old, now)) == 0 {
+			t.Errorf("%s: what v0.4.1 reserved is not met", tt.name)
+		}
+	}
+	// Documented (DESIGN.md 13.5): it made no key of a shorter name, so a record that
+	// is written short does not meet it until that transaction has ended.
+	old := reserved([]string{"w real:aws/aws_route53_record/zone_id=Z1,name=www.example.com,type=A"})
+	if len(footprint.Conflicts(planned(Change{Type: "aws_route53_record", After: object{"zone_id": "Z1", "name": "www", "type": "A"}}), old)) > 0 {
+		t.Error("the short name of a record meets the whole one that v0.4.1 reserved, and the documents say that it does not")
 	}
 }
 

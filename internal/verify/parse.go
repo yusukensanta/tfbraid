@@ -143,7 +143,7 @@ func shown(name string) errtext.Text {
 
 func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 	var r Rule
-	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name", "import_check")
+	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name", "import_check", "lower_case", "dns_name")
 	if err != nil {
 		return r, err
 	}
@@ -222,6 +222,32 @@ func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 		}
 		if _, err := parseARNName(r.ARNName); err != nil {
 			return r, fail(v, at.Then(errtext.Own(": arn_name")), "%w", err)
+		}
+	}
+	if v := f["lower_case"]; v != nil {
+		if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!bool" || v.Decode(&r.LowerCase) != nil {
+			return r, fail(v, at.Then(errtext.Own(": lower_case")), "must be true or false")
+		}
+		if r.SameAs != "" {
+			return r, fail(v, at.Then(errtext.Own(": lower_case")), "stands beside same_as; write it in the rule of the type that same_as names")
+		}
+	}
+	if v := f["dns_name"]; v != nil {
+		if r.DNSName, err = path(v, at.Then(errtext.Own(": dns_name"))); err != nil {
+			return r, err
+		}
+		part := slices.Contains(r.NaturalKey, r.DNSName)
+		for _, t := range r.Touches {
+			if !slices.Contains(t.Attributes, r.DNSName) {
+				continue
+			}
+			if len(t.Attributes) == 1 {
+				return r, fail(v, at.Then(errtext.Own(": dns_name")), "%q is the attribute of an entry of touches by itself; a DNS name is told apart only together with its zone", errtext.Name(r.DNSName))
+			}
+			part = true
+		}
+		if !part || slices.Equal(r.NaturalKey, []string{r.DNSName}) {
+			return r, fail(v, at.Then(errtext.Own(": dns_name")), "%q must be one of several attributes in an entry of touches or in natural_key, beside its zone", errtext.Name(r.DNSName))
 		}
 	}
 	return r, nil

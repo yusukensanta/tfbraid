@@ -58,6 +58,10 @@
 #   parameter which forms it takes; it was read in the service models that AWS
 #   publishes (botocore 1.45.8).
 #
+# - `lower_case` is written for a type of which the reference of AWS says that a
+#   name "is stored as a lowercase string", or for IAM that names "are not
+#   distinguished by case" (botocore 1.45.8), so that MyDB and mydb are one.
+#
 # - `import_check` is written where AWS has one set of names for objects of
 #   several kinds: recover takes an object that it finds by such a name only if
 #   the attribute has the planned value (DESIGN.md 13.7).
@@ -80,15 +84,19 @@ rules:
   # Names are unique in the account, whatever the path.
   - type: aws_iam_role
     natural_key: [name]
+    lower_case: true
     import_id: "{name}"
   - type: aws_iam_policy
     natural_key: [name]
+    lower_case: true
     # no import_id: imported by its ARN, which holds the account ID
   - type: aws_iam_user
     natural_key: [name]
+    lower_case: true
     import_id: "{name}"
   - type: aws_iam_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}"
   - type: aws_iam_instance_profile
     natural_key: [name]
@@ -532,7 +540,10 @@ rules:
   # a create replaces what is there, so zone, name, and type are a domain.
   # Records that differ only in `set_identifier` wait for each other: that is
   # more than is needed, and the identifier is empty for most records.
+  # `name` can be written with and without the name of the zone, which a plan does
+  # not tell, and with a dot at the end.
   - type: aws_route53_record
+    dns_name: name
     touches:
       - { attribute: zone_id, as: aws_route53_zone, mode: c }
       - { attributes: [zone_id, name, type], as: aws_route53_record, mode: w }
@@ -694,6 +705,7 @@ rules:
   # instance has its identifier, which only the ARN tells.
   - type: aws_db_instance
     natural_key: [identifier]
+    lower_case: true
     arn_name: "arn:*:rds:*:*:db:{name}"
     import_id: "{identifier}@{region}"
     import_check: [engine]
@@ -701,6 +713,7 @@ rules:
     one_way: [allocated_storage, engine_version]
   - type: aws_rds_cluster
     natural_key: [cluster_identifier]
+    lower_case: true
     import_id: "{cluster_identifier}@{region}"
     import_check: [engine]
     stores_data: true
@@ -713,6 +726,7 @@ rules:
       - { attribute: db_instance_identifier, as: aws_db_instance, mode: c }
   - type: aws_db_cluster_snapshot
     natural_key: [db_cluster_snapshot_identifier]
+    lower_case: true
     import_id: "{db_cluster_snapshot_identifier}@{region}"
     import_check: [db_cluster_identifier]
     stores_data: true
@@ -755,6 +769,7 @@ rules:
   # resource to go down a version, so an update of it only goes up.
   - type: aws_elasticache_replication_group
     natural_key: [replication_group_id]
+    lower_case: true
     import_id: "{replication_group_id}@{region}"
     stores_data: true
     one_way: [engine_version]
@@ -762,6 +777,7 @@ rules:
   # in none.
   - type: aws_elasticache_cluster
     natural_key: [cluster_id]
+    lower_case: true
     import_id: "{cluster_id}@{region}"
     stores_data: true
     one_way: [engine_version]
@@ -769,6 +785,7 @@ rules:
       - { attribute: replication_group_id, as: aws_elasticache_replication_group, mode: c, unset: none }
   - type: aws_elasticache_serverless_cache
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
     stores_data: true
   - type: aws_memorydb_cluster
@@ -970,6 +987,7 @@ rules:
   # engine, and an import by the name finds the one group that has it.
   - type: aws_db_subnet_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
   - type: aws_docdb_subnet_group
     same_as: aws_db_subnet_group
@@ -982,6 +1000,7 @@ rules:
   # The family of a parameter group tells the engine.
   - type: aws_db_parameter_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
     import_check: [family]
   - type: aws_neptune_parameter_group
@@ -994,6 +1013,7 @@ rules:
     import_id: "{name}@{region}"
   - type: aws_rds_cluster_parameter_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
     import_check: [family]
   - type: aws_docdb_cluster_parameter_group
@@ -1008,9 +1028,11 @@ rules:
     import_check: [family]
   - type: aws_elasticache_subnet_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
   - type: aws_elasticache_parameter_group
     natural_key: [name]
+    lower_case: true
     import_id: "{name}@{region}"
 
   # ---- Parts of a queue, a topic, and a secret ---------------------------

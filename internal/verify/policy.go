@@ -98,6 +98,15 @@ type Rule struct {
 	// the type are referred to in one form. A type with SameAs has none: that
 	// of the other type counts.
 	ARNName string
+	// LowerCase says that names of objects of the type which differ in upper and
+	// lower case only are one name. Everything that a value of a rule names under
+	// this type is then claimed in lower case as well. Like ARNName it is said once,
+	// in the rule of the type that is referred to, and not beside SameAs.
+	LowerCase bool
+	// DNSName is the attribute that holds a DNS name in a zone, which can be written
+	// with and without the name of the zone. It is a part of an entry with several
+	// attributes, or of the natural key (place in keys.go). Empty means none.
+	DNSName string
 	// ImportCheck lists the attributes that an object must have as planned
 	// before recover takes it for the one that a creation was to make. It is
 	// for a type whose names are shared with objects of another kind.
@@ -217,6 +226,14 @@ func (p *Policy) arnName(typ string) (pattern arnPattern, ok bool) {
 	kind, _ := p.Kind(typ)
 	pattern, ok = p.arns[kind]
 	return pattern, ok
+}
+
+// lowerCase reports whether names of objects of a type are one in upper and lower
+// case. As for arnName, the type under which the keys are made says so.
+func (p *Policy) lowerCase(typ string) bool {
+	kind, _ := p.Kind(typ)
+	rule, _ := p.Rule(kind)
+	return rule.LowerCase
 }
 
 // Types returns the resource types that the policy names, sorted.

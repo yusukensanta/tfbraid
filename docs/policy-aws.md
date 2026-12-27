@@ -309,7 +309,9 @@ listener and certificate are a domain.
 ## DNS
 
 Record sets of one zone run together. Zone, name, and type are a domain,
-because a create with `allow_overwrite` replaces what is there. A VPC is
+because a create with `allow_overwrite` replaces what is there. A record can be
+written as `www` and as `www.example.com`, and the two meet (`dns_name`,
+[DESIGN.md 13.4](DESIGN.md#134-shared-resource-classification)). A VPC is
 associated with a zone, or authorized for it, or it is not, so the pair is a
 domain. "You can create only one query logging configuration for a hosted zone":
 the entry under the name `aws_route53_query_log` is that place.
@@ -620,6 +622,23 @@ of AWS (botocore 1.45.8).
   name; a rule of yours for something like `kms_key_id` can meet one. One with a slash in it, such as a runtime in
   `aws_lambda_resource_policy`, and one of another service claim what they did.
 
+## Upper and lower case
+
+For these types the rule says `lower_case`
+([DESIGN.md 13.4](DESIGN.md#134-shared-resource-classification)), so that `MyDB` and
+`mydb` are one name, also where another resource refers to the object. The reference
+of AWS says of the name that it "is stored as a lowercase string", and for IAM that
+"names are not distinguished by case" (service models of botocore 1.45.8). A type
+that is the same as one of them is meant as well.
+
+- `aws_iam_role`, `aws_iam_user`, `aws_iam_group`, `aws_iam_policy`
+- `aws_db_instance`, `aws_rds_cluster`, `aws_db_cluster_snapshot`,
+  `aws_db_subnet_group`, `aws_db_parameter_group`,
+  `aws_rds_cluster_parameter_group`
+- `aws_elasticache_cluster`, `aws_elasticache_replication_group`,
+  `aws_elasticache_serverless_cache`, `aws_elasticache_subnet_group`,
+  `aws_elasticache_parameter_group`
+
 ## Import IDs
 
 When a job dies while it creates an object, nothing has recorded the ID of the
@@ -803,14 +822,14 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   whole state, because its plan does not know which object it adopts.
 - **Ranges.** Two subnets with overlapping CIDR blocks do not collide; AWS
   refuses the second.
-- **Names written in two ways.** A record `www` and a record `www.example.com`
-  in one zone are two domains to tfbraid. A name and an ARN are one object for
+- **Names written in two ways.** A name and an ARN are one object for
   the types under [One object, two forms](#one-object-two-forms), and for no
   other: the `bucket` of an `aws_s3_object` can be the ARN of an access point,
   which does not name the bucket, and does not meet a change of it.
-- **Upper case in a database identifier.** AWS keeps these in lower case. An
-  `aws_db_snapshot` with `db_instance_identifier = "MyDB"` does not meet a change
-  of the instance `mydb`.
+- **Upper case in other names.** Only the types under [Upper and lower
+  case](#upper-and-lower-case) are compared without it. `aws_db_snapshot` and
+  `aws_db_option_group` are not among them, because the reference does not say it
+  of their names.
 - **Copies of a snapshot.** `aws_rds_cluster_snapshot_copy` and
   `aws_db_snapshot_copy` name the copy that they make by another attribute, and
   have no rule. A copy does not meet a snapshot of its name.
