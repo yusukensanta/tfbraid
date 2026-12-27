@@ -782,7 +782,6 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if err != nil {
 		return p, err
 	}
-	read = union(read, missing)
 	var resettled []string // what was read with other settings of its provider
 	if !sides[0].missing {
 		if resettled, err = withOtherSettings(&found, side(sides[0], in.BaseConfig), side(sides[1], in.HeadConfig), state, read, tofu, command == "rollback"); err != nil {
