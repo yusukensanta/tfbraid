@@ -179,16 +179,19 @@ if [[ $pr =~ ^"$GITHUB_REPOSITORY"#([0-9]+)$ ]]; then PR_NUMBER=${BASH_REMATCH[1
 args=()
 [ -z "$coordinator" ] || args+=(-coordinator "$coordinator")
 
-# The files that the plan needs and git does not track: one path on each line,
-# without the space around it. Each is one argument, whatever is in it.
-add_inputs() {
-  local path
-  while IFS= read -r path; do
-    path=${path#"${path%%[![:space:]]*}"}
-    path=${path%"${path##*[![:space:]]}"}
-    [ -z "$path" ] || args+=(-input "$path")
-  done <<<"${INPUT_INPUTS:-}"
+# An input that is a list, for an option that can be repeated: one value on
+# each line, without the space around it. Each is one argument, whatever is in
+# it, also if it looks like an option.
+add_lines() {
+  local line
+  while IFS= read -r line; do
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line%"${line##*[![:space:]]}"}
+    [ -z "$line" ] || args+=("$1" "$line")
+  done <<<"$2"
 }
+# The files that the plan needs and git does not track.
+add_inputs() { add_lines -input "${INPUT_INPUTS:-}"; }
 # Who asks, for the record of a transaction.
 add_actor() {
   local actor=$INPUT_ACTOR
@@ -298,6 +301,18 @@ case $cmd in
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -z "$pr" ] || args+=(-pr "$pr")
     add_inputs
+    # What a person named in the workflow or in the run, and nothing else: no
+    # report, comment, or file of the change is asked what to accept.
+    add_lines -accept-loss "${INPUT_ACCEPT_LOSS:-}"
+    # inputs.sh has refused these for every other command. Whether the machine
+    # can isolate, tfbraid says before it runs anything, and it never goes on
+    # without.
+    if [ "$cmd" = plan ]; then
+      [ "${INPUT_ISOLATE:-false}" != true ] || args+=(-isolate)
+      add_lines -isolate-env "${INPUT_ISOLATE_ENV:-}"
+      add_lines -isolate-file "${INPUT_ISOLATE_FILE:-}"
+      [ "${INPUT_ISOLATE_CREDENTIALS:-false}" != true ] || args+=(-isolate-credentials)
+    fi
     # Not with ";;&" and a second pattern: macOS runners have bash 3.2.
     if [ "$cmd" = apply ]; then
       add_actor
@@ -464,6 +479,12 @@ if [ -n "$comment_text" ]; then
   fi
 fi
 
+# The action changes no setting of the machine, so it says which one is missing.
+if [ "$code" = 1 ] && [ "${INPUT_ISOLATE:-false}" = true ] &&
+  [[ $(jq -r '.error // ""' <<<"$report_json" 2>/dev/null) == *"this machine does not let tfbraid make the namespaces"* ]]; then
+  echo "::error title=tfbraid::isolate: this machine does not allow what it needs, and nothing was planned. On Ubuntu 24.04 a step of the workflow before this one can allow it: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0. The action does not do so by itself, because every program of the machine can then make user namespaces: docs/usage.md, \"Running the engine apart\""
+fi
+
 fail_on_blocked=$INPUT_FAIL_ON_BLOCKED
 if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
@@ -472,7 +493,14 @@ if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
   if [ "$cmd" = land ]; then
     echo "tfbraid: blocked: the change is not merged, or its apply is not finished; see the report"
   else
-    echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"
+    # What blocks has a code, and only something of that form is printed: here
+    # the runner takes a line for a command again.
+    codes=$(jq -r '[.findings[]? | select(.blocking == true) | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
+    if [[ $codes =~ ^[A-Z_]+(,\ [A-Z_]+)*$ ]]; then
+      echo "tfbraid: blocked by $codes; see the report, and docs/usage.md, \"When something goes wrong\""
+    else
+      echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"
+    fi
   fi
   exit 0
 fi

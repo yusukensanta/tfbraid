@@ -6382,6 +6382,12 @@ its process ID to the guard before it sends the engine what to run. If tfbraid
 dies before that, the pipe closes and no engine starts; if later, the guard
 kills PID 1, and the kernel everything else in the namespace.
 
+*The GitHub Action* has inputs for it, for `plan` alone (13.11). It adds nothing to
+what is above and takes nothing away: where the machine does not allow it the step
+fails, and the setting that Ubuntu 24.04 needs stays a step of the workflow, because
+it opens something for every program of the machine. The action names that setting
+in its error and never changes it.
+
 Another user in place of namespaces needs root, leaves processes behind, cannot
 use a cache together with the job, and an engine that belongs to someone else
 lives on when tfbraid is killed. A container needs an image and a runtime.
@@ -6896,6 +6902,32 @@ started the plan or opened the pull request approved this run (ADR 0009). With a
 that ran tfbraid posts the comment itself, as before; tfbraid does not
 inherit the token, and with `comment: "false"` the step is given none. What
 each form does and does not protect is in 13.10.
+
+**The GitHub Action, isolation, and a loss.** `isolate`, `isolate-env`,
+`isolate-file`, and `isolate-credentials` are the options of the same names, for
+`plan`, and `accept-loss` is `-accept-loss`, for `plan` and `apply`; the lists have
+one value on each line. The first step of the action (`action/inputs.sh`) looks at
+them for every command, before anything is installed:
+- With a command that an input is not for, the run ends with an error. An input that is
+  ignored would leave someone who asked for isolation without it.
+- `isolate` and `isolate-credentials` are `true` or `false`. Anything else is an error,
+  an empty text included, which is what a variable that is not set gives. The older
+  inputs of this kind take whatever is not `true` for `false`; there that is the safe
+  side, and here it is not.
+- `isolate-env` takes names. tfbraid refuses `NAME=value` itself, but repeats it in its
+  message, and the value is likely to be a secret; so the action refuses it first and
+  prints nothing of it. The credentials of the engine have no input: they are the
+  variables of 13.10, in the environment of the step.
+- `accept-loss` comes from the input and from nothing else. The report and the comment of
+  a plan name the option in the apply command, and code of the change can write both
+  (13.10); a loss that was taken from there would be accepted by the change. The
+  digest covers the addresses, so an apply that names others than the approved plan
+  applies nothing.
+  The workflow that applies after an approval on GitHub (ADR 0009) passes none, and
+  such a change is applied by hand.
+
+Where a step does not fail for a blocked result, its log names the codes of the
+findings that block, and nothing else of the report.
 
 **`keep_state`** is a directory, and has no default and no variable: a state
 on disk is not encrypted, so one is kept only where someone said so (13.10).

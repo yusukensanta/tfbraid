@@ -467,6 +467,8 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 			if step.Run != `"$GITHUB_ACTION_PATH/action/approval.sh"` || step.If != "inputs.command == 'approval'" || !maps.Equal(step.Env, want) {
 				t.Errorf("the step approval: %+v", step)
 			}
+		case "inputs":
+			// It runs for every command and installs nothing: TestActionLooksAtTheInputsFirst.
 		default:
 			// Everything else installs tfbraid.
 			if !strings.HasPrefix(step.If, installs) {
