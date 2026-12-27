@@ -459,6 +459,9 @@ func (c *command) refusedToEngine(ctx context.Context, keys *isolate.Keys) error
 		not = append(not, "the coordinator (there is none in S3)")
 	}
 	state, err := c.commit.State(ctx, c.workspace)
+	if err == nil && os.Getenv("AWS_S3_ENDPOINT") != "" && os.Getenv("AWS_ENDPOINT_URL_S3") == "" {
+		err = errors.New("AWS_S3_ENDPOINT names the server for the engine, and not for tfbraid")
+	}
 	if err == nil {
 		options := []func(*awsconfig.LoadOptions) error{own}
 		if state.Region != "" {

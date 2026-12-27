@@ -6348,10 +6348,11 @@ digests and the transactions of others, and whatever else the bucket has.
 - *A root module that the base does not have* is an error. The change alone says then
   which state tfbraid reads with its own credentials and gives to the code of the
   change, and it can name that of another root module.
-- *What is not tried* is in the log, in one line: a coordinator that is a file,
-  which the engine does not see, and a state whose place is not known, as with
-  `endpoints` in the block, or another backend. Whether the credentials may write is not
-  tried either, because that would take a write.
+- *What is not tried* is in the log, in one line: a coordinator that is a file, which
+  the engine does not see, and a state whose place is not known, as with `endpoints` in
+  the block, `AWS_S3_ENDPOINT` in the environment, or another backend. A profile that
+  names another server for the backend is not noticed. Whether the credentials may write
+  is not tried either, because that would take a write.
 
 *Why it stops at a plan.* It was tried for an apply with a prototype, and is
 not built. Its gain there is small: an apply runs a commit that was approved,

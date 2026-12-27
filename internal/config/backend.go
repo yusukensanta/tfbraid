@@ -199,7 +199,8 @@ func stateInRecord(dir, workspace string) (at StateObject, ok bool, err error) {
 	}
 	at, err = stateObject(func(name string) (string, bool, error) {
 		v := record.Backend.Config[name]
-		if v == nil || v == "" {
+		// The engines join an empty prefix as it is.
+		if v == nil || v == "" && name != "workspace_key_prefix" {
 			return "", false, nil
 		}
 		value, isText := v.(string)

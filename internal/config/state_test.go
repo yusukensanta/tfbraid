@@ -54,6 +54,7 @@ func TestStateInRecord(t *testing.T) {
 		"with a region":     {`{"backend": {"type": "s3", "config": {"bucket": "b", "key": "k", "region": "r"}}}`, "default", StateObject{"b", "k", "r"}, true, ""},
 		"a workspace":       {`{"backend": {"type": "s3", "config": {"bucket": "b", "key": "k"` + rest, "w", StateObject{"b", "env:/w/k", ""}, true, ""},
 		"with a prefix":     {`{"backend": {"type": "s3", "config": {"bucket": "b", "key": "k", "workspace_key_prefix": "p"}}}`, "w", StateObject{"b", "p/w/k", ""}, true, ""},
+		"an empty prefix":   {`{"backend": {"type": "s3", "config": {"bucket": "b", "key": "k", "workspace_key_prefix": ""}}}`, "w", StateObject{"b", "w/k", ""}, true, ""},
 		"a server":          {`{"backend": {"type": "s3", "config": {"bucket": "b", "key": "k", "endpoints": {"s3": "http://x"}}}}`, "default", StateObject{}, true, `"endpoints"`},
 		"no key":            {`{"backend": {"type": "s3", "config": {"bucket": "b", "key": null}}}`, "default", StateObject{}, true, `"key"`},
 		"another backend":   {`{"backend": {"type": "gcs", "config": {"bucket": "b"}}}`, "default", StateObject{}, true, "no s3 backend"},
