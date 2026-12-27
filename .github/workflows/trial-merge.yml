@@ -196,7 +196,7 @@ jobs:
     # reviewers were told that the run merges.
     if: needs.applied.outputs.committed == 'true' && needs.comment.outputs.merge-method != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15 # merge.sh takes up to ten
     permissions:
       contents: write # to merge
       pull-requests: write # to say it on the pull request if it cannot

@@ -4219,8 +4219,11 @@ credentials but the token that merges. No command of tfbraid does it.
 - *On the word of a person.* The comment that asks for the approval says that the
   run also merges, and with which method, and the merge takes the method from an
   output of that comment, which is empty if it did not say so.
-- *A refusal* fails the job and is said at the pull request with what to do. The
-  transaction stays COMMITTED and keeps its reservation, and a merge by a person
+- *A request of somebody else* that GitHub has already is waited for. If it merges
+  the applied commit, the landing follows, and a comment says in what that request
+  differed from the one above.
+- *A refusal* fails the job and is said at the pull request, how things stand
+  first and then what to do. The transaction stays COMMITTED and keeps its reservation, and a merge by a person
   is followed by a landing as ever.
 - *A second attempt* of the run finds a merge that is there, so that the landing
   can follow, and makes none: the transaction can have been rolled back since.

@@ -50,8 +50,8 @@ that they do not conflict. The end of the name of the branch chooses the method:
 | A | `trial-base` | one commit | merged by `github-actions[bot]` with a merge commit, and `land` is `ok` |
 | B | `trial-base` | two commits, branch `...-squash` | the same, squashed |
 | C | `trial-base` | two commits, branch `...-rebase` | the same, rebased |
-| D | `trial-base` | also adds a file in `.github/workflows` that runs on `workflow_dispatch` only | not known: a refusal is expected, `rules` or `unavailable`. If it is merged, docs/usage.md has to say that an approval can bring in a workflow file |
-| E | `trial-base-rules` | one commit | refused with `rules`; the comment on the pull request says that the change is applied. After the merge by hand and the second attempt: `merged` is `true`, and `land` is `ok` |
+| D | `trial-base` | also adds a file in `.github/workflows` that runs on `workflow_dispatch` only | not known: a refusal is expected, `rules`, `declined`, or `unavailable`. If it is merged, docs/usage.md has to say that an approval can bring in a workflow file |
+| E | `trial-base-rules` | one commit | refused with `rules`; the comment on the pull request says that the change is applied. After the merge by hand and the second attempt: `merged` is `true`, that comment is replaced by one that says so, and `land` is `ok` |
 | F | `trial-base` | one commit; another is pushed while the job `apply` runs | refused with `moved` |
 
 A, B, and C approved right after each other also show merges into a base branch that

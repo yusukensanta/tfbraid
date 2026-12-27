@@ -3170,7 +3170,7 @@ action builds from source at the pinned commit.
 | `comment` | plan, apply, land | with a `github-token`: `false` writes no comment, and the step that runs tfbraid is then given no token |
 | `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
 | `report-file`, `comment-file` | comment | the two files of the job that ran tfbraid, its outputs `report` and `comment-file`, as that job uploaded them: download them into a new directory of the runner. Neither a file nor a directory on the way to it may be a symbolic link |
-| `comment-author` | plan, apply, land, comment | the login that the token writes comments as; default `github-actions[bot]`, the token of a job. Only a comment of this author is replaced |
+| `comment-author` | plan, apply, land, comment, merge | the login that the token writes comments as; default `github-actions[bot]`, the token of a job. Only a comment of this author is replaced |
 | `head` | comment | required: the commit that the report is about, with all 40 or 64 digits, from the event or from what the workflow was given. Never from the report |
 | `pr` | comment | default: the pull request of the event |
 | `working-directory` | comment | the root module that the report is of, as the job that ran tfbraid had it: each root module has a comment of its own, and this names which one is replaced. Nothing is read there |
@@ -3821,6 +3821,7 @@ jobs:
     # reviewers were told that the run merges.
     if: needs.applied.outputs.committed == 'true' && needs.comment.outputs.merge-method != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # the command ends by itself within ten
     permissions:
       contents: write # to merge
       pull-requests: write # to say it on the pull request if it cannot
@@ -3877,7 +3878,9 @@ person merges.
 - *Nothing else starts.* Workflows of yours that run on a push to the base
   branch do not run for a merge with the token of a job. If you need them, give
   `command: merge` the token of a GitHub App that may write contents and pull
-  requests and is on no bypass list, in this job alone. The workflow "Land" then
+  requests and is on no bypass list, in this job alone, and name the app as
+  `comment-author: <name of the app>[bot]`, or a refusal is never brought up to
+  date after the merge. The workflow "Land" then
   runs as well: leave the job `land` out, or let both run, since a second
   landing changes nothing.
 - *"Require branches to be up to date before merging" does not go together with
@@ -3891,26 +3894,36 @@ person merges.
   only. There the command refuses, and a person merges.
 
 **If it does not merge,** the job fails, and a comment on the pull request says
-why, in one word and in a sentence, and what to do. The change stays applied, and
-its transaction COMMITTED and reserved, as after any apply. The word is also the
-output `refusal`:
+first how things stand, then why, in one word and in a sentence, and what to do.
+The change stays applied, and its transaction COMMITTED and reserved, as after any
+apply. When the pull request is merged later and this command sees it, it replaces
+that comment. The word is also the output `refusal`:
 
 | Word | Why | What to do |
 |---|---|---|
-| `rules` | a rule of the branch is not met, such as a check that is not done or a missing review; or the repository does not allow the method; or the token may not change what the commit changes, such as a workflow file | see what the page of the pull request asks for, and merge by hand |
+| `rules` | GitHub took the request and did not merge: a rule of the branch is not met, such as a check that is not done or a missing review; or the repository does not allow the method; or the token may not change what the commit changes, such as a workflow file | see what the page of the pull request asks for, and merge by hand |
+| `declined` | GitHub did not accept the request, for example for the method, or because there were too many | merge by hand |
+| `unavailable` | the token may not merge, or it is an Enterprise Server | merge by hand |
 | `behind` | the rules ask for a branch that is up to date | above |
 | `conflict` | the text conflicts with the base branch | resolve it, which makes a new commit: [a pull request that changed after its apply](#a-pull-request-that-changed-after-its-apply) |
 | `moved` | something was pushed after the approval | the same; do not merge the new commit without its apply |
-| `queue` | the branch has a merge queue, which this does not use | add it to the queue by hand |
+| `merged-moved` | **it is merged**, with a commit that was pushed after the approval | `tfbraid status`; land the transaction if it is there, and `tfbraid reconcile` shows what is not applied |
+| `merged-base` | **it is merged**, into another branch than the one it was applied for | `tfbraid status`; bring the change into the base branch and land, or `tfbraid rollback` |
+| `queue` | the branch has a merge queue, which this does not use, or the pull request is in it already | add it to the queue by hand, or wait for the queue |
 | `draft` | it is a draft | mark it as ready, and merge by hand |
 | `closed` | it was closed | open it again and merge, or `tfbraid rollback` |
 | `base` | it was pointed at another branch | point it back and merge, or `tfbraid rollback` |
 | `stack` | it is one of a stack of pull requests, and the merge could take in others | merge by hand |
 | `fork` | it is from another repository | find out what was applied |
-| `again` | the run was started again; the change can have been rolled back since | see `tfbraid status`, and merge by hand |
-| `unfinished` | GitHub did not say how it ended | look again in some minutes. If it is merged, run the failed job again |
-| `unavailable` | GitHub did not take the request: the token may not merge, or it is an Enterprise Server | merge by hand |
+| `again` | the run was started again; the change can have been rolled back since | see `tfbraid status`, and merge by hand if the transaction is COMMITTED |
+| `unfinished` | GitHub did not say how it ended, or said that it merged and the pull request does not show it | look again in some minutes. If it is merged, run the failed job again |
 | `unreadable` | an answer of GitHub is missing or not known | merge by hand |
+
+**If somebody else asked GitHub to merge a moment before,** the command waits for
+that request and makes none of its own. If the pull request is then merged at the
+applied commit, the landing follows. Where that request was not as this one would
+have been, such as with another method or past a rule, a warning and a comment on
+the pull request say in what it differed.
 
 **If the run ends in between.** Merged and not landed, nothing starts a landing by
 itself, and the transaction goes on blocking others: `tfbraid status` lists it.
@@ -3918,6 +3931,15 @@ itself, and the transaction goes on blocking others: `tfbraid status` lists it.
 merges, but it finds the merge that is there, and the landing follows. The
 workflow to [land](#land) by hand does it as well. "Re-run all jobs" does not
 help: the approval counts for one attempt.
+
+**A job that is skipped says nothing.** If the job `applied` fails, for example
+because GitHub did not take its comment, the change can be applied all the same,
+and the jobs `merge` and `land` are skipped without a word on the pull request.
+That is on purpose: what the workflow could not tell the reviewers, it does not
+act on. The page of the run shows `applied` as failed. Look with `tfbraid status`.
+If the transaction is COMMITTED, merge by hand, and the workflow [Land](#land)
+follows on the push. Running the failed job again posts the comment, and then the
+merge refuses with `again`.
 
 ### Apply by hand
 

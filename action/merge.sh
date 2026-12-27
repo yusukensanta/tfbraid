@@ -45,39 +45,75 @@ author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
 [[ ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ ]] || fail "GITHUB_RUN_ATTEMPT is not the number of an attempt"
 
 pull="repos/$GITHUB_REPOSITORY/pulls/$number"
-# What GitHub says instead of an answer is not shown: it is text from outside.
-ask() { GH_TOKEN=$token gh api "$@" 2>/dev/null; }
+# In seconds: how long one call may take, and how long GitHub has to merge.
+one_call=30
+whole_merge=300
 
-# refuse WORD WHAT DO: the job fails, and the pull request says why. A run on
-# workflow_run is not shown there otherwise. The words are this script's own.
-refuse() {
-  local word=$1 what=$2 todo=$3 key marker comments id
-  echo "::error title=tfbraid::the pull request was not merged ($word): $what. The change is applied, and its transaction keeps its reservation. $todo"
-  {
-    echo "merged=false"
-    echo "refusal=$word"
-  } >>"${GITHUB_OUTPUT:?}"
-  # One comment for each directory, as the other comments of the action.
+# ask ARGUMENTS: what GitHub answers. What it says instead of an answer is not
+# shown: it is text from outside. A call that hangs is ended; macOS has no
+# timeout, so the script looks at the clock itself.
+ask() {
+  local out pid code=0 until=$((SECONDS + one_call))
+  out=$(mktemp "${RUNNER_TEMP:?}/tfbraid-merge.XXXXXX")
+  GH_TOKEN=$token gh api "$@" <&0 >"$out" 2>/dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$until" ]; then
+      kill "$pid" 2>/dev/null || true
+      break
+    fi
+    sleep 0.1
+  done
+  wait "$pid" 2>/dev/null || code=$?
+  cat "$out"
+  rm -f "$out"
+  return "$code"
+}
+
+# post new|old: standard input as the comment of this command, one for each
+# directory, as the other comments of the action. Only a comment that this
+# token wrote is replaced (comment.sh). With old, nothing is written if there
+# is none.
+post() {
+  local text key marker comments id
+  text=$(cat)
   key=$(printf '%s' "${INPUT_WORKING_DIRECTORY:-.}" | sha256sum | cut -c1-12)
   marker="<!-- tfbraid:merge:$key -->"
-  body() {
-    printf '%s\n' "$marker" \
-      "**tfbraid: the change of commit \`$head\` is applied, and this pull request is not merged yet.** Its transaction is COMMITTED and keeps its reservation: other changes that touch the same resources wait for it." \
-      "" "Why it was not merged (\`$word\`): $what." "" "What to do: $todo"
-  }
-  body | tail -n +2 >>"${GITHUB_STEP_SUMMARY:?}"
   comments="repos/$GITHUB_REPOSITORY/issues/$number/comments"
-  # Only a comment that this token wrote is replaced (comment.sh).
   id=$(ask "$comments?per_page=100" --paginate |
     jq -r --arg author "$author" --arg marker "$marker" '
       .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' 2>/dev/null |
     tail -n 1) || id=""
   if [[ $id =~ ^[0-9]+$ ]]; then
-    body | ask -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent || id=failed
-  else
-    body | ask -X POST "$comments" -F "body=@-" --silent || id=failed
+    printf '%s\n%s\n' "$marker" "$text" | ask -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent || id=failed
+  elif [ "$1" = new ]; then
+    printf '%s\n%s\n' "$marker" "$text" | ask -X POST "$comments" -F "body=@-" --silent || id=failed
   fi
   [ "$id" != failed ] || echo "tfbraid: warning: could not write the comment (permission pull-requests: write?)"
+}
+
+# What a refusal says first. That the change is applied is what the first
+# attempt was told; a later one cannot know it.
+if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+  lead="the change of commit \`$head\` is applied, and this pull request is not merged yet"
+  holds="Its transaction is COMMITTED and keeps its reservation: other changes that touch the same resources wait for it."
+else
+  lead="this pull request is not merged"
+  holds="The change of commit \`$head\` was applied by the first attempt of this run. Whether it still is, this job cannot tell: \`tfbraid status\` lists its transaction if it is."
+fi
+
+# refuse WORD WHAT DO: the job fails, and the pull request says why. A run on
+# workflow_run is not shown there otherwise. The words are this script's own.
+refuse() {
+  echo "::error title=tfbraid::$lead ($1): $2. $holds $3"
+  {
+    echo "merged=false"
+    echo "refusal=$1"
+  } >>"${GITHUB_OUTPUT:?}"
+  local text
+  text=$(printf '%s\n' "**tfbraid: $lead.** $holds" "" "Why (\`$1\`): $2." "" "What to do: $3")
+  printf '%s\n' "$text" >>"${GITHUB_STEP_SUMMARY:?}"
+  post new <<<"$text"
   exit 1
 }
 
@@ -86,7 +122,7 @@ by_hand="Merge it by hand. The landing follows on the push to the base branch, i
 
 # look: the pull request as it is now, in one line whose first word is this
 # script's: merged with the commit, open with the state that GitHub gives, or
-# why it cannot be merged by this job.
+# why it cannot be merged by this job, or was merged otherwise.
 look() {
   local answer said
   answer=$(ask "$pull") || { echo unreadable; return 0; }
@@ -98,8 +134,8 @@ look() {
       if (.number | is($number) | not) or (.merged | type) != "boolean" or (.draft | type) != "boolean"
         or (.head.sha | type) != "string" or (.base.ref | type) != "string" then "unreadable"
       elif (.head.repo.id | is($repo) | not) then "fork"
-      elif (.base.repo.id | is($repo) | not) or .base.ref != $base then "base"
-      elif .head.sha != $head then "moved"
+      elif (.base.repo.id | is($repo) | not) or .base.ref != $base then if .merged then "merged-base" else "base" end
+      elif .head.sha != $head then if .merged then "merged-moved" else "moved" end
       elif .merged then
         if (.merge_commit_sha | type) == "string" and (.merge_commit_sha | test("\\A([0-9a-f]{40}|[0-9a-f]{64})\\z")) then "merged " + .merge_commit_sha
         else "unreadable" end
@@ -115,6 +151,14 @@ look() {
 # stop WORD: the refusal for what look found, if it is one.
 stop() {
   case $1 in
+    merged-moved)
+      lead="this pull request is merged, but not at the commit that was applied"
+      refuse merged-moved "its last commit is not \`$head\`: something was pushed before the merge, and the base branch now has it without an apply" "Look with \`tfbraid status\` whether the transaction of this pull request is there. If it is, land it (\`tfbraid land\`, from the base branch; it says what to do if it does not find the change there). Then \`tfbraid reconcile\` shows what else the base branch has that is not applied, and \`tfbraid reconcile -apply\` applies it."
+      ;;
+    merged-base)
+      lead="this pull request is merged, but not into the branch for which it was applied"
+      refuse merged-base "it was pointed at another branch than \`$base\` before the merge, so \`$base\` does not have the change" "Look with \`tfbraid status\` whether the transaction of this pull request is there. If it is, bring the change into \`$base\` with another pull request and then land the transaction, or undo the change with \`tfbraid rollback\`."
+      ;;
     fork) refuse fork "it is from another repository, or GitHub does not say from which" "A fork is not applied, so find out what was: \`tfbraid status\` lists it." ;;
     base) refuse base "it is not for the branch \`$base\` any more, for which it was applied" "Point it at that branch again and merge it by hand, or undo the change with \`tfbraid rollback\`." ;;
     moved) refuse moved "its last commit is not the one that was applied: something was pushed since" "The newer commit was not applied, so do not merge it as it is. $amended" ;;
@@ -124,12 +168,27 @@ stop() {
   esac
 }
 
-landed_on() {
+# finish COMMIT: it is merged at the applied commit. A comment of an earlier
+# refusal is brought up to date; otherwise the merge speaks for itself. If the
+# merge was the request of somebody else and not as this job would have asked
+# ($unlike), that is said in any case. Neither can fail the job: the landing
+# has to follow.
+unlike=""
+finish() {
+  local text="**tfbraid: this pull request is merged at the applied commit \`$head\`,** as commit \`$1\`."
   echo "tfbraid: pull request $number is merged at the applied commit $head, as commit $1"
   {
     echo "merged=true"
     echo "merge-commit=$1"
   } >>"${GITHUB_OUTPUT:?}"
+  if [ -n "$unlike" ]; then
+    text="$text It was merged by a request that somebody else had made before this job asked, and that request differed from the one of this job in: $unlike."
+    echo "::warning title=tfbraid::the merge was the request of somebody else, which differed from the one of this job in: $unlike"
+    printf '%s\n' "$text" >>"${GITHUB_STEP_SUMMARY:?}"
+    post new <<<"$text" || true
+  else
+    post old <<<"$text" || true
+  fi
   exit 0
 }
 
@@ -137,7 +196,7 @@ landed_on() {
 # person was faster, or an earlier attempt merged and ended before it said so.
 now=$(look)
 case $now in
-  "merged "*) landed_on "${now#merged }" ;;
+  "merged "*) finish "${now#merged }" ;;
   "open "*) ;;
   unreadable) refuse unreadable "GitHub did not say what it is now, or said it in a form that is not known" "$by_hand." ;;
 esac
@@ -147,7 +206,7 @@ stop "$now"
 # started again weeks later, when the transaction has been rolled back, and a
 # merge would bring back what was undone. This job cannot ask the coordinator.
 [ "$GITHUB_RUN_ATTEMPT" = 1 ] ||
-  refuse again "this run was started again, and a second attempt only finds a merge that is there. The change can have been rolled back since the first" "Look with \`tfbraid status\` whether the transaction is still COMMITTED. If it is, merge by hand, and the landing follows on the push."
+  refuse again "this run was started again, and a second attempt only finds a merge that is there: the change can have been rolled back since the first" "Look with \`tfbraid status\` whether the transaction is COMMITTED. If it is, merge by hand, and the landing follows on the push."
 
 # 3. A merge queue decides later and by itself, so it is left to a person. The
 # rules of rulesets are listed here; that of an older branch protection may
@@ -158,10 +217,10 @@ queue=$(jq -rs '
   if length != 1 or (.[0] | type) != "array" or (.[0] | length) >= 100
     or any(.[0][]; type != "object" or (.type | type) != "string") then "unreadable"
   elif any(.[0][]; .type == "merge_queue") then "queue" else "none" end' <<<"$rules" 2>/dev/null) || queue=unreadable
-in_queue() { refuse queue "\`$base\` has a merge queue, which this job does not use" "Add it to the queue by hand. The landing follows when the queue has merged it. If the queue merges several at once, land each: \`tfbraid land -pr\`."; }
+by_queue="The landing follows on the push of the queue. If it merges several pull requests at once, land each: \`tfbraid land -pr\`."
 case $queue in
   none) ;;
-  queue) in_queue ;;
+  queue) refuse queue "\`$base\` has a merge queue, which this job does not use" "Add it to the queue by hand. $by_queue" ;;
   *) refuse unreadable "GitHub did not say which rules \`$base\` has, or not all of them" "$by_hand." ;;
 esac
 
@@ -169,10 +228,12 @@ esac
 # the token is one that may pass them. GitHub carries it out by itself and
 # compares the commit when it does. A request that was there already is waited
 # for and not made again.
-answer=$(jq -cn --arg sha "$head" --arg method "$method" '{sha: $sha, merge_method: $method, merge_action: "direct_merge", bypass_rules: false}' |
-  ask -X PUT "$pull/merge-async" --input -) || true
+request=$(jq -cn --arg sha "$head" --arg method "$method" '{sha: $sha, merge_method: $method, merge_action: "direct_merge", bypass_rules: false}')
+until=$((SECONDS + whole_merge))
+answer=$(ask -X PUT "$pull/merge-async" --input - <<<"$request") || true
 # In one word, how it stands: pending with the ID to ask with, merged,
-# enqueued, failed, refused, or lost, where nobody knows whether GitHub took it.
+# enqueued, failed, denied, declined, or lost, where nobody knows whether GitHub
+# took it. An error has its HTTP status in the body, as text.
 stands() {
   jq -rs '
     if length != 1 or (.[0] | type) != "object" then "lost" else
@@ -181,14 +242,25 @@ stands() {
         if (.details.uuid | type) == "string" and (.details.uuid | test("\\A[0-9A-Fa-f-]{8,64}\\z")) then "pending " + .details.uuid else "lost" end
       elif .status == "merged" or .status == "enqueued" or .status == "failed" then .status
       elif (.status | tostring | startswith("5")) then "lost"
-      else "refused" end
+      elif (.status | tostring | IN("401", "403", "404")) then "denied"
+      else "declined" end
     end' <<<"$1" 2>/dev/null || echo lost
 }
 how=$(stands "$answer")
 if [[ $how == "pending "* ]]; then
   uuid=${how#pending }
   how=lost
-  for ((i = 0; i < 60; i++)); do
+  # The answer describes the request that is pending. It is another one than
+  # this job made if somebody else was faster, and then it may go past a rule or
+  # use another method. The names are this script's; what differs is not shown.
+  unlike=$(jq -r --argjson ours "$request" '
+    .details | [
+      (select(.expected_head_sha != $ours.sha) | "the commit"),
+      (select(.merge_method != $ours.merge_method) | "the method of merging"),
+      (select(.merge_action != $ours.merge_action) | "the direct merge, without a queue"),
+      (select(has("bypass_rules") and .bypass_rules != false) | "that no rule is bypassed")
+    ] | join(", ")' <<<"$answer" 2>/dev/null) || unlike="something that cannot be read"
+  for ((i = 0; i < whole_merge / 5 && SECONDS < until; i++)); do
     sleep 5
     answer=$(ask "$pull/merge-async/$uuid") || continue
     case $(stands "$answer") in
@@ -201,10 +273,11 @@ fi
 
 # 5. Only the pull request itself decides whether it is merged. Where GitHub
 # says that it did it, or does not say how it ended, that can take a moment.
-for ((i = 0; i < 6; i++)); do
+until=$((SECONDS + 30))
+for ((i = 0; i < 6 && (i == 0 || SECONDS < until); i++)); do
   now=$(look)
   case $now in
-    "merged "*) landed_on "${now#merged }" ;;
+    "merged "*) finish "${now#merged }" ;;
     "open "*) [[ $how == merged || $how == lost ]] || break ;;
     unreadable) ;;
     *) break ;;
@@ -212,11 +285,15 @@ for ((i = 0; i < 6; i++)); do
   sleep 5
 done
 stop "$now"
-if [ "$now" = unreadable ]; then how=lost; fi
+if [ "$now" = unreadable ] && [ "$how" != merged ]; then how=lost; fi
 case $how in
-  enqueued) in_queue ;;
-  refused) refuse unavailable "GitHub did not take the request. Either the token may not merge (permission contents: write), or this server does not have the call that merges without passing a rule, as GitHub Enterprise Server" "$by_hand." ;;
-  failed) ;;
+  merged)
+    lead="GitHub reported that it merged this pull request, and the pull request itself does not show it yet"
+    refuse unfinished "it could not be seen as merged for half a minute after that" "Look at the pull request again in some minutes. If it is merged, run the failed job again: it finds the merge, and the landing follows. If it is not, merge by hand."
+    ;;
+  enqueued) refuse queue "it is in the merge queue of \`$base\` already, and the queue decides when it is merged" "Wait for the queue; there is nothing to add. $by_queue" ;;
+  denied) refuse unavailable "GitHub does not let this token merge here (permission contents: write), or this server does not have the call that merges without passing a rule, as GitHub Enterprise Server" "$by_hand." ;;
+  failed | declined) ;;
   *) refuse unfinished "GitHub has not said how the merge ended, and it can still happen" "Look at the pull request again in some minutes. If it is merged then, run the failed job again: it finds the merge, and the landing follows. If not, merge by hand." ;;
 esac
 # The word for why comes from the state of the pull request. It decides nothing.
@@ -224,5 +301,10 @@ renew="or bring the branch up to date, which makes a new commit that needs its o
 case ${now#open } in
   behind) refuse behind "the rules of \`$base\` ask for a branch that is up to date, and the base branch has moved on" "Let someone who may do so merge the applied commit, $renew" ;;
   dirty) refuse conflict "its text conflicts with what \`$base\` has by now" "Resolve the conflict, which makes a new commit that needs its own apply. $amended" ;;
-  *) refuse rules "GitHub refused the merge. A rule of \`$base\` is not met, such as a check that is not done or a review that is missing, or the repository does not allow the method \`$method\`, or the token may not change what the commit changes, such as a workflow file" "See what the page of the pull request asks for. $by_hand." ;;
+  *)
+    if [ "$how" = declined ]; then
+      refuse declined "GitHub did not accept the request, for example because the repository does not allow the method \`$method\`, or because there were too many requests" "$by_hand."
+    fi
+    refuse rules "GitHub refused the merge. A rule of \`$base\` is not met, such as a check that is not done or a review that is missing, or the repository does not allow the method \`$method\`, or the token may not change what the commit changes, such as a workflow file" "See what the page of the pull request asks for. $by_hand."
+    ;;
 esac

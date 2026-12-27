@@ -248,7 +248,7 @@ outputs:
   refusal:
     description: >-
       For merge, why it was refused, in one word: closed, moved, base, fork, draft, stack, queue,
-      behind, conflict, rules, again, unavailable, unfinished, or unreadable
+      behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, merged-moved, or merged-base
     value: ${{ steps.merge.outputs.refusal }}
   approver:
     description: For approval, the login of who approved. Empty if nobody did, and the step has failed then.

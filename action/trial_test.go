@@ -34,6 +34,7 @@ type trialWorkflow struct {
 	Jobs        map[string]struct {
 		Needs, If, Environment any
 		Permissions, Outputs   map[string]string
+		Timeout                int `yaml:"timeout-minutes"`
 		Steps                  []trialStep
 	}
 }

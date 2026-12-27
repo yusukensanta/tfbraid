@@ -117,35 +117,47 @@ checks nothing out, and prints nothing that GitHub answers.
    `direct_merge` there. An answer that cannot be read is a refusal, and so is a
    list of 100 rules, which is a full page and may not be all.
 5. It calls `merge-async` with `sha`, the method, `merge_action: direct_merge`,
-   and `bypass_rules: false`, and asks for the result, for up to five minutes. A
-   request that was pending already is waited for, not made again.
-6. Whatever the answer was, it asks for the pull request again, and only that
+   and `bypass_rules: false`, and asks for the result, for up to five minutes by
+   the clock. A single call is ended after 30 seconds.
+6. If a request was pending already, GitHub answers with that one and what it was
+   made with (409) [1]. The command waits for it and makes none of its own. It
+   compares the four values with its own.
+7. Whatever the answer was, it asks for the pull request again, and only that
    decides: merged, with this last commit, into this branch.
 
 The outputs are `merged` (`true` or `false`), `merge-commit`, and `refusal`, one
-word of a list: `closed`, `moved`, `base`, `fork`, `draft`, `stack`, `queue`,
-`behind`, `conflict`, `rules`, `again`, `unavailable`, `unfinished`,
-`unreadable`. After a refusal by GitHub the word follows from
-`mergeable_state` of the pull request, whose values are not
-described for REST; one that is not known gives `rules`. It words the
-answer and decides nothing.
+word of a list, which docs/usage.md has with what to do for each. After a refusal
+by GitHub the word follows from `mergeable_state` of the pull request, whose
+values are not described for REST; one that is not known gives `rules`, or
+`declined` if GitHub did not even take the request. The word decides nothing.
+
+**The request of somebody else.** It can have had another method, or have been
+allowed to pass a rule. If it merges the applied commit into the right branch,
+`merged` is `true` and the landing follows: the change is applied and in the base
+branch, and holding its reservation would help nobody. But that merge was not made
+as this ADR promises, so it is no plain success: a warning in the log and a comment
+say in which of the four it differed. If it merges something else, that is
+`merged-moved` or `merged-base`.
 
 **A refusal** fails the job, so that it shows. It is an error of the step, and,
 because a run on `workflow_run` is not shown at the pull request, a comment
-there, written by the script in its own words: what was applied, that it is
-still reserved, the word above, and what to do. It is no finding of a report:
-`merge` is no command of tfbraid, and a report of one would change the schema.
+there, written by the script in its own words. The comment says first how things
+stand, and only what this job can know:
 
-| Refusal | What to do |
-|---|---|
-| `rules`, `behind` | Do what the rules ask, and merge by hand. Updating the branch makes a new commit, which needs its own apply; see below |
-| `conflict` | The base branch changed the same lines of text. Resolving it makes a new commit, as above |
-| `queue` | Add it to the queue by hand |
-| `moved` | A commit was pushed after the approval. "A pull request that changed after its apply" in docs/usage.md |
-| `closed` | Open it again and merge, or `tfbraid rollback` |
-| `again` | Merge by hand; nobody knows whether the transaction still stands |
-| `unfinished` | GitHub has not said how it ended. Run the failed job again: it sees a merge that came |
-| `unavailable` | The server has no `merge-async`, or the token may not merge: merge by hand |
+- in the first attempt, that the change is applied and still reserved, which the
+  report of the apply said a moment ago;
+- in a later one, that it was applied by the first attempt, and that this job
+  cannot tell whether it still is;
+- for `merged-moved` and `merged-base`, that the pull request *is* merged, and
+  what does not fit. "Merge it by hand" would be wrong there: the way is to land,
+  to roll back, or to reconcile;
+- where GitHub reported the merge and the pull request does not show it, just that.
+
+It is no finding of a report: `merge` is no command of tfbraid, and a report of one
+would change the schema. After a merge the command replaces such a comment, so
+that it does not outlive its reason. It makes none for a plain merge, and a comment
+that cannot be written never fails a job that has merged, because the landing has
+to follow.
 
 A merge by a person starts the workflow "Land" as today.
 
@@ -217,6 +229,10 @@ then; it is of an approved commit, by the rules of that branch.
   been rolled back since, and a merge would then bring back what was undone. The
   job cannot ask the coordinator, since it has no credentials. It still finds a
   merge that is there. "Re-run all jobs" stops earlier, at the approval.
+- **The report of the apply cannot be posted.** Then the job before the merge
+  fails, and merge and landing are skipped, without a word on the pull request.
+  The change may be applied. It stays that way on purpose: `committed` counts only
+  from a job that did all of its work. docs/usage.md says what to do.
 - **An apply that did not finish** (PARTIAL, QUARANTINED), or is blocked:
   `committed` is `false`, and neither job runs.
 
