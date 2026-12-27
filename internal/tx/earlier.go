@@ -150,7 +150,8 @@ func (l *lookBack) touching(txs []registry.Tx, address string, mode footprint.Mo
 }
 
 // since returns the transactions that released what they held after the
-// verification i, or all that the log has if i is negative.
+// verification i, or all that the log has if i is negative; and those that a plan
+// builds on, which can hold it still.
 func (l *lookBack) since(ctx context.Context, i int) (*view, error) {
 	if v := l.views[i]; v != nil {
 		return v, nil
@@ -165,7 +166,7 @@ func (l *lookBack) since(ctx context.Context, i int) (*view, error) {
 	}
 	v := &view{whole: whole}
 	for _, tx := range reg.Txs {
-		if !tx.Status.Holds() && tx.ReleasedSeq > p.after && tx.ReleasedSeq <= l.seq {
+		if !tx.Status.Holds() && tx.ReleasedSeq > p.after && tx.ReleasedSeq <= l.seq || slices.Contains(l.own, tx.ID) {
 			v.txs = append(v.txs, tx)
 		}
 	}
@@ -309,7 +310,7 @@ func (l *lookBack) applied(ctx context.Context, tx registry.Tx) (trees []string,
 		return []string{base, landed}, true, ctx.Err()
 	}
 	for _, a := range attempts {
-		if a.Inputs != nil && !slices.Equal(a.Inputs, l.from.inputs) {
+		if a.Inputs != nil && !slices.Equal(a.Inputs, l.from.named) {
 			whole = false // nothing here has what was in the others
 		}
 		base, ok := l.ofBase(ctx, a.Base)

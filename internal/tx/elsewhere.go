@@ -24,7 +24,8 @@ import (
 // maxEarlier is with how many different settings reconcile reads an address.
 const maxEarlier = 10
 
-// lookBack is what reconcile finds the earlier configurations with.
+// lookBack is what reconcile finds the earlier configurations with, and a plan
+// and recover for an object that they do not find (missing.go).
 type lookBack struct {
 	from     applications // where they are loaded, and with which state
 	base     string       // the commit that is compared, and its tree
@@ -33,6 +34,7 @@ type lookBack struct {
 	reg      registry.Registry
 	seq      int64
 	verified []coord.Verification
+	own      []string // transactions that count although they hold what they wrote (PlanOptions.builds)
 	drift    []string // every address at which this run found drift
 	// under is the address that the state has an object under, where the base
 	// branch moves it.

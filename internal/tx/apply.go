@@ -334,6 +334,17 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		status()
 		return rep, false, fmt.Errorf("begin the journal of the transaction: %w", err)
 	}
+	// On whose word it goes on where an object may be in another place: on
+	// record before anything is applied.
+	for _, a := range p.accepted {
+		who := opt.lossAccepted(a, opt.Actor)
+		if err := c.AppendEvent(ctx, tx.ID, who); err != nil {
+			held.giveUp()
+			status()
+			return rep, false, fmt.Errorf("record who accepted that objects may stay in another place; nothing was applied: %w", err)
+		}
+		opt.logf("%s: going on although its object may be where its provider looked before, on the word of %s", a, who.IDValue)
+	}
 	// What this attempt was approved for and runs with: in the log of the
 	// run, and in the journal, where it has to be before anything is applied.
 	record := opt.approvalOf(key, held.epoch, rep.BaseSHA, rep.HeadSHA, tx.PlanDigest, p)
