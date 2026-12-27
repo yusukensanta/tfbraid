@@ -7066,7 +7066,8 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/footprint` | keys, modes, conflict function | nothing |
 | `internal/registry` | reservation, fairness, state transitions; pure | footprint |
 | `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |
-| `internal/coord/{sqlite,s3,…}` | Coordinator implementations | coord |
+| `internal/coord/{sqlite,object}` | Coordinator implementations; `object` is the one for object storage, without the requests: the layout, the write IDs, the probe, and the index of 13.6, for every store | coord |
+| `internal/coord/s3` | the requests of `object` for S3, and what is asked with the credentials of an engine (13.10) | object |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/isolate` | runs an engine in namespaces of its own, and with credentials of its own (13.10); Linux, and refuses elsewhere | errtext |
 | `internal/regular` | reads files where code of a change may have put a link or a pipe in their place (13.10) | nothing |
