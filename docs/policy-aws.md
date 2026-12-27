@@ -605,6 +605,7 @@ of AWS (botocore 1.45.8).
 | `aws_ecs_cluster` | `arn:*:ecs:*:*:cluster/{name}` |
 | `aws_secretsmanager_secret` | `arn:*:secretsmanager:*:*:secret:{name}[-??????]` |
 | `aws_db_instance` | `arn:*:rds:*:*:db:{name}` |
+| `aws_s3_bucket` | `arn:*:s3:::{name}` |
 
 - The name of a KMS key is its key ID. That of a DB instance is its identifier:
   its `id` is another one that AWS makes.
@@ -612,6 +613,11 @@ of AWS (botocore 1.45.8).
   function, and is left out.
 - The ARN of a secret ends with six characters that AWS makes, and the API takes
   one without them. A name can end like that, too, so both readings are claimed.
+- Where a bucket is named, an access point can stand: its ARN, or an alias that
+  ends with `-s3alias`, `--ol-s3`, or `--xa-s3`. It does not say which bucket it
+  leads to, so the change takes the whole state. The ARN of an access point of
+  another service, such as `s3-object-lambda`, keeps the one key that it had, and
+  does not meet the bucket.
 - A name does not tell the account or the Region. Two objects of one name in two
   Regions therefore wait for each other in some cases:
   [usage.md](usage.md#one-name-in-two-regions) says in which.
@@ -824,8 +830,7 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   refuses the second.
 - **Names written in two ways.** A name and an ARN are one object for
   the types under [One object, two forms](#one-object-two-forms), and for no
-  other: the `bucket` of an `aws_s3_object` can be the ARN of an access point,
-  which does not name the bucket, and does not meet a change of it.
+  other.
 - **Upper case in other names.** Only the types under [Upper and lower
   case](#upper-and-lower-case) are compared without it. `aws_db_snapshot` and
   `aws_db_option_group` are not among them, because the reference does not say it

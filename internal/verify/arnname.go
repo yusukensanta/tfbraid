@@ -2,6 +2,7 @@ package verify
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/yusukensanta/tfbraid/internal/errtext"
@@ -16,6 +17,11 @@ import (
 //
 //	arn:*:<service>:*:*:<prefix>{name}[<sep><tail>]
 //
+// or, for an object whose ARN has neither a region nor an account nor a kind, as
+// that of a bucket, for one:
+//
+//	arn:*:<service>:::{name}
+//
 // The stars are the partition, the region, and the account. The part in
 // brackets is one that a value may have behind the name: a star for anything,
 // as the version of a function, or question marks for so many letters and
@@ -24,6 +30,7 @@ type arnPattern struct {
 	service string
 	prefix  string // what kind of object of the service it is, with a ':' or '/' at its end
 	sep     string // before the tail; empty without a tail
+	bare    bool   // the second form
 	random  int    // the length of a tail of question marks; 0 for a star
 }
 
@@ -32,9 +39,12 @@ func parseARNName(s string) (arnPattern, error) {
 	var p arnPattern
 	bad := func() (arnPattern, error) {
 		return arnPattern{}, errtext.Errorf("%q does not say where an ARN has the name; write arn:*:service:*:*:kind/{name}, with a colon or a slash after the kind and, "+
-			"behind the name, nothing or one part that can be missing, such as [:*] or [-??????]", errtext.Name(s))
+			"behind the name, nothing or one part that can be missing, such as [:*] or [-??????]; or arn:*:service:::{name}, for an ARN without region, account, and kind", errtext.Name(s))
 	}
 	fields := strings.SplitN(s, ":", 6)
+	if len(fields) == 6 && fields[0] == "arn" && fields[1] == "*" && word(fields[2]) && fields[3] == "" && fields[4] == "" && fields[5] == "{name}" {
+		return arnPattern{service: fields[2], bare: true}, nil
+	}
 	if len(fields) != 6 || fields[0] != "arn" || fields[1] != "*" || fields[3] != "*" || fields[4] != "*" {
 		return bad()
 	}
@@ -91,6 +101,11 @@ type reading struct {
 // ARN has the name behind a slash: the name of a secret can begin like that.
 const alias = "alias/"
 
+// accessPoints are the ends of the names that S3 gives to access points and that
+// can stand where a bucket is named. No bucket may have a name that ends so, and
+// nothing in one says which bucket it leads to.
+var accessPoints = []string{"-s3alias", "--ol-s3", "--xa-s3"}
+
 var errARNForm = errors.New("the value is neither a name nor an ARN that arn_name fits")
 
 // read tells which names a value can stand for. It looks at each byte a few
@@ -101,7 +116,7 @@ func (p arnPattern) read(value string) (reading, error) {
 			return reading{}, errARNForm
 		}
 		names, ok := p.short(value)
-		if !ok {
+		if !ok || p.service == "s3" && slices.ContainsFunc(accessPoints, func(end string) bool { return strings.HasSuffix(value, end) }) {
 			return reading{}, errARNForm
 		}
 		return reading{names: names}, nil
@@ -116,6 +131,10 @@ func (p arnPattern) read(value string) (reading, error) {
 	rest, ours := strings.CutPrefix(f[5], p.prefix)
 	switch {
 	case f[2] == p.service && strings.HasPrefix(f[5], alias):
+		return reading{}, errARNForm
+	case f[2] == p.service && p.bare && (f[3] != "" || f[4] != "" || strings.Contains(f[5], "/")):
+		// It is of something that leads to the object and does not say to
+		// which, such as an access point of a bucket, or of a part of one.
 		return reading{}, errARNForm
 	case f[2] != p.service || !ours && strings.Contains(f[5], "/"):
 		return reading{}, nil // of another kind, such as a runtime of Lambda

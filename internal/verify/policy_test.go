@@ -307,10 +307,11 @@ func TestParseRefuses(t *testing.T) {
 func TestReaderOfV041RefusesWhatCameLater(t *testing.T) {
 	head := "version: 1\nrules:\n  - type: aws_x\n"
 	for name, tt := range map[string]struct{ text, want string }{
-		"unset":      {head + "    touches:\n      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }\n", `line 5: rule 1 (aws_x): touches, entry 1: unknown field "unset"`},
-		"lower_case": {head + "    lower_case: true\n", `line 4: rule 1 (aws_x): unknown field "lower_case"`},
-		"dns_name":   {head + "    natural_key: [zone, name]\n    dns_name: name\n", `line 5: rule 1 (aws_x): unknown field "dns_name"`},
-		"each block": {head + "    touches:\n      - { attribute: vpc.*.vpc_id, as: aws_vpc, mode: c }\n", `line 5: rule 1 (aws_x): touches, entry 1: attribute: "vpc.*.vpc_id" is not an attribute path`},
+		"unset":               {head + "    touches:\n      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }\n", `line 5: rule 1 (aws_x): touches, entry 1: unknown field "unset"`},
+		"lower_case":          {head + "    lower_case: true\n", `line 4: rule 1 (aws_x): unknown field "lower_case"`},
+		"dns_name":            {head + "    natural_key: [zone, name]\n    dns_name: name\n", `line 5: rule 1 (aws_x): unknown field "dns_name"`},
+		"the ARN of a bucket": {head + "    arn_name: \"arn:*:s3:::{name}\"\n", `line 4: rule 1 (aws_x): arn_name: "arn:*:s3:::{name}" does not say where an ARN has the name`},
+		"each block":          {head + "    touches:\n      - { attribute: vpc.*.vpc_id, as: aws_vpc, mode: c }\n", `line 5: rule 1 (aws_x): touches, entry 1: attribute: "vpc.*.vpc_id" is not an attribute path`},
 	} {
 		if _, err := Parse([]byte(tt.text)); err != nil {
 			t.Errorf("%s: this version refuses it: %v", name, err)

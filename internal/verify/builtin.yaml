@@ -577,9 +577,12 @@ rules:
       - { attribute: hosted_zone_id, as: aws_route53_zone, mode: w }
 
   # ---- S3 ----------------------------------------------------------------
-  # `bucket` holds the name, and the name is the `id` of the bucket.
+  # `bucket` holds the name, and the name is the `id` of the bucket. For an
+  # object it can also be the ARN of an access point, which does not say the
+  # bucket: such a change takes the whole state.
   - type: aws_s3_bucket
     natural_key: [bucket]
+    arn_name: "arn:*:s3:::{name}"
     import_id: "{bucket}@{region}"
     stores_data: true
   # Another name, for what touches a bucket by its name: a policy, an

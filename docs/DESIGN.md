@@ -2397,8 +2397,9 @@ rules of the types that refer to it.
 - *The pattern* has a fixed form: `arn:*:<service>:*:*:<kind>/{name}`, with a
   colon or a slash behind the kind, and at the end, in brackets, one part that a
   value can have behind the name: `[:*]` for the version or alias of a function,
-  `[-??????]` for the six characters at the end of the ARN of a secret. Anything
-  else is refused when the policy is read. It is no regular expression, and
+  `[-??????]` for the six characters at the end of the ARN of a secret. A second
+  form, `arn:*:<service>:::{name}`, is for an ARN without region, account, and kind,
+  such as that of a bucket. Anything else is refused when the policy is read. It is no regular expression, and
   reading a value takes time in proportion to its length.
 - *Keys are only added.* Every key that is made without the field is made with
   it, in the same mode. A value of which there is only one form has no further
@@ -2425,7 +2426,9 @@ rules of the types that refer to it.
   such as a layer of Lambda: Lambda takes an ARN without the kind as well, and
   then nothing tells the two apart. So does the alias of a KMS key, as
   `alias/...` or as an ARN: it stands for a key and does not say which, and a
-  change of the key would not meet it. Only an ARN of another service, and one
+  change of the key would not meet it. Of the second form, so does each ARN of the
+  service with a region, an account, or a slash, and so does the alias of an
+  access point of S3: both lead to a bucket and do not say to which. Only an ARN of another service, and one
   of another kind with a slash, such as a runtime, keeps the one key that it had.
 - *One entry joins four such values at most*, counted are those that can have a
   part behind the name. Each has two forms or more, and a key is made of every

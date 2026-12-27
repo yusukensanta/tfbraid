@@ -16,6 +16,7 @@ const (
 	secretARNs = "arn:*:secretsmanager:*:*:secret:{name}[-??????]"
 	ecsARNs    = "arn:*:ecs:*:*:cluster/{name}"
 	kmsARNs    = "arn:*:kms:*:*:key/{name}"
+	s3ARNs     = "arn:*:s3:::{name}"
 )
 
 func TestParseARNName(t *testing.T) {
@@ -107,6 +108,24 @@ func TestReadARNName(t *testing.T) {
 		{secretARNs, secret + "-aB3dEf", reading{names: []string{"-aB3dEf"}, whole: true}, false},
 		{secretARNs, secret + "app-aB3dEf:password::", refused, true},
 
+		// A bucket, and what leads to one without saying to which.
+		{s3ARNs, "logs", reading{names: []string{"logs"}}, false},
+		{s3ARNs, "logs.example.com", reading{names: []string{"logs.example.com"}}, false},
+		{s3ARNs, "logs--euw1-az1--x-s3", reading{names: []string{"logs--euw1-az1--x-s3"}}, false}, // a directory bucket
+		{s3ARNs, "arn:aws:s3:::logs", reading{names: []string{"logs"}}, false},
+		{s3ARNs, "arn:aws:s3:eu-west-1:123456789012:accesspoint/ap", refused, true},
+		{s3ARNs, "arn:aws:s3:eu-west-1:123456789012:accesspoint:ap", refused, true},
+		{s3ARNs, "arn:aws:s3::123456789012:accesspoint/ap.mrap", refused, true},
+		{s3ARNs, "arn:aws:s3:::logs/key", refused, true},
+		{s3ARNs, "arn:aws:s3:::a:b", refused, true},
+		{s3ARNs, "arn:aws:s3:::", refused, true},
+		{s3ARNs, "a:b", refused, true},
+		{s3ARNs, "ap-hrzrlukc5m36ft7okagglf3gmwluquse1b-s3alias", refused, true},
+		{s3ARNs, "ap--ol-s3", refused, true},
+		{s3ARNs, "ap--euw1-az1--xa-s3", refused, true},
+		{s3ARNs, "arn:aws:s3express:eu-west-1:123456789012:bucket/logs--euw1-az1--x-s3", refused, false}, // of another service
+		{ecsARNs, "main-s3alias", reading{names: []string{"main-s3alias"}}, false},
+
 		// Hostile values.
 		{lambdaARNs, "arn:", refused, true},
 		{lambdaARNs, "arn:::::", refused, true},
@@ -139,7 +158,7 @@ func TestReadARNName(t *testing.T) {
 func TestReadARNNameOfLongValues(t *testing.T) {
 	const n = 4 << 20
 	start := time.Now()
-	for _, pattern := range []string{lambdaARNs, secretARNs, ecsARNs} {
+	for _, pattern := range []string{lambdaARNs, secretARNs, ecsARNs, s3ARNs} {
 		p, _ := parseARNName(pattern)
 		for _, value := range []string{
 			strings.Repeat(":", n), strings.Repeat("a", n), strings.Repeat("arn:", n/4), strings.Repeat("function:", n/9),
@@ -428,6 +447,19 @@ func TestARNNameInDoubt(t *testing.T) {
 			t.Errorf("an alias where a key is named: %v, %q", claims, why)
 		}
 	}
+	// An access point leads to a bucket, and does not say to which.
+	for _, bucket := range []string{"arn:aws:s3:eu-west-1:123456789012:accesspoint/private", "private-s3alias"} {
+		c := newChild("aws_s3_object", object{"bucket": bucket, "key": "k"})
+		if claims, why := policy.Keys(c); claims != nil || !strings.HasPrefix(why, c.Address+": bucket "+whyForm) || strings.Contains(why, "private") {
+			t.Errorf("an access point where a bucket is named: %v, %q", claims, why)
+		}
+	}
+	byARN, byName := newChild("aws_s3_object", object{"bucket": "arn:aws:s3:::logs", "key": "k"}), newChild("aws_s3_bucket_object", object{"bucket": "logs", "key": "k"})
+	if !meet(t, policy, byARN, byName) || !meet(t, policy, byARN, Change{Address: "aws_s3_bucket.b", Type: "aws_s3_bucket", Provider: awsProvider, Before: object{"id": "logs", "bucket": "logs"}}) {
+		t.Error("an object in a bucket that is named by its ARN does not meet the bucket, or the same object by the name")
+	}
+	directory := object{"id": "logs--euw1-az1--x-s3", "arn": "arn:aws:s3express:eu-west-1:123456789012:bucket/logs--euw1-az1--x-s3", "bucket": "logs--euw1-az1--x-s3"}
+	mustClaims(t, policy, Change{Address: "aws_s3_directory_bucket.b", Type: "aws_s3_directory_bucket", Provider: awsProvider, Before: directory, After: directory})
 	// The ARN of another kind keeps the one key that it has.
 	runtime := newChild("aws_lambda_resource_policy", object{"resource_arn": "arn:aws:lambda:eu-west-1::runtime/abc"})
 	if claims := mustClaims(t, policy, runtime); len(claims) != 1 {
