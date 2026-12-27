@@ -17,11 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/oauth2"
-
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/gcs/gcstest"
 	"github.com/yusukensanta/tfbraid/internal/coord/object"
+	"github.com/yusukensanta/tfbraid/internal/coord/tokens"
 )
 
 // identity stands for the servers that credentials are exchanged with: that of
@@ -97,9 +96,7 @@ func TestTokenServerThatCutsTheConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 		reserve(t, c, "A")
-		client.tokens.mu.Lock()
-		client.tokens.current = nil // as if it had ended
-		client.tokens.mu.Unlock()
+		client.tokens = &tokens.Cache{Fetch: client.tokens.Fetch, Stuck: client.tokens.Stuck} // as if the token had ended
 		i.mu.Lock()
 		// The transport itself sends a GET again on a connection that it had.
 		i.cut[path] = 3
@@ -197,80 +194,9 @@ func TestWaitingForATokenEndsWithTheContext(t *testing.T) {
 	}
 	// The fetch went on, and its token is there for the next one.
 	close(i.hang)
-	if token, err := client.tokens.get(ctx); err != nil || token.AccessToken != "second" || i.asked["/sts"] != 1 {
+	if token, err := client.tokens.Get(ctx); err != nil || token != "Bearer second" || i.asked["/sts"] != 1 {
 		t.Errorf("%v, %v, %d", token, err, i.asked["/sts"])
 	}
-}
-
-func TestTokensAreRenewedEarly(t *testing.T) {
-	ending := func(name string, in time.Duration) *oauth2.Token {
-		return &oauth2.Token{AccessToken: name, Expiry: time.Now().Add(in)}
-	}
-	answers := make(chan any)
-	var fetches atomic.Int32
-	tk := &tokens{stuck: time.Hour, current: ending("old", early-time.Second), fetch: func() (*oauth2.Token, error) {
-		fetches.Add(1)
-		switch a := (<-answers).(type) {
-		case error:
-			return nil, a
-		case *oauth2.Token:
-			return a, nil
-		}
-		return nil, nil
-	}}
-	is := func(want string) {
-		t.Helper()
-		if got, err := tk.get(ctx); err != nil || got.AccessToken != want {
-			t.Errorf("%v, %v; want %s", got, err, want)
-		}
-	}
-	finish := func(a any) {
-		tk.mu.Lock()
-		run := tk.running
-		tk.mu.Unlock()
-		answers <- a
-		<-run.done
-	}
-	is("old") // while the next one is fetched
-	is("old")
-	finish(errors.New("a server that does not answer"))
-	is("old") // and nobody hears of the failure
-	if n := fetches.Load(); n != 1 {
-		t.Errorf("%d fetches", n)
-	}
-	tk.running.began = tk.running.began.Add(-2 * between)
-	is("old")
-	finish(ending("new", time.Hour))
-	is("new")
-	if n := fetches.Load(); n != 2 {
-		t.Errorf("%d fetches", n)
-	}
-	// One that is about to end is not used: the request waits.
-	tk.current = ending("new", late-time.Second)
-	go func() { answers <- ending("newer", time.Hour) }()
-	is("newer")
-	// One that is given with no time left is an error, and not used.
-	tk.current = nil
-	go func() { answers <- ending("ended", -time.Second) }()
-	if _, err := tk.get(ctx); err == nil || !strings.Contains(err.Error(), "clock") {
-		t.Error(err)
-	}
-	// A fetch that hangs is given up for another.
-	tk.stuck, tk.current = time.Nanosecond, nil
-	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancel()
-	if _, err := tk.get(short); !errors.Is(err, context.DeadlineExceeded) {
-		t.Error(err)
-	}
-	before := fetches.Load()
-	short, cancel = context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancel()
-	tk.get(short)
-	if fetches.Load() == before {
-		t.Error("no other fetch was begun")
-	}
-	answers <- ending("a", time.Hour)
-	answers <- ending("b", time.Hour)
 }
 
 // relay passes connections on until it goes silent. Then the ones that it has
