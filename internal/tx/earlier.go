@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -101,7 +102,19 @@ func (l *lookBack) earlier(ctx context.Context, address string) (trees []string,
 		add(own...)
 		all = all && whole
 	}
-	if i < 0 && len(wrote) == 0 {
+	// A claim on a resource covers every instance of it, and says nothing of
+	// whether this one was read, or made: only then is what was before the log
+	// of no account any more.
+	proven := false
+	for _, tx := range wrote {
+		had, err := l.had(ctx, tx, address)
+		if err != nil {
+			return stop(err)
+		}
+		proven = proven || had
+	}
+	if i < 0 && !proven {
+		l.oldest[address] = len(runs) == 0
 		for _, tx := range l.oldestFirst(since) {
 			// The transaction has the base of its last attempt.
 			attempts, begun, err := l.attempts(ctx, tx)
@@ -232,6 +245,24 @@ func (l *lookBack) unsteady(ctx context.Context, place discover.Place, v *view, 
 	return false, nil
 }
 
+// had reports whether a transaction is known to have had the object at an
+// address: it made or changed it there, or its plan had found the object that it
+// was to change or destroy. A creation that is not known to have ended says the
+// opposite.
+func (l *lookBack) had(ctx context.Context, tx registry.Tx, address string) (bool, error) {
+	at := []string{address, l.entry(address)}
+	wrote, recorded, err := l.wrote(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if refreshOnly(tx) || !recorded {
+		return refreshOnly(tx) && slices.ContainsFunc(wrote, func(a string) bool { return slices.Contains(at, a) }), nil
+	}
+	return slices.ContainsFunc(l.writes[tx.ID], func(w coord.Write) bool {
+		return slices.Contains(at, w.Address) && (w.Outcome == "applied" || slices.Contains([]string{"update", "replace", "delete"}, w.Action))
+	}), nil
+}
+
 // wrote returns the addresses at which a transaction changed the state.
 // recorded is false for one that has no record of its writes.
 func (l *lookBack) wrote(ctx context.Context, tx registry.Tx) (addresses []string, recorded bool, err error) {
@@ -310,8 +341,10 @@ func (l *lookBack) applied(ctx context.Context, tx registry.Tx) (trees []string,
 		return []string{base, landed}, true, ctx.Err()
 	}
 	for _, a := range attempts {
-		if a.Inputs != nil && !slices.Equal(a.Inputs, l.from.named) {
-			whole = false // nothing here has what was in the others
+		// Nothing here has what was in other inputs than those of this run.
+		var other []string
+		if a.Inputs != nil {
+			other = slices.Concat(without(a.Inputs, l.from.named), without(l.from.named, a.Inputs))
 		}
 		base, ok := l.ofBase(ctx, a.Base)
 		if !ok {
@@ -319,6 +352,7 @@ func (l *lookBack) applied(ctx context.Context, tx registry.Tx) (trees []string,
 			continue
 		}
 		trees = append(trees, base)
+		whole = whole && !l.inputsCount(ctx, base, other)
 		// Not the tree that the approval has: that is of the head by itself.
 		head, err := mergedTree(ctx, l.from.repo, a.Base, a.Head)
 		if err != nil {
@@ -330,8 +364,26 @@ func (l *lookBack) applied(ctx context.Context, tx registry.Tx) (trees []string,
 			}
 		}
 		trees = append(trees, head)
+		whole = whole && !l.inputsCount(ctx, head, other)
 	}
 	return trees, whole, ctx.Err()
+}
+
+// inputsCount reports whether one of these inputs, which an attempt had and this
+// run does not have, or the other way round, can say where a provider looks in
+// the configuration of a tree.
+func (l *lookBack) inputsCount(ctx context.Context, tree string, inputs []string) bool {
+	if len(inputs) == 0 {
+		return false
+	}
+	e := l.checkout(ctx, tree)
+	if e.err != nil || !e.all && l.start(ctx, e) != nil || e.json() {
+		return true
+	}
+	side := withValues(e.side)
+	return slices.ContainsFunc(inputs, func(f string) bool {
+		return side.InputCounts(path.Join(filepath.ToSlash(l.from.rootDir), f), l.from.tofu)
+	})
 }
 
 // attempts returns what the attempts of a transaction were approved for, and how

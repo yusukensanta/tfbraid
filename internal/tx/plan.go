@@ -772,6 +772,17 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, nil
 	}
 
+	private, err := readState(head.Path, statePath(head.Path, workspace))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return p, err
+	}
+	// Of what the change drops and nothing finds, no write is left, and where only
+	// a value drops it, no claim either: the targets have it.
+	missing, err := notFound(union(union(addresses(found.Writes), read), in.Delta.Targets), in.Final, state, private, under)
+	if err != nil {
+		return p, err
+	}
+	read = union(read, missing)
 	var resettled []string // what was read with other settings of its provider
 	if !sides[0].missing {
 		if resettled, err = withOtherSettings(&found, side(sides[0], in.BaseConfig), side(sides[1], in.HeadConfig), state, read, tofu, command == "rollback"); err != nil {
@@ -784,14 +795,6 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	}
 	// An object that was not found although this change gives its provider no
 	// other settings: a change from before it may have.
-	private, err := readState(head.Path, statePath(head.Path, workspace))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return p, err
-	}
-	missing, err := notFound(union(addresses(found.Writes), read), in.Final, state, private, under)
-	if err != nil {
-		return p, err
-	}
 	told := setOf(union(resettled, found.Rebound)) // these have notes of their own
 	for _, w := range found.Writes {
 		told[w.Address] = told[w.Address] || w.Again
@@ -806,7 +809,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			inputs: inputs, named: inputPaths(opt.Inputs), others: []selection{used}, workspace: workspace, snapshot: state, apart: apart,
 		},
 		base: compared, tree: tree, now: side(sides[1], in.HeadConfig), reg: registry.Expire(reg, opt.now()), seq: p.seq,
-		own: append(slices.Clone(opt.builds), p.continues.id), under: under, drift: union(learned.changed, found.Drift),
+		own: append(slices.Clone(opt.builds), p.continues.id), under: under, drift: learned.changed, // of every round, and not what differs in representation only
 	}
 	away, uncompared, err := earlier.lookedBefore(ctx, filter(missing, func(a string) bool { return !told[a] }))
 	if err != nil {
@@ -818,7 +821,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	// A rollback has its own way to ask for a loss, by the class of the write.
 	if refused := without(away, opt.AcceptLoss); len(refused) > 0 && command != "rollback" {
 		rep.Result = report.Blocked
-		rep.Findings, err = p.mayBeElsewhere(opt, reg, refused)
+		rep.Findings, err = p.mayBeElsewhere(opt, reg, refused, under)
 		return p, err
 	}
 	p.bound.lost = union(opt.AcceptLoss, nil)
@@ -862,7 +865,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		})
 	}
 	if len(away) > 0 {
-		rep.Findings = append(rep.Findings, goesElsewhere(away))
+		rep.Findings = append(rep.Findings, goesElsewhere(away, command == "rollback"))
 	}
 	if len(uncompared) > 0 {
 		rep.Findings = append(rep.Findings, neverLooked(uncompared))

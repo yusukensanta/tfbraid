@@ -1386,7 +1386,9 @@ apply compare the settings of its provider with those of the last complete run o
 
     Name each address as the finding has it, in single quotes if it has a key. The
     approval of the plan covers it: the digest is another one than without, and the apply
-    command in the report has the option. Who accepted it is in the log. An old object that is still there is in no state then: delete it yourself.
+    command in the report has the option. Who accepted it is in the log, but for
+    a pull request that does nothing else than drop such resources: that makes no
+    transaction. An old object that is still there is in no state then: delete it yourself.
     If the pull request drops the resource, nothing is destroyed, and the state keeps the
     entry until you settle it with [reconcile](#reconcile).
   - If the finding names another transaction, it has the resource: see first how that
@@ -1395,11 +1397,15 @@ apply compare the settings of its provider with those of the last complete run o
   plan creates it again, with the note `DRIFT_IN_RANGE`, as for anything that was
   changed outside.
 - tfbraid cannot tell also where your clone lacks the commits that were applied or
-  reconciled since. Fetch the base branch with its history, and plan again.
+  reconciled since. Fetch the base branch with its history, and plan again. Nor can it
+  where an earlier pull request was applied with another `-input` that a provider block
+  can read, or where the settings of a provider come from a resource or a data source
+  and the inputs were others: give the same inputs, or look for the resource and accept.
 - There is no coordinator, or nothing in the log yet: there is nothing to compare with,
   and the note says so.
 
-`tfbraid rollback` asks the same and stops with `NOT_REVERSIBLE`. The GitHub Action has no
+`tfbraid rollback` asks the same. Where it would create the resource again, it stops with
+`NOT_REVERSIBLE`; where it was to destroy it, it goes on and names it in `NOT_RESTORED`. The GitHub Action has no
 input for `-accept-loss`: run the command yourself, or accept it once for all with
 `tfbraid reconcile -accept-loss`, after which every job finds the state without the
 entry. What reconcile [cannot notice](#reconcile), a plan does not notice either, and it

@@ -1285,7 +1285,9 @@ then creates a second object, or destroys nothing where it should, and nothing i
 two configurations says why. So after the last round a plan and an apply ask of each
 object that was not found where it can be.
 - *Which.* An address that the change writes or drops, or that its plan depends on,
-  at which the state has a current object and reading found none. Mostly there is
+  at which the state has a current object and reading found none. An instance that a
+  value elsewhere drops, as a local that `count` reads, leaves neither a write nor a
+  claim when it is not found, so the targets of the plan are asked about too. Mostly there is
   none, and nothing more is read or run. Not asked about: an object of the built-in
   provider; one of a resource that this change gives another provider, or its provider
   other settings, which has the notes above; and what the plan does not depend on,
@@ -1300,7 +1302,8 @@ object that was not found where it can be.
   `-isolate`, the engines of the earlier configurations are run apart like the others.
 - *If the object is there, or nobody can tell*, nothing is reserved. The result is
   `blocked` with `STATE_DRIFT`, the addresses, and the next action `ask_human`. Where
-  another transaction holds one of them, `conflicts_with` names it, and `wait` comes
+  another transaction holds one of them, under the address that the change gives it or
+  the one that it is moved from, `conflicts_with` names it, and `wait` comes
   first, unless it is of the same pull request. An apply with `-wait` does not queue
   for it.
 - *The ways out* are those of reconcile: the settings come back, or the object goes from
@@ -1318,18 +1321,30 @@ object that was not found where it can be.
   option for each address. In the comment, a word that a shell would not take as it is
   stands in single quotes, for the key of an instance can hold any text. The event `accept_loss` in the journal has the
   address and the actor before anything is applied; if it cannot be written, nothing is.
-  Where the creation fails, the entry stays (13.7, "The name of the provider"). Where the
-  change drops the resource, nothing is destroyed, and the state keeps the entry.
+  Where the creation fails, the entry stays (13.7, "The name of the provider"), and the
+  retry needs the option again. Where the change drops the resource, nothing is
+  destroyed, and the state keeps the entry. If the change does nothing else, there is no
+  transaction, and so no record of who accepted it.
 - *A rollback* asks in the same way, and has its own word for the answer: the creation
-  is `lossy`, and NOT_REVERSIBLE stops it until `-accept-loss` names it (13.8).
+  is `lossy`, and NOT_REVERSIBLE stops it until `-accept-loss` names it (13.8). Where it
+  has nothing to create, because the transaction brought the resource, it goes on, and
+  NOT_RESTORED names what it left.
 - *If the settings are known to be the same*, or if the object is gone from the old
   place as well, it was deleted, and the plan goes on as it always did, with the note
   that it was changed outside.
 - *Without a coordinator, or with a log that has nothing earlier*, there is nothing to
-  compare with. The plan goes on, and its note says that nothing was compared.
+  compare with. The plan goes on, and its note says that nothing was compared. The same
+  note comes where the log has no more than the base of its oldest transaction, which
+  can be from after the change of the settings: the object is compared with that, and
+  nobody knows what was before it.
 - *It only reads the coordinator*, so a role that may not write there can plan.
 - Limit: a clone that lacks a commit that the log names, as one that was not fetched
   since, cannot tell. An object that was really deleted then stops the plan, too.
+- Limit: an entry that has only a deposed object is not asked about. If that is not
+  found, it leaves the state without a word.
+- Limit: a `removed` block with `destroy = false` does not take out an entry whose object
+  is not found, accepted or not, for the plan has nothing left to forget.
+  `tfbraid reconcile -accept-loss` does.
 - Limit: only what is not found is asked about. Another object with the same ID in the
   new place is taken for the one of the state, with the note `DRIFT_IN_RANGE`.
   Reconcile compares the two.
@@ -5798,8 +5813,13 @@ this costs nothing, and a difference of representation only is believed.
     `tree` of `approval_checked` does not either: it is that of the head by itself, which
     can be behind its base.
   - If no verification is such a one, all of them and all transactions of the history
-    that wrote the address. If none wrote it, the object is from before the log, and the
-    base commits of the oldest transaction are asked, one for each attempt. Only if the log has neither a run
+    that wrote the address. If none of them is known to have had the object, it can be from before the log, and the
+    base commits of the oldest transaction are asked as well, one for each attempt. A claim
+    says nothing of that: one on a resource covers every instance, also those that the
+    change never read. A transaction had the object if its record says that it applied
+    something at the address, or that it was to update, replace, or delete what is there,
+    which its plan had then found; or if it is a repair of the state. A creation that
+    failed or is in doubt says the opposite. Only if the log has neither a run
     nor a transaction, the object is believed, and `STATE_DRIFT` says that nothing was
     compared.
 
@@ -5913,6 +5933,11 @@ this costs nothing, and a difference of representation only is believed.
     `-input` included. A provider that finds nothing with those of another account,
     and does not refuse, says "gone". The record of a run does not say its inputs, and
     neither does an attempt of a version from before `inputs`: they count as the same.
+  - An attempt that had an input which this run lacks, or the other way round, leaves
+    open where its provider looked, unless the input cannot count: every setting of every
+    provider in its configurations is told, none of them reads it, and it is neither a
+    file of the configuration or of values nor a directory that holds a module. A setting
+    that is not told can come from a program, and nobody knows what that reads.
   - What a data source finds is in no configuration, and nobody knows what it found
     before. What it is asked with is compared like every setting. If that stays, and it says the region, and says another one since, the old configuration
     looks in the new place, and an object that is not there is taken for gone.

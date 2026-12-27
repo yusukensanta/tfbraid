@@ -53,6 +53,10 @@ type lookBack struct {
 	commits map[string]string
 	// blind are, by address, the trees that say nothing of it.
 	blind map[string][]string
+	// oldest are the addresses of which the log knows no more than what its
+	// oldest transaction started from, which can be from after the object was
+	// last read (earlier).
+	oldest map[string]bool
 }
 
 // reading is an address to read with an earlier configuration: with the first of
@@ -64,8 +68,8 @@ type reading struct {
 
 // elsewhere returns those of the drifted addresses whose entries have to stay:
 // the object is still there with an earlier configuration, or nobody can tell.
-// uncompared are those for which nothing earlier is known at all. They are
-// believed.
+// uncompared are the others of which nothing is known from before the log: they
+// are compared with its oldest transaction, if there is one, and believed.
 //
 // An earlier configuration is asked in two steps. If it gives the provider the
 // settings that the base branch gives it, it looked in the same place: its files
@@ -89,7 +93,7 @@ func (l *lookBack) elsewhere(ctx context.Context, drifted []string) (away, uncom
 		case stays != "":
 			l.from.plan.logf("%s: %s, so nothing says where its object is: its entry stays", a, stays)
 			keep[a] = true
-		case !known:
+		case !known || l.oldest[a]:
 			uncompared = append(uncompared, a)
 		}
 		readings = append(readings, more...)
@@ -135,13 +139,13 @@ func (l *lookBack) elsewhere(ctx context.Context, drifted []string) (away, uncom
 			keep[a] = true
 		}
 	}
-	return filter(drifted, func(a string) bool { return keep[a] }), uncompared, nil
+	return filter(drifted, func(a string) bool { return keep[a] }), filter(uncompared, func(a string) bool { return !keep[a] }), nil
 }
 
 func (l *lookBack) remember() {
 	l.views, l.writes, l.trees = map[int]*view{}, map[string][]coord.Write{}, map[string][]string{}
 	l.whole, l.sides, l.blind = map[string]bool{}, map[string]*earlierSide{}, map[string][]string{}
-	l.commits = map[string]string{}
+	l.commits, l.oldest = map[string]string{}, map[string]bool{}
 }
 
 // entry is the address that the state has an object under.
@@ -374,5 +378,5 @@ func refusedLoss(accepted, away []string) error {
 
 // neverCompared is what STATE_DRIFT says beside where entries went out of the
 // state and the log had no earlier configuration.
-const neverCompared = " The provider did not find these. Nothing in the log says with which settings it found them before, so nothing was compared: " +
+const neverCompared = " The provider did not find these. Nothing in the log says with which settings it found them before, so nothing was compared, but for what its oldest transaction started from, if there is one: " +
 	"if the settings of the provider were changed lately, look whether the objects are where it looked before."

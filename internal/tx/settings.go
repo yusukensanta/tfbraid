@@ -320,7 +320,7 @@ func afterApply(findings []report.Finding, unmade []string) []report.Finding {
 	if len(unmade) == 0 {
 		return findings
 	}
-	goes := []string{readElsewhere(nil).Message, readWithOtherSettings(nil).Message, goesElsewhere(nil).Message}
+	goes := []string{readElsewhere(nil).Message, readWithOtherSettings(nil).Message, goesElsewhere(nil, false).Message, goesElsewhere(nil, true).Message}
 	var out []report.Finding
 	for _, f := range findings {
 		if slices.Contains(goes, f.Message) {

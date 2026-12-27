@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -500,7 +501,7 @@ func TestDirectoryOfInputsIsTheSameInput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.repo, ".git", "info", "exclude"), []byte("in/\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"a", "b"} {
+	for _, name := range []string{"a.tfvars", "b.tfvars"} {
 		if err := os.WriteFile(filepath.Join(f.root, "in", name), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -516,4 +517,276 @@ func TestDirectoryOfInputsIsTheSameInput(t *testing.T) {
 	opt = f.options("next")
 	opt.Inputs = []string{"in"}
 	f.ok(f.apply(opt), "create stub_object.p")
+}
+
+func instances(meta string) string {
+	return "resource \"stub_object\" \"y\" {\n  " + meta + "\n" + inUS + "}\n"
+}
+
+func keyed(keys, suffix string) map[string]string {
+	return map[string]string{"y.tf": instances("for_each = toset(" + keys + ")\n  name     = \"${each.key}" + suffix + "\"")}
+}
+
+// asks requires that an apply stopped at an address, and that nothing changed.
+func (f *applyFixture) asks(head, address string) {
+	f.t.Helper()
+	before := f.raw()
+	if rep := f.apply(f.options(head)); rep.Result != report.Blocked || !slices.Contains(finding(rep, "STATE_DRIFT").Addresses, address) || f.raw() != before {
+		f.t.Errorf("%s %+v; %s", rep.Result, rep.Findings, f.raw())
+	}
+}
+
+// What drops an instance is a value somewhere else, and the block stays as it is.
+func TestPlanStopsWhereAValueDropsAnObject(t *testing.T) {
+	counted := instances("count = local.n\n  name  = \"y${count.index}\"")
+	module := map[string]string{"n.tf": "locals { n = 2 }\n", "m.tf": "module \"m\" {\n  source    = \"./m\"\n  count     = local.n\n  providers = { stub = stub.us }\n}\n", "m/m.tf": pluginTF + stubObject("k", "")}
+	for name, tt := range map[string]struct {
+		files, change map[string]string
+		address       string
+	}{
+		"a local": {map[string]string{"y.tf": counted, "n.tf": "locals { n = 2 }\n"}, map[string]string{"n.tf": "locals { n = 1 }\n"}, "stub_object.y[1]"},
+		"a value": {map[string]string{"y.tf": strings.Replace(counted, "local.n", "var.n", 1), "n.tf": "variable \"n\" {}\n", "terraform.tfvars": "n = 2\n"},
+			map[string]string{"terraform.tfvars": "n = 1\n"}, "stub_object.y[1]"},
+		"of a module": {module, map[string]string{"n.tf": "locals { n = 1 }\n"}, "module.m[1].stub_object.k"},
+		"in JSON": {map[string]string{"n.tf.json": `{"locals": {"n": 2}}`, "y.tf.json": `{"resource": {"stub_object": {"y": {"count": "${local.n}", "name": "y${count.index}", "provider": "stub.us"}}}}`},
+			map[string]string{"n.tf.json": `{"locals": {"n": 1}}`}, "stub_object.y[1]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := newPlaceFixture(t, tt.files)
+			f.merge(farRegion)
+			f.branch("next", tt.change)
+			f.asks("next", tt.address)
+		})
+	}
+	t.Run("and gives the provider other settings", func(t *testing.T) { // which has its own note
+		f, _ := newPlaceFixture(t, map[string]string{"y.tf": counted, "n.tf": "locals { n = 2 }\n"})
+		f.branch("next", map[string]string{"n.tf": "locals { n = 1 }\n", "l.tf": farRegion["l.tf"]})
+		rep := f.planOf(f.options("next").PlanOptions)
+		if fd := finding(rep, "DRIFT_IN_RANGE"); rep.Result != report.OK || !slices.Contains(fd.Addresses, "stub_object.y[1]") || !strings.Contains(fd.Message, "other settings") {
+			t.Errorf("%s %+v", rep.Result, rep.Findings)
+		}
+	})
+}
+
+// newLogFixture has a log without a run, whose first transaction is about
+// something else.
+func newLogFixture(t *testing.T, files map[string]string) (*applyFixture, plugin) {
+	t.Helper()
+	all := map[string]string{"l.tf": "locals { r = \"us\" }\n"}
+	for name, content := range files {
+		all[name] = content
+	}
+	f, p := newSettingsFixture(t, stubUSWith("local.r"), all)
+	p.will("far", "empty")
+	f.moveOn("x")
+	return f, p
+}
+
+// A change that added another instance claims the resource, and never read this
+// one: what was before the log still counts.
+func TestAnotherInstanceDoesNotHideWhatWasBefore(t *testing.T) {
+	added := func(t *testing.T) *applyFixture {
+		f, _ := newLogFixture(t, keyed(`["a"]`, ""))
+		f.merge(farRegion)
+		f.branch("adds", keyed(`["a", "c"]`, ""))
+		id := f.ok(f.apply(f.options("adds")), `create stub_object.y["c"]`).Transaction.ID
+		f.run(f.repo, "git", "merge", "-q", "adds")
+		f.land(LandOptions{TxID: id})
+		return f
+	}
+	t.Run("from a plan", func(t *testing.T) {
+		f := added(t)
+		f.branch("next", keyed(`["a", "c"]`, "-new"))
+		f.asks("next", `stub_object.y["a"]`)
+	})
+	t.Run("from reconcile", func(t *testing.T) {
+		f := added(t)
+		before, rep := f.raw(), f.compare()
+		if !slices.ContainsFunc(rep.Findings, func(fd report.Finding) bool {
+			return fd.Code == "STATE_DRIFT" && fd.Blocking && slices.Contains(fd.Addresses, `stub_object.y["a"]`)
+		}) || f.raw() != before {
+			t.Errorf("%+v; %s", rep.Findings, f.raw())
+		}
+	})
+}
+
+// Nor does a creation that was accepted and failed: the retry has to be told again.
+func TestRetryOfAnAcceptedCreationAsksAgain(t *testing.T) {
+	f, p := newLogFixture(t, nil)
+	f.merge(farRegion)
+	f.branch("next", renamedP)
+	p.will("p2", "fails")
+	opt := f.options("next")
+	opt.AcceptLoss = onlyP
+	id := f.apply(opt).Transaction.ID
+	if f.status(id) != registry.Partial {
+		t.Fatal(f.status(id))
+	}
+	p.wont("p2", "fails")
+	f.asks("next", "stub_object.p")
+	if rep := f.apply(opt); rep.Result != report.OK || rep.Transaction.ID != id {
+		t.Errorf("%s %+v", rep.Result, rep.Findings)
+	}
+}
+
+// hasWrites is a coordinator with the records of one transaction.
+type hasWrites struct {
+	coord.Coordinator
+	writes []coord.Write
+}
+
+func (c hasWrites) Writes(context.Context, string) ([]coord.Write, error) { return c.writes, nil }
+
+func TestWhoHadAnObject(t *testing.T) {
+	const at = `stub_object.y["a"]`
+	repair := registry.Tx{Kind: "repair", PlanDigest: refreshDigest([]string{at}), Claims: []footprint.Claim{claim(footprint.Write, "addr:"+at)}}
+	for name, tt := range map[string]struct {
+		tx     registry.Tx
+		writes []coord.Write
+		had    bool
+	}{
+		"created":              {registry.Tx{}, []coord.Write{{Address: at, Action: "create", Outcome: "applied"}}, true},
+		"creation failed":      {registry.Tx{}, []coord.Write{{Address: at, Action: "create", Outcome: "failed"}}, false},
+		"creation in doubt":    {registry.Tx{}, []coord.Write{{Address: at, Action: "create", Outcome: "in_doubt"}}, false},
+		"creation without end": {registry.Tx{}, []coord.Write{{Address: at, Action: "create"}}, false},
+		"update failed":        {registry.Tx{}, []coord.Write{{Address: at, Action: "update", Outcome: "failed"}}, true}, // its plan had read it
+		"another instance":     {registry.Tx{}, []coord.Write{{Address: `stub_object.y["b"]`, Action: "create", Outcome: "applied"}}, false},
+		"no record":            {registry.Tx{Claims: repair.Claims}, nil, false},
+		"a repair":             {repair, nil, true},
+	} {
+		l := &lookBack{from: applications{c: hasWrites{writes: tt.writes}}}
+		l.remember()
+		if had, err := l.had(ctx, tt.tx, at); err != nil || had != tt.had {
+			t.Errorf("%s: %t, %v", name, had, err)
+		}
+	}
+}
+
+// The state has a null where the provider reads an empty map: nobody changed the
+// resource that says the region, and p was really deleted. The change takes the
+// whole state, so it is planned once.
+func TestAnotherFormIsNoChangeOfThePlace(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUS, map[string]string{"q.tf": "resource \"terraform_data\" \"q\" {}\n"})
+	f.commit(map[string]string{"us.tf": stubUSWith("local.r"), "rr.tf": "locals { r = terraform_data.q.id == \"\" ? \"far\" : \"us\" }\n"})
+	if rep := f.compare(); rep.Result != report.OK {
+		t.Fatalf("%+v", rep.Findings)
+	}
+	f.branch("next", map[string]string{"p.tf": renamedP["p.tf"], "far.tf": farAlias})
+	p.vanish("p")
+	form := `{"address":"terraform_data.q","mode":"managed","type":"terraform_data","name":"q","provider_name":"terraform.io/builtin/terraform",` +
+		`"change":{"actions":["update"],"before":{"id":"i","output":null},"after":{"id":"i","output":{}},"after_unknown":{}}}`
+	opt := f.options("next")
+	opt.Engine = filepath.Join(t.TempDir(), "engine")
+	script := "#!/bin/sh\ncase \"$*\" in show*final.plan*) '" + f.bin + "' \"$@\" | sed 's|\"resource_drift\":\\[|&" + form + ",|' ;; *) exec '" + f.bin + "' \"$@\" ;; esac\n"
+	if err := os.WriteFile(opt.Engine, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var log strings.Builder
+	opt.Log = &log
+	if rep := f.planOf(opt.PlanOptions); rep.Result != report.OK || !strings.Contains(log.String(), "null value where the provider reads an empty collection") {
+		t.Errorf("%s %+v\n%s", rep.Result, rep.Findings, log.String())
+	}
+}
+
+// Another transaction holds the object under the address that it is moved from.
+func TestPlanNamesWhoHoldsAMovedObject(t *testing.T) {
+	f, _ := newPlaceFixture(t, nil)
+	f.branch("first", renamedP)
+	id := f.ok(f.apply(f.options("first")), "update stub_object.p").Transaction.ID
+	f.merge(farRegion)
+	f.branch("next", map[string]string{"p.tf": strings.Replace(stubObject("p", inUS), `"stub_object" "p"`, `"stub_object" "q"`, 1) + "moved {\n  from = stub_object.p\n  to   = stub_object.q\n}\n"})
+	if fd := finding(f.planOf(f.options("next").PlanOptions), "STATE_DRIFT"); len(fd.ConflictsWith) != 1 || fd.ConflictsWith[0].Tx != id {
+		t.Errorf("%+v", fd)
+	}
+}
+
+// The log begins after the settings were changed, and says no more than that.
+func TestPlanWithALogFromAfterTheChange(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUSWith("local.r"), map[string]string{"l.tf": "locals { r = \"us\" }\n"})
+	p.will("far", "empty")
+	f.merge(farRegion)
+	f.moveOn("x")
+	f.branch("next", renamedP)
+	rep := f.planOf(f.options("next").PlanOptions)
+	if fd := finding(rep, "DRIFT_IN_RANGE"); rep.Result != report.OK || !slices.Equal(fd.Addresses, onlyP) || !strings.Contains(fd.Message, "nothing was compared") {
+		t.Errorf("%s %+v", rep.Result, rep.Findings)
+	}
+}
+
+// An input that an earlier pull request had, and this run does not, counts only
+// where it can say the region.
+func TestPlanAfterOtherInputs(t *testing.T) {
+	for name, tt := range map[string]struct {
+		input, region string
+		stops         bool
+	}{
+		"that nothing reads":      {"in.txt", `"us"`, false},
+		"that the provider reads": {"in.txt", `fileexists("in.txt") ? "us" : "us"`, true},
+		"a file of values":        {"x.auto.tfvars", `"us"`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newPlaceFixture(t, map[string]string{"us.tf": stubUSWith(tt.region)})
+			if err := os.WriteFile(filepath.Join(f.repo, ".git", "info", "exclude"), []byte(tt.input+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(f.root, tt.input), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.branch("one", renamedP)
+			opt := f.options("one")
+			opt.Inputs = []string{tt.input}
+			id := f.ok(f.apply(opt), "update stub_object.p").Transaction.ID
+			f.run(f.repo, "git", "merge", "-q", "one")
+			f.land(LandOptions{TxID: id})
+			p.vanish("p")
+			f.branch("next", map[string]string{"p.tf": renamed(stubObject("p", inUS), "p", "p3")})
+			if rep := f.planOf(f.options("next").PlanOptions); (rep.Result == report.Blocked) != tt.stops {
+				t.Errorf("%s %+v", rep.Result, rep.Findings)
+			}
+		})
+	}
+}
+
+// A rollback that has nothing to create goes on, and says what it left. Its notes
+// name no digest and no command that a rollback does not have.
+func TestRollbackOfACreationThatIsInTheOldPlace(t *testing.T) {
+	f, p := newPlaceFixture(t, nil)
+	f.branch("adds", map[string]string{"n.tf": stubObject("n", inUS)})
+	id := f.appliedAndLanded("adds")
+	f.merge(farRegion)
+	rep := f.rollback(f.rollbackOptions(id))
+	if fd := finding(rep, "NOT_RESTORED"); !slices.Equal(fd.Addresses, []string{"stub_object.n"}) || len(p.objects("n")) != 1 || !strings.Contains(f.raw(), p.objects("n")[0]) {
+		t.Errorf("%+v; %s", rep.Findings, f.raw())
+	}
+	if fd := finding(rep, "DRIFT_IN_RANGE"); !slices.Equal(fd.Addresses, []string{"stub_object.n"}) || strings.Contains(fd.Message, "digest") || strings.Contains(fd.Message, "command") {
+		t.Errorf("%+v", fd)
+	}
+}
+
+// A clone that is cut off does not have the commit of the last run: an object
+// that was deleted by hand stops the plan until the history is there.
+func TestPlanOfAGoneObjectInAShallowClone(t *testing.T) {
+	f, p := newPlaceFixture(t, nil)
+	f.merge(map[string]string{"doc.md": "x"})
+	f.branch("next", renamedP)
+	p.vanish("p")
+	clone := filepath.Join(t.TempDir(), "clone")
+	f.run(f.repo, "git", "clone", "-q", "--depth", "2", "--branch", "next", "file://"+f.repo, clone)
+	at, err := filepath.Rel(f.repo, f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt := f.options("HEAD").PlanOptions
+	opt.Dir, opt.Base = filepath.Join(clone, at), "HEAD~1"
+	if err := os.WriteFile(filepath.Join(opt.Dir, "terraform.tfstate"), []byte(f.raw()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.run(opt.Dir, f.bin, "init")
+	if rep := f.planOf(opt); rep.Result != report.Blocked || !slices.Equal(finding(rep, "STATE_DRIFT").Addresses, onlyP) {
+		t.Errorf("%s %+v", rep.Result, rep.Findings)
+	}
+	f.run(clone, "git", "fetch", "-q", "--unshallow")
+	if rep := f.planOf(opt); rep.Result != report.OK || len(rep.Writes) != 1 {
+		t.Errorf("%s %+v", rep.Result, rep.Findings)
+	}
 }

@@ -129,7 +129,7 @@ func (opt PlanOptions) lossAccepted(address string, by registry.Actor) coord.Eve
 // mayBeElsewhere returns the findings of a plan that is refused for lookedBefore.
 // Where a transaction holds one of the addresses, that comes first: what it did
 // is not in the log yet.
-func (p *prepared) mayBeElsewhere(opt PlanOptions, reg registry.Registry, away []string) ([]report.Finding, error) {
+func (p *prepared) mayBeElsewhere(opt PlanOptions, reg registry.Registry, away []string, under map[string]string) ([]report.Finding, error) {
 	f := report.Finding{
 		Code: "STATE_DRIFT", Blocking: true, NextActions: []report.Action{{Action: "ask_human"}},
 		Message: "The state has these resources, the plan has to change, create, or drop them, and reading them found no object. " +
@@ -151,6 +151,11 @@ func (p *prepared) mayBeElsewhere(opt PlanOptions, reg registry.Registry, away [
 	var wait []string
 	for _, a := range away {
 		holders, err := flying.holders(a)
+		if err == nil && under[a] != "" { // the object is moved, and the state has it there
+			var more []report.TxRef
+			more, err = flying.holders(under[a])
+			holders = append(holders, more...)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -188,14 +193,18 @@ func (p *prepared) mayBeElsewhere(opt PlanOptions, reg registry.Registry, away [
 
 // goesElsewhere is the note of a plan that goes on although objects may be where
 // their provider looked before.
-func goesElsewhere(addresses []string) report.Finding {
+func goesElsewhere(addresses []string, rollback bool) report.Finding {
+	word := "Whoever approves this plan gives those objects up: its digest covers that, and an apply needs -accept-loss for each of these resources, " +
+		"as the apply command of the plan has it."
+	if rollback {
+		word = "The rollback creates one only where -accept-loss names the resource."
+	}
 	return report.Finding{
 		Code: "DRIFT_IN_RANGE", Addresses: addresses,
 		Message: "Reading these resources found no object, and theirs may still be where the provider looked before a change that was merged without an apply. " +
 			"Where the plan creates a resource, nothing destroys the old object, and it is not in the state any more when the plan is applied. " +
 			"Where the change drops one, nothing is destroyed, and the state keeps its entry. " +
-			"Whoever approves this plan gives those objects up: its digest covers that, and an apply needs -accept-loss for each of these resources, " +
-			"as the apply command of the plan has it.",
+			word,
 	}
 }
 
@@ -203,6 +212,6 @@ func goesElsewhere(addresses []string) report.Finding {
 func neverLooked(addresses []string) report.Finding {
 	return report.Finding{
 		Code: "DRIFT_IN_RANGE", Addresses: addresses,
-		Message: "These resources, which the plan depends on, are in the state, and their objects are gone. The plan is made without them." + neverCompared,
+		Message: "These resources, which the plan depends on, were changed outside tfbraid. The plan is made from what they are now." + neverCompared,
 	}
 }
