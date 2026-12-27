@@ -1311,9 +1311,12 @@ object that was not found where it can be.
   writes says the region. An address that the run would not have stopped at is an
   error, and nothing is done.
 - *What an accepted plan says.* The creation is `lossy`, and a note `DRIFT_IN_RANGE`
-  names the addresses. The digest does not cover the acceptance, so the apply needs the
-  option as well, whatever was approved. `apply_command` does not have it: an address
-  can hold text that a shell would run. The event `accept_loss` in the journal has the
+  names the addresses. The digest covers each of them (13.2): whoever approves it has
+  approved that the object is given up. An apply with `-digest` that accepts another
+  address than the approved plan ends with PLAN_CHANGED, and one that lacks one is
+  stopped as above; a plan that is stopped has no digest. `apply_command` has the
+  option for each address. In the comment, a word that a shell would not take as it is
+  stands in single quotes, for the key of an instance can hold any text. The event `accept_loss` in the journal has the
   address and the actor before anything is applied; if it cannot be written, nothing is.
   Where the creation fails, the entry stays (13.7, "The name of the provider"). Where the
   change drops the resource, nothing is destroyed, and the state keeps the entry.
@@ -1621,6 +1624,11 @@ jobs.
     commit (`GIT_ATTR_SOURCE`). By itself git reads `.gitattributes` from the
     work tree, which in the job of an apply is the checkout of the change. A
     git older than 2.41 does not know the variable and reads the work tree.
+- **A loss that is accepted** (`-accept-loss` of plan and apply, 13.1, "An object
+  that is not found") is in the digest by its address. The writes are the same
+  with it and without, and only the plan with it says what is given up. A plan
+  without one has the digest that it always had. A rollback refuses by the
+  addresses of its own option, as before.
 - **The retry** of a PARTIAL transaction has the head that it had, and so the
   same tree: the digest of `tfbraid plan` with its pull request is the digest
   of the retry, as before (13.7).

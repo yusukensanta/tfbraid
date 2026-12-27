@@ -194,7 +194,8 @@ func goesElsewhere(addresses []string) report.Finding {
 		Message: "Reading these resources found no object, and theirs may still be where the provider looked before a change that was merged without an apply. " +
 			"Where the plan creates a resource, nothing destroys the old object, and it is not in the state any more when the plan is applied. " +
 			"Where the change drops one, nothing is destroyed, and the state keeps its entry. " +
-			"An apply does this only if -accept-loss names each of these resources, whatever digest was approved: the apply command in a report does not have that option.",
+			"Whoever approves this plan gives those objects up: its digest covers that, and an apply needs -accept-loss for each of these resources, " +
+			"as the apply command of the plan has it.",
 	}
 }
 

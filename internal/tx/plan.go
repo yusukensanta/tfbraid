@@ -142,6 +142,9 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 		// What an approval of this plan is passed on as: the digest, and the
 		// commit that it is the digest of.
 		rep.ApplyCommand = []string{"tfbraid", "apply", "-head", rep.HeadSHA, "-digest", tx.PlanDigest}
+		for _, a := range p.bound.lost { // the digest is of these, too
+			rep.ApplyCommand = append(rep.ApplyCommand, "-accept-loss", a)
+		}
 	}
 	reg, _, err := opt.Coordinator.Load(ctx)
 	if err != nil {
@@ -230,9 +233,8 @@ type prepared struct {
 	// at which the apply was to create an object in place of such a one, and
 	// did not (notMade).
 	missed, unmade []string
-	accepted       []string // PlanOptions.AcceptLoss, for the journal
-	planFile       string   // the saved plan; empty if there is nothing to apply
-	snapshot       []byte   // the shared state that the plan started from
+	planFile       string // the saved plan; empty if there is nothing to apply
+	snapshot       []byte // the shared state that the plan started from
 	serial         int64
 	lineage        string
 	seq            int64 // log position read before the snapshot
@@ -819,7 +821,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		rep.Findings, err = p.mayBeElsewhere(opt, reg, refused)
 		return p, err
 	}
-	p.accepted = opt.AcceptLoss
+	p.bound.lost = union(opt.AcceptLoss, nil)
 	for i, w := range found.Writes {
 		found.Writes[i].Again = w.Again || w.Action == "create" && w.Deposed == "" && slices.Contains(away, w.Address)
 	}

@@ -1384,9 +1384,9 @@ apply compare the settings of its provider with those of the last complete run o
     tfbraid apply -base origin/main -head <commit> -digest sha256:... -accept-loss aws_sqs_queue.jobs
     ```
 
-    Name each address as the finding has it, in single quotes if it has a key. The apply
-    command in the report of the plan does not have the option: add it. Who accepted it is
-    in the log. An old object that is still there is in no state then: delete it yourself.
+    Name each address as the finding has it, in single quotes if it has a key. The
+    approval of the plan covers it: the digest is another one than without, and the apply
+    command in the report has the option. Who accepted it is in the log. An old object that is still there is in no state then: delete it yourself.
     If the pull request drops the resource, nothing is destroyed, and the state keeps the
     entry until you settle it with [reconcile](#reconcile).
   - If the finding names another transaction, it has the resource: see first how that

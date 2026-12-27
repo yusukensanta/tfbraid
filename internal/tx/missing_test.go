@@ -5,6 +5,7 @@ package tx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,11 +101,24 @@ func TestPlanStopsWhereAMovedObjectMayBeInTheOldPlace(t *testing.T) {
 
 // What nobody changed is found, or is really gone: neither stops anything, and no
 // earlier configuration is initialized for it.
+const (
+	wantFound = "map[init:2 plan:3 show:3 state:1 version:3 workspace:1]"
+	wantGone  = "map[apply:2 init:2 plan:6 show:6 state:3 version:3 workspace:1]"
+)
+
 func TestPlanWhereTheSettingsNeverChanged(t *testing.T) {
 	f, p := newPlaceFixture(t, nil)
 	f.merge(map[string]string{"doc.md": "x"})
 	f.branch("next", renamedP)
-	bin, commands := recording(t, f.bin)
+	bin, record := recording(t, f.bin)
+	// What the engine is asked, by command. The numbers are those that v0.4.0 gives.
+	commands := func() string {
+		count := map[string]int{}
+		for _, line := range record() {
+			count[strings.Join(strings.Fields(line)[:1], "")]++
+		}
+		return fmt.Sprint(count)
+	}
 	opt := f.options("next")
 	opt.Engine = bin
 	var log strings.Builder
@@ -112,15 +126,17 @@ func TestPlanWhereTheSettingsNeverChanged(t *testing.T) {
 	if rep := f.planOf(opt.PlanOptions); len(rep.Findings) != 0 || len(rep.Writes) != 1 || rep.Writes[0].Action != "update" || strings.Contains(log.String(), "asking whether") {
 		t.Errorf("%+v\n%s", rep, log.String())
 	}
-	found := inits(commands())
+	if got := commands(); got != wantFound {
+		t.Errorf("where everything is found: %s", got)
+	}
 	p.vanish("p")
 	rep := f.ok(f.apply(opt), "create stub_object.p")
 	fd := finding(rep, "DRIFT_IN_RANGE")
 	if len(rep.Findings) != 1 || !slices.Equal(fd.Addresses, onlyP) || !strings.Contains(fd.Message, "changed outside tfbraid") || rep.Writes[0].RollbackClass != "reversible" {
 		t.Errorf("%+v %+v", rep.Findings, rep.Writes)
 	}
-	if all := inits(commands()); found != 2 || all != 2 {
-		t.Errorf("%d inits with the object, and %d without", found, all)
+	if got := commands(); got != wantGone {
+		t.Errorf("where the object is gone: %s", got)
 	}
 }
 
@@ -166,10 +182,11 @@ func TestPlanAcceptsTheLoss(t *testing.T) {
 	planned := f.planOf(opt.PlanOptions)
 	fd := finding(planned, "DRIFT_IN_RANGE")
 	if planned.Result != report.OK || len(planned.Findings) != 1 || fd.Blocking || !slices.Equal(fd.Addresses, onlyP) || planned.Writes[0].RollbackClass != "lossy" ||
-		slices.Contains(planned.ApplyCommand, "-accept-loss") {
+		!slices.Equal(planned.ApplyCommand[4:], []string{"-digest", planned.Transaction.PlanDigest, "-accept-loss", "stub_object.p"}) ||
+		!strings.Contains(planned.Markdown(), " -accept-loss stub_object.p\n") {
 		t.Fatalf("%+v %+v", planned, planned.Findings)
 	}
-	// The digest does not say it: the apply has to.
+	// The digest covers it, and the apply has to say it as well.
 	apply := f.approved(planned)
 	apply.AcceptLoss = nil
 	f.stopsAtP(f.apply(apply), before, 0)
@@ -184,6 +201,41 @@ func TestPlanAcceptsTheLoss(t *testing.T) {
 	}
 	if len(p.objects("p")) != 1 || !strings.Contains(f.raw(), p.objects("p2")[0]) {
 		t.Errorf("%s", f.raw())
+	}
+}
+
+// A digest from before anybody knew of the old place is of a plan with the same
+// writes, and approves no loss.
+func TestApprovalWithoutTheLossIsNone(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUSWith("local.r"), map[string]string{"l.tf": "locals { r = \"us\" }\n"})
+	p.will("far", "empty")
+	f.merge(farRegion)
+	f.branch("next", renamedP)
+	planned := f.planOf(f.options("next").PlanOptions)
+	if planned.Result != report.OK || planned.Writes[0].Action != "create" {
+		t.Fatalf("%+v", planned)
+	}
+	if _, err := Reconcile(ctx, ReconcileOptions{Dir: f.root, Base: "main~1", Engine: f.bin, Coordinator: f.c}); err != nil {
+		t.Fatal(err)
+	}
+	before, opt := f.raw(), f.approved(planned)
+	f.stopsAtP(f.apply(opt), before, 0)
+	opt.AcceptLoss = onlyP
+	rep := f.apply(opt)
+	if fd := finding(rep, "PLAN_CHANGED"); rep.Result != report.Blocked || fd.Code == "" || rep.Transaction.PlanDigest == planned.Transaction.PlanDigest || f.raw() != before || len(f.txs()) != 0 {
+		t.Fatalf("%s %+v", rep.Result, rep.Findings)
+	}
+	opt.Digest = rep.Transaction.PlanDigest // approved now, with the loss
+	f.ok(f.apply(opt), "create stub_object.p")
+}
+
+func TestDigestHasEveryAcceptedLoss(t *testing.T) {
+	seen := map[string]bool{}
+	for _, lost := range [][]string{nil, {"a.b"}, {"a.c"}, {"a.b", "a.c"}} {
+		seen[planDigest([]byte("key"), nil, bound{lost: lost})] = true
+	}
+	if len(seen) != 4 || planDigest(nil, nil, bound{}) != planDigest(nil, nil, bound{lost: []string{}}) {
+		t.Errorf("%v", seen)
 	}
 }
 
