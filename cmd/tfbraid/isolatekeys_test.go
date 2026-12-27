@@ -208,3 +208,53 @@ git add -A && git commit -q -m settings`)
 		}
 	}
 }
+
+// The state that is tried is the one that init recorded: with -backend-config
+// it can be another than the block says, or the only one that is known.
+func TestIsolateCredentialsTryWhatInitRecorded(t *testing.T) {
+	bin := os.Getenv("TFBRAID_TEST_ENGINE")
+	if bin == "" {
+		t.Skip("TFBRAID_TEST_ENGINE is not set")
+	}
+	bin, err := exec.LookPath(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	needsNamespaces(t)
+	for name, tt := range map[string]struct {
+		edit  string // of the block
+		where []string
+	}{
+		"another key than the block": {edit: "true"},
+		"a key that the block lacks": {edit: "sed -i '/^ *key /d' a.tf", where: []string{"-coordinator", "s3://shared/log"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plainEnvironment(t)
+			store := s3test.New(t)
+			may := false
+			store.May = func(who, _, object string) bool {
+				return who == "tfbraid" || may && object == "shared/prod/real.tfstate"
+			}
+			store.NewKeys("tfbraid").Set(t, "")
+			repo := gitRepository(t, keysRoot+tt.edit+`
+git commit -q -a -m partial --allow-empty
+'`+bin+`' init -backend-config=key=prod/real.tfstate >/dev/null && '`+bin+`' apply -auto-approve >/dev/null
+git checkout -q -b change
+sed -i 's/input = "0"/input = "1"/' a.tf
+git commit -q -a -m change`)
+			store.NewKeys("engine").Set(t, "TFBRAID_ISOLATED_")
+			plan := func() (int, string) {
+				var out, errs bytes.Buffer
+				code := run(context.Background(), append([]string{"plan", "-dir", repo, "-base", "main", "-engine", bin, "-isolate", "-isolate-credentials"}, tt.where...), &out, &errs)
+				return code, errs.String()
+			}
+			if code, log := plan(); code != exitOK || !strings.Contains(log, "to read the coordinator and the state. Whether") {
+				t.Errorf("refused: exit %d:\n%s", code, log)
+			}
+			may = true
+			if code, log := plan(); code != exitError || !strings.Contains(log, "real.tfstate") {
+				t.Errorf("may read it: exit %d:\n%s", code, log)
+			}
+		})
+	}
+}

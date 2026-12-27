@@ -7,11 +7,11 @@ This document describes the design, and not all of it is built. As of December
 
 | Part | Sections | Status |
 |---|---|---|
-| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. A null value that reads back as an empty collection repeats the plan and is not called drift (seen with the AWS provider, on an emulator and on a real account). The base plan is not cached, on purpose. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. A resource that the change gives another provider alias is read through the new provider, which no plan of an engine does. A change of the settings of a provider is told apart from drift and holds the whole state, also where it comes only through a local, a variable, a module argument, or a file of the repository; not seen are what a data source finds, a file by an absolute path into the work tree, and credentials. That is tested with a stand-in for a provider only. Not followed: the `depends_on` of a module call |
-| Reservation, fairness, leases, approval by digest | 13.2 | Built. The digest covers what the plan writes, the tree of the head commit, what the filters of git made of its files, and what init fetched for it; an apply with a digest takes the head only as the full ID of a commit. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. `land` asks git whether that commit has the change, and refuses if it certainly has not. Not built: a fetch inside tfbraid. A plan or apply of a head that the base has already asks the log and then the plan of the base, and answers `MERGED_NOT_APPLIED` where the state lacks what the base branch says (13.1). Strict mode needs format 4 of the registry |
+| Footprint from plan difference and HCL symbols | 3.1, 13.1 | Built, with the repeat when a refresh changes what the plans read (13.1 step 5); that repeat is tested with a stand-in for a provider only. A null value that reads back as an empty collection repeats the plan and is not called drift (seen with the AWS provider, on an emulator and on a real account). The base plan is not cached, on purpose. A change that both plans show alike, with values not known yet, stays in the transaction when the pull request can have changed them. A resource that the change gives another provider alias is read through the new provider, which no plan of an engine does. A change of the settings of a provider is told apart from drift and holds the whole state, also where it comes only through a local, a variable, a module argument, or a file of the repository; not seen are what a data source finds, a file by an absolute path into the work tree, and credentials. A resource that is not found, and that may be where its provider looked before a change that was merged without an apply, stops the plan until the loss is accepted. All that is tested with a stand-in for a provider, and the stop with the AWS provider on an emulator as well. Not followed: the `depends_on` of a module call |
+| Reservation, fairness, leases, approval by digest | 13.2 | Built. The digest covers what the plan writes, the tree of the head commit, what the filters of git made of its files, what init fetched for it, and the losses that were accepted; an apply with a digest takes the head only as the full ID of a commit. Not built: `apply_on: merge`, and merging the pull request. A plan refuses a base commit that is older than a landing (`STALE_BASE`, 13.1): `land` records the commit of the base branch, in format 3 of the registry. `land` asks git whether that commit has the change, and refuses if it certainly has not. Not built: a fetch inside tfbraid. A plan or apply of a head that the base has already asks the log and then the plan of the base, and answers `MERGED_NOT_APPLIED` where the state lacks what the base branch says (13.1). Strict mode needs format 4 of the registry |
 | Coordinator | 13.6 | SQLite and S3 are built. A coordinator is for one state: the lineage is compared. Commands that only read leave it as it is. S3 keeps an index of the history. GCS, Azure Blob, and Postgres are not |
 | Private workspace, journal, commit, landing | 3.4, 13.7 | Built. An object that a plan moves, by a `moved` block or by `count` or `for_each` put on or taken off, is committed under both addresses, a move alone too; a landing whose outputs read a resource with a pending move stops with an error of the engine (`-skip-outputs`). A checkout is refused before init for a name that a private workspace makes itself, for an override file that sets a backend, for a root module behind a link or in a submodule, for one that git takes for a repository of its own, and for a change of the backend block; the backend is checked after init. `land` asks git whether the base branch has the change, and refuses a transaction that is PARTIAL. Built, with submodules, files marked export-ignore, and `-input` for files outside git. Data source instances that a plan read again are copied at commit, and so is the name of the provider where a change gives a resource another one. Where the plan creates an object in place of one that was not found, and the creation fails, the state keeps the old entry. The paths of the inputs are remembered for a retry and for recover. Providers that only the state needs are installed for a plan, and a change is refused that would destroy with a provider whose settings are gone. The filters of git are applied, Git LFS among them; a pointer whose content is not there is refused, but for what `lfs.leave` of the base branch names, and outputs are not settled in a work tree that has one |
-| Recover | 13.7 | Built. It records who ran it. An entry stays, with a note, where the object was not found and the change gives its provider other settings or another alias, or where that cannot be told: settings are followed through locals, variables, module calls, and files of the repository, and not through credentials or the environment. Another object with the same ID in the new place is not taken for the old one. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. An object that is found by a name that types share is compared with the change (`import_check`), such as the engine of a cluster. What the attempt deleted, with a recorded end, stays out of the state whatever has its name since, but for the built-in provider. The built-in rules for AWS name import IDs for 57 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, and that object is another one than the attempt itself found there: an attempt records in the journal what it is about to write and what the state had (`write_planned`), so a retry has a "before" of its own. What is open is read from the last attempt and from what no recover has settled (`journal_settled`). An apply whose engine ended with a creation that has no end, could not write its state, or lost a provider, whose output was cut, or in which a creation failed after an interrupt, is left to recover (QUARANTINED) and not ended PARTIAL. An object that the change moves is read and committed under both addresses, and a replacement of a moved object is compared with the digest of that object in the journal. Recover writes nothing at an address that it leaves in doubt while the object there still exists, nor at one that a change gave another provider alias where that provider finds nothing. Not built: a digest of what identifies an object; a way to tell recover that a person looked and found nothing, short of `recover -release`. Not tested: a moved replacement whose old object is gone |
+| Recover | 13.7 | Built. It records who ran it. An entry stays, with a note, where the object was not found and the change gives its provider other settings or another alias, or where that cannot be told, and where an earlier change that was merged without an apply may have moved the object: settings are followed through locals, variables, module calls, and files of the repository, and not through credentials or the environment. Another object with the same ID in the new place is not taken for the old one. A created object is imported by the journalled ID or by the `import_id` of its type; a create without a recorded end is looked for if the type has a natural key and an import ID, and is IN_DOUBT otherwise. It records how each write went. A refused push keeps no state on disk unless `-keep-state` or `keep_state` names a place; with one, `recover -state` commits what the apply wrote from the kept file. An object that is found by a name that types share is compared with the change (`import_check`), such as the engine of a cluster. What the attempt deleted, with a recorded end, stays out of the state whatever has its name since, but for the built-in provider. The built-in rules for AWS name import IDs for 57 types, from the provider's documentation; two were tried, against an emulator. A planned creation without an event counts as not begun only if the journal of the attempt is marked complete (`journal_begun`, `journal_complete`); otherwise it is looked for by its natural key, or is IN_DOUBT. Recover never replaces a recorded outcome by a weaker one. A creation or a replacement whose creation has no recorded end is settled when the state has its object, and that object is another one than the attempt itself found there: an attempt records in the journal what it is about to write and what the state had (`write_planned`), so a retry has a "before" of its own. What is open is read from the last attempt and from what no recover has settled (`journal_settled`). An apply whose engine ended with a creation that has no end, could not write its state, or lost a provider, whose output was cut, or in which a creation failed after an interrupt, is left to recover (QUARANTINED) and not ended PARTIAL. An object that the change moves is read and committed under both addresses, and a replacement of a moved object is compared with the digest of that object in the journal. Recover writes nothing at an address that it leaves in doubt while the object there still exists, nor at one that a change gave another provider alias where that provider finds nothing. Not built: a digest of what identifies an object; a way to tell recover that a person looked and found nothing, short of `recover -release`. Not tested: a moved replacement whose old object is gone |
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`, `mode`; `status -actor` and `-pr` list transactions that have ended, too; `show` prints the whole record of a transaction, with a schema of its own. The comment of a plan without writes that holds the whole state says so; not built: moves in the JSON report. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write of a type without a rule also claims the type as a whole, for strict mode. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. A name and an ARN give one key where the rule has an `arn_name`, for functions, KMS keys, ECS clusters, secrets, and database instances. The policy is the built-in one, with rules for 194 AWS types ([policy-aws.md](policy-aws.md)). `e2e/predicted` compares the calls of the AWS provider with the keys, against an emulator, before every release; its `types.txt` has the exceptions. `.tfbraid/policy.yaml` of the base commit goes over the built-in one. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
@@ -3358,7 +3358,8 @@ that they replace. It is read statically, before init.
   can hold credentials. It is stored and printed nowhere.
 - A file of the repository that an argument names is part of the content, with
   both engines: `shared_config_files` and `custom_ca_bundle` of s3,
-  `credentials` of gcs, `config_path` of kubernetes, and every argument whose name
+  `credentials` and `encryption_key` of gcs, `config_path` of kubernetes with the `command`
+  and `args` of its `exec`, and every argument whose name
   ends in `_file`, `_files`, `_path`, `_paths`, or `_dir`. It can name another
   server for the same bucket, and a program (13.10). The names are taken from the
   block and from what init recorded in `.terraform`, which also has the arguments of
@@ -3452,26 +3453,24 @@ asks again, in the step that writes the registry.
   deletes a workspace deletes its coordinator as well
   ([usage.md](usage.md#what-can-be-deleted)).
 
-*Arguments of init are not compared.* `init -backend-config` gives arguments
-that are in no block. The engine records what it was initialized with in
-`.terraform/terraform.tfstate`: the type, all arguments with their values,
-and a hash of the block. The hash is why the comparison of the blocks is
-enough without that option: the engines refuse every command that reads the
-state when the block of the work tree is not the one that was initialized.
-For the option, the record could be read without printing a value, but there
-is nothing to compare it with. It does not say which arguments came from the
-option or from which file. Where the block leaves an argument out, no commit
-says what it should be. Where the block has it, a job may give another value
-on purpose. A digest of it in the coordinator could be compared from one job
-to the next, which would be a new record. So it is a limit: a job that gives
-`-backend-config`, or a variable of the backend with `-var`, `-var-file`, or
-`TF_VAR_…`, chooses the state itself, and if it takes the values from a file
-of the checkout, the change chooses it. A plan or an apply of a change that
-touches a file whose name looks like one (`*.tfbackend`, or `backend` in the
-name with `.hcl`, `.tfvars`, `.conf`, or `.config`) has a warning in the log,
-and is not refused: what the job does with the file is not known. usage.md
-says to take such a file from the base branch. The check of the lineage, above,
-does not depend on any of this.
+*Arguments of init are not compared*, but for the content of a file of the repository
+that one names (above). `init -backend-config` gives arguments that are in no block. The
+engine records what it was initialized with in `.terraform/terraform.tfstate`: the type,
+all arguments with their values, and a hash of the block. The hash is why the comparison
+of the blocks is enough without that option: the engines refuse every command that reads
+the state when the block of the work tree is not the one that was initialized. For the
+option, the record could be read without printing a value, but there is nothing to
+compare it with. It does not say which arguments came from the option or from which
+file. Where the block leaves an argument out, no commit says what it should be. Where
+the block has it, a job may give another value on purpose. A digest of it in the
+coordinator could be compared from one job to the next, which would be a new record. So
+it is a limit: a job that gives `-backend-config`, or a variable of the backend with
+`-var`, `-var-file`, or `TF_VAR_…`, chooses the state itself, and if it takes the values
+from a file of the checkout, the change chooses it. A plan or an apply of a change that
+touches a file whose name looks like one (`*.tfbackend`, or `backend` in the name with
+`.hcl`, `.tfvars`, `.conf`, or `.config`) has a warning in the log, and is not refused:
+what the job does with the file is not known. usage.md says to take such a file from the
+base branch. The check of the lineage, above, does not depend on any of this.
 
 **Providers of the state.** A state can have an object of a provider that the
 configuration at hand does not use: a pull request that is applied and not
@@ -4495,32 +4494,30 @@ the object that the state has there still exists: there it writes nothing
 finds no object, the journal of the last attempt has no update, delete, or
 replacement there, and the change gives the resource another provider than the state names, such as another
 alias, or gives that provider other settings ("The settings of the provider",
-below): it can then look in another region, and the entry is all that is known
-of an object that may be alive. It stays, and a note `DRIFT_IN_RANGE` names the
-address, unless recover finds and imports the object that the change created:
-that one is committed in its place, and the log says so. A creation in the
-journal is no reason to take the entry out: the provider of the change had then
-found no object, and one that failed left none. The same holds where reading
-again finds something else than the state has, if the journal has no event there
-at all: an object whose ID is its name can be there twice, in two regions, and
-what was read can be the other one. The entry stays as it is, a note
-`DRIFT_IN_RANGE` in other words names the address, and the transaction is
-PARTIAL, whatever a plan of what was read says. A provider that a
-module takes from above without the plan saying from where counts as another,
-and so does every one where the change cannot be planned. A creation without a
-recorded end that recover cannot settle, a planned creation without any event in a journal that is not
-known to be complete, or an import that the provider refuses, is IN_DOUBT: the
-transaction stays QUARANTINED and a person decides. Otherwise it becomes
-COMMITTED if a plan of its writes has nothing left to do, and PARTIAL if a
-retry has to finish it. It is PARTIAL as well if that plan cannot be made:
-nothing then says what is left, and the retry finds out. A recover that ends
-PARTIAL needs attention (13.11), whichever it is: its report has
-PARTIAL_APPLY with the retry as the next action, and with the addresses that
-are left if the plan told them. Recover takes the transaction over first, so
-that the lost process, should it only be slow, cannot record an end later.
-Its own end is bound in the same way: it sets the final status at the epoch
-of its take-over, and if another run has taken the transaction over since,
-it stops with an error and leaves the status to that one (13.3).
+below), or a change before it did so and was merged without an apply: it can then look
+in another region, and the entry is all that is known of an object that may be alive. It
+stays, and a note `DRIFT_IN_RANGE` names the address, unless recover finds and imports
+the object that the change created: that one is committed in its place, and the log says
+so. A creation in the journal is no reason to take the entry out: the provider of the
+change had then found no object, and one that failed left none. The same holds where
+reading again finds something else than the state has, if the journal has no event there
+at all: an object whose ID is its name can be there twice, in two regions, and what was
+read can be the other one. The entry stays as it is, a note `DRIFT_IN_RANGE` in other
+words names the address, and the transaction is PARTIAL, whatever a plan of what was
+read says. A provider that a module takes from above without the plan saying from where
+counts as another, and so does every one where the change cannot be planned. A creation
+without a recorded end that recover cannot settle, a planned creation without any event
+in a journal that is not known to be complete, or an import that the provider refuses,
+is IN_DOUBT: the transaction stays QUARANTINED and a person decides. Otherwise it
+becomes COMMITTED if a plan of its writes has nothing left to do, and PARTIAL if a retry
+has to finish it. It is PARTIAL as well if that plan cannot be made: nothing then says
+what is left, and the retry finds out. A recover that ends PARTIAL needs attention
+(13.11), whichever it is: its report has PARTIAL_APPLY with the retry as the next
+action, and with the addresses that are left if the plan told them. Recover takes the
+transaction over first, so that the lost process, should it only be slow, cannot record
+an end later. Its own end is bound in the same way: it sets the final status at the
+epoch of its take-over, and if another run has taken the transaction over since, it
+stops with an error and leaves the status to that one (13.3).
 
 An object whose creation ended is imported by the ID in the journal, or, if
 the rule of its type has an `import_id` (13.4), by that template. The policy
@@ -5830,9 +5827,10 @@ this costs nothing, and a difference of representation only is believed.
     change never read. A transaction had the object if its record says that it applied
     something at the address, or that it was to update, replace, or delete what is there,
     which its plan had then found; or if it is a repair of the state. A creation that
-    failed or is in doubt says the opposite. Only if the log has neither a run
-    nor a transaction, the object is believed, and `STATE_DRIFT` says that nothing was
-    compared.
+    failed or is in doubt says the opposite. Only if the log has neither a run nor a
+    transaction that is known to have had it, the object is believed, and `STATE_DRIFT`
+    says that nothing was compared, or no more than what the oldest transaction started
+    from, which can be from after the change of the settings.
 
   The tree that is compared is left out, and one that is there twice counts once.
 - *What a squash leaves.* A scheduled job may not have the commit of the pull request.
@@ -6279,7 +6277,9 @@ Left: settings outside of the repository that name a program in it by a path; a
 program of a version manager, which the name of the engine can lead to, and which
 reads files of the directory (name the engine itself with `-engine`); `TF_ENCRYPTION`
 of the job with a program of the repository; files that `conn_str` of the backend `pg`
-names; and the `init` of the job, if it runs on files of the change.
+names; a program that the backend block itself starts, as `exec` of kubernetes does, if
+it loads files that no argument names; and the `init` of the job, if it runs on files of
+the change.
 
 What this does not do. *It does not make a plan true*: code that runs beside the
 engine as the same user can write into the plan file, and the report is then of
@@ -6337,23 +6337,21 @@ digests and the transactions of others, and whatever else the bucket has.
   AWS, are not found.
 - *It is tried, before an engine runs.* tfbraid asks with the credentials of the
   engine for `registry.json` and `digest-key.json` of an S3 coordinator, and for
-  the object of the state where the backend block of the base commit has it
-  written out. It goes on only after a 403 with the code `AccessDenied`. If the
-  object is there, or the answer is 404, which S3 gives only to who may list the
-  bucket, the command ends with an error: so before anything was recorded, a role
-  that may list the whole bucket is refused, too. It ends as well where the store does
-  not take the credentials themselves, which is a 403 with another code, and
-  on every other answer. This finds one role used twice, whose keys differ, and
-  a second role with too many rights.
+  the object of the state as `init` recorded its place, or without a record as the backend
+  block of the base commit has it written out. It goes on only after a 403 with the code
+  `AccessDenied`. If the object is there, or the answer is 404, which S3 gives only to
+  who may list the bucket, the command ends with an error: so before anything was
+  recorded, a role that may list the whole bucket is refused, too. It ends as well where
+  the store does not take the credentials themselves, which is a 403 with another code,
+  and on every other answer. This finds one role used twice, whose keys differ, and a
+  second role with too many rights.
 - *A root module that the base does not have* is an error. The change alone says then
   which state tfbraid reads with its own credentials and gives to the code of the
   change, and it can name that of another root module.
 - *What is not tried* is in the log, in one line: a coordinator that is a file,
-  which the engine does not see, and a state whose place is not known, as with a
-  partial block, `endpoints` in the block, or another backend. What was given to
-  init with `-backend-config` in place of what the block says is not noticed.
-  Whether the credentials may write is not tried either, because that would
-  take a write.
+  which the engine does not see, and a state whose place is not known, as with
+  `endpoints` in the block, or another backend. Whether the credentials may write is not
+  tried either, because that would take a write.
 
 *Why it stops at a plan.* It was tried for an apply with a prototype, and is
 not built. Its gain there is small: an apply runs a commit that was approved,
@@ -6419,12 +6417,14 @@ in `.tfbraid/config.yaml` lists the paths that every plan needs.
 what such an engine is given. Where it cannot be done the command ends with exit
 code 1 before anything is run. `-isolate-credentials` gives them credentials of AWS
 of their own, from three variables, and ends with exit code 1 before an engine
-runs unless a store in S3 refuses these the coordinator and the state (13.10).
+runs if the store does not refuse these a coordinator in S3, or the state where its
+place is known. What was not tried is in the log (13.10).
 
 `-accept-loss address`, which may be repeated, goes on where an object was not found
 and may be where its provider looked before (13.1, "An object that is not found").
 
-`tfbraid apply` takes the same options, and `-digest` with the digest that was
+`tfbraid apply` takes the same options but for `-isolate` and those that go with it, and
+`-digest` with the digest that was
 approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
 PARTIAL transaction; without `-tx`, the PARTIAL transaction of the same `-pr` is
 continued. With `-digest`, `-head` is the commit that was approved, by its
@@ -6757,7 +6757,9 @@ plan, and on an apply that ends with `PLAN_CHANGED`, that the change runs
 such code at the addresses listed, so that whoever approves the plan reads
 the commit (13.2). `DRIFT_IN_RANGE` is both: a note on
 a plan that is `ok`, when real objects that the plan depends on had been
-changed and the plan was made from what they are; and the reason of a `blocked`
+changed and the plan was made from what they are, or when the loss of an object was
+accepted (`STATE_DRIFT` is the reason of the `blocked` plan or apply before that, 13.1);
+the note of recover for an entry that it keeps; and the reason of a `blocked`
 plan, when they kept changing while it was made (13.1 step 5). An object that
 only reads back in another form than the state has it is not in the note.
 `EXCLUSIVE_CHANGE` is both as well: the conflict with a transaction that

@@ -318,6 +318,8 @@ var said = []group{
 		`internal/config.Derive: name`,
 		`internal/config.built: name`,
 		`internal/config.literal: name`,
+		`internal/config.stateInRecord: name`,
+		`internal/config: a.name`,
 		`internal/config.oneOf: name`,
 		`internal/config.set: name`,
 		`internal/config.stateObject: name`,
