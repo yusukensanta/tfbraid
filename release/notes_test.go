@@ -111,7 +111,7 @@ func TestNotesShowsTheDifference(t *testing.T) {
 
 func TestNotesReplacesTheText(t *testing.T) {
 	out, ok, changes := startNotes(t, notesRun{publish: "true", page: "old\n", file: "new \"text\" & $(more)\n"})
-	if !ok || len(changes) != 1 || !strings.Contains(out, "\n-old\n") || !strings.Contains(out, "has the text of docs/releases/v0.2.0.md now") {
+	if !ok || len(changes) != 1 || !strings.Contains(out, "\n-old\n") || !strings.Contains(out, "has the text of docs/releases/v0.2.0.md and its title now") {
 		t.Errorf("ok=%v, changes %q\n%s", ok, changes, out)
 	}
 }
