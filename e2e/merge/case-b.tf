@@ -1,4 +1,4 @@
 # Case B of the trial (README.md).
 resource "terraform_data" "case_b" {
-  input = "1"
+  input = "2"
 }
