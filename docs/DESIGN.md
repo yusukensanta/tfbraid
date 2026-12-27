@@ -1243,7 +1243,10 @@ region or account, where the object need not be. So tfbraid looks itself.
     the same in every engine: `join`, `format` (without a width or an index), `lower`,
     `trimprefix`, `trimsuffix`, `basename`, `dirname`, and `pathexpand`.
     - A path that is null reads nothing, and one outside of the repository (absolute, or
-      with `~`) is in no change: both are known, and hold nothing.
+      with `~`) is in no change: both are known, and hold nothing. Limit: an absolute
+      path into the work tree of the job counts as outside, too. The plans of base and
+      head both read the file that the job has there, so a change of it by the pull
+      request is not noticed.
     - Of another path that cannot be told, as with an output of a resource in it, a value
       from `-var`, or another function, only the beginning counts: with
       `"env/${...}.yaml"`, a change of any file below `env/` holds the whole state, for it

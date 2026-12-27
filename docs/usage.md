@@ -1498,7 +1498,9 @@ the last resource of a provider. What to know:
     locals, and the functions `join`, `format`, `lower`, `trimprefix`, `trimsuffix`,
     `basename`, `dirname`, and `pathexpand` are worked out, and others, such as `abspath`,
     `coalesce`, or `try`, are not: do not begin the path with one. A file outside of the
-    repository, such as `credentials = file("~/key.json")`, never counts.
+    repository, such as `credentials = file("~/key.json")`, never counts. Name a file
+    of the repository by a relative path, for by an absolute one, such as
+    `$GITHUB_WORKSPACE/keys/x.json` in a variable, tfbraid does not notice its change.
   - Where the provider gets a value from a resource, a data source, or `-var`,
     tfbraid cannot compare it. The plan then shows the resources that the change
     alters otherwise and no others: look yourself at what else uses the provider.
