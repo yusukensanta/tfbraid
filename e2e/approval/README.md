@@ -38,7 +38,7 @@ requests, need one visit of the reviewer:
 | A | first, its only commit | approve | success, result `ok`, a comment with `COMMITTED` | one entry `approved`; `command approval` refuses as it is by default if the reviewer started the plan or opened the pull request, and passes with `self-approval` |
 | B | second, first commit; two were pushed after it | approve | failure at its first step: the commit is not the last one | one entry `approved`, and both refuse |
 | C | second, second commit; one was pushed after it | reject | failure, no step ran | one entry `rejected`, and both refuse |
-| D | second, last commit | skip the wait, as an administrator | failure at its first step: nobody approved | to be seen: this is the open question. If `apply` succeeds here, that is a finding |
+| D | second, last commit | skip the wait, as an administrator: not "Review deployments", but "Start all waiting jobs" | failure at its first step: nobody approved | one entry `skipped`, and both refuse |
 
 Push the commits of the second pull request one at a time, each after the
 comment on the one before it is there: a run whose commit is not the last one
@@ -47,10 +47,30 @@ any more when it looks offers nothing.
 Each run also shows, under `pull_requests`, what GitHub lists for the plan,
 and the comment on the pull request shows the link to the run that waits.
 
+## How it ended
+
+On 27 December 2026 all four cases ended as the table says; the pull requests
+were 180 and 181, and are closed.
+
+| Case | Run |
+|---|---|
+| A | [52078939339](https://github.com/yusukensanta/tfbraid/actions/runs/52078939339) |
+| A again: meant as D, and approved by mistake | [52079172840](https://github.com/yusukensanta/tfbraid/actions/runs/52079172840) |
+| B | [52078930178](https://github.com/yusukensanta/tfbraid/actions/runs/52078930178) |
+| C | [52079049668](https://github.com/yusukensanta/tfbraid/actions/runs/52079049668) |
+| D | [52092399499](https://github.com/yusukensanta/tfbraid/actions/runs/52092399499) |
+
+What follows from them is in the
+[ADR](../../docs/adr/0009-approval-on-github.md#what-the-trial-showed). They ran
+with the action of v0.4.0, where the refusal of D has a more general message
+than it has since. The workflows and the environment stay, for a later trial.
+
+## Reading a run
+
 The page of a run has the answers in its summary, under "What GitHub says about
 this run" and "What was made of it", and the reasons of a refusal under
-"Annotations". The job `record` is there after a rejection only if GitHub runs
-it then, which is not known. What was said about a run can be read without it at
+"Annotations". The job `record` runs after a rejection, too. What was said about
+a run can also be read at
 `https://api.github.com/repos/yusukensanta/tfbraid/actions/runs/<run>/approvals`.
 
 ## What it does not try

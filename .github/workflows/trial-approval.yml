@@ -5,11 +5,8 @@ name: trial-approval
 # e2e/approval/README.md says what is tried and how. GitHub runs this file from
 # the default branch.
 #
-# The jobs comment, apply, and applied are the examples "Comment" and "Apply"
-# of docs/usage.md in one file, in the form of ADR 0009. What differs, and why:
-# - The apply is a job of this run and waits here, in place of a run that a
-#   person starts with a commit and a digest. So there is no job that checks
-#   what was typed, and command approval comes first in the job.
+# The jobs comment, apply, and applied are the example "Comment and apply" of
+# docs/usage.md. What differs, and why:
 # - self-approval is "true": one person does the trial. The job record asks
 #   without it as well, and shows that this is refused.
 # - There is no id-token and no credentials, and the coordinator is the file of
@@ -65,7 +62,7 @@ jobs:
           path: ${{ runner.temp }}/tfbraid-plan
       - id: comment
         if: steps.pr.outputs.number != ''
-        uses: yusukensanta/tfbraid@1bb01ee660531ac1fac5125c611e317cd6d1ca4b # v0.4.0
+        uses: yusukensanta/tfbraid@8c1d826e8246537938f48ab36b1edb445969e03b # v0.4.1
         with:
           command: comment
           about: plan
@@ -98,7 +95,7 @@ jobs:
       # First, before anything of the pull request is here. If it refuses, no
       # later step runs.
       - id: approval
-        uses: yusukensanta/tfbraid@1bb01ee660531ac1fac5125c611e317cd6d1ca4b # v0.4.0
+        uses: yusukensanta/tfbraid@8c1d826e8246537938f48ab36b1edb445969e03b # v0.4.1
         with:
           command: approval
           environment: approval-trial
@@ -120,7 +117,7 @@ jobs:
       - run: tofu init -input=false
         working-directory: e2e/approval
       - id: apply
-        uses: yusukensanta/tfbraid@1bb01ee660531ac1fac5125c611e317cd6d1ca4b # v0.4.0
+        uses: yusukensanta/tfbraid@8c1d826e8246537938f48ab36b1edb445969e03b # v0.4.1
         with:
           command: apply
           working-directory: e2e/approval
@@ -153,7 +150,7 @@ jobs:
         with:
           name: tfbraid-apply
           path: ${{ runner.temp }}/tfbraid-apply
-      - uses: yusukensanta/tfbraid@1bb01ee660531ac1fac5125c611e317cd6d1ca4b # v0.4.0
+      - uses: yusukensanta/tfbraid@8c1d826e8246537938f48ab36b1edb445969e03b # v0.4.1
         with:
           command: comment
           about: apply
@@ -195,7 +192,7 @@ jobs:
       - id: strict
         if: needs.comment.outputs.approvable == 'true'
         continue-on-error: true # a refusal is an answer here
-        uses: yusukensanta/tfbraid@1bb01ee660531ac1fac5125c611e317cd6d1ca4b # v0.4.0
+        uses: yusukensanta/tfbraid@8c1d826e8246537938f48ab36b1edb445969e03b # v0.4.1
         with:
           command: approval
           environment: approval-trial
@@ -206,7 +203,7 @@ jobs:
       - id: self
         if: needs.comment.outputs.approvable == 'true'
         continue-on-error: true
-        uses: yusukensanta/tfbraid@1bb01ee660531ac1fac5125c611e317cd6d1ca4b # v0.4.0
+        uses: yusukensanta/tfbraid@8c1d826e8246537938f48ab36b1edb445969e03b # v0.4.1
         with:
           command: approval
           environment: approval-trial

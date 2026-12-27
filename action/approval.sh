@@ -129,6 +129,7 @@ said=$(jq -rs --arg environment "$environment" "$common"'
       map(select(any(.environments[]; .name == $environment))) |
       if length == 0 then "none"
       elif any(.[]; .state == "rejected") then "rejected"
+      elif any(.[]; .state == "skipped") then "skipped"
       elif any(.[]; .state != "approved") then "undecided"
       elif any(.[]; (.user | person | not) or .user.type != "User" 
         or (.user.login | test("\\A[A-Za-z0-9][A-Za-z0-9_-]{0,99}\\z") | not)) then "who"
@@ -138,8 +139,11 @@ said=$(jq -rs --arg environment "$environment" "$common"'
 ' "$answer" 2>/dev/null) || said=unreadable
 case $said in
   "ok "*) ;;
-  none) fail "nobody approved this run: GitHub started the job, and has no approval of it for the environment \"$environment\". Either the environment has no required reviewers, or it was never made and GitHub made it without any rule, or its name is written in another way here, or an administrator passed over its rules. In a private repository, required reviewers need GitHub Enterprise. Set the reviewers and plan again. Where there can be none, start the apply by hand, as docs/usage.md of tfbraid says under Apply: whoever may write to the repository can do that" ;;
+  none) fail "nobody approved this run: GitHub started the job, and has no approval of it for the environment \"$environment\". Either the environment has no required reviewers, or it was never made and GitHub made it without any rule, or its name is written in another way here. In a private repository, required reviewers need GitHub Enterprise. Set the reviewers and plan again. Where there can be none, start the apply by hand, as docs/usage.md of tfbraid says under Apply by hand: whoever may write to the repository can do that" ;;
   rejected) fail "this run was rejected for the environment \"$environment\"" ;;
+  # GitHub records this where an administrator starts a waiting job. Its
+  # documentation of the answer does not name the state; the trial showed it.
+  skipped) fail "nobody approved this run: an administrator started the job and skipped the rules of the environment \"$environment\". That is no approval, and it counts against the run, whatever else was said: plan again, and let a reviewer approve the new run with Review deployments" ;;
   undecided) fail "GitHub has an answer for the environment \"$environment\" that is neither an approval nor a rejection. It counts against the run, whatever else was said: plan again, which makes a new run to approve" ;;
   who) fail "GitHub names no person as the approver: an app, or nobody. Only the approval of a user counts, and another entry counts against the run, whatever else was said: plan again, which makes a new run to approve" ;;
   *) fail "what GitHub says about the approvals of this run cannot be read" ;;

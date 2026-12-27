@@ -39,12 +39,19 @@ exit 0
 
 type object = map[string]any
 
+// approvalOf is an entry in the form that GitHub gives it, as the trial of
+// e2e/approval read it: the comment is there and empty where nobody wrote one.
 func approvalOf(state, environment string, user any) object {
-	return object{"state": state, "comment": "::warning::said by the reviewer", "user": user,
-		"environments": []any{object{"id": 1, "name": environment}}}
+	const at = "2026-12-27T07:40:00Z"
+	return object{"state": state, "comment": "", "user": user, "environments": []any{object{
+		"id": 32277610040, "node_id": "EN_x", "name": environment, "url": "https://api.github.com/repos/o/r/environments/" + environment,
+		"html_url": "https://github.com/o/r/deployments/activity_log?environments_filter=" + environment, "created_at": at, "updated_at": at, "can_admins_bypass": true,
+	}}}
 }
 
-func person(id int, login string) object { return object{"id": id, "login": login, "type": "User"} }
+func person(id int, login string) object {
+	return object{"id": id, "login": login, "type": "User", "node_id": "U_x", "url": "https://api.github.com/users/" + login, "user_view_type": "public", "site_admin": false}
+}
 
 // gate is one use of command approval: the event of the run, and what GitHub
 // answers. As newGate leaves it, the run is approved.
@@ -222,6 +229,7 @@ func TestApprovalRefusesWithoutAnApproval(t *testing.T) {
 		"rejected, then approved":           {[]any{approvalOf("rejected", gateEnvironment, person(22, "second")), yes()}, "was rejected"},
 		"pending":                           {[]any{approvalOf("pending", gateEnvironment, person(reviewer, "reviewer"))}, "neither an approval nor a rejection"},
 		"approved, and pending":             {[]any{yes(), approvalOf("pending", gateEnvironment, person(22, "second"))}, "neither an approval nor a rejection"},
+		"skipped in capitals":               {[]any{with("state", "SKIPPED")}, "neither an approval nor a rejection"},
 		"approved in capitals":              {[]any{with("state", "APPROVED")}, "neither an approval nor a rejection"},
 		"approved with a space":             {[]any{with("state", "approved ")}, "neither an approval nor a rejection"},
 		"no state":                          {[]any{without("state")}, unreadable},
@@ -274,6 +282,53 @@ func TestApprovalRefusesWithoutAnApproval(t *testing.T) {
 	})
 }
 
+// An administrator can start a job that waits, past the rules of its
+// environment. GitHub records that as "skipped", with their name. It is no
+// approval, whoever else approved and whatever the workflow allows.
+func TestApprovalIsNotASkippedWait(t *testing.T) {
+	skipped := approvalOf("skipped", gateEnvironment, person(pusher, "pusher"))
+	byAnother := approvalOf("skipped", gateEnvironment, person(22, "second"))
+	yes := approvalOf("approved", gateEnvironment, person(reviewer, "reviewer"))
+	for name, approvals := range map[string][]any{
+		"alone": {skipped}, "by who did not push": {byAnother}, "beside an approval": {yes, byAnother}, "before an approval": {byAnother, yes},
+	} {
+		for _, self := range []string{"false", "true"} {
+			t.Run(name+", self-approval "+self, func(t *testing.T) {
+				g := newGate(t)
+				g.approvals = approvals
+				g.env["INPUT_SELF_APPROVAL"] = self
+				g.mustRefuse("an administrator started the job and skipped the rules of the environment")
+				if out, _ := g.ask(); !strings.Contains(out, "plan again, and let a reviewer approve the new run") {
+					t.Errorf("the refusal does not say what to do:\n%s", out)
+				}
+			})
+		}
+	}
+	t.Run("another environment", func(t *testing.T) {
+		g := newGate(t)
+		g.approvals = []any{approvalOf("skipped", "other", person(22, "second")), yes}
+		g.mustPass("reviewer")
+	})
+	t.Run("a rejection is said first", func(t *testing.T) {
+		g := newGate(t)
+		g.approvals = []any{byAnother, approvalOf("rejected", gateEnvironment, person(reviewer, "reviewer"))}
+		g.mustRefuse("was rejected")
+	})
+}
+
+// What a reviewer writes beside the decision is text from outside.
+func TestApprovalPrintsNoCommentOfAReviewer(t *testing.T) {
+	for _, state := range []string{"approved", "rejected", "skipped", "pending"} {
+		g := newGate(t)
+		entry := approvalOf(state, gateEnvironment, person(reviewer, "reviewer"))
+		entry["comment"] = "::warning::forged"
+		g.approvals = []any{entry}
+		if out, _ := g.ask(); strings.Contains(out, "forged") {
+			t.Errorf("%s: %s", state, out)
+		}
+	}
+}
+
 // The one refusal that a repository meets because of what its plan of GitHub
 // has, says what is missing and which way there is.
 func TestApprovalSaysWhatIsMissing(t *testing.T) {
@@ -282,7 +337,7 @@ func TestApprovalSaysWhatIsMissing(t *testing.T) {
 	out, _ := g.ask()
 	for _, want := range []string{
 		`no approval of it for the environment "tfbraid-apply"`, "no required reviewers", "never made",
-		"In a private repository, required reviewers need GitHub Enterprise.", "start the apply by hand, as docs/usage.md of tfbraid says",
+		"In a private repository, required reviewers need GitHub Enterprise.", "start the apply by hand, as docs/usage.md of tfbraid says under Apply by hand",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the refusal lacks %q:\n%s", want, out)

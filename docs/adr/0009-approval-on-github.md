@@ -4,9 +4,10 @@ Status: accepted
 
 Built: `command: approval` of the action, and the digest and the link to the run
 in the first paragraph of `command: comment`, both tested with a stand-in for
-`gh`; and the workflows of the trial in this repository
-([e2e/approval/](../../e2e/approval/README.md)). Not built: the example in
-docs/usage.md, which follows the trial. Nothing of it has run on GitHub. A number in brackets is a source at the end, which was
+`gh`; the workflows of the trial in this repository
+([e2e/approval/](../../e2e/approval/README.md)), which ran on GitHub; and the
+example in docs/usage.md. Under "What the trial showed" is what is known from
+it. A number in brackets is a source at the end, which was
 read. "Reasoned" marks what follows from those and was not tried. "Tried" was
 run on a machine, not on GitHub.
 
@@ -51,7 +52,7 @@ digest check of tfbraid has the last word; the head is a full commit ID.
   before it can.
 - **Who approved** can be read afterwards: `GET .../actions/runs/{run_id}/approvals`
   gives state, user, and environment, with `actions: read` [13]. The state is
-  `approved`, `rejected`, or `pending`. An entry has no time, and no order is
+  `approved`, `rejected`, or `pending`; the trial found a fourth, `skipped`. An entry has no time, and no order is
   promised, so of two entries nobody can say which is the later one. No paging
   is described.
 - **Comments.** Anyone with write access can edit the comment of another person
@@ -130,8 +131,8 @@ certain:
 1. The event is `workflow_run`, and this is the first attempt of the run. A
    retry is a new plan and a new approval.
 2. GitHub has a recorded approval of this run for this environment, by a user.
-   No record, any rejection, a `pending` entry, an entry of a bot, or an answer
-   that cannot be read is a refusal. GitHub is not known to let an app be a reviewer, so an entry of
+   No record, any rejection, a wait that was `skipped`, a `pending` entry, an
+   entry of a bot, or an answer that cannot be read is a refusal. GitHub is not known to let an app be a reviewer, so an entry of
    one is not understood, and what is not understood refuses.
 3. The approver is not the actor or the triggering actor of the run of the plan,
    and not the author of the pull request. This does not depend on whom
@@ -160,7 +161,10 @@ be whoever the run is counted to.
 **What check 3 is worth:** it stops a mistake and the plain case. It does not
 hold back a reviewer who may also push and wants to get round it, with a commit
 pushed to a pull request of someone else, or with the token of another app. Who
-must be held back is not made a reviewer, or not given write access.
+must be held back is not made a reviewer, or not given write access. Nor can it
+tell a person from a token that acts for that person: GitHub lets such a token
+approve and records the person. A token of a reviewer belongs to no agent and no
+job.
 
 **After a push** the old run still waits. Approved, it is refused by check 5,
 with a text that says to approve the new one; the new plan has a run of its own.
@@ -258,13 +262,47 @@ the environment, and a repeated run. One person is enough for all of it: with
 - A failed or blocked apply needs a new plan and a new approval.
 - CodeQL looks at workflows that check out a pull request on `workflow_run`. Its
   model takes an environment for a protection, with a commit ID as the ref
-  [19]; whether it reports the workflow is to be seen.
+  [19]. It reports nothing about the workflows of the trial. That says little:
+  it was as silent about a copy without the environment.
 
 **Issue 34** fits as a job after the apply, in the same run: it runs no code of
 the change, has the right to merge, and gives GitHub the approved commit as the
 `sha` that the head must have [21]. A merge with `GITHUB_TOKEN` starts no
 workflow on `push` [18], so the landing has to be in the same run as well, or
 the merge needs the token of a GitHub App.
+
+## What the trial showed
+
+On 27 December 2026, with one account that opened the pull requests, pushed, and
+reviewed, and with the action of v0.4.0:
+
+| Case | Run | What happened |
+|---|---|---|
+| approved, `self-approval` on | 52078939339, 52079172840 | the approved commit was applied with the digest that the comment named: COMMITTED |
+| the same, asked without `self-approval` | the same | refused: the approver started the plan or opened the pull request |
+| approved after another push | 52078930178 | refused at the first step: the commit is not the last one any more. No later step ran |
+| rejected | 52079049668 | no step of the apply ran. The job after it did, and `command: approval` refused there, too: one entry `rejected` |
+| skipped by an administrator ("Start all waiting jobs") | 52092399499 | refused at the first step, with and without `self-approval`: one entry, with the state `skipped`, the administrator as its user, and an empty comment |
+
+- The event of the plan listed the pull request with its commit. Asked later, the
+  API lists by branch as well: it gave the plan of an older pull request the
+  number of a newer one from the same branch. So the number alone proves nothing,
+  and check 5 compares the commit.
+- Actor and triggering actor were who pushed. An approval leaves one entry, with
+  the user, the type `User`, and the environment.
+- An administrator who skips the wait is recorded like somebody who approves, but
+  for the state. A check that asked only whether there is an entry, or who made
+  it, would have passed. That the state is compared with the one word `approved`
+  is what refused it. The check now has a message of its own for this.
+- "Allow administrators to bypass configured protection rules" was on: the call
+  of the API that made the environment left it so, and has no parameter for it.
+  Off, GitHub does not start the job at all. The check does not depend on it, and
+  a workflow without the check does.
+- For a session of an agent that worked with a token of the owner, the API said
+  that it could approve. It did not try.
+
+Not tried: a forged digest, a workflow of another branch that names the
+environment, a repeated run, and an approval by a second person.
 
 ## Not checked
 
@@ -274,11 +312,10 @@ the merge needs the token of a GitHub App.
   run", after a push with the token of a job. Expected: `github-actions[bot]`.
 - Whether a reviewer who only comments leaves an entry with the state `pending`.
   Such an entry refuses the run, also beside an approval.
-- What the list of approvals has after a bypass by an administrator, and in a
-  repeated run. The checks refuse without a record, and refuse a second attempt.
+- What the list of approvals has in a repeated run. The checks refuse without a record, and refuse a second attempt.
 - That GitHub names no pull request in `workflow_run` for a fork. docs/usage.md
   says so; no page that was read does.
-- What notice a reviewer gets, and how the page looks while a job waits.
+- What notice a reviewer gets.
 - The articles of GitHub Security Lab on such attacks, and the pages of AWS:
   neither could be opened.
 
