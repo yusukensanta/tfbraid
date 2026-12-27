@@ -1,0 +1,298 @@
+name: trial-merge
+
+# The second half of the trial of ADR 0010: it posts the plan, waits for the
+# reviewer of the environment approval-trial, applies, merges, and lands.
+# e2e/merge/README.md says what is tried and how. GitHub runs this file from
+# the default branch.
+#
+# The jobs merge and land are the example "Merge and land in the same run" of
+# docs/usage.md, and the others the example "Comment and apply". What differs:
+# - The base is one of two branches of the trial and never main. The first step
+#   takes it, and the method of merging, from lists that are written there.
+# - self-approval is "true": one person does the trial.
+# - There is no id-token and no credentials. The coordinator and the state are
+#   files that each job hands to the next. Only a trial that has nothing to
+#   lose may do that. So the job land has no environment, either.
+# - The job record is of the trial alone.
+on:
+  workflow_run:
+    workflows: [trial-merge-plan]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # to download the artifact of the other run
+      pull-requests: write
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+      base: ${{ steps.pr.outputs.base }}
+      commit: ${{ steps.comment.outputs.commit }}
+      digest: ${{ steps.comment.outputs.digest }}
+      approvable: ${{ steps.comment.outputs.approvable }}
+      merge-method: ${{ steps.comment.outputs.merge-method }}
+    steps:
+      # The pull request, only if its last commit is the one that was planned
+      # and its base is a branch of the trial. Names are compared and never
+      # passed on: what becomes an output is written here.
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if ! [[ $NUMBER =~ ^[0-9]+$ ]]; then
+            echo "the run names no pull request of this repository: nothing is posted"
+            exit 0
+          fi
+          now=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '"\(.head.sha) \(.draft) \(.base.ref) \(.head.ref)"')
+          read -r sha draft base ref <<<"$now"
+          if [ "$sha" != "$HEAD" ] || [ "$draft" != false ]; then
+            echo "pull request $NUMBER is a draft or has another last commit than the run: nothing is posted"
+            exit 0
+          fi
+          case $base in
+            trial-base) base=trial-base ;;
+            trial-base-rules) base=trial-base-rules ;;
+            *) echo "pull request $NUMBER is not for a branch of the trial: nothing is posted"; exit 0 ;;
+          esac
+          case $ref in
+            *-squash) method=squash ;;
+            *-rebase) method=rebase ;;
+            *) method=merge ;;
+          esac
+          {
+            echo "number=$NUMBER"
+            echo "base=$base"
+            echo "method=$method"
+          } >> "$GITHUB_OUTPUT"
+      # Into a new directory of the runner, never into a checkout.
+      - if: steps.pr.outputs.number != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfbraid-plan
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/tfbraid-plan
+      - id: comment
+        if: steps.pr.outputs.number != ''
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
+        with:
+          command: comment
+          about: plan
+          report-file: ${{ runner.temp }}/tfbraid-plan/tfbraid-plan-report.json
+          comment-file: ${{ runner.temp }}/tfbraid-plan/tfbraid-plan-comment.md
+          head: ${{ github.event.workflow_run.head_sha }}
+          pr: ${{ github.repository }}#${{ steps.pr.outputs.number }}
+          working-directory: e2e/merge
+          environment: approval-trial
+          merge-method: ${{ steps.pr.outputs.method }}
+          github-token: ${{ github.token }}
+
+  apply:
+    needs: comment
+    if: needs.comment.outputs.approvable == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One required reviewer, and main as the only branch that may deploy.
+    environment: approval-trial
+    permissions:
+      actions: read # for the approvals of this run, and the file of the plan job
+      contents: read
+      pull-requests: read
+    outputs:
+      reported: ${{ steps.apply.outputs.report != '' }}
+    env:
+      TFBRAID_ALLOW_LOCAL_COORDINATOR: "1"
+    steps:
+      # First, before anything of the pull request is here. If it refuses, no
+      # later step runs.
+      - id: approval
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
+        with:
+          command: approval
+          environment: approval-trial
+          head: ${{ needs.comment.outputs.commit }}
+          pr: ${{ github.repository }}#${{ needs.comment.outputs.number }}
+          base: ${{ needs.comment.outputs.base }}
+          self-approval: "true"
+          github-token: ${{ github.token }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, ref: "${{ steps.approval.outputs.commit }}" }
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: ~1.13.0 }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trial-log
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/trial-log
+      - run: tofu init -input=false
+        working-directory: e2e/merge
+      - id: apply
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
+        with:
+          command: apply
+          working-directory: e2e/merge
+          coordinator: sqlite:${{ runner.temp }}/trial-log/trial-log.db
+          base: origin/${{ needs.comment.outputs.base }}
+          pr: ${{ github.repository }}#${{ needs.comment.outputs.number }}
+          head: ${{ steps.approval.outputs.commit }}
+          digest: ${{ needs.comment.outputs.digest }}
+          actor: human:${{ steps.approval.outputs.approver }}
+          wait: 15m
+      - if: ${{ !cancelled() && steps.apply.outputs.report != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-apply
+          retention-days: 30
+          path: |
+            ${{ steps.apply.outputs.report }}
+            ${{ steps.apply.outputs.comment-file }}
+      # What the landing needs, which is another machine.
+      - run: cp e2e/merge/terraform.tfstate "$RUNNER_TEMP/trial-log/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial-applied
+          retention-days: 7
+          if-no-files-found: error
+          path: ${{ runner.temp }}/trial-log
+
+  applied:
+    needs: [comment, apply]
+    if: ${{ !cancelled() && needs.apply.outputs.reported == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    outputs:
+      committed: ${{ steps.applied.outputs.committed }}
+    steps:
+      # No checkout: this job runs nothing of the pull request.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tfbraid-apply
+          path: ${{ runner.temp }}/tfbraid-apply
+      - id: applied
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
+        with:
+          command: comment
+          about: apply
+          report-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-report.json
+          comment-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-comment.md
+          head: ${{ needs.comment.outputs.commit }}
+          pr: ${{ github.repository }}#${{ needs.comment.outputs.number }}
+          working-directory: e2e/merge
+          github-token: ${{ github.token }}
+
+  merge:
+    needs: [comment, applied]
+    # Only what the report of the apply says is applied, and only if the
+    # reviewers were told that the run merges.
+    if: needs.applied.outputs.committed == 'true' && needs.comment.outputs.merge-method != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # merge.sh takes up to ten
+    permissions:
+      contents: write # to merge
+      pull-requests: write # to say it on the pull request if it cannot
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+      merge-commit: ${{ steps.merge.outputs.merge-commit }}
+      refusal: ${{ steps.merge.outputs.refusal }}
+    steps:
+      # The only step. This job has the strongest token of the workflow: no
+      # checkout, no artifact, and nothing that is installed.
+      - id: merge
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
+        with:
+          command: merge
+          head: ${{ needs.comment.outputs.commit }}
+          pr: ${{ github.repository }}#${{ needs.comment.outputs.number }}
+          base: ${{ needs.comment.outputs.base }}
+          merge-method: ${{ needs.comment.outputs.merge-method }}
+          working-directory: e2e/merge
+          github-token: ${{ github.token }}
+
+  land:
+    needs: [comment, merge]
+    if: needs.merge.outputs.merged == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.land.outputs.result }}
+    env:
+      TFBRAID_ALLOW_LOCAL_COORDINATOR: "1"
+    steps:
+      # The base branch as it is now, and not the commit of the merge.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, ref: "${{ needs.comment.outputs.base }}" }
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: ~1.13.0 }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: trial-applied
+          path: ${{ runner.temp }}/trial-log
+      - run: cp "$RUNNER_TEMP/trial-log/terraform.tfstate" e2e/merge/
+      - run: tofu init -input=false
+        working-directory: e2e/merge
+      - id: land
+        uses: yusukensanta/tfbraid@e005e7bf35b4f4c342493d1819a8192fb9c8720f
+        with:
+          command: land
+          working-directory: e2e/merge
+          coordinator: sqlite:${{ runner.temp }}/trial-log/trial-log.db
+          pr: ${{ github.repository }}#${{ needs.comment.outputs.number }}
+
+  # What GitHub says about the pull request afterwards, for the record of the
+  # trial. It changes nothing.
+  record:
+    needs: [comment, apply, applied, merge, land]
+    if: ${{ always() && needs.comment.outputs.number != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      # With states and commits only. Titles, texts, and names of branches are
+      # left out.
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.comment.outputs.number }}
+          BASE: ${{ needs.comment.outputs.base }}
+          APPLY: ${{ needs.apply.result }}
+          COMMITTED: ${{ needs.applied.outputs.committed }}
+          METHOD: ${{ needs.comment.outputs.merge-method }}
+          MERGE: ${{ needs.merge.result }}
+          MERGED: ${{ needs.merge.outputs.merged }}
+          MERGE_COMMIT: ${{ needs.merge.outputs.merge-commit }}
+          REFUSAL: ${{ needs.merge.outputs.refusal }}
+          LAND: ${{ needs.land.result }}
+          LANDED: ${{ needs.land.outputs.result }}
+        run: |
+          {
+            echo "### What was made of it"
+            echo
+            echo "| Asked | Answer |"
+            echo "|---|---|"
+            echo "| attempt | $GITHUB_RUN_ATTEMPT |"
+            echo "| the job apply, and whether the change is applied | ${APPLY:-none}, ${COMMITTED:-none} |"
+            echo "| the job merge, with the method ${METHOD:-none} | ${MERGE:-none} |"
+            echo "| merged, as commit | ${MERGED:-none}, ${MERGE_COMMIT:-none} |"
+            echo "| refused with | ${REFUSAL:-none} |"
+            echo "| the job land, and its result from tfbraid | ${LAND:-none}, ${LANDED:-none} |"
+            echo
+            echo "### What GitHub says"
+            echo '```json'
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '{state, merged, mergeable_state, merge_commit_sha, head: .head.sha, merged_by: .merged_by.login, stack: (.stack != null)}' ||
+              echo '"the pull request could not be read"'
+            gh api "repos/$GITHUB_REPOSITORY/rules/branches/$BASE?per_page=100" --jq '[.[].type]' ||
+              echo '"the rules could not be read"'
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

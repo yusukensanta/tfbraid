@@ -252,8 +252,9 @@ the environment, and a repeated run. One person is enough for all of it: with
   it names commit and digest, only `created` starts it, the approvers are a
   list on the default branch, and the environment admits `main` alone. It would
   be a second source for the same `command: approval`. It puts the decision who
-  may approve into a script of ours, so it follows as an issue of its own. Until
-  then such a repository starts its applies by hand, and the refusal says so.
+  may approve into a script of ours, so it is a record of its own,
+  [ADR 0011](0011-approval-by-comment.md). Without either, such a repository starts
+  its applies by hand, and the refusal names both ways.
 - `command: approval` does not serve the workflow that a person starts by hand.
   Check 1 would have to admit an event on which nothing says which plan the run
   answers, so who started that plan could not be compared.

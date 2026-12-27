@@ -8,14 +8,19 @@ branding:
 inputs:
   command:
     description: >-
-      plan, apply, land, status, reconcile, export, comment, or approval. export writes the block rate, the
+      plan, apply, land, status, reconcile, export, comment, approval, or merge. export writes the block rate, the
       conflict rate, and the drift repair rate of the last 28 days to the output report and the
       step summary. comment posts the report of a plan, an apply, or a land that another job
       made, for a job that runs no code of the pull request: it takes report-file, comment-file,
       about, head, pr, and github-token, and installs nothing. approval refuses a run that nobody
       approved: it is the first step of a job that applies after the reviewers of an environment
       said yes, takes environment, head, pr, base, self-approval, and github-token, and installs
-      nothing either.
+      nothing either. In a run on issue_comment it refuses unless the comment approves a plan, by
+      somebody on the list .tfbraid/approvers.json of the default branch, and takes base,
+      plan-workflow, self-approval, and github-token.
+      merge merges the pull request whose change was applied, in a job of its
+      own that runs no code of it: it takes head, pr, base, merge-method, and github-token, and
+      installs nothing.
     required: true
   working-directory:
     description: Root module directory. It must be initialized (terraform init) before this action runs.
@@ -33,7 +38,7 @@ inputs:
       compared, which defaults to HEAD. For land, the commit to record as the one of the base
       branch that has the change, which defaults to HEAD: set it where the checkout of the job
       is not the base branch. For approval it is required: the bare name of the branch that
-      pull requests are applied for, such as main.
+      pull requests are applied for, such as main; for merge as well.
     default: ""
   head:
     description: >-
@@ -42,10 +47,13 @@ inputs:
       40 or 64 digits of its ID. The comment of the plan shows it beside the digest, and plan
       gives it as the output commit. For comment it is required: the commit that the workflow
       knows from its event or its input, never from the report, which must name the same. For
-      approval it is required as well: the commit that was planned.
+      approval it is required as well: the commit that was planned. For approval by a comment, the
+      comment names the commit: leave it out, or give what an earlier job of the run found,
+      together with digest and actor (human: and its approver), and it has to be the same.
+      For merge it is required, too: the commit that was applied, and no other is merged.
     default: ""
   pr:
-    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event, but for approval, which needs it.
+    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event, but for approval and merge, which need it. An approval by a comment takes none.
     default: ""
   digest:
     description: >-
@@ -93,6 +101,39 @@ inputs:
       does not track, such as terraform.tfvars: one path on each line, relative to
       working-directory. They add to "inputs" in .tfbraid/config.yaml of the base branch.
     default: ""
+  isolate:
+    description: >-
+      For plan, "true" runs the engine, and the code of the change that it starts, apart from the
+      processes, files, and variables of the job. Linux only. Where the machine does not allow
+      it, the step fails and nothing is planned. On Ubuntu 24.04 a step of the workflow has to
+      allow it first (docs/usage.md, "Running the engine apart"): the action changes no setting
+      of the machine. With another command it is refused.
+    default: "false"
+  isolate-env:
+    description: >-
+      For plan with isolate, names of variables that the engine is given as well, one on each
+      line. Names only, never a value: the code of the change can read these variables.
+    default: ""
+  isolate-file:
+    description: >-
+      For plan with isolate, files and directories outside of the root module that the engine can
+      read as well: one absolute path on each line. The code of the change can read them, too.
+    default: ""
+  isolate-credentials:
+    description: >-
+      For plan with isolate, "true" gives the engine credentials of AWS of its own, and none of
+      the job. They come from the variables TFBRAID_ISOLATED_AWS_ACCESS_KEY_ID,
+      TFBRAID_ISOLATED_AWS_SECRET_ACCESS_KEY, and TFBRAID_ISOLATED_AWS_SESSION_TOKEN in env of
+      the step, never from an input.
+    default: "false"
+  accept-loss:
+    description: >-
+      For plan and apply, addresses of resources that were not found and whose objects may be
+      where the provider looked before (STATE_DRIFT), one on each line: go on all the same. It is
+      the word of a person who has looked, about one change: leave it out of a workflow that runs
+      by itself, and never fill it from a report or a comment. An apply needs the same addresses
+      as the plan whose digest was approved.
+    default: ""
   comment:
     description: >-
       For plan, apply, and land with a github-token: "true" writes the report as a comment on
@@ -115,7 +156,9 @@ inputs:
       the pull request that runs in such a job can read whatever the job holds, this token
       included, so it is for repositories where only trusted people can open pull requests.
       Required for command comment, and for command approval, which only reads with it
-      (actions: read, pull-requests: read).
+      (actions: read, pull-requests: read). Required for command merge (contents: write, and
+      pull-requests: write for the comment on a refusal): the token of the job, or of an app
+      that may bypass no rule, never that of an administrator.
     default: ""
   comment-author:
     description: >-
@@ -152,6 +195,24 @@ inputs:
       For approval, "true" also takes the approval of who started the plan or opened the pull
       request, for a repository where one person works alone. By default it is refused.
     default: "false"
+  merge-method:
+    description: >-
+      merge, squash, or rebase. For comment about a plan with environment, it says that the run
+      also merges the pull request with this method after the apply, and lands: the first
+      paragraph then says so, and the output merge-method is what to give to merge. For merge it
+      is required: that output, so that the run does what the comment said.
+    default: ""
+  plan-workflow:
+    description: >-
+      For approval by a comment, and only there, the file name of the workflow that plans, such
+      as tfbraid-plan.yml. Its runs for the commit say who started a plan of it, and the last one
+      has the plan, in the artifact tfbraid-plan.
+    default: ""
+  approval-comment:
+    description: >-
+      For comment about a plan, "true" says that a comment approves it: the first paragraph then
+      ends with the line to copy. Not together with environment or merge-method.
+    default: "false"
 
 outputs:
   result:
@@ -161,8 +222,10 @@ outputs:
     description: Exit code of tfbraid. 0 ok, 1 error, 3 blocked, 4 needs attention, 5 unsupported.
     value: ${{ steps.run.outputs.exit-code || steps.comment.outputs.exit-code }}
   digest:
-    description: The plan digest, to be approved and passed to apply, or to reconcile with apply-base
-    value: ${{ steps.run.outputs.digest || steps.comment.outputs.digest }}
+    description: >-
+      The plan digest, to be approved and passed to apply, or to reconcile with apply-base. For
+      approval by a comment, the digest that was approved.
+    value: ${{ steps.run.outputs.digest || steps.comment.outputs.digest || steps.approval.outputs.digest }}
   commit:
     description: >-
       For plan and apply, the commit of the change that was planned, by its full ID. An approval
@@ -177,10 +240,34 @@ outputs:
     value: ${{ steps.run.outputs.report || steps.comment.outputs.report }}
   approvable:
     description: >-
-      For comment about a plan with environment, "true" if the plan can be approved: the report
+      For comment about a plan with environment or approval-comment, "true" if the plan can be approved: the report
       names the commit of the workflow, has a digest, and its result is ok or blocked. The job
       that applies runs only then.
     value: ${{ steps.comment.outputs.approvable }}
+  committed:
+    description: >-
+      For comment about an apply, "true" if the report says that the change of this commit and
+      this pull request is applied: its result is ok, and its transaction is COMMITTED. The job
+      that merges runs only then.
+    value: ${{ steps.comment.outputs.committed }}
+  merge-method:
+    description: >-
+      For comment about a plan, the method of merging that the first paragraph names, for the job
+      that merges. Empty where the comment does not say that the run merges.
+    value: ${{ steps.comment.outputs.merge-method }}
+  merged:
+    description: >-
+      For merge, "true" if the pull request is merged at the commit that was applied, by this
+      run or by someone else. "false" after a refusal, and the step has failed then.
+    value: ${{ steps.merge.outputs.merged }}
+  merge-commit:
+    description: For merge, the commit of the base branch that GitHub names for the merge
+    value: ${{ steps.merge.outputs.merge-commit }}
+  refusal:
+    description: >-
+      For merge, why it was refused, in one word: closed, moved, base, fork, draft, stack, queue,
+      behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, merged-moved, or merged-base
+    value: ${{ steps.merge.outputs.refusal }}
   approver:
     description: For approval, the login of who approved. Empty if nobody did, and the step has failed then.
     value: ${{ steps.approval.outputs.approver }}
@@ -191,19 +278,31 @@ outputs:
 runs:
   using: composite
   steps:
+    # Before everything else, for every command: an input that the command does
+    # not take ends the run here.
+    - id: inputs
+      shell: bash
+      env:
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_ISOLATE: ${{ inputs.isolate }}
+        INPUT_ISOLATE_ENV: ${{ inputs.isolate-env }}
+        INPUT_ISOLATE_FILE: ${{ inputs.isolate-file }}
+        INPUT_ISOLATE_CREDENTIALS: ${{ inputs.isolate-credentials }}
+        INPUT_ACCEPT_LOSS: ${{ inputs.accept-loss }}
+      run: '"$GITHUB_ACTION_PATH/action/inputs.sh"'
     # What is trusted is the commit that the workflow pins. If it is the commit of
     # a release, action/install.sh downloads the binary and proves that it was
     # built from that commit; otherwise it is built here. A second use in the
     # same job finds it in place.
     - id: binary
-      if: inputs.command != 'comment' && inputs.command != 'approval'
+      if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge'
       shell: bash
       run: |
         dir="$RUNNER_TEMP/tfbraid-bin"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
         if [ -x "$dir/tfbraid" ]; then echo "built=true" >> "$GITHUB_OUTPUT"; fi
     - id: release
-      if: inputs.command != 'comment' && inputs.command != 'approval' && steps.binary.outputs.built != 'true'
+      if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge' && steps.binary.outputs.built != 'true'
       shell: bash
       env:
         BIN_DIR: ${{ steps.binary.outputs.dir }}
@@ -215,7 +314,7 @@ runs:
         GH_TOKEN: ${{ inputs.github-token || github.token }}
       run: '"$GITHUB_ACTION_PATH/action/install.sh"'
     # Only for a build: it replaces the Go version of the job.
-    - if: inputs.command != 'comment' && inputs.command != 'approval' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
+    - if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ github.action_path }}/go.mod
@@ -223,7 +322,7 @@ runs:
         # setup-go does not look. Executables are not cached either: a cache
         # that someone else can fill is a way into a job with cloud credentials.
         cache: false
-    - if: inputs.command != 'comment' && inputs.command != 'approval' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
+    - if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge' && steps.binary.outputs.built != 'true' && steps.release.outputs.installed != 'true'
       shell: bash
       env:
         CGO_ENABLED: "0"
@@ -235,7 +334,7 @@ runs:
     # Inputs reach the script through the environment only: text placed into a
     # script by ${{ }} would be run as code.
     - id: run
-      if: inputs.command != 'comment' && inputs.command != 'approval'
+      if: inputs.command != 'comment' && inputs.command != 'approval' && inputs.command != 'merge'
       shell: bash
       env:
         TFBRAID_BIN: ${{ steps.binary.outputs.dir }}/tfbraid
@@ -255,6 +354,11 @@ runs:
         INPUT_UNMERGED: ${{ inputs.unmerged }}
         INPUT_ENGINE: ${{ inputs.engine }}
         INPUT_INPUTS: ${{ inputs.inputs }}
+        INPUT_ISOLATE: ${{ inputs.isolate }}
+        INPUT_ISOLATE_ENV: ${{ inputs.isolate-env }}
+        INPUT_ISOLATE_FILE: ${{ inputs.isolate-file }}
+        INPUT_ISOLATE_CREDENTIALS: ${{ inputs.isolate-credentials }}
+        INPUT_ACCEPT_LOSS: ${{ inputs.accept-loss }}
         INPUT_COMMENT: ${{ inputs.comment }}
         INPUT_FAIL_ON_BLOCKED: ${{ inputs.fail-on-blocked }}
         # By default there is no token here at all. One that the user gives
@@ -284,9 +388,12 @@ runs:
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
         INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_MERGE_METHOD: ${{ inputs.merge-method }}
+        INPUT_APPROVAL_COMMENT: ${{ inputs.approval-comment }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
-    # Whether a person approved this run, asked before anything of the pull
+    # Whether a person approved this run, or the comment that started it
+    # approves a plan, asked before anything of the pull
     # request is checked out. If it fails, the next steps do not run.
     - id: approval
       if: inputs.command == 'approval'
@@ -297,5 +404,22 @@ runs:
         INPUT_PR: ${{ inputs.pr }}
         INPUT_BASE: ${{ inputs.base }}
         INPUT_SELF_APPROVAL: ${{ inputs.self-approval }}
+        INPUT_DIGEST: ${{ inputs.digest }}
+        INPUT_ACTOR: ${{ inputs.actor }}
+        INPUT_PLAN_WORKFLOW: ${{ inputs.plan-workflow }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: '"$GITHUB_ACTION_PATH/action/approval.sh"'
+    # The merge of what was applied, by a job that runs no code of the pull
+    # request. Nothing is installed for it, either.
+    - id: merge
+      if: inputs.command == 'merge'
+      shell: bash
+      env:
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_PR: ${{ inputs.pr }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_MERGE_METHOD: ${{ inputs.merge-method }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+      run: '"$GITHUB_ACTION_PATH/action/merge.sh"'

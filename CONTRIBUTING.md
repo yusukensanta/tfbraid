@@ -94,7 +94,13 @@ does.
 An approval on GitHub is tried by the workflows `trial-approval-plan` and
 `trial-approval`, which run for a pull request that changes `e2e/approval` and
 then wait for the reviewer; [e2e/approval/](e2e/approval/README.md) has the
-cases. They reach no cloud.
+cases. They reach no cloud. An approval by a comment has a trial of its own,
+`trial-approval-comment`, in
+[e2e/approval-comment/](e2e/approval-comment/README.md).
+
+A merge after the apply is tried by `trial-merge-plan` and `trial-merge` in the
+same way, for pull requests to the branches of the trial and never to `main`;
+[e2e/merge/](e2e/merge/README.md) has the cases.
 
 [docs/validation/](docs/validation/) records what was checked and what was not.
 
@@ -117,7 +123,7 @@ is merged. The workflows are kept small so that merging stays fast:
 | `s3` | the S3 coordinator against RustFS |
 | `e2e` | `e2e/aws.sh` against moto, with `E2E_FULL=1` |
 | `predicted` | `e2e/predicted` against moto, with OpenTofu 1.13: the calls of the AWS provider against the built-in policy |
-| `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS |
+| `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS; a plan with `isolate` on Linux, where a program of the change looks for a variable of the job, and its refusal on macOS |
 | `action-release` | the GitHub Action pinned to the latest release, on Linux and macOS; change the commit after a release |
 | `docker` | the image builds and starts |
 

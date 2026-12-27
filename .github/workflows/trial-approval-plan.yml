@@ -12,6 +12,7 @@ name: trial-approval-plan
 #   taken from a job that ran the code of a change.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [e2e/approval/**]
 
 permissions: {}

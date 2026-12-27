@@ -1,0 +1,1011 @@
+//go:build !windows
+
+package action
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// The command merge, with a stand-in for gh: the job after an apply, which
+// merges the commit that was applied, or says why it did not.
+
+const (
+	// gh answers from the files of the test: the pull request and the result of
+	// the merge from the one of the call, or the last one that is there. It
+	// prints on both streams where it fails, as the real one does. sleep only
+	// notes that it was called.
+	fakeMergeGh = `#!/usr/bin/env bash
+echo "gh token=${GH_TOKEN:-} $*" >>"$FAKE/gh"
+# answer NAME: the file for this call of NAME, and its exit code.
+answer() {
+  local n
+  n=$(($(cat "$FAKE/$1.count" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"$FAKE/$1.count"
+  while [ "$n" -gt 1 ] && [ ! -e "$FAKE/$1-$n.json" ]; do n=$((n - 1)); done
+  if [ -e "$FAKE/$1-$n.hangs" ]; then exec "$REAL_SLEEP" 60; fi
+  cat "$FAKE/$1-$n.json"
+  if [ -e "$FAKE/$1-$n.fails" ]; then echo "::warning::forged" >&2; exit 1; fi
+  exit 0
+}
+case "$*" in
+  *"-X PUT repos/o/r/pulls/7/merge-async"*) cat >>"$FAKE/request"; echo >>"$FAKE/request"; answer put ;;
+  *"repos/o/r/pulls/7/merge-async/"*) answer result ;;
+  *"repos/o/r/pulls/7") answer pull ;;
+  *"repos/o/r/rules/branches/"*) answer rules ;;
+  *"body=@-"*) cat >"$FAKE/body"; [ ! -e "$FAKE/comment-fails" ] ;;
+  *"repos/o/r/issues/7/comments?per_page=100"*) cat "$FAKE/comments.json" 2>/dev/null || echo "[]" ;;
+  *) echo "unexpected call" >&2; exit 1 ;;
+esac
+`
+	mergeCommit = "fedcba9876543210fedcba9876543210fedcba98"
+	mergeUUID   = "630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42"
+)
+
+type merge struct{ *action }
+
+// hanging is an answer that never comes.
+type hanging struct{}
+
+// The first sentences of a refusal, which say how things stand.
+const (
+	stillApplied    = "the change of commit `" + approvedCommit + "` is applied, and this pull request is not merged yet"
+	notMerged       = "this pull request is not merged"
+	isReserved      = "Its transaction is COMMITTED and keeps its reservation: other changes that touch the same resources wait for it."
+	wasApplied      = "The change of commit `" + approvedCommit + "` was applied by the first attempt of this run. Whether it still is, this job cannot tell: `tfbraid status` lists its transaction if it is."
+	mergedOther     = "this pull request is merged, but not at the commit that was applied"
+	mergedElsewhere = "this pull request is merged, but not into the branch for which it was applied"
+	saidMerged      = "GitHub reported that it merged this pull request, and the pull request itself does not show it yet"
+	// What a comment says after a merge.
+	isMerged  = "**tfbraid: this pull request is merged at the applied commit `" + approvedCommit + "`,** as commit `" + mergeCommit + "`."
+	mergeMark = "<!-- tfbraid:merge:cdb4ee2aea69 -->\n"
+)
+
+// openPull is the pull request as GitHub describes it, with a change.
+func openPull(change func(object)) object {
+	p := object{
+		"number": 7, "state": "open", "merged": false, "draft": false, "mergeable_state": "clean", "title": "forged",
+		"merge_commit_sha": strings.Repeat("a", 40), // of the test merge, before the merge
+		"head":             object{"sha": approvedCommit, "ref": "forged", "repo": object{"id": 99}},
+		"base":             object{"ref": "main", "repo": object{"id": 99}},
+	}
+	if change != nil {
+		change(p)
+	}
+	return p
+}
+
+func mergedPull(change func(object)) object {
+	return openPull(func(p object) {
+		p["state"], p["merged"], p["merge_commit_sha"], p["mergeable_state"] = "closed", true, mergeCommit, "unknown"
+		if change != nil {
+			change(p)
+		}
+	})
+}
+
+func result(status string) object {
+	d := object{"message": "forged"}
+	switch status {
+	case "pending": // as GitHub describes the request of newMerge
+		d["uuid"], d["merge_method"], d["merge_action"], d["expected_head_sha"] = mergeUUID, "squash", "direct_merge", approvedCommit
+	case "merged":
+		d["sha"] = mergeCommit
+	}
+	return object{"status": status, "details": d}
+}
+
+// with is the answer with another detail, or without it.
+func with(answer object, key string, value any) object {
+	if value == nil {
+		delete(at(answer, "details"), key)
+	} else {
+		at(answer, "details")[key] = value
+	}
+	return answer
+}
+
+// newMerge is a use of the command that merges: GitHub takes the request, is
+// not done at the first question, and then has merged.
+func newMerge(t *testing.T) *merge {
+	t.Helper()
+	a := newAction(t, "plan")
+	a.script = "merge.sh"
+	for name, script := range map[string]string{"gh": fakeMergeGh, "sleep": "#!/usr/bin/env bash\necho \"$*\" >>\"$FAKE/slept\"\n"} {
+		if err := os.WriteFile(filepath.Join(a.fake, "bin", name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.env = map[string]string{
+		"PATH": a.env["PATH"], "FAKE": a.fake, "HOME": a.fake, "RUNNER_TEMP": a.fake,
+		"GITHUB_OUTPUT": a.env["GITHUB_OUTPUT"], "GITHUB_STEP_SUMMARY": a.env["GITHUB_STEP_SUMMARY"],
+		"GITHUB_REPOSITORY": "o/r", "GITHUB_REPOSITORY_ID": "99", "GITHUB_RUN_ATTEMPT": "1",
+		"INPUT_HEAD": approvedCommit, "INPUT_PR": "o/r#7", "INPUT_BASE": "main", "INPUT_MERGE_METHOD": "squash",
+		"INPUT_WORKING_DIRECTORY": ".", "INPUT_GITHUB_TOKEN": actionToken, "INPUT_COMMENT_AUTHOR": "",
+	}
+	if sleep, err := exec.LookPath("sleep"); err == nil {
+		a.env["REAL_SLEEP"] = sleep
+	}
+	m := &merge{a}
+	m.answers("pull", openPull(nil), mergedPull(nil))
+	m.answers("rules", []any{object{"type": "pull_request"}, object{"type": "required_status_checks"}})
+	m.answers("put", result("pending"))
+	m.answers("result", result("pending"), result("merged"))
+	return m
+}
+
+// failing is an answer with which gh fails.
+type failing struct{ body any }
+
+// answers sets what GitHub says to the first call and those after it.
+func (m *merge) answers(name string, list ...any) {
+	m.t.Helper()
+	old, _ := filepath.Glob(filepath.Join(m.fake, name+"-*"))
+	for _, f := range old {
+		os.Remove(f)
+	}
+	for i, answer := range list {
+		at := filepath.Join(m.fake, fmt.Sprintf("%s-%d", name, i+1))
+		if _, ok := answer.(hanging); ok {
+			answer = ""
+			if err := os.WriteFile(at+".hangs", nil, 0o600); err != nil {
+				m.t.Fatal(err)
+			}
+		}
+		if f, ok := answer.(failing); ok {
+			answer = f.body
+			if err := os.WriteFile(at+".fails", nil, 0o600); err != nil {
+				m.t.Fatal(err)
+			}
+		}
+		text, ok := answer.(string)
+		if !ok {
+			raw, err := json.Marshal(answer)
+			if err != nil {
+				m.t.Fatal(err)
+			}
+			text = string(raw)
+		}
+		if err := os.WriteFile(at+".json", []byte(text), 0o600); err != nil {
+			m.t.Fatal(err)
+		}
+	}
+}
+
+func (m *merge) mustMerge() {
+	m.t.Helper()
+	out, code := m.run()
+	if code != 0 || out != "tfbraid: pull request 7 is merged at the applied commit "+approvedCommit+", as commit "+mergeCommit+"\n" {
+		m.t.Errorf("exit %d\n%s", code, out)
+	}
+	if output := m.read("output"); output != "merged=true\nmerge-commit="+mergeCommit+"\n" {
+		m.t.Errorf("outputs: %q", output)
+	}
+	if m.read("body") != "" {
+		m.t.Errorf("a comment beside a merge:\n%s", m.read("body"))
+	}
+}
+
+// mustRefuse checks all that a refusal leaves: the error, the two outputs, and
+// the comment, which says first that the change is applied and still reserved.
+func (m *merge) mustRefuse(word string) {
+	m.t.Helper()
+	lead, holds := stillApplied, isReserved
+	switch {
+	case word == "merged-moved":
+		lead = mergedOther
+	case word == "merged-base":
+		lead = mergedElsewhere
+	case m.env["GITHUB_RUN_ATTEMPT"] != "1":
+		lead = notMerged
+	}
+	if m.env["GITHUB_RUN_ATTEMPT"] != "1" {
+		holds = wasApplied
+	}
+	m.refuses(word, lead, holds)
+}
+
+func (m *merge) refuses(word, lead, holds string) {
+	m.t.Helper()
+	out, code := m.run()
+	if code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::"+lead+" ("+word+"): ") || !strings.Contains(out, holds) || strings.Count(out, "\n") != 1 {
+		m.t.Errorf("exit %d, want the refusal %s:\n%s", code, word, out)
+	}
+	if output := m.read("output"); output != "merged=false\nrefusal="+word+"\n" {
+		m.t.Errorf("outputs: %q", output)
+	}
+	body := m.read("body")
+	if !strings.HasPrefix(body, mergeMark+"**tfbraid: "+lead+".** "+holds+"\n\nWhy (`"+word+"`): ") || !strings.Contains(body, "\n\nWhat to do: ") {
+		m.t.Errorf("the comment:\n%s", body)
+	}
+	if _, rest, _ := strings.Cut(body, "\n"); m.read("summary") != rest {
+		m.t.Errorf("the summary:\n%s", m.read("summary"))
+	}
+	if strings.Contains(out+body, "forged") {
+		m.t.Errorf("text of GitHub's answer:\n%s\n%s", out, body)
+	}
+}
+
+func (m *merge) requests() int { return strings.Count(m.read("gh"), " -X PUT ") }
+
+// The request names the commit, does not use a queue, and passes no rule; and
+// the pull request is asked afterwards, because it alone says what happened.
+func TestMergeOfTheAppliedCommit(t *testing.T) {
+	for _, method := range []string{"merge", "squash", "rebase"} {
+		m := newMerge(t)
+		m.env["INPUT_MERGE_METHOD"] = method
+		m.answers("put", with(result("pending"), "merge_method", method))
+		m.mustMerge()
+		var got map[string]any
+		if err := json.Unmarshal([]byte(m.read("request")), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 4 || got["sha"] != approvedCommit || got["merge_method"] != method || got["merge_action"] != "direct_merge" || got["bypass_rules"] != false {
+			t.Errorf("the request: %v", got)
+		}
+		gh := "gh token=" + actionToken + " api "
+		want := gh + "repos/o/r/pulls/7\n" + gh + "repos/o/r/rules/branches/main?per_page=100\n" + gh + "-X PUT repos/o/r/pulls/7/merge-async --input -\n" +
+			strings.Repeat(gh+"repos/o/r/pulls/7/merge-async/"+mergeUUID+"\n", 2) + gh + "repos/o/r/pulls/7\n" +
+			gh + "repos/o/r/issues/7/comments?per_page=100 --paginate\n" // to replace one, and there is none
+		if calls := m.read("gh"); calls != want {
+			t.Errorf("calls:\n%s\nwant:\n%s", calls, want)
+		}
+	}
+	for name, change := range map[string]func(*merge){
+		"at once":                  func(m *merge) { m.answers("put", result("merged")) },
+		"a request that was there": func(m *merge) { m.answers("put", failing{result("pending")}) },
+		"a question that fails":    func(m *merge) { m.answers("result", failing{"x"}, result("merged")) },
+		"GitHub needs a moment":    func(m *merge) { m.answers("pull", openPull(nil), openPull(nil), failing{""}, mergedPull(nil)) },
+		"an answer that is lost":   func(m *merge) { m.answers("put", failing{""}) },
+		"an error of the server":   func(m *merge) { m.answers("put", failing{object{"message": "forged", "status": "502"}}) },
+		"an error of the server, and a moment": func(m *merge) {
+			m.answers("put", failing{object{"message": "forged", "status": "502"}})
+			m.answers("pull", openPull(nil), openPull(nil), mergedPull(nil))
+		},
+		"an ID that is a path":           func(m *merge) { m.answers("put", object{"status": "pending", "details": object{"uuid": "../../8"}}) },
+		"somebody else, after a refusal": func(m *merge) { m.answers("result", result("failed")) },
+		"no rules":                       func(m *merge) { m.answers("rules", []any{}) },
+		"no word about a stack":          func(m *merge) { m.answers("pull", openPull(func(p object) { p["stack"] = nil }), mergedPull(nil)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMerge(t)
+			change(m)
+			m.mustMerge()
+			if m.requests() != 1 || strings.Contains(m.read("gh"), "/8") {
+				t.Errorf("calls:\n%s", m.read("gh"))
+			}
+		})
+	}
+	// The name of a branch can have a slash, which is no part of the path.
+	m := newMerge(t)
+	m.env["INPUT_BASE"] = "release/1 x"
+	of := func(p object) { at(p, "base")["ref"] = "release/1 x" }
+	m.answers("pull", openPull(of), mergedPull(of))
+	m.mustMerge()
+	if !strings.Contains(m.read("gh"), "rules/branches/release%2F1%20x?per_page=100\n") {
+		t.Errorf("calls:\n%s", m.read("gh"))
+	}
+}
+
+// Merged already: by a person who was faster, or by an earlier attempt that
+// was killed before it could say so. Nothing is requested, in any attempt.
+func TestMergeFindsAMergeThatIsThere(t *testing.T) {
+	for _, attempt := range []string{"1", "2"} {
+		m := newMerge(t)
+		m.env["GITHUB_RUN_ATTEMPT"] = attempt
+		m.answers("pull", mergedPull(nil))
+		m.mustMerge()
+		if m.requests() != 0 {
+			t.Errorf("attempt %s asked for a merge", attempt)
+		}
+	}
+	for word, change := range map[string]func(object){
+		"merged-moved": func(p object) { at(p, "head")["sha"] = strings.Repeat("e", 40) },
+		"merged-base":  func(p object) { at(p, "base")["ref"] = "release" },
+		"unreadable":   func(p object) { p["merge_commit_sha"] = nil },
+	} {
+		m := newMerge(t)
+		m.answers("pull", mergedPull(change))
+		m.mustRefuse(word)
+	}
+}
+
+// Killed before the merge, or the run is started again weeks later: the word
+// that the change is applied is of the first attempt, and the transaction can
+// have been rolled back since.
+func TestMergeOfASecondAttempt(t *testing.T) {
+	m := newMerge(t)
+	m.env["GITHUB_RUN_ATTEMPT"] = "2"
+	m.answers("pull", openPull(nil))
+	m.mustRefuse("again")
+	if m.requests() != 0 {
+		t.Error("a second attempt asked for a merge")
+	}
+}
+
+// What is seen before the request refuses, and nothing is requested.
+func TestMergeRefusesBeforeItAsks(t *testing.T) {
+	pull := func(change func(object)) func(*merge) {
+		return func(m *merge) { m.answers("pull", openPull(change)) }
+	}
+	rules := func(list any) func(*merge) { return func(m *merge) { m.answers("rules", list) } }
+	many := func(n int) (list []any) {
+		for range n {
+			list = append(list, object{"type": "deletion"})
+		}
+		return list
+	}
+	for name, c := range map[string]struct {
+		word   string
+		change func(*merge)
+	}{
+		"closed":                        {"closed", pull(func(p object) { p["state"] = "closed" })},
+		"another commit":                {"moved", pull(func(p object) { at(p, "head")["sha"] = strings.Repeat("e", 40) })},
+		"another branch":                {"base", pull(func(p object) { at(p, "base")["ref"] = "Main" })},
+		"another base repository":       {"base", pull(func(p object) { at(p, "base", "repo")["id"] = 98 })},
+		"a fork":                        {"fork", pull(func(p object) { at(p, "head", "repo")["id"] = 98 })},
+		"a fork that is gone":           {"fork", pull(func(p object) { at(p, "head")["repo"] = nil })},
+		"an ID that is text":            {"fork", pull(func(p object) { at(p, "head", "repo")["id"] = "99" })},
+		"a draft":                       {"draft", pull(func(p object) { p["draft"] = true })},
+		"a stack":                       {"stack", pull(func(p object) { p["stack"] = object{"position": 1, "size": 2} })},
+		"a stack in another form":       {"stack", pull(func(p object) { p["stack"] = false })},
+		"another number":                {"unreadable", pull(func(p object) { p["number"] = 8 })},
+		"no word whether it is merged":  {"unreadable", pull(func(p object) { delete(p, "merged") })},
+		"no word whether it is a draft": {"unreadable", pull(func(p object) { delete(p, "draft") })},
+		"no answer":                     {"unreadable", func(m *merge) { m.answers("pull", failing{openPull(nil)}) }},
+		"two answers":                   {"unreadable", func(m *merge) { m.answers("pull", `{"number": 7}{"number": 7}`) }},
+		"a merge queue":                 {"queue", rules([]any{object{"type": "deletion"}, object{"type": "merge_queue", "parameters": object{}}})},
+		"rules that cannot be read":     {"unreadable", func(m *merge) { m.answers("rules", failing{[]any{}}) }},
+		"rules that are no list":        {"unreadable", rules(object{"message": "forged"})},
+		"a rule without a type":         {"unreadable", rules([]any{object{"parameters": object{}}})},
+		"rules that fill the page":      {"unreadable", rules(many(100))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMerge(t)
+			c.change(m)
+			m.mustRefuse(c.word)
+			if m.requests() != 0 {
+				t.Errorf("a merge was asked for:\n%s", m.read("gh"))
+			}
+		})
+	}
+	m := newMerge(t)
+	m.answers("rules", many(99))
+	m.mustMerge()
+}
+
+// What GitHub refuses, or does not say, after the request. It is asked for
+// once, whatever the answer.
+func TestMergeThatGitHubRefuses(t *testing.T) {
+	failed := func(state any) func(*merge) {
+		return func(m *merge) {
+			m.answers("result", result("failed"))
+			m.answers("pull", openPull(nil), openPull(func(p object) { p["mergeable_state"] = state }))
+		}
+	}
+	after := func(change func(object)) func(*merge) {
+		return func(m *merge) {
+			m.answers("result", result("failed"))
+			m.answers("pull", openPull(nil), openPull(change))
+		}
+	}
+	open := func(m *merge) { m.answers("pull", openPull(nil)) }
+	for name, c := range map[string]struct {
+		word   string
+		change func(*merge)
+	}{
+		"a rule":                    {"rules", failed("blocked")},
+		"a state that is not known": {"rules", failed("forged_state")},
+		"no state":                  {"rules", failed(nil)},
+		"a state that is a line":    {"rules", failed("dirty\nforged")},
+		"behind":                    {"behind", failed("behind")},
+		"a conflict":                {"conflict", failed("dirty")},
+		"a push in between":         {"moved", after(func(p object) { at(p, "head")["sha"] = strings.Repeat("e", 40) })},
+		"closed in between":         {"closed", after(func(p object) { p["state"] = "closed" })},
+		"merged into another branch": {"merged-base", func(m *merge) {
+			m.answers("pull", openPull(nil), mergedPull(func(p object) { at(p, "base")["ref"] = "release" }))
+		}},
+		"merged with another commit": {"merged-moved", func(m *merge) {
+			m.answers("pull", openPull(nil), mergedPull(func(p object) { at(p, "head")["sha"] = strings.Repeat("e", 40) }))
+		}},
+		"a queue that the rules do not say": {"queue", func(m *merge) { open(m); m.answers("result", result("enqueued")) }},
+		"no such call": {"unavailable", func(m *merge) {
+			open(m)
+			m.answers("put", failing{object{"message": "Not Found", "status": "404"}})
+		}},
+		"no right to merge": {"unavailable", func(m *merge) {
+			open(m)
+			m.answers("put", failing{object{"message": "forged", "status": "403"}})
+		}},
+		"no token": {"unavailable", func(m *merge) {
+			open(m)
+			m.answers("put", failing{object{"message": "forged", "status": "401"}})
+		}},
+		"a method that is not allowed": {"declined", func(m *merge) {
+			open(m)
+			m.answers("put", failing{object{"message": "forged", "status": "422"}})
+		}},
+		"too many requests": {"declined", func(m *merge) {
+			open(m)
+			m.answers("put", failing{object{"message": "forged", "status": "429"}})
+		}},
+		"declined for a conflict": {"conflict", func(m *merge) {
+			m.answers("pull", openPull(func(p object) { p["mergeable_state"] = "dirty" }))
+			m.answers("put", failing{object{"message": "forged", "status": "405"}})
+		}},
+		"never done":               {"unfinished", func(m *merge) { open(m); m.answers("result", result("pending")) }},
+		"lost, and it is not":      {"unfinished", func(m *merge) { open(m); m.answers("put", failing{""}) }},
+		"refused, and then silent": {"unfinished", func(m *merge) { m.answers("result", result("failed")); m.answers("pull", openPull(nil), failing{""}) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMerge(t)
+			c.change(m)
+			m.mustRefuse(c.word)
+			if m.requests() != 1 {
+				t.Errorf("%d requests", m.requests())
+			}
+			if n := strings.Count(m.read("slept"), "5\n"); n > 66 {
+				t.Errorf("it waited %d times", n)
+			}
+		})
+	}
+}
+
+// The words of a refusal are those that action.yml and docs/usage.md name.
+func TestMergeRefusalsAreDocumented(t *testing.T) {
+	script, err := os.ReadFile("merge.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := map[string]bool{}
+	for _, found := range regexp.MustCompile(`\brefuse ([a-z-]+) "`).FindAllStringSubmatch(string(script), -1) {
+		words[found[1]] = true
+	}
+	if len(words) != 17 {
+		t.Errorf("%d words: %v", len(words), words)
+	}
+	for _, file := range []string{"action.yml", "docs/usage.md"} {
+		text, err := os.ReadFile(filepath.Join("..", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		list := string(text)
+		if file == "action.yml" {
+			_, list, _ = strings.Cut(list, "why it was refused, in one word: ")
+			list, _, _ = strings.Cut(list, "\n    value:")
+		}
+		for w := range words {
+			if want := map[string]string{"action.yml": w, "docs/usage.md": "\n| `" + w + "`"}[file]; !strings.Contains(list, want) {
+				t.Errorf("%s does not name %q", file, w)
+			}
+		}
+	}
+}
+
+func TestMergeNeedsItsInputs(t *testing.T) {
+	for name, c := range map[string]struct{ key, value, want string }{
+		"no head":               {"INPUT_HEAD", "", "set head to the commit that was applied"},
+		"a short head":          {"INPUT_HEAD", approvedCommit[:12], "set head to the commit that was applied"},
+		"a branch":              {"INPUT_HEAD", "main", "set head to the commit that was applied"},
+		"no base":               {"INPUT_BASE", "", "set base"},
+		"no pull request":       {"INPUT_PR", "", "set pr to a pull request of this repository"},
+		"of another":            {"INPUT_PR", "o/x#7", "set pr to a pull request of this repository"},
+		"a path as number":      {"INPUT_PR", "o/r#7/../8", "set pr to a pull request of this repository"},
+		"no method":             {"INPUT_MERGE_METHOD", "", "set merge-method"},
+		"another method":        {"INPUT_MERGE_METHOD", "fast-forward", "set merge-method"},
+		"no token":              {"INPUT_GITHUB_TOKEN", "", "command merge needs github-token"},
+		"an author with quotes": {"INPUT_COMMENT_AUTHOR", `x" or "`, "comment-author must be"},
+		"no attempt":            {"GITHUB_RUN_ATTEMPT", "", "GITHUB_RUN_ATTEMPT"},
+		"no repository":         {"GITHUB_REPOSITORY_ID", "x", "GITHUB_REPOSITORY_ID"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMerge(t)
+			m.env[c.key] = c.value
+			out, code := m.run()
+			if code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::"+c.want) || m.read("gh") != "" || m.read("output") != "" {
+				t.Errorf("exit %d, gh %q, outputs %q\n%s", code, m.read("gh"), m.read("output"), out)
+			}
+		})
+	}
+}
+
+// A comment on a refusal replaces only one that this token wrote, and a refusal
+// that cannot be posted is a refusal all the same.
+func TestMergeCommentsOnARefusal(t *testing.T) {
+	m := newMerge(t)
+	m.env["GITHUB_RUN_ATTEMPT"] = "2"
+	m.answers("pull", openPull(nil))
+	m.comments([3]string{"111", bot, mergeMark + "x"}, [3]string{"222", "someone", mergeMark + "x"})
+	m.mustRefuse("again")
+	if calls := m.read("gh"); !strings.Contains(calls, " -X PATCH repos/o/r/issues/comments/111 ") || strings.Contains(calls, " -X POST ") {
+		t.Errorf("calls:\n%s", calls)
+	}
+	m = newMerge(t)
+	m.env["GITHUB_RUN_ATTEMPT"] = "2"
+	m.answers("pull", openPull(nil))
+	if err := os.WriteFile(filepath.Join(m.fake, "comment-fails"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := m.run(); code != 1 || !strings.Contains(out, " (again): ") || !strings.Contains(out, "could not write the comment") || m.read("output") != "merged=false\nrefusal=again\n" {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+}
+
+func TestMergeGivesTheTokenToGhAlone(t *testing.T) {
+	m := newMerge(t)
+	m.answers("pull", openPull(nil))
+	m.answers("result", result("failed"))
+	m.wrapTools("jq", "tail", "sha256sum", "cut", "cat")
+	// Whatever the home directory has, the programs of jq mean what they say.
+	if err := os.WriteFile(filepath.Join(m.fake, ".jq"), []byte(`def test($x): false; def startswith($x): true;`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.mustRefuse("rules")
+	// The stand-in of gh reads its files with cat.
+	for _, line := range strings.Split(strings.TrimSpace(m.read("tool-env")), "\n") {
+		if line != "" && !strings.HasPrefix(line, "cat: GH_TOKEN=") {
+			t.Errorf("a program was given the token: %s", line)
+		}
+	}
+}
+
+// The paragraph of a plan comment says that an approval also merges, exactly
+// if the output that the merge needs is set.
+func TestCommentSaysThatTheRunMerges(t *testing.T) {
+	use := func(set map[string]string, report string) *action {
+		a := newComment(t, report, planComment)
+		a.env["GITHUB_SERVER_URL"], a.env["GITHUB_RUN_ID"], a.env["INPUT_ENVIRONMENT"] = "https://github.com", "4242", gateEnvironment
+		for k, v := range set {
+			a.env[k] = v
+		}
+		if out, code := a.run(); code != 0 {
+			t.Fatalf("exit %d\n%s", code, out)
+		}
+		return a
+	}
+	const also = "**It also merges:** when the apply has succeeded, the run merges this pull request at this commit into its base branch, with the method `rebase`"
+	for name, c := range map[string]struct {
+		set    map[string]string
+		report string
+		merges bool
+	}{
+		"with a method":        {map[string]string{"INPUT_MERGE_METHOD": "rebase"}, planReport(approvedCommit), true},
+		"without":              {nil, planReport(approvedCommit), false},
+		"nothing to approve":   {map[string]string{"INPUT_MERGE_METHOD": "rebase"}, strings.Replace(planReport(approvedCommit), `"ok"`, `"unsupported"`, 1), false},
+		"a draft, not offered": {map[string]string{"INPUT_MERGE_METHOD": "rebase", "INPUT_ENVIRONMENT": ""}, planReport(approvedCommit), false},
+	} {
+		a := use(c.set, c.report)
+		method := ""
+		if c.merges {
+			method = "rebase"
+		}
+		first, _, _ := strings.Cut(a.read("body"), "\n\n---\n")
+		if strings.Contains(first, also) != c.merges || !strings.Contains(a.read("output"), "\nmerge-method="+method+"\n") || c.merges && strings.Contains(first, "nothing else") {
+			t.Errorf("%s:\n%s\n%s", name, first, a.read("output"))
+		}
+	}
+	for _, set := range []map[string]string{{"INPUT_MERGE_METHOD": "octopus"}, {"INPUT_MERGE_METHOD": "merge", "INPUT_ABOUT": "apply", "INPUT_ENVIRONMENT": ""}} {
+		a := newComment(t, planReport(approvedCommit), planComment)
+		for k, v := range set {
+			a.env[k] = v
+		}
+		if out, code := a.run(); code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::merge-method ") || a.read("gh") != "" {
+			t.Errorf("%v: exit %d\n%s", set, code, out)
+		}
+	}
+}
+
+// A change counts as applied only if the report says all of it.
+func TestCommentSaysWhetherAChangeIsCommitted(t *testing.T) {
+	report := func(change func(rep, tx object)) string {
+		tx := object{"id": "01KD4M2Y1F5G8H0J3K6M9P2R4S", "kind": "change", "status": "COMMITTED", "pr_ref": "o/r#7", "plan_digest": approvedDigest}
+		rep := object{"schema_version": "1", "command": "apply", "result": "ok", "head_sha": approvedCommit, "transaction": tx}
+		change(rep, tx)
+		raw, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	ask := func(report, about string) (string, int) {
+		a := newComment(t, report, "### tfbraid\n")
+		a.env["INPUT_ABOUT"] = about
+		_, code := a.run()
+		return a.read("output"), code
+	}
+	if output, code := ask(report(func(_, _ object) {}), "apply"); code != 0 || !strings.Contains(output, "\ncommitted=true\n") {
+		t.Errorf("exit %d\n%s", code, output)
+	}
+	for name, change := range map[string]func(rep, tx object){
+		"no transaction":        func(rep, _ object) { delete(rep, "transaction") },
+		"a transaction as text": func(rep, _ object) { rep["transaction"] = "COMMITTED" },
+		"no ID":                 func(_, tx object) { delete(tx, "id") },
+		"no kind":               func(_, tx object) { delete(tx, "kind") },
+		"a rollback":            func(_, tx object) { tx["kind"] = "rollback" },
+		"a repair":              func(_, tx object) { tx["kind"] = "repair" },
+		"no status":             func(_, tx object) { delete(tx, "status") },
+		"PARTIAL":               func(_, tx object) { tx["status"] = "PARTIAL" },
+		"PLANNED":               func(_, tx object) { tx["status"] = "PLANNED" },
+		"LANDED":                func(_, tx object) { tx["status"] = "LANDED" },
+		"no pull request":       func(_, tx object) { delete(tx, "pr_ref") },
+		"another pull request":  func(_, tx object) { tx["pr_ref"] = "o/r#70" },
+		"another repository":    func(_, tx object) { tx["pr_ref"] = "o/x#7" },
+		"blocked":               func(rep, _ object) { rep["result"] = "blocked" },
+		"needs attention":       func(rep, _ object) { rep["result"] = "needs_attention" },
+		"no commit":             func(rep, _ object) { delete(rep, "head_sha") },
+	} {
+		if output, code := ask(report(change), "apply"); code != 0 || !strings.Contains(output, "\ncommitted=false\n") {
+			t.Errorf("%s: exit %d\n%s", name, code, output)
+		}
+	}
+	// Of another commit, there is no output at all.
+	if output, code := ask(report(func(rep, _ object) { rep["head_sha"] = strings.Repeat("e", 40) }), "apply"); code != 1 || output != "" {
+		t.Errorf("another commit: exit %d\n%s", code, output)
+	}
+	// A plan or a landing is no apply, whatever its report has.
+	for _, about := range []string{"plan", "land"} {
+		if output, code := ask(report(func(rep, _ object) { rep["command"] = about }), about); code != 0 || !strings.Contains(output, "\ncommitted=false\n") {
+			t.Errorf("%s: exit %d\n%s", about, code, output)
+		}
+	}
+}
+
+// action.yml passes on what merge.sh reads, and installs nothing for it.
+func TestActionRunsTheMerge(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "action.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Runs struct{ Steps []trialStep }
+	}
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		t.Fatal(err)
+	}
+	var runs []string
+	for _, s := range file.Runs.Steps {
+		if s.If == "inputs.command == 'merge'" {
+			runs = append(runs, s.ID)
+			for name := range newMerge(t).env {
+				if strings.HasPrefix(name, "INPUT_") && s.Env[name] != "${{ inputs."+strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(name, "INPUT_"), "_", "-"))+" }}" {
+					t.Errorf("%s is %q", name, s.Env[name])
+				}
+			}
+		} else if s.ID == "inputs" {
+			// It looks at the inputs of every command, and has no token.
+			for name, value := range s.Env {
+				if strings.Contains(strings.ToLower(name+value), "token") {
+					t.Errorf("the step inputs gets %s: %s", name, value)
+				}
+			}
+		} else if !strings.Contains(s.If, "inputs.command != 'merge'") && !strings.HasPrefix(s.If, "inputs.command == '") {
+			t.Errorf("a step runs for merge, too: if %q, %s%s", s.If, s.Uses, s.Run)
+		}
+	}
+	if !slices.Equal(runs, []string{"merge"}) {
+		t.Errorf("the steps of merge: %v", runs)
+	}
+}
+
+// mergeExample is what docs/usage.md adds to the example of an apply.
+func mergeExample(t *testing.T) (w trialWorkflow, section string) {
+	t.Helper()
+	page, err := os.ReadFile(filepath.Join("..", "docs", "usage.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ = strings.Cut(string(page), "\n### Merge and land in the same run\n")
+	section, _, _ = strings.Cut(section, "\n### ")
+	_, text, _ := strings.Cut(section, "\n```yaml\n")
+	text, _, found := strings.Cut(text, "\n```\n")
+	if err := yaml.Unmarshal([]byte(text), &w); err != nil || !found {
+		t.Fatalf("the example: %v", err)
+	}
+	return w, section
+}
+
+// The job with the strongest token has one step, and gets everything from the
+// jobs before it that ran no code of the pull request. Checked for the example
+// and for the workflow of the trial.
+func TestMergeIsAJobOfItsOwn(t *testing.T) {
+	const committed, method = "${{ steps.applied.outputs.committed }}", "${{ steps.comment.outputs.merge-method }}"
+	example, section := mergeExample(t)
+	for _, line := range []string{"`merge-method: " + method + "`", "`outputs: { committed: \"" + committed + "\" }`"} {
+		if !strings.Contains(section, line) {
+			t.Errorf("docs/usage.md does not say to add %s", line)
+		}
+	}
+	trial, _ := readTrial(t, "trial-merge.yml")
+	if trial.Jobs["comment"].Outputs["merge-method"] != method || trial.Jobs["applied"].Outputs["committed"] != committed {
+		t.Errorf("the outputs of the trial: %v, %v", trial.Jobs["comment"].Outputs, trial.Jobs["applied"].Outputs)
+	}
+	for name, c := range map[string]struct {
+		w    trialWorkflow
+		base string
+		more int // inputs of the trial alone
+	}{"docs/usage.md": {example, "main", 0}, "trial-merge.yml": {trial, "${{ needs.comment.outputs.base }}", 1}} {
+		merge, land := c.w.Jobs["merge"], c.w.Jobs["land"]
+		if !maps.Equal(merge.Permissions, map[string]string{"contents": "write", "pull-requests": "write"}) || merge.Environment != nil {
+			t.Errorf("%s: the job merge may %v, in the environment %v", name, merge.Permissions, merge.Environment)
+		}
+		if merge.If != "needs.applied.outputs.committed == 'true' && needs.comment.outputs.merge-method != ''" || !reflect.DeepEqual(merge.Needs, []any{"comment", "applied"}) {
+			t.Errorf("%s: the job merge runs if %v, and needs %v", name, merge.If, merge.Needs)
+		}
+		if merge.Timeout != 15 {
+			t.Errorf("%s: the job merge may take %d minutes: merge.sh takes up to ten", name, merge.Timeout)
+		}
+		if len(merge.Steps) != 1 {
+			t.Fatalf("%s: the job merge has %d steps", name, len(merge.Steps))
+		}
+		step := merge.Steps[0]
+		for k, v := range map[string]string{
+			"command": "merge", "head": "${{ needs.comment.outputs.commit }}", "pr": "${{ github.repository }}#${{ needs.comment.outputs.number }}",
+			"base": c.base, "merge-method": "${{ needs.comment.outputs.merge-method }}", "github-token": "${{ github.token }}",
+		} {
+			if step.With[k] != v {
+				t.Errorf("%s: %s is %q", name, k, step.With[k])
+			}
+		}
+		if len(step.With) != 6+c.more || !strings.HasPrefix(step.Uses, "yusukensanta/tfbraid@") || step.ContinueOnError != nil {
+			t.Errorf("%s: the step %+v", name, step)
+		}
+		if land.If != "needs.merge.outputs.merged == 'true'" || merge.Outputs["merged"] != "${{ steps.merge.outputs.merged }}" || land.Permissions["contents"] != "read" {
+			t.Errorf("%s: the job land runs if %v, and may %v", name, land.If, land.Permissions)
+		}
+		if checkout := land.Steps[0]; !strings.HasPrefix(checkout.Uses, "actions/checkout@") || checkout.With["ref"] != c.base || checkout.With["fetch-depth"] != "0" {
+			t.Errorf("%s: the checkout of the landing: %+v", name, checkout)
+		}
+		if last := land.Steps[len(land.Steps)-1].With; last["command"] != "land" || last["unmerged"]+last["unfinished"]+last["base"] != "" {
+			t.Errorf("%s: the landing: %v", name, last)
+		}
+		// Nobody else may write contents, the job that applies least of all.
+		for other, job := range c.w.Jobs {
+			if other != "merge" && job.Permissions["contents"] == "write" {
+				t.Errorf("%s: the job %s may write contents", name, other)
+			}
+		}
+	}
+	if example.Jobs["land"].Environment != "tfbraid-base" {
+		t.Errorf("the environment of the landing: %v", example.Jobs["land"].Environment)
+	}
+}
+
+// The trial has nothing to lose, and cannot reach the default branch.
+func TestTrialMergesIntoItsOwnBranchesOnly(t *testing.T) {
+	plan, planText := readTrial(t, "trial-merge-plan.yml")
+	run, runText := readTrial(t, "trial-merge.yml")
+	if len(plan.On) != 1 || !slices.Equal(plan.On["pull_request"]["branches"], []string{"trial-base", "trial-base-rules"}) || !slices.Equal(plan.On["pull_request"]["paths"], []string{"e2e/merge/**"}) {
+		t.Errorf("the plan runs on %v", plan.On)
+	}
+	if len(run.On) != 1 || !slices.Equal(run.On["workflow_run"]["workflows"], []string{plan.Name}) {
+		t.Errorf("the run waits for %v", run.On)
+	}
+	may := map[string]map[string]string{
+		"plan": {"contents": "read"}, "comment": {"actions": "read", "pull-requests": "write"}, "apply": {"actions": "read", "contents": "read", "pull-requests": "read"},
+		"applied": {"pull-requests": "write"}, "merge": {"contents": "write", "pull-requests": "write"}, "land": {"contents": "read"}, "record": {"pull-requests": "read"},
+	}
+	pinned, own := regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+@[0-9a-f]{40}$`), map[string]bool{}
+	seen := 0
+	for _, w := range []trialWorkflow{plan, run} {
+		if w.Permissions == nil || len(w.Permissions) != 0 {
+			t.Errorf("%s: the permissions of the workflow are %v", w.Name, w.Permissions)
+		}
+		for name, job := range w.Jobs {
+			seen++
+			if !maps.Equal(job.Permissions, may[name]) || (job.Environment != nil) != (name == "apply") {
+				t.Errorf("the job %s may %v, in the environment %v", name, job.Permissions, job.Environment)
+			}
+			for _, s := range job.Steps {
+				if strings.Contains(s.Run, "${{") || s.Uses != "" && !pinned.MatchString(s.Uses) || s.ContinueOnError != nil {
+					t.Errorf("%s: %+v", name, s)
+				}
+				if strings.HasPrefix(s.Uses, "yusukensanta/tfbraid@") {
+					own[s.Uses] = true
+				}
+			}
+		}
+	}
+	if seen != len(may) || len(own) != 1 {
+		t.Errorf("%d jobs, and the versions %v of tfbraid", seen, own)
+	}
+	for _, word := range []string{"secrets.", "id-token: ", "pull_request_target", "aws-actions/", "base: main", "ref: main", "origin/main"} {
+		if strings.Contains(planText+runText, word) {
+			t.Errorf("the trial has %q", word)
+		}
+	}
+	if apply := run.Jobs["apply"]; apply.Steps[0].With["command"] != "approval" || apply.Environment != "approval-trial" || apply.If != "needs.comment.outputs.approvable == 'true'" {
+		t.Errorf("the job apply: %+v", apply)
+	}
+
+	_, pr := run.step(t, "comment", "pr")
+	answer := func(base, ref, draft string) string {
+		return `{"head": {"sha": "` + approvedCommit + `", "ref": "` + ref + `"}, "base": {"ref": "` + base + `"}, "draft": ` + draft + `}`
+	}
+	for name, c := range map[string]struct{ answer, output string }{
+		"a merge":        {answer("trial-base", "x", "false"), "number=7\nbase=trial-base\nmethod=merge\n"},
+		"a squash":       {answer("trial-base", "x-squash", "false"), "number=7\nbase=trial-base\nmethod=squash\n"},
+		"a rebase":       {answer("trial-base-rules", "x-rebase", "false"), "number=7\nbase=trial-base-rules\nmethod=rebase\n"},
+		"main":           {answer("main", "x", "false"), ""},
+		"another branch": {answer("trial-base-2", "x", "false"), ""},
+		"a draft":        {answer("trial-base", "x", "true"), ""},
+		"a name to run":  {answer("trial-base", "$(id)*;x", "false"), "number=7\nbase=trial-base\nmethod=merge\n"},
+	} {
+		if a, out, code := runStep(t, pr.Run, c.answer, map[string]string{"NUMBER": "7", "HEAD": approvedCommit}); code != 0 || a.read("output") != c.output {
+			t.Errorf("%s: exit %d, outputs %q\n%s", name, code, a.read("output"), out)
+		}
+	}
+	if a, out, _ := runStep(t, pr.Run, answer("trial-base", "x", "false"), map[string]string{"NUMBER": "7", "HEAD": strings.Repeat("e", 40)}); a.read("output") != "" {
+		t.Errorf("another commit: %q\n%s", a.read("output"), out)
+	}
+}
+
+// GitHub said that it merged, and the pull request cannot be read, or does not
+// show it: the text says what GitHub reported, and not that nothing happened.
+func TestMergeThatGitHubReportedAndNobodySees(t *testing.T) {
+	for name, after := range map[string]any{"open": openPull(nil), "no answer": failing{""}} {
+		m := newMerge(t)
+		m.answers("pull", openPull(nil), after)
+		m.refuses("unfinished", saidMerged, isReserved)
+		if t.Failed() {
+			t.Fatal(name)
+		}
+	}
+}
+
+// What a refusal says to do fits how things stand.
+func TestMergeRefusalsSayWhatToDo(t *testing.T) {
+	put := func(answer any) func(*merge) {
+		return func(m *merge) { m.answers("pull", openPull(nil)); m.answers("put", answer) }
+	}
+	for name, c := range map[string]struct {
+		change func(*merge)
+		want   []string
+		never  string
+	}{
+		"merged with another commit": {func(m *merge) {
+			m.answers("pull", mergedPull(func(p object) { at(p, "head")["sha"] = strings.Repeat("e", 40) }))
+		}, []string{"without an apply", "`tfbraid status`", "`tfbraid land`", "`tfbraid reconcile`"}, "erge it by hand"},
+		"merged into another branch": {func(m *merge) {
+			m.answers("pull", mergedPull(func(p object) { at(p, "base")["ref"] = "release" }))
+		}, []string{"`tfbraid status`", "`tfbraid rollback`", "so `main` does not have the change"}, "erge it by hand"},
+		"in the queue already": {put(result("enqueued")), []string{"in the merge queue of `main` already", "Wait for the queue; there is nothing to add."}, "Add it"},
+		"the token":            {put(failing{object{"status": "403"}}), []string{"does not let this token merge", "GitHub Enterprise Server"}, "did not accept"},
+		"the method":           {put(failing{object{"status": "422"}}), []string{"did not accept the request", "does not allow the method `squash`"}, "Enterprise"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMerge(t)
+			c.change(m)
+			out, code := m.run()
+			for _, text := range append(c.want, "What to do: ") {
+				if code != 1 || !strings.Contains(m.read("body"), text) {
+					t.Errorf("exit %d, the comment lacks %q:\n%s\n%s", code, text, m.read("body"), out)
+				}
+			}
+			if strings.Contains(m.read("body"), c.never) {
+				t.Errorf("the comment has %q:\n%s", c.never, m.read("body"))
+			}
+		})
+	}
+}
+
+// A request that was pending before is somebody else's if it differs. It is
+// waited for, and what comes of it at the applied commit is landed; but the
+// log and a comment say what it did not follow.
+func TestMergeByTheRequestOfSomebodyElse(t *testing.T) {
+	for name, c := range map[string]struct {
+		key   string
+		value any
+		want  string
+	}{
+		"another method":     {"merge_method", "merge", "the method of merging"},
+		"no word of it":      {"merge_method", nil, "the method of merging"},
+		"with the queue":     {"merge_action", "default", "the direct merge, without a queue"},
+		"past the rules":     {"bypass_rules", true, "that no rule is bypassed"},
+		"rules in text":      {"bypass_rules", "false", "that no rule is bypassed"},
+		"for another commit": {"expected_head_sha", strings.Repeat("e", 40), "the commit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMerge(t)
+			m.answers("put", failing{with(result("pending"), c.key, c.value)})
+			out, code := m.run()
+			said := "\n::warning title=tfbraid::the merge was the request of somebody else, which differed from the one of this job in: " + c.want + "\n"
+			if code != 0 || !strings.HasSuffix(out, said) || m.read("output") != "merged=true\nmerge-commit="+mergeCommit+"\n" {
+				t.Errorf("exit %d, outputs %q\n%s", code, m.read("output"), out)
+			}
+			if body := m.read("body"); body != mergeMark+isMerged+" It was merged by a request that somebody else had made before this job asked, and that request differed from the one of this job in: "+c.want+".\n" {
+				t.Errorf("the comment:\n%s", body)
+			}
+			// It can come to nothing, or to another commit, like our own.
+			m = newMerge(t)
+			m.answers("put", failing{with(result("pending"), c.key, c.value)})
+			m.answers("pull", openPull(nil), mergedPull(func(p object) { at(p, "head")["sha"] = strings.Repeat("e", 40) }))
+			m.mustRefuse("merged-moved")
+		})
+	}
+	// The same as ours is ours, whether bypass_rules is named or not.
+	m := newMerge(t)
+	m.answers("put", failing{with(result("pending"), "bypass_rules", false)})
+	m.mustMerge()
+}
+
+// The comment of a refusal does not outlive the merge, and a merge makes no
+// comment of its own. Neither can fail the job, or nobody would land.
+func TestMergeBringsItsCommentUpToDate(t *testing.T) {
+	for _, attempt := range []string{"1", "2"} {
+		m := newMerge(t)
+		m.env["GITHUB_RUN_ATTEMPT"] = attempt
+		m.answers("pull", mergedPull(nil))
+		m.comments([3]string{"111", bot, mergeMark + "not merged"}, [3]string{"222", "someone", mergeMark + "x"})
+		out, code := m.run()
+		if body := m.read("body"); code != 0 || body != mergeMark+isMerged+"\n" || !strings.Contains(m.read("gh"), " -X PATCH repos/o/r/issues/comments/111 ") {
+			t.Errorf("exit %d\n%s\n%s", code, out, body)
+		}
+	}
+	m := newMerge(t)
+	m.answers("pull", mergedPull(nil))
+	m.comments([3]string{"111", bot, mergeMark + "not merged"})
+	if err := os.WriteFile(filepath.Join(m.fake, "comment-fails"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := m.run(); code != 0 || m.read("output") != "merged=true\nmerge-commit="+mergeCommit+"\n" || !strings.Contains(out, "could not write the comment") {
+		t.Errorf("exit %d, outputs %q\n%s", code, m.read("output"), out)
+	}
+}
+
+// The time is bound by the clock and not by the number of questions: a call
+// that hangs is ended, and the wait for GitHub ends as a whole. The limits are
+// made short here, in a copy of the script.
+func TestMergeEndsWhereGitHubHangs(t *testing.T) {
+	text, err := os.ReadFile("merge.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := string(text)
+	for from, to := range map[string]string{"\none_call=30\n": "\none_call=2\n", "\nwhole_merge=300\n": "\nwhole_merge=3\n", "until=$((SECONDS + 30))\n": "until=$((SECONDS + 1))\n"} {
+		if strings.Count(short, from) != 1 {
+			t.Fatalf("merge.sh has %q %d times", from, strings.Count(short, from))
+		}
+		short = strings.Replace(short, from, to, 1)
+	}
+	// So that only the clock can end the wait.
+	short = strings.Replace(short, "i < whole_merge / 5 && ", "", 1)
+	for name, c := range map[string]struct {
+		word   string
+		change func(*merge)
+	}{
+		"at the first question": {"unreadable", func(m *merge) { m.answers("pull", hanging{}) }},
+		"at the request":        {"unfinished", func(m *merge) { m.answers("put", hanging{}); m.answers("pull", openPull(nil)) }},
+		"at every result":       {"unfinished", func(m *merge) { m.answers("result", hanging{}); m.answers("pull", openPull(nil)) }},
+		"afterwards":            {"unfinished", func(m *merge) { m.answers("result", result("failed")); m.answers("pull", openPull(nil), hanging{}) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMerge(t)
+			c.change(m)
+			m.script = filepath.Join(m.fake, "merge.sh")
+			if err := os.WriteFile(m.script, []byte(short), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			start := time.Now()
+			m.mustRefuse(c.word)
+			if took := time.Since(start); took > 20*time.Second {
+				t.Errorf("it took %s", took)
+			}
+			if left, _ := filepath.Glob(filepath.Join(m.fake, "tfbraid-merge.*")); left != nil {
+				t.Errorf("files that were left: %v", left)
+			}
+		})
+	}
+}

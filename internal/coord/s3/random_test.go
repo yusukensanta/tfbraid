@@ -177,7 +177,7 @@ func TestRandomOrderOfOldAndNewVersions(t *testing.T) {
 		}
 		for _, s := range stores {
 			cl := s.client
-			r := &store{client: cl, bucket: s.bucket, prefix: s.prefix, readOnly: true, logf: s.logf}
+			r := openReader(t, cl, s.bucket, s.prefix)
 			wg.Go(func() {
 				for range 25 {
 					switch k := mrand.IntN(10); {

@@ -237,13 +237,13 @@ var said = []group{
 		`internal/tx.linkedRoot: rootDir`,
 	}},
 	{"IDs of transactions and attempts, whose form the stores check (registry.ValidID), and of commits and trees", []string{
-		`internal/coord/s3.keyText: key`,
+		`internal/coord/object.KeyText: key`,
 		`internal/coord/sqlite.idText: id`,
-		`internal/coord/s3: a.ID`,
-		`internal/coord/s3.look: probeKey`,
-		`internal/coord/s3.RecordWrites: txID`,
-		`internal/coord/s3.Transaction: txID`,
-		`internal/coord/s3.transaction: txID`,
+		`internal/coord/object: a.ID`,
+		`internal/coord/object.look: probeKey`,
+		`internal/coord/object.RecordWrites: txID`,
+		`internal/coord/object.Transaction: txID`,
+		`internal/coord/object.transaction: txID`,
 		`internal/coord/sqlite: a.ID`,
 		`internal/coord/sqlite: t.ID`,
 		`internal/coord/sqlite.Journal: txID`,
@@ -304,6 +304,8 @@ var said = []group{
 	}},
 	{"text of tfbraid's own: constants, and variables that only get such text", []string{
 		`cmd/tfbraid: strings.Join(given, ", ")`,
+		`internal/coord/object: about.Absent`,
+		`internal/coord/object: about.Version`,
 		`internal/coord/s3.Refused: code`, // one of badCredentials
 		`internal/isolate.KeysFrom: idName`,
 		`internal/isolate.KeysFrom: keysPrefix`,
@@ -393,7 +395,8 @@ var said = []group{
 	{"a Text already, or what Public made", []string{
 		`internal/coord/s3: errtext.Public(err)`,
 		`internal/coord/s3.Refused: name`,
-		`internal/coord/s3: keyText(key)`,
+		`internal/coord/s3: object.KeyText(key)`,
+		`internal/coord/object: KeyText(key)`,
 		`internal/coord/sqlite: idText(a.ID)`,
 		`internal/coord/sqlite: idText(t.ID)`,
 		`cmd/tfbraid: errtext.Public(err)`,
