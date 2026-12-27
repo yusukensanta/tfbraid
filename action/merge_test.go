@@ -43,6 +43,7 @@ answer() {
 case "$*" in
   *"-X PUT repos/o/r/pulls/7/merge-async"*) cat >>"$FAKE/request"; echo >>"$FAKE/request"; answer put ;;
   *"repos/o/r/pulls/7/merge-async/"*) answer result ;;
+  *"repos/o/r/pulls/7/files?per_page=100&page="*) answer files ;;
   *"repos/o/r/pulls/7") answer pull ;;
   *"repos/o/r/rules/branches/"*) answer rules ;;
   *"body=@-"*) cat >"$FAKE/body"; [ ! -e "$FAKE/comment-fails" ] ;;
@@ -76,7 +77,7 @@ const (
 // openPull is the pull request as GitHub describes it, with a change.
 func openPull(change func(object)) object {
 	p := object{
-		"number": 7, "state": "open", "merged": false, "draft": false, "mergeable_state": "clean", "title": "forged",
+		"number": 7, "state": "open", "merged": false, "draft": false, "mergeable_state": "clean", "title": "forged", "changed_files": 1,
 		"merge_commit_sha": strings.Repeat("a", 40), // of the test merge, before the merge
 		"head":             object{"sha": approvedCommit, "ref": "forged", "repo": object{"id": 99}},
 		"base":             object{"ref": "main", "repo": object{"id": 99}},
@@ -139,6 +140,7 @@ func newMerge(t *testing.T) *merge {
 		a.env["REAL_SLEEP"] = sleep
 	}
 	m := &merge{a}
+	m.answers("files", []any{file("main.tf", nil)})
 	m.answers("pull", openPull(nil), mergedPull(nil))
 	m.answers("rules", []any{object{"type": "pull_request"}, object{"type": "required_status_checks"}})
 	m.answers("put", result("pending"))
@@ -149,8 +151,28 @@ func newMerge(t *testing.T) *merge {
 // failing is an answer with which gh fails.
 type failing struct{ body any }
 
-// answers sets what GitHub says to the first call and those after it.
+// file is an entry of the list of files, with a change.
+func file(name string, change func(object)) object {
+	f := object{"filename": name, "status": "modified", "contents_url": "https://api.github.com/repos/o/r/contents/forged?ref=" + approvedCommit, "patch": "forged"}
+	if change != nil {
+		change(f)
+	}
+	return f
+}
+
+// answers sets what GitHub says to the first call and those after it. The pull
+// request is asked three times before the request to merge: as it is, and
+// before and after the list of its files. So its first answer counts three
+// times, if there is another one.
 func (m *merge) answers(name string, list ...any) {
+	m.t.Helper()
+	if name == "pull" && len(list) > 1 {
+		list = append([]any{list[0], list[0]}, list...)
+	}
+	m.each(name, list...)
+}
+
+func (m *merge) each(name string, list ...any) {
 	m.t.Helper()
 	old, _ := filepath.Glob(filepath.Join(m.fake, name+"-*"))
 	for _, f := range old {
@@ -256,7 +278,7 @@ func TestMergeOfTheAppliedCommit(t *testing.T) {
 			t.Errorf("the request: %v", got)
 		}
 		gh := "gh token=" + actionToken + " api "
-		want := gh + "repos/o/r/pulls/7\n" + gh + "repos/o/r/rules/branches/main?per_page=100\n" + gh + "-X PUT repos/o/r/pulls/7/merge-async --input -\n" +
+		want := gh + "repos/o/r/pulls/7\n" + gh + "repos/o/r/pulls/7\n" + gh + "repos/o/r/pulls/7/files?per_page=100&page=1\n" + gh + "repos/o/r/pulls/7\n" + gh + "repos/o/r/rules/branches/main?per_page=100\n" + gh + "-X PUT repos/o/r/pulls/7/merge-async --input -\n" +
 			strings.Repeat(gh+"repos/o/r/pulls/7/merge-async/"+mergeUUID+"\n", 2) + gh + "repos/o/r/pulls/7\n" +
 			gh + "repos/o/r/issues/7/comments?per_page=100 --paginate\n" // to replace one, and there is none
 		if calls := m.read("gh"); calls != want {
@@ -373,6 +395,7 @@ func TestMergeRefusesBeforeItAsks(t *testing.T) {
 		"rules that fill the page":      {"unreadable", rules(many(100))},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			m := newMerge(t)
 			c.change(m)
 			m.mustRefuse(c.word)
@@ -450,6 +473,7 @@ func TestMergeThatGitHubRefuses(t *testing.T) {
 		"refused, and then silent": {"unfinished", func(m *merge) { m.answers("result", result("failed")); m.answers("pull", openPull(nil), failing{""}) }},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			m := newMerge(t)
 			c.change(m)
 			m.mustRefuse(c.word)
@@ -473,7 +497,7 @@ func TestMergeRefusalsAreDocumented(t *testing.T) {
 	for _, found := range regexp.MustCompile(`\brefuse ([a-z-]+) "`).FindAllStringSubmatch(string(script), -1) {
 		words[found[1]] = true
 	}
-	if len(words) != 17 {
+	if len(words) != 18 {
 		t.Errorf("%d words: %v", len(words), words)
 	}
 	for _, file := range []string{"action.yml", "docs/usage.md"} {
@@ -567,6 +591,7 @@ func TestCommentSaysThatTheRunMerges(t *testing.T) {
 	use := func(set map[string]string, report string) *action {
 		a := newComment(t, report, planComment)
 		a.env["GITHUB_SERVER_URL"], a.env["GITHUB_RUN_ID"], a.env["INPUT_ENVIRONMENT"] = "https://github.com", "4242", gateEnvironment
+		changes(t, a, file("main.tf", nil))
 		for k, v := range set {
 			a.env[k] = v
 		}
@@ -744,7 +769,7 @@ func TestMergeIsAJobOfItsOwn(t *testing.T) {
 			t.Errorf("%s: the job merge runs if %v, and needs %v", name, merge.If, merge.Needs)
 		}
 		if merge.Timeout != 15 {
-			t.Errorf("%s: the job merge may take %d minutes: merge.sh takes up to ten", name, merge.Timeout)
+			t.Errorf("%s: the job merge may take %d minutes: merge.sh takes up to eleven", name, merge.Timeout)
 		}
 		if len(merge.Steps) != 1 {
 			t.Fatalf("%s: the job merge has %d steps", name, len(merge.Steps))
@@ -881,8 +906,13 @@ func TestMergeRefusalsSayWhatToDo(t *testing.T) {
 			m.answers("pull", mergedPull(func(p object) { at(p, "base")["ref"] = "release" }))
 		}, []string{"`tfbraid status`", "`tfbraid rollback`", "so `main` does not have the change"}, "erge it by hand"},
 		"in the queue already": {put(result("enqueued")), []string{"in the merge queue of `main` already", "Wait for the queue; there is nothing to add."}, "Add it"},
-		"the token":            {put(failing{object{"status": "403"}}), []string{"does not let this token merge", "GitHub Enterprise Server"}, "did not accept"},
-		"the method":           {put(failing{object{"status": "422"}}), []string{"did not accept the request", "does not allow the method `squash`"}, "Enterprise"},
+		// The token of a job merged a workflow file in the trial, so that is no reason to name.
+		"a rule": {func(m *merge) {
+			m.answers("pull", openPull(func(p object) { p["mergeable_state"] = "blocked" }))
+			m.answers("result", result("failed"))
+		}, []string{"A rule of `main` is not met", "does not allow the method `squash`.", "See what the page of the pull request asks for."}, "workflow file"},
+		"the token":  {put(failing{object{"status": "403"}}), []string{"does not let this token merge", "GitHub Enterprise Server"}, "did not accept"},
+		"the method": {put(failing{object{"status": "422"}}), []string{"did not accept the request", "does not allow the method `squash`"}, "Enterprise"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMerge(t)
@@ -972,8 +1002,15 @@ func TestMergeEndsWhereGitHubHangs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	short := string(text)
-	for from, to := range map[string]string{"\none_call=30\n": "\none_call=2\n", "\nwhole_merge=300\n": "\nwhole_merge=3\n", "until=$((SECONDS + 30))\n": "until=$((SECONDS + 1))\n"} {
+	lib, err := os.ReadFile("github.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, limit := string(text), "\none_call=30\n"
+	if strings.Count(string(lib), limit) != 1 {
+		t.Fatal("github.sh has another limit")
+	}
+	for from, to := range map[string]string{"\nwhole_merge=300\n": "\nwhole_merge=3\n", "until=$((SECONDS + 30))\n": "until=$((SECONDS + 1))\n"} {
 		if strings.Count(short, from) != 1 {
 			t.Fatalf("merge.sh has %q %d times", from, strings.Count(short, from))
 		}
@@ -986,6 +1023,7 @@ func TestMergeEndsWhereGitHubHangs(t *testing.T) {
 		change func(*merge)
 	}{
 		"at the first question": {"unreadable", func(m *merge) { m.answers("pull", hanging{}) }},
+		"at the files":          {"unreadable", func(m *merge) { m.answers("pull", openPull(nil)); m.answers("files", hanging{}) }},
 		"at the request":        {"unfinished", func(m *merge) { m.answers("put", hanging{}); m.answers("pull", openPull(nil)) }},
 		"at every result":       {"unfinished", func(m *merge) { m.answers("result", hanging{}); m.answers("pull", openPull(nil)) }},
 		"afterwards":            {"unfinished", func(m *merge) { m.answers("result", result("failed")); m.answers("pull", openPull(nil), hanging{}) }},
@@ -995,8 +1033,10 @@ func TestMergeEndsWhereGitHubHangs(t *testing.T) {
 			m := newMerge(t)
 			c.change(m)
 			m.script = filepath.Join(m.fake, "merge.sh")
-			if err := os.WriteFile(m.script, []byte(short), 0o700); err != nil {
-				t.Fatal(err)
+			for name, content := range map[string]string{"merge.sh": short, "github.sh": strings.Replace(string(lib), limit, "\none_call=2\n", 1)} {
+				if err := os.WriteFile(filepath.Join(m.fake, name), []byte(content), 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
 			start := time.Now()
 			m.mustRefuse(c.word)
@@ -1007,5 +1047,175 @@ func TestMergeEndsWhereGitHubHangs(t *testing.T) {
 				t.Errorf("files that were left: %v", left)
 			}
 		})
+	}
+}
+
+// changes has the stand-in of gh say which files the pull request changes.
+func changes(t *testing.T, a *action, files ...any) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(a.fake, "bin", "gh"), []byte(fakeMergeGh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m := &merge{a}
+	m.answers("files", files)
+	m.answers("pull", openPull(func(p object) { p["changed_files"] = len(files) }))
+}
+
+const (
+	runsActions = "files in `.github/`, which say what GitHub Actions runs"
+	saysOwners  = "a `CODEOWNERS` file, which says who has to review"
+	saysChecks  = "files in `.tfbraid/`, which say what tfbraid checks by"
+)
+
+// controlFile is a file that a run does not merge, with what is said of it.
+type controlFile struct{ name, before, status, want string }
+
+var controlFiles = map[string]controlFile{
+	"a workflow that is added":         {".github/workflows/ci.yml", "", "added", runsActions},
+	"one that is changed":              {".github/workflows/ci.yml", "", "modified", runsActions},
+	"one that is removed":              {".github/workflows/ci.yml", "", "removed", runsActions},
+	"one that is renamed away":         {"old/ci.yml", ".github/workflows/ci.yml", "renamed", runsActions},
+	"one that is renamed to it":        {".github/workflows/ci.yml", "old/ci.yml", "renamed", runsActions},
+	"an action of the repository":      {".github/actions/x/run.sh", "", "modified", runsActions},
+	"other letters":                    {".GitHub/Workflows/ci.yml", "", "added", runsActions},
+	"a link in place of the directory": {".github", "", "added", runsActions},
+	"owners at the top":                {"CODEOWNERS", "", "modified", saysOwners},
+	"owners in docs":                   {"docs/CODEOWNERS", "", "added", saysOwners},
+	"owners in other letters":          {"Docs/CodeOwners", "", "added", saysOwners},
+	"owners in .github":                {".github/CODEOWNERS", "", "added", runsActions + "; " + saysOwners},
+	"the settings of tfbraid":          {".tfbraid/config.yaml", "", "modified", saysChecks},
+	"the policy, removed":              {".tfbraid/policy.yaml", "", "removed", saysChecks},
+	"a link in place of .tfbraid":      {".tfbraid", "", "added", saysChecks},
+}
+
+func (c controlFile) entry() object {
+	return file(c.name, func(f object) {
+		f["status"] = c.status
+		if c.before != "" {
+			f["previous_filename"] = c.before
+		}
+		if c.status == "removed" { // which commit GitHub names there is not known
+			f["contents_url"] = "https://api.github.com/repos/o/r/contents/forged?ref=" + strings.Repeat("d", 40)
+		}
+	})
+}
+
+// An approval of an apply is about resources. What decides about later runs is
+// merged by a person, and the comment before the approval says so.
+func TestMergeLeavesControlFilesToAPerson(t *testing.T) {
+	for name, c := range controlFiles {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// On the second page, behind files that do not count.
+			var first []any
+			for i := range 100 {
+				first = append(first, file(fmt.Sprintf("a%d.tf", i), nil))
+			}
+			m := newMerge(t)
+			m.answers("files", first, []any{c.entry()})
+			m.answers("pull", openPull(func(p object) { p["changed_files"] = 101 }))
+			m.mustRefuse("control-files")
+			body := m.read("body")
+			if m.requests() != 0 || !strings.Contains(body, " is not asked about: "+c.want+".\n") {
+				t.Errorf("%d requests, the comment:\n%s", m.requests(), body)
+			}
+			for _, hidden := range []string{"ci.yml", "run.sh", "config.yaml", "policy.yaml", "a7.tf"} {
+				if strings.Contains(body+m.read("summary"), hidden) {
+					t.Errorf("the name of a file is posted:\n%s", body)
+				}
+			}
+
+			a := newComment(t, planReport(approvedCommit), planComment)
+			a.env["GITHUB_SERVER_URL"], a.env["GITHUB_RUN_ID"], a.env["INPUT_ENVIRONMENT"], a.env["INPUT_MERGE_METHOD"] = "https://github.com", "4242", gateEnvironment, "merge"
+			changes(t, a, c.entry())
+			out, code := a.run()
+			said := "and nothing else. **The run will not merge this pull request,** because it changes files that decide about later runs: " + c.want + ". After the apply, a person merges it.\n\n---\n"
+			if code != 0 || !strings.Contains(a.read("body"), said) || strings.Contains(a.read("body"), "It also merges") ||
+				!strings.Contains(a.read("output"), "\nmerge-method=\n") || !strings.Contains(a.read("output"), "\napprovable=true\n") {
+				t.Errorf("exit %d\n%s\n%s\n%s", code, out, a.read("body"), a.read("output"))
+			}
+		})
+	}
+	// Names that only look alike decide nothing.
+	m := newMerge(t)
+	var list []any
+	for _, name := range []string{"github/x", ".github.md", "modules/.github/x", "a/.tfbraid/config.yaml", ".tfbraid-old/x", "src/CODEOWNERS", "docs/a/CODEOWNERS", "CODEOWNERS.md", ".gitignore"} {
+		list = append(list, file(name, nil))
+	}
+	m.answers("files", list)
+	of := func(p object) { p["changed_files"] = len(list) }
+	m.answers("pull", openPull(of), mergedPull(of))
+	m.mustMerge()
+	// A merge that is there already is a merge, whatever it changed.
+	m = newMerge(t)
+	m.answers("files", []any{file(".github/workflows/ci.yml", nil)})
+	m.answers("pull", mergedPull(nil))
+	m.mustMerge()
+}
+
+// A list that is not certainly the whole one of the applied commit refuses.
+func TestMergeNeedsTheWholeListOfFiles(t *testing.T) {
+	one := []any{file("main.tf", nil)}
+	with := func(change func(object)) []any { return []any{file("main.tf", change)} }
+	count := func(n any) object { return openPull(func(p object) { p["changed_files"] = n }) }
+	full := func() (list []any) {
+		for i := range 100 {
+			list = append(list, file(fmt.Sprintf("a%d.tf", i), nil))
+		}
+		return list
+	}
+	// Each page is whole, so that only the limit is in the way.
+	thirty := func() (pages []any) {
+		for i := range 30 {
+			var page []any
+			for j := range 100 {
+				page = append(page, file(fmt.Sprintf("a%d-%d.tf", i, j), nil))
+			}
+			pages = append(pages, page)
+		}
+		return pages
+	}
+	moved := openPull(func(p object) { at(p, "head")["sha"] = strings.Repeat("e", 40) })
+	for name, c := range map[string]struct{ pull, files []any }{
+		"no answer":                          {[]any{count(1)}, []any{failing{one}}},
+		"no list":                            {[]any{count(1)}, []any{object{"message": "forged"}}},
+		"no JSON":                            {[]any{count(1)}, []any{"forged"}},
+		"empty":                              {[]any{count(1)}, []any{[]any{}}},
+		"no file at all":                     {[]any{count(0)}, []any{[]any{}}},
+		"no count":                           {[]any{count(nil)}, []any{one}},
+		"a count that is text":               {[]any{count("1")}, []any{one}},
+		"fewer than there are":               {[]any{count(2)}, []any{one}},
+		"more than there are":                {[]any{count(1)}, []any{[]any{file("a.tf", nil), file("b.tf", nil)}}},
+		"one of them twice, and one counted": {[]any{count(1)}, []any{[]any{file("a.tf", nil), file("a.tf", nil)}}},
+		"one of them twice":                  {[]any{count(2)}, []any{[]any{file("a.tf", nil), file("a.tf", nil)}}},
+		"the second page fails":              {[]any{count(101)}, []any{full(), failing{one}}},
+		"as many as GitHub lists":            {[]any{count(3000)}, thirty()},
+		"an entry without a name":            {[]any{count(1)}, []any{with(func(f object) { delete(f, "filename") })}},
+		"an entry without a status":          {[]any{count(1)}, []any{with(func(f object) { delete(f, "status") })}},
+		"renamed, and not from where":        {[]any{count(1)}, []any{with(func(f object) { f["status"] = "renamed" })}},
+		"an entry of another commit":         {[]any{count(1)}, []any{with(func(f object) { f["contents_url"] = "x?ref=" + strings.Repeat("e", 40) })}},
+		"an entry of no commit":              {[]any{count(1)}, []any{with(func(f object) { delete(f, "contents_url") })}},
+		"another commit before the list":     {[]any{count(1), moved, count(1)}, []any{one}},
+		"another commit after the list":      {[]any{count(1), count(1), moved}, []any{one}},
+		"another count after the list":       {[]any{count(1), count(1), count(2)}, []any{one}},
+		"no answer after the list":           {[]any{count(1), count(1), failing{""}}, []any{one}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m := newMerge(t)
+			m.each("pull", c.pull...)
+			m.each("files", c.files...)
+			m.mustRefuse("unreadable")
+			if m.requests() != 0 || !strings.Contains(m.read("body"), "the whole list of the files") {
+				t.Errorf("%d requests\n%s", m.requests(), m.read("body"))
+			}
+		})
+	}
+	// The comment does not promise what it cannot tell.
+	a := newComment(t, planReport(approvedCommit), planComment)
+	a.env["GITHUB_SERVER_URL"], a.env["GITHUB_RUN_ID"], a.env["INPUT_ENVIRONMENT"], a.env["INPUT_MERGE_METHOD"] = "https://github.com", "4242", gateEnvironment, "merge"
+	changes(t, a, "forged")
+	if out, code := a.run(); code != 0 || !strings.Contains(a.read("body"), "**The run will not merge this pull request,** because GitHub did not give the whole list of the files") || !strings.Contains(a.read("output"), "\nmerge-method=\n") {
+		t.Errorf("exit %d\n%s\n%s", code, out, a.read("body"))
 	}
 }

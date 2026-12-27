@@ -45,30 +45,11 @@ author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
 [[ ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ ]] || fail "GITHUB_RUN_ATTEMPT is not the number of an attempt"
 
 pull="repos/$GITHUB_REPOSITORY/pulls/$number"
-# In seconds: how long one call may take, and how long GitHub has to merge.
-one_call=30
+# In seconds: how long GitHub has to merge.
 whole_merge=300
-
-# ask ARGUMENTS: what GitHub answers. What it says instead of an answer is not
-# shown: it is text from outside. A call that hangs is ended; macOS has no
-# timeout, so the script looks at the clock itself.
-ask() {
-  local out pid code=0 until=$((SECONDS + one_call))
-  out=$(mktemp "${RUNNER_TEMP:?}/tfbraid-merge.XXXXXX")
-  GH_TOKEN=$token gh api "$@" <&0 >"$out" 2>/dev/null &
-  pid=$!
-  while kill -0 "$pid" 2>/dev/null; do
-    if [ "$SECONDS" -ge "$until" ]; then
-      kill "$pid" 2>/dev/null || true
-      break
-    fi
-    sleep 0.1
-  done
-  wait "$pid" 2>/dev/null || code=$?
-  cat "$out"
-  rm -f "$out"
-  return "$code"
-}
+# ask and control_files.
+# shellcheck source=action/github.sh
+source "$(dirname "${BASH_SOURCE[0]}")/github.sh"
 
 # post new|old: standard input as the comment of this command, one for each
 # directory, as the other comments of the action. Only a comment that this
@@ -208,7 +189,18 @@ stop "$now"
 [ "$GITHUB_RUN_ATTEMPT" = 1 ] ||
   refuse again "this run was started again, and a second attempt only finds a merge that is there: the change can have been rolled back since the first" "Look with \`tfbraid status\` whether the transaction is COMMITTED. If it is, merge by hand, and the landing follows on the push."
 
-# 3. A merge queue decides later and by itself, so it is left to a person. The
+# 3. Who approves an environment is asked about resources, and a plan shows no
+# file that decides about later runs. A merge would put such a file into the
+# base branch, with the rights of that branch, on an approval that did not name
+# it. So a person merges it, who sees the files.
+control=$(control_files "$pull" "$head")
+case $control in
+  none) ;;
+  unreadable) refuse unreadable "GitHub did not give the whole list of the files that the applied commit changes, so this job cannot tell whether one of them decides about later runs" "Look at the files of the pull request, above all in \`.github/\` and \`.tfbraid/\`. $by_hand." ;;
+  *) refuse control-files "it changes files that decide about later runs, which the approval of an apply is not asked about: $control" "Let somebody review those files. $by_hand." ;;
+esac
+
+# 4. A merge queue decides later and by itself, so it is left to a person. The
 # rules of rulesets are listed here; that of an older branch protection may
 # not be. A list that is full can be cut off, and is not taken for whole.
 branch=$(jq -rn --arg base "$base" '$base | @uri')
@@ -224,7 +216,7 @@ case $queue in
   *) refuse unreadable "GitHub did not say which rules \`$base\` has, or not all of them" "$by_hand." ;;
 esac
 
-# 4. The merge: of this commit, without the queue, and past no rule, also if
+# 5. The merge: of this commit, without the queue, and past no rule, also if
 # the token is one that may pass them. GitHub carries it out by itself and
 # compares the commit when it does. A request that was there already is waited
 # for and not made again.
@@ -271,7 +263,7 @@ if [[ $how == "pending "* ]]; then
   done
 fi
 
-# 5. Only the pull request itself decides whether it is merged. Where GitHub
+# 6. Only the pull request itself decides whether it is merged. Where GitHub
 # says that it did it, or does not say how it ended, that can take a moment.
 until=$((SECONDS + 30))
 for ((i = 0; i < 6 && (i == 0 || SECONDS < until); i++)); do
@@ -305,6 +297,6 @@ case ${now#open } in
     if [ "$how" = declined ]; then
       refuse declined "GitHub did not accept the request, for example because the repository does not allow the method \`$method\`, or because there were too many requests" "$by_hand."
     fi
-    refuse rules "GitHub refused the merge. A rule of \`$base\` is not met, such as a check that is not done or a review that is missing, or the repository does not allow the method \`$method\`, or the token may not change what the commit changes, such as a workflow file" "See what the page of the pull request asks for. $by_hand."
+    refuse rules "GitHub refused the merge. A rule of \`$base\` is not met, such as a check that is not done or a review that is missing, or the repository does not allow the method \`$method\`" "See what the page of the pull request asks for. $by_hand."
     ;;
 esac
