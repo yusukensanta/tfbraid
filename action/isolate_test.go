@@ -190,6 +190,10 @@ func TestRunSaysWhatIsolationNeeds(t *testing.T) {
 		if code != 1 || strings.Contains(out, setting) != tt.want {
 			t.Errorf("%s: exit %d\n%s", name, code, out)
 		}
+		// ubuntu-latest was 26.04 when it was seen to need the setting.
+		if strings.Contains(out, "On Ubuntu 24.04 and later a step of the workflow") != tt.want {
+			t.Errorf("%s: it does not say where the setting is needed:\n%s", name, out)
+		}
 		args := a.read("args")
 		if strings.Count(args, "<plan>") != 1 || strings.Contains(args, "<-isolate>") != (tt.isolate == "true") {
 			t.Errorf("%s: the arguments:\n%s", name, args)
