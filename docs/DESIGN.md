@@ -2866,6 +2866,36 @@ has to say `same_as: aws_...` first. Which providers belong together is a list i
 the code. Not found: a conflict between two providers that are not in it, and
 one between `awscc` and `aws` without such a rule or where the two IDs differ.
 
+**What the rules do not say.** These stay as they are. The first group only blocks
+more than is needed:
+- *A part of a domain that can be left out*, such as the port of a target or the
+  `set_identifier` of a record. It is in no key, so two records that differ in it
+  alone wait for each other.
+- *A rule that the objects of its type do not fit* takes the whole state, and the
+  plan says which one it is (above). To pass over it would lose a parent.
+- *Where a name is unique* (below).
+
+In the second group a conflict is not found:
+- *Ranges.* Two subnets whose address blocks overlap have two keys. The cloud
+  refuses the second, and that transaction ends PARTIAL.
+- *A constant.* A rule cannot name one. Where the provider makes something with a
+  fixed name, a rule can claim it from the other side, as `aws_lambda_permission`
+  claims the URL of its function (policy-aws.md).
+- *A value that leads to an object by a third way*, such as an access point of
+  another service than S3. What is known to do so is refused (13.4, "One object, two
+  forms").
+
+**How many keys there are.** A write has two for its object, one for each value that
+its rule names, and more where one value has several forms: twice as many for a type
+with `same_as` or for `google-beta`, one more for a name with upper case, and one
+for each part of a DNS name. Each list in a rule makes one for each element. So the
+number is bounded by what the plan has, and by 128 for one DNS name. Measured in
+December 2026 with 2,000 writes of one kind in one transaction: records with names
+of five parts have 7.0 claims each (3.0 with v0.4.1) and 2.2 MB in the registry (0.6
+MB); target groups under `aws_alb_target_group` 5.0 (3.0) and 1.3 MB (0.7 MB); zones
+with ten VPCs 12.0 (2.0) and 2.2 MB (0.3 MB). To reserve one of them with SQLite took
+0.1 to 0.2 seconds (0.05 to 0.07).
+
 **Where a name is unique** is in no key: a natural key is compared as if every
 name were unique everywhere. That only blocks more, where one state has the same
 name in two regions or accounts. It stays so. The plan does not tell the account.
