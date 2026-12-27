@@ -3626,10 +3626,11 @@ pull request chooses, and that event would give it your secrets.
 These workflows are examples to adapt. The plan, and the comment with the
 approval and the apply, ran on GitHub in
 [the trial of this repository](../e2e/approval/README.md), and with the merge and
-the landing after it in [another](../e2e/merge/README.md), both without a cloud and
-with OpenTofu. **These were written and not run on GitHub:**
-[approve with a comment](#approve-with-a-comment), [apply by hand](#apply-by-hand),
-[land](#land) on a push and by hand, [reconcile](#reconcile),
+the landing after it in [another](../e2e/merge/README.md). A landing on a push and an
+[apply by hand](#apply-by-hand) ran in [a third](../e2e/land/README.md), the landing without
+its environment. All were without a cloud and with OpenTofu. **These were written and not run on GitHub:**
+[approve with a comment](#approve-with-a-comment), [land](#land) by hand,
+[reconcile](#reconcile),
 [one job with a token](#one-job-with-a-token), and the examples for `isolate`,
 `isolate-credentials`, and `accept-loss`.
 [docs/validation](validation/2026-12-assumptions.md#the-example-workflows-on-github)
