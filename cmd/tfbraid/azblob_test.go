@@ -233,3 +233,39 @@ git commit -q -a -m change`)
 		}
 	}
 }
+
+// Somebody takes a lease on the registry while an apply runs, so its status
+// cannot be stored. The apply says that the log is not up to date, the changes
+// are made, and the transaction still holds what it changed, for recover.
+func TestLeaseDuringAnApply(t *testing.T) {
+	bin := os.Getenv("TFBRAID_TEST_ENGINE")
+	if bin == "" {
+		t.Skip("TFBRAID_TEST_ENGINE is not set")
+	}
+	plainEnvironment(t)
+	store := azblobtest.New(t)
+	store.Use(t)
+	repo := gitRepository(t, `
+printf '.terraform/\n.terraform.lock.hcl\nterraform.tfstate*\n' > .gitignore
+echo 'resource "terraform_data" "a" { input = "0" }' > a.tf
+git add -A && git commit -q -m base
+'`+bin+`' init >/dev/null && '`+bin+`' apply -auto-approve >/dev/null
+git checkout -q -b change
+echo 'resource "terraform_data" "a" { input = "1" }' > a.tf
+git commit -q -a -m change`)
+	store.Answer = func(operation, name string) (int, string) {
+		if o := store.Objects[name]; operation == "Put Blob" && strings.HasSuffix(name, "registry.json") && o != nil && strings.Contains(string(o.Body), "APPLYING") {
+			return 412, "LeaseIdMissing"
+		}
+		return 0, ""
+	}
+	in := []string{"-dir", repo, "-coordinator", inAzure, "-pr", "o/r#1"}
+	code, stdout, stderr := runCommand(t, append([]string{"apply", "-base", "main", "-engine", bin, "-auto-approve"}, in...)...)
+	if code != 4 || !strings.Contains(stderr, "the transaction log could not be updated") || !strings.Contains(stderr, "LeaseIdMissing") {
+		t.Errorf("exit code %d\n%s%s", code, stdout, stderr)
+	}
+	store.Do(func() { store.Answer = nil })
+	if _, stdout, stderr := runCommand(t, append([]string{"status"}, in...)...); !strings.Contains(stdout, "APPLYING") {
+		t.Errorf("%s%s", stdout, stderr)
+	}
+}

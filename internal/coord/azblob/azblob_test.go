@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -99,7 +100,7 @@ func TestCoordinatorWithFaults(t *testing.T) {
 // TestRealStore runs the same checks against the emulator that EmulatorVariable
 // names, or a real container, with the credentials of the environment. It
 // leaves its objects behind, under tfbraid-test/. TFBRAID_AZBLOB_TEST_CONTAINER
-// is account/container.
+// is account/container. In an emulator, the test creates the container.
 func TestRealStore(t *testing.T) {
 	where := os.Getenv("TFBRAID_AZBLOB_TEST_CONTAINER")
 	if where == "" {
@@ -116,6 +117,12 @@ func TestRealStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		return c
+	}
+	if os.Getenv(EmulatorVariable) != "" {
+		_, err := client(t).do(ctx, request{operation: "Create Container", method: http.MethodPut, query: url.Values{"restype": {"container"}}})
+		if err != nil && !is(err, 409, "ContainerAlreadyExists") {
+			t.Fatal(err)
+		}
 	}
 	coordtest.Run(t, func(t *testing.T) func() coord.Coordinator {
 		client := client(t)
