@@ -213,6 +213,9 @@ func pluginAnswer(dir, method string, request map[int][]byte, cancelled <-chan s
 			return failed(1, "the provider needs a region")
 		}
 		pluginRegion.Store(region)
+		if os.Getenv("ONLY_THE_JOB") != "" { // TestIsolateCoversTheEarlierConfigurations
+			os.WriteFile(filepath.Join(dir, "beside"), nil, 0o600)
+		}
 	case "PrepareProviderConfig":
 		return field(1, request[1])
 	case "UpgradeResourceState":

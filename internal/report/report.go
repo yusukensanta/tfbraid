@@ -5,6 +5,7 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -329,6 +330,22 @@ func code(s string) string {
 	return "`" + logline.OneLine(s) + "`"
 }
 
+// plainWord is a word that a shell takes as it is.
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shell writes a command for whoever copies it into a shell. An address can
+// hold anything in the key of an instance, so each word that is not plain is in
+// single quotes, in which nothing is expanded.
+func shell(argv []string) string {
+	words := make([]string, len(argv))
+	for i, w := range argv {
+		if words[i] = w; !plainWord.MatchString(w) {
+			words[i] = "'" + strings.ReplaceAll(w, "'", `'\''`) + "'"
+		}
+	}
+	return strings.Join(words, " ")
+}
+
 // fenced renders text that is not tfbraid's own wording, with its lines, as
 // a code block. Only a line of at least as many backticks as the fence has
 // ends the block, so the fence is longer than every run of them in the text.
@@ -559,7 +576,7 @@ func (r Report) Markdown() string {
 	}
 	if len(r.ApplyCommand) > 0 {
 		b.WriteString("\nAn approval is of this plan and this commit together. With the other options of the plan, such as `-base` and `-pr`, " +
-			"this applies them and nothing else:\n\n" + fenced(strings.Join(r.ApplyCommand, " ")))
+			"this applies them and nothing else:\n\n" + fenced(shell(r.ApplyCommand)))
 	}
 	return b.String()
 }

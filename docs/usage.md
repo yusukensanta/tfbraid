@@ -1000,6 +1000,7 @@ provider.
 | 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name an untracked file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
 | 5, `UNSUPPORTED` with addresses | the change destroys or replaces resources with a provider whose settings its configuration does not have any more, or of which nothing says whether it had any | keep the `provider` block until the resources are destroyed; see [Providers that come and go](#providers-that-come-and-go) |
 | 4, `STATE_DRIFT` with the next action `ask_human` | reconcile did not find a resource where the base branch says, and it may be where its provider looked before | look there first: see [Reconcile](#reconcile) |
+| 3, `STATE_DRIFT` from plan or apply | the change touches a resource that was not found, and it may be where its provider looked before a change that was merged without an apply | look there first: see [A resource that is not found](#a-resource-that-is-not-found) |
 | 4, `CONFIG_DRIFT` | reconcile found a resource that is not as the base branch wants it | change the configuration, or apply it with `tfbraid reconcile -apply`: see [Reconcile](#reconcile) |
 | 4, `STRICT_MODE` from reconcile | this run switched strict mode on: too many of the changes that landed caused drift | look at the transactions that `tfbraid mode` names, then switch back: see [Strict mode](#strict-mode) |
 | 3, `PLAN_CHANGED` from reconcile | `reconcile -apply` planned its repair, and nobody has approved that plan | review the writes, then run it again with `-digest` and the digest of the report |
@@ -1360,6 +1361,57 @@ state changes when a transaction is applied.
   until a change writes the resource; until then each plan that depends on it
   is made twice. Only null against an empty list or map counts as this.
 
+### A resource that is not found
+
+A pull request changes the region or the role of a provider, or gives a resource
+another alias, and is merged without an apply. The state still has the resources from
+the old place. The next pull request that touches one of them does not find it, and its
+plan would create a second one. So where a resource of the state is not found, plan and
+apply compare the settings of its provider with those of the last complete run of
+`tfbraid reconcile` and of what was applied since, and read it with the old ones, too.
+
+- It is in the old place, or that cannot be told: exit code 3 with `STATE_DRIFT` and the
+  resources. Nothing is reserved. **Look first where the resource is**, with the old
+  settings and credentials that may read there:
+  - It is there and is to stay: put the old settings back, or give the resource a
+    provider block that has them.
+  - It is there and is to go: delete it, and run the command again.
+  - It is there and you want another one in the new place, or it is gone and tfbraid
+    cannot tell: accept that, for the plan and for the apply.
+
+    ```bash
+    tfbraid plan  -base origin/main -head <commit> -accept-loss aws_sqs_queue.jobs
+    tfbraid apply -base origin/main -head <commit> -digest sha256:... -accept-loss aws_sqs_queue.jobs
+    ```
+
+    Name each address as the finding has it, in single quotes if it has a key. The
+    approval of the plan covers it: the digest is another one than without, and the apply
+    command in the report has the option. Who accepted it is in the log, but for
+    a pull request that does nothing else than drop such resources: that makes no
+    transaction. An old object that is still there is in no state then: delete it yourself.
+    If the pull request drops the resource, nothing is destroyed, and the state keeps the
+    entry until you settle it with [reconcile](#reconcile).
+  - If the finding names another transaction, it has the resource: see first how that
+    ends.
+- The settings never changed, or it is not in the old place either: it was deleted. The
+  plan creates it again, with the note `DRIFT_IN_RANGE`, as for anything that was
+  changed outside.
+- tfbraid cannot tell also where your clone lacks the commits that were applied or
+  reconciled since. Fetch the base branch with its history, and plan again. Nor can it
+  where an earlier pull request was applied with another `-input` that a provider block
+  can read, or where the settings of a provider come from a resource or a data source
+  and the inputs were others: give the same inputs, or look for the resource and accept.
+- There is no coordinator, or nothing in the log yet: there is nothing to compare with,
+  and the note says so.
+
+`tfbraid rollback` asks the same. Where it would create the resource again, it stops with
+`NOT_REVERSIBLE`; where it was to destroy it, it goes on and names it in `NOT_RESTORED`. The GitHub Action has no
+input for `-accept-loss`: run the command yourself, or accept it once for all with
+`tfbraid reconcile -accept-loss`, after which every job finds the state without the
+entry. What reconcile [cannot notice](#reconcile), a plan does not notice either, and it
+does not compare a resource that it does find. To need none of this, apply a change of
+provider settings before it is merged.
+
 ### One name in two regions
 
 Why does a change of the ECS cluster `main` in one region wait for a change of a
@@ -1561,7 +1613,8 @@ the last resource of a provider. What to know:
     alters otherwise and no others: look yourself at what else uses the provider.
   - Apply it before the merge. Merged without an apply, nothing has looked for the
     resources with the new settings. `tfbraid reconcile` then keeps what they do not
-    find and asks you ([below](#reconcile)); a later `recover` does not.
+    find and asks you ([below](#reconcile)), and so does the next pull request that
+    touches one ([above](#a-resource-that-is-not-found)).
 
   A rollback that
   does not find what the pull request created leaves it and names it in
@@ -1651,7 +1704,7 @@ and the settings from before the change:
   is. Take the change of the provider out of it, or end the transaction with
   `tfbraid land -unfinished -base origin/main <tx>`. The entry is right.
 - It is there, and the change is to make another one in the new place: apply the
-  pull request again. The new object takes the entry's place, and the state no
+  pull request again, with `-accept-loss <address>` if it stops with `STATE_DRIFT`. The new object takes the entry's place, and the state no
   longer knows the old one: delete that one yourself.
 - It is gone: apply the pull request again, which creates it, or take the entry
   out with `state rm` when no transaction holds the resource.
@@ -1661,11 +1714,11 @@ object: the entry stays there, too.
 
 What is in no file of the repository, tfbraid cannot compare. Run recover with the
 credentials, the region, the variables, and the inputs that the apply had: with
-those of another account it finds nothing and takes the entries out. Nor does it
-see settings that the base branch had changed before the pull request, where the
-state still has a resource from before that. If the settings of a provider were
-changed lately by a pull request that was merged without an apply, look for the
-objects under the old settings before you recover.
+those of another account it finds nothing and takes the entries out. Settings that
+the base branch had changed before the pull request, as by a merge without an
+apply, it does see where it finds no object: it reads with those of the last
+complete run of reconcile and of what was applied since, and the entry stays in the
+same way.
 
 A recover that could not plan the change again, or whose import failed, says
 so without the words of the engine: those are in the log of the run.
@@ -2737,7 +2790,7 @@ report of that run.
 
 Who ran `tfbraid recover` or `recover -release` for it is in the journal, as
 `recover_run` and `release_run` with the name, and who accepted a loss for
-`reconcile` as `accept_loss`. Not in it: what the engine
+`reconcile` or an apply as `accept_loss`. Not in it: what the engine
 printed.
 
 `tfbraid status` shows the transactions that hold or wait for something,

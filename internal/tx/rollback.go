@@ -260,6 +260,10 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	// The commits of the plan can be made for it. Whether the base branch is
 	// as new as the log is asked of the commit that they were made from.
 	apply.branch = baseBranch{name: opt.Base, sha: target.recordedBase}
+	apply.builds = []string{x.ID}
+	if earlier != nil {
+		apply.builds = append(apply.builds, earlier.ID)
+	}
 	made := m.during(&m.a.Planning)
 	p, err := prepare(ctx, apply.PlanOptions, tmp, "rollback")
 	made()

@@ -62,6 +62,10 @@ type bound struct {
 	// that no plan shows (readObjects): the address, and what was read. For a
 	// change as well, since its tree does not say what is there.
 	read [][2]string
+	// lost are the addresses whose object may stay in another place, as
+	// PlanOptions.AcceptLoss has them, sorted. The writes are the same with
+	// them and without, and whoever approves has to have seen them.
+	lost []string
 }
 
 // planDigest identifies what a plan would do, and what it would do it with,
@@ -90,6 +94,9 @@ func planDigest(key []byte, writes []discover.Write, more bound) string {
 	}
 	for _, r := range more.read {
 		json.NewEncoder(sum).Encode([]string{"read", r[0], fetchedDigest(key, r[1])})
+	}
+	for _, a := range more.lost {
+		json.NewEncoder(sum).Encode([]string{"accept-loss", a})
 	}
 	if more.tree != "" {
 		json.NewEncoder(sum).Encode([]string{"tree", more.tree})

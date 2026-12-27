@@ -210,7 +210,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}},
 			Message: "The plan is not the one that was approved: what it writes, what it moves to another address, the content of its commit, " +
-				"what the filters of git made of its files, or what init fetched for it is not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +
+				"what the filters of git made of its files, what init fetched for it, or the losses that -accept-loss names are not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +
 				"Nothing was reserved or applied. Review this plan, and approve its commit and its digest together.",
 		})
 		return rep, false, nil
@@ -333,6 +333,17 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		held.giveUp()
 		status()
 		return rep, false, fmt.Errorf("begin the journal of the transaction: %w", err)
+	}
+	// On whose word it goes on where an object may be in another place: on
+	// record before anything is applied.
+	for _, a := range p.bound.lost {
+		who := opt.lossAccepted(a, opt.Actor)
+		if err := c.AppendEvent(ctx, tx.ID, who); err != nil {
+			held.giveUp()
+			status()
+			return rep, false, fmt.Errorf("record who accepted that objects may stay in another place; nothing was applied: %w", err)
+		}
+		opt.logf("%s: going on although its object may be where its provider looked before, on the word of %s", a, who.IDValue)
 	}
 	// What this attempt was approved for and runs with: in the log of the
 	// run, and in the journal, where it has to be before anything is applied.

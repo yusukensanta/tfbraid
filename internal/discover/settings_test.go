@@ -445,3 +445,31 @@ func TestPathFromTheEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// Which files from outside git can change where a provider looks.
+func TestInputCounts(t *testing.T) {
+	const module = `{"Modules":[{"Key":"","Source":"","Dir":"."},{"Key":"m","Source":"./m","Dir":"m"}]}`
+	told := map[string]string{"main.tf": "provider \"t\" { region = \"us\" }\n"}
+	for name, tt := range map[string]struct {
+		files map[string]string
+		input string
+		vars  []string
+		want  bool
+	}{
+		"nothing reads it":              {told, "in.txt", nil, false},
+		"a directory":                   {told, "in", nil, false},
+		"a file of the configuration":   {told, "x.tf", nil, true},
+		"a file of values":              {told, "x.auto.tfvars", nil, true},
+		"a directory with such a file":  {told, "in", []string{"in/x.tfvars"}, true},
+		"the provider reads it":         {map[string]string{"main.tf": "provider \"t\" { key = file(\"${path.module}/in/key\") }\n"}, "in/key", nil, true},
+		"the provider reads what is in": {map[string]string{"main.tf": "provider \"t\" { key = file(\"${path.module}/in/key\") }\n"}, "in", nil, true},
+		"a setting that is not told":    {map[string]string{"main.tf": "provider \"t\" { region = data.external.r.result.r }\ndata \"external\" \"r\" { program = [\"sh\", \"r.sh\"] }\n"}, "in.txt", nil, true},
+		"the directory of a module":     {map[string]string{"main.tf": told["main.tf"] + "module \"m\" { source = \"./m\" }\n", "m/m.tf": "", ".terraform/modules/modules.json": module}, "m", nil, true},
+	} {
+		s := side(t, tt.files)
+		s.VarFiles = tt.vars
+		if got := s.InputCounts("infra/"+tt.input, false); got != tt.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}

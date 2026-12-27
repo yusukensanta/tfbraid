@@ -1223,8 +1223,8 @@ region or account, where the object need not be. So tfbraid looks itself.
   and such a creation is `lossy` (13.8). If the creation fails, the entry stays
   (13.7, "The name of the provider"). Only a difference that the two
   configurations show counts here. Where they do not say all of the settings, an
-  object that is not found is taken for deleted, as anywhere else in a plan: the
-  plan shows the creation, and a person approves it.
+  object that is not found is asked about like any other ("An object that is not
+  found", below).
   - They can find another object with the same ID. An update, a replacement, or a
     delete of what is not as the state has it is `lossy` then, for another
     provider as well, and the note says that it may be another object. It is not
@@ -1272,12 +1272,86 @@ region or account, where the object need not be. So tfbraid looks itself.
     would wait for nothing. So the change holds what it changes otherwise, and where
     the value turns out to be another one, only that is read with it. What is told
     beside such a value is compared all the same.
-  - Limit: a change that is merged and was not applied. The plan of its pull request
+  - A change that is merged and was not applied: the plan of its pull request
     is made without reading the objects then, shows nothing, and ends `ok`
     ("A head that the base has already", above). Reconcile keeps the entries that the
-    new settings do not find (13.9, "Other settings of a provider"). The plan of a
-    later change that touches such a resource shows a creation, as of an object that
-    was deleted outside.
+    new settings do not find (13.9, "Other settings of a provider"), and a later change
+    that touches such a resource is stopped (below).
+
+**An object that is not found.** Base and head can give a provider the same settings
+and both look in the wrong place: an earlier change gave it another region, or the
+resource another alias, and was merged without an apply. The plan of a later change
+then creates a second object, or destroys nothing where it should, and nothing in the
+two configurations says why. So after the last round a plan and an apply ask of each
+object that was not found where it can be.
+- *Which.* An address that the change writes or drops, or that its plan depends on,
+  at which the state has a current object and reading found none. An instance that a
+  value elsewhere drops, as a local that `count` reads, leaves neither a write nor a
+  claim when it is not found, so the targets of the plan are asked about too. Mostly there is
+  none, and nothing more is read or run. Not asked about: an object of the built-in
+  provider; one of a resource that this change gives another provider, or its provider
+  other settings, which has the notes above; and what the plan does not depend on,
+  which is left to reconciliation.
+- *How.* With the code and the rules of reconcile (13.9, "Other settings of a
+  provider"): the settings are compared with those of the last complete run and of what
+  was applied since, and the object is read with the earlier ones only where they differ
+  or cannot be told. The attempts of the transaction that is continued count as well,
+  although it still holds what it wrote, and for a rollback those of the transaction
+  that it undoes. Only the runs and transactions up to the log position of the plan
+  count; what ends later and is in the way makes the plan stale (13.2). With
+  `-isolate`, the engines of the earlier configurations are run apart like the others.
+- *If the object is there, or nobody can tell*, nothing is reserved. The result is
+  `blocked` with `STATE_DRIFT`, the addresses, and the next action `ask_human`. Where
+  another transaction holds one of them, under the address that the change gives it or
+  the one that it is moved from, `conflicts_with` names it, and `wait` comes
+  first, unless it is of the same pull request. An apply with `-wait` does not queue
+  for it.
+- *The ways out* are those of reconcile: the settings come back, or the object goes from
+  the old place. Or a person who has looked says `-accept-loss <address>`, to
+  `reconcile`, after which the state has no entry, or to the plan and the apply. The
+  second is needed where reconcile cannot help: it leaves alone what a PARTIAL
+  transaction holds, and it finds nothing wrong where a resource that the change itself
+  writes says the region. An address that the run would not have stopped at is an
+  error, and nothing is done.
+- *What an accepted plan says.* The creation is `lossy`, and a note `DRIFT_IN_RANGE`
+  names the addresses. The digest covers each of them (13.2): whoever approves it has
+  approved that the object is given up. An apply with `-digest` that accepts another
+  address than the approved plan ends with PLAN_CHANGED, and one that lacks one is
+  stopped as above; a plan that is stopped has no digest. `apply_command` has the
+  option for each address. In the comment, a word that a shell would not take as it is
+  stands in single quotes, for the key of an instance can hold any text. The event `accept_loss` in the journal has the
+  address and the actor before anything is applied; if it cannot be written, nothing is.
+  Where the creation fails, the entry stays (13.7, "The name of the provider"), and the
+  retry needs the option again. Where the change drops the resource, nothing is
+  destroyed, and the state keeps the entry. If the change does nothing else, there is no
+  transaction, and so no record of who accepted it.
+- *A rollback* asks in the same way, and has its own word for the answer: the creation
+  is `lossy`, and NOT_REVERSIBLE stops it until `-accept-loss` names it (13.8). Where it
+  has nothing to create, because the transaction brought the resource, it goes on, and
+  NOT_RESTORED names what it left.
+- *If the settings are known to be the same*, or if the object is gone from the old
+  place as well, it was deleted, and the plan goes on as it always did, with the note
+  that it was changed outside.
+- *Without a coordinator, or with a log that has nothing earlier*, there is nothing to
+  compare with. The plan goes on, and its note says that nothing was compared. The same
+  note comes where the log has no more than the base of its oldest transaction, which
+  can be from after the change of the settings: the object is compared with that, and
+  nobody knows what was before it.
+- *It only reads the coordinator*, so a role that may not write there can plan.
+- Limit: a clone that lacks a commit that the log names, as one that was not fetched
+  since, cannot tell. An object that was really deleted then stops the plan, too.
+- Limit: an entry that has only a deposed object is not asked about. If that is not
+  found, it leaves the state without a word.
+- Limit: a `removed` block with `destroy = false` does not take out an entry whose object
+  is not found, accepted or not, for the plan has nothing left to forget.
+  `tfbraid reconcile -accept-loss` does.
+- Limit: only what is not found is asked about. Another object with the same ID in the
+  new place is taken for the one of the state, with the note `DRIFT_IN_RANGE`.
+  Reconcile compares the two.
+- Limit: a change that gives a provider other settings itself is compared with its base
+  alone. If the object was in a third place before, the note does not say where.
+- The limits of 13.9 hold here as well: credentials of today that find nothing in the
+  old place and do not refuse, what a data source finds, and values from `-var`.
 
 ### 13.2 Transaction model
 
@@ -1565,6 +1639,11 @@ jobs.
     commit (`GIT_ATTR_SOURCE`). By itself git reads `.gitattributes` from the
     work tree, which in the job of an apply is the checkout of the change. A
     git older than 2.41 does not know the variable and reads the work tree.
+- **A loss that is accepted** (`-accept-loss` of plan and apply, 13.1, "An object
+  that is not found") is in the digest by its address. The writes are the same
+  with it and without, and only the plan with it says what is given up. A plan
+  without one has the digest that it always had. A rollback refuses by the
+  addresses of its own option, as before.
 - **The retry** of a PARTIAL transaction has the head that it had, and so the
   same tree: the digest of `tfbraid plan` with its pull request is the digest
   of the retry, as before (13.7).
@@ -1740,7 +1819,8 @@ normative schema. Its principles:
     push to its transaction (13.7). They are written after the file, and
     their value is a keyed digest, in the column of the ID.
   - `accept_loss` says who ran `tfbraid reconcile -accept-loss` for an address that the
-    transaction repairs (13.9): the address, and the actor as in the next two.
+    transaction repairs (13.9), or an apply with `-accept-loss` (13.1, "An object that
+    is not found"): the address, and the actor as in the next two.
   - `recover_run` and `release_run` say who ran `tfbraid recover` and
     `tfbraid recover -release` for the transaction: no address, `actor` in the
     column of the ID key, and `kind:name`, as `-actor` said, in the column of
@@ -4517,12 +4597,22 @@ branch as it is.
     every transaction of an older version would keep its entries: the attempt is
     taken to have had the inputs that the registry has. One that had others is not
     told apart.
-  - A difference that is not of the transaction is not seen: settings that the
-    base branch had already at its base commit, as after a merge without an apply, or
-    after a change of a value that no configuration says (13.1, "Other settings of the
-    same provider"). The entry is then from before the settings of the base. If a
-    later change of that resource dies before reconcile has run, recover does not find
-    the object and takes the entry out. Reconcile compares with more (13.9).
+  - A difference that is not of the transaction is asked about only where nothing was
+    found (below). If another object with the same ID is there, it is taken for the
+    one of the state.
+- *A change from before the transaction.* The base branch can have had the settings
+  already at the base commit, as after a merge without an apply. The entry is then from
+  before them, and all that the transaction knows looks in the new place. So where
+  nothing was found and the above would take the entry out, recover asks the log as a
+  plan does (13.1, "An object that is not found"): where the object is alive with
+  the settings from before, or nobody can tell, the entry stays, with the same note.
+  - The transaction has held the address since its snapshot, so only the runs and the
+    transactions up to that position of the log count. A run on a newer commit since
+    then does not make the entry stay.
+  - The object is read with the earlier configuration, in a workspace of its own with
+    the state, only where the settings differ or cannot be told.
+  - A loss that somebody accepted for the apply is not taken for accepted here: the
+    entry stays, and the retry needs `-accept-loss` again.
 
 **The last attempt.** The journal of a retried transaction has the events of
 every attempt, and only the last attempt is the one that died. Recover reads
@@ -5368,7 +5458,10 @@ provider gave the state another object, which the old one does not find. The
 plan of the rollback shows it, and the rollback is refused with NOT_REVERSIBLE
 until the address is accepted (`-accept-loss`). Afterwards it is in
 NOT_RESTORED. `compared` is false for a transaction without records: there is
-nothing to compare with. Where X gave a provider other settings, a creation at
+nothing to compare with. A change that was merged without an apply can have given a
+provider other settings as well: a creation in place of an object that is or may be in
+the place from before is `lossy` in the same way (13.1, "An object that is not
+found"). Where X gave a provider other settings, a creation at
 an object that they did not find is `lossy` as well, and so is one that the
 rollback makes where the settings of before do not find what X created. Where
 the rollback has nothing to create there, because X brought the resource, what X
@@ -5720,8 +5813,13 @@ this costs nothing, and a difference of representation only is believed.
     `tree` of `approval_checked` does not either: it is that of the head by itself, which
     can be behind its base.
   - If no verification is such a one, all of them and all transactions of the history
-    that wrote the address. If none wrote it, the object is from before the log, and the
-    base commits of the oldest transaction are asked, one for each attempt. Only if the log has neither a run
+    that wrote the address. If none of them is known to have had the object, it can be from before the log, and the
+    base commits of the oldest transaction are asked as well, one for each attempt. A claim
+    says nothing of that: one on a resource covers every instance, also those that the
+    change never read. A transaction had the object if its record says that it applied
+    something at the address, or that it was to update, replace, or delete what is there,
+    which its plan had then found; or if it is a repair of the state. A creation that
+    failed or is in doubt says the opposite. Only if the log has neither a run
     nor a transaction, the object is believed, and `STATE_DRIFT` says that nothing was
     compared.
 
@@ -5835,6 +5933,11 @@ this costs nothing, and a difference of representation only is believed.
     `-input` included. A provider that finds nothing with those of another account,
     and does not refuse, says "gone". The record of a run does not say its inputs, and
     neither does an attempt of a version from before `inputs`: they count as the same.
+  - An attempt that had an input which this run lacks, or the other way round, leaves
+    open where its provider looked, unless the input cannot count: every setting of every
+    provider in its configurations is told, none of them reads it, and it is neither a
+    file of the configuration or of values nor a directory that holds a module. A setting
+    that is not told can come from a program, and nobody knows what that reads.
   - What a data source finds is in no configuration, and nobody knows what it found
     before. What it is asked with is compared like every setting. If that stays, and it says the region, and says another one since, the old configuration
     looks in the new place, and an object that is not there is taken for gone.
@@ -5854,8 +5957,9 @@ this costs nothing, and a difference of representation only is believed.
     taken for one.
   - An object that is gone from the old place while another with its ID is in the new
     one is taken for the same.
-  - A plan or a recover of another change that comes before reconcile compares with its
-    own base only (13.1, 13.7).
+  - A plan or a recover of another change that comes before reconcile asks in the same
+    way, but only about what it does not find (13.1, "An object that is not found";
+    13.7). Another object with the same ID in the new place is compared here alone.
 
 `-dry-run` does steps 1, 2, and 6, and reports. It asks for other settings of a
 provider as well, since that only reads. It reserves nothing, leaves the
@@ -6111,7 +6215,7 @@ Limits of the rates:
 | Text of a change passes for a line of tfbraid in the log | Every message of the log is written by one function (`internal/logline`). A message of tfbraid is one line that begins with `tfbraid:` or `tfbraid <command>:`. tfbraid reads all output of an engine through pipes and prints none of it as it comes: what an engine, a program that it started, or git printed reaches the log only inside an error, and every line of an error after the first is written behind a mark of its own, two spaces and a bar, which no message begins with. A name that a change chose (a file, an address, a module and its source, a provider) is an argument of a message and stays on its line: every character that is not printable is written as an escape, which covers line breaks, carriage returns, the escape sequences of a terminal, the line and paragraph separators and the next-line character of Unicode, and the controls of the direction of text; the names of files, modules, sources, and providers are quoted as well, so that it shows where they end, but for those in an error of a library that is passed on, which can bring marked lines of its own. Left: this holds for what goes through tfbraid. Code of the change that runs in the job is a process of the same user and can write to the output of the job by itself |
 | A pull request brings strict mode about, to slow down everyone else | A plan writes neither a landing nor a verification, so a pull request that is not applied has no part in it. One that is merged and never applied has none either: the transaction before it is not at fault (13.9). One that is approved, applied, and landed can cause drift, and at 100 to 199 landings in 28 days one or two such changes are enough. What it gains is fewer changes side by side, not one check less. The record names the transactions, and a person switches back (13.9) |
 | A pull request keeps strict mode from coming, or takes it away | The stored mode is in no file: nothing that is merged lifts it. `mode` and the rules of `.tfbraid/` count from the base branch (13.11), so a change to them counts after its merge: one that is merged can take `mode: strict` out of the file, or give a type a rule and so end that its changes run one at a time. Review `.tfbraid/` like the workflows. Left: many small changes that land make the rate smaller; a pull request whose applied commit is gone from the clone is not at fault for what it left (13.9); drift that shows as `outside`, as through a second address of one object, is in no rate (13.9); and the code of an approved commit runs with the credentials of the apply, which may write the registry |
-| A scheduled run of reconcile runs the code of a commit that nobody approved | Reconcile reads an object that it does not find with the configuration that it was made with (13.9). It takes commits from the history of the base branch, and what the journal says was applied to one of them. Who may write the coordinator can add an event that names another commit, such as one of a fork that the clone has: its providers and programs then run in that job, which may read every resource and write the state. That is no more than an apply gives who may write the coordinator and start one, but it needs no apply: give that right to the role of the applies alone |
+| A scheduled run of reconcile, or a plan, an apply, or a recover, runs the code of a commit that nobody approved | Each reads an object that it does not find with the configuration that it was made with (13.9; 13.1, "An object that is not found"; 13.7). It takes commits from the history of the base branch, and what the journal says was applied to one of them. Who may write the coordinator can add an event that names another commit, such as one of a fork that the clone has: its providers and programs then run in that job, which may read every resource and write the state. That is no more than an apply gives who may write the coordinator and start one, but it needs no apply: give that right to the role of the applies alone |
 | Who switched strict mode off is not who the record says | The name and the kind of an actor are what the command was given. The record is evidence against mistakes. Who may switch is who may write the coordinator: give that right to the role of the applies and to people who may decide this, and to no job that plans |
 | Proxy sees credentials in transit | Runs in the job, per-run CA, loopback only; stores operation and ID, not headers or bodies |
 | A name that is not who it says | The actor of a transaction, and of a recovery, is what `-actor` or the environment of the job said. It is a record for people, and nothing is allowed or refused by it. Who may do what is decided by the roles of the store and of the backend; what was approved is in `approval_checked`. Left: tfbraid authenticates nobody |
@@ -6215,6 +6319,9 @@ in `.tfbraid/config.yaml` lists the paths that every plan needs.
 (13.10); `-isolate-env name` and `-isolate-file path`, which may be repeated, add
 what such an engine is given. Where it cannot be done the command ends with exit
 code 1 before anything is run.
+
+`-accept-loss address`, which may be repeated, goes on where an object was not found
+and may be where its provider looked before (13.1, "An object that is not found").
 
 `tfbraid apply` takes the same options, and `-digest` with the digest that was
 approved or `-auto-approve`, `-wait`, `-actor kind:name`, and `-tx` to continue a
