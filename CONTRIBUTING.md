@@ -214,7 +214,8 @@ not do yet.
 Where the file changes on `main` after the release, the workflow `notes`,
 started on `main` with the version, shows how the page of the release differs
 from it, and with `publish` replaces the text of the page
-([release/notes.sh](release/notes.sh)). It changes nothing else.
+([release/notes.sh](release/notes.sh)). It also makes the title the version, which
+it is on every page, and changes nothing else.
 
 ### Before a release
 
