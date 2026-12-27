@@ -1230,6 +1230,10 @@ rules:
     natural_key: [net_id, name]
     touches:
       - { attribute: net_id, as: aws_net, mode: c }
+  - type: aws_gate
+    natural_key: [net_id, name]
+    touches:
+      - { attribute: net_id, as: aws_net, mode: c, unset: none }
   - type: aws_place
     touches:
       - { attributes: [net_id, name], as: aws_place, mode: w }
@@ -1252,6 +1256,7 @@ rules:
 		{"a parent that can be a default", "aws_grp", object{"name": "a", "name_prefix": nil}, object{"net_id": true}, filled("net_id"), "net_id is not known"},
 		{"both", "aws_grp", object{"name_prefix": nil}, object{"net_id": true, "name": true}, filled("net_id", "name"), "net_id is not known"},
 		{"a parent with something like a prefix", "aws_child", object{"name": "a", "net_id_prefix": nil}, object{"net_id": true}, filled("net_id"), "net_id is not known"},
+		{"a parent that names nothing, and has something like a prefix", "aws_gate", object{"name": "a", "net_id_prefix": nil}, object{"net_id": true}, filled("net_id"), "net_id is not known"},
 		{"a domain that is no natural key", "aws_place", object{"net_id": "n", "name_prefix": nil}, object{"name": true}, filled("name"), "name is not known"},
 		{"a value that may be known later", "aws_role", object{"name_prefix": nil}, object{"name": true}, filled(), "name is not known"},
 		{"nobody can tell", "aws_role", object{"name_prefix": nil}, object{"name": true}, nil, "name is not known"},
