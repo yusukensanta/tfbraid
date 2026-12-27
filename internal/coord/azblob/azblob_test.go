@@ -225,10 +225,11 @@ func TestRefusedWrites(t *testing.T) {
 		{412, "ConditionNotMet", absent, true, once},
 		{412, "ConditionNotMet", version, true, once},
 		{404, "BlobNotFound", version, true, once},
-		// The status is the same, and the condition has nothing to do with it.
-		{412, "LeaseIdMissing", version, false, once},
-		{412, "LeaseIdMissing", absent, false, once},
-		{412, "LeaseIdMissing", always, false, once},
+		// The status is the same, and the condition has nothing to do with it. A
+		// lease can end soon.
+		{412, "LeaseIdMissing", version, false, more},
+		{412, "LeaseIdMissing", absent, false, more},
+		{412, "LeaseIdMissing", always, false, more},
 		{412, "", version, false, once},
 		{412, "", absent, false, once},
 		{412, "SomethingNew", version, false, once},
@@ -285,11 +286,11 @@ func TestLeasedBlob(t *testing.T) {
 	if err := c.Heartbeat(short, "A", reg.Txs[0].Epoch, until.Add(time.Hour)); err == nil || short.Err() != nil || !strings.Contains(err.Error(), "LeaseIdMissing") {
 		t.Errorf("Heartbeat: %v", err)
 	}
-	if n := puts(s, ""); n != 1 {
+	if n := puts(s, ""); n != len(waits)+1 {
 		t.Errorf("%d writes", n)
 	}
 	_, err = coordtest.Reserve(short, c, coordtest.Tx("B", "t.B"), t0)
-	if err == nil || errors.Is(err, coord.ErrConflict) || !strings.Contains(errtext.Public(err), "LeaseIdMissing") {
+	if err == nil || errors.Is(err, coord.ErrConflict) || !strings.Contains(errtext.Public(err), "somebody holds a lease on registry.json") || !strings.Contains(errtext.Public(err), "a backup or another tool") {
 		t.Errorf("Reserve: %v", err)
 	}
 	// What an apply does while its journal cannot be written is for package tx.
@@ -297,11 +298,47 @@ func TestLeasedBlob(t *testing.T) {
 		t.Errorf("a new object: %v", err)
 	}
 	// The next command that writes says it at once; one that reads goes on.
-	if _, err := Open(ctx, clientOf(t, s)); err == nil || !strings.Contains(errtext.Public(err), "somebody has a lease on registry.json") {
+	if _, err := Open(ctx, clientOf(t, s)); err == nil || !strings.Contains(errtext.Public(err), "somebody holds a lease on registry.json") {
 		t.Errorf("Open: %v", err)
 	}
 	if _, err := OpenReadOnly(ctx, clientOf(t, s)); err != nil {
 		t.Errorf("OpenReadOnly: %v", err)
+	}
+}
+
+// A lease that ends while the write is sent again costs time and nothing else,
+// also where an answer was lost before.
+func TestLeaseThatEnds(t *testing.T) {
+	s := azblobtest.New(t)
+	c := open(t, s)
+	reserve(t, c, "A")
+	lease := func(on bool) {
+		s.Do(func() { s.Objects[at.Prefix+"registry.json"].Leased = on })
+	}
+	tries := 0
+	client := clientOf(t, s)
+	client.sleep = func(context.Context, time.Duration) error {
+		if tries++; tries == 3 {
+			lease(false)
+		}
+		return nil
+	}
+	c, err := Open(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease(true)
+	reserve(t, c, "B")
+	if reg, _, err := c.Load(ctx); err != nil || len(reg.Txs) != 2 || tries != 3 {
+		t.Errorf("%+v, %v after %d waits", reg, err, tries)
+	}
+	// Stored, the answer lost, leased, and free again.
+	tries = 1
+	client.sleep = func(context.Context, time.Duration) error { tries++; lease(tries == 2); return nil }
+	s.Next("registry.json", azblobtest.LoseResponse)
+	reserve(t, c, "C")
+	if reg, _, err := c.Load(ctx); err != nil || len(reg.Txs) != 3 {
+		t.Errorf("%+v, %v", reg, err)
 	}
 }
 
@@ -442,6 +479,19 @@ func TestOpenRefusesStoresWithoutConditions(t *testing.T) {
 				t.Errorf("%s: %v", want, err)
 			}
 		}
+	}
+}
+
+// A 400 for the version that no blob has says that its form was wrong, and
+// nothing of whether conditions are looked at.
+func TestARefusedFormShowsNoCondition(t *testing.T) {
+	s := azblobtest.New(t)
+	s.NoSuchETag = true
+	if c, err := Open(ctx, clientOf(t, s)); c != nil || !is(err, 400, "InvalidHeaderValue") {
+		t.Errorf("%v", err)
+	}
+	if never := clientOf(t, s).About().Never; !etag.MatchString(never) || len(never) != len(`"0x8DE000000000000"`) || never >= `"0x8DE000000000000"` {
+		t.Errorf("%s has not the form of an ETag, or can be one", never)
 	}
 }
 

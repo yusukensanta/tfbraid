@@ -137,8 +137,10 @@ func orNil(s *object.Store, err error) (coord.Coordinator, error) {
 
 func (c *Client) About() object.About {
 	return object.About{
-		Place:  "azblob://" + c.Account + "/" + c.Container + "/" + c.Prefix,
-		Never:  `"0x0"`,
+		Place: "azblob://" + c.Account + "/" + c.Container + "/" + c.Prefix,
+		// ETags are made from the time, and this one is of April 2013: it has
+		// the form of a real one, and no blob of tfbraid is that old.
+		Never:  `"0x8D0000000000001"`,
 		Absent: "If-None-Match", Version: "If-Match",
 	}
 }
@@ -199,6 +201,10 @@ func (c *Client) Put(ctx context.Context, key string, body []byte, when object.C
 	_, err = c.do(ctx, request{operation: "Put Blob", method: http.MethodPut, key: c.Prefix + key, header: header, body: body})
 	if isCondition(err, when) {
 		return object.As(object.ErrCondition, err)
+	}
+	if is(err, 412, leased) {
+		return errtext.Errorf("somebody holds a lease on %s, so it cannot be written. That can be a backup or another tool, and tfbraid takes none. "+
+			"Find out who holds it, and end it: %w", object.KeyText(key), err)
 	}
 	return err
 }
@@ -338,8 +344,8 @@ func (c *Client) replaceable(ctx context.Context, key string) error {
 	case a.header.Get("x-ms-legal-hold") == "true":
 		return cannotReplace(name, "a legal hold")
 	case a.header.Get("x-ms-lease-status") == "locked":
-		return errtext.Errorf("somebody has a lease on %s, and tfbraid takes none, so it cannot be replaced. "+
-			"Find out who took the lease, and end it", name)
+		return errtext.Errorf("somebody holds a lease on %s, so it cannot be replaced. That can be a backup or another tool, and tfbraid takes none. "+
+			"Find out who holds it, and end it", name)
 	}
 	return nil
 }

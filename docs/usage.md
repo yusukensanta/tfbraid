@@ -310,9 +310,10 @@ does not matter first.
 - *No policy for immutable storage and no legal hold*: the objects of the
   coordinator are replaced all the time. A command that writes refuses a
   container with either. If that of the state has one, use another container.
-- *No leases* on the objects of the coordinator. A command that needs to write one
-  ends with the error `LeaseIdMissing`. If that is an apply that has begun, it ends
-  with exit code 4, and `tfbraid recover` settles the transaction afterwards.
+- *No leases* on the objects of the coordinator, as a backup or another tool can take
+  them. A command waits for one to end, for about half a minute, and then ends with an error that says
+  so. If that is an apply that has begun, it ends with exit code 4: its resources are
+  changed, and `tfbraid recover` settles the transaction once the lease is gone.
 - *Soft delete and versioning* can stay on. They are the way back if somebody
   deletes the log, and you pay for each replaced copy for as long as it is kept.
 - *No public access.* Reading the coordinator includes the key of the digests.

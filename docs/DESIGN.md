@@ -3124,10 +3124,10 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   same objects and the same rules. The version is the ETag, which is another one after
   every write. The status does not say enough there: a create of what is there gets
   409, and 412 is also the answer while somebody has a lease on the blob. So only the
-  codes that speak of the condition count as a condition that is false. Any other 412 or
-  409 is an error and not sent again; an apply that it ends after the engine has
-  started leaves its transaction to `recover`. 408, 429, 5xx, and a failure of the network
-  are sent again as with GCS, within the same 106 seconds. Only `BlobNotFound`
+  codes that speak of the condition count as a condition that is false. 408, 429, 5xx, a
+  failure of the network, and a blob with a lease are sent again as with GCS, within
+  the same 106 seconds. Any other 412 or 409 is an error at once. An apply that such an error ends
+  after the engine has started leaves its transaction to `recover`. Only `BlobNotFound`
   is a missing object. A container with a policy for immutable storage or a legal
   hold is refused when a command that writes opens it, before anything is written,
   and so is a registry that somebody has a lease on. Replacing takes no right to

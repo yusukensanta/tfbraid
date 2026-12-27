@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -234,18 +235,24 @@ git commit -q -a -m change`)
 	}
 }
 
-// Somebody takes a lease on the registry while an apply runs, so its status
-// cannot be stored. The apply says that the log is not up to date, the changes
-// are made, and the transaction still holds what it changed, for recover.
-func TestLeaseDuringAnApply(t *testing.T) {
+// The status of a transaction cannot be stored while its apply runs. Where that
+// is a lease that ends, the apply waits for it. Where it stays, the apply says
+// that the log is not up to date; the changes are made, the transaction still
+// holds what it changed, and recover settles it.
+func TestRegistryThatCannotBeWrittenDuringAnApply(t *testing.T) {
 	bin := os.Getenv("TFBRAID_TEST_ENGINE")
 	if bin == "" {
 		t.Skip("TFBRAID_TEST_ENGINE is not set")
 	}
-	plainEnvironment(t)
-	store := azblobtest.New(t)
-	store.Use(t)
-	repo := gitRepository(t, `
+	for name, tt := range map[string]struct {
+		code  string
+		times int
+	}{"a lease that ends": {"LeaseIdMissing", 1}, "a refusal that stays": {"SomethingNew", 1000}} {
+		t.Run(name, func(t *testing.T) {
+			plainEnvironment(t)
+			store := azblobtest.New(t)
+			store.Use(t)
+			repo := gitRepository(t, `
 printf '.terraform/\n.terraform.lock.hcl\nterraform.tfstate*\n' > .gitignore
 echo 'resource "terraform_data" "a" { input = "0" }' > a.tf
 git add -A && git commit -q -m base
@@ -253,19 +260,39 @@ git add -A && git commit -q -m base
 git checkout -q -b change
 echo 'resource "terraform_data" "a" { input = "1" }' > a.tf
 git commit -q -a -m change`)
-	store.Answer = func(operation, name string) (int, string) {
-		if o := store.Objects[name]; operation == "Put Blob" && strings.HasSuffix(name, "registry.json") && o != nil && strings.Contains(string(o.Body), "APPLYING") {
-			return 412, "LeaseIdMissing"
-		}
-		return 0, ""
-	}
-	in := []string{"-dir", repo, "-coordinator", inAzure, "-pr", "o/r#1"}
-	code, stdout, stderr := runCommand(t, append([]string{"apply", "-base", "main", "-engine", bin, "-auto-approve"}, in...)...)
-	if code != 4 || !strings.Contains(stderr, "the transaction log could not be updated") || !strings.Contains(stderr, "LeaseIdMissing") {
-		t.Errorf("exit code %d\n%s%s", code, stdout, stderr)
-	}
-	store.Do(func() { store.Answer = nil })
-	if _, stdout, stderr := runCommand(t, append([]string{"status"}, in...)...); !strings.Contains(stdout, "APPLYING") {
-		t.Errorf("%s%s", stdout, stderr)
+			refused := 0
+			store.Answer = func(operation, name string) (int, string) {
+				if o := store.Objects[name]; operation == "Put Blob" && strings.HasSuffix(name, "registry.json") && o != nil && strings.Contains(string(o.Body), "APPLYING") {
+					if refused++; refused <= tt.times {
+						return 412, tt.code
+					}
+				}
+				return 0, ""
+			}
+			in := []string{"-dir", repo, "-coordinator", inAzure}
+			code, stdout, stderr := runCommand(t, append([]string{"apply", "-base", "main", "-engine", bin, "-auto-approve", "-pr", "o/r#1", "-lease", "1s"}, in...)...)
+			store.Do(func() { store.Answer = nil })
+			if refused == 0 {
+				t.Fatal("nothing was refused: the test proves nothing")
+			}
+			if tt.times == 1 {
+				if code != exitOK || !strings.Contains(stdout, "COMMITTED") {
+					t.Errorf("exit code %d\n%s%s", code, stdout, stderr)
+				}
+				return
+			}
+			if code != 4 || !strings.Contains(stderr, "the transaction log could not be updated") {
+				t.Errorf("exit code %d\n%s%s", code, stdout, stderr)
+			}
+			_, stdout, stderr = runCommand(t, append([]string{"status", "-pr", "o/r#1"}, in...)...)
+			id := regexp.MustCompile("`([0-9A-Z]{26})` \\| `APPLYING`").FindStringSubmatch(stdout)
+			if id == nil {
+				t.Fatalf("%s%s", stdout, stderr)
+			}
+			time.Sleep(1100 * time.Millisecond) // until its lease has run out
+			if code, stdout, stderr := runCommand(t, append([]string{"recover", id[1], "-engine", bin}, in...)...); code != exitOK || !strings.Contains(stdout, "COMMITTED") {
+				t.Errorf("recover: exit code %d\n%s%s", code, stdout, stderr)
+			}
+		})
 	}
 }

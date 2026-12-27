@@ -54,8 +54,9 @@ hierarchical namespace [R]. The public cloud only: another `AZURE_AUTHORITY_HOST
 | `If-Match` with another ETag | 412 `ConditionNotMet` [R, E] | the condition is false |
 | `If-None-Match: *`, and the blob is there | 409 `BlobAlreadyExists` [E, S]. The reference is said to have 412 [S] | the condition is false, with either status and with `ConditionNotMet` |
 | `If-Match`, and there is no blob | 412 `ConditionNotMet` [E]; 404 `BlobNotFound` [A] | the condition is false |
-| Somebody has a lease on the blob | 412 [R] `LeaseIdMissing` [E] | an error, not a false condition, and not sent again. See below |
-| 412 with another code, or with none | not known | the same error |
+| `If-Match` with the version that no blob has, for the check of the store | 412 [E] | it is `"0x8D0000000000001"`, in the form of a real ETag. Those are made from the time [A], and that is April 2013. A 400 for its form shows nothing of conditions, so opening fails |
+| Somebody has a lease on the blob | 412 [R] `LeaseIdMissing` [E] | no false condition. Sent again like a failure that can pass, then an error. See below |
+| 412 with another code, or with none | not known | an error, and not sent again |
 | 409 with another code, as `BlobImmutableDueToPolicy` | [S] | the same error. S3 says 409 to a write that got in the way of another, so its rule would be wrong here |
 | 408, 429, 5xx, a failure of the network | the SDK sends these again (of the 5xx: 500, 502, 503, 504) [R] | the same write with the same condition after 1, 2, 4, 8, 16, and 16 seconds, each shortened at random by up to half. No wait begins later than a minute after the first try, so one request takes 106 seconds at most |
 | The answer to a write is lost | the repetition gets 409 or 412 [E] | `object` reads the object back and looks for its own ID |
@@ -69,18 +70,20 @@ hierarchical namespace [R]. The public cloud only: another `AZURE_AUTHORITY_HOST
 | The clock of this machine | nothing is known of a check for requests with a token | no date is sent, as the SDK sends none [R]. How long a token lasts is counted from when it was asked for |
 
 **A lease on the registry.** tfbraid takes no leases. If somebody else has one,
-nothing was stored and nothing will be. Taken for a false condition, it would
-make the renewal of a transaction's lease read and try without end. As an error
-it ends the command. That can be an apply that would have got through some
-seconds later, since a lease can be of 15 to 60 seconds [R]. What happens then:
+such as a backup, nothing was stored, and the condition may still be true. Taken for a
+false condition, it would make the renewal of a transaction's lease read and try
+without end. So the write is sent again with the same condition, for 24 to 47
+seconds in all. That is enough for the shorter ones of the leases with an end, which last 15 to
+60 seconds [R]. Then it is an error that says that somebody holds a lease. What happens to an apply then:
 
-- Before the engine has started, the apply ends with exit code 1, and no
-  resource was changed.
-- Afterwards, the resources are changed. The apply ends with exit code 4, "the
+- Before the engine has started, it ends with exit code 1, and no resource was
+  changed.
+- Afterwards, the resources are changed. It ends with exit code 4, "the
   transaction log could not be updated". The transaction stays `APPLYING` or
-  `APPLIED` and keeps what it holds, until its lease has run out and `recover`
-  settles it.
-- Opening to write refuses a registry with a lease before anything else happens.
+  `APPLIED` and keeps what it holds. Once its lease has run out and the one on the blob
+  has ended, `recover` settles it; that was tried.
+- Opening to write refuses a registry with a lease at once, before anything else
+  happens.
 
 **Credentials** are tokens of Microsoft Entra ID, by exactly one way. No other is
 tried where it fails, because that would be somebody else:
@@ -127,8 +130,8 @@ in a repository can set it.
 - The cache for tokens is shared with GCS (`internal/coord/tokens`).
 
 **What only a real account shows:** the status for `If-None-Match: *` where the blob
-is there; that `If-Match: "0x0"`, the version that no blob has, gets 412 (with
-400, nothing could be opened to write); `If-Match` without a blob; the
+is there; that the version that no blob has gets 412 (with 400, nothing could be
+opened to write); `If-Match` without a blob; the
 audience of one account, by each way to a token; the roles and their conditions; the answer under a policy or a hold; how
 Azure slows down many writes; accounts with a hierarchical namespace; real
 credentials of every kind, and `az` itself.

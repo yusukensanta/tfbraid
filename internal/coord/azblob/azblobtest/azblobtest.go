@@ -65,6 +65,7 @@ type Store struct {
 	// Answer refuses a request with a status and a code, unless it returns 0.
 	Answer                      func(operation, name string) (status int, code string)
 	IgnoreAbsent, IgnoreVersion bool // the two conditions
+	NoSuchETag                  bool // 400 for a version, as if its form were wrong
 	NoETag                      bool // leave the ETag out of an answer
 	PageSize                    int
 	EmptyPages                  bool   // an empty page with a marker before each other one
@@ -256,6 +257,9 @@ func (s *Store) put(w http.ResponseWriter, name string, header http.Header, body
 		return
 	case fault == LoseRequest:
 		panic(http.ErrAbortHandler) // closes the connection
+	case match != "" && s.NoSuchETag:
+		refuse(w, 400, "InvalidHeaderValue")
+		return
 	case header.Get("If-None-Match") == "*" && old != nil && !s.IgnoreAbsent:
 		refuse(w, 409, "BlobAlreadyExists")
 		return

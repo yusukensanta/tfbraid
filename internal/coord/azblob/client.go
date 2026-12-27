@@ -194,6 +194,11 @@ func (c *Client) do(ctx context.Context, r request) (answer, error) {
 	}
 }
 
+// leased is the code for a write of a blob that somebody has a lease on. A
+// lease can be of some seconds, nothing was stored, and the condition goes
+// along, so the write is sent again; but it says nothing of the condition.
+const leased = "LeaseIdMissing"
+
 // passes reports whether a status is one of a failure that can pass.
 func passes(code int) bool { return code == 408 || code == 429 || code >= 500 }
 
@@ -224,7 +229,8 @@ func (c *Client) once(ctx context.Context, r request) (got answer, again bool, e
 		want = http.StatusCreated
 	}
 	if response.StatusCode != want {
-		return got, passes(response.StatusCode), refused(r.operation, response)
+		f := refused(r.operation, response)
+		return got, passes(f.status) || is(f, 412, leased), f
 	}
 	got.header = response.Header
 	if got.body, err = io.ReadAll(response.Body); err != nil {
