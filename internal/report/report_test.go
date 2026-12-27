@@ -703,3 +703,13 @@ func TestMarkdownHasNoMarkupOfOthers(t *testing.T) {
 		t.Error(md)
 	}
 }
+
+// The command of an approval is copied into a shell, and a key can hold what a
+// shell would run.
+func TestMarkdownQuotesTheApplyCommand(t *testing.T) {
+	r := New("plan", time.Now())
+	r.ApplyCommand = []string{"tfbraid", "apply", "-accept-loss", `a.b["$(id)'x"]`}
+	if md := r.Markdown(); !strings.Contains(md, `tfbraid apply -accept-loss 'a.b["$(id)'\''x"]'`+"\n") {
+		t.Error(md)
+	}
+}

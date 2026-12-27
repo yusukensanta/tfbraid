@@ -1215,7 +1215,8 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 				// It is there, or it is the address that a moved object left.
 			case keeps(keep, a):
 				logf("%s: reading again found no object, and the log has no sign that the change found one there. The change gives it another provider "+
-					"than the state names, or that provider other settings, or it is not known whether it does: its entry stays in the state, for the object may be where the provider looked before", a)
+					"than the state names, or that provider other settings, or it is not known whether it does: its entry stays in the state, for the object may be where the provider looked before. "+
+					"The same holds if a change from before this one did so and was not applied", a)
 			case came:
 				logf("%s: reading again found no object, and its entry, %s, goes out of the state", a, from)
 			default:
@@ -1662,9 +1663,9 @@ func keeps(keep map[string]string, address string) bool { _, ok := keep[address]
 
 // entries returns those of the addresses at which recover writes nothing of
 // what it read, with the digest of what the state has there. At each of them the
-// provider can have looked in another place than before (movedAway), so the
-// entry is all that is known of an object that may be alive (DESIGN.md 13.7,
-// "Recover" and "The settings of the provider"). another are those among keep of
+// provider can have looked in another place than before (movedAway,
+// notWhereItWas), so the entry is all that is known of an object that may be
+// alive (DESIGN.md 13.7, "Recover" and "The settings of the provider"). another are those among keep of
 // the second kind.
 //
 //   - Reading again found no object. An update, a delete, or a replacement that
@@ -1703,7 +1704,11 @@ func (from applications) entries(ctx context.Context, head *engine.Dir, now disc
 	if err != nil {
 		return nil, nil, err
 	}
-	if keep, err = state.Digests(snapshot, key, away); err != nil {
+	before, err := from.notWhereItWas(ctx, now, snapshot, ours, moved, without(gone, away))
+	if err != nil {
+		return nil, nil, err
+	}
+	if keep, err = state.Digests(snapshot, key, union(away, before)); err != nil {
 		return nil, nil, err
 	}
 	another = maps.Clone(keep)
@@ -1793,7 +1798,7 @@ func keptEntries(addresses []string) report.Finding {
 		Code: "DRIFT_IN_RANGE", Addresses: addresses,
 		Message: "Reading these resources again found no object, and the log has no sign that the change had found one there. The change gives them another " +
 			"provider configuration than the state names, such as another alias, or that one other settings, such as another region or account, " +
-			"or tfbraid could not tell whether it does. " +
+			"or a change from before this one did so and was merged without an apply, or tfbraid could not tell whether one did. " +
 			"So the objects may still be where the provider looked before, and the state keeps its entries. " +
 			"Where the change is applied later, what it creates takes the place of such an entry.",
 	}

@@ -359,7 +359,7 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 		earlier := &lookBack{
 			from: applications{
 				plan: plan, c: c, binary: opt.Engine, dir: opt.Dir, repo: repo, rootDir: rootDir, tmp: tmp, tofu: tofu,
-				inputs: inputs, others: []selection{used}, workspace: workspace, snapshot: snapshot,
+				inputs: inputs, named: inputPaths(opt.Inputs), others: []selection{used}, workspace: workspace, snapshot: snapshot,
 			},
 			base: rep.BaseSHA, tree: tree, now: discover.Side{Config: cfg, Checkout: checkout, Root: rootDir, Workspace: workspace},
 			reg: reg, seq: seq, verified: verified, under: w.origins, drift: filter(found.addresses(), func(a string) bool { return found[a].drift }),
@@ -1206,7 +1206,7 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 		if !slices.Contains(addresses, a) {
 			continue
 		}
-		who := coord.Event{At: plan.now(), Type: coord.EventAcceptLoss, Address: a, IDKey: coord.EventActor, IDValue: opt.Actor.Kind + ":" + opt.Actor.Name}
+		who := plan.lossAccepted(a, opt.Actor)
 		if err := c.AppendEvent(ctx, w.tx.ID, who); err != nil {
 			held.giveUp()
 			return refused, fmt.Errorf("record who accepted what the base branch finds; nothing was changed: %w", err)

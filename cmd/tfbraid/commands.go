@@ -96,6 +96,11 @@ func (c *command) change(opt *tx.PlanOptions) {
 	c.engine(&opt.Engine)
 	c.flags.StringVar(&opt.PRRef, "pr", "", "pull request of the change, such as owner/repo#12")
 	c.inputs(&opt.Inputs, &opt.DefaultInputs)
+	c.flags.Func("accept-loss", "for a resource `address` that was not found and whose object may be where the provider looked before (STATE_DRIFT): "+
+		"plan and apply it all the same. An object that is still there stays, in no state. May be given more than once, and an apply needs it beside the digest", func(address string) error {
+		opt.AcceptLoss = append(opt.AcceptLoss, address)
+		return nil
+	})
 	c.leaveLFS = &opt.LeaveLFS
 	opt.Log = c.stderr
 }

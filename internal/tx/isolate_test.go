@@ -406,3 +406,33 @@ func TestIsolateRefusesFilesOfTheSystem(t *testing.T) {
 		t.Error("a file of /proc is shown to the engine")
 	}
 }
+
+// The configuration that an object was read with before is another one than those
+// of the plan, and its providers run apart from the job like theirs (issue 162).
+func TestIsolateCoversTheEarlierConfigurations(t *testing.T) {
+	needsNamespaces(t)
+	f, p := newPlaceFixture(t, nil)
+	f.merge(farRegion)
+	f.branch("next", renamedP)
+	leaked := filepath.Join(p.dir, "beside") // the plugin makes it where it has the variable
+	t.Setenv("ONLY_THE_JOB", markEnv)
+	self, err := filepath.Abs(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, apart := range []bool{true, false} {
+		var log lockedBuffer
+		opt := f.options("next").PlanOptions
+		opt.Log = &log
+		if apart {
+			opt.Isolate = &isolate.Settings{Files: []string{p.dir, self}}
+		}
+		f.stopsAtP(f.planOf(opt), f.raw(), 0)
+		if !strings.Contains(log.String(), "with the settings that their provider had before") {
+			t.Errorf("isolate=%t: the old place was not read:\n%s", apart, log.String())
+		}
+		if _, err := os.Stat(leaked); (err == nil) == apart {
+			t.Errorf("isolate=%t: a provider ran beside the job: %t", apart, err == nil)
+		}
+	}
+}

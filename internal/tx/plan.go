@@ -73,6 +73,10 @@ type PlanOptions struct {
 	// Strict says that the configuration of the base branch asks for strict
 	// mode, whatever mode the coordinator has stored (DESIGN.md 13.9).
 	Strict bool
+	// AcceptLoss are addresses at which the plan is refused because the object
+	// that it does not find may be where its provider looked before
+	// (lookedBefore), and at which it goes on all the same.
+	AcceptLoss []string
 	// Isolate runs the engines of the private workspaces apart from the job
 	// (DESIGN.md 13.10). The engine in Dir, which reads the shared state and
 	// starts nothing of the change, stays where it is. Only for Plan.
@@ -96,6 +100,10 @@ type PlanOptions struct {
 	// transaction all the same, as what an earlier attempt wrote belongs to a
 	// retry, and the transaction is of kind repair.
 	repair []string
+	// builds are transactions that can hold what they wrote and whose writes the
+	// state of the plan has, beside the one that is retried: for a rollback, the
+	// one that it undoes.
+	builds []string
 	// away are the addresses at which reconcile keeps the entries of objects
 	// that may be where their provider looked before (lookBack).
 	away []string
@@ -134,6 +142,9 @@ func Plan(ctx context.Context, opt PlanOptions) (report.Report, error) {
 		// What an approval of this plan is passed on as: the digest, and the
 		// commit that it is the digest of.
 		rep.ApplyCommand = []string{"tfbraid", "apply", "-head", rep.HeadSHA, "-digest", tx.PlanDigest}
+		for _, a := range p.bound.lost { // the digest is of these, too
+			rep.ApplyCommand = append(rep.ApplyCommand, "-accept-loss", a)
+		}
 	}
 	reg, _, err := opt.Coordinator.Load(ctx)
 	if err != nil {
@@ -774,6 +785,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	for _, r := range others {
 		logf("%s: the state names the provider %s, and the configuration %s: reading it through that", r.address, r.from, r.to)
 	}
+	under := origins(in.Head) // on the state as it is: a later round can have lost it
 	found, learned, err := planner{opt: opt, tmp: tmp, workspace: workspace, base: base, head: head, rebound: reboundAddresses(others)}.rounds(ctx, &in)
 	if err != nil {
 		return p, explain(strangeInHead, err)
@@ -802,6 +814,16 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		return p, nil
 	}
 
+	private, err := readState(head.Path, statePath(head.Path, workspace))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return p, err
+	}
+	// Of what the change drops and nothing finds, no write is left, and where only
+	// a value drops it, no claim either: the targets have it.
+	missing, err := notFound(union(union(addresses(found.Writes), read), in.Delta.Targets), in.Final, state, private, under)
+	if err != nil {
+		return p, err
+	}
 	var resettled []string // what was read with other settings of its provider
 	if !sides[0].missing {
 		if resettled, err = withOtherSettings(&found, side(sides[0], in.BaseConfig), side(sides[1], in.HeadConfig), state, read, tofu, command == "rollback"); err != nil {
@@ -811,6 +833,41 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if kept := filter(found.Touched(), func(a string) bool { return slices.Contains(opt.away, a) }); len(kept) > 0 {
 		rep.Result, rep.Findings = report.Blocked, []report.Finding{writesAtKept(kept)}
 		return p, nil
+	}
+	// An object that was not found although this change gives its provider no
+	// other settings: a change from before it may have.
+	told := setOf(union(resettled, found.Rebound)) // these have notes of their own
+	for _, w := range found.Writes {
+		told[w.Address] = told[w.Address] || w.Again
+	}
+	compared := rep.BaseSHA
+	if opt.branch.sha != "" {
+		compared = opt.branch.sha // the commits of the plan are not of the base branch
+	}
+	earlier := &lookBack{
+		from: applications{
+			plan: opt, c: opt.Coordinator, binary: opt.Engine, dir: staged, repo: repo, rootDir: rootDir, tmp: tmp, tofu: tofu,
+			inputs: inputs, named: inputPaths(opt.Inputs), others: []selection{used}, workspace: workspace, snapshot: state, apart: apart,
+		},
+		base: compared, tree: tree, now: side(sides[1], in.HeadConfig), reg: registry.Expire(reg, opt.now()), seq: p.seq,
+		own: append(slices.Clone(opt.builds), p.continues.id), under: under, drift: learned.changed, // of every round, and not what differs in representation only
+	}
+	away, uncompared, err := earlier.lookedBefore(ctx, filter(missing, func(a string) bool { return !told[a] }))
+	if err != nil {
+		return p, err
+	}
+	if err := refusedLoss(opt.AcceptLoss, away); err != nil {
+		return p, err
+	}
+	// A rollback has its own way to ask for a loss, by the class of the write.
+	if refused := without(away, opt.AcceptLoss); len(refused) > 0 && command != "rollback" {
+		rep.Result = report.Blocked
+		rep.Findings, err = p.mayBeElsewhere(opt, reg, refused, under)
+		return p, err
+	}
+	p.bound.lost = union(opt.AcceptLoss, nil)
+	for i, w := range found.Writes {
+		found.Writes[i].Again = w.Again || w.Action == "create" && w.Deposed == "" && slices.Contains(away, w.Address)
 	}
 	for _, w := range found.Writes {
 		rep.Writes = append(rep.Writes, report.Write{
@@ -840,13 +897,19 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		rep.Findings = append(rep.Findings, readWithOtherSettings(resettled))
 	}
 	if outside := filter(read, func(a string) bool {
-		return !slices.Contains(elsewhere, a) && !slices.Contains(resettled, a)
+		return !slices.Contains(elsewhere, a) && !slices.Contains(resettled, a) && !slices.Contains(away, a) && !slices.Contains(uncompared, a)
 	}); len(outside) > 0 {
 		// A note, not a block: the plan is in line with the real objects.
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "DRIFT_IN_RANGE", Addresses: outside,
 			Message: "These resources, which the plan depends on, were changed outside tfbraid. The plan is made from what they are now.",
 		})
+	}
+	if len(away) > 0 {
+		rep.Findings = append(rep.Findings, goesElsewhere(away, command == "rollback"))
+	}
+	if len(uncompared) > 0 {
+		rep.Findings = append(rep.Findings, neverLooked(uncompared))
 	}
 	rest := filter(learned.changed, func(a string) bool { return !slices.Contains(read, a) })
 	if len(rest) > 0 {
@@ -863,10 +926,6 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	p.found, p.shared, p.head, p.snapshot, p.serial, p.lineage = found, shared, head, state, header.Serial, header.Lineage
 	// An approval is of the moves of the plan as well (bound).
 	p.bound.moves = found.Moves
-	private, err := readState(head.Path, statePath(head.Path, workspace))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return p, err
-	}
 	if p.bound.read, err = readObjects(found, in.Final, state, private); err != nil {
 		return p, err
 	}

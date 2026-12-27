@@ -194,6 +194,20 @@ func (s Side) Touches(changed []string, tofu bool) bool {
 	})
 }
 
+// InputCounts reports whether a file or directory from outside git, by its name
+// in the repository, can change where a provider looks. It does not if every
+// setting of every provider is told and none of them reads it. A value that is
+// not told can come from a program, and nobody knows what that reads. Every
+// module has to be known.
+func (s Side) InputCounts(name string, tofu bool) bool {
+	below := func(f string) bool { return strings.HasPrefix(f, name+"/") } // of a directory
+	return s.Touches([]string{name}, tofu) ||                              // also for a directory of the commit, as of a module
+		slices.ContainsFunc(s.VarFiles, func(v string) bool { return below(path.Join(filepath.ToSlash(s.Root), filepath.ToSlash(v))) }) ||
+		anyProvider(s, s, tofu, func(p, _ Place) bool {
+			return !p.All || slices.ContainsFunc(slices.Collect(maps.Keys(p.looks)), below)
+		})
+}
+
 func anyProvider(base, head Side, tofu bool, holds func(was, is Place) bool) bool {
 	for path, module := range base.Config {
 		after := head.Config[path]

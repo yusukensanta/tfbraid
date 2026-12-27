@@ -207,6 +207,14 @@ git commit -q -a -m change`)
 		}
 		return stdout.String()
 	}
+	// The word for a loss gets there, and is refused where nothing is lost.
+	for _, args := range [][]string{{"plan"}, {"apply", "-auto-approve"}} {
+		stderr.Reset()
+		args = append(args, "-dir", dir, "-base", "main", "-accept-loss", "terraform_data.a", "-coordinator", "sqlite:"+filepath.Join(t.TempDir(), "log.db"))
+		if code := run(context.Background(), args, &stdout, &stderr); code != exitError || !strings.Contains(stderr.String(), "-accept-loss terraform_data.a: this run keeps no entry there") {
+			t.Errorf("%v: %s", args, stderr.String())
+		}
+	}
 	var planned struct {
 		HeadSHA     string `json:"head_sha"`
 		Transaction struct {

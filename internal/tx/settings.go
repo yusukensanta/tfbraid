@@ -13,6 +13,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/isolate"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
@@ -56,6 +57,7 @@ type applications struct {
 	repo, rootDir, tmp string
 	tofu               bool
 	inputs             []string
+	named              []string // the paths that inputs are from, as an attempt records them
 	tx                 registry.Tx
 	events             []coord.Event // of tx (attemptEvents)
 	applied            string        // the tree that tx applied
@@ -65,6 +67,8 @@ type applications struct {
 	// snapshot, they have no state.
 	workspace string
 	snapshot  []byte
+	// apart runs the engines of the checkouts apart from the job, if it is not nil.
+	apart *isolate.Settings
 }
 
 // trees returns the trees of those configurations: for every attempt of the
@@ -196,7 +200,11 @@ func (from applications) stage(ctx context.Context, tree, checkout string) (conv
 // start initializes a checkout of stage.
 func (from applications) start(ctx context.Context, files conversions, checkout string) (discover.Side, *engine.Dir, error) {
 	none, root := discover.Side{}, filepath.Join(checkout, from.rootDir)
-	dir, _, err := private(ctx, from.binary, root, cmpOr(from.workspace, "default"), from.snapshot, selections{side: "an earlier configuration", others: from.others, logf: from.plan.logf})
+	var alone *engine.Isolated
+	if from.apart != nil {
+		alone = &engine.Isolated{Settings: from.apart, Tree: checkout}
+	}
+	dir, _, err := privateApart(ctx, alone, from.binary, root, cmpOr(from.workspace, "default"), from.snapshot, selections{side: "an earlier configuration", others: from.others, logf: from.plan.logf})
 	if err != nil {
 		return none, nil, err
 	}
@@ -312,7 +320,7 @@ func afterApply(findings []report.Finding, unmade []string) []report.Finding {
 	if len(unmade) == 0 {
 		return findings
 	}
-	goes := []string{readElsewhere(nil).Message, readWithOtherSettings(nil).Message}
+	goes := []string{readElsewhere(nil).Message, readWithOtherSettings(nil).Message, goesElsewhere(nil, false).Message, goesElsewhere(nil, true).Message}
 	var out []report.Finding
 	for _, f := range findings {
 		if slices.Contains(goes, f.Message) {
