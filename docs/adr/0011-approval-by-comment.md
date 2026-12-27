@@ -130,12 +130,15 @@ in 0009. Whoever is not on the list costs one question to the API.
    is gone, after seven days in the example, refuses: plan again. So does one from
    before the last start of its run, should GitHub still list it: the last attempt then
    ended without a plan.
-6. **The pull request,** last, since its head can move: open, of this repository,
+6. **The pull request,** late, since its head can move: open, of this repository,
    for the branch that `base` names, its last commit is the one of the comment, and
    the approver did not open it.
+7. **Who pushed** to its branch: the approver never did. This is check 6 of
+   [0009](0009-approval-on-github.md), "Who pushed", in the same text of code: what
+   counts, when the list is no answer, and what is left.
 
 `self-approval: "true"` switches off the comparison with the approver, and the one
-with `github-actions[bot]`, in 4 and 6, and nothing else. The outputs are
+with `github-actions[bot]`, in 4 and 6, and all of 7, and nothing else. The outputs are
 `approver`, `commit`, and `digest`. New is one input, `plan-workflow`, the file
 name of the workflow that plans; in a run on `workflow_run` it is refused. `pr` and
 `environment` must be empty here: a value that is not used must not look as if it
@@ -237,10 +240,12 @@ has those should use them:
 - **A bot** is refused by its type. A machine account is a user for GitHub: it
   approves if somebody puts it into the list, and that is a decision of whoever
   reviews the list.
-- **Who pushed is known for the last commit only,** as in 0009. An approver who may
-  push and wants to get round it can: with an earlier commit under someone else's,
-  with a commit that starts no plan (`[skip ci]`) and a colleague who reopens the
-  pull request, or by deleting a run. Who must be held back gets no write access.
+- **Who pushed is known for the branch of the pull request only,** as in 0009. An
+  approver who may push and wants to get round it can: with a commit that they pushed
+  to another branch and that comes from there, or by way of an app or the token of a
+  job. An earlier commit under someone else's, one that starts no plan
+  (`[skip ci]`), and a run that was deleted do not help them any more, since step 7
+  does not depend on the runs. Who must be held back gets no write access.
 - **The approver sees no page of GitHub** with the commit and the digest, only a
   comment that anyone with write access can edit. Such a person can put in the
   line of another commit. If that is the last commit of the pull request, with its
@@ -278,7 +283,7 @@ and ignored is not known, and a check that passes there would promise too much.
 | Anyone who can comment | write the exact form, which starts the first job and ends there | get into the environment, have their text run, or have a script print it. GitHub's own log of the first job shows the `if` with its values, and so the text of a comment that passes it |
 | Anyone with a fork | the same on their own pull request, and have an approver comment there | get it applied: step 4 finds no run of this repository, step 6 refuses the fork |
 | Someone who can push a branch | what 0009 says; edit the comment with the plan; delete or edit the comment of an approver, which refuses it | make an approval out of a comment: an edit starts nothing, and the text that counts is that of the event |
-| An approver | approve what others pushed, and more by the ways above | approve a plan that they started or a pull request that they opened, without `self-approval` |
+| An approver | approve what others pushed, and more by the ways above | approve a plan that they started, a pull request that they opened, or one to whose branch they ever pushed, without `self-approval` |
 | Someone who can change the default branch | everything | nothing here; protect it |
 
 ## Other ways that were looked at
@@ -290,12 +295,9 @@ and ignored is not known, and a check that passes there would promise too much.
 - *An artifact that the commenting workflow makes,* in place of that of the plan. It
   would hold the same untrusted report, and one more file would have to be found
   and its origin checked.
-- *Who pushed, from the activity of the repository.* The API lists every push with
-  its actor, and `contents: read` is enough [16]; it does for this repository
-  (seen). It would name who pushed the last commit even where no plan ran, and
-  everyone else who pushed to the branch. 0009 did not know of it. It is one more
-  answer to depend on, and both ways of approving should get it or none, so it is
-  not part of this and worth an issue.
+- *Who pushed, from the activity of the repository* [16]. This was left out at first,
+  since both ways of approving should get it or none. Both have it now (issue 185): it
+  is step 7.
 - *An answer on the pull request to a refusal.* It would need the right to write, and
   let any stranger have the workflow write comments.
 

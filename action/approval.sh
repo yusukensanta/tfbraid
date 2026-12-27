@@ -53,7 +53,7 @@ case ${INPUT_SELF_APPROVAL:-false} in
   true | false) self=${INPUT_SELF_APPROVAL:-false} ;;
   *) fail "self-approval must be \"true\" or \"false\"" ;;
 esac
-[ -n "$token" ] || fail "command approval needs github-token: a token that may read (permissions actions: read and pull-requests: read)"
+[ -n "$token" ] || fail "command approval needs github-token: a token that may read (permissions actions: read, contents: read, and pull-requests: read)"
 
 # 1. Which approval this can be is said by the event. A second attempt could
 # find the approval of the first one.
@@ -96,7 +96,7 @@ else
   . "$(dirname "${BASH_SOURCE[0]}")/approval-review.sh"
 fi
 
-# 3. and 4. The pull request, asked last, since its head can move: it is open,
+# 3. and 4. The pull request, asked late, since its head can move: it is open,
 # of this repository, for the branch that the workflow names, and its last
 # commit is the approved one. Another base branch would bring a .tfbraid/ of
 # its own. The branch is compared whole: "origin/main" is another name.
@@ -111,11 +111,13 @@ now=$(jq -rs --arg number "$number" --arg head "$head" --arg base "$base" --arg 
     elif .head.sha != $head then "moved"
     elif (.user | person | not) then "who"
     elif $self != "true" and (.user | of_the_job) then "job"
-    else "ok \(.user.id)" end
+    else "ok \(.user.id) \(.head.ref | if type == "string" then @uri else "" end)" end
   end
 ' "$answer" 2>/dev/null) || now=unreadable
 case $now in
-  "ok "*) author=${now#ok } ;;
+  # The name of the branch is text from outside. It comes as it stands in a URL,
+  # and is compared in that form.
+  "ok "*) read -r _ author branch <<<"$now" ;;
   closed) fail "the pull request is not open any more: there is nothing to apply before a merge" ;;
   fork) fail "the pull request is from another repository, or GitHub does not say from which: a fork is not applied" ;;
   base) fail "the pull request is not for the branch that base names. Give base the bare name of the branch, such as main" ;;
@@ -125,22 +127,75 @@ case $now in
   *) fail "what GitHub says about the pull request cannot be read" ;;
 esac
 
-# Who approved is someone else than who started the plan and who opened the
-# pull request, by their IDs: a login can be changed. One such approval is
-# enough. This stops a mistake and the plain case. It does not hold back a
-# reviewer who may push and wants to get round it: whoever else pushed a commit
-# is not known here, nor who is behind another app.
-approver=""
-for entry in ${said#ok }; do
-  who=${entry%%:*}
-  if [[ " $starters $author " != *" $who "* ]]; then
-    approver=${entry#*:}
-    break
+# Who approved is someone else than who started the plan, who opened the pull
+# request, and who pushed to its branch, by their IDs: a login can be changed.
+# One such approval is enough. This stops a mistake and the plain case. Who is
+# behind an app that pushed is not known here, nor who pushed the same commits
+# to another branch before.
+#
+# someone_else IDS: the first who approved and is none of them, or nothing.
+someone_else() {
+  local entry
+  for entry in ${said#ok }; do
+    if [[ " $1 " != *" ${entry%%:*} "* ]]; then
+      echo "${entry#*:}"
+      return 0
+    fi
+  done
+}
+alone="someone else has to approve. Where one person works alone, the input self-approval: \"true\" allows it"
+approver=$(someone_else "$starters $author")
+if [ "$self" = true ]; then
+  [ -n "$approver" ] || approver=$(someone_else "")
+else
+  [ -n "$approver" ] || fail "the approver started the plan or opened the pull request: $alone"
+
+  # 5. Everyone who pushed to that branch, whether or not the commit is still in
+  # it. An entry is a push, a push by force, a merge into the branch, or its
+  # creation or deletion, and has the commit before and after it, zeros for none.
+  # A list that lacks a part must not pass for one in which the approver is not:
+  # it has the approved commit, a creation of the branch, and for each commit
+  # that something was pushed onto the entry that brought it. This does not need
+  # the order of the list. Who only deleted the branch pushed nothing.
+  [ -n "$branch" ] || fail "what GitHub says about the pull request cannot be read: it names no branch"
+  most_pushes=1000
+  most_answer=8388608 # bytes, several times what so many entries have
+  pushed=""
+  GH_TOKEN=$token gh api --paginate "repos/$GITHUB_REPOSITORY/activity?ref=refs%2Fheads%2F$branch&per_page=100" 2>/dev/null |
+    head -c $((most_answer + 1)) >"$answer" || pushed=unknown
+  [ "$(wc -c <"$answer")" -le "$most_answer" ] || pushed=long
+  if [ -z "$pushed" ]; then
+    pushed=$(jq -rs --arg head "$head" --arg ref "refs%2Fheads%2F$branch" --argjson most "$most_pushes" "$common"'
+      def commit: type == "string" and test("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\z");
+      def nothing: test("\\A0+\\z");
+      if length == 0 or any(.[]; type != "array") then "unreadable" else
+        add |
+        if length > $most then "long"
+        elif length == 0 then "none"
+        elif any(.[]; type != "object" or (.ref | @uri) != $ref or (.activity_type | type) != "string"
+          or (.before | commit | not) or (.after | commit | not) or (.activity_type == "branch_deletion") != (.after | nothing)) then "unreadable"
+        elif any(.[]; .actor | person | not) then "who"
+        elif any(.[]; .after == $head) | not then "head"
+        elif (any(.[]; .before | nothing) | not) or (map(.before | select(nothing | not)) - map(.after)) != [] then "part"
+        else "ok " + (map(select(.activity_type != "branch_deletion") | .actor.id | tostring) | unique | join(" ")) end
+      end
+    ' "$answer" 2>/dev/null) || pushed=unreadable
   fi
-  if [ "$self" = true ] && [ -z "$approver" ]; then approver=${entry#*:}; fi
-done
-[ -n "$approver" ] ||
-  fail "the approver started the plan or opened the pull request: someone else has to approve. Where one person works alone, the input self-approval: \"true\" allows it"
+  unsure="so nobody can tell whether the approver is one of them"
+  case $pushed in
+    "ok "*) approver=$(someone_else "$starters $author ${pushed#ok }") ;;
+    unknown) fail "GitHub did not say who pushed to the branch of the pull request (permission contents: read?), $unsure" ;;
+    long) fail "the branch of the pull request has more than $most_pushes pushes, also counting earlier branches of that name, and no more are read, $unsure. Open a pull request from a new branch" ;;
+    none) fail "GitHub has no list of who pushed to the branch of the pull request, $unsure. If the push was just now, $again" ;;
+    who) fail "GitHub does not say of every push to the branch of the pull request who made it, $unsure. Open a pull request from a new branch" ;;
+    head) fail "the list of who pushed to the branch of the pull request does not have the approved commit $head, $unsure. If the push was just now, $again" ;;
+    part) fail "the list of who pushed to the branch of the pull request lacks a part, $unsure. If this stays so, open a pull request from a new branch" ;;
+    *) fail "what GitHub says about who pushed to the branch of the pull request cannot be read" ;;
+  esac
+  [ -n "$approver" ] || fail "the approver pushed to the branch of the pull request, and this counts also if the commit is not in it any more: $alone"
+fi
+# Nothing above leaves this empty. If something did, it would be no approval.
+[ -n "$approver" ] || fail "nobody is left who approved"
 
 echo "tfbraid: $approver approved commit $head for pull request $number"
 {

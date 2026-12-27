@@ -28,14 +28,26 @@ case "$*" in
   *"repos/o/r/pulls/7")
     cat "$FAKE/pull.json"
     if [ -e "$FAKE/pull-fail" ]; then echo "::warning::of the answer" >&2; exit 1; fi ;;
+` + fakePushes + `
   *) echo "unexpected call" >&2; exit 1 ;;
 esac
 exit 0
 `
+	// Who pushed to the branch, for both ways of approving. The name of the
+	// branch comes as it stands in a URL. A second page is only for a call that
+	// asks for every page.
+	fakePushes = `  *"repos/o/r/activity?ref=refs%2Fheads%2F$(cat "$FAKE/branch")&per_page=100")
+    cat "$FAKE/pushes"
+    case " $* " in *" --paginate "*) cat "$FAKE/pushes-2" 2>/dev/null ;; esac
+    if [ -e "$FAKE/pushes-endless" ]; then head -c 67108864 /dev/zero && touch "$FAKE/pushes-fetched"; fi
+    if [ -e "$FAKE/pushes-fail" ]; then echo "::warning::of the answer" >&2; exit 1; fi ;;`
 	gateEnvironment = "tfbraid-apply"
 	// The people of the tests, by ID.
 	pusher, restarter, opener, reviewer = 11, 12, 13, 21
 )
+
+// noCommit stands before a branch was made and after it was deleted.
+var noCommit = strings.Repeat("0", 40)
 
 type object = map[string]any
 
@@ -59,6 +71,18 @@ type gate struct {
 	*action
 	event, pull object
 	approvals   any
+	// The branch as it stands in a URL, and who pushed to it.
+	branch string
+	pushes any
+}
+
+// pushOf is an entry of the activity of a repository, in the form that GitHub
+// gives it.
+func pushOf(kind, before, after string, actor any) object {
+	return object{
+		"id": 56970496142, "node_id": "PSH_x", "before": before, "after": after, "ref": "refs/heads/change",
+		"timestamp": "2026-12-27T07:30:00Z", "activity_type": kind, "actor": actor,
+	}
 }
 
 func newGate(t *testing.T) *gate {
@@ -91,6 +115,11 @@ func newGate(t *testing.T) *gate {
 			"base": object{"ref": "main", "repo": object{"id": 99}},
 		},
 		approvals: []any{approvalOf("approved", gateEnvironment, person(reviewer, "reviewer"))},
+		branch:    "change",
+		pushes: []any{
+			pushOf("push", strings.Repeat("a", 40), approvedCommit, person(pusher, "pusher")),
+			pushOf("branch_creation", noCommit, strings.Repeat("a", 40), person(opener, "opener")),
+		},
 	}
 }
 
@@ -114,7 +143,14 @@ func (g *gate) ask() (string, int) {
 	g.write("event.json", g.event)
 	g.write("pull.json", g.pull)
 	g.write("approvals.json", g.approvals)
+	g.writePushes()
 	return g.run()
+}
+
+func (g *gate) writePushes() {
+	g.t.Helper()
+	g.write("branch", g.branch)
+	g.write("pushes", g.pushes)
 }
 
 // at returns the object under the keys, to change a field of it.
@@ -160,9 +196,10 @@ func TestApprovalPasses(t *testing.T) {
 	}
 	calls := g.read("gh")
 	want := "gh token=" + actionToken + " api --paginate repos/o/r/actions/runs/4242/approvals\n" +
-		"gh token=" + actionToken + " api repos/o/r/pulls/7\n"
+		"gh token=" + actionToken + " api repos/o/r/pulls/7\n" +
+		"gh token=" + actionToken + " api --paginate repos/o/r/activity?ref=refs%2Fheads%2Fchange&per_page=100\n"
 	if calls != want {
-		t.Errorf("calls of gh:\n%s\nwant, the pull request last:\n%s", calls, want)
+		t.Errorf("calls of gh:\n%s\nwant, the pull request and its branch last:\n%s", calls, want)
 	}
 
 	for name, change := range map[string]func(*gate){
@@ -620,7 +657,7 @@ func TestApprovalNeedsItsInputs(t *testing.T) {
 // tool that it needs is missing or says yes to everything with nothing to
 // show, and where the outputs cannot be written.
 func TestApprovalFailsClosed(t *testing.T) {
-	for _, tool := range []string{"jq", "gh"} {
+	for _, tool := range []string{"jq", "gh", "head", "wc"} {
 		for how, script := range map[string]string{"succeeds with nothing": "exit 0", "cannot run": "exit 127", "is killed": "kill -9 $$"} {
 			t.Run(tool+" "+how, func(t *testing.T) {
 				g := newGate(t)
@@ -655,7 +692,7 @@ func TestApprovalFailsClosed(t *testing.T) {
 // The token is for gh alone, as in the other scripts.
 func TestApprovalGivesTheTokenToGhAlone(t *testing.T) {
 	g := newGate(t)
-	g.wrapTools("jq")
+	g.wrapTools("jq", "head", "wc")
 	g.mustPass("reviewer")
 	if got := g.read("tool-env"); got != "" {
 		t.Errorf("programs that were given the token:\n%s", got)
