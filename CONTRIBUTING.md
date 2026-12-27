@@ -114,6 +114,10 @@ A merge after the apply is tried by `trial-merge-plan` and `trial-merge` in the
 same way, for pull requests to the branches of the trial and never to `main`;
 [e2e/merge/](e2e/merge/README.md) has the cases.
 
+A landing on the push of a merge and an apply that a person starts are tried by
+`trial-land`, for pushes to the branch of that name, and `trial-apply`;
+[e2e/land/](e2e/land/README.md) has both.
+
 [docs/validation/](docs/validation/) records what was checked and what was not.
 
 ## Continuous integration
