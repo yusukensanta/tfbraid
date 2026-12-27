@@ -100,9 +100,9 @@ func TestTypesThatGotAnotherName(t *testing.T) {
 // nobody finds, now or with a transaction that an older version reserved.
 // What came since is counted by type: a new kind of key is meant, or a mistake.
 //
-// There is no record of the types in notRecorded: two of them had no rule, and
-// claimed their id and arn under their own type. TestTypesThatGotAnotherName
-// has them.
+// There is no record of the types in notRecorded: all but one had no rule, and
+// claimed their id and arn under their own type. TestTypesThatGotAnotherName and
+// TestBuiltinAWSSharedNames have them.
 func TestKeysOfV033(t *testing.T) {
 	policy := builtinPolicy(t)
 	seen, added := map[string]bool{}, map[string]int{}
@@ -156,9 +156,13 @@ func TestKeysOfV033(t *testing.T) {
 	}
 }
 
-// notRecorded are the types with a rule of which v0.3.3 had no plan: the two
-// that have their rule since, and one that the emulator refuses to plan.
-var notRecorded = []string{"aws_docdb_cluster_instance", "aws_neptune_cluster_instance", "aws_sfn_state_machine"}
+// notRecorded are the types with a rule of which v0.3.3 had no plan: those that
+// have their rule since, and one that the emulator refuses to plan.
+var notRecorded = []string{
+	"aws_docdb_cluster_instance", "aws_neptune_cluster_instance", "aws_sfn_state_machine",
+	"aws_docdb_cluster_snapshot", "aws_neptune_cluster_snapshot", "aws_docdb_subnet_group", "aws_neptune_subnet_group",
+	"aws_docdb_cluster_parameter_group", "aws_neptune_cluster_parameter_group", "aws_neptune_parameter_group",
+}
 
 // waitSince are the pairs of resources in e2e/predicted of which some changes
 // wait for each other and did not with the keys of v0.3.3, with the number of

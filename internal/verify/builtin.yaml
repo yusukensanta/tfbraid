@@ -675,6 +675,12 @@ rules:
   # by a name can find an object of another engine: the provider asks for the
   # name alone.
   #
+  # Their cluster snapshots, subnet groups, and parameter groups are taken for
+  # one kind in the same way. AWS does not say so in a sentence, but both guides
+  # give them the ARNs of RDS, such as arn:aws:rds:<region>:<account>:subgrp:<name>
+  # ("Understanding Amazon DocumentDB ARNs", "Constructing an ARN for Neptune"; also
+  # from a search engine), and what has one ARN is one object.
+  #
   # The `id` of a DB instance is one that AWS makes. What refers to the
   # instance has its identifier, which only the ARN tells.
   - type: aws_db_instance
@@ -699,6 +705,23 @@ rules:
   - type: aws_db_cluster_snapshot
     natural_key: [db_cluster_snapshot_identifier]
     import_id: "{db_cluster_snapshot_identifier}@{region}"
+    import_check: [db_cluster_identifier]
+    stores_data: true
+    touches:
+      - { attribute: db_cluster_identifier, as: aws_rds_cluster, mode: c }
+  - type: aws_docdb_cluster_snapshot
+    same_as: aws_db_cluster_snapshot
+    natural_key: [db_cluster_snapshot_identifier]
+    import_id: "{db_cluster_snapshot_identifier}@{region}"
+    import_check: [db_cluster_identifier]
+    stores_data: true
+    touches:
+      - { attribute: db_cluster_identifier, as: aws_rds_cluster, mode: c }
+  - type: aws_neptune_cluster_snapshot
+    same_as: aws_db_cluster_snapshot
+    natural_key: [db_cluster_snapshot_identifier]
+    import_id: "{db_cluster_snapshot_identifier}@{region}"
+    import_check: [db_cluster_identifier]
     stores_data: true
     touches:
       - { attribute: db_cluster_identifier, as: aws_rds_cluster, mode: c }
@@ -930,18 +953,46 @@ rules:
   - type: aws_timestreamwrite_database
     natural_key: [database_name]
     import_id: "{database_name}@{region}"
+  # Another name, as for the clusters. A subnet group has nothing that tells its
+  # engine, and an import by the name finds the one group that has it.
   - type: aws_db_subnet_group
     natural_key: [name]
     import_id: "{name}@{region}"
+  - type: aws_docdb_subnet_group
+    same_as: aws_db_subnet_group
+    natural_key: [name]
+    import_id: "{name}@{region}"
+  - type: aws_neptune_subnet_group
+    same_as: aws_db_subnet_group
+    natural_key: [name]
+    import_id: "{name}@{region}"
+  # The family of a parameter group tells the engine.
   - type: aws_db_parameter_group
     natural_key: [name]
     import_id: "{name}@{region}"
+    import_check: [family]
+  - type: aws_neptune_parameter_group
+    same_as: aws_db_parameter_group
+    natural_key: [name]
+    import_id: "{name}@{region}"
+    import_check: [family]
   - type: aws_db_option_group
     natural_key: [name]
     import_id: "{name}@{region}"
   - type: aws_rds_cluster_parameter_group
     natural_key: [name]
     import_id: "{name}@{region}"
+    import_check: [family]
+  - type: aws_docdb_cluster_parameter_group
+    same_as: aws_rds_cluster_parameter_group
+    natural_key: [name]
+    import_id: "{name}@{region}"
+    import_check: [family]
+  - type: aws_neptune_cluster_parameter_group
+    same_as: aws_rds_cluster_parameter_group
+    natural_key: [name]
+    import_id: "{name}@{region}"
+    import_check: [family]
   - type: aws_elasticache_subnet_group
     natural_key: [name]
     import_id: "{name}@{region}"

@@ -398,18 +398,26 @@ func TestMergeARNName(t *testing.T) {
 	}
 }
 
-// The types that make one kind of object share its names (issue 158).
+// The types that make one kind of object share its names (issues 158 and 67).
 func TestBuiltinAWSSharedNames(t *testing.T) {
 	policy := builtinPolicy(t)
 	for attribute, types := range map[string][]string{
-		"cluster_identifier": {"aws_rds_cluster", "aws_docdb_cluster", "aws_neptune_cluster"},
-		"identifier":         {"aws_db_instance", "aws_rds_cluster_instance", "aws_docdb_cluster_instance", "aws_neptune_cluster_instance"},
-		"domain_name":        {"aws_opensearch_domain", "aws_elasticsearch_domain"},
+		"cluster_identifier":                {"aws_rds_cluster", "aws_docdb_cluster", "aws_neptune_cluster"},
+		"identifier":                        {"aws_db_instance", "aws_rds_cluster_instance", "aws_docdb_cluster_instance", "aws_neptune_cluster_instance"},
+		"domain_name":                       {"aws_opensearch_domain", "aws_elasticsearch_domain"},
+		"db_cluster_snapshot_identifier":    {"aws_db_cluster_snapshot", "aws_docdb_cluster_snapshot", "aws_neptune_cluster_snapshot"},
+		"name of a subnet group":            {"aws_db_subnet_group", "aws_docdb_subnet_group", "aws_neptune_subnet_group"},
+		"name of a cluster parameter group": {"aws_rds_cluster_parameter_group", "aws_docdb_cluster_parameter_group", "aws_neptune_cluster_parameter_group"},
+		"name of a parameter group":         {"aws_db_parameter_group", "aws_neptune_parameter_group"},
 	} {
+		attribute, kind, _ := strings.Cut(attribute, " of ")
 		create := func(typ, name string) Change {
 			after := object{attribute: name}
 			if strings.HasSuffix(typ, "_cluster_instance") {
 				after["cluster_identifier"] = "in-" + typ
+			}
+			if strings.HasSuffix(typ, "_cluster_snapshot") {
+				after["db_cluster_identifier"] = "of-" + typ
 			}
 			return newChild(typ, after)
 		}
@@ -423,12 +431,22 @@ func TestBuiltinAWSSharedNames(t *testing.T) {
 				}
 			}
 			// An import by the name can find any of them.
-			if rule, _ := policy.Rule(a); len(rule.ImportCheck) == 0 {
+			if rule, _ := policy.Rule(a); len(rule.ImportCheck) == 0 && kind != "a subnet group" {
 				t.Errorf("%s shares its names, and recover would take an object of another type for it", a)
 			}
 		}
 	}
 	for _, typ := range []string{"aws_docdb_cluster", "aws_neptune_cluster"} {
+		// What v0.4.1 reserved for these types, which had no rule: the ID.
+		for _, part := range []string{"_snapshot", "_parameter_group"} {
+			v := object{"id": "x", "name": "x", "db_cluster_snapshot_identifier": "x", "db_cluster_identifier": nil}
+			c := Change{Address: typ + part + ".x", Type: typ + part, Provider: awsProvider, Before: v, After: v}
+			for _, claim := range mustClaims(t, mustParse(t, "version: 1\n"), c) {
+				if !slices.ContainsFunc(mustClaims(t, policy, c), func(now footprint.Claim) bool { return now.Key == claim.Key && now.Mode == claim.Mode }) {
+					t.Errorf("%s: the key %s is no longer made", c.Address, claim.Key)
+				}
+			}
+		}
 		member := newChild(typ+"_instance", object{"identifier": "i", "cluster_identifier": "x"})
 		cluster := object{"id": "x", "cluster_identifier": "x"}
 		if !meet(t, policy, member, Change{Address: typ + ".x", Type: typ, Provider: awsProvider, Before: cluster, After: cluster}) {

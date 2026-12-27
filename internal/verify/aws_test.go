@@ -889,6 +889,8 @@ var importIDReadByAPerson = map[string]struct{ says, id string }{
 	"aws_iam_group_policy":         {"using the `group_name:group_policy_name`", "{group}:{name}"},
 	"aws_db_snapshot":              {"using the snapshot identifier", "{db_snapshot_identifier}"},
 	"aws_db_cluster_snapshot":      {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
+	"aws_docdb_cluster_snapshot":   {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
+	"aws_neptune_cluster_snapshot": {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
 	"aws_iam_user_login_profile":   {"via the IAM User name", "{user}"},
 	"aws_neptune_cluster":          {"using the cluster identifier", "{cluster_identifier}"},
 	"aws_neptune_cluster_instance": {"using the instance identifier", "{identifier}"},

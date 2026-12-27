@@ -61,6 +61,14 @@ kind aws_s3_object aws_s3_object_copy aws_s3_bucket_object
 # instances and Amazon DocumentDB instances".
 kind aws_db_instance aws_rds_cluster_instance aws_docdb_cluster_instance aws_neptune_cluster_instance
 kind aws_rds_cluster aws_docdb_cluster aws_neptune_cluster
+# Their snapshots, subnet groups, and parameter groups have ARNs of one form,
+# arn:aws:rds:<region>:<account>:subgrp:<name> and the like ("Understanding Amazon
+# DocumentDB ARNs", "Constructing an ARN for Neptune", as a search engine showed
+# them), so one name is one object.
+kind aws_db_cluster_snapshot aws_docdb_cluster_snapshot aws_neptune_cluster_snapshot
+kind aws_db_subnet_group aws_docdb_subnet_group aws_neptune_subnet_group
+kind aws_rds_cluster_parameter_group aws_docdb_cluster_parameter_group aws_neptune_cluster_parameter_group
+kind aws_db_parameter_group aws_neptune_parameter_group
 # Inferred: both APIs have the endpoint "es", and in both a domain name is
 # unique "across the domains owned by an account" in a Region.
 kind aws_opensearch_domain aws_elasticsearch_domain
@@ -565,6 +573,19 @@ CreateDBInstance
   on aws_rds_cluster c DBClusterIdentifier
 ModifyDBInstance DeleteDBInstance
   on aws_db_instance w DBInstanceIdentifier
+CreateDBClusterSnapshot
+  on aws_rds_cluster c DBClusterIdentifier
+  name aws_db_cluster_snapshot DBClusterSnapshotIdentifier
+DeleteDBClusterSnapshot
+  on aws_db_cluster_snapshot w DBClusterSnapshotIdentifier
+CreateDBSubnetGroup
+  name aws_db_subnet_group DBSubnetGroupName
+ModifyDBSubnetGroup DeleteDBSubnetGroup
+  on aws_db_subnet_group w DBSubnetGroupName
+CreateDBClusterParameterGroup
+  name aws_rds_cluster_parameter_group DBClusterParameterGroupName
+ModifyDBClusterParameterGroup ResetDBClusterParameterGroup DeleteDBClusterParameterGroup
+  on aws_rds_cluster_parameter_group w DBClusterParameterGroupName
 
 service Neptune
 
@@ -579,6 +600,23 @@ CreateDBInstance
   on aws_rds_cluster c DBClusterIdentifier
 ModifyDBInstance DeleteDBInstance
   on aws_db_instance w DBInstanceIdentifier
+CreateDBClusterSnapshot
+  on aws_rds_cluster c DBClusterIdentifier
+  name aws_db_cluster_snapshot DBClusterSnapshotIdentifier
+DeleteDBClusterSnapshot
+  on aws_db_cluster_snapshot w DBClusterSnapshotIdentifier
+CreateDBSubnetGroup
+  name aws_db_subnet_group DBSubnetGroupName
+ModifyDBSubnetGroup DeleteDBSubnetGroup
+  on aws_db_subnet_group w DBSubnetGroupName
+CreateDBClusterParameterGroup
+  name aws_rds_cluster_parameter_group DBClusterParameterGroupName
+ModifyDBClusterParameterGroup ResetDBClusterParameterGroup DeleteDBClusterParameterGroup
+  on aws_rds_cluster_parameter_group w DBClusterParameterGroupName
+CreateDBParameterGroup
+  name aws_db_parameter_group DBParameterGroupName
+ModifyDBParameterGroup ResetDBParameterGroup DeleteDBParameterGroup
+  on aws_db_parameter_group w DBParameterGroupName
 
 service Redshift
 

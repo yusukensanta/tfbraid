@@ -362,6 +362,18 @@ search in December 2026; the page itself was not read. So the three types are
 one kind here, and two creations of one identifier wait for each other whatever
 the engine.
 
+Their cluster snapshots, subnet groups, and parameter groups are one kind each in
+the same way. This is **inferred** from the ARNs: the guides of DocumentDB
+([Understanding Amazon DocumentDB
+ARNs](https://docs.aws.amazon.com/documentdb/latest/developerguide/documentdb-arns.html))
+and of Neptune ([Constructing an ARN for
+Neptune](https://docs.aws.amazon.com/neptune/latest/userguide/tagging-arns-constructing.html))
+give them the ARNs of RDS, `arn:aws:rds:<region>:<account>:` with
+`cluster-snapshot:`, `subgrp:`, `cluster-pg:`, or `pg:` and the name. Two objects
+cannot have one ARN. The forms were seen in the result of a search in December
+2026, and not on the pages. If it is wrong, two creations of one name wait for no
+reason.
+
 For `aws_elasticsearch_domain` and `aws_opensearch_domain` the same is
 **inferred**, and AWS does not state it: the APIs of both have one endpoint,
 each says that a domain name is unique across the domains of an account in a
@@ -375,6 +387,8 @@ wrong, two creations of one name wait for no reason.
 | `aws_rds_cluster` |  | `cluster_identifier` | stores data; one-way: `allocated_storage`, `engine_version` |
 | `aws_db_snapshot` | `aws_db_instance` c by `db_instance_identifier` | `db_snapshot_identifier` | stores data |
 | `aws_db_cluster_snapshot` | `aws_rds_cluster` c by `db_cluster_identifier` | `db_cluster_snapshot_identifier` | stores data |
+| `aws_docdb_cluster_snapshot` | same as `aws_db_cluster_snapshot`; `aws_rds_cluster` c by `db_cluster_identifier` | `db_cluster_snapshot_identifier` | stores data |
+| `aws_neptune_cluster_snapshot` | same as `aws_db_cluster_snapshot`; `aws_rds_cluster` c by `db_cluster_identifier` | `db_cluster_snapshot_identifier` | stores data |
 | `aws_docdb_cluster` | same as `aws_rds_cluster` | `cluster_identifier` | stores data |
 | `aws_neptune_cluster` | same as `aws_rds_cluster` | `cluster_identifier` | stores data |
 | `aws_redshift_cluster` |  | `cluster_identifier` | stores data |
@@ -447,9 +461,14 @@ claim their cluster as those of Aurora do.
 | `aws_docdb_cluster_instance` | same as `aws_db_instance`; `aws_rds_cluster` c by `cluster_identifier` | `identifier` |  |
 | `aws_neptune_cluster_instance` | same as `aws_db_instance`; `aws_rds_cluster` c by `cluster_identifier` | `identifier` |  |
 | `aws_db_subnet_group` |  | `name` |  |
+| `aws_docdb_subnet_group` | same as `aws_db_subnet_group` | `name` |  |
+| `aws_neptune_subnet_group` | same as `aws_db_subnet_group` | `name` |  |
 | `aws_db_parameter_group` |  | `name` |  |
+| `aws_neptune_parameter_group` | same as `aws_db_parameter_group` | `name` |  |
 | `aws_db_option_group` |  | `name` |  |
 | `aws_rds_cluster_parameter_group` |  | `name` |  |
+| `aws_docdb_cluster_parameter_group` | same as `aws_rds_cluster_parameter_group` | `name` |  |
+| `aws_neptune_cluster_parameter_group` | same as `aws_rds_cluster_parameter_group` | `name` |  |
 | `aws_elasticache_subnet_group` |  | `name` |  |
 | `aws_elasticache_parameter_group` |  | `name` |  |
 
@@ -657,7 +676,9 @@ What an import ID changes beside that:
 | `aws_db_instance` | `{identifier}@{region}` | only with the planned `engine` |
 | `aws_rds_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
 | `aws_db_snapshot` | `{db_snapshot_identifier}@{region}` |  |
-| `aws_db_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` |  |
+| `aws_db_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` | only with the planned `db_cluster_identifier` |
+| `aws_docdb_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` | only with the planned `db_cluster_identifier` |
+| `aws_neptune_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` | only with the planned `db_cluster_identifier` |
 | `aws_docdb_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
 | `aws_neptune_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
 | `aws_redshift_cluster` | `{cluster_identifier}@{region}` |  |
@@ -696,9 +717,14 @@ What an import ID changes beside that:
 | `aws_docdb_cluster_instance` | `{identifier}@{region}` | only with the planned `engine` |
 | `aws_neptune_cluster_instance` | `{identifier}@{region}` | only with the planned `engine` |
 | `aws_db_subnet_group` | `{name}@{region}` |  |
-| `aws_db_parameter_group` | `{name}@{region}` |  |
+| `aws_docdb_subnet_group` | `{name}@{region}` |  |
+| `aws_neptune_subnet_group` | `{name}@{region}` |  |
+| `aws_db_parameter_group` | `{name}@{region}` | only with the planned `family` |
+| `aws_neptune_parameter_group` | `{name}@{region}` | only with the planned `family` |
 | `aws_db_option_group` | `{name}@{region}` |  |
-| `aws_rds_cluster_parameter_group` | `{name}@{region}` |  |
+| `aws_rds_cluster_parameter_group` | `{name}@{region}` | only with the planned `family` |
+| `aws_docdb_cluster_parameter_group` | `{name}@{region}` | only with the planned `family` |
+| `aws_neptune_cluster_parameter_group` | `{name}@{region}` | only with the planned `family` |
 | `aws_elasticache_subnet_group` | `{name}@{region}` |  |
 | `aws_elasticache_parameter_group` | `{name}@{region}` |  |
 | `aws_lambda_permission` | none | imported by another ID if it has a qualifier, which a template cannot leave out |
@@ -760,8 +786,9 @@ a place where tfbraid blocks more than is needed, or keeps the default.
 - **Upper case in a database identifier.** AWS keeps these in lower case. An
   `aws_db_snapshot` with `db_instance_identifier = "MyDB"` does not meet a change
   of the instance `mydb`.
-- **Other names that DocumentDB, Neptune, and RDS may share.** Their snapshots,
-  subnet groups, and parameter groups have no common rule.
+- **Copies of a snapshot.** `aws_rds_cluster_snapshot_copy` and
+  `aws_db_snapshot_copy` name the copy that they make by another attribute, and
+  have no rule. A copy does not meet a snapshot of its name.
 - **Group memberships as pairs.** `aws_iam_user_group_membership` adds a user
   to several groups; the format has no domain of one value and each element of
   a list.
