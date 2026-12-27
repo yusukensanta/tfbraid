@@ -227,21 +227,62 @@ func NotInRepository(ctx context.Context, name string) error {
 	}
 	for _, at := range append(links, real) {
 		// Everything above it is a directory and no link.
-		in, err := Locate(ctx, filepath.Dir(at))
-		if errors.Is(err, ErrNoRepository) {
-			continue
-		} else if err != nil {
+		if is, err := tracked(ctx, filepath.Dir(at), filepath.Base(at)); err != nil {
 			return err
-		}
-		// In any case of its letters, for systems that make no difference.
-		path := filepath.ToSlash(filepath.Join(in.Dir, filepath.Base(at)))
-		tracked, err := git(ctx, in.Repo, "ls-files", "-z", "--", ":(top,literal,icase)"+path)
-		if err != nil {
-			return err
-		}
-		if tracked != "" {
+		} else if is {
 			return errtext.Errorf("the file %s, or a link on the way to it, is one of the repository, so a change can have altered it. Name a file that a step of the job wrote", errtext.Name(name))
 		}
 	}
 	return nil
+}
+
+// NothingInRepository fails if a repository has the directory, anything below
+// it, or a link on the way to it. It is for a directory with settings of a
+// program, of which any file can decide what the program does. A link counts
+// also where it leads to nothing yet.
+func NothingInRepository(ctx context.Context, dir string) error {
+	if dir == "" {
+		return nil
+	}
+	real, links, err := follow(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	is := false
+	if err == nil {
+		// The directory can be the top of a repository.
+		if is, err = tracked(ctx, real, "."); err != nil {
+			return err
+		}
+	}
+	for _, link := range links {
+		if is {
+			break
+		}
+		if is, err = tracked(ctx, filepath.Dir(link), filepath.Base(link)); err != nil {
+			return err
+		}
+	}
+	if is {
+		return errtext.Errorf("the directory %s, something in it, or a link on the way to it is of the repository, so a change can have altered it. Use one outside of the repository", errtext.Name(dir))
+	}
+	return nil
+}
+
+// tracked reports whether git tracks name in dir, or anything below it. dir has
+// no links in it.
+func tracked(ctx context.Context, dir, name string) (bool, error) {
+	in, err := Locate(ctx, dir)
+	if errors.Is(err, ErrNoRepository) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	// In any case of its letters, for systems that make no difference.
+	what := ":(top,literal,icase)" + filepath.ToSlash(filepath.Join(in.Dir, name))
+	if filepath.Join(in.Dir, name) == "." {
+		what = ":(top)"
+	}
+	found, err := git(ctx, in.Repo, "ls-files", "-z", "--", what)
+	return found != "", err
 }

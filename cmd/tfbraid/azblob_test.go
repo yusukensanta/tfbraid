@@ -2,11 +2,14 @@ package main
 
 import (
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,7 +30,10 @@ func TestAddressesOfAzure(t *testing.T) {
 		"azurerm://account1/container/team":                                written,
 		"abfss://container@account1.dfs.core.windows.net/team":             written,
 		"https://account1.blob.core.windows.net/container/team?sig=HIDDEN": written,
-		"azblob:account1/container/team":                                   "want s3://bucket/prefix",
+		"azblob:account1/container/team?sig=HIDDEN":                        "the value of -coordinator is no address of a coordinator: want s3://bucket/prefix",
+		"BlobEndpoint=https://a.example/;SharedAccessSignature=HIDDEN":     "the value of -coordinator is no address of a coordinator: want s3://bucket/prefix",
+		"gcs://bucket?x=HIDDEN/team":                                       "the value of -coordinator is no address of a coordinator: want s3://bucket/prefix",
+		"s3://key:HIDDEN@bucket/team":                                      "the value of -coordinator is no address of a coordinator: want s3://bucket/prefix",
 		"azblob://account1/container/team?sig=HIDDEN":                      "has a character",
 		"azblob://account1.blob.core.windows.net/container/team":           "no name of a storage account",
 		"azblob://account1/container":                                      "no prefix",
@@ -38,6 +44,10 @@ func TestAddressesOfAzure(t *testing.T) {
 		if code != exitError || !strings.Contains(stderr, want) || strings.Contains(stderr, "HIDDEN") || stdout != "" {
 			t.Errorf("%s: exit code %d; want %q\n%s%s", where, code, want, stdout, stderr)
 		}
+	}
+	t.Setenv("TFBRAID_COORDINATOR", "account1/container?sig=HIDDEN")
+	if code, stdout, stderr := runCommand(t, "status", "-json"); code != exitError || !strings.Contains(stderr, "the value of TFBRAID_COORDINATOR is no") || strings.Contains(stdout+stderr, "HIDDEN") {
+		t.Errorf("exit code %d\n%s%s", code, stdout, stderr)
 	}
 	// A server elsewhere is an error, whatever it would answer.
 	store.Take()
@@ -92,14 +102,15 @@ func TestCredentialsForAzureAreNotOfTheChange(t *testing.T) {
 echo of-the-change > token
 mkdir -p bin home/.azure
 printf '#!/bin/sh\ntouch "`+"$(dirname \"$0\")"+`/started"\n' > bin/az && chmod +x bin/az
-echo '[extension]' > home/.azure/config
+echo '[AzureCloud]' > home/.azure/clouds.config
+ln -s home/.azure settings && ln -s nowhere later
 echo 'resource "terraform_data" "a" {}' > a.tf
 git add -A && git commit -q -m base`)
 	t.Chdir(repo)
 	refused := func(what string) {
 		t.Helper()
 		code, stdout, stderr := runCommand(t, "status", "-json", "-coordinator", inAzure)
-		if code != exitError || !strings.Contains(stderr, "is one of the repository") || strings.Contains(stdout, repo) {
+		if code != exitError || !strings.Contains(stderr, "of the repository, so a change can have altered it") || strings.Contains(stdout, repo) {
 			t.Errorf("%s: exit code %d\n%s%s", what, code, stdout, stderr)
 		}
 		if _, err := os.Stat("bin/started"); err == nil {
@@ -122,8 +133,12 @@ git add -A && git commit -q -m base`)
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", elsewhere+string(os.PathListSeparator)+path)
-	t.Setenv("AZURE_CONFIG_DIR", filepath.Join(repo, "home", ".azure"))
-	refused("the settings of az")
+	// The file with the settings is not there, and others that count are; and
+	// links that lead there, or to nothing yet.
+	for _, dir := range []string{filepath.Join(repo, "home", ".azure"), "settings", "later", repo} {
+		t.Setenv("AZURE_CONFIG_DIR", dir)
+		refused("the settings of az in " + dir)
+	}
 	t.Setenv("AZURE_CONFIG_DIR", "")
 	t.Setenv("HOME", filepath.Join(repo, "home"))
 	refused("the settings of az in the home directory")
@@ -156,9 +171,9 @@ func TestIsolationWithAzure(t *testing.T) {
 	refused("-isolate-credentials is for AWS alone", "-isolate-credentials")
 }
 
-// A change from plan to land with the coordinator in Azure. What the job has
-// as credentials gets into no private workspace, no report, no log, and no
-// object.
+// A change from plan to land with the coordinator in Azure, by a federated
+// token in a file, as in Kubernetes, that is exchanged for one of Entra. Neither
+// of the two gets into a private workspace, a report, the log, or an object.
 func TestFlowWithAzure(t *testing.T) {
 	bin := os.Getenv("TFBRAID_TEST_ENGINE")
 	if bin == "" {
@@ -176,7 +191,7 @@ func TestFlowWithAzure(t *testing.T) {
 	}
 	plainEnvironment(t)
 	store := azblobtest.New(t)
-	store.Use(t)
+	store.BeAzure(t)
 	repo := gitRepository(t, `
 printf '.terraform/\n.terraform.lock.hcl\nterraform.tfstate*\n' > .gitignore
 echo 'resource "terraform_data" "a" { input = "0" }' > a.tf
@@ -191,6 +206,16 @@ git commit -q -a -m change`)
 		t.Fatal(err)
 	}
 	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", filepath.Join(repo, file))
+	t.Setenv("AZURE_TENANT_ID", "tenant")
+	t.Setenv("AZURE_CLIENT_ID", "client")
+	exchanged := 0
+	store.Exchange = func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if form, err := url.ParseQuery(string(body)); err != nil || r.URL.Path != "/tenant/oauth2/v2.0/token" || form.Get("client_assertion") != marker {
+			t.Errorf("%s %s, %v", r.URL.Path, body, err)
+		}
+		exchanged++
+		fmt.Fprintf(w, `{"token_type":"Bearer","expires_in":3599,"access_token":"exchanged-%s"}`, marker)
+	}
 	private, found, runs := t.TempDir(), filepath.Join(t.TempDir(), "found"), filepath.Join(t.TempDir(), "runs")
 	t.Setenv("TMPDIR", private)
 	looking := filepath.Join(t.TempDir(), "engine")
@@ -227,6 +252,9 @@ git commit -q -a -m change`)
 	}
 	if text, _ := os.ReadFile(runs); !strings.Contains(string(text), private) {
 		t.Errorf("no engine ran where the test looked:\n%s", text)
+	}
+	if exchanged < 4 || slices.ContainsFunc(store.Authorization, func(a string) bool { return a != "Bearer exchanged-"+marker }) {
+		t.Errorf("%d tokens were exchanged, and the requests had others: %v", exchanged, store.Authorization)
 	}
 	for name, o := range store.Objects {
 		if strings.Contains(string(o.Body), marker) || strings.Contains(string(o.Body), file) {

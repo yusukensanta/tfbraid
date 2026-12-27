@@ -97,21 +97,22 @@ func chosen() (way, error) {
 // tenantName is what a tenant can be called: it becomes a part of an address.
 var tenantName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
 
-// Files are the files whose content decides who the job is, or that are
-// started for that. None may be one of the repository.
-func Files() ([]string, error) {
+// Sources are the file and the directory, or "", whose content decides who the
+// job is, or that are started for that. The file may not be one of the
+// repository, and the directory may have none of it.
+func Sources() (file, dir string, err error) {
 	if os.Getenv(EmulatorVariable) != "" {
-		return nil, nil
+		return "", "", nil
 	}
 	switch by, err := chosen(); {
 	case err != nil:
-		return nil, err
+		return "", "", err
 	case by == byFile:
-		return []string{os.Getenv(fileVariable)}, nil
+		return os.Getenv(fileVariable), "", nil
 	case by == byCLI:
-		return cliFiles()
+		return findCLI()
 	}
-	return nil, nil
+	return "", "", nil
 }
 
 // tokens returns the token of a way, which is fetched when it is needed. It is
@@ -123,23 +124,26 @@ func (w way) tokens(audience string) *tokens.Cache {
 		transport.Proxy = nil // it is on the machine, or nowhere
 		transport.DialContext = (&net.Dialer{Timeout: 2 * time.Second}).DialContext
 	}
-	f := &fetcher{way: w, audience: audience, http: newHTTP(transport)}
-	return &tokens.Cache{Stuck: perTry, Fetch: func() (tokens.Token, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), perTry)
-		defer cancel()
-		token, err := f.fetch(ctx)
-		if err != nil {
-			f.http.CloseIdleConnections()
-		}
-		return token, err
-	}}
+	f := &fetcher{way: w, audience: audience, http: newHTTP(transport), limit: perTry}
+	return &tokens.Cache{Stuck: f.limit, Fetch: f.token}
 }
 
 type fetcher struct {
 	way      way
 	audience string
 	http     *http.Client
-	reached  atomic.Bool // the server of the machine has answered before
+	limit    time.Duration // for one token
+	reached  atomic.Bool   // the server of the machine has answered before
+}
+
+func (f *fetcher) token() (tokens.Token, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), f.limit)
+	defer cancel()
+	token, err := f.fetch(ctx)
+	if err != nil {
+		f.http.CloseIdleConnections()
+	}
+	return token, err
 }
 
 func (f *fetcher) fetch(ctx context.Context) (tokens.Token, error) {

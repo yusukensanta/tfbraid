@@ -6674,7 +6674,9 @@ lives on when tfbraid is killed. A container needs an image and a runtime.
 `-dir`, which must be initialized because the state is read through its backend.
 `-coordinator` is `s3://bucket/prefix`, `gcs://bucket/prefix`, `azblob://account/container/prefix`, or `sqlite:path`. If none is given and
 none follows from the backend (see below), the report has no forecast and no
-transaction, and a line on standard error says why. A plan reserves nothing.
+transaction, and a line on standard error says why. A value that has none of these forms is an
+error that names the setting and does not repeat the value, not in the log either: it can be a connection
+string, or an address with a signature. A plan reserves nothing.
 The one thing that it may write to the coordinator is the digest key; it makes
 a SQLite log to hold it if there is none, and never migrates one (13.6,
 "Commands that only read").

@@ -204,6 +204,7 @@ func TestNoWayToAToken(t *testing.T) {
 	}{
 		"two ways":           {append(who, "AZURE_CLIENT_SECRET=hidden", "AZURE_FEDERATED_TOKEN_FILE=x"), "both AZURE_CLIENT_SECRET and AZURE_FEDERATED_TOKEN_FILE"},
 		"a tenant alone":     {who, "permission id-token: write"},
+		"half of GitHub":     {append(who, "ACTIONS_ID_TOKEN_REQUEST_URL=http://hidden"), "permission id-token: write"},
 		"no client":          {[]string{"AZURE_TENANT_ID=tenant", "AZURE_CLIENT_SECRET=hidden"}, "needs both AZURE_TENANT_ID and AZURE_CLIENT_ID"},
 		"no tenant":          {[]string{"AZURE_CLIENT_ID=client", "AZURE_FEDERATED_TOKEN_FILE=x"}, "needs both AZURE_TENANT_ID and AZURE_CLIENT_ID"},
 		"no name":            {[]string{"AZURE_TENANT_ID=../hidden", "AZURE_CLIENT_ID=client", "AZURE_CLIENT_SECRET=hidden"}, "no ID or name of a tenant"},
@@ -220,8 +221,8 @@ func TestNoWayToAToken(t *testing.T) {
 			if err == nil || client != nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(errtext.Public(err), "hidden") {
 				t.Errorf("%v", err)
 			}
-			if _, files := Files(); files == nil || files.Error() != err.Error() {
-				t.Errorf("Files: %v", files)
+			if _, _, also := Sources(); also == nil || also.Error() != err.Error() {
+				t.Errorf("Sources: %v", also)
 			}
 			if len(i.take()) != 0 || len(log) != 0 {
 				t.Errorf("asked, or said %v", log)
@@ -331,9 +332,14 @@ func TestNoMetadataService(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 	// Once it has answered, that it does not can pass.
-	f := &fetcher{way: byMachine, audience: forAccount, http: newHTTP(newTransport())}
-	f.reached.Store(true)
-	if _, err := f.fetch(ctx); err == nil || refusedForGood(err) {
+	i := newIdentity(t)
+	f := &fetcher{way: byMachine, audience: forAccount, http: newHTTP(newTransport()), limit: perTry}
+	if _, err := f.token(); err != nil || len(i.take()) != 1 {
+		t.Fatal(err)
+	}
+	f.http.CloseIdleConnections()
+	machine = "http://127.0.0.1:1"
+	if _, err := f.token(); err == nil || refusedForGood(err) {
 		t.Errorf("%v", err)
 	}
 }
@@ -453,8 +459,11 @@ func TestEmulator(t *testing.T) {
 	if _, err := Open(ctx, client); err != nil {
 		t.Fatal(err)
 	}
-	if files, err := Files(); files != nil || err != nil || UsesCLI() {
-		t.Errorf("credentials are looked for: %v, %v", files, err)
+	if file, dir, err := Sources(); file+dir != "" || err != nil || UsesCLI() {
+		t.Errorf("credentials are looked for: %s%s, %v", file, dir, err)
+	}
+	if client.http.Transport.(*http.Transport).Proxy != nil {
+		t.Error("a proxy could be asked for the emulator")
 	}
 	if !strings.Contains(log, "emulator") || !strings.Contains(log, "protects nothing") {
 		t.Errorf("the log: %s", log)
@@ -483,7 +492,7 @@ func fakeAZ(t *testing.T, script string) (dir string, calls func() string) {
 	}
 	dir = t.TempDir()
 	log := filepath.Join(t.TempDir(), "calls")
-	text := "#!/bin/sh\necho \"$* in $PWD with $AZURE_EXTENSION_DIR\" >> '" + log + "'\n" + script + "\n"
+	text := "#!/bin/sh\necho \"$* in $PWD with $AZURE_EXTENSION_DIR:$AZURE_EXTENSION_SYS_DIR:${AZURE_EXTENSION_DEV_SOURCES-unset}\" >> '" + log + "'\n" + script + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "az"), []byte(text), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -498,24 +507,33 @@ func TestLoginOfAZ(t *testing.T) {
 		i, s := newIdentity(t), azblobtest.New(t)
 		dir, calls := fakeAZ(t, good)
 		// Whatever else there is does not count.
-		setAll(t, "AZURE_TOKEN_CREDENTIALS=azureclicredential", "AZURE_TENANT_ID=tenant", "AZURE_CLIENT_ID=client", "AZURE_CLIENT_SECRET=hidden")
+		setAll(t, "AZURE_EXTENSION_DEV_SOURCES=/of/the/person", "AZURE_TOKEN_CREDENTIALS=azureclicredential", "AZURE_TENANT_ID=tenant", "AZURE_CLIENT_ID=client", "AZURE_CLIENT_SECRET=hidden")
 		if _, err := OpenReadOnly(ctx, environmentClient(t, s)); !errors.Is(err, coord.ErrNoLog) {
 			t.Fatal(err)
 		}
 		real, _ := filepath.EvalSymlinks(dir)
-		if got := strings.ReplaceAll(calls(), real, dir); got != "account get-access-token --output json --resource "+forAccount+" in "+dir+" with "+os.DevNull+"\n" {
+		if got := strings.ReplaceAll(calls(), real, dir); got != "account get-access-token --output json --resource "+forAccount+" in "+dir+" with "+os.DevNull+":"+os.DevNull+":\n" {
 			t.Errorf("%s", got)
 		}
 		if len(i.take()) != 0 || s.Authorization[0] != "Bearer of-az" || !UsesCLI() {
 			t.Errorf("%v", s.Authorization)
 		}
-		files, err := Files()
-		if want := []string{filepath.Join(dir, "az"), filepath.Join(os.Getenv("HOME"), ".azure", "config")}; err != nil || !slices.Equal(files, want) {
-			t.Errorf("%v, %v, want %v", files, err, want)
+		az, settings, err := Sources()
+		if err != nil || az != filepath.Join(dir, "az") || settings != filepath.Join(os.Getenv("HOME"), ".azure") {
+			t.Errorf("%s, %s, %v", az, settings, err)
 		}
 		t.Setenv("AZURE_CONFIG_DIR", "/x/link/..")
-		if files, _ := Files(); files[1] != "/x/link/../config" {
-			t.Errorf("%v", files)
+		if _, settings, _ := Sources(); settings != "/x/link/.." {
+			t.Errorf("%s", settings)
+		}
+	})
+	// A process that az leaves behind holds its output open.
+	t.Run("something stays", func(t *testing.T) {
+		newIdentity(t)
+		fakeAZ(t, good+"\n/bin/sleep 20 &")
+		began := time.Now()
+		if token, err := tokenOfCLI(ctx, forAccount); err != nil || token.Header != "Bearer of-az" || time.Since(began) > 10*time.Second {
+			t.Errorf("%v after %s", err, time.Since(began))
 		}
 	})
 	t.Run("never by itself", func(t *testing.T) {
@@ -567,5 +585,57 @@ func TestNoProxyForTheMachine(t *testing.T) {
 	t.Cleanup(func() { transport.Proxy = old })
 	if _, err := byMachine.tokens(forAccount).Fetch(); err != nil || asked {
 		t.Errorf("%v, asked %t", err, asked)
+	}
+}
+
+// A token that does not come is given up, and the connection with it.
+func TestTokenThatHangs(t *testing.T) {
+	newIdentity(t)
+	setAll(t, "AZURE_TENANT_ID=tenant", "AZURE_CLIENT_ID=client", "AZURE_CLIENT_SECRET=hidden")
+	var open atomic.Int32
+	var ending, refuses atomic.Bool
+	done := make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if refuses.Load() {
+			w.WriteHeader(503)
+			return
+		}
+		ending.Store(true)
+		<-done
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		}
+	}
+	server.Start()
+	defer server.Close()
+	defer close(done)
+	login = server.URL
+	f := &fetcher{way: bySecret, audience: forAccount, http: newHTTP(newTransport()), limit: 100 * time.Millisecond}
+	began := time.Now()
+	if _, err := f.token(); !errors.Is(err, context.DeadlineExceeded) || refusedForGood(err) || !ending.Load() || time.Since(began) > 10*time.Second {
+		t.Errorf("%v after %s", err, time.Since(began))
+	}
+	refuses.Store(true)
+	f.limit = perTry
+	before := open.Load() // the one that hangs, until its handler ends
+	if _, err := f.token(); err == nil {
+		t.Error("a token from nowhere")
+	}
+	for range 200 {
+		if open.Load() <= before {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := open.Load(); n > before {
+		t.Errorf("%d connections are still open", n-before)
+	}
+	if c := bySecret.tokens(forAccount); c.Stuck != perTry {
+		t.Errorf("another fetch begins after %s", c.Stuck)
 	}
 }

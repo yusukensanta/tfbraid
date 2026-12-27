@@ -40,6 +40,7 @@ type command struct {
 	flags          *flag.FlagSet
 	stdout, stderr io.Writer
 	where          *string
+	whereBy        string // the setting that it comes from
 	asJSON         *bool
 	markdown       *string
 	// commit is the base commit, or nil, and workspace the one that is selected.
@@ -246,7 +247,7 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 			return err
 		}
 	}
-	*c.where = set.Coordinator
+	*c.where, c.whereBy = set.Coordinator, config.CoordinatorBy(opt, os.Getenv)
 	c.strict = set.Strict
 	if engine != nil {
 		*engine = defaultEngine(set.Engine)
@@ -395,6 +396,11 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 	case where == "":
 		c.logf("no coordinator, so no conflicts are forecast. None follows from the backend: %v", c.underived)
 		return nil, nil
+	}
+	if err := config.CheckCoordinator(where); err != nil {
+		return nil, fmt.Errorf("the value of %s is no address of a coordinator: %w", c.whereBy, err)
+	}
+	switch {
 	case scheme == "sqlite" && rest != "":
 		switch {
 		case !c.onlyReads():
@@ -453,10 +459,7 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 		store, err := azblob.OpenReadOnly(ctx, client, azblob.Log(c.logf))
 		return c.withoutLog(store, false, err)
 	}
-	if err := config.CheckCoordinator(where); err != nil {
-		return nil, fmt.Errorf("coordinator %w", err)
-	}
-	return nil, errtext.Errorf("coordinator %q: want %s", errtext.Name(where), config.Coordinators)
+	return nil, fmt.Errorf("the value of %s is no address of a coordinator: want %s", c.whereBy, config.Coordinators)
 }
 
 // azureApart refuses what -isolate cannot do with a coordinator in Azure.
@@ -482,14 +485,12 @@ func azureClient(ctx context.Context, where string, logf func(string, ...any)) (
 	if err != nil {
 		return nil, err
 	}
-	files, err := azblob.Files()
+	file, dir, err := azblob.Sources()
 	if err != nil {
 		return nil, err
 	}
-	for _, file := range files {
-		if err := config.NotInRepository(ctx, file); err != nil {
-			return nil, fmt.Errorf("the credentials for Azure: %w", err)
-		}
+	if err := cmp.Or(config.NotInRepository(ctx, file), config.NothingInRepository(ctx, dir)); err != nil {
+		return nil, fmt.Errorf("the credentials for Azure: %w", err)
 	}
 	return azblob.FromEnvironment(at, logf)
 }

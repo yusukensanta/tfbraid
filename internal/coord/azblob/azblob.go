@@ -217,7 +217,8 @@ func (c *Client) Put(ctx context.Context, key string, body []byte, when object.C
 func isCondition(err error, when object.Condition) bool {
 	switch {
 	case when.Absent:
-		return is(err, 409, "BlobAlreadyExists") || is(err, 412, "BlobAlreadyExists") || is(err, 412, "ConditionNotMet")
+		// The last is for who may add a blob and not replace one.
+		return is(err, 403, "UnauthorizedBlobOverwrite") || is(err, 409, "BlobAlreadyExists") || is(err, 412, "BlobAlreadyExists") || is(err, 412, "ConditionNotMet")
 	case when.Version != "":
 		return is(err, 412, "ConditionNotMet") || is(err, 404, "BlobNotFound")
 	}

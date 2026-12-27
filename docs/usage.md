@@ -332,7 +332,21 @@ container. All begin with `Microsoft.Storage/storageAccounts/blobServices/contai
   Data Contributor* has what the last one needs and can delete as well, which
   tfbraid never does.
 - The condition for the plan, on the assignment of a role that has `blobs/add/action`:
-  `@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringEquals 'tfbraid/v1/prod/digest-key.json'`.
+
+  ```
+  (
+   (
+    !(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action'})
+   )
+   OR
+   (
+    @Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringEquals 'tfbraid/v1/prod/digest-key.json'
+   )
+  )
+  ```
+
+  The first part is needed: without it the condition holds for reading as well, and the plan could
+  read nothing but the key.
 
 **The credentials** come from the environment, by one of these ways. The log says
 which one was taken:
@@ -360,7 +374,8 @@ env:
   GitHub for a token itself, and for a new one when the first ends.
 - A secret or a token file goes before the token of GitHub. The two together are an error.
 - The login of `az` is taken only where the variable asks for it, and never with `plan -isolate`.
-- A token file, `az`, and its settings must not be files of the repository.
+- A token file and `az` must not be files of the repository, and nothing in the directory with the
+  settings of `az` (`AZURE_CONFIG_DIR`, or `~/.azure`) may be, nor a link on the way to it.
 - Shared keys, connection strings, signatures (SAS), and certificates are not supported. The
   variables of the backend and the provider of Terraform (`ARM_*`) are not read for the coordinator.
 

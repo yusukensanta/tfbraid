@@ -51,7 +51,7 @@ type Client struct {
 
 // FromEnvironment returns a client with the credentials that the environment
 // of the job gives. Nothing that a change can write has a part in it: whoever
-// calls this has made sure that Files are none of the repository.
+// calls this has made sure that Sources are none of the repository.
 func FromEnvironment(at Address, logf func(format string, args ...any)) (*Client, error) {
 	if host := os.Getenv(EmulatorVariable); host != "" {
 		base, err := emulator(host)
@@ -161,7 +161,8 @@ func (c *Client) address(r request) string {
 		whole += "/" + strings.Join(parts, "/")
 	}
 	if len(r.query) > 0 {
-		whole += "?" + r.query.Encode()
+		// A plus is a space in a form, and need not be one in an address.
+		whole += "?" + strings.ReplaceAll(r.query.Encode(), "+", "%20")
 	}
 	return whole
 }

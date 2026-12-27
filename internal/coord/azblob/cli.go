@@ -35,37 +35,39 @@ func UsesCLI() bool {
 	return os.Getenv(EmulatorVariable) == "" && strings.EqualFold(os.Getenv(cliVariable), cliValue)
 }
 
-// cliFiles are az itself, and its settings, which can name directories with
-// more code for it. LookPath takes no program of the current directory.
-func cliFiles() ([]string, error) {
-	az, err := exec.LookPath("az")
+// findCLI returns az itself, and the directory with its settings and its login,
+// which decide what it starts and where it sends what it has. LookPath takes no
+// program of the current directory.
+func findCLI() (az, settings string, err error) {
+	az, err = exec.LookPath("az")
 	if err != nil {
-		return nil, forGood(fmt.Errorf("%s asks for the login of az, and az is not installed, or not in PATH: %w", cliVariable, err))
+		return "", "", forGood(fmt.Errorf("%s asks for the login of az, and az is not installed, or not in PATH: %w", cliVariable, err))
 	}
 	dir := os.Getenv("AZURE_CONFIG_DIR")
 	if dir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, err
+			return "", "", err
 		}
 		dir = filepath.Join(home, ".azure")
 	}
-	return []string{az, dir + string(filepath.Separator) + "config"}, nil
+	return az, dir, nil
 }
 
 // tokenOfCLI starts az, without a shell. What az prints has the token, or can
 // have names of the account, so it is not repeated anywhere.
 func tokenOfCLI(ctx context.Context, audience string) (tokens.Token, error) {
-	files, err := cliFiles()
+	az, _, err := findCLI()
 	if err != nil {
 		return tokens.Token{}, err
 	}
-	cmd := exec.CommandContext(ctx, files[0], "account", "get-access-token", "--output", "json", "--resource", audience)
+	cmd := exec.CommandContext(ctx, az, "account", "get-access-token", "--output", "json", "--resource", audience)
 	// It looks for settings from the directory on that it runs in, and that of
 	// tfbraid can be one of the change. Extensions of az are code that it would
-	// load for this as well, so it is told of a place that has none.
-	cmd.Dir = filepath.Dir(files[0])
-	cmd.Env = append(os.Environ(), "AZURE_EXTENSION_DIR="+os.DevNull)
+	// load for this as well, so it is told of places that have none. These
+	// variables go before its settings.
+	cmd.Dir = filepath.Dir(az)
+	cmd.Env = append(os.Environ(), "AZURE_EXTENSION_DIR="+os.DevNull, "AZURE_EXTENSION_SYS_DIR="+os.DevNull, "AZURE_EXTENSION_DEV_SOURCES=")
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {

@@ -63,10 +63,10 @@ func TestParse(t *testing.T) {
 		{"an engine that is a path", "engine: /usr/bin/tofu", File{}, `engine: "/usr/bin/tofu" is not one of terraform, tofu, auto`},
 		{"an engine without a value", "engine:", File{}, "engine: want one value"},
 		{"an engine that is a list", "engine: [tofu]", File{}, "engine: want one value"},
-		{"a coordinator by kind only", "coordinator: s3", File{}, `coordinator: "s3": want s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or sqlite:path, or auto`},
+		{"a coordinator by kind only", "coordinator: s3", File{}, `coordinator: want s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or sqlite:path, or auto`},
 		{"a gcs coordinator", "coordinator: gcs://bucket/tfbraid/v1/prod", with(func(f *File) { f.Coordinator = "gcs://bucket/tfbraid/v1/prod" }), ""},
 		{"a gcs coordinator without a bucket", "coordinator: gcs://", File{}, "want s3://bucket/prefix, gcs://bucket/prefix"},
-		{"a gcs coordinator as gsutil writes it", "coordinator: gs://bucket/p", File{}, `coordinator: "gs://bucket/p": a coordinator in Google Cloud Storage is written gcs://bucket/prefix`},
+		{"a gcs coordinator as gsutil writes it", "coordinator: gs://bucket/p", File{}, `coordinator: a coordinator in Google Cloud Storage is written gcs://bucket/prefix`},
 		{"an azblob coordinator", "coordinator: azblob://account/container/v1/prod", with(func(f *File) { f.Coordinator = "azblob://account/container/v1/prod" }), ""},
 		{"an azblob coordinator without a container", "coordinator: azblob://account", File{}, "want s3://bucket/prefix"},
 		{"an azblob coordinator without an account", "coordinator: azblob:///container/p", File{}, "want s3://bucket/prefix"},
@@ -390,6 +390,32 @@ func TestReservedName(t *testing.T) {
 	} {
 		if ReservedName(name) {
 			t.Errorf("%s is refused", name)
+		}
+	}
+}
+
+// What is no address of a coordinator can be a connection string, or have a
+// signature or a user in it. It is repeated nowhere, not even in the log.
+func TestWrongCoordinatorIsNotRepeated(t *testing.T) {
+	for _, where := range []string{
+		"DefaultEndpointsProtocol=https;AccountName=a;AccountKey=HIDDEN", "BlobEndpoint=https://a.example/;SharedAccessSignature=HIDDEN",
+		"HTTPS://a.blob.core.windows.net/c/p?sig=HIDDEN", "https://a.blob.core.windows.net/c/p?sig=HIDDEN", "a.blob.core.windows.net/c/p?sig=HIDDEN",
+		"azblob:a/c/p?sig=HIDDEN", "azblob://a?sig=HIDDEN", "azblob://a?sig=HIDDEN/c/p", "azblob://user:HIDDEN@a/c/p", "azurerm://a/c/p?sig=HIDDEN",
+		"s3://key:HIDDEN@bucket/p", "s3://bucket?X-Amz-Signature=HIDDEN", "gcs://bucket?x=HIDDEN/p", "gs://bucket/HIDDEN", "HIDDEN", "sqlite", "S3://bucket/HIDDEN",
+	} {
+		_, err := Parse([]byte("coordinator: '" + where + "'"))
+		if direct := CheckCoordinator(where); direct == nil || err == nil || strings.Contains(direct.Error()+err.Error(), "HIDDEN") || !strings.Contains(err.Error(), "coordinator: ") || !strings.Contains(err.Error(), Coordinators[:20]) && !strings.Contains(err.Error(), "is written gcs://") {
+			t.Errorf("%s: %v, %v", where, direct, err)
+		}
+	}
+	none := func(string) string { return "" }
+	for want, by := range map[string]string{
+		"-coordinator":        CoordinatorBy(Options{Coordinator: "x"}, func(string) string { return "y" }),
+		"TFBRAID_COORDINATOR": CoordinatorBy(Options{}, func(string) string { return "y" }),
+		Path:                  CoordinatorBy(Options{}, none),
+	} {
+		if !strings.Contains(by, want) {
+			t.Errorf("%s, want %s", by, want)
 		}
 	}
 }

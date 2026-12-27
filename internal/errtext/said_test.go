@@ -304,6 +304,7 @@ var said = []group{
 	}},
 	{"text of tfbraid's own: constants, and variables that only get such text", []string{
 		`cmd/tfbraid: strings.Join(given, ", ")`,
+		`cmd/tfbraid: c.whereBy`,
 		`cmd/tfbraid: config.Coordinators`,
 		`cmd/tfbraid: gcscoord.CredentialsVariable`,
 		`internal/config.CheckCoordinator: Coordinators`,
@@ -319,7 +320,7 @@ var said = []group{
 		`internal/coord/azblob.chosen: named`,
 		`internal/coord/azblob.chosen: secretVariable`,
 		`internal/coord/azblob.chosen: tenantVariable`,
-		`internal/coord/azblob.cliFiles: cliVariable`,
+		`internal/coord/azblob.findCLI: cliVariable`,
 		`internal/coord/azblob.emulator: EmulatorVariable`,
 		`internal/coord/azblob.fetch: fileVariable`,
 		`internal/coord/azblob.ofMachine: cliValue`,

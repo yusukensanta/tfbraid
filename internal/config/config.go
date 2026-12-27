@@ -246,29 +246,41 @@ func built(name, v string, values ...string) error {
 // Coordinators are the forms that -coordinator takes.
 const Coordinators = "s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or sqlite:path"
 
+// CoordinatorBy names the setting that the coordinator of Resolve comes from,
+// for an error that does not repeat its value.
+func CoordinatorBy(opt Options, getenv func(string) string) string {
+	switch {
+	case opt.Coordinator != "":
+		return "-coordinator"
+	case getenv("TFBRAID_COORDINATOR") != "":
+		return "TFBRAID_COORDINATOR"
+	}
+	return `"coordinator" in ` + Path
+}
+
 // CheckCoordinator reports whether where has a form that -coordinator takes.
+// Its errors do not repeat it: what is none of them can be a connection string
+// or an address with a signature, and a log is read by more people than those
+// who may have that.
 func CheckCoordinator(where string) error {
 	scheme, rest, _ := strings.Cut(where, ":")
-	bucket, _, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
-	if (scheme == "sqlite" && rest != "") || ((scheme == "s3" || scheme == "gcs") && strings.HasPrefix(rest, "//") && bucket != "") {
-		return nil
-	}
-	if scheme == "azblob" && strings.HasPrefix(rest, "//") {
-		if account, container, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/"); account != "" && strings.Trim(container, "/") != "" {
-			return nil
-		}
-	}
-	if slices.Contains([]string{"azurerm", "az", "azure", "abfs", "abfss", "wasb", "wasbs", "http", "https"}, scheme) {
-		// Not repeated: an address of Azure can have a signature in it.
+	bucket, inBucket, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
+	// No bucket has one of these in its name, and an address with a user or a
+	// signature does.
+	remote := strings.HasPrefix(rest, "//") && bucket != "" && !strings.ContainsAny(bucket, "?#@&=;% ")
+	switch strings.ToLower(scheme) {
+	case "azurerm", "az", "azure", "abfs", "abfss", "wasb", "wasbs", "http", "https":
 		return errors.New("a coordinator in Azure Blob Storage is written azblob://account/container/prefix, with the name of the storage account and no host. " +
 			"Other addresses are " + Coordinators)
-	}
-	if scheme == "gs" {
+	case "gs":
 		// As gcloud and gsutil write it. Not taken for the same: one place would
 		// have two names, in reports and in the settings of the jobs.
-		return errtext.Errorf("%q: a coordinator in Google Cloud Storage is written gcs://bucket/prefix, as Terraform calls its backend, and not gs://", errtext.Name(where))
+		return errors.New("a coordinator in Google Cloud Storage is written gcs://bucket/prefix, as Terraform calls its backend, and not gs://")
 	}
-	return errtext.Errorf("%q: want %s", errtext.Name(where), Coordinators)
+	if scheme == "sqlite" && rest != "" || (scheme == "s3" || scheme == "gcs") && remote || scheme == "azblob" && remote && strings.Trim(inBucket, "/") != "" {
+		return nil
+	}
+	return errors.New("want " + Coordinators)
 }
 
 // ReservedName reports whether a private workspace makes an entry of this

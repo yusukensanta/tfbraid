@@ -53,6 +53,7 @@ hierarchical namespace [R]. The public cloud only: another `AZURE_AUTHORITY_HOST
 |---|---|---|
 | `If-Match` with another ETag | 412 `ConditionNotMet` [R, E] | the condition is false |
 | `If-None-Match: *`, and the blob is there | 409 `BlobAlreadyExists` [E, S]. The reference is said to have 412 [S] | the condition is false, with either status and with `ConditionNotMet` |
+| `If-None-Match: *` by an identity that may add blobs and not replace them, and the blob is there | 403 `UnauthorizedBlobOverwrite` [A]; the SDK has the code, and its tests expect it for writing blocks with a signature of that kind [R] | the condition is false. So a plan finds the key that another one has just made |
 | `If-Match`, and there is no blob | 412 `ConditionNotMet` [E]; 404 `BlobNotFound` [A] | the condition is false |
 | `If-Match` with the version that no blob has, for the check of the store | 412 [E] | it is `"0x8D0000000000001"`, in the form of a real ETag. Those are made from the time [A], and that is April 2013. A 400 for its form shows nothing of conditions, so opening fails |
 | Somebody has a lease on the blob | 412 [R] `LeaseIdMissing` [E] | no false condition. Sent again like a failure that can pass, then an error. See below |
@@ -110,8 +111,10 @@ has one token of GitHub, which ends during a long job [S]. tfbraid does not need
 **The login of az** is there for a person who has to `recover` or `land` from a
 laptop. It is never taken by itself. `az` is started without a shell, by the path
 that `PATH` gives, in its own directory, with a time limit, and without
-extensions. Its output is repeated nowhere. Neither `az` nor its settings may be
-of the repository. With `plan -isolate` it is an error: `az` would run outside of
+extensions: those of the user, of the system, and of a developer are each switched off by a variable,
+which goes before the settings of `az` [R]. Its output is repeated nowhere. `az` may not be
+of the repository, and neither may anything in the directory with its settings, of which several
+files say where it sends what it has, nor a link on the way there. With `plan -isolate` it is an error: `az` would run outside of
 the isolation.
 
 **An emulator** is named by `TFBRAID_AZBLOB_EMULATOR`, with https and an address of
@@ -132,7 +135,7 @@ in a repository can set it.
 **What only a real account shows:** the status for `If-None-Match: *` where the blob
 is there; that the version that no blob has gets 412 (with 400, nothing could be
 opened to write); `If-Match` without a blob; the
-audience of one account, by each way to a token; the roles and their conditions; the answer under a policy or a hold; how
+status for a create by an identity that may only add; the audience of one account, by each way to a token; the roles and their conditions; the answer under a policy or a hold; how
 Azure slows down many writes; accounts with a hierarchical namespace; real
 credentials of every kind, and `az` itself.
 

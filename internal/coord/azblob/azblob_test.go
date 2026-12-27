@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -225,6 +226,10 @@ func TestRefusedWrites(t *testing.T) {
 		{412, "ConditionNotMet", absent, true, once},
 		{412, "ConditionNotMet", version, true, once},
 		{404, "BlobNotFound", version, true, once},
+		// Who may add blobs and not replace them.
+		{403, "UnauthorizedBlobOverwrite", absent, true, once},
+		{403, "UnauthorizedBlobOverwrite", version, false, once},
+		{403, "UnauthorizedBlobOverwrite", always, false, once},
 		// The status is the same, and the condition has nothing to do with it. A
 		// lease can end soon.
 		{412, "LeaseIdMissing", version, false, more},
@@ -679,6 +684,55 @@ func TestAnswersThatAreNone(t *testing.T) {
 	}
 }
 
+// A plan whose identity may add blobs and not replace them asks for the key
+// while another plan makes it.
+func TestDigestKeyOfAnother(t *testing.T) {
+	s := azblobtest.New(t)
+	plan, err := OpenForPlan(ctx, clientOf(t, s))
+	if !errors.Is(err, coord.ErrNoLog) {
+		t.Fatal(err)
+	}
+	want := make([]byte, 32)
+	want[0] = 7
+	s.Answer = func(operation, name string) (int, string) {
+		if operation != "Put Blob" {
+			return 0, ""
+		}
+		body, _ := json.Marshal(map[string][]byte{"Key": want})
+		s.Objects[name] = &azblobtest.Object{Body: body, ETag: `"0xFF"`}
+		return 403, "UnauthorizedBlobOverwrite"
+	}
+	if key, err := plan.DigestKey(ctx); err != nil || !slices.Equal(key, want) {
+		t.Errorf("%v, %v", key, err)
+	}
+}
+
+// Connections that went silent cost one try, however many there are.
+func TestConnectionsThatGoSilent(t *testing.T) {
+	s := azblobtest.New(t)
+	through := coordtest.NewRelay(t, strings.TrimPrefix(s.URL, "https://"))
+	c := clientOf(t, s)
+	c.base, c.perTry = "https://"+through.Addr().String()+"/account1", time.Second
+	s.Put(at.Prefix+"a.json", []byte("{}"))
+	var all sync.WaitGroup
+	for range 8 { // so that there are some
+		all.Go(func() {
+			if _, _, err := c.Get(ctx, "a.json"); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	all.Wait()
+	had := through.GoSilent()
+	began := time.Now()
+	if err := c.Put(ctx, "a.json", []byte("[]"), object.Condition{Always: true}); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(began); took < c.perTry || took > 3*c.perTry {
+		t.Errorf("it took %s, with %d connections that were silent", took, had)
+	}
+}
+
 // A page of a listing can be empty and have a successor. Taken for the end, it
 // would let a registry that is new be marked as one with a complete index.
 func TestEmptyPages(t *testing.T) {
@@ -754,6 +808,10 @@ func TestNamesInAddresses(t *testing.T) {
 	reserve(t, reserveIn, "A")
 	if s.Objects["Größe a%2Fb+c&d/registry.json"] == nil {
 		t.Errorf("%v", s.Take())
+	}
+	// A listing that finds nothing is no error, and says that there is no history.
+	if any, err := c.Any(ctx, "registry"); !any || err != nil {
+		t.Errorf("%t, %v", any, err)
 	}
 }
 

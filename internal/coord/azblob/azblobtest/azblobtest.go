@@ -5,10 +5,12 @@ package azblobtest
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -72,6 +74,8 @@ type Store struct {
 	Policy, LegalHold           string // what the container says, "false" at first
 	Authorization               []string
 	Date                        []string // of each request: tfbraid sends none
+	// Exchange answers what is sent to Microsoft Entra ID, after BeAzure.
+	Exchange func(w http.ResponseWriter, r *http.Request, body []byte)
 }
 
 // New starts the server, with one container that is empty.
@@ -102,6 +106,23 @@ func (s *Store) Use(t *testing.T) {
 	NoCredentials(t)
 	s.Trust(t)
 	t.Setenv("TFBRAID_AZBLOB_EMULATOR", s.URL)
+}
+
+// BeAzure sends all requests of clients that are made from now on to the
+// server, whatever host they name, until the test ends. So the ways to real
+// credentials can be gone.
+func (s *Store) BeAzure(t *testing.T) {
+	t.Helper()
+	NoCredentials(t)
+	s.Trust(t)
+	transport := http.DefaultTransport.(*http.Transport)
+	transport.TLSClientConfig.ServerName = "example.com" // which the certificate is for
+	dial, proxy := transport.DialContext, transport.Proxy
+	transport.Proxy = nil
+	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(s.URL, "https://"))
+	}
+	t.Cleanup(func() { transport.DialContext, transport.Proxy = dial, proxy })
 }
 
 // NoCredentials takes everything out of the environment that leads to
@@ -178,12 +199,22 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	account, path, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if r.Host == "login.microsoftonline.com" && s.Exchange != nil {
+		s.Exchange(w, r, body)
+		return
+	}
+	where := strings.TrimPrefix(r.URL.Path, "/")
+	if account, azure := strings.CutSuffix(r.Host, ".blob.core.windows.net"); azure {
+		where = account + "/" + where
+	}
+	account, path, _ := strings.Cut(where, "/")
 	container, name, _ := strings.Cut(path, "/")
+	// A plus stands for itself, as nothing says that it is a space.
+	r.URL.RawQuery = strings.ReplaceAll(r.URL.RawQuery, "+", "%2B")
 	q := r.URL.Query()
 	operation := ""
 	switch ofContainer := q.Get("restype") == "container" && name == ""; {
-	case r.Header.Get("x-ms-version") == "":
+	case r.Header.Get("x-ms-version") == "", q.Has("startFrom") && r.Header.Get("x-ms-version") < "2026-02-06":
 	case ofContainer && r.Method == http.MethodGet && q.Get("comp") == "list":
 		operation, name = "List Blobs", q.Get("prefix")
 	case ofContainer && r.Method == http.MethodHead:

@@ -56,3 +56,34 @@ echo '{"altered": true}' > committed.json`)
 		}
 	}
 }
+
+// A directory with settings of a program: whatever git tracks in it counts, and
+// so does a link to it, also where the file that is looked for is not there.
+func TestNothingInRepository(t *testing.T) {
+	outside := t.TempDir()
+	repo := repository(t, `
+mkdir -p tracked/deep home/.azure Upper && echo x > tracked/deep/clouds.config && echo x > home/.azure/clouds.config && echo x > Upper/x
+ln -s '`+outside+`' alias && ln -s nowhere dangling && ln -s written inside
+git add -A && git commit -q -m base
+mkdir -p written/deep upper && echo x > written/config && ln -s tracked made && ln -s written fine
+mkdir staged && echo x > staged/config && git add staged`)
+	if err := os.Mkdir(filepath.Join(outside, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, ok := range map[string]bool{
+		"": true, outside: true, filepath.Join(outside, "gone"): true, "written": true, "written/deep": true, "gone": true, "fine": true, "home/../written": true,
+		"tracked": false, "tracked/": false, "tracked/deep": false, "home/.azure": false, "home": false, ".": false, "staged": false, "upper": false,
+		"alias": false, "alias/sub": false, "alias/gone": false, "dangling": false, "dangling/x": false, "inside": false, "made": false,
+	} {
+		for _, relative := range []bool{true, false} {
+			given := name
+			if name != "" && !filepath.IsAbs(name) && !relative {
+				given = repo + "/" + name
+			}
+			t.Chdir(repo)
+			if err := NothingInRepository(t.Context(), given); (err == nil) != ok || err != nil && name != "." && strings.Contains(errtext.Public(err), name) {
+				t.Errorf("%s: %v", given, err)
+			}
+		}
+	}
+}

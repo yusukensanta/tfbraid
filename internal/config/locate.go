@@ -80,7 +80,7 @@ func throughALink(link string) error {
 }
 
 // follow goes to dir part by part, as the system does. It returns where that
-// is, and the links on the way.
+// is, and the links on the way: with an error, those up to there.
 func follow(dir string) (real string, links []string, err error) {
 	const sep = string(filepath.Separator)
 	path := filepath.FromSlash(dir)
@@ -109,7 +109,7 @@ func follow(dir string) (real string, links []string, err error) {
 		at := filepath.Join(real, part)
 		info, err := os.Lstat(at)
 		if err != nil {
-			return "", nil, err
+			return "", links, err
 		}
 		if info.Mode()&os.ModeSymlink == 0 {
 			real = at
