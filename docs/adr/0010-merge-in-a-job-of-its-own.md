@@ -1,0 +1,331 @@
+# ADR 0010: Merge the pull request in a job that runs none of its code
+
+Status: proposed
+
+Nothing of this is built yet. A number in brackets is a source at the end,
+which was read. "Reasoned" marks what follows from those and was not tried.
+"For the trial" marks what only a run on GitHub can show.
+
+## Context
+
+An apply ends COMMITTED. Until the pull request is merged and `tfbraid land`
+has run, the transaction holds what it wrote and blocks others. Today a person
+merges, and the push that this makes starts the landing. Issue 34 wants both to
+follow the apply by themselves, and a second mode, `apply_on: merge`, that
+applies from the base branch.
+
+Fixed beforehand: the job that applies runs code of the change with the
+credentials of the cloud, so it gets no token that may merge or write contents.
+The merge is of the commit that was applied. No rule of the branch is bypassed.
+A refusal leaves the transaction COMMITTED and reserved, as today.
+
+### What GitHub does
+
+- **Two ways to merge over REST.** `PUT .../pulls/{n}/merge` answers when it is
+  done, takes `sha`, "SHA that pull request head must match to allow merge",
+  and answers 409 if it does not match. It does not work with a merge queue,
+  its description recommends the other way, and it says nothing about who
+  bypasses rules [1]. `PUT .../pulls/{n}/merge-async` takes the
+  same `sha`, and has
+  `bypass_rules`, false by default: "Whether to bypass repository rules that the
+  authenticated actor is permitted to bypass"; and `merge_action`, where
+  `direct_merge` leaves a merge queue aside. It answers 202 with a UUID, and
+  `GET .../merge-async/{uuid}` says `pending`, `merged` with the commit,
+  `enqueued`, or `failed`. A push before it is carried out cancels it. It says
+  409 if a request is pending already, and 200 if the pull request is merged or
+  in a queue [1]. GitHub Enterprise Server up to 3.23 does not have it [2].
+- **Rights.** Both need `contents: write`, and so does the question for the
+  result [3]. A token of the job cannot be given the right to write workflow
+  files; whether that refuses the merge of a pull request that changes one is
+  for the trial.
+- **Who is held by the rules.** By default the restrictions of a branch
+  protection do not apply to administrators [4], and a ruleset can let an app
+  bypass it [5]. The token of the job is no administrator.
+- **Stacked pull requests.** `merge-async` merges all open pull requests below
+  the named one with it [1]. The pull request says in `stack` whether it is in
+  one.
+- **No chain by the token.** A merge with `GITHUB_TOKEN` starts no workflow on
+  `push` and none on `pull_request` `closed` [6].
+- **Running again.** "Re-run failed jobs" runs the failed jobs and those that
+  need them; the others keep their outputs [7].
+
+## Decision
+
+**The merge is a job of the workflow, with a new `command: merge` of the
+action. The landing is the job after it. The binary does not merge.**
+
+```
+comment   posts the plan                            has: the comment
+apply     environment tfbraid-apply; approval,      runs code of the commit
+          then apply of commit and digest           contents: read
+applied   checks the report of the apply, posts     pull-requests: write
+          it; new output committed
+merge     only if committed; command: merge         contents: write
+          asks for the pull request, merges         pull-requests: write
+land      only if merged; environment               contents: read, and the role
+          tfbraid-base; checkout of the base        that lands today
+          branch; command: land
+```
+
+Why not the binary: `tfbraid apply` is the process that runs the code of the
+change, so a token given to it is a token given to that code (13.10). And
+`land` asks git and no hosting service, which stays true. What is left for a
+command to do is two calls of an API, and the action has the pattern for those.
+**So the first line under "Done when" of the issue is met by one approval, and
+not by one `tfbraid apply`:** the run ends with the pull request merged and the
+transaction LANDED. On a machine outside of CI, a person merges as today.
+
+### What says that the merge may be
+
+`command: comment` with `about: apply` already reads the report as text, and
+checks that it is a report of an apply that names the commit of the workflow.
+It gets the output `committed`: `true` if, beyond that, the result is `ok` and
+the transaction is of kind `change`, has the status COMMITTED, and is of the
+pull request that the workflow names. So `command: merge` takes no file at all.
+All that it is given comes from the workflow: commit, pull request, base branch,
+method. The job with the strongest token reads nothing that the code of the
+change wrote, but this one word.
+
+That word can be a lie, since the job that applied ran the code. The most that a
+lie gets is the merge of the very commit that the reviewers approved, by the
+rules of the branch, without its apply. The landing then finds what the
+coordinator has, and reconcile reports the rest. The same code had the role
+that writes the coordinator, so no other check in this run would know better.
+
+An apply that found nothing to write has no transaction. Nothing is merged
+then: a person merges, as for any pull
+request.
+
+### What `command: merge` does
+
+Inputs: `head`, the full ID; `pr`; `base`, the bare name of the branch;
+`merge-method`, `merge`, `squash`, or `rebase`, without a default, because the
+repository decides which ones it allows; `github-token`. It installs nothing,
+checks nothing out, and prints nothing that GitHub answers.
+
+1. It asks for the pull request. It has to be of this repository, not from a
+   fork, for `base`, with `head` as its last commit, open, no draft, and in no
+   stack. Anything else, and an answer of another form, is a refusal.
+2. If it is merged already, with that last commit and into that branch, the
+   command succeeds: somebody was faster, or this is a second run.
+3. In a second attempt of the run it goes no further (below).
+4. It calls `merge-async` with `sha`, the method, `merge_action: direct_merge`,
+   and `bypass_rules: false`, and asks for the result, for up to five minutes. A
+   request that was pending already is waited for, not made again.
+5. Whatever the answer was, it asks for the pull request again, and only that
+   decides: merged, with this last commit, into this branch.
+
+The outputs are `merged` (`true` or `false`), `merge-commit`, and `refusal`, one
+word of a list: `closed`, `moved`, `base`, `fork`, `draft`, `stack`, `queue`,
+`behind`, `conflict`, `rules`, `again`, `unavailable`, `unfinished`,
+`unreadable`. After a refusal by GitHub the word follows from
+`mergeable_state` of the pull request, whose values are not
+described for REST; one that is not known gives `rules`. It words the
+answer and decides nothing.
+
+**A refusal** fails the job, so that it shows. It is an error of the step, and,
+because a run on `workflow_run` is not shown at the pull request, a comment
+there, written by the script in its own words: what was applied, that it is
+still reserved, the word above, and what to do. It is no finding of a report:
+`merge` is no command of tfbraid, and a report of one would change the schema.
+
+| Refusal | What to do |
+|---|---|
+| `rules`, `behind` | Do what the rules ask, and merge by hand. Updating the branch makes a new commit, which needs its own apply; see below |
+| `conflict` | The base branch changed the same lines of text. Resolving it makes a new commit, as above |
+| `queue` | Add it to the queue by hand |
+| `moved` | A commit was pushed after the approval. "A pull request that changed after its apply" in docs/usage.md |
+| `closed` | Open it again and merge, or `tfbraid rollback` |
+| `again` | Merge by hand; nobody knows whether the transaction still stands |
+| `unfinished` | GitHub has not said how it ended. Run the failed job again: it sees a merge that came |
+| `unavailable` | The server has no `merge-async`, or the token may not merge: merge by hand |
+
+A merge by a person starts the workflow "Land" as today.
+
+### Why this way of merging
+
+The asynchronous call, and not the one that ADR 0009 named, for one reason: it
+is the only one where "do not bypass" can be said. With the other, a token of an
+administrator or of an app that may bypass could merge past a rule, and nobody
+would see it. The price is that Enterprise Server refuses. A fallback to the
+other call would be the silent weakening that this avoids. `bypass_rules` speaks
+of "repository rules"; whether it also holds back an administrator under a
+classic branch protection is not said, so the documentation asks for the token
+of the job, or of an app that may bypass nothing, and never for that of an
+administrator.
+
+GitHub also looks at `sha`. The first question of the command is for a clear
+answer, and what counts is that comparison, at the moment of the merge.
+
+The base branch has no such parameter. Whoever may write could point the pull
+request at another branch between the question and the merge. The last question
+finds it, and the landing refuses. The merge into the wrong branch has happened
+then; it is of an approved commit, by the rules of that branch.
+
+### Cases
+
+- **Required checks and reviews.** GitHub asks for them. A check that is not
+  finished is a refusal, not a wait: auto-merge would merge at a time when
+  nobody knows whether the transaction still stands.
+- **"Require branches to be up to date".** After any other merge, the applied
+  commit cannot be merged without a new one, and a new one needs a plan, an
+  approval, and an apply, which the transaction of the first blocks. That rule
+  does not go together with several changes at once. The documentation says so.
+- **Merge queue.** Not used by the command. What a queue merges is decided
+  later, and it can throw the pull request out, so the run could not land. By
+  hand it works as today, with the limit that docs/usage.md names: the landing
+  looks at the last commit of a push only.
+- **Merge, squash, rebase.** `land` knows all three (13.7, "The merge"): the
+  commit contains the head, or merging the head into it changes nothing. For the
+  latter two it needs the head, which the action fetches as `refs/pull/N/head`.
+- **The base branch moved** while the change was applied. That is the common
+  case with tfbraid. GitHub merges if the texts merge; the footprints did not
+  meet, or the apply had been refused. `land` looks in the commits since the
+  apply.
+- **Who lands.** The job after the merge, in the same run. It checks out the
+  base branch by name, not the commit of the merge: if another change has
+  landed since, settling the outputs with the older files would put back an old
+  value. Should the checkout not have the merge yet, `land` refuses, and running
+  the job again helps. Its environment is that of the workflow "Land", whose
+  rule admits the default branch, which a run on `workflow_run` has (reasoned).
+- **No other workflow starts.** With the token of the job, nothing that runs on
+  a push to the base branch runs for this merge, the user's own CI included. Who
+  needs that gives `command: merge` the token of a GitHub App, in the job
+  `merge` alone. The workflow "Land" then starts as well. Both may
+  land: the second finds LANDED and is `ok`; if both settle outputs at one
+  moment, one can fail at the lock of the state, and passes when it is run again.
+- **Killed before the merge.** COMMITTED, reserved, not merged. A second attempt
+  merges nothing (next), so a person merges.
+- **Killed after the merge,** or after the request, which GitHub carries out
+  without the job. Merged, COMMITTED, and no push workflow: nobody lands by
+  itself. "Re-run failed jobs" does: the command finds the merge, and the
+  landing follows. Or the workflow to land by hand. Until then others wait, and
+  `tfbraid status` shows it.
+- **A second attempt merges nothing.** Its word `committed` is of the first
+  attempt, and a run can be started again for 30 days. The transaction can have
+  been rolled back since, and a merge would then bring back what was undone. The
+  job cannot ask the coordinator, since it has no credentials. It still finds a
+  merge that is there. "Re-run all jobs" stops earlier, at the approval.
+- **An apply that did not finish** (PARTIAL, QUARANTINED), or is blocked:
+  `committed` is `false`, and neither job runs.
+
+### An approval now also merges
+
+The first paragraph of the plan comment says today that an approval applies the
+commit "and nothing else". With the input `merge-method` given to `command:
+comment` as well, it says that the run then merges the pull request with that
+method, if the rules of the branch allow it, and lands. Without the input
+nothing changes. The approval of the environment is no review: if the branch
+asks for reviews, they are still needed. If it asks for nothing, the approval
+alone brings the commit into the base branch, workflow files perhaps included.
+That is one more reason to protect it.
+
+## `apply_on: merge`: an issue of its own
+
+This half is larger than the other, and shares nothing with it but the title. It
+is not a switch of a workflow, but another way to say what a change is. Proposal:
+split it off, and leave `apply_on: merge` refused in `.tfbraid/config.yaml` as
+"not built yet". What makes it large:
+
+- **Base and head.** A change that is merged adds nothing to its base, and
+  tfbraid compares with the newest base branch on purpose (13.1). The commit
+  before the merge is no base: once any later merge has landed, it lacks that
+  landing and is refused as `STALE_BASE`, and rightly, since its plan would undo
+  it. So one of two merges in a row would always be refused. What would work is
+  a base that tfbraid makes: the newest base branch *without* this change, as a
+  rollback does (13.8), with the base branch as head. That brings along
+  the limits of a rollback: changes that no longer revert, merges with several
+  parents, what a squash hides.
+- **MERGED_NOT_APPLIED** is today the refusal of just this situation. In the new
+  mode it is the normal state between merge and apply, for every change that
+  waits. The check would have to tell "waits for its apply" from "was
+  forgotten", which needs a record of the merge that does not exist.
+- **Several merges in a row.** The state lacks all that waits. Each plan has the
+  others' changes as `pending` writes, and would take them along under its own
+  approval, or has to wait for a transaction that is not there yet.
+- **Approval.** The digest covers the tree of the head commit. The tree after the
+  merge is another one as soon as the base branch moved, so an approval from the
+  pull request fits no longer. It has to be asked after the merge, for a plan
+  that is made then; `command: approval` works for an open pull request only.
+- **A failed apply** leaves the base branch saying what the resources are not,
+  for everyone, until it is retried, fixed forward, or reverted. That is the
+  reason for the default (13.2).
+- **Landing** is the small part: the commit is known, as for a repair.
+
+Until then there is a way that is built: `tfbraid reconcile -apply` applies the
+base branch where it differs, with an approval, and lands directly (13.9). It
+takes all differences as one transaction, without saying whose they are.
+
+## What stays unsafe
+
+- The report of an apply can lie about COMMITTED (above).
+- Between the end of the apply and the merge, a person can roll the transaction
+  back, and the merge comes all the same. It is a matter of the time that two
+  jobs take to start. Reconcile then reports the difference.
+- The pull request can be pointed at another branch at the moment of the merge.
+- A job with `contents: write` exists in the workflow. It runs `gh` and `jq` of
+  the runner and the script of the pinned action. With runners that are kept, a
+  job before it can have changed those: use runners of GitHub (docs/usage.md,
+  "Whom a workflow can trust").
+- A merge without a landing (killed in between) waits for a person.
+
+## How it can be tested
+
+1. **The scripts,** with a stand-in for `gh`: a merge; each refusal; an answer
+   that is lost, with the pull request merged or not; a request that was
+   pending; killed before the merge and after it, and then run again; a second
+   attempt with the pull request open. That `bypass_rules: false`, the `sha`, and
+   `direct_merge` are sent.
+2. **`land`, with an engine,** after a merge, a squash, and a rebase of the applied
+   commit into a base branch that moved, and a second landing: most of it is
+   tested already, and the missing cases are added.
+3. **The example** in docs/usage.md, by a test of its structure: the job that
+   merges has no checkout and no cloud, the job that applies has no right to
+   write, and each `if` is as above.
+4. **A trial on GitHub,** in `e2e/approval`, with a branch of its own as the base,
+   `trial-base`, so that nothing is merged into `main`. It needs the owner: a
+   ruleset for that branch, and an approval for each run. The cases:
+
+| Case | Expected |
+|---|---|
+| approved, no rule in the way, once for each method | merged at the approved commit, by `github-actions[bot]`; the job `land` ends LANDED |
+| a push between the approval and the merge | `moved`, by the command or by GitHub |
+| a required check that is missing | `rules`; which `mergeable_state` GitHub gives |
+| the pull request behind, with the rule for it | `behind` |
+| a method that the repository does not allow | `rules` |
+| a pull request that changes a workflow file | not known. A refusal is expected |
+| a merge queue on the branch | not known: whether `direct_merge` is refused. If GitHub merges past the queue, the command has to ask for the rules of the branch first |
+| the job `merge` cancelled after its request, then "Re-run failed jobs" | the merge is found, and it lands |
+
+   The coordinator of the trial is a file that each run hands on, so the landing
+   can be shown in one run only, and not what a second pull request sees.
+
+Not planned: an administrator's token with `bypass_rules: false`. It would need a
+secret in the trial.
+
+## Consequences
+
+- One approval ends with a change that is applied, merged, and landed. The time
+  in which others are blocked no longer depends on when a person merges.
+- A workflow of today goes on unchanged: the jobs are new, and so are the
+  inputs, and nothing merges by default.
+- Who uses the token of the job loses the push workflows for these merges.
+- GitHub Enterprise Server merges by hand.
+- ADR 0009 said that the job gives GitHub the approved commit as `sha`. That
+  stands; the call is another one.
+
+## Sources
+
+Read on 27 December 2026: `github/rest-api-description` at 969698b, and
+`github/docs` at 4810584, whose paths are below `content/` unless said otherwise.
+
+1. `descriptions/api.github.com/api.github.com.json`: "Merge a pull request",
+   "Merge a pull request asynchronously", "Get the result of an asynchronous
+   merge", "Get a pull request", and the schema `pull-request-stack`
+2. `descriptions/ghes-3.19` to `ghes-3.23`: no path `merge-async`
+3. `src/github-apps/data/fpt-2026-03-10/server-to-server-permissions.json` (from
+   the top of `github/docs`)
+4. `repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches.md`
+5. `repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets.md`
+6. `data/reusables/actions/actions-do-not-trigger-workflows.md` (from the top)
+7. `actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs.md`
