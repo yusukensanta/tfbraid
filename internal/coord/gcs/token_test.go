@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
 	"github.com/yusukensanta/tfbraid/internal/coord/gcs/gcstest"
 	"github.com/yusukensanta/tfbraid/internal/coord/object"
 	"github.com/yusukensanta/tfbraid/internal/coord/tokens"
@@ -199,70 +199,6 @@ func TestWaitingForATokenEndsWithTheContext(t *testing.T) {
 	}
 }
 
-// relay passes connections on until it goes silent. Then the ones that it has
-// stay open and nothing goes through them, as when a machine on the way forgets
-// them. New ones work.
-type relay struct {
-	net.Listener
-	mu          sync.Mutex
-	silent      []*atomic.Bool
-	connections int
-}
-
-func newRelay(t *testing.T, to string) *relay {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &relay{Listener: l}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			in, err := l.Accept()
-			if err != nil {
-				return
-			}
-			out, err := net.Dial("tcp", to)
-			if err != nil {
-				in.Close()
-				return
-			}
-			t.Cleanup(func() { in.Close(); out.Close() })
-			quiet := new(atomic.Bool)
-			r.mu.Lock()
-			r.silent = append(r.silent, quiet)
-			r.connections++
-			r.mu.Unlock()
-			pass := func(to, from net.Conn) {
-				buffer := make([]byte, 32<<10)
-				for {
-					n, err := from.Read(buffer)
-					if err != nil {
-						to.Close()
-						return
-					}
-					if !quiet.Load() {
-						to.Write(buffer[:n])
-					}
-				}
-			}
-			go pass(out, in)
-			go pass(in, out)
-		}
-	}()
-	return r
-}
-
-func (r *relay) goSilent() (had int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, q := range r.silent {
-		q.Store(true)
-	}
-	return r.connections
-}
-
 // Connections that went silent cost one try, however many there are, and not
 // all of them. The server offers HTTP/2, as GCS does.
 func TestConnectionsThatGoSilent(t *testing.T) {
@@ -275,7 +211,7 @@ func TestConnectionsThatGoSilent(t *testing.T) {
 	server.EnableHTTP2 = true
 	server.StartTLS()
 	defer server.Close()
-	through := newRelay(t, server.Listener.Addr().String())
+	through := coordtest.NewRelay(t, server.Listener.Addr().String())
 	client := clientOf(s)
 	client.base, client.perTry = "https://"+through.Addr().String(), time.Second
 	transport := client.http.Transport.(*http.Transport)
@@ -292,7 +228,7 @@ func TestConnectionsThatGoSilent(t *testing.T) {
 		})
 	}
 	all.Wait()
-	had := through.goSilent()
+	had := through.GoSilent()
 	s.Take()
 	began := time.Now()
 	if err := p.Put(ctx, "a.json", []byte("[]"), object.Condition{Always: true}); err != nil {

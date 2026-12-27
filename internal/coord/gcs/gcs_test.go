@@ -487,6 +487,21 @@ func TestEmptyPages(t *testing.T) {
 	}
 }
 
+// A prefix with a space is listed as it is written.
+func TestListingWithASpace(t *testing.T) {
+	s := gcstest.New(t)
+	p, err := at(clientOf(s), gcstest.Bucket, "my team+a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Put(ctx, "tx/A.json", []byte("{}"), object.Condition{Absent: true}); err != nil {
+		t.Fatal(err)
+	}
+	if any, err := p.Any(ctx, "tx/"); !any || err != nil {
+		t.Errorf("%t, %v", any, err)
+	}
+}
+
 func TestObjectsAreNotCached(t *testing.T) {
 	s := gcstest.New(t)
 	reserve(t, open(t, s), "A")

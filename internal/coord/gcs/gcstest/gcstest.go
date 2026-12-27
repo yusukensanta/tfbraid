@@ -162,6 +162,8 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	bucket, path, _ := strings.Cut(path, "/")
 	escaped, one := strings.CutPrefix(path, "o/")
 	name, err := url.PathUnescape(escaped)
+	// A plus stands for itself, as nothing says that it is a space.
+	r.URL.RawQuery = strings.ReplaceAll(r.URL.RawQuery, "+", "%2B")
 	q := r.URL.Query()
 	operation := ""
 	switch {

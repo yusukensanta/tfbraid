@@ -164,7 +164,7 @@ func (c *Client) do(ctx context.Context, operation, method, path string, query u
 func (c *Client) once(ctx context.Context, operation, method, path string, query url.Values, contentType string, body []byte) (got answer, again bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.perTry)
 	defer cancel()
-	r, err := http.NewRequestWithContext(ctx, method, c.base+path+"?"+query.Encode(), bytes.NewReader(body))
+	r, err := http.NewRequestWithContext(ctx, method, c.base+path+"?"+strings.ReplaceAll(query.Encode(), "+", "%20"), bytes.NewReader(body))
 	if err != nil {
 		return got, false, &failure{operation: operation, err: err}
 	}
