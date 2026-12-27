@@ -188,6 +188,20 @@ fi
 approvable=false
 if { [ -n "$environment" ] || [ "$by_comment" = true ]; } && [ -n "$digest" ] && [[ $result =~ ^(ok|blocked)$ ]]; then approvable=true; fi
 [ "$approvable" = true ] || method=""
+# command merge does not merge files that decide about later runs, so the
+# comment does not promise it. merge.sh asks again and by itself.
+not_merged=""
+if [ -n "$method" ]; then
+  # shellcheck source=action/github.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/github.sh"
+  control=$(control_files "repos/$GITHUB_REPOSITORY/pulls/$number" "$head")
+  case $control in
+    none) ;;
+    unreadable) not_merged="GitHub did not give the whole list of the files that this commit changes, and one of them could decide about later runs" ;;
+    *) not_merged="it changes files that decide about later runs: $control" ;;
+  esac
+  [ -z "$not_merged" ] || method=""
+fi
 # Whether a job may merge what was applied: the report is of an apply of this
 # commit that ended well, and its transaction is a change, of this pull
 # request, and COMMITTED. Whatever is missing or otherwise is a no.
@@ -238,7 +252,9 @@ tfbraid apply $head $digest
 \`\`\`"
 elif [ "$approvable" = true ]; then
   banner="$banner **To approve,** open $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID and approve the environment \`$environment\`. That applies this commit with the plan digest \`$digest\`, whatever digest stands below,"
-  if [ -z "$method" ]; then
+  if [ -n "$not_merged" ]; then
+    banner="$banner and nothing else. **The run will not merge this pull request,** because $not_merged. After the apply, a person merges it."
+  elif [ -z "$method" ]; then
     banner="$banner and nothing else."
   else
     banner="$banner and no other. **It also merges:** when the apply has succeeded, the run merges this pull request at this commit into its base branch, with the method \`$method\` and by the rules of the branch, and lands the change."
