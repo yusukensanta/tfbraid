@@ -137,6 +137,10 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    base branch has it and there is nothing left to compare it with: see
    [a pull request that was merged before it was applied](#a-pull-request-that-was-merged-before-it-was-applied).
 
+   `tfbraid apply` never merges. With GitHub Actions, a job after the apply can
+   do this step and the next one:
+   [merge and land in the same run](#merge-and-land-in-the-same-run).
+
 4. **Land**, from the base branch after the merge:
 
    ```bash
@@ -3140,7 +3144,7 @@ action builds from source at the pinned commit.
 
 | Input | For | Meaning |
 |---|---|---|
-| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `comment`, or `approval` |
+| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `comment`, `approval`, or `merge` |
 | `working-directory` | all | the root module, default `.` |
 | `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
@@ -3166,7 +3170,7 @@ action builds from source at the pinned commit.
 | `comment` | plan, apply, land | with a `github-token`: `false` writes no comment, and the step that runs tfbraid is then given no token |
 | `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
 | `report-file`, `comment-file` | comment | the two files of the job that ran tfbraid, its outputs `report` and `comment-file`, as that job uploaded them: download them into a new directory of the runner. Neither a file nor a directory on the way to it may be a symbolic link |
-| `comment-author` | plan, apply, land, comment | the login that the token writes comments as; default `github-actions[bot]`, the token of a job. Only a comment of this author is replaced |
+| `comment-author` | plan, apply, land, comment, merge | the login that the token writes comments as; default `github-actions[bot]`, the token of a job. Only a comment of this author is replaced |
 | `head` | comment | required: the commit that the report is about, with all 40 or 64 digits, from the event or from what the workflow was given. Never from the report |
 | `pr` | comment | default: the pull request of the event |
 | `working-directory` | comment | the root module that the report is of, as the job that ran tfbraid had it: each root module has a comment of its own, and this names which one is replaced. Nothing is read there |
@@ -3175,16 +3179,22 @@ action builds from source at the pinned commit.
 | `environment` | approval | required: the environment that the job names, written as in the settings |
 | `head`, `pr` | approval | required: the commit that was planned, by its full ID, and the pull request |
 | `base` | approval | required: the branch that pull requests are applied for, by its bare name, such as `main` |
+| `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so. Needs `environment` |
 | `self-approval` | approval | `true` also takes the approval of who started the plan or opened the pull request; default `false` |
 | `github-token` | approval | required: a token with `actions: read` and `pull-requests: read` |
+| `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, by its bare name |
+| `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval |
+| `github-token` | merge | required: a token with `contents: write` and `pull-requests: write`, the second for the comment on a refusal. The token of the job, or of a GitHub App that may bypass no rule; never that of an administrator |
 | `fail-on-blocked` | all | default: `false` for plan, `true` otherwise |
 
 Outputs: `result`, `exit-code`, `digest`, `commit` (for plan and apply, the
 commit that was planned: with `digest`, what an approval names; for approval,
 the commit that was approved), `transaction`, `report` (path of the JSON),
 `comment-file`, `approvable` (for a comment with `environment`: whether there
-is something to approve), and `approver` (for approval: the login of who
-approved).
+is something to approve), `merge-method` (for a comment that says that the run
+merges: how), `committed` (for a comment about an apply: whether the change is
+applied), `approver` (for approval: the login of who approved), and for merge
+`merged`, `merge-commit`, and, after a refusal, `refusal`.
 
 **What a job is given.** Code of the pull request runs in every job that
 plans or applies it: its providers, its `external` programs, its modules, and
@@ -3274,6 +3284,13 @@ run: do not give it `continue-on-error`, and no later step an `if` with
 `workflow_dispatch`, it refuses. The workflow under
 [Comment and apply](#comment-and-apply) uses it, and
 [ADR 0009](adr/0009-approval-on-github.md) has the reasons.
+
+**`command: merge`** merges the pull request whose change was applied, at that
+very commit or not at all, by the rules of the branch. It installs nothing,
+checks nothing out, and is for a job of its own, because the job that applies
+runs code of the pull request and must not hold a token that may merge. The
+workflow is under
+[merge and land in the same run](#merge-and-land-in-the-same-run).
 
 `command: export` gives the numbers of [Measuring](#measuring) for the last 28
 days: the JSON as `report`, and the three rates as a table in the summary of the
@@ -3421,6 +3438,7 @@ What follows from them:
 | plan, on `pull_request` | the pull request | yes | `contents: read`, and a role that can only read |
 | comment, on `workflow_run` of the plan | the default branch | no | `pull-requests: write` |
 | apply, in the same run after an approval | the default branch | yes, the approved commit | a role that can write, through the environment |
+| merge, in the same run after the apply | the default branch | no | `contents: write` and `pull-requests: write`, and no cloud role |
 | apply by hand, on `workflow_dispatch` | the default branch, because its environment admits no other | yes, the approved commit | a role that can write, through the environment |
 | land and reconcile, on a push to the default branch or a schedule | the default branch | what is merged | a role that can write, through an environment |
 
@@ -3446,7 +3464,7 @@ The settings that carry this, outside of any file of the repository:
   before the first run, and look at their rules: see below.
 - **The protection of the default branch**: changes only through a reviewed
   pull request, for everyone. The workflow files and the code that the
-  second, the third, and the last row run are whatever that branch has.
+  rows from the second on run are whatever that branch has.
 
 **Without these settings nobody is asked.** Three things of GitHub to know, as
 its documentation has them in December 2026:
@@ -3776,6 +3794,152 @@ change is merged and in no resource. `reconcile` then reports it as a
 difference of the configuration, and `reconcile` with `apply-base` applies
 it. See
 [a pull request that was merged before it was applied](#a-pull-request-that-was-merged-before-it-was-applied).
+
+### Merge and land in the same run
+
+After the apply, a person merges, and the workflow [Land](#land) runs on the
+push. If you want the approval to lead all the way, add this to the workflow
+above:
+
+1. to the step `comment` of the job `comment`, the line `merge-method: merge`, or
+   `squash` or `rebase`, whichever your repository allows. The paragraph that
+   the reviewer reads then says that an approval also merges and lands;
+2. to the outputs of the job `comment`,
+   `merge-method: ${{ steps.comment.outputs.merge-method }}`. This is the only
+   place that the merge takes the method from, and it is empty if the comment did
+   not say that the run merges;
+3. to the job `applied`, an `id: applied` for the step that comments, and
+   `outputs: { committed: "${{ steps.applied.outputs.committed }}" }`;
+4. these two jobs:
+
+```yaml
+# Added to "tfbraid comment and apply"
+jobs:
+  merge:
+    needs: [comment, applied]
+    # Only what the report of the apply says is applied, and only if the
+    # reviewers were told that the run merges.
+    if: needs.applied.outputs.committed == 'true' && needs.comment.outputs.merge-method != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15 # the command ends by itself within ten
+    permissions:
+      contents: write # to merge
+      pull-requests: write # to say it on the pull request if it cannot
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      # The only step. This job has the strongest token of the workflow: no
+      # checkout, no artifact, and nothing that is installed.
+      - id: merge
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: merge
+          head: ${{ needs.comment.outputs.commit }}
+          pr: ${{ github.repository }}#${{ needs.comment.outputs.number }}
+          base: main
+          merge-method: ${{ needs.comment.outputs.merge-method }}
+          github-token: ${{ github.token }}
+
+  # A merge with the token of a job starts no workflow, so the workflow "Land"
+  # does not run for it. This is its job, in the same environment.
+  land:
+    needs: [comment, merge]
+    if: needs.merge.outputs.merged == 'true'
+    runs-on: ubuntu-latest
+    # No reviewers; the default branch as the only one that may deploy.
+    environment: tfbraid-base
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+    steps:
+      # The base branch as it is now, and not the commit of the merge: another
+      # change can have landed since, and its outputs must not go back.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, ref: main } # with files in Git LFS, also lfs: true
+      # ... credentials, setup-terraform ...
+      - run: terraform init
+      - uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: land
+          pr: ${{ github.repository }}#${{ needs.comment.outputs.number }}
+```
+
+This was not run on GitHub yet. Keep the workflow "Land" beside it, for what a
+person merges.
+
+**What to know before you add it**
+
+- *An approval of the environment then brings the commit into the base branch.*
+  The merge asks for no more than the rules of that branch do: if they ask for a
+  review or a check, it is needed; if they ask for nothing, nobody else is
+  asked. Protect the branch.
+- *Nothing else starts.* Workflows of yours that run on a push to the base
+  branch do not run for a merge with the token of a job. If you need them, give
+  `command: merge` the token of a GitHub App that may write contents and pull
+  requests and is on no bypass list, in this job alone, and name the app as
+  `comment-author: <name of the app>[bot]`, or a refusal is never brought up to
+  date after the merge. The workflow "Land" then
+  runs as well: leave the job `land` out, or let both run, since a second
+  landing changes nothing.
+- *"Require branches to be up to date before merging" does not go together with
+  this.* As soon as another pull request is merged, the applied commit is behind,
+  and bringing it up to date makes a new commit that needs an apply of its own.
+  This is so for a merge by hand as well.
+- *One pull request, one apply.* If a pull request changes several root modules
+  and each has an apply, the first one that succeeds would merge the pull request
+  before the others are applied. Leave it out there.
+- GitHub Enterprise Server does not have the call that merges by the rules
+  only. There the command refuses, and a person merges.
+
+**If it does not merge,** the job fails, and a comment on the pull request says
+first how things stand, then why, in one word and in a sentence, and what to do.
+The change stays applied, and its transaction COMMITTED and reserved, as after any
+apply. When the pull request is merged later and this command sees it, it replaces
+that comment. The word is also the output `refusal`:
+
+| Word | Why | What to do |
+|---|---|---|
+| `rules` | GitHub took the request and did not merge: a rule of the branch is not met, such as a check that is not done or a missing review; or the repository does not allow the method; or the token may not change what the commit changes, such as a workflow file | see what the page of the pull request asks for, and merge by hand |
+| `declined` | GitHub did not accept the request, for example for the method, or because there were too many | merge by hand |
+| `unavailable` | the token may not merge, or it is an Enterprise Server | merge by hand |
+| `behind` | the rules ask for a branch that is up to date | above |
+| `conflict` | the text conflicts with the base branch | resolve it, which makes a new commit: [a pull request that changed after its apply](#a-pull-request-that-changed-after-its-apply) |
+| `moved` | something was pushed after the approval | the same; do not merge the new commit without its apply |
+| `merged-moved` | **it is merged**, with a commit that was pushed after the approval | `tfbraid status`; land the transaction if it is there, and `tfbraid reconcile` shows what is not applied |
+| `merged-base` | **it is merged**, into another branch than the one it was applied for | `tfbraid status`; bring the change into the base branch and land, or `tfbraid rollback` |
+| `queue` | the branch has a merge queue, which this does not use, or the pull request is in it already | add it to the queue by hand, or wait for the queue |
+| `draft` | it is a draft | mark it as ready, and merge by hand |
+| `closed` | it was closed | open it again and merge, or `tfbraid rollback` |
+| `base` | it was pointed at another branch | point it back and merge, or `tfbraid rollback` |
+| `stack` | it is one of a stack of pull requests, and the merge could take in others | merge by hand |
+| `fork` | it is from another repository | find out what was applied |
+| `again` | the run was started again; the change can have been rolled back since | see `tfbraid status`, and merge by hand if the transaction is COMMITTED |
+| `unfinished` | GitHub did not say how it ended, or said that it merged and the pull request does not show it | look again in some minutes. If it is merged, run the failed job again |
+| `unreadable` | an answer of GitHub is missing or not known | merge by hand |
+
+**If somebody else asked GitHub to merge a moment before,** the command waits for
+that request and makes none of its own. If the pull request is then merged at the
+applied commit, the landing follows. Where that request was not as this one would
+have been, such as with another method or past a rule, a warning and a comment on
+the pull request say in what it differed.
+
+**If the run ends in between.** Merged and not landed, nothing starts a landing by
+itself, and the transaction goes on blocking others: `tfbraid status` lists it.
+"Re-run failed jobs" on the page of the run is the way. A second attempt never
+merges, but it finds the merge that is there, and the landing follows. The
+workflow to [land](#land) by hand does it as well. "Re-run all jobs" does not
+help: the approval counts for one attempt.
+
+**A job that is skipped says nothing.** If the job `applied` fails, for example
+because GitHub did not take its comment, the change can be applied all the same,
+and the jobs `merge` and `land` are skipped without a word on the pull request.
+That is on purpose: what the workflow could not tell the reviewers, it does not
+act on. The page of the run shows `applied` as failed. Look with `tfbraid status`.
+If the transaction is COMMITTED, merge by hand, and the workflow [Land](#land)
+follows on the push. Running the failed job again posts the comment, and then the
+merge refuses with `again`.
 
 ### Apply by hand
 

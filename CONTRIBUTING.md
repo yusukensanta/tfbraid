@@ -96,6 +96,10 @@ An approval on GitHub is tried by the workflows `trial-approval-plan` and
 then wait for the reviewer; [e2e/approval/](e2e/approval/README.md) has the
 cases. They reach no cloud.
 
+A merge after the apply is tried by `trial-merge-plan` and `trial-merge` in the
+same way, for pull requests to the branches of the trial and never to `main`;
+[e2e/merge/](e2e/merge/README.md) has the cases.
+
 [docs/validation/](docs/validation/) records what was checked and what was not.
 
 ## Continuous integration
