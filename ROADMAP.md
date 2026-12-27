@@ -179,8 +179,10 @@ it and proves what was restored.
 Less to set up and less to wait for in CI.
 
 - [x] `.tfbraid/config.yaml`, read from the base branch ([#33](https://github.com/yusukensanta/tfbraid/issues/33))
-- [ ] Merge the pull request after the apply; `apply_on: merge`
+- [x] Merge the pull request after the apply, and land, in the GitHub Action
       ([#34](https://github.com/yusukensanta/tfbraid/issues/34))
+- [ ] `apply_on: merge`: apply a change from the base branch after its merge
+      ([#184](https://github.com/yusukensanta/tfbraid/issues/184))
 - [ ] An approval flow for the GitHub Action ([#36](https://github.com/yusukensanta/tfbraid/issues/36)).
       Built: the check of an approval, `command: approval`. Open: the try on
       GitHub, and the workflow in the documents

@@ -5,10 +5,10 @@ Status: accepted
 Built: `command: merge` of the action, the outputs `committed` and `merge-method`
 and the input `merge-method` of `command: comment`, tested with a stand-in for
 `gh`; the example in docs/usage.md; and the workflows of a trial
-([e2e/merge/](../../e2e/merge/README.md)), which did not run on GitHub yet.
-`apply_on: merge` is not built. A number in brackets is a source at the end,
-which was read. "Reasoned" marks what follows from those and was not tried.
-"For the trial" marks what only a run on GitHub can show.
+([e2e/merge/](../../e2e/merge/README.md)), which ran on GitHub. Under "What the
+trial showed" is what is known from it, and what is still open. `apply_on: merge`
+is not built. A number in brackets is a source at the end, which was read.
+"Reasoned" marks what follows from those and was not tried.
 
 ## Context
 
@@ -40,8 +40,8 @@ A refusal leaves the transaction COMMITTED and reserved, as today.
   in a queue [1]. GitHub Enterprise Server up to 3.23 does not have it [2].
 - **Rights.** Both need `contents: write`, and so does the question for the
   result [3]. A token of the job cannot be given the right to write workflow
-  files; whether that refuses the merge of a pull request that changes one is
-  for the trial.
+  files. That does not keep it from merging a pull request that adds one: the
+  trial did that.
 - **Who is held by the rules.** By default the restrictions of a branch
   protection do not apply to administrators [4], and a ruleset can let an app
   bypass it [5]. The token of the job is no administrator.
@@ -246,14 +246,22 @@ The method goes to the merge as an output of that comment and from nowhere else,
 and the output is empty if the paragraph does not say it. So a comment cannot
 promise less than the run does. The approval of the environment is no review: if the branch
 asks for reviews, they are still needed. If it asks for nothing, the approval
-alone brings the commit into the base branch, workflow files perhaps included.
-That is one more reason to protect it.
+alone brings the commit into the base branch, and **a workflow file with it**, as the
+trial showed. From then on that file runs with the rights of the base branch, and
+an environment that admits this branch alone admits it. So the branch needs a
+rule for `.github/`: a review by a code owner, which GitHub enforces at the merge,
+and which the approval of an environment does not replace. A rule that restricts
+file paths is another thing: it is one of the push rulesets, which are for
+private and internal repositories, and it keeps the files out of every push [5].
+`command: merge` does not look at the files of the commit itself. It could refuse
+those that change a workflow; that would be a rule of tfbraid in place of one of
+the repository, and it is not decided here.
 
 ## `apply_on: merge`: an issue of its own
 
 This half is larger than the other, and shares nothing with it but the title. It
 is not a switch of a workflow, but another way to say what a change is. It is split
-off, and `apply_on: merge` stays refused in `.tfbraid/config.yaml` as "not built
+off as issue 184, and `apply_on: merge` stays refused in `.tfbraid/config.yaml` as "not built
 yet". What makes it large:
 
 - **Base and head.** A change that is merged adds nothing to its base, and
@@ -315,14 +323,58 @@ takes all differences as one transaction, without saying whose they are.
    write, and each `if` is as above.
 4. **A trial on GitHub,** in [e2e/merge](../../e2e/merge/README.md), with branches
    of its own as the base, so that nothing is merged into `main`. It has the cases,
-   what is expected, and what only the owner can do. It is to show a merge with
-   each method, a rule that is not met, a push during the apply, a second attempt
-   after a merge by hand, and what is not known: whether the token of a job may
-   merge a pull request that changes a workflow file. A merge queue cannot be tried
-   there, since GitHub has none for a repository of a user [9].
+   what came of them, and what only the owner can do.
 
 Not planned: an administrator's token with `bypass_rules: false`. It would need a
 secret in the trial.
+
+## What the trial showed
+
+On 27 December 2026, in this repository, with one account that opened the pull
+requests and approved, OpenTofu, no cloud, and the action at e005e7b:
+
+| Case | Run | What happened |
+|---|---|---|
+| merge commit | 52105861791 | merged by `github-actions[bot]` at the applied commit, and landed |
+| squash of two commits | 52105844146 | the same |
+| rebase of two commits | 52105844804 | the same; `land` found the change in the new commits |
+| a commit that adds a file in `.github/workflows` | 52105857722 | the same: merged with the token of the job, and landed |
+| a required check that is missing | 52105836981, first attempt | refused with `rules`, `mergeable_state` was `blocked`; the comment came, and no landing |
+| the same, merged by a person after the rule was switched off, then "Re-run failed jobs" | 52105836981, second attempt | found the merge, replaced the comment, landed |
+| a push while the apply ran | 52111353428 | the approved commit was applied; refused with `moved`; no landing |
+| an approval that an administrator skipped, which was not planned | 52105835396 | `command: approval` refused, as in the trial of ADR 0009; nothing was applied or merged |
+
+- The four merges by the token came within 75 seconds, into one branch, so three of
+  them met a base that had moved since their plans. The approved digests still
+  matched.
+- A run that is started again shows every job with the number of the new attempt,
+  also those that did not run again. The times of the jobs tell them apart.
+- The workflow file was merged into a branch of the trial, not into the default
+  branch, in a repository of a user. Nothing more is known about when GitHub lets
+  the token of a job do that. It is reason enough not to count on a refusal.
+
+**Still open:**
+
+- What GitHub does with `direct_merge` where a merge queue is asked for by a classic
+  branch protection, and whether the rules of the branch then name it. GitHub has no
+  merge queues for a repository of a user [9], so this repository cannot show it.
+- GitHub Enterprise Server, the token of an app, and that of an administrator.
+- What `mergeable_state` is where the branch is behind or in conflict, and what
+  GitHub answers to a method that the repository does not allow. Only the wording
+  depends on it.
+- A job that is killed between the request and its answer, and a request of
+  somebody else that is pending: both only with the stand-in.
+- That no workflow starts on the push of such a merge is from the documentation
+  [6]. The trial could not show it: no workflow here runs on a push to its branches.
+- The landing in an environment of its own, and with a coordinator that several
+  runs share.
+
+The two workflows stay. The example in docs/usage.md is compared with them by a
+test, and a later change of `command: merge` can be tried again. They do nothing by
+themselves: they run for pull requests to `trial-base` and `trial-base-rules`, which
+exist only during a trial, and apply and merge only after an approval of the
+environment `approval-trial`. Whoever can make those branches can also run a workflow
+of their own with the same token.
 
 ## Consequences
 
