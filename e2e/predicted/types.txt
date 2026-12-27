@@ -80,6 +80,7 @@ unseen aws_fsx_openzfs_volume parent_volume_id=aws_fsx_openzfs_volume:w: c would
 unseen aws_kms_key arn_name: a key claims its ID and its ARN itself, so what belongs to it meets it by either; the name is for two that belong to one key
 unseen aws_lambda_function arn_name: as for aws_kms_key, with the name of the function
 unseen aws_lambda_permission function_name=aws_lambda_function_url: it meets the statements that the URL adds, from the other side
+unseen aws_s3_bucket arn_name: what belongs to a bucket has its name in these cases; the field is for an object that names the bucket by an ARN, or an access point
 unseen aws_kms_replica_external_key same_as: moto cannot run the type to its end, and same_as shows when something belongs to the key
 unseen aws_s3_directory_bucket same_as: the provider sends no call that writes to moto
 unseen aws_s3_directory_bucket natural_key: the provider sends no call that writes to moto
