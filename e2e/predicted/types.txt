@@ -59,17 +59,13 @@ attempt aws_vpn_gateway_route_propagation: moto refuses the call (EnableVgwRoute
 exclusive aws_default_vpc: its create adopts a VPC that the plan cannot name
 exclusive aws_default_subnet: its create adopts a subnet that the plan cannot name
 exclusive aws_default_security_group: its create adopts a group that the plan cannot name
-exclusive aws_internet_gateway: the case creates one without a VPC, for the type that attaches it
-exclusive aws_vpn_gateway: as for aws_internet_gateway
 
 # ---- Writes that no rule predicts ------------------------------------------
 # docs/policy-aws.md, "What is left out", has these for users.
 unpredicted aws_security_group CreateSecurityGroup aws_vpc: DESIGN.md 13.4 gives a group the object only; the provider fills vpc_id in
-unpredicted aws_vpc_endpoint CreateVpcEndpoint aws_route_table: the provider fills route_table_ids in, so an entry would make every creation of an interface endpoint take the whole state
 unpredicted aws_vpc_endpoint CreateVpcEndpoint aws_subnet: what lives in a subnet refers to it, and the reference is found in the configuration (docs/policy-aws.md)
 unpredicted aws_lb CreateLoadBalancer aws_subnet: as for aws_vpc_endpoint
 unpredicted aws_alb CreateLoadBalancer aws_subnet: as for aws_vpc_endpoint
-unpredicted aws_elasticache_cluster CreateCacheCluster aws_elasticache_replication_group: the provider fills replication_group_id in, so an entry would make every other creation take the whole state
 unpredicted aws_sns_topic_subscription Subscribe aws_sns_topic_subscription: the endpoint can be an email address, a phone number, or a URL with a token, and keys are published
 unpredicted aws_route53_zone CreateHostedZone aws_vpc: the VPC is in a list of blocks, and a path cannot name every block of a list
 unpredicted aws_iam_role_policy_attachments_exclusive DetachRolePolicy aws_iam_policy: it detaches policies that are not in the configuration, which only AWS knows; the role is claimed as a whole

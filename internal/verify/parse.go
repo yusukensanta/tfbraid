@@ -225,7 +225,7 @@ func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 
 func parseTouch(n *yaml.Node, at errtext.Text) (Touch, error) {
 	var t Touch
-	f, err := fields(n, at, "field", "attribute", "attributes", "as", "mode")
+	f, err := fields(n, at, "field", "attribute", "attributes", "as", "mode", "unset")
 	if err != nil {
 		return t, err
 	}
@@ -265,6 +265,19 @@ func parseTouch(n *yaml.Node, at errtext.Text) (Touch, error) {
 	t.Mode = footprint.Mode(mode)
 	if !slices.Contains([]footprint.Mode{footprint.Read, footprint.Change, footprint.Write}, t.Mode) {
 		return t, fail(f["mode"], at.Then(errtext.Own(": mode")), "unknown mode %q; write r (read), c (shared change), or w (exclusive write)", errtext.Name(mode))
+	}
+	if v := f["unset"]; v != nil {
+		word, err := str(v, at.Then(errtext.Own(": unset")))
+		if err != nil {
+			return t, err
+		}
+		if word != "none" {
+			return t, fail(v, at.Then(errtext.Own(": unset")), "unknown word %q; write none if an argument that is left out names nothing, and leave the field out otherwise", errtext.Name(word))
+		}
+		if len(t.Attributes) > 1 {
+			return t, fail(v, at.Then(errtext.Own(": unset")), "stands beside several attributes; it is for an entry with one")
+		}
+		t.UnsetNone = true
 	}
 	return t, nil
 }

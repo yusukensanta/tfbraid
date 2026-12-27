@@ -2,6 +2,7 @@ package verify
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -963,6 +964,83 @@ rules:
 	}
 	if !slices.Equal(got, []string{"c real:google-beta/google_x/*", "c real:google/google_x/*"}) {
 		t.Errorf("%q", got)
+	}
+}
+
+// `unset: none`: an argument that the configuration of a new object leaves out
+// names nothing. Every other unknown value is what it was.
+func TestKeysOfAnArgumentThatIsLeftOut(t *testing.T) {
+	policy := mustParse(t, `
+version: 1
+rules:
+  - type: aws_gate
+    touches:
+      - { attribute: net_id, as: aws_net, mode: c, unset: none }
+  - type: aws_plain
+    touches:
+      - { attribute: net_id, as: aws_net, mode: c }
+`)
+	yes, no := func(string) bool { return true }, func(string) bool { return false }
+	unknown := object{"id": true, "net_id": true}
+	for _, tt := range []struct {
+		name      string
+		c         Change
+		exclusive bool
+		want      []string
+	}{
+		{"left out", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown, Generated: yes}, false, nil},
+		{"left out, without the field", Change{Type: "aws_plain", After: object{}, AfterUnknown: unknown, Generated: yes}, true, nil},
+		{"written, and not known", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown, Generated: no}, true, nil},
+		{"nobody can tell", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown}, true, nil},
+		{"an update", Change{Type: "aws_gate", Before: object{"id": "g", "net_id": "n"}, After: object{"id": "g"}, AfterUnknown: object{"net_id": true}, Generated: yes}, true, nil},
+		{"a replacement", Change{Type: "aws_gate", Before: object{"id": "g", "net_id": nil}, After: object{}, AfterUnknown: unknown, Generated: yes}, true, nil},
+		{"known", Change{Type: "aws_gate", After: object{"net_id": "n"}, AfterUnknown: object{"id": true}, Generated: no}, false, []string{"c real:aws/aws_net/n"}},
+		{"sensitive", Change{Type: "aws_gate", After: object{}, AfterUnknown: unknown, AfterSensitive: object{"net_id": true}, Generated: yes}, true, nil},
+		{"a list with an unknown element", Change{Type: "aws_gate", After: object{"net_id": []any{"n", nil}}, AfterUnknown: object{"net_id": []any{false, true}}, Generated: yes}, true, nil},
+	} {
+		tt.c.Address, tt.c.Provider = tt.c.Type+".a", awsProvider
+		claims, why := policy.Keys(tt.c)
+		var got []string
+		for _, claim := range claims {
+			got = append(got, string(claim.Mode)+" "+string(claim.Key))
+		}
+		if (why != "") != tt.exclusive || !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %q, %q; want %q, exclusive %t", tt.name, got, why, tt.want, tt.exclusive)
+		}
+	}
+}
+
+// The arguments that the built-in rules say this of. A new one needs its reason
+// in docs/policy-aws.md, "Arguments that are left out".
+func TestBuiltinAWSArgumentsThatAreLeftOut(t *testing.T) {
+	policy := builtinPolicy(t)
+	var got []string
+	for _, typ := range policy.Types() {
+		rule, _ := policy.Rule(typ)
+		for _, touch := range rule.Touches {
+			if touch.UnsetNone {
+				got = append(got, typ+" "+touch.Attributes[0])
+			}
+		}
+	}
+	want := []string{"aws_elasticache_cluster replication_group_id", "aws_internet_gateway vpc_id", "aws_network_acl subnet_ids", "aws_vpc_endpoint route_table_ids", "aws_vpn_gateway vpc_id"}
+	if slices.Sort(got); !slices.Equal(slices.Compact(got), want) {
+		t.Errorf("%q, want %q", got, want)
+	}
+	page, err := os.ReadFile("../../docs/policy-aws.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(page), "## Arguments that are left out\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	for _, entry := range want {
+		typ, attribute, _ := strings.Cut(entry, " ")
+		if !strings.Contains(section, "| `"+typ+"` | `"+attribute+"` | ") {
+			t.Errorf("docs/policy-aws.md does not say why %s names nothing when it is left out", entry)
+		}
+	}
+	if strings.Count(section, "\n| `") != len(want) {
+		t.Error("docs/policy-aws.md lists something that no rule says")
 	}
 }
 

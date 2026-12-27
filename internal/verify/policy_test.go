@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/verify/testdata/reader041"
 )
 
 func mustParse(t *testing.T, text string) *Policy {
@@ -220,6 +221,10 @@ func TestParseRefuses(t *testing.T) {
 			[]string{"line 6", "touches, entry 2: mode", `unknown mode "rw"`},
 		},
 
+		{"unset with another word", touch("{ attribute: vpc_id, as: aws_vpc, mode: c, unset: default }"), []string{"line 5", "touches, entry 1: unset", `unknown word "default"`, "write none"}},
+		{"unset is a boolean", touch("{ attribute: vpc_id, as: aws_vpc, mode: c, unset: false }"), []string{"touches, entry 1: unset: must be a string"}},
+		{"unset beside several attributes", touch("{ attributes: [vpc_id, name], as: aws_vpc, mode: c, unset: none }"), []string{"touches, entry 1: unset", "beside several attributes"}},
+
 		{"natural key is a string", rule("    natural_key: name\n"), []string{"line 4", "rule 1 (aws_x): natural_key: must be a list"}},
 		{"natural key holds a number", rule("    natural_key: [1]\n"), []string{"natural_key: must be a string"}},
 		{"natural key holds a list", rule("    natural_key: [[name]]\n"), []string{"natural_key: must be a string"}},
@@ -279,6 +284,27 @@ func TestParseRefuses(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What the format got after v0.4.1 leaves the version at 1. So a file that has it
+// must be refused by a tfbraid that does not know it, with the line, and never be
+// read as if it was not there. reader041 is the reader of v0.4.1.
+func TestReaderOfV041RefusesWhatCameLater(t *testing.T) {
+	head := "version: 1\nrules:\n  - type: aws_x\n"
+	for name, tt := range map[string]struct{ text, want string }{
+		"unset": {head + "    touches:\n      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }\n", `line 5: rule 1 (aws_x): touches, entry 1: unknown field "unset"`},
+	} {
+		if _, err := Parse([]byte(tt.text)); err != nil {
+			t.Errorf("%s: this version refuses it: %v", name, err)
+		}
+		if _, err := reader041.Parse([]byte(tt.text)); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: v0.4.1 says %v, want %q", name, err, tt.want)
+		}
+	}
+	// It reads what it knows, so the refusals above are not for another reason.
+	if _, err := reader041.Parse([]byte(head + "    touches:\n      - { attribute: vpc_id, as: aws_vpc, mode: c }\n")); err != nil {
+		t.Error(err)
 	}
 }
 

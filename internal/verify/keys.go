@@ -46,8 +46,9 @@ type Change struct {
 	OwnCreate func(attribute string) bool
 	// Generated reports whether the configuration leaves an attribute unset,
 	// so that an unknown value of it is one that the provider makes up. It
-	// matters for a natural key only: a made-up name is new, so no other
-	// create can have it. Nil means that this cannot be told.
+	// matters for a natural key, where a made-up name is new, so that no other
+	// create can have it, and for an entry that says what an argument that is
+	// left out means (Touch.UnsetNone). Nil means that this cannot be told.
 	Generated func(attribute string) bool
 }
 
@@ -353,7 +354,9 @@ func (k *keys) parent(s side, rule Rule, t Touch) {
 		k.fail(attribute, whyAbsent)
 		return
 	case isUnknown:
-		k.unknown(attribute)
+		if !t.UnsetNone || !k.leftOut(attribute) {
+			k.unknown(attribute)
+		}
 		return
 	case isNull:
 		return
@@ -379,6 +382,13 @@ func (k *keys) parent(s side, rule Rule, t Touch) {
 	if unknown {
 		k.unknown(attribute)
 	}
+}
+
+// leftOut reports whether the write makes a new object and its configuration
+// gives the argument no value, so that the plan does not know it only because the
+// provider will report one.
+func (k *keys) leftOut(attribute string) bool {
+	return k.change.Before == nil && k.change.Generated != nil && k.change.Generated(attribute)
 }
 
 // unknown decides about a value that the plan does not know.

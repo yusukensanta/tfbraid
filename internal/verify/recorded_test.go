@@ -49,7 +49,33 @@ func loadRecorded(t *testing.T) []recorded {
 	return out
 }
 
+// later are attributes that a rule names since, and that the record was cut down
+// by: for each address, what the configuration in e2e/predicted/cases gives them.
+// "unset" stands for an argument that it leaves out, which a creation does not
+// know and which is empty afterwards.
+var later = map[string]object{
+	"aws_vpc_endpoint.a":         {"route_table_ids": "unset"},
+	"aws_vpc_endpoint.child":     {"route_table_ids": []any{"rtb-a"}},
+	"aws_vpc_endpoint.interface": {"route_table_ids": "unset"},
+	"aws_elasticache_cluster.a":  {"replication_group_id": "attempt-group"},
+}
+
 func (r recorded) change() Change {
+	for name, value := range later[r.Address] {
+		if value == "unset" && r.Before == nil {
+			unknown, _ := r.Unknown.(object)
+			unknown[name], r.Generated = true, append(r.Generated, name)
+			continue
+		}
+		if value == "unset" {
+			value = nil
+		}
+		for _, side := range []object{r.Before, r.After} {
+			if side != nil {
+				side[name] = value
+			}
+		}
+	}
 	c := Change{
 		Address: r.Address, Type: r.Type, Provider: awsProvider,
 		AfterUnknown: r.Unknown, BeforeSensitive: r.SensitiveBefore, AfterSensitive: r.Sensitive,
@@ -148,6 +174,8 @@ func TestKeysOfV033(t *testing.T) {
 		"aws_iam_user_group_membership",
 		// The URL of the function.
 		"aws_lambda_permission",
+		// The route tables, and the replication group.
+		"aws_vpc_endpoint", "aws_elasticache_cluster",
 	}
 	slices.Sort(want)
 	var got []string

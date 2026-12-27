@@ -650,6 +650,15 @@ types makes a chain, and every change of its type takes the whole state until it
 names the type that the built-in rule names, `aws_rds_cluster`,
 `aws_db_instance`, or `aws_opensearch_domain`.
 
+Some fields came after the first version of the format. The file still says
+`version: 1`, and a tfbraid that does not know a field ends every plan and apply
+with an error that names it and the line. So **update every job before you merge a
+file that has one**:
+
+| Needs | What | For |
+|---|---|---|
+| a version after v0.4.1 | `unset: none` in an entry of `touches` | an argument that names nothing when a new resource leaves it out |
+
 The claims show in the footprint of the JSON report as keys that begin with
 `real:`, such as `real:aws/aws_security_group/sg-0abc`: the provider, the type,
 and the ID or name. If the rule of the resource has `same_as`, there is one key

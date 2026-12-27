@@ -63,10 +63,14 @@ keeps the default. So:
 - The attribute of a parent is one that the configuration must set, or that is
   empty when it does not. An attribute that the provider fills in when it is
   left out gets no entry, because its value is unknown in a plan although
-  nobody creates the parent. The exceptions are `vpc_id` of the two gateways,
-  `subnet_ids` of a network ACL, and `cluster` of an ECS service, where a call
-  changes the parent and nothing else would say so. The creation of such a
-  resource takes the whole state when the attribute is left out.
+  nobody creates the parent. There are two exceptions:
+  - Where an argument that is left out makes no association and stands for no
+    default, the entry says so (`unset: none`), and the creation claims nothing
+    for it. [Arguments that are left out](#arguments-that-are-left-out) has the
+    list, with the reasons.
+  - `cluster` of an ECS service stands for the cluster `default` when it is left
+    out. A call changes the parent and nothing else would say so, so the creation
+    of a service without it takes the whole state.
 - Some types are another name for a kind of object: `aws_alb` for `aws_lb`.
   Their rule says `same as`, and both names then give one claim for one
   object. A create of such a type makes a new object, like any create.
@@ -86,6 +90,27 @@ keeps the default. So:
     are claimed by their own `id`, which the plan of the adoption does not
     know. The adoption therefore takes the whole state for itself, and runs
     beside no other change. Later changes claim the object like any other.
+
+## Arguments that are left out
+
+For these the rule says `unset: none` ([DESIGN.md
+13.4](DESIGN.md#134-shared-resource-classification)): a new object whose
+configuration leaves the argument out makes no association, and takes no default
+in its place. The plan shows the value as not known, because the provider reads it
+back. Read from the calls that the provider makes (`e2e/predicted`) and from the
+reference of the API.
+
+| Type | Argument | Left out |
+|---|---|---|
+| `aws_network_acl` | `subnet_ids` | `CreateNetworkAcl` has no parameter for subnets. The provider calls `ReplaceNetworkAclAssociation` for the subnets of the configuration only, and the subnets of the VPC keep the ACL that they have |
+| `aws_internet_gateway` | `vpc_id` | `CreateInternetGateway` has no parameter for a VPC, and `AttachInternetGateway` is not called |
+| `aws_vpn_gateway` | `vpc_id` | the same with `CreateVpnGateway` and `AttachVpnGateway` |
+| `aws_vpc_endpoint` | `route_table_ids` | `CreateVpcEndpoint` is sent without `RouteTableId`, and no table gets a route |
+| `aws_elasticache_cluster` | `replication_group_id` | `CreateCacheCluster`: "otherwise, the cluster is a standalone primary that is not part of any replication group"; read only, since the emulator has no such clusters |
+
+Not among them, because something that exists takes the place of what is left out:
+`vpc_id` of a security group (the default VPC) and `cluster` of an ECS service
+(the cluster `default`).
 
 ## IAM
 
@@ -166,15 +191,12 @@ What a VPC contains runs together; a change of the VPC waits. A security group
 does not claim its VPC: see [Security groups](#security-groups).
 
 - `AttachInternetGateway` and `AttachVpnGateway` are calls to the VPC as well,
-  so the gateways claim it. The provider fills in `vpc_id` when it is left out,
-  and the creation of a gateway without it takes the whole state.
+  so the gateways claim it.
+- A gateway endpoint adds a route to each of its route tables, so it claims them.
 - `subnet_ids` of a network ACL sets the one network ACL of each subnet:
   `ReplaceNetworkAclAssociation` "changes which network ACL a subnet is
   associated with", and the last call wins without an error. So the ACL claims
-  that place of each subnet, as `aws_network_acl_association` does. The
-  creation of an ACL without a subnet takes the whole state: the provider fills
-  `subnet_ids` in, also where the configuration has an empty list, and the plan
-  shows it as unknown.
+  that place of each subnet, as `aws_network_acl_association` does.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
@@ -183,7 +205,7 @@ does not claim its VPC: see [Security groups](#security-groups).
 | `aws_route_table` | `aws_vpc` c by `vpc_id` |  |  |
 | `aws_network_acl` | `aws_vpc` c by `vpc_id`; `aws_subnet` c by `subnet_ids`; `aws_network_acl_association` w by `subnet_ids` |  |  |
 | `aws_egress_only_internet_gateway` | `aws_vpc` c by `vpc_id` |  |  |
-| `aws_vpc_endpoint` | `aws_vpc` c by `vpc_id` |  |  |
+| `aws_vpc_endpoint` | `aws_vpc` c by `vpc_id`; `aws_route_table` c by `route_table_ids` |  |  |
 | `aws_vpc_endpoint_policy` | `aws_vpc_endpoint` w by `vpc_endpoint_id` |  |  |
 | `aws_vpc_ipv4_cidr_block_association` | `aws_vpc` c by `vpc_id` |  |  |
 | `aws_vpc_ipv6_cidr_block_association` | `aws_vpc` c by `vpc_id` |  |  |
@@ -395,7 +417,7 @@ wrong, two creations of one name wait for no reason.
 | `aws_neptune_cluster` | same as `aws_rds_cluster` | `cluster_identifier` | stores data |
 | `aws_redshift_cluster` |  | `cluster_identifier` | stores data |
 | `aws_elasticache_replication_group` |  | `replication_group_id` | stores data; one-way: `engine_version` |
-| `aws_elasticache_cluster` |  | `cluster_id` | stores data; one-way: `engine_version` |
+| `aws_elasticache_cluster` | `aws_elasticache_replication_group` c by `replication_group_id` | `cluster_id` | stores data; one-way: `engine_version` |
 | `aws_elasticache_serverless_cache` |  | `name` | stores data |
 | `aws_memorydb_cluster` |  | `name` | stores data |
 | `aws_opensearch_domain` |  | `domain_name` | stores data; one-way: `engine_version` |
@@ -755,13 +777,10 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   How far two equal names in different regions or accounts are kept apart is
   decided where the keys are made (DESIGN.md 13.5), not by a rule.
 - **Parents that the provider fills in.** No entry for the VPC of
-  `aws_security_group`, and none for `route_table_ids` of `aws_vpc_endpoint`: a
-  gateway endpoint adds a route to each of these tables, and an entry would make
-  every creation of an interface endpoint, which has none, take the whole state.
+  `aws_security_group`: left out, it is the default VPC.
 - **What a call says in passing.** An interface endpoint and a load balancer get
   a network interface in each of their subnets, and claim none of them: see "What
-  lives in a subnet" below. `aws_elasticache_cluster` can join a replication
-  group by `replication_group_id`, which the provider fills in otherwise.
+  lives in a subnet" below.
 - **What only AWS knows.** The three types `aws_iam_*_policy_attachments_exclusive`
   detach policies that no configuration names, without a claim on the policy.
   The end of an `aws_main_route_table_association` gives the VPC its old table

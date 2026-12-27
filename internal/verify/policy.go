@@ -59,6 +59,11 @@ type Touch struct {
 	As string
 	// Mode is how the instance uses the object.
 	Mode footprint.Mode
+	// UnsetNone says that an argument which the configuration of a new object
+	// leaves out names nothing: the provider reports a value for it that is empty,
+	// and takes no object by default (`unset: none`). It stands beside one
+	// attribute only.
+	UnsetNone bool
 }
 
 // Rule is what the policy says about one resource type. The zero value, with

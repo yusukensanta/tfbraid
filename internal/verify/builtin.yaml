@@ -66,7 +66,8 @@
 #   is empty when it does not. An attribute that the provider fills in when it
 #   is left out (the VPC of a security group) gets no entry: its value would
 #   be unknown in a plan although nobody creates the parent. The exceptions
-#   are marked "another name".
+#   are marked "another name", and an entry says `unset: none` where an argument
+#   that is left out makes no association and stands for no default.
 #
 # - "Another name": a type that is a second name for a kind of object, such
 #   as aws_alb for aws_lb, says `same_as`. A type that manages an object which
@@ -265,19 +266,22 @@ rules:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
   # `subnet_ids` sets the one network ACL of each subnet, as
   # aws_network_acl_association does (ReplaceNetworkAclAssociation), and the
-  # last one wins in silence. It is filled in when the configuration leaves it
-  # out or empty, so a create without a subnet takes the whole state.
+  # last one wins in silence. Left out, no subnet is associated: the provider
+  # makes the calls for the subnets of the configuration only.
   - type: aws_network_acl
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
-      - { attribute: subnet_ids, as: aws_subnet, mode: c }
-      - { attribute: subnet_ids, as: aws_network_acl_association, mode: w }
+      - { attribute: subnet_ids, as: aws_subnet, mode: c, unset: none }
+      - { attribute: subnet_ids, as: aws_network_acl_association, mode: w, unset: none }
   - type: aws_egress_only_internet_gateway
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+  # A gateway endpoint adds a route to each of its tables, by a call that names
+  # only what is added or removed. Left out, it has none.
   - type: aws_vpc_endpoint
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: route_table_ids, as: aws_route_table, mode: c, unset: none }
   # An endpoint has one policy, which aws_vpc_endpoint can set as well.
   - type: aws_vpc_endpoint_policy
     touches:
@@ -294,14 +298,13 @@ rules:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
       - { attribute: peer_vpc_id, as: aws_vpc, mode: c }
   # AttachInternetGateway and AttachVpnGateway are calls to the VPC as well.
-  # `vpc_id` is filled in when the configuration leaves it out, so a create
-  # without it takes the whole state: the exception to the rule at the top.
+  # Left out, the gateway is attached to nothing, not to the default VPC.
   - type: aws_internet_gateway
     touches:
-      - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }
   - type: aws_vpn_gateway
     touches:
-      - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }
   # A gateway is attached to one VPC at a time: the attachment sets the one
   # value that the gateway has. To the VPC it is one more thing attached.
   - type: aws_internet_gateway_attachment
@@ -752,11 +755,15 @@ rules:
     import_id: "{replication_group_id}@{region}"
     stores_data: true
     one_way: [engine_version]
+  # A cluster can join a replication group as one more replica. Left out, it is
+  # in none.
   - type: aws_elasticache_cluster
     natural_key: [cluster_id]
     import_id: "{cluster_id}@{region}"
     stores_data: true
     one_way: [engine_version]
+    touches:
+      - { attribute: replication_group_id, as: aws_elasticache_replication_group, mode: c, unset: none }
   - type: aws_elasticache_serverless_cache
     natural_key: [name]
     import_id: "{name}@{region}"

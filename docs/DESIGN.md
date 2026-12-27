@@ -2288,13 +2288,26 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `type` | The resource type. There is one rule per type |
 | `same_as` | Another type whose objects the objects of this type are: `aws_alb` is `aws_lb` under an older name. The keys of such an object are made under the type that the field names (13.5) |
 | `arn_name` | Where the ARN of an object of the type has the name that others can refer to it by, as in `"arn:*:ecs:*:*:cluster/{name}"`. A value that names such an object is then claimed under the name as well, whichever form it has ("One object, two forms", below) |
-| `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. One of them can hold a list: each element then names a domain with the others. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2) |
+| `touches` | Other objects that an instance contends on, one entry each. `attribute` is the path of the attribute that holds the ID of the object. `attributes` is written instead for a domain that several values name together, such as zone, name, and type of a DNS record. One of them can hold a list: each element then names a domain with the others. `as` is the type of the object, or a name for the domain; every rule that touches it must use the same one. `mode` is `r`, `c`, or `w` (13.2). `unset: none`, beside `attribute` only, says that an argument which the configuration of a new object leaves out names nothing ("An argument that is left out", below) |
 | `natural_key` | The attributes that name an object before it exists. Two creates with equal values for all of them collide |
 | `stores_data` | `true` for a type that holds data. Undoing a create is then lossy, and a delete is irreversible. So is a replace, because it contains a delete |
 | `one_way` | Attributes whose update cannot be undone. An update that changes one of them, or may change one, is irreversible |
 | `rollback` | A class by action: `create`, `update`, `replace`, or `delete` to `reversible`, `lossy`, or `irreversible`. It stands in place of what 13.8 gives for the action and `stores_data`. It does not lift `one_way`, which is the narrower statement. `forget` and `import` cannot be set: they stay lossy and reversible |
 | `import_id` | The ID by which the engine imports an object of the type, as a template: `{path}` stands for the value of the attribute at that path, and everything else is taken as written, as in `"{name}"` or `"{bucket}/{key}"`. `recover` imports by it (13.7). Without the field an object is imported by the ID that the apply reported for it |
 | `import_check` | Attributes that an object must have as planned before `recover` takes it for the one that a creation without a recorded end was to make (13.7). It is for a type whose names are shared with objects of another kind, such as the `engine` of a database cluster. Each is a text that the object itself has, not one inside another attribute. The field needs `natural_key` and `import_id` beside it |
+
+**An argument that is left out.** For many arguments the provider reads back what
+the cloud made of them. The plan of a creation that leaves such an argument out
+shows its value as not known, which is what it shows for a parent that a default
+stands for, too, and the change takes the whole state (13.5). For some of them
+nothing stands for it: a network ACL without `subnet_ids` is the ACL of no subnet.
+That is a statement about the provider and the API, and a plan cannot make it. So
+`unset: none` makes it for one attribute of one type. It counts only for a write
+that creates an object, and only where the configuration does not have the
+argument. A value that is not known although the argument is there takes the whole
+state as before, and so does an update or a replacement. The field is wrong
+where a default takes the place, such as the default VPC for `vpc_id` of a
+security group: the claim that it leaves out would be missed.
 
 An attribute path is names joined by dots, with a number for an element of a
 list: `vpc_id`, `vpc_config.0.vpc_id`. A path must fit the planned object of
@@ -2454,7 +2467,8 @@ ships, and [policy-aws.md](policy-aws.md) gives the reasons by type:
   attachment joins. A reference is not a parent and gets no entry, and no rule
   uses mode `r`: references come from the configuration (13.1).
 - An attribute that the provider fills in when the configuration leaves it out
-  gets no entry. Its value is unknown in a plan although no transaction creates
+  gets no entry, unless nothing stands for it then (`unset: none`). Its value is
+  unknown in a plan although no transaction creates
   the parent, so nothing could be claimed for it but everything. The exceptions
   are few and named in policy-aws.md: where a call of the resource changes the
   parent, a change that nobody finds weighs more than a creation that runs
@@ -2482,7 +2496,8 @@ that the repository does not name keep the built-in rule.
 The file is read strictly. An unknown field, a field written twice, a second
 rule for one type, an unknown mode, class, or action, a YAML anchor or alias,
 and a `version` other than 1 are errors that name the line and the rule, and
-the command stops. So are a `same_as` that names the type of its own rule or
+the command stops. So is an `unset` with another word than `none`, or beside
+`attributes`. So are a `same_as` that names the type of its own rule or
 a type that has `same_as` in the same file, an `arn_name` that has not the form
 above or stands beside `same_as`, an `import_check` without `natural_key` and
 `import_id`, and an `import_id` that cannot be read as a template:
@@ -2492,7 +2507,10 @@ or closes nothing, a dollar sign before a brace, as the configuration
 language writes an expression, and a control character. Skipping a mistyped line, or falling back to the built-in
 policy, would drop a check that the repository relies on without anyone
 noticing. A change of the format that an older tfbraid would misread gets a new
-version number, so that it refuses the file instead.
+version number, so that it refuses the file instead. A new field does not need
+one, because every version refuses a field that it does not know. A test reads what
+came after v0.4.1 with the reader of that version and expects its error, and
+[usage.md](usage.md#rules-for-resource-types) says which version a field needs.
 
 ### 13.5 Dry-run verification
 

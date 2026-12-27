@@ -14,9 +14,10 @@ resource "aws_route_table" "a" { vpc_id = aws_vpc.a.id }
 resource "aws_route_table" "b" { vpc_id = aws_vpc.a.id }
 resource "aws_network_acl" "a" {
   vpc_id = aws_vpc.a.id
-  # Without a subnet the creation takes the whole state.
   subnet_ids = [aws_subnet.spare.id]
 }
+# Of no subnet: its creation must not take the whole state.
+resource "aws_network_acl" "loose" { vpc_id = aws_vpc.a.id }
 resource "aws_subnet" "spare" {
   vpc_id     = aws_vpc.a.id
   cidr_block = "10.0.9.0/24"
