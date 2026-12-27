@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -392,6 +393,12 @@ func TestPartsOf(t *testing.T) {
 		again, _ := same.Rule(typ)
 		if string(ruleText(again)) != string(ruleText(rule)) {
 			t.Errorf("%s: written and read again it says\n%s", typ, ruleText(again))
+		}
+		// All that decides about keys is written, also a field that came later.
+		about := rule
+		about.Rollback, about.OneWay, about.StoresData, about.ImportID, about.ImportCheck = nil, nil, false, "", nil
+		if !reflect.DeepEqual(again, about) {
+			t.Errorf("%s: written and read again it is %+v, want %+v", typ, again, about)
 		}
 		for _, p := range partsOf(rule) {
 			if string(ruleText(p.without)) == string(ruleText(rule)) {
