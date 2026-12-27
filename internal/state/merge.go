@@ -252,6 +252,33 @@ func Attribute(data []byte, address, name string) (value string, found bool, err
 	return "", false, nil
 }
 
+// IDs returns the value that the attribute name has in each object at an
+// address, as text: that of the current object, and those of deposed ones. An
+// object without it gives an empty one; exists is false without a current one.
+func IDs(data []byte, address, name string) (current string, exists bool, deposed []string, err error) {
+	f, err := parse(data)
+	if err != nil {
+		return "", false, nil, err
+	}
+	for _, raw := range f.at(address) {
+		var inst struct {
+			Deposed    string
+			Attributes map[string]json.RawMessage
+		}
+		if err := json.Unmarshal(raw, &inst); err != nil {
+			return "", false, nil, fmt.Errorf("decode state: an object: %w", err)
+		}
+		var id string
+		json.Unmarshal(inst.Attributes[name], &id) // one that is no text stays empty
+		if inst.Deposed != "" {
+			deposed = append(deposed, id)
+		} else {
+			current, exists = id, true
+		}
+	}
+	return current, exists, deposed, nil
+}
+
 // Tainted reports whether the current object at an address is marked as the
 // result of a creation that failed.
 func Tainted(data []byte, address string) (bool, error) {

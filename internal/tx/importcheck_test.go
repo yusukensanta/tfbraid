@@ -3,17 +3,21 @@
 package tx
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	tfjson "github.com/hashicorp/terraform-json"
 
+	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/state"
 	"github.com/yusukensanta/tfbraid/internal/verify"
 )
 
@@ -204,7 +208,7 @@ func TestRecoverComparesWhatHasTheNameNow(t *testing.T) {
 		id := f.diesBefore(f.options("other"))
 		p.will("us", "other")
 		message := f.inDoubt(id, "stub_object.p")
-		if !strings.Contains(message, adviceInState) || strings.Contains(message, harmful) {
+		if !strings.Contains(message, adviceInState("replace")) || strings.Contains(message, harmful) {
 			t.Errorf("%s", message)
 		}
 		if f.raw() != before {
@@ -270,7 +274,7 @@ func TestRecoverComparesWhatTheJournalNames(t *testing.T) {
 		p.will("us", "named")
 		before := f.raw()
 		message := f.inDoubt(id, "stub_object.q")
-		if !strings.Contains(message, adviceInState) || strings.Contains(message, harmful) || f.raw() != before {
+		if !strings.Contains(message, adviceInState("create")) || strings.Contains(message, harmful) || f.raw() != before {
 			t.Errorf("%s\n%s", message, f.raw())
 		}
 	})
@@ -291,7 +295,7 @@ func TestWhatToDo(t *testing.T) {
 		general, own   bool
 	}{{2, 0, true, false}, {2, 1, true, true}, {2, 2, false, true}} {
 		got := whatToDo(tt.doubt, tt.advised)
-		if strings.Contains(got, harmful) != tt.general || strings.Contains(strings.ToLower(got), "reason") != tt.own || !strings.Contains(got, "release the transaction") {
+		if strings.Contains(got, "only what you know that this change made") != tt.general || strings.Contains(got, harmful) || strings.Contains(strings.ToLower(got), "reason") != tt.own || !strings.Contains(got, "release the transaction") {
 			t.Errorf("%d of %d: %s", tt.advised, tt.doubt, got)
 		}
 	}
@@ -311,5 +315,367 @@ func TestLookupRemembersAFailedWrite(t *testing.T) {
 	l.undo([]byte("{}"))
 	if l.broken == nil {
 		t.Error("the failure is forgotten")
+	}
+}
+
+// gated makes the creation of what depends on it wait behind a resource that
+// fails.
+func gated(p plugin) (before, after string) {
+	p.will("boom", "fails")
+	return stubObject("g", inUS), renamed(stubObject("g", inUS), "g", "boom")
+}
+
+// takenBySomebody makes another object with the ID of one that is gone. The
+// provider reads it back as an object of somebody.
+func (p plugin) takenBySomebody(id string) (file string) {
+	p.t.Helper()
+	file = filepath.Join(p.dir, "objects", id)
+	if err := os.WriteFile(file, []byte("us"), 0o600); err != nil {
+		p.t.Fatal(err)
+	}
+	p.will("us", "named")
+	return file
+}
+
+// The change deleted an object, as the journal says, and nothing was created
+// after it. What has its ID now is not in the state after a recover, for a
+// type with a rule and for one without, and the report says that something is
+// there.
+func TestRecoverLeavesOutWhatTheChangeDeleted(t *testing.T) {
+	const trigger = "  depends_on = [stub_object.g]\n  lifecycle {\n    replace_triggered_by = [terraform_data.v]\n  }\n"
+	for _, rules := range []string{"version: 1\n", importsChecked + "[name]\n"} {
+		for name, tt := range map[string]struct {
+			p     string
+			ends  registry.Status
+			moves string
+		}{
+			"replaced":           {stubObject("p", inUS+trigger), registry.Partial, ""},
+			"deleted":            {"", registry.Partial, ""}, // the gate is left
+			"moved and replaced": {strings.Replace(stubObject("p", inUS+trigger), `"p" {`, `"m" {`, 1), registry.Partial, "moved {\n  from = stub_object.p\n  to   = stub_object.m\n}\n"},
+		} {
+			t.Run(name+", rules "+strconv.Itoa(len(rules)), func(t *testing.T) {
+				f, p := newSettingsFixture(t, stubUS, map[string]string{policyFile: rules, "g.tf": stubObject("g", inUS), "p.tf": stubObject("p", inUS+trigger), "v.tf": strings.Replace(newVersion, "2", "1", 1)})
+				_, gate := gated(p)
+				f.branch("other", map[string]string{"g.tf": gate, "v.tf": newVersion, "p.tf": tt.p + tt.moves})
+				was := p.objects("p")
+				id := f.dies(f.options("other"))
+				if len(p.objects("p")) != 0 {
+					t.Fatal("p was not deleted")
+				}
+				p.takenBySomebody(was[0])
+				rep, log := f.recoverLogged(id)
+				if f.status(id) != tt.ends || strings.Contains(f.raw(), was[0]) {
+					t.Fatalf("%s %+v\n%s\n%s", f.status(id), rep.Findings, f.raw(), log)
+				}
+				address := "stub_object.p"
+				if tt.moves != "" {
+					address = "stub_object.m"
+				}
+				note := finding(rep, "DRIFT_IN_RANGE")
+				if !slices.Equal(note.Addresses, []string{address}) || note.Blocking || strings.Contains(note.Message, "stub") || strings.Contains(note.Message, was[0]) {
+					t.Errorf("%+v", rep.Findings)
+				}
+			})
+		}
+	}
+}
+
+// Nothing has the name, and the report has no note.
+func TestRecoverOfADeletionWithoutAnother(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUS, map[string]string{"g.tf": stubObject("g", inUS), "p.tf": stubObject("p", inUS+"  depends_on = [stub_object.g]\n")})
+	_, gate := gated(p)
+	f.branch("other", map[string]string{"g.tf": gate, "p.tf": ""})
+	id := f.dies(f.options("other"))
+	rep, _ := f.recoverLogged(id)
+	if finding(rep, "DRIFT_IN_RANGE").Code != "" || strings.Contains(f.raw(), `"p"`) {
+		t.Errorf("%+v\n%s", rep.Findings, f.raw())
+	}
+}
+
+// A replacement under another name was made, and somebody took the old one: the
+// new object gets the address, and the old name is no reason for a doubt.
+func TestRecoverImportsTheNewWhereTheOldNameIsTaken(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUS, map[string]string{policyFile: importsByName})
+	f.branch("other", map[string]string{"p.tf": renamed(stubObject("p", inUS+"  lifecycle {\n    replace_triggered_by = [terraform_data.v]\n  }\n"), "p", "p2"), "v.tf": newVersion})
+	f.commit(map[string]string{"v.tf": strings.Replace(newVersion, "2", "1", 1)})
+	f.run(f.root, f.bin, "apply", "-auto-approve")
+	f.branch("again", map[string]string{"p.tf": renamed(stubObject("p", inUS+"  lifecycle {\n    replace_triggered_by = [terraform_data.v]\n  }\n"), "p", "p2"), "v.tf": newVersion})
+	was := p.objects("p")
+	id := f.dies(f.options("again"))
+	if len(p.objects("p2")) != 1 || slices.Contains(p.objects("p"), was[0]) {
+		t.Fatalf("not replaced: %v, %v", p.objects("p"), p.objects("p2"))
+	}
+	if err := os.WriteFile(filepath.Join(p.dir, "objects", was[0]), []byte("us"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, _ := f.recoverLogged(id)
+	if finding(rep, "IN_DOUBT").Code != "" || !strings.Contains(f.raw(), p.objects("p2")[0]) || strings.Contains(f.raw(), was[0]) {
+		t.Errorf("%s %+v\n%s", f.status(id), rep.Findings, f.raw())
+	}
+}
+
+// An earlier replacement left an old object behind, deposed. The change updates
+// the current one, and the engine deletes the deposed one beside it, under the
+// same address. The current one lives, and stays.
+func TestRecoverKeepsTheCurrentObjectWhereADeposedOneWent(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUS, nil)
+	const old = "p-1"
+	if err := os.WriteFile(filepath.Join(p.dir, "objects", old), []byte("us"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]any
+	file := filepath.Join(f.root, "terraform.tfstate")
+	if err := json.Unmarshal([]byte(f.raw()), &st); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range st["resources"].([]any) {
+		if r := r.(map[string]any); r["name"] == "p" {
+			r["instances"] = append(r["instances"].([]any), map[string]any{"schema_version": 0, "deposed": "abcd1234", "attributes": map[string]any{"id": old, "name": "old"}})
+		}
+	}
+	data, err := json.Marshal(st)
+	if err == nil {
+		err = os.WriteFile(file, data, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.branch("other", map[string]string{"p.tf": renamed(stubObject("p", inUS), "p", "p2")})
+	current := ""
+	for _, o := range p.objects("p") {
+		if o != old {
+			current = o
+		}
+	}
+	id := f.dies(f.options("other"))
+	if !slices.Equal(p.objects("p"), []string{current}) {
+		t.Fatalf("the deposed object was to go alone: %v", p.objects("p"))
+	}
+	rep, _ := f.recoverLogged(id)
+	if !strings.Contains(f.raw(), current) || finding(rep, "DRIFT_IN_RANGE").Code != "" {
+		t.Errorf("%+v\n%s", rep.Findings, f.raw())
+	}
+}
+
+func TestDeletedByLast(t *testing.T) {
+	st := func(objects ...string) []byte { // the current one first; "" for none
+		var all []string
+		for i, id := range objects {
+			switch {
+			case id == "":
+			case i == 0:
+				all = append(all, `{"attributes": {"id": "`+id+`"}}`)
+			default:
+				all = append(all, `{"deposed": "d`+strconv.Itoa(i)+`", "attributes": {"id": "`+id+`"}}`)
+			}
+		}
+		return []byte(`{"version": 4, "serial": 1, "lineage": "l", "outputs": {}, "resources": [{"mode": "managed", "type": "t", "name": "a", "provider": "provider[\"x/y/z\"]", "instances": [` + strings.Join(all, ",") + `]}]}`)
+	}
+	start := func(id string) coord.Event {
+		return coord.Event{Type: "apply_start", Action: "delete", Address: "t.a", IDKey: "id", IDValue: id}
+	}
+	end := coord.Event{Type: "apply_complete", Action: "delete", Address: "t.a"}
+	for name, tt := range map[string]struct {
+		state  []byte
+		events []coord.Event
+		want   bool
+	}{
+		"deleted":                       {st("x"), []coord.Event{start("x"), end}, true},
+		"no end":                        {st("x"), []coord.Event{start("x")}, false},
+		"the end alone":                 {st("x"), []coord.Event{end}, true},
+		"the end alone, one is deposed": {st("x", "y"), []coord.Event{end}, false},
+		"the deposed one":               {st("x", "y"), []coord.Event{start("y"), end}, false},
+		"the deposed one, of one name":  {st("x", "x"), []coord.Event{start("x"), end}, false},
+		"both":                          {st("x", "y"), []coord.Event{start("y"), start("x"), end, end}, true},
+		"both, of one name":             {st("x", "x"), []coord.Event{start("x"), start("x"), end, end}, true},
+		"both, and one end":             {st("x", "y"), []coord.Event{start("y"), start("x"), end}, false},
+		"a start that tells no ID":      {st("x", "y"), []coord.Event{start(""), end}, false},
+		"the state has no current one":  {st("", "y"), []coord.Event{start("y"), end}, false},
+		"of an attempt before the last": {st("x"), []coord.Event{start("x"), end, {Type: eventJournalBegun}}, false},
+		"of another address":            {st("x"), []coord.Event{{Type: "apply_complete", Action: "delete", Address: "t.b"}}, false},
+	} {
+		if got, err := deletedByLast(tt.events, tt.state, "t.a", "t.a"); err != nil || got != tt.want {
+			t.Errorf("%s: %t, %v", name, got, err)
+		}
+	}
+}
+
+// A creation that failed can have failed because somebody has the name. What
+// the report says does not lead to that object, nor to the old one.
+func TestRecoverOfARefusedCreation(t *testing.T) {
+	f, p := newReplacing(t, "name")
+	f.branch("more", map[string]string{"v.tf": newVersion, "q.tf": stubObject("q", inUS)})
+	p.will("q", "fails")
+	id := f.dies(f.options("more"))
+	rep, _ := f.recoverLogged(id)
+	message := finding(rep, "IN_DOUBT").Message
+	if !slices.Equal(finding(rep, "IN_DOUBT").Addresses, []string{"stub_object.q"}) || !strings.Contains(message, adviceFailed) || strings.Contains(message, "or delete only") {
+		t.Errorf("%+v", rep.Findings)
+	}
+}
+
+// Somebody puts an object of another kind into the state, for one that the
+// change was to create, and recovers again: a certain difference is a doubt.
+func TestRecoverComparesWhatWasPutIntoTheState(t *testing.T) {
+	f, p := newSettingsFixture(t, stubUS, map[string]string{policyFile: importsChecked + "[name]\n"})
+	f.branch("other", map[string]string{"q.tf": stubObject("q", inUS)})
+	p.will("q", "fails")
+	id := f.dies(f.options("other"))
+	p.takenBySomebody("q-1")
+	f.recoverLogged(id)
+	f.run(f.repo, "git", "checkout", "-q", "other")
+	f.run(f.root, f.bin, "import", "stub_object.q", "q")
+	f.run(f.repo, "git", "checkout", "-q", "main")
+	if message := f.inDoubt(id, "stub_object.q"); !strings.Contains(message, adviceInState("create")) || strings.Contains(message, "was to be replaced") {
+		t.Errorf("%s", message)
+	}
+	// The right one is taken.
+	p.wont("us", "named")
+	f.run(f.repo, "git", "checkout", "-q", "other")
+	f.run(f.root, f.bin, "state", "rm", "stub_object.q")
+	f.run(f.root, f.bin, "import", "stub_object.q", "q")
+	f.run(f.repo, "git", "checkout", "-q", "main")
+	rep, _ := f.recoverLogged(id)
+	if finding(rep, "IN_DOUBT").Code != "" {
+		t.Errorf("%+v", rep.Findings)
+	}
+}
+
+// No advice that a report can give tells to import or delete without asking
+// whose the object is, or ends without a way on.
+func TestAdviceAsksWhoseItIs(t *testing.T) {
+	for _, advice := range []string{adviceOther, adviceCompare, adviceElsewhere, adviceFailed, adviceInState("create"), adviceInState("replace"), settleAdvice, whatToDo(2, 0), whatToDo(2, 1)} {
+		if strings.Contains(advice, harmful) || strings.Contains(advice, "delete it only if it is yours") {
+			t.Errorf("%s", advice)
+		}
+	}
+	for _, advice := range []string{adviceOther, adviceElsewhere, adviceFailed, adviceInState("create"), adviceInState("replace")} {
+		if !strings.Contains(advice, "another name") || !strings.Contains(advice, "release the transaction") {
+			t.Errorf("no way on: %s", advice)
+		}
+	}
+	if strings.Contains(adviceInState("create"), "old object") {
+		t.Error("a creation has no old object")
+	}
+}
+
+// What a person put at the address of a deleted object since stays: the entry
+// is not the one of the object that went.
+func TestRecoverKeepsWhatWasPutAfterADeletion(t *testing.T) {
+	const trigger = "  depends_on = [stub_object.g]\n  lifecycle {\n    replace_triggered_by = [terraform_data.v]\n  }\n"
+	f, p := newSettingsFixture(t, stubUS, map[string]string{"g.tf": stubObject("g", inUS), "p.tf": stubObject("p", inUS+trigger), "v.tf": strings.Replace(newVersion, "2", "1", 1)})
+	_, gate := gated(p)
+	f.branch("other", map[string]string{"g.tf": gate, "v.tf": newVersion})
+	was := p.objects("p")
+	id := f.dies(f.options("other"))
+	if err := os.WriteFile(filepath.Join(p.dir, "objects", "p-new"), []byte("us"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.run(f.root, f.bin, "state", "rm", "stub_object.p")
+	f.run(f.root, f.bin, "import", "stub_object.p", "p")
+	rep, _ := f.recoverLogged(id)
+	if !strings.Contains(f.raw(), "p-new") || strings.Contains(f.raw(), was[0]) {
+		t.Errorf("%+v\n%s", rep.Findings, f.raw())
+	}
+}
+
+func TestAsItWasFound(t *testing.T) {
+	key := []byte("key")
+	st := func(engine, tags string) []byte {
+		return []byte(`{"version": 4, "serial": 1, "lineage": "l", "outputs": {}, "resources": [{"mode": "managed", "type": "t", "name": "a", "provider": "provider[\"x/y/z\"]",
+			"instances": [{"schema_version": 0, "attributes": {"id": "x", "engine": "` + engine + `", "tags": ` + tags + `}}]}]}`)
+	}
+	digest := func(data []byte) origin {
+		d, err := state.Digests(data, key, []string{"t.a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return origin{said: true, digest: d["t.a"]}
+	}
+	found := st("docdb", "null")
+	for name, tt := range map[string]struct {
+		was            origin
+		snapshot, ours []byte
+		want           bool
+	}{
+		"the same":                             {digest(found), found, found, true},
+		"null reads back as empty":             {digest(found), found, st("docdb", "{}"), true},
+		"another value":                        {digest(found), found, st("aurora", "{}"), false},
+		"not empty":                            {digest(found), found, st("docdb", `{"a": "b"}`), false},
+		"the state has another than was found": {digest(found), st("aurora", "null"), st("aurora", "{}"), false},
+		"the log does not say what was found":  {origin{}, found, found, false},
+		"the attempt found nothing":            {origin{said: true}, found, found, false},
+	} {
+		if got := asItWasFound(tt.was, tt.snapshot, tt.ours, key, "t.a"); got != tt.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
+// The old object was deleted, the end of the creation is lost, and what has
+// the old ID now is somebody else's. The type has no rule, so a person looks
+// for the new object. The entry of the old one goes meanwhile: with it, a later
+// apply would take the object of somebody else for it.
+func TestRecoverDropsTheDeletedObjectOfADoubt(t *testing.T) {
+	const trigger = "  lifecycle {\n    replace_triggered_by = [terraform_data.v]\n  }\n"
+	f, p := newSettingsFixture(t, stubUS, map[string]string{"p.tf": stubObject("p", inUS+trigger), "v.tf": strings.Replace(newVersion, "2", "1", 1)})
+	f.branch("other", map[string]string{"v.tf": newVersion})
+	was := p.objects("p")
+	f.c = &lossy{Coordinator: f.c, lost: []string{"stub_object.p"}}
+	id := f.dies(f.options("other"))
+	p.takenBySomebody(was[0])
+	message := f.inDoubt(id, "stub_object.p")
+	if strings.Contains(f.raw(), was[0]) || strings.Contains(message, stillOld) {
+		t.Errorf("%s\n%s", message, f.raw())
+	}
+}
+
+// The ID is the name, and the journal has the deletion of the old object and
+// the ID of the new one. Somebody has deleted that and made one of another kind:
+// neither it nor the entry of the old object stays in the state, for a retry
+// would destroy what has the name.
+func TestRecoverDropsTheDeletedObjectOfAJournalledCreation(t *testing.T) {
+	const trigger = "  lifecycle {\n    replace_triggered_by = [terraform_data.v]\n  }\n"
+	for name, taken := range map[string]bool{"taken": true, "the right one": false} {
+		t.Run(name, func(t *testing.T) {
+			f, p := newSettingsFixture(t, stubUS, map[string]string{policyFile: importsChecked + "[name]\n"})
+			p.will("ids", "names")
+			f.commit(map[string]string{"n.tf": stubObject("n", inUS+trigger), "v.tf": strings.Replace(newVersion, "2", "1", 1)})
+			f.run(f.root, f.bin, "apply", "-auto-approve")
+			f.branch("other", map[string]string{"v.tf": newVersion})
+			id := f.dies(f.options("other"))
+			if !slices.Equal(p.objects("n"), []string{"n-1"}) {
+				t.Fatal(p.objects("n"))
+			}
+			if !taken {
+				if rep, _ := f.recoverLogged(id); finding(rep, "IN_DOUBT").Code != "" || !strings.Contains(f.raw(), "n-1") {
+					t.Errorf("%+v\n%s", rep.Findings, f.raw())
+				}
+				return
+			}
+			p.takenBySomebody("n-1")
+			rep, _ := f.recoverLogged(id)
+			doubt := finding(rep, "IN_DOUBT")
+			if !slices.Contains(doubt.Addresses, "stub_object.n") || !strings.Contains(doubt.Message, adviceOther) || strings.Contains(f.raw(), "n-1") {
+				t.Errorf("%+v\n%s", rep.Findings, f.raw())
+			}
+		})
+	}
+}
+
+// What reads back just like the old object is not the old one if the journal
+// has the end of its deletion: it is compared like any other.
+func TestRecoverDropsTheDeletedObjectThatLooksTheSame(t *testing.T) {
+	const trigger = "  lifecycle {\n    replace_triggered_by = [terraform_data.v]\n  }\n"
+	f, p := newSettingsFixture(t, stubUS, map[string]string{policyFile: importsChecked + "[id]\n"}) // which no plan knows
+	p.will("ids", "names")
+	f.commit(map[string]string{"n.tf": stubObject("n", inUS+trigger), "v.tf": strings.Replace(newVersion, "2", "1", 1)})
+	f.run(f.root, f.bin, "apply", "-auto-approve")
+	f.branch("other", map[string]string{"v.tf": newVersion})
+	f.c = &lossy{Coordinator: f.c, lost: []string{"stub_object.n"}}
+	id := f.dies(f.options("other"))
+	rep, _ := f.recoverLogged(id)
+	if doubt := finding(rep, "IN_DOUBT"); !slices.Contains(doubt.Addresses, "stub_object.n") || !strings.Contains(doubt.Message, adviceCompare) {
+		t.Errorf("%+v", rep.Findings)
 	}
 }

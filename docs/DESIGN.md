@@ -4681,15 +4681,24 @@ These stay IN_DOUBT:
   object, since beside it an attribute that the configuration leaves out has the
   value of the object as its planned one. The object is not compared if it is
   the old one as the attempt found it, which the digest of the attempt says
-  ("The digest of the attempt", below): nothing was replaced then. An old object
-  that was changed since, or that the provider reads back in another form, has
-  another digest. So a replacement that itself changes such an attribute, the
-  engine of a cluster for one, can be IN_DOUBT although the old object is still
-  there. The state keeps its entry meanwhile.
+  ("The digest of the attempt", below): nothing was replaced then. A null that
+  reads back as an empty collection is no difference here, since providers
+  write the one after a creation and read the other later. An old object that
+  was changed since, or that the provider reads back in another form still, such
+  as a cluster that has got members, is another one to this comparison. So a
+  replacement that itself changes such an attribute, the engine of a cluster for
+  one, can be IN_DOUBT although the old object is still there. The state keeps
+  its entry meanwhile, and the report says to leave the object and the entry as
+  they are if it is the old one.
+- An object that somebody put into the state where the change was to create one,
+  if it certainly differs in such an attribute. What a person puts there is
+  believed otherwise.
 - An object that the journal names by its ID and that certainly has another
   value there: somebody deleted what was created, and an object of another kind
   has the name. If the values cannot be compared, the ID counts, because the
   journal says that the change did create an object of that name.
+  Where the change had deleted the old object of a replacement, its entry goes
+  as well.
 - An object that is found and whose `id` the state already has at another
   address of the same type. It existed before the create and belongs there.
   It leaves the private state again.
@@ -4702,11 +4711,36 @@ These stay IN_DOUBT:
   stays in doubt, until the state has another object in its place.
 
 The report says for each address what a person does, and that depends on the
-reason. "Import or delete what you find" is for an object that only this change
-can have made. For one that differs from the plan, that is managed at another
-address, or that could not be compared, it would harm somebody else's, and the
-reason has an advice of its own: leave it alone and choose another name, or
-compare it first.
+reason. No advice says to import or delete an object without asking whose it is.
+For one that differs from the plan, or that is managed at another address: leave
+it alone, and choose another name or take the resource out of the change. For one
+that could not be compared: compare it first. For a creation that was reported as
+failed: the name can be taken, so what has it is probably somebody else's. For
+all others: only what the person knows that this change made, for example by when
+it was created. That holds for the way to settle a replacement by hand, too.
+
+**What the change deleted.** Where the journal of the last attempt has the end of
+a deletion, the object that the state has is gone, whatever reading again finds
+at its address. Where the name is the ID, as for a role, a bucket, or a database
+cluster, that is whatever has the name since. Taken for the old object, it would
+get into the shared state, and the retry would destroy it. So the entry goes out
+of the state, and where nothing is in doubt the report has a note
+(`DRIFT_IN_RANGE`, not blocking) that something was found there: another object,
+or the answer of a provider that finds whatever it is asked for, such as
+`random`. Where a creation at the address is in doubt, recover first asks whether
+what it found is the new object, as above, and if that is not certain, looks for
+the new one as where the state had none.
+- A deposed object is deleted under the address of the current one, and the
+  events tell them apart by the ID in the start of the deletion alone. The
+  current object counts as deleted only if every deletion that began at the
+  address has its end, and more ended than there are deposed objects, or more
+  began for its ID than deposed objects have it. Otherwise what was read stays,
+  as for an object that was not deleted.
+- An entry that the state got since the attempt is not the one of the deleted
+  object, and stays.
+- The built-in provider is left out. `terraform_data` has no real object, so
+  nothing of somebody else can be in its place, and its provider answers for
+  every ID. Its entry stays, and a retry deletes it again.
 
 **A creation without an event.** The journal is written beside the engine,
 which does not wait for it, and an event that the log refuses is only a

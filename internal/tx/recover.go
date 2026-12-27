@@ -169,6 +169,77 @@ func (p lastPlan) wrote(address string) bool {
 	return ok
 }
 
+// builtin is the provider of terraform_data, which has no real objects: it
+// answers for whatever it is asked, also for what was deleted.
+const builtin = "terraform.io/builtin/terraform"
+
+// asItWasFound reports whether the object that the private state, ours, has at
+// an address after reading it again is just the one that the attempt found
+// there (was). Where the shared state, snapshot, still has that one, null for
+// an empty collection is no difference: providers write the one after a
+// creation and read the other later.
+func asItWasFound(was origin, snapshot, ours, key []byte, address string) bool {
+	if !was.said || was.digest == "" {
+		return false
+	}
+	has := func(data []byte) bool {
+		now, err := state.Digests(data, key, []string{address})
+		if err != nil {
+			return false
+		}
+		object, err := state.ObjectDigests(data, key, []string{address})
+		return err == nil && (now[address] == was.digest || object[address] == was.digest)
+	}
+	if has(ours) {
+		return true
+	}
+	differ, err := state.Changed(snapshot, ours, []string{address}, discover.SameButEmpty)
+	return err == nil && len(differ) == 0 && has(snapshot)
+}
+
+// deletedByLast reports whether the last attempt deleted the object that the
+// state has at an address, by an end in its journal (DESIGN.md 13.7, "What the
+// change deleted"). from is the address at which the state, snapshot, has the
+// object: another one if the change moves it.
+//
+// A deposed object is deleted under the address of the current one, and the
+// events do not tell the two apart but by the ID that the start has. So the
+// current object counts as deleted only if more deletions of its ID began than
+// deposed objects have it, or more ended than there are deposed objects, and
+// if every deletion that began at the address has an end.
+func deletedByLast(events []coord.Event, snapshot []byte, address, from string) (bool, error) {
+	own, _ := lastAttempt(events)
+	began, ended, key := 0, 0, "id"
+	var ids []string
+	for _, e := range own {
+		switch {
+		case e.Address != address || e.Action != "delete":
+		case e.Type == "apply_start":
+			began++
+			ids, key = append(ids, e.IDValue), cmpOr(e.IDKey, key)
+		case e.Type == "apply_complete":
+			ended++
+		}
+	}
+	if ended == 0 || ended < began {
+		return false, nil
+	}
+	current, exists, deposed, err := state.IDs(snapshot, from, key)
+	if err != nil || !exists {
+		return false, err
+	}
+	same := func(ids []string) (n int) {
+		for _, id := range ids {
+			if id != "" && id == current {
+				n++
+			}
+		}
+		return n
+	}
+	// Or more went than there are deposed ones, whatever the starts tell.
+	return same(ids) > same(deposed) || ended > len(deposed), nil
+}
+
 // planOfLast reads what the last attempt said that it was about to write
 // (DESIGN.md 13.7, "The last attempt"). An attempt stores the whole list
 // before it starts its engine (attemptJournal.begin), so the engine of the
@@ -383,10 +454,11 @@ const (
 		"look whether it exists, and whether a second one was created"
 	// Where the log says what the state had when the apply that died began,
 	// the state settles the replacement (settledByState).
-	settleAdvice = " Where a new object has taken the place of the one in the state, you can instead put it into the state in that place " +
+	settleAdvice = " Where a new object that this change made, as you know for example by when it was created, has taken the place of the one in the state, " +
+		"you can instead put it into the state in that place " +
 		"(terraform state rm, then terraform import, with the configuration of the change) and run recover again: " +
 		"it takes a resource off this list when the state has another object there than it had when the apply that died began. " +
-		"Write the state at such an address in no other way, and delete an old object that is left over yourself. " +
+		"Write the state at such an address in no other way, and delete the old object yourself where it is left over beside the new one. " +
 		"Where there is no other object, or you deleted it, leave the state as it is and release the transaction: " +
 		"the state cannot show that nothing else was made, so recover goes on listing the resource, and only the release ends that."
 )
@@ -1163,6 +1235,30 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	for _, r := range records {
 		actions[r.Address], origins[r.Address], rows[r.Address] = r.Action, originOf(r, last, tx.Dirty), r
 	}
+	// What the last attempt deleted, as its journal says. Reading again can
+	// have found an object there all the same: where the name is the ID, that
+	// is whatever has the name since. Of the built-in provider it says nothing.
+	gone, taken := map[string]bool{}, []string(nil)
+	if kept == nil {
+		of, _, err := state.Providers(snapshot)
+		if err != nil {
+			return rep, err
+		}
+		for _, a := range rebuild {
+			at := cmpOr(moved[a], a)
+			if act := actions[a]; act != "delete" && act != "replace" || of[at].Source == builtin {
+				continue
+			}
+			// An entry that somebody put there since is not the one of the
+			// object that was deleted.
+			if digests[a] != "" && origins[a].another(digests[a], objects[a]) {
+				continue
+			}
+			if gone[a], err = deletedByLast(events, snapshot, a, at); err != nil {
+				return rep, err
+			}
+		}
+	}
 	// An object that was moved was in the state before, under either address.
 	look := &lookup{ctx: ctx, logf: logf, head: head, policy: policy, ours: ours, before: slices.AppendSeq(slices.Clone(inState), maps.Keys(moved))}
 	look.plan = sync.OnceValues(func() (*tfjson.Plan, error) {
@@ -1172,6 +1268,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 		return plan, err
 	})
+	look.action = func(address string) string { return actions[address] }
 	look.set = func(data []byte) error {
 		if len(data) == 0 {
 			return removeState(root, workspace)
@@ -1194,16 +1291,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return planAndShow(ctx, head, filepath.Join(tmp, fmt.Sprintf("without%d.plan", plans)), engine.PlanOptions{Targets: []string{address}})
 	}
 	look.untouched = func(address string) bool {
-		was, ok := origins[address]
-		if !ok || !was.said || was.digest == "" {
-			return false
-		}
-		now, err := state.Digests(ours(), key, []string{address})
-		if err != nil {
-			return false
-		}
-		object, err := state.ObjectDigests(ours(), key, []string{address})
-		return err == nil && (now[address] == was.digest || object[address] == was.digest)
+		return !gone[address] && asItWasFound(origins[address], snapshot, ours(), key, address)
 	}
 	var doubt, notes []string
 	// advice: the report says how a person settles a creation at an address
@@ -1226,6 +1314,16 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return stillUnderOld
 	}
 	found := map[string]bool{}
+	// drop takes what reading again found at an address, where the change has
+	// deleted the object, out of the private state.
+	drop := func(address string) error {
+		logf("%s: the log has the end of its deletion, so what reading again found there is not the object that the state had: it stays out of the state", address)
+		less, err := state.Without(ours(), address)
+		if err == nil {
+			look.write(less)
+		}
+		return err
+	}
 	for _, a := range rebuild {
 		j := known[a]
 		current, exists, err := state.Attribute(ours(), a, j.idKey)
@@ -1241,13 +1339,45 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}
 		from, recorded := origins[a]
 		marked := j.errored && tainted && ownMark(rows[a], recorded, from, digests[a], objects[a])
+		there := slices.Contains(after, a)
+		if there && gone[a] && !j.settled && !j.doubt && !marked && !(j.id != "" && current == j.id) {
+			// Nothing was created there, or under another ID.
+			if err := drop(a); err != nil {
+				return rep, err
+			}
+			taken, there, exists = append(taken, a), false, false
+		}
+		// Whether the state settles a creation, also one that the journal has
+		// no word of: a person can have put another object there.
+		settled := j.settled || j.id == "" && !j.doubt && !j.errored && actions[a] == "create" && settledByState(rows[a], digests[a], objects[a], from)
+		if settled && there {
+			rule, _ := policy.Rule(typeOf(a))
+			if why, differs := look.checked(a, rule); differs {
+				look.told(a)
+				doubt = append(doubt, a)
+				notes = append(notes, "the state has an object at the address since, and "+why+adviceInState(actions[a]))
+				continue
+			}
+		}
 		switch {
 		case j.settled:
 			// The state has the new object. It counts as a create that began
 			// and ended.
 			found[a] = true
 		case j.doubt && !marked:
-			switch seen, why := look.forDoubt(a, j, slices.Contains(after, a)); seen {
+			seen, why := look.forDoubt(a, j, there)
+			if seen == unsure && there && gone[a] {
+				// It is not the old object, which is gone. Look for the new
+				// one as where the state had none.
+				if err := drop(a); err != nil {
+					return rep, err
+				}
+				there = false
+				delete(look.advised, a)
+				after = slices.DeleteFunc(after, func(b string) bool { return b == a })
+				seen, why = look.forDoubt(a, j, false)
+			}
+			switch seen {
 			case imported:
 				touched = append(touched, a)
 				found[a] = true
@@ -1256,7 +1386,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			case absent:
 				found[a] = false
 			default:
-				if why == "" && actions[a] == "replace" && slices.Contains(after, a) {
+				if why == "" && actions[a] == "replace" && there {
 					// What to look for, and how the state settles it: it can
 					// where the log says what the state had when the attempt
 					// that died began (settledByState).
@@ -1264,8 +1394,12 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 						why = stillOld
 					}
 					advice = advice || from.said
-				} else if why == "" && actions[a] == "create" && from.said && slices.Contains(after, a) {
+				} else if why == "" && actions[a] == "create" && from.said && there {
 					why, advice = stillFound, true
+				}
+				if j.errored {
+					why += adviceFailed
+					look.told(a)
 				}
 				doubt = append(doubt, a)
 				said := "its creation began and no end is recorded"
@@ -1283,10 +1417,19 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 				if why, differs := look.checked(a, rule); differs {
 					look.told(a)
 					doubt = append(doubt, a)
-					notes = append(notes, "its object was created, and the object that has the ID now is another one: "+why+adviceInState)
+					advice := adviceInState(actions[a])
+					if gone[a] {
+						// The entry is of the old object, which went before
+						// the new one was made.
+						if err := drop(a); err != nil {
+							return rep, err
+						}
+						advice = adviceOther
+					}
+					notes = append(notes, "its object was created, and the object that has the ID now is another one: "+why+advice)
 				}
 			}
-		case slices.Contains(after, a):
+		case there:
 			// The replacement was created, and the object it replaces is still
 			// there. One address cannot hold both.
 			doubt = append(doubt, a)
@@ -1415,6 +1558,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			NextActions: []report.Action{{Action: "ask_human", Command: []string{"tfbraid", "recover", "-release", tx.ID}}},
 		}}
 		rep.Findings = append(rep.Findings, entriesKept(keep, another)...)
+		rep.Findings = append(rep.Findings, nameTaken(taken)...)
 		return rep, nil
 	}
 
@@ -1452,6 +1596,7 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		}}
 	}
 	rep.Findings = append(rep.Findings, entriesKept(keep, another)...)
+	rep.Findings = append(rep.Findings, nameTaken(taken)...)
 	if err := opt.finish(ctx, &rep, tx, final); err != nil {
 		return rep, err
 	}
@@ -1471,9 +1616,9 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 func whatToDo(doubt, advised int) string {
 	switch {
 	case advised == 0:
-		return " Look for them, import or delete what you find, and then release the transaction."
+		return " Look for them. Import or delete only what you know that this change made, for example by when it was created, and then release the transaction."
 	case advised < doubt:
-		return " Where a reason says what to do, do that and nothing else. Look for the others, import or delete what you find, and then release the transaction."
+		return " Where a reason says what to do, do that and nothing else. Look for the others, import or delete only what you know that this change made, for example by when it was created, and then release the transaction."
 	}
 	return " Do what the reasons say, and then release the transaction."
 }
@@ -1624,6 +1769,20 @@ func entriesKept(keep, another map[string]string) (out []report.Finding) {
 		out = append(out, otherObject(slices.Sorted(maps.Keys(another))))
 	}
 	return out
+}
+
+// nameTaken is the note for the addresses whose object the change deleted and
+// at which reading again found one all the same.
+func nameTaken(addresses []string) []report.Finding {
+	if len(addresses) == 0 {
+		return nil
+	}
+	return []report.Finding{{
+		Code: "DRIFT_IN_RANGE", Addresses: addresses,
+		Message: "The change deleted the objects of these resources, and the log has the end of it. Reading them again found an object all the same, " +
+			"which is not in the state: one that this change does not know has the name since, or the provider answers so for whatever it is asked. " +
+			"If the change creates the resource again, it will meet that object. Look whose it is before you apply the change again, and do not import or delete it unless it is yours.",
+	}}
 }
 
 // keptEntries is the note for what elsewhere returns.
@@ -1906,6 +2065,8 @@ type lookup struct {
 	// nothing may be committed from it then.
 	set    func(data []byte) error
 	broken error
+	// action returns what the change does at an address.
+	action func(address string) string
 	// advised are the addresses whose reason says what a person does.
 	advised map[string]bool
 }
@@ -1965,12 +2126,9 @@ func (l *lookup) importID(address string, j journalled) (string, error) {
 		if attribute == j.idKey && j.id != "" {
 			return j.id, nil
 		}
-		change, err := l.change(address)
+		change, err := l.creation(address)
 		if err != nil {
 			return "", fmt.Errorf("has no value to take: %w", err)
-		}
-		if !change.Actions.Create() {
-			return "", errors.New("has no value to take: a plan of the change does not create the resource")
 		}
 		return verify.Value(change.After, change.AfterUnknown, change.AfterSensitive, attribute)
 	})
@@ -2042,7 +2200,11 @@ func (l *lookup) forDoubt(address string, j journalled, exists bool) (seen sight
 		if l.untouched == nil || !l.untouched(address) {
 			if why, _ := l.checked(address, rule); why != "" {
 				l.told(address)
-				return doubtful("the state has an object at the address, and %s%s", why, adviceInState)
+				action := ""
+				if l.action != nil {
+					action = l.action(address)
+				}
+				return doubtful("the state has an object at the address, and %s%s", why, adviceInState(action))
 			}
 		}
 		return held, ""
@@ -2170,11 +2332,25 @@ const (
 		"Give the resource of the change another name, and release the transaction"
 	adviceCompare = ". It can be what this change made or somebody else's: compare it with the change first. " +
 		"Import it only if it is the right one, and delete it only if this change made it"
-	adviceElsewhere = ". It is managed there: do not import or delete it"
-	adviceInState   = ". It can be the object that was to be replaced, the new one, or somebody else's: look which, and delete it only if it is yours. " +
-		"If it is somebody else's, take its entry out of the state, which changes no real object (terraform state rm), " +
-		"give the resource of the change another name, and release the transaction"
+	adviceElsewhere = ". It is managed there: do not import or delete it. " +
+		"Give the resource of the change another name, or take it out of the change, and release the transaction"
+	// A creation that failed. That its name is taken is an ordinary reason.
+	adviceFailed = ". The name can be taken, which is an ordinary reason for that: do not import or delete an object that has it, " +
+		"unless you know that this change made it, for example by when it was created. If it is somebody else's, " +
+		"give the resource of the change another name, or take it out of the change. Then release the transaction"
+	otherInState = "If it is somebody else's, take the entry of exactly this address out of the state (terraform state rm), which changes no real object, " +
+		"give the resource of the change another name, and release the transaction. Delete no object"
 )
+
+// adviceInState says what a person does about an object that the state has at
+// an address, where it is not known which one it is. action is what the change
+// does there.
+func adviceInState(action string) string {
+	if action == "create" {
+		return ". Look whose it is. If this change made it, leave the object and its entry as they are, and release the transaction. " + otherInState
+	}
+	return ". Look which one it is. If it is the old object, or the right new one, leave the object and its entry as they are, and release the transaction. " + otherInState
+}
 
 // named checks that the object which a plan finds in the state at an address
 // is the one that the configuration names: every part of the natural key has

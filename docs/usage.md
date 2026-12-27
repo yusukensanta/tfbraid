@@ -1771,19 +1771,32 @@ depends on the reason:
 - *It differs from the plan*, such as in the engine of a database cluster. It is
   probably not yours: do not import or delete it. Give the resource of the pull
   request another name.
+- *Its creation was reported as failed.* Its name can be taken, which is an
+  ordinary reason for that. Do not import or delete the object that has the name,
+  unless you know that this change made it, for example by when it was created.
 - *It could not be compared*, because the plan does not know the value. Compare
   it yourself. Import it only if it is the right one, and delete it only if this
   change made it.
 - *It is in the state already, at another address.* It is managed there: do not
-  import or delete it.
-- *The state has an object at the address of a replacement, and it is not the
-  planned one or could not be compared.* It can be the old object, the new one,
-  or somebody else's, that has the name now. If it is somebody else's, take its
-  entry out of the state with `terraform state rm`, which changes no real object:
-  with the entry, a later apply would replace that object.
-- *Anything else.* Look for the object, and import or delete what you find.
+  import or delete it. Give the resource of the pull request another name, or take
+  it out.
+- *The state has an object at the address, and it is not the planned one or could
+  not be compared.* If it is the old object of a replacement, or the right new
+  one, leave the object and its entry as they are. If it is somebody else's that
+  has the name now, take the entry of exactly this address out of the state with
+  `terraform state rm`, which changes no real object: with the entry, a later
+  apply would replace that object. Delete neither.
+- *Anything else.* Look for the object. Import or delete only what you know that
+  this change made.
 
 Then release the transaction with `tfbraid recover -release <tx>`.
+
+**Something has the name of an object that the change deleted.** Recover takes an
+object out of the state if the log has the end of its deletion. If it finds one
+there all the same, the report has a note, `DRIFT_IN_RANGE`: somebody made an
+object of that name since, or the provider answers for whatever it is asked, as
+`random` does. Look whose it is before you apply the pull request again: the
+creation meets that object.
 
 What that means after an ordinary crash in the middle of an apply with many
 creations: recover recovers what it can, and then lists as `IN_DOUBT` every
@@ -1793,7 +1806,8 @@ but tfbraid cannot know which. For each one, look in the cloud whether the
 object is there, by its name or its tags:
 
 - It is not there: nothing to do.
-- It is there: import it into the state (`terraform import` in the root
+- It is there, and this change made it, as you see for example by when it was
+  created: import it into the state (`terraform import` in the root
   module, with the configuration of the pull request checked out; the
   transaction still holds the address, so nobody else writes it), or delete
   it.
@@ -1817,8 +1831,8 @@ is listed, and the report says so; recover writes nothing at its address
 meanwhile. Look in the cloud for the old object and for a new one:
 
 - Only the old one is there: nothing was replaced. Leave the state as it is.
-- A new one is there, and the old one is gone: put the new one into the state
-  in the place of the old one. With the configuration of the pull request
+- A new one is there, which this change made, and the old one is gone: put the
+  new one into the state in the place of the old one. With the configuration of the pull request
   checked out, `terraform state rm <address>` and then `terraform import
   <address> <id>`.
 - Both are there, as they can be with `create_before_destroy`: delete the new
