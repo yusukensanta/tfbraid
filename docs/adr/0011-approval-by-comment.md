@@ -5,8 +5,8 @@ Status: accepted
 Built: the approval by a comment in `command: approval`, and the line to copy in
 `command: comment`, both tested with a stand-in for `gh`; the example in
 docs/usage.md; and the workflow of a trial
-([e2e/approval-comment/](../../e2e/approval-comment/README.md)). **Nothing of it ran on
-GitHub yet**: "What only the trial can show" is open.
+([e2e/approval-comment/](../../e2e/approval-comment/README.md)), which ran on GitHub.
+Under "What the trial showed" is what is known from it, and what is not.
 
 This is the second way that [ADR 0009](0009-approval-on-github.md) names under
 "Consequences", for issue 151. What 0009 decided stays: where an environment can
@@ -128,8 +128,8 @@ in 0009. Whoever is not on the list costs one question to the API.
    that started last, read as data as `command: comment` does, is of a plan, `ok`
    or `blocked`, and names the commit and the digest of the comment. An artifact that
    is gone, after seven days in the example, refuses: plan again. So does one from
-   before the last start of its run: a run that is started again keeps what the attempt
-   before left, and its last attempt then ended without a plan.
+   before the last start of its run, should GitHub still list it: the last attempt then
+   ended without a plan.
 6. **The pull request,** last, since its head can move: open, of this repository,
    for the branch that `base` names, its last commit is the one of the comment, and
    the approver did not open it.
@@ -275,7 +275,7 @@ and ignored is not known, and a check that passes there would promise too much.
 
 | Who | Can | Cannot |
 |---|---|---|
-| Anyone who can comment | write the exact form, which starts the first job and ends there | get into the environment, have their text run, or have a script print it. GitHub's own log of a job may show the `if` with its values, and so the text ("What only the trial can show") |
+| Anyone who can comment | write the exact form, which starts the first job and ends there | get into the environment, have their text run, or have a script print it. GitHub's own log of the first job shows the `if` with its values, and so the text of a comment that passes it |
 | Anyone with a fork | the same on their own pull request, and have an approver comment there | get it applied: step 4 finds no run of this repository, step 6 refuses the fork |
 | Someone who can push a branch | what 0009 says; edit the comment with the plan; delete or edit the comment of an approver, which refuses it | make an approval out of a comment: an edit starts nothing, and the text that counts is that of the event |
 | An approver | approve what others pushed, and more by the ways above | approve a plan that they started or a pull request that they opened, without `self-approval` |
@@ -362,30 +362,53 @@ workflow.
 | L | a workflow on a branch names the environment | GitHub does not start the job | a push, no person; a branch of its own |
 
 For the owner that is one visit: four comments, one edit, and one click. Without H and I
-docs/usage.md goes on saying "as far as is known" and "expected".
+docs/usage.md goes on saying "as far as is known".
 
-`TestCommentTrialPinsThisCheck` keeps the pin of the trial at the check as it is, and makes
-work for whoever changes those scripts. It goes when the trial has ended.
+## What the trial showed
 
-### What only the trial can show
+On 27 December 2026, in pull request 190, with one account that pushed, opened the pull
+request, and commented in the browser. The check was that of commit 2796fa4, all else
+v0.4.1. Read from the logs, the annotations, and the API.
 
-- Whether `performed_via_github_app` is in the event and in the answer of the API for a
-  comment of a person, and what it has in H and I. The check refuses if the field is
-  missing, so an answer without it would refuse everyone.
-- Whether GitHub's own log of a job shows the `if` as it was evaluated, with the text of
-  the comment in it. This was said from memory and not shown. It would be a line of
-  GitHub and not of a step, about a text that whoever sees the log can mostly read
-  anyway. Case B looks.
-- That a run whose jobs are all skipped uses no runner, and what the page shows.
-- How soon a finished run and its artifact are in the lists of the API, and what
-  `pull_requests` has while the pull request is open.
-- That `gh api` follows the link to the artifact with the token of a job.
-- That GitHub leaves the body as it was typed, and which line ends it has.
-- Whether anything but an edit changes `updated_at`, such as a reaction. It would refuse.
-- Whose notification a refusal is.
-- Nothing about a private repository with Pro or Team, where this is to be used: the
-  trial is in a public one. What differs there by the documentation is who can
-  comment. The rules of the environment are to be the same.
+| Case | Run | What happened |
+|---|---|---|
+| A | 52139063161, first attempt | the commit and the digest of the comment were applied, `COMMITTED` as 01MAW5Z12V7FME36GAW2MVJ63W |
+| B | 52138978893 | every job skipped, on no runner; the archive of its log is empty |
+| C | not done as written | nobody wrote a line with a changed digit. In its place 52139227818: the plan had been started again and had another digest, and the line that A had used was written once more. Refused in the first job: not the digest of the last plan |
+| D | 52139031051 | refused in the first job: not the last commit |
+| E | none | comment 8125222467 was edited into the exact line, and no run started |
+| G | 52139063161, second attempt | refused in the first job: started again |
+
+- **One deployment** is recorded for the environment, that of A. No refusal made one.
+- **Without `self-approval`** the check refused in D and in the run in the place of C,
+  because the approver had started a plan of the commit. In A it refused for another
+  reason: the plan had been started again seconds before, and had not ended.
+- **`performed_via_github_app`** is there and null for what a person wrote in the browser,
+  in the event and in the API. The API names the app for a comment of `github-actions[bot]`.
+- **GitHub's log shows the text.** The `system.txt` of the first job has the `if` as it was
+  evaluated, with the whole comment. So the text of a stranger does reach a log, in a line
+  of GitHub and not of a step, if it passes the `if`. A comment that does not leaves no
+  log. How GitHub writes a comment with a line break there was not tried.
+- The body came as it was typed, without a line end. The API had the runs with the pull
+  request, and the artifact was fetched with the token of the job. A plan that had ended 21
+  seconds before was found, with its report.
+- **"Re-run all jobs" takes the artifacts of the attempt before out of the list:** of the plan
+  as of A. So the report of an apply is not to be had there after its run was started again.
+  Whether "Re-run failed jobs" leaves them was not tried, and the check on their age stays.
+
+**Not shown:**
+
+- The rule of the environment. The API did not let this session read it, and nothing here
+  depended on it: a missing rule would have looked the same. That such a rule stops another
+  branch was seen with `approval-trial` (run 52117335047), which is L for another
+  environment.
+- F, H, I, J, and K: an edit or a deletion before the check, a comment of an app or of a
+  token for a person, somebody who is not on the list, and a fork. For all but I the
+  refusal was tested with a stand-in only.
+- An approval by somebody else than who pushed, so without `self-approval`.
+- The line to copy: the comment of the plan was made by v0.4.1, which does not have it.
+- Whether anything but an edit changes `updated_at`, and who is notified of a refusal.
+- A private repository with Pro or Team, where this is to be used, and a cloud role.
 
 ## Sources
 

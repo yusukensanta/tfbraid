@@ -1,8 +1,8 @@
 # The trial of an approval by a comment
 
 [ADR 0011](../../docs/adr/0011-approval-by-comment.md) has the design: a comment by
-somebody on a list approves exactly the commit and the plan that it names. **This trial
-has not run yet.**
+somebody on a list approves exactly the commit and the plan that it names. This trial
+ran on 27 December 2026 ([how it ended](#how-it-ended)).
 
 | File | What it is |
 |---|---|
@@ -29,7 +29,7 @@ plans: `tfbraid apply`, the commit, and the digest.
 
 | | What the owner does on the pull request | Expected |
 |---|---|---|
-| B | comments with a few words | a run, every job skipped. Whoever reads the results looks whether the log of the run has the words (its archive, and that of A) |
+| B | comments with a few words | a run, every job skipped |
 | E | edits that comment into the line of the last commit | no run |
 | D | comments with the line of the first commit | `approval` fails: not the last commit |
 | C | comments with the line of the last commit, one digit of the digest changed | `approval` fails: not the digest of the last plan |
@@ -48,6 +48,34 @@ with a stand-in for GitHub.
 Only on the owner's word, because a tool would comment as the owner: the line from an app
 that acts for them (expected: refused), and from `gh` with a token of theirs (expected:
 applied, which is the limit that docs/usage.md names).
+
+## How it ended
+
+Pull request 190. A, B, D, E, and G ended as the table says, but for one thing in A.
+
+| Case | Run |
+|---|---|
+| A | [52139063161](https://github.com/yusukensanta/tfbraid/actions/runs/52139063161/attempts/1), first attempt: `COMMITTED` |
+| B | [52138978893](https://github.com/yusukensanta/tfbraid/actions/runs/52138978893) |
+| D | [52139031051](https://github.com/yusukensanta/tfbraid/actions/runs/52139031051) |
+| E | no run |
+| G | [52139063161](https://github.com/yusukensanta/tfbraid/actions/runs/52139063161/attempts/2), second attempt |
+
+- **C was not done as written.** Nobody wrote a line with a changed digit. In its place the
+  plan was started again, which gave it another digest, since each plan of this trial makes a
+  coordinator with a key of its own. The line of A, written once more, was then refused as not
+  that of the last plan:
+  [52139227818](https://github.com/yusukensanta/tfbraid/actions/runs/52139227818).
+- In A, the check without `self-approval` was refused because that plan was running again, and
+  not because the approver had started it. That refusal is in D and in 52139227818.
+- The rule of the environment was not verified: the API did not let the session that read the
+  results see it.
+
+What follows from it, and what was not shown, is in the
+[ADR](../../docs/adr/0011-approval-by-comment.md#what-the-trial-showed).
+
+The workflow stays for a later trial, on the commit that it pins: 2796fa4 has the check that
+was tried. It does not follow later changes of `action/`, so move the pin before another trial.
 
 ## Reading a run
 
