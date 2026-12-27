@@ -80,6 +80,12 @@ func (s awsSchema) kindOf(typ, path string) (string, error) {
 	kinds := s.Resources[typ]
 	var at []string
 	for _, step := range strings.Split(path, ".") {
+		if step == every {
+			if k := kinds[strings.Join(at, ".")]; k != "block list" && k != "block set" && !strings.HasPrefix(k, "list of object") && !strings.HasPrefix(k, "set of object") {
+				return "", fmt.Errorf("%q takes each element of what is %s and not a list of blocks", path, orMissing(k))
+			}
+			continue
+		}
 		if !isNumber(step) {
 			at = append(at, step)
 			continue
@@ -170,9 +176,17 @@ func TestBuiltinMatchesAWSSchema(t *testing.T) {
 				check(field, touch.Attributes[0], parentKinds)
 				continue
 			}
-			// Several values name one thing together, so each is one value.
+			// Several values name one thing together, so each is one value,
+			// but for one list, whose elements each name one with the others.
+			lists := 0
 			for _, path := range touch.Attributes {
-				check(field, path, scalarKinds)
+				check(field, path, slices.Concat(scalarKinds, parentKinds))
+				if kind, _ := schema.kindOf(typ, path); !slices.Contains(scalarKinds, kind) {
+					lists++
+				}
+			}
+			if lists > 1 {
+				t.Errorf("%s: %s: %d lists; every write would take the whole state", typ, field, lists)
 			}
 		}
 		for _, path := range rule.NaturalKey {
@@ -420,12 +434,16 @@ func TestBuiltinAWSDomains(t *testing.T) {
 		"aws_iam_role_policy_attachment":            {"aws_iam_role_policy_attachment: role policy_arn"},
 		"aws_iam_user_policy_attachment":            {"aws_iam_user_policy_attachment: user policy_arn"},
 		"aws_iam_group_policy_attachment":           {"aws_iam_group_policy_attachment: group policy_arn"},
+		"aws_iam_user_group_membership":             {"aws_iam_user_group_membership: user groups"},
 		"aws_route_table_association":               {"aws_route_table_association: subnet_id", "aws_route_table_association: gateway_id"},
 		"aws_network_acl_association":               {"aws_network_acl_association: subnet_id"},
 		"aws_lb_target_group_attachment":            {"aws_lb_target_group_attachment: target_group_arn target_id"},
 		"aws_alb_target_group_attachment":           {"aws_lb_target_group_attachment: target_group_arn target_id"},
 		"aws_lb_listener_certificate":               {"aws_lb_listener_certificate: listener_arn certificate_arn"},
 		"aws_alb_listener_certificate":              {"aws_lb_listener_certificate: listener_arn certificate_arn"},
+		"aws_internet_gateway_attachment":           {"aws_internet_gateway_attachment: vpc_id"},
+		"aws_vpn_gateway_attachment":                {"aws_vpn_gateway_attachment: vpc_id"},
+		"aws_egress_only_internet_gateway":          {"aws_egress_only_internet_gateway: vpc_id"},
 		"aws_vpn_gateway_route_propagation":         {"aws_vpn_gateway_route_propagation: route_table_id vpn_gateway_id"},
 		"aws_vpc_endpoint_route_table_association":  {"aws_vpc_endpoint_route_table_association: route_table_id vpc_endpoint_id"},
 		"aws_kms_grant":                             {"aws_kms_grant: key_id name"},
@@ -611,7 +629,7 @@ func TestBuiltinAWSInvariants(t *testing.T) {
 		// collide with a create of the same name under the other, which it
 		// does only if both rules have one natural key.
 		other, listed := policy.Rule(rule.SameAs)
-		if !listed || !slices.Equal(rule.NaturalKey, other.NaturalKey) {
+		if !listed || !slices.Equal(rule.NaturalKey, other.NaturalKey) || !slices.Equal(rule.DefaultParts, other.DefaultParts) {
 			t.Errorf("%s is the same as %s, with the natural key %v against %v: one name would get two keys",
 				typ, rule.SameAs, rule.NaturalKey, other.NaturalKey)
 		}
@@ -889,6 +907,8 @@ var importIDReadByAPerson = map[string]struct{ says, id string }{
 	"aws_iam_group_policy":         {"using the `group_name:group_policy_name`", "{group}:{name}"},
 	"aws_db_snapshot":              {"using the snapshot identifier", "{db_snapshot_identifier}"},
 	"aws_db_cluster_snapshot":      {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
+	"aws_docdb_cluster_snapshot":   {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
+	"aws_neptune_cluster_snapshot": {"using the cluster snapshot identifier", "{db_cluster_snapshot_identifier}"},
 	"aws_iam_user_login_profile":   {"via the IAM User name", "{user}"},
 	"aws_neptune_cluster":          {"using the cluster identifier", "{cluster_identifier}"},
 	"aws_neptune_cluster_instance": {"using the instance identifier", "{identifier}"},
@@ -1192,7 +1212,12 @@ func TestBuiltinAWSOtherNames(t *testing.T) {
 			out = append(out, string(claim.Mode)+" "+string(claim.Key))
 		}
 		slices.Sort(out)
-		return out
+		// The same keys under the type's own name, for claims from before the
+		// rule had same_as, are left out: each has one under the usual type.
+		return slices.DeleteFunc(out, func(key string) bool {
+			kind, _ := policy.Kind(c.Type)
+			return kind != c.Type && slices.Contains(out, strings.Replace(key, "/"+c.Type+"/", "/"+kind+"/", 1)) && strings.Contains(key, "/"+c.Type+"/")
+		})
 	}
 	conflict := func(t *testing.T, a, b Change) bool {
 		t.Helper()

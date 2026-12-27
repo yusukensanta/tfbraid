@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yusukensanta/tfbraid/internal/footprint"
+	"github.com/yusukensanta/tfbraid/internal/verify/testdata/reader041"
 )
 
 func mustParse(t *testing.T, text string) *Policy {
@@ -220,6 +221,29 @@ func TestParseRefuses(t *testing.T) {
 			[]string{"line 6", "touches, entry 2: mode", `unknown mode "rw"`},
 		},
 
+		{"each block of nothing", touch("{ attribute: \"*.vpc_id\", as: aws_vpc, mode: c }"), []string{"line 5", "attribute", "not an attribute path"}},
+		{"each block and no attribute", touch("{ attribute: \"vpc.*\", as: aws_vpc, mode: c }"), []string{"attribute", "not an attribute path"}},
+		{"each block of each block", touch("{ attribute: \"a.*.b.*.c\", as: aws_vpc, mode: c }"), []string{"attribute", `"a.*.b.*.c"`, "stands once"}},
+		{"a star in a name", touch("{ attribute: \"vpc*.vpc_id\", as: aws_vpc, mode: c }"), []string{"not an attribute path"}},
+		{"each block among several attributes", touch("{ attributes: [zone_id, vpc.*.vpc_id], as: aws_vpc, mode: c }"), []string{"attributes", "not an attribute path"}},
+		{"each block in a natural key", rule("    natural_key: [vpc.*.vpc_id]\n"), []string{"natural_key", "not an attribute path"}},
+		{"each block in one_way", rule("    one_way: [vpc.*.vpc_id]\n"), []string{"one_way", "not an attribute path"}},
+		{"each block in an import ID", rule("    import_id: \"{vpc.*.vpc_id}\"\n"), []string{"import_id", "not an attribute path"}},
+		{"lower_case as a word", rule("    lower_case: yes\n"), []string{"line 4", "rule 1 (aws_x): lower_case: must be true or false"}},
+		{"lower_case beside same_as", rule("    same_as: aws_y\n    lower_case: true\n"), []string{"line 5", "lower_case", "beside same_as"}},
+		{"dns_name is a list", rule("    natural_key: [zone, name]\n    dns_name: [name]\n"), []string{"line 5", "dns_name: must be a string"}},
+		{"dns_name that no entry has", rule("    natural_key: [zone, name]\n    dns_name: title\n"), []string{"line 5", "dns_name", `"title" must be one of several`}},
+		{"dns_name by itself in the natural key", rule("    natural_key: [name]\n    dns_name: name\n"), []string{"line 5", "dns_name", "beside its zone"}},
+		{"dns_name by itself in an entry", rule("    touches:\n      - { attribute: name, as: aws_y, mode: w }\n      - { attributes: [zone, name], as: aws_z, mode: w }\n    dns_name: name\n"), []string{"line 7", "dns_name", "by itself"}},
+		{"default_parts is a string", rule("    natural_key: [net, name]\n    default_parts: net\n"), []string{"line 5", "default_parts: must be a list"}},
+		{"default_parts is empty", rule("    natural_key: [net, name]\n    default_parts: []\n"), []string{"default_parts", "at least one attribute"}},
+		{"default_parts that the key does not have", rule("    natural_key: [net, name]\n    default_parts: [zone]\n"), []string{"line 5", "default_parts", `"zone" is not in natural_key`}},
+		{"default_parts without a natural key", rule("    default_parts: [net]\n"), []string{"default_parts", `"net" is not in natural_key`}},
+		{"default_parts that is all of the key", rule("    natural_key: [net, name]\n    default_parts: [name, net]\n"), []string{"default_parts", "every attribute"}},
+		{"unset with another word", touch("{ attribute: vpc_id, as: aws_vpc, mode: c, unset: default }"), []string{"line 5", "touches, entry 1: unset", `unknown word "default"`, "write none"}},
+		{"unset is a boolean", touch("{ attribute: vpc_id, as: aws_vpc, mode: c, unset: false }"), []string{"touches, entry 1: unset: must be a string"}},
+		{"unset beside several attributes", touch("{ attributes: [vpc_id, name], as: aws_vpc, mode: c, unset: none }"), []string{"touches, entry 1: unset", "beside several attributes"}},
+
 		{"natural key is a string", rule("    natural_key: name\n"), []string{"line 4", "rule 1 (aws_x): natural_key: must be a list"}},
 		{"natural key holds a number", rule("    natural_key: [1]\n"), []string{"natural_key: must be a string"}},
 		{"natural key holds a list", rule("    natural_key: [[name]]\n"), []string{"natural_key: must be a string"}},
@@ -279,6 +303,32 @@ func TestParseRefuses(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What the format got after v0.4.1 leaves the version at 1. So a file that has it
+// must be refused by a tfbraid that does not know it, with the line, and never be
+// read as if it was not there. reader041 is the reader of v0.4.1.
+func TestReaderOfV041RefusesWhatCameLater(t *testing.T) {
+	head := "version: 1\nrules:\n  - type: aws_x\n"
+	for name, tt := range map[string]struct{ text, want string }{
+		"unset":               {head + "    touches:\n      - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }\n", `line 5: rule 1 (aws_x): touches, entry 1: unknown field "unset"`},
+		"lower_case":          {head + "    lower_case: true\n", `line 4: rule 1 (aws_x): unknown field "lower_case"`},
+		"dns_name":            {head + "    natural_key: [zone, name]\n    dns_name: name\n", `line 5: rule 1 (aws_x): unknown field "dns_name"`},
+		"default_parts":       {head + "    natural_key: [net, name]\n    default_parts: [net]\n", `line 5: rule 1 (aws_x): unknown field "default_parts"`},
+		"the ARN of a bucket": {head + "    arn_name: \"arn:*:s3:::{name}\"\n", `line 4: rule 1 (aws_x): arn_name: "arn:*:s3:::{name}" does not say where an ARN has the name`},
+		"each block":          {head + "    touches:\n      - { attribute: vpc.*.vpc_id, as: aws_vpc, mode: c }\n", `line 5: rule 1 (aws_x): touches, entry 1: attribute: "vpc.*.vpc_id" is not an attribute path`},
+	} {
+		if _, err := Parse([]byte(tt.text)); err != nil {
+			t.Errorf("%s: this version refuses it: %v", name, err)
+		}
+		if _, err := reader041.Parse([]byte(tt.text)); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: v0.4.1 says %v, want %q", name, err, tt.want)
+		}
+	}
+	// It reads what it knows, so the refusals above are not for another reason.
+	if _, err := reader041.Parse([]byte(head + "    touches:\n      - { attribute: vpc_id, as: aws_vpc, mode: c }\n")); err != nil {
+		t.Error(err)
 	}
 }
 

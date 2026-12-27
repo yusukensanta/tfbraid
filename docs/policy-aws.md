@@ -33,7 +33,7 @@ that. A type that is in no table claims the object and nothing else.
 
 | Column | Meaning |
 |---|---|
-| Also claims | `` `aws_x` c by `attr` ``: the object of type `aws_x` whose ID or ARN the attribute `attr` holds, in mode `c`. Two changes that claim one object in mode `c` run together. A claim in mode `w` runs together with no other claim on that object. An attribute that holds a list claims every element. `` same as `aws_x` ``: the objects of the type are objects of `aws_x`, so the claim on the object itself and the natural key are made under `aws_x`, and meet whatever claims an `aws_x` |
+| Also claims | `` `aws_x` c by `attr` ``: the object of type `aws_x` whose ID or ARN the attribute `attr` holds, in mode `c`. Two changes that claim one object in mode `c` run together. A claim in mode `w` runs together with no other claim on that object. An attribute that holds a list claims every element, and `vpc.*.vpc_id` is the `vpc_id` of every `vpc` block. `` same as `aws_x` ``: the objects of the type are objects of `aws_x`, so the claim on the object itself and the natural key are made under `aws_x`, too, and meet whatever claims an `aws_x` |
 | Natural key | The attributes that name the object at AWS. Two transactions that both create an object with the same values wait for each other. A value that is unknown in the plan, such as a name that the provider generates, collides with nothing |
 | Undo | `stores data`: a create is lossy to undo, a delete and a replace are irreversible. `one-way`: an update that changes the attribute is irreversible. `delete: irreversible`: the class of that action. Empty: the classes of DESIGN.md 13.8 for the action alone |
 
@@ -63,10 +63,14 @@ keeps the default. So:
 - The attribute of a parent is one that the configuration must set, or that is
   empty when it does not. An attribute that the provider fills in when it is
   left out gets no entry, because its value is unknown in a plan although
-  nobody creates the parent. The exceptions are `vpc_id` of the two gateways,
-  `subnet_ids` of a network ACL, and `cluster` of an ECS service, where a call
-  changes the parent and nothing else would say so. The creation of such a
-  resource takes the whole state when the attribute is left out.
+  nobody creates the parent. There are two exceptions:
+  - Where an argument that is left out makes no association and stands for no
+    default, the entry says so (`unset: none`), and the creation claims nothing
+    for it. [Arguments that are left out](#arguments-that-are-left-out) has the
+    list, with the reasons.
+  - `cluster` of an ECS service stands for the cluster `default` when it is left
+    out. A call changes the parent and nothing else would say so, so the creation
+    of a service without it takes the whole state.
 - Some types are another name for a kind of object: `aws_alb` for `aws_lb`.
   Their rule says `same as`, and both names then give one claim for one
   object. A create of such a type makes a new object, like any create.
@@ -87,6 +91,27 @@ keeps the default. So:
     know. The adoption therefore takes the whole state for itself, and runs
     beside no other change. Later changes claim the object like any other.
 
+## Arguments that are left out
+
+For these the rule says `unset: none` ([DESIGN.md
+13.4](DESIGN.md#134-shared-resource-classification)): a new object whose
+configuration leaves the argument out makes no association, and takes no default
+in its place. The plan shows the value as not known, because the provider reads it
+back. Read from the calls that the provider makes (`e2e/predicted`) and from the
+reference of the API.
+
+| Type | Argument | Left out |
+|---|---|---|
+| `aws_network_acl` | `subnet_ids` | `CreateNetworkAcl` has no parameter for subnets. The provider calls `ReplaceNetworkAclAssociation` for the subnets of the configuration only, and the subnets of the VPC keep the ACL that they have |
+| `aws_internet_gateway` | `vpc_id` | `CreateInternetGateway` has no parameter for a VPC, and `AttachInternetGateway` is not called |
+| `aws_vpn_gateway` | `vpc_id` | the same with `CreateVpnGateway` and `AttachVpnGateway` |
+| `aws_vpc_endpoint` | `route_table_ids` | `CreateVpcEndpoint` is sent without `RouteTableId`, and no table gets a route |
+| `aws_elasticache_cluster` | `replication_group_id` | `CreateCacheCluster`: "otherwise, the cluster is a standalone primary that is not part of any replication group"; read only, since the emulator has no such clusters |
+
+Not among them, because something that exists takes the place of what is left out:
+`vpc_id` of a security group (the default VPC) and `cluster` of an ECS service
+(the cluster `default`).
+
 ## IAM
 
 Roles, users, groups, and policies have names that are unique in the account.
@@ -106,7 +131,9 @@ Attachments and inline policies run together on one role, user, or group, and
 a change of the role itself waits for them. `role`, `user`, and `group` hold
 names, and the name is the `id` of the parent. Attaching a policy twice
 succeeds at AWS, so the pair of role and policy is a domain. A policy cannot be
-deleted while it is attached, so an attachment claims it in mode `c`.
+deleted while it is attached, so an attachment claims it in mode `c`. Adding a
+user to a group twice succeeds as well, so the user with each of the groups is a
+domain.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
@@ -124,7 +151,7 @@ deleted while it is attached, so an attachment claims it in mode `c`.
 | `aws_iam_group_policy_attachments_exclusive` | `aws_iam_group` w by `group_name`; `aws_iam_policy` c by `policy_arns` |  |  |
 | `aws_iam_policy_attachment` | `aws_iam_policy` w by `policy_arn`; `aws_iam_role` c by `roles`; `aws_iam_user` c by `users`; `aws_iam_group` c by `groups` |  |  |
 | `aws_iam_group_membership` | `aws_iam_group` w by `group`; `aws_iam_user` c by `users` |  |  |
-| `aws_iam_user_group_membership` | `aws_iam_user` c by `user`; `aws_iam_group` c by `groups` |  |  |
+| `aws_iam_user_group_membership` | `aws_iam_user` c by `user`; `aws_iam_group` c by `groups`; `aws_iam_user_group_membership` w by `user`, `groups` |  |  |
 | `aws_iam_access_key` | `aws_iam_user` c by `user` |  |  |
 | `aws_iam_user_login_profile` | `aws_iam_user` c by `user` | `user` |  |
 | `aws_iam_user_ssh_key` | `aws_iam_user` c by `username` |  |  |
@@ -164,15 +191,20 @@ What a VPC contains runs together; a change of the VPC waits. A security group
 does not claim its VPC: see [Security groups](#security-groups).
 
 - `AttachInternetGateway` and `AttachVpnGateway` are calls to the VPC as well,
-  so the gateways claim it. The provider fills in `vpc_id` when it is left out,
-  and the creation of a gateway without it takes the whole state.
+  so the gateways claim it.
+- A VPC has one internet gateway, one virtual private gateway, and one egress-only
+  internet gateway at a time ([Amazon VPC
+  quotas](https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html),
+  [Site-to-Site VPN
+  quotas](https://docs.aws.amazon.com/vpn/latest/s2svpn/vpn-limits.html), seen in the
+  result of a search in December 2026). The entries under the names of the
+  attachments, and of the egress-only gateway itself, are these places: two
+  gateways of one kind for one VPC wait for each other.
+- A gateway endpoint adds a route to each of its route tables, so it claims them.
 - `subnet_ids` of a network ACL sets the one network ACL of each subnet:
   `ReplaceNetworkAclAssociation` "changes which network ACL a subnet is
   associated with", and the last call wins without an error. So the ACL claims
-  that place of each subnet, as `aws_network_acl_association` does. The
-  creation of an ACL without a subnet takes the whole state: the provider fills
-  `subnet_ids` in, also where the configuration has an empty list, and the plan
-  shows it as unknown.
+  that place of each subnet, as `aws_network_acl_association` does.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
@@ -180,16 +212,16 @@ does not claim its VPC: see [Security groups](#security-groups).
 | `aws_subnet` | `aws_vpc` c by `vpc_id` |  |  |
 | `aws_route_table` | `aws_vpc` c by `vpc_id` |  |  |
 | `aws_network_acl` | `aws_vpc` c by `vpc_id`; `aws_subnet` c by `subnet_ids`; `aws_network_acl_association` w by `subnet_ids` |  |  |
-| `aws_egress_only_internet_gateway` | `aws_vpc` c by `vpc_id` |  |  |
-| `aws_vpc_endpoint` | `aws_vpc` c by `vpc_id` |  |  |
+| `aws_egress_only_internet_gateway` | `aws_vpc` c by `vpc_id`; `aws_egress_only_internet_gateway` w by `vpc_id` |  |  |
+| `aws_vpc_endpoint` | `aws_vpc` c by `vpc_id`; `aws_route_table` c by `route_table_ids` |  |  |
 | `aws_vpc_endpoint_policy` | `aws_vpc_endpoint` w by `vpc_endpoint_id` |  |  |
 | `aws_vpc_ipv4_cidr_block_association` | `aws_vpc` c by `vpc_id` |  |  |
 | `aws_vpc_ipv6_cidr_block_association` | `aws_vpc` c by `vpc_id` |  |  |
-| `aws_internet_gateway` | `aws_vpc` c by `vpc_id` |  |  |
-| `aws_vpn_gateway` | `aws_vpc` c by `vpc_id` |  |  |
+| `aws_internet_gateway` | `aws_vpc` c by `vpc_id`; `aws_internet_gateway_attachment` w by `vpc_id` |  |  |
+| `aws_vpn_gateway` | `aws_vpc` c by `vpc_id`; `aws_vpn_gateway_attachment` w by `vpc_id` |  |  |
 | `aws_vpc_peering_connection` | `aws_vpc` c by `vpc_id`; `aws_vpc` c by `peer_vpc_id` |  |  |
-| `aws_internet_gateway_attachment` | `aws_internet_gateway` w by `internet_gateway_id`; `aws_vpc` c by `vpc_id` |  |  |
-| `aws_vpn_gateway_attachment` | `aws_vpn_gateway` w by `vpn_gateway_id`; `aws_vpc` c by `vpc_id` |  |  |
+| `aws_internet_gateway_attachment` | `aws_internet_gateway` w by `internet_gateway_id`; `aws_vpc` c by `vpc_id`; `aws_internet_gateway_attachment` w by `vpc_id` |  |  |
+| `aws_vpn_gateway_attachment` | `aws_vpn_gateway` w by `vpn_gateway_id`; `aws_vpc` c by `vpc_id`; `aws_vpn_gateway_attachment` w by `vpc_id` |  |  |
 | `aws_vpc_dhcp_options_association` | `aws_vpc` w by `vpc_id` |  |  |
 | `aws_main_route_table_association` | `aws_vpc` w by `vpc_id`; `aws_route_table` c by `route_table_id` |  |  |
 | `aws_default_vpc` | `aws_vpc` w by `id` |  |  |
@@ -235,7 +267,10 @@ error. The entry under the name `aws_network_acl_association` is that place.
 Two transactions that add rules to one group run together. A change of the
 group waits for them, and so does a resource that lists all rules of the group.
 The group claims the object only, as DESIGN.md 13.4 has it: `vpc_id` is filled
-in by the provider when the configuration leaves it out.
+in by the provider when the configuration leaves it out. It is then the default
+VPC, which the rule says with `default_parts`. So a new group without `vpc_id`
+waits for every other change of a group with its name, in whichever VPC, because
+that VPC can be the default one.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
@@ -285,14 +320,16 @@ listener and certificate are a domain.
 ## DNS
 
 Record sets of one zone run together. Zone, name, and type are a domain,
-because a create with `allow_overwrite` replaces what is there. A VPC is
+because a create with `allow_overwrite` replaces what is there. A record can be
+written as `www` and as `www.example.com`, and the two meet (`dns_name`,
+[DESIGN.md 13.4](DESIGN.md#134-shared-resource-classification)). A VPC is
 associated with a zone, or authorized for it, or it is not, so the pair is a
 domain. "You can create only one query logging configuration for a hosted zone":
 the entry under the name `aws_route53_query_log` is that place.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
-| `aws_route53_zone` |  |  |  |
+| `aws_route53_zone` | `aws_vpc` c by `vpc.*.vpc_id` |  |  |
 | `aws_route53_record` | `aws_route53_zone` c by `zone_id`; `aws_route53_record` w by `zone_id`, `name`, `type` |  |  |
 | `aws_route53_records_exclusive` | `aws_route53_zone` w by `zone_id` |  |  |
 | `aws_route53_zone_association` | `aws_route53_zone` c by `zone_id`; `aws_vpc` c by `vpc_id`; `aws_route53_zone_association` w by `zone_id`, `vpc_id` |  |  |
@@ -362,6 +399,18 @@ search in December 2026; the page itself was not read. So the three types are
 one kind here, and two creations of one identifier wait for each other whatever
 the engine.
 
+Their cluster snapshots, subnet groups, and parameter groups are one kind each in
+the same way. This is **inferred** from the ARNs: the guides of DocumentDB
+([Understanding Amazon DocumentDB
+ARNs](https://docs.aws.amazon.com/documentdb/latest/developerguide/documentdb-arns.html))
+and of Neptune ([Constructing an ARN for
+Neptune](https://docs.aws.amazon.com/neptune/latest/userguide/tagging-arns-constructing.html))
+give them the ARNs of RDS, `arn:aws:rds:<region>:<account>:` with
+`cluster-snapshot:`, `subgrp:`, `cluster-pg:`, or `pg:` and the name. Two objects
+cannot have one ARN. The forms were seen in the result of a search in December
+2026, and not on the pages. If it is wrong, two creations of one name wait for no
+reason.
+
 For `aws_elasticsearch_domain` and `aws_opensearch_domain` the same is
 **inferred**, and AWS does not state it: the APIs of both have one endpoint,
 each says that a domain name is unique across the domains of an account in a
@@ -375,11 +424,13 @@ wrong, two creations of one name wait for no reason.
 | `aws_rds_cluster` |  | `cluster_identifier` | stores data; one-way: `allocated_storage`, `engine_version` |
 | `aws_db_snapshot` | `aws_db_instance` c by `db_instance_identifier` | `db_snapshot_identifier` | stores data |
 | `aws_db_cluster_snapshot` | `aws_rds_cluster` c by `db_cluster_identifier` | `db_cluster_snapshot_identifier` | stores data |
+| `aws_docdb_cluster_snapshot` | same as `aws_db_cluster_snapshot`; `aws_rds_cluster` c by `db_cluster_identifier` | `db_cluster_snapshot_identifier` | stores data |
+| `aws_neptune_cluster_snapshot` | same as `aws_db_cluster_snapshot`; `aws_rds_cluster` c by `db_cluster_identifier` | `db_cluster_snapshot_identifier` | stores data |
 | `aws_docdb_cluster` | same as `aws_rds_cluster` | `cluster_identifier` | stores data |
 | `aws_neptune_cluster` | same as `aws_rds_cluster` | `cluster_identifier` | stores data |
 | `aws_redshift_cluster` |  | `cluster_identifier` | stores data |
 | `aws_elasticache_replication_group` |  | `replication_group_id` | stores data; one-way: `engine_version` |
-| `aws_elasticache_cluster` |  | `cluster_id` | stores data; one-way: `engine_version` |
+| `aws_elasticache_cluster` | `aws_elasticache_replication_group` c by `replication_group_id` | `cluster_id` | stores data; one-way: `engine_version` |
 | `aws_elasticache_serverless_cache` |  | `name` | stores data |
 | `aws_memorydb_cluster` |  | `name` | stores data |
 | `aws_opensearch_domain` |  | `domain_name` | stores data; one-way: `engine_version` |
@@ -447,9 +498,14 @@ claim their cluster as those of Aurora do.
 | `aws_docdb_cluster_instance` | same as `aws_db_instance`; `aws_rds_cluster` c by `cluster_identifier` | `identifier` |  |
 | `aws_neptune_cluster_instance` | same as `aws_db_instance`; `aws_rds_cluster` c by `cluster_identifier` | `identifier` |  |
 | `aws_db_subnet_group` |  | `name` |  |
+| `aws_docdb_subnet_group` | same as `aws_db_subnet_group` | `name` |  |
+| `aws_neptune_subnet_group` | same as `aws_db_subnet_group` | `name` |  |
 | `aws_db_parameter_group` |  | `name` |  |
+| `aws_neptune_parameter_group` | same as `aws_db_parameter_group` | `name` |  |
 | `aws_db_option_group` |  | `name` |  |
 | `aws_rds_cluster_parameter_group` |  | `name` |  |
+| `aws_docdb_cluster_parameter_group` | same as `aws_rds_cluster_parameter_group` | `name` |  |
+| `aws_neptune_cluster_parameter_group` | same as `aws_rds_cluster_parameter_group` | `name` |  |
 | `aws_elasticache_subnet_group` |  | `name` |  |
 | `aws_elasticache_parameter_group` |  | `name` |  |
 
@@ -494,12 +550,20 @@ operation overwrites it". A part can belong to an alias or a version, which
 has just published, which no plan knows. So it is left out of the domains, and
 two parts of one function wait although they belong to two aliases.
 
+With `authorization_type = "NONE"` the provider adds two statements with fixed
+names for a function URL, to the policy that `aws_lambda_permission` adds
+statements to. A rule cannot name a constant, so a permission claims the place of
+the URL in mode `c`: a permission and the URL of one function wait for each other,
+whatever the statement is called, and two permissions run together. Because of
+this claim, the URLs of two functions that have one name in two Regions wait for
+each other also where both are named by their ARN.
+
 `aws_lambda_resource_policy` writes the whole policy (`PutResourcePolicy`), with
 whatever `AddPermission` added to it, so it is `w`.
 
 | Type | Also claims | Natural key | Undo |
 |---|---|---|---|
-| `aws_lambda_permission` | `aws_lambda_function` c by `function_name` | `function_name`, `statement_id` |  |
+| `aws_lambda_permission` | `aws_lambda_function` c by `function_name`; `aws_lambda_function_url` c by `function_name` | `function_name`, `statement_id` |  |
 | `aws_lambda_alias` | `aws_lambda_function` c by `function_name` | `function_name`, `name` |  |
 | `aws_lambda_function_url` | `aws_lambda_function` c by `function_name`; `aws_lambda_function_url` w by `function_name` |  |  |
 | `aws_lambda_function_event_invoke_config` | `aws_lambda_function` c by `function_name`; `aws_lambda_function_event_invoke_config` w by `function_name` |  |  |
@@ -552,6 +616,7 @@ of AWS (botocore 1.45.8).
 | `aws_ecs_cluster` | `arn:*:ecs:*:*:cluster/{name}` |
 | `aws_secretsmanager_secret` | `arn:*:secretsmanager:*:*:secret:{name}[-??????]` |
 | `aws_db_instance` | `arn:*:rds:*:*:db:{name}` |
+| `aws_s3_bucket` | `arn:*:s3:::{name}` |
 
 - The name of a KMS key is its key ID. That of a DB instance is its identifier:
   its `id` is another one that AWS makes.
@@ -559,13 +624,43 @@ of AWS (botocore 1.45.8).
   function, and is left out.
 - The ARN of a secret ends with six characters that AWS makes, and the API takes
   one without them. A name can end like that, too, so both readings are claimed.
+- Where a bucket is named, an access point can stand: its ARN, also one of
+  `s3-object-lambda` or `s3express`, or an alias that ends with `-s3alias`,
+  `--ol-s3`, or `--xa-s3`. It does not say which bucket it leads to, so the change
+  takes the whole state. The ARN of an access point of S3 on Outposts keeps the
+  one key that it had: its buckets are of another type.
 - A name does not tell the account or the Region. Two objects of one name in two
   Regions therefore wait for each other in some cases:
   [usage.md](usage.md#one-name-in-two-regions) says in which.
 - A value that is neither a name nor such an ARN makes the change take the whole
   state, and so does the ARN of another kind of the same service, such as a layer
-  of Lambda. One with a slash in it, such as a runtime in
+  of Lambda. So does the alias of a KMS key, `alias/app` or its ARN, where a rule
+  asks for the key. AWS refuses an alias in the attributes that the rules here
+  name; a rule of yours for something like `kms_key_id` can meet one. One with a slash in it, such as a runtime in
   `aws_lambda_resource_policy`, and one of another service claim what they did.
+
+## Upper and lower case
+
+For these types the rule says `lower_case`
+([DESIGN.md 13.4](DESIGN.md#134-shared-resource-classification)), so that `MyDB` and
+`mydb` are one name, also where another resource refers to the object. The reference
+of AWS says of the name that it "is stored as a lowercase string", and for IAM that
+"names are not distinguished by case" (service models of botocore 1.45.8). A type
+that is the same as one of them is meant as well. Of `aws_iam_instance_profile` the
+page [IAM and AWS STS
+quotas](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)
+says it, seen in the result of a search. Of `aws_iam_server_certificate` and
+`aws_db_option_group` no source was found. They are in the list all the same: if
+that is wrong, two names that differ in case alone wait for no reason.
+
+- `aws_iam_role`, `aws_iam_user`, `aws_iam_group`, `aws_iam_policy`,
+  `aws_iam_instance_profile`, `aws_iam_server_certificate`
+- `aws_db_instance`, `aws_rds_cluster`, `aws_db_cluster_snapshot`,
+  `aws_db_subnet_group`, `aws_db_parameter_group`,
+  `aws_rds_cluster_parameter_group`, `aws_db_option_group`
+- `aws_elasticache_cluster`, `aws_elasticache_replication_group`,
+  `aws_elasticache_serverless_cache`, `aws_elasticache_subnet_group`,
+  `aws_elasticache_parameter_group`
 
 ## Import IDs
 
@@ -657,7 +752,9 @@ What an import ID changes beside that:
 | `aws_db_instance` | `{identifier}@{region}` | only with the planned `engine` |
 | `aws_rds_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
 | `aws_db_snapshot` | `{db_snapshot_identifier}@{region}` |  |
-| `aws_db_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` |  |
+| `aws_db_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` | only with the planned `db_cluster_identifier` |
+| `aws_docdb_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` | only with the planned `db_cluster_identifier` |
+| `aws_neptune_cluster_snapshot` | `{db_cluster_snapshot_identifier}@{region}` | only with the planned `db_cluster_identifier` |
 | `aws_docdb_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
 | `aws_neptune_cluster` | `{cluster_identifier}@{region}` | only with the planned `engine` |
 | `aws_redshift_cluster` | `{cluster_identifier}@{region}` |  |
@@ -696,9 +793,14 @@ What an import ID changes beside that:
 | `aws_docdb_cluster_instance` | `{identifier}@{region}` | only with the planned `engine` |
 | `aws_neptune_cluster_instance` | `{identifier}@{region}` | only with the planned `engine` |
 | `aws_db_subnet_group` | `{name}@{region}` |  |
-| `aws_db_parameter_group` | `{name}@{region}` |  |
+| `aws_docdb_subnet_group` | `{name}@{region}` |  |
+| `aws_neptune_subnet_group` | `{name}@{region}` |  |
+| `aws_db_parameter_group` | `{name}@{region}` | only with the planned `family` |
+| `aws_neptune_parameter_group` | `{name}@{region}` | only with the planned `family` |
 | `aws_db_option_group` | `{name}@{region}` |  |
-| `aws_rds_cluster_parameter_group` | `{name}@{region}` |  |
+| `aws_rds_cluster_parameter_group` | `{name}@{region}` | only with the planned `family` |
+| `aws_docdb_cluster_parameter_group` | `{name}@{region}` | only with the planned `family` |
+| `aws_neptune_cluster_parameter_group` | `{name}@{region}` | only with the planned `family` |
 | `aws_elasticache_subnet_group` | `{name}@{region}` |  |
 | `aws_elasticache_parameter_group` | `{name}@{region}` |  |
 | `aws_lambda_permission` | none | imported by another ID if it has a qualifier, which a template cannot leave out |
@@ -717,28 +819,19 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   How far two equal names in different regions or accounts are kept apart is
   decided where the keys are made (DESIGN.md 13.5), not by a rule.
 - **Parents that the provider fills in.** No entry for the VPC of
-  `aws_security_group`, and none for `route_table_ids` of `aws_vpc_endpoint`: a
-  gateway endpoint adds a route to each of these tables, and an entry would make
-  every creation of an interface endpoint, which has none, take the whole state.
+  `aws_security_group`: left out, it is the default VPC.
 - **What a call says in passing.** An interface endpoint and a load balancer get
   a network interface in each of their subnets, and claim none of them: see "What
-  lives in a subnet" below. `aws_elasticache_cluster` can join a replication
-  group by `replication_group_id`, which the provider fills in otherwise.
+  lives in a subnet" below.
 - **What only AWS knows.** The three types `aws_iam_*_policy_attachments_exclusive`
   detach policies that no configuration names, without a claim on the policy.
   The end of an `aws_main_route_table_association` gives the VPC its old table
   back, and the end of an `aws_network_acl_association` or `aws_network_acl` gives
   the subnets back to the default ACL, without a claim on that table or ACL. The
   role, user, group, VPC, or place of the subnet is claimed.
-- **Statements of a function URL.** With `authorization_type = "NONE"` the
-  provider adds two statements with fixed names to the policy of the function. A
-  rule cannot name a constant, so an `aws_lambda_permission` with one of these
-  names does not meet the URL.
 - **Two subscriptions of one endpoint.** Topic, protocol, and endpoint say which
   subscription it is, and two resources can manage one. The endpoint can be an
   email address, a phone number, or a URL with a token, so it is in no key.
-- **Parents in a list of blocks.** `aws_route53_zone` associates the VPCs of its
-  `vpc` blocks with the zone. A path cannot name every block of a list.
 - **Two rules for one permission.** AWS keeps one rule of a security group for
   one permission, and refuses a second. What makes the permission is a set of
   values that an entry cannot name.
@@ -752,19 +845,15 @@ a place where tfbraid blocks more than is needed, or keeps the default.
   whole state, because its plan does not know which object it adopts.
 - **Ranges.** Two subnets with overlapping CIDR blocks do not collide; AWS
   refuses the second.
-- **Names written in two ways.** A record `www` and a record `www.example.com`
-  in one zone are two domains to tfbraid. A name and an ARN are one object for
+- **Names written in two ways.** A name and an ARN are one object for
   the types under [One object, two forms](#one-object-two-forms), and for no
-  other: the `bucket` of an `aws_s3_object` can be the ARN of an access point,
-  which does not name the bucket, and does not meet a change of it.
-- **Upper case in a database identifier.** AWS keeps these in lower case. An
-  `aws_db_snapshot` with `db_instance_identifier = "MyDB"` does not meet a change
-  of the instance `mydb`.
-- **Other names that DocumentDB, Neptune, and RDS may share.** Their snapshots,
-  subnet groups, and parameter groups have no common rule.
-- **Group memberships as pairs.** `aws_iam_user_group_membership` adds a user
-  to several groups; the format has no domain of one value and each element of
-  a list.
+  other.
+- **Upper case in other names.** Only the types under [Upper and lower
+  case](#upper-and-lower-case) are compared without it. `aws_db_snapshot` is not
+  among them, because the reference does not say it of its name.
+- **Copies of a snapshot.** `aws_rds_cluster_snapshot_copy` and
+  `aws_db_snapshot_copy` name the copy that they make by another attribute, and
+  have no rule. A copy does not meet a snapshot of its name.
 - **Data that depends on the configuration.** `aws_instance` is not marked as
   holding data, though its disks may. `aws_elasticache_cluster` is marked,
   though Memcached holds nothing that lasts. A rule cannot ask for the value of

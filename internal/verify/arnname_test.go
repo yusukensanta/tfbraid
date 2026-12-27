@@ -15,6 +15,8 @@ const (
 	lambdaARNs = "arn:*:lambda:*:*:function:{name}[:*]"
 	secretARNs = "arn:*:secretsmanager:*:*:secret:{name}[-??????]"
 	ecsARNs    = "arn:*:ecs:*:*:cluster/{name}"
+	kmsARNs    = "arn:*:kms:*:*:key/{name}"
+	s3ARNs     = "arn:*:s3:::{name}"
 )
 
 func TestParseARNName(t *testing.T) {
@@ -90,6 +92,13 @@ func TestReadARNName(t *testing.T) {
 		{ecsARNs, "arn:aws:ecs:eu-west-1:123456789012:service/main/web", refused, false},
 		{ecsARNs, "main:x", refused, true},
 
+		// The alias of a key does not tell the key. A secret can be called so.
+		{kmsARNs, "1234abcd-12ab-34cd-56ef-1234567890ab", reading{names: []string{"1234abcd-12ab-34cd-56ef-1234567890ab"}}, false},
+		{kmsARNs, "alias/app", refused, true},
+		{kmsARNs, "arn:aws:kms:eu-west-1:123456789012:alias/app", refused, true},
+		{kmsARNs, "arn:aws:s3:::alias/app", refused, false}, // of another service
+		{secretARNs, "alias/app", reading{names: []string{"alias/app"}}, false},
+
 		{secretARNs, "app/db", reading{names: []string{"app/db"}}, false},
 		{secretARNs, "app-abcdef", reading{names: []string{"app-abcdef"}}, false}, // the name itself: no ARN ends here
 		{secretARNs, secret + "app-aB3dEf", reading{names: []string{"app-aB3dEf", "app"}, arns: []string{secret + "app"}, whole: true}, false},
@@ -98,6 +107,27 @@ func TestReadARNName(t *testing.T) {
 		{secretARNs, secret + "app-aB3_Ef", reading{names: []string{"app-aB3_Ef"}, whole: true}, false},
 		{secretARNs, secret + "-aB3dEf", reading{names: []string{"-aB3dEf"}, whole: true}, false},
 		{secretARNs, secret + "app-aB3dEf:password::", refused, true},
+
+		// A bucket, and what leads to one without saying to which.
+		{s3ARNs, "logs", reading{names: []string{"logs"}}, false},
+		{s3ARNs, "logs.example.com", reading{names: []string{"logs.example.com"}}, false},
+		{s3ARNs, "logs--euw1-az1--x-s3", reading{names: []string{"logs--euw1-az1--x-s3"}}, false}, // a directory bucket
+		{s3ARNs, "arn:aws:s3:::logs", reading{names: []string{"logs"}}, false},
+		{s3ARNs, "arn:aws:s3:eu-west-1:123456789012:accesspoint/ap", refused, true},
+		{s3ARNs, "arn:aws:s3:eu-west-1:123456789012:accesspoint:ap", refused, true},
+		{s3ARNs, "arn:aws:s3::123456789012:accesspoint/ap.mrap", refused, true},
+		{s3ARNs, "arn:aws:s3:::logs/key", refused, true},
+		{s3ARNs, "arn:aws:s3:::a:b", refused, true},
+		{s3ARNs, "arn:aws:s3:::", refused, true},
+		{s3ARNs, "a:b", refused, true},
+		{s3ARNs, "ap-hrzrlukc5m36ft7okagglf3gmwluquse1b-s3alias", refused, true},
+		{s3ARNs, "ap--ol-s3", refused, true},
+		{s3ARNs, "ap--euw1-az1--xa-s3", refused, true},
+		{s3ARNs, "arn:aws:s3express:eu-west-1:123456789012:bucket/logs--euw1-az1--x-s3", refused, false}, // the bucket itself, in another form
+		{s3ARNs, "arn:aws:s3express:eu-west-1:123456789012:accesspoint/ap--euw1-az1--xa-s3", refused, true},
+		{s3ARNs, "arn:aws:s3-object-lambda:eu-west-1:123456789012:accesspoint/ap", refused, true},
+		{s3ARNs, "arn:aws:sqs:eu-west-1:123456789012:accesspoint", refused, false},
+		{ecsARNs, "main-s3alias", reading{names: []string{"main-s3alias"}}, false},
 
 		// Hostile values.
 		{lambdaARNs, "arn:", refused, true},
@@ -131,7 +161,7 @@ func TestReadARNName(t *testing.T) {
 func TestReadARNNameOfLongValues(t *testing.T) {
 	const n = 4 << 20
 	start := time.Now()
-	for _, pattern := range []string{lambdaARNs, secretARNs, ecsARNs} {
+	for _, pattern := range []string{lambdaARNs, secretARNs, ecsARNs, s3ARNs} {
 		p, _ := parseARNName(pattern)
 		for _, value := range []string{
 			strings.Repeat(":", n), strings.Repeat("a", n), strings.Repeat("arn:", n/4), strings.Repeat("function:", n/9),
@@ -346,6 +376,41 @@ rules:
 	}
 }
 
+// The URL of a function adds statements with fixed names to its policy, so a
+// permission meets it, in whichever form each names the function, and also where
+// an older version reserved the URL. Permissions go side by side.
+func TestPermissionsAndTheURLOfAFunction(t *testing.T) {
+	policy := builtinPolicy(t)
+	const fn = "arn:aws:lambda:eu-west-1:123456789012:function:f"
+	permission := func(v string) Change {
+		return newChild("aws_lambda_permission", object{"function_name": v, "statement_id": "s-" + v})
+	}
+	for _, a := range []string{"f", fn, fn + ":live"} {
+		for _, b := range []string{"f", fn, fn + ":live"} {
+			if !meet(t, policy, permission(a), newChild("aws_lambda_function_url", object{"function_name": b})) {
+				t.Errorf("a permission for %s and the URL of %s do not meet", a, b)
+			}
+		}
+		if meet(t, policy, permission(a), permission("f:2")) {
+			t.Errorf("two permissions wait: %s", a)
+		}
+		if meet(t, policy, permission(a), newChild("aws_lambda_function_url", object{"function_name": "g"})) {
+			t.Errorf("a permission for %s meets the URL of another function", a)
+		}
+	}
+	old, err := footprint.New([]footprint.Claim{{Key: footprint.Real("aws", "aws_lambda_function_url", "f"), Mode: footprint.Write}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now, err := footprint.New(mustClaims(t, policy, permission(fn)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(footprint.Conflicts(now, old)) == 0 {
+		t.Error("a permission does not meet the URL that v0.4.1 reserved")
+	}
+}
+
 // What cannot be read, or not be seen, is no reason to claim less.
 func TestARNNameInDoubt(t *testing.T) {
 	policy := builtinPolicy(t)
@@ -378,6 +443,26 @@ func TestARNNameInDoubt(t *testing.T) {
 	if _, why := policy.Keys(sensitive); !strings.Contains(why, whySensitive) || strings.Contains(why, "private") {
 		t.Errorf("sensitive: %q", why)
 	}
+	// An alias stands for a key and does not tell which.
+	for _, alias := range []string{"alias/private", "arn:aws:kms:eu-west-1:123456789012:alias/private"} {
+		c := newChild("aws_kms_grant", object{"key_id": alias, "name": "g"})
+		if claims, why := policy.Keys(c); claims != nil || !strings.HasPrefix(why, c.Address+": key_id "+whyForm) || strings.Contains(why, "private") {
+			t.Errorf("an alias where a key is named: %v, %q", claims, why)
+		}
+	}
+	// An access point leads to a bucket, and does not say to which.
+	for _, bucket := range []string{"arn:aws:s3:eu-west-1:123456789012:accesspoint/private", "arn:aws:s3-object-lambda:eu-west-1:123456789012:accesspoint/private", "private-s3alias"} {
+		c := newChild("aws_s3_object", object{"bucket": bucket, "key": "k"})
+		if claims, why := policy.Keys(c); claims != nil || !strings.HasPrefix(why, c.Address+": bucket "+whyForm) || strings.Contains(why, "private") {
+			t.Errorf("an access point where a bucket is named: %v, %q", claims, why)
+		}
+	}
+	byARN, byName := newChild("aws_s3_object", object{"bucket": "arn:aws:s3:::logs", "key": "k"}), newChild("aws_s3_bucket_object", object{"bucket": "logs", "key": "k"})
+	if !meet(t, policy, byARN, byName) || !meet(t, policy, byARN, Change{Address: "aws_s3_bucket.b", Type: "aws_s3_bucket", Provider: awsProvider, Before: object{"id": "logs", "bucket": "logs"}}) {
+		t.Error("an object in a bucket that is named by its ARN does not meet the bucket, or the same object by the name")
+	}
+	directory := object{"id": "logs--euw1-az1--x-s3", "arn": "arn:aws:s3express:eu-west-1:123456789012:bucket/logs--euw1-az1--x-s3", "bucket": "logs--euw1-az1--x-s3"}
+	mustClaims(t, policy, Change{Address: "aws_s3_directory_bucket.b", Type: "aws_s3_directory_bucket", Provider: awsProvider, Before: directory, After: directory})
 	// The ARN of another kind keeps the one key that it has.
 	runtime := newChild("aws_lambda_resource_policy", object{"resource_arn": "arn:aws:lambda:eu-west-1::runtime/abc"})
 	if claims := mustClaims(t, policy, runtime); len(claims) != 1 {
@@ -398,18 +483,26 @@ func TestMergeARNName(t *testing.T) {
 	}
 }
 
-// The types that make one kind of object share its names (issue 158).
+// The types that make one kind of object share its names (issues 158 and 67).
 func TestBuiltinAWSSharedNames(t *testing.T) {
 	policy := builtinPolicy(t)
 	for attribute, types := range map[string][]string{
-		"cluster_identifier": {"aws_rds_cluster", "aws_docdb_cluster", "aws_neptune_cluster"},
-		"identifier":         {"aws_db_instance", "aws_rds_cluster_instance", "aws_docdb_cluster_instance", "aws_neptune_cluster_instance"},
-		"domain_name":        {"aws_opensearch_domain", "aws_elasticsearch_domain"},
+		"cluster_identifier":                {"aws_rds_cluster", "aws_docdb_cluster", "aws_neptune_cluster"},
+		"identifier":                        {"aws_db_instance", "aws_rds_cluster_instance", "aws_docdb_cluster_instance", "aws_neptune_cluster_instance"},
+		"domain_name":                       {"aws_opensearch_domain", "aws_elasticsearch_domain"},
+		"db_cluster_snapshot_identifier":    {"aws_db_cluster_snapshot", "aws_docdb_cluster_snapshot", "aws_neptune_cluster_snapshot"},
+		"name of a subnet group":            {"aws_db_subnet_group", "aws_docdb_subnet_group", "aws_neptune_subnet_group"},
+		"name of a cluster parameter group": {"aws_rds_cluster_parameter_group", "aws_docdb_cluster_parameter_group", "aws_neptune_cluster_parameter_group"},
+		"name of a parameter group":         {"aws_db_parameter_group", "aws_neptune_parameter_group"},
 	} {
+		attribute, kind, _ := strings.Cut(attribute, " of ")
 		create := func(typ, name string) Change {
 			after := object{attribute: name}
 			if strings.HasSuffix(typ, "_cluster_instance") {
 				after["cluster_identifier"] = "in-" + typ
+			}
+			if strings.HasSuffix(typ, "_cluster_snapshot") {
+				after["db_cluster_identifier"] = "of-" + typ
 			}
 			return newChild(typ, after)
 		}
@@ -423,12 +516,22 @@ func TestBuiltinAWSSharedNames(t *testing.T) {
 				}
 			}
 			// An import by the name can find any of them.
-			if rule, _ := policy.Rule(a); len(rule.ImportCheck) == 0 {
+			if rule, _ := policy.Rule(a); len(rule.ImportCheck) == 0 && kind != "a subnet group" {
 				t.Errorf("%s shares its names, and recover would take an object of another type for it", a)
 			}
 		}
 	}
 	for _, typ := range []string{"aws_docdb_cluster", "aws_neptune_cluster"} {
+		// What v0.4.1 reserved for these types, which had no rule: the ID.
+		for _, part := range []string{"_snapshot", "_parameter_group"} {
+			v := object{"id": "x", "name": "x", "db_cluster_snapshot_identifier": "x", "db_cluster_identifier": nil}
+			c := Change{Address: typ + part + ".x", Type: typ + part, Provider: awsProvider, Before: v, After: v}
+			for _, claim := range mustClaims(t, mustParse(t, "version: 1\n"), c) {
+				if !slices.ContainsFunc(mustClaims(t, policy, c), func(now footprint.Claim) bool { return now.Key == claim.Key && now.Mode == claim.Mode }) {
+					t.Errorf("%s: the key %s is no longer made", c.Address, claim.Key)
+				}
+			}
+		}
 		member := newChild(typ+"_instance", object{"identifier": "i", "cluster_identifier": "x"})
 		cluster := object{"id": "x", "cluster_identifier": "x"}
 		if !meet(t, policy, member, Change{Address: typ + ".x", Type: typ, Provider: awsProvider, Before: cluster, After: cluster}) {

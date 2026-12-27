@@ -114,6 +114,10 @@ var (
 	attributePath = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)*$`)
 )
 
+// every is the step of an attribute path that stands for each element of a list
+// or set of blocks.
+const every = "*"
+
 // ruleLabel names a rule in an error by its position and, where it can be
 // read, its type, so that the message helps even if the rule is malformed.
 func ruleLabel(n *yaml.Node, i int) errtext.Text {
@@ -139,7 +143,7 @@ func shown(name string) errtext.Text {
 
 func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 	var r Rule
-	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name", "import_check")
+	f, err := fields(n, at, "field", "type", "touches", "natural_key", "rollback", "one_way", "stores_data", "import_id", "same_as", "arn_name", "import_check", "lower_case", "dns_name", "default_parts")
 	if err != nil {
 		return r, err
 	}
@@ -173,6 +177,20 @@ func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 	if v := f["natural_key"]; v != nil {
 		if r.NaturalKey, err = paths(v, at.Then(errtext.Own(": natural_key"))); err != nil {
 			return r, err
+		}
+	}
+	if v := f["default_parts"]; v != nil {
+		if r.DefaultParts, err = paths(v, at.Then(errtext.Own(": default_parts"))); err != nil {
+			return r, err
+		}
+		if len(r.DefaultParts) == 0 {
+			return r, fail(v, at.Then(errtext.Own(": default_parts")), "must name at least one attribute")
+		}
+		if i := slices.IndexFunc(r.DefaultParts, func(p string) bool { return !slices.Contains(r.NaturalKey, p) }); i >= 0 {
+			return r, fail(v, at.Then(errtext.Own(": default_parts")), "%q is not in natural_key", errtext.Name(r.DefaultParts[i]))
+		}
+		if len(r.rest()) == 0 {
+			return r, fail(v, at.Then(errtext.Own(": default_parts")), "names every attribute of natural_key; one must be left that tells the objects of one parent apart")
 		}
 	}
 	if v := f["one_way"]; v != nil {
@@ -220,12 +238,38 @@ func parseRule(n *yaml.Node, at errtext.Text) (Rule, error) {
 			return r, fail(v, at.Then(errtext.Own(": arn_name")), "%w", err)
 		}
 	}
+	if v := f["lower_case"]; v != nil {
+		if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!bool" || v.Decode(&r.LowerCase) != nil {
+			return r, fail(v, at.Then(errtext.Own(": lower_case")), "must be true or false")
+		}
+		if r.SameAs != "" {
+			return r, fail(v, at.Then(errtext.Own(": lower_case")), "stands beside same_as; write it in the rule of the type that same_as names")
+		}
+	}
+	if v := f["dns_name"]; v != nil {
+		if r.DNSName, err = path(v, at.Then(errtext.Own(": dns_name"))); err != nil {
+			return r, err
+		}
+		part := slices.Contains(r.NaturalKey, r.DNSName)
+		for _, t := range r.Touches {
+			if !slices.Contains(t.Attributes, r.DNSName) {
+				continue
+			}
+			if len(t.Attributes) == 1 {
+				return r, fail(v, at.Then(errtext.Own(": dns_name")), "%q is the attribute of an entry of touches by itself; a DNS name is told apart only together with its zone", errtext.Name(r.DNSName))
+			}
+			part = true
+		}
+		if !part || slices.Equal(r.NaturalKey, []string{r.DNSName}) {
+			return r, fail(v, at.Then(errtext.Own(": dns_name")), "%q must be one of several attributes in an entry of touches or in natural_key, beside its zone", errtext.Name(r.DNSName))
+		}
+	}
 	return r, nil
 }
 
 func parseTouch(n *yaml.Node, at errtext.Text) (Touch, error) {
 	var t Touch
-	f, err := fields(n, at, "field", "attribute", "attributes", "as", "mode")
+	f, err := fields(n, at, "field", "attribute", "attributes", "as", "mode", "unset")
 	if err != nil {
 		return t, err
 	}
@@ -234,7 +278,7 @@ func parseTouch(n *yaml.Node, at errtext.Text) (Touch, error) {
 	case one != nil && several != nil:
 		return t, fail(n, at, "has both attribute and attributes; write one of them")
 	case one != nil:
-		p, err := path(one, at.Then(errtext.Own(": attribute")))
+		p, err := eachPath(one, at.Then(errtext.Own(": attribute")))
 		if err != nil {
 			return t, err
 		}
@@ -265,6 +309,19 @@ func parseTouch(n *yaml.Node, at errtext.Text) (Touch, error) {
 	t.Mode = footprint.Mode(mode)
 	if !slices.Contains([]footprint.Mode{footprint.Read, footprint.Change, footprint.Write}, t.Mode) {
 		return t, fail(f["mode"], at.Then(errtext.Own(": mode")), "unknown mode %q; write r (read), c (shared change), or w (exclusive write)", errtext.Name(mode))
+	}
+	if v := f["unset"]; v != nil {
+		word, err := str(v, at.Then(errtext.Own(": unset")))
+		if err != nil {
+			return t, err
+		}
+		if word != "none" {
+			return t, fail(v, at.Then(errtext.Own(": unset")), "unknown word %q; write none if an argument that is left out names nothing, and leave the field out otherwise", errtext.Name(word))
+		}
+		if len(t.Attributes) > 1 {
+			return t, fail(v, at.Then(errtext.Own(": unset")), "stands beside several attributes; it is for an entry with one")
+		}
+		t.UnsetNone = true
 	}
 	return t, nil
 }
@@ -349,6 +406,23 @@ func path(n *yaml.Node, at errtext.Text) (string, error) {
 	}
 	if !attributePath.MatchString(s) {
 		return "", fail(n, at, "%q is not an attribute path, such as vpc_id or vpc_config.0.vpc_id", errtext.Name(s))
+	}
+	return s, nil
+}
+
+// eachPath reads an attribute path in which one step can be "*". It has a list of
+// blocks before it and an attribute of the blocks behind it.
+func eachPath(n *yaml.Node, at errtext.Text) (string, error) {
+	s, err := str(n, at)
+	if err != nil {
+		return "", err
+	}
+	before, after, found := strings.Cut(s, "."+every+".")
+	if !found {
+		return path(n, at)
+	}
+	if !attributePath.MatchString(before) || !attributePath.MatchString(after) {
+		return "", fail(n, at, "%q is not an attribute path; the step * stands once, between a list of blocks and an attribute of each, as in vpc.*.vpc_id", errtext.Name(s))
 	}
 	return s, nil
 }
