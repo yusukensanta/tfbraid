@@ -317,7 +317,7 @@ resource "terraform_data" "a" {}`), "s3://my-state/tfbraid/v1/prod/network/terra
 		{"s3 with a number for the key", tf(backend("s3", `bucket = "b"`, `key = 1`)), "", "not a literal string"},
 		{"s3 with an empty bucket", tf(backend("s3", `bucket = ""`, `key = "k"`)), "", "not a literal string"},
 		{"s3 with a key that is only the suffix", tf(backend("s3", `bucket = "b"`, `key = ".tfstate"`)), "", "no place for a coordinator"},
-		{"another backend", tf(backend("gcs", `bucket = "b"`)), "", `no coordinator for the backend "gcs"`},
+		{"another backend", tf(backend("gcs", `bucket = "b"`)), "", `cannot take the coordinator from the backend "gcs"`},
 		{"a cloud block", tf("terraform {\n  cloud {\n    organization = \"o\"\n  }\n}\n"), "", "cloud block"},
 		{"local backend with a path", tf(backend("local", `path = "/srv/state/terraform.tfstate"`)), "", `sets "path"`},
 		{"local backend with a workspace directory", tf(backend("local", `workspace_dir = "/srv/state"`)), "", `sets "workspace_dir"`},

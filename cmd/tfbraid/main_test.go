@@ -43,6 +43,7 @@ func TestRun(t *testing.T) {
 		{"version", []string{"version"}, exitOK, "tfbraid ", ""},
 		{"no command", nil, exitError, "", "Usage:"},
 		{"unknown command", []string{"aply"}, exitError, "", `unknown command "aply"`},
+		{"check-settings of nothing", []string{"check-settings"}, exitError, "", "tfbraid check-settings: want the directory"},
 		{"plan help", []string{"plan", "-help"}, exitOK, "", "-coordinator"},
 		{"plan without base", []string{"plan"}, exitError, "", "-base is required"},
 		{"plan with a stray argument", []string{"plan", "-base", "main", "now"}, exitError, "", `unexpected argument "now"`},
@@ -976,7 +977,7 @@ git commit -q -a -m change`)
 				gitScript(t, repo, "git checkout -q main")
 			}
 			got := tfbraid(t, exitError, args...)
-			for _, want := range []string{"-coordinator is required", `"coordinator" in .tfbraid/config.yaml`, `no coordinator for the backend "gcs"`} {
+			for _, want := range []string{"-coordinator is required", `"coordinator" in .tfbraid/config.yaml`, `cannot take the coordinator from the backend "gcs"`} {
 				if !strings.Contains(got, want) {
 					t.Errorf("%s: %s\nwant %q", args[0], got, want)
 				}

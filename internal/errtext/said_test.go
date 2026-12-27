@@ -337,6 +337,7 @@ var said = []group{
 		`internal/isolate.KeysFrom: idName`,
 		`internal/isolate.KeysFrom: keysPrefix`,
 		`internal/isolate: f.By`,
+		`internal/tx.asTheBaseHas: by`,
 		`internal/tx.startNothing: by`,
 		`internal/isolate: strings.Join(missing, ", ")`,
 		`cmd/tfbraid.withoutLog: check`,
@@ -451,5 +452,8 @@ var said = []group{
 	}},
 	{"the command show has no report: its errors are in the log alone", []string{
 		`internal/txrecord: l.but()`,
+	}},
+	{"the name of one of four variables, and no value", []string{
+		`internal/config.GitSettingsNotInRepository: variable`,
 	}},
 }

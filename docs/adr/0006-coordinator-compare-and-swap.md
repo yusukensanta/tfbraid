@@ -14,3 +14,8 @@ Refuse SQLite in CI with separate runners.
 Consequences: CI use needs no new service. All conflict logic is pure and shared
 by every store. Object storage limits the rate of reservations per state;
 Postgres is the way out.
+
+Note, 2026-12-27: the state bucket is the default only for the `s3` backend, with
+`coordinator: auto`. For `local`, or no backend, it is a SQLite file, and
+for any other backend it is named. Google Cloud
+Storage and Azure Blob Storage are built (ADR 0012, ADR 0013), Postgres is not.

@@ -93,6 +93,9 @@ func extract(ctx context.Context, repo, tree, dest string) error {
 // out the submodules, and need not reach the server of Git LFS.
 type parts struct {
 	submodules bool
+	// apart is for a plan with -isolate: settings of git that a submodule has
+	// are refused, as CheckSettings refuses those of the repository.
+	apart bool
 	// leave says of a file, by its path in the whole checkout, that it stays
 	// as it is if it is a pointer of Git LFS. Nil: none does.
 	leave func(file string) bool
@@ -204,6 +207,11 @@ func checkout(ctx context.Context, repo, tree string, root *os.Root, prefix stri
 		if real, err := filepath.EvalSymlinks(dir); err == nil {
 			if _, err := config.OwnRepository(ctx, real); err != nil && !errors.Is(err, config.ErrNoRepository) {
 				return errtext.Errorf("submodule %s: %w", errtext.Name(name), err)
+			}
+			if need.apart {
+				if err := config.GitSettingsNotInRepository(ctx, real); err != nil {
+					return errtext.Errorf("-isolate: submodule %s: %w", errtext.Name(name), err)
+				}
 			}
 		}
 		// The directory of a submodule that is not checked out is missing, or

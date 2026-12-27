@@ -602,6 +602,22 @@ func checkChange(opt *tx.PlanOptions) error {
 	return nil
 }
 
+// checkSettings is for action/run.sh, which runs git itself before it starts a
+// plan with -isolate, and has to know first that no settings of git, or of
+// what else runs outside of the isolation, are of the change. It is no command
+// for a person, so the usage does not have it.
+func checkSettings(ctx context.Context, args []string, stderr io.Writer) int {
+	err := errors.New("want the directory of the root module and nothing else")
+	if len(args) == 1 {
+		err = tx.CheckSettings(ctx, args[0], "")
+	}
+	if err != nil {
+		logline.Printf(stderr, "tfbraid check-settings: ", "%v", err)
+		return exitError
+	}
+	return exitOK
+}
+
 func plan(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	c := newCommand("plan", `plan [options]
 
@@ -623,7 +639,7 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 			return report.Report{}, err
 		}
 		if opt.Isolate != nil {
-			if err := tx.CheckSettings(ctx, opt.Dir); err != nil {
+			if err := tx.CheckSettings(ctx, opt.Dir, opt.Base); err != nil {
 				return report.Report{}, err
 			}
 		}
@@ -917,7 +933,7 @@ in the repository.`, stdout, stderr)
 	c.flags.StringVar(&opt.Dir, "dir", ".", "root module `directory`, initialized")
 	c.flags.StringVar(&opt.Base, "base", "HEAD", "`commit` of the base branch as it is now")
 	c.engine(&opt.Engine)
-	c.inputs(&opt.Inputs, nil)
+	c.inputs(&opt.Inputs, &opt.DefaultInputs)
 	c.leaveLFS = &opt.LeaveLFS
 	c.flags.StringVar(&opt.Digest, "digest", "", "apply only if the plan of the rollback has this `digest`, as an earlier run printed it: the plan that was approved")
 	c.flags.BoolVar(&opt.AutoApprove, "auto-approve", false, "apply whatever the plan of the rollback is now")

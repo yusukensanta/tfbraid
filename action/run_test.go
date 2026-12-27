@@ -23,6 +23,11 @@ import (
 // and the token that it was given.
 const (
 	fakeTfbraid = `#!/usr/bin/env bash
+if [ "$1" = check-settings ]; then
+  echo "$*" >>"$FAKE/checked"
+  if [ -e "$FAKE/settings-refused" ]; then exit 1; fi
+  exit 0
+fi
 printf '%s\n' "$*" >>"$FAKE/args"
 env >"$FAKE/env"
 while [ $# -gt 0 ]; do

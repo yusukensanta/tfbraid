@@ -33,9 +33,12 @@ type RollbackOptions struct {
 	Base   string
 	Engine string
 	// Inputs are the inputs outside git that the plan needs (PlanOptions.Inputs).
-	Inputs      []string
-	LeaveLFS    []string // PlanOptions.LeaveLFS
-	Coordinator coord.Coordinator
+	// Without any, and with DefaultInputs (PlanOptions.DefaultInputs), a
+	// rollback that is continued uses those that it recorded.
+	Inputs        []string
+	DefaultInputs bool
+	LeaveLFS      []string // PlanOptions.LeaveLFS
+	Coordinator   coord.Coordinator
 	// TxID is the transaction to roll back.
 	TxID  string
 	Actor registry.Actor
@@ -180,6 +183,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 	earlier := continued(reg, x.ID)
 	if earlier != nil {
 		id = earlier.ID
+		apply.Inputs = rememberedInputs(opt.Inputs, opt.DefaultInputs, *earlier, logf)
 	}
 	probe, err := writeProbe(records, given...)
 	if err != nil {
@@ -337,6 +341,10 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 				"then run it again with -digest and the digest of this plan."
 		}
 		rep.Result = report.Blocked
+		if len(p.found.Opaque) > 0 {
+			// As for an apply: this report is the plan that an approval is asked for.
+			rep.Findings = append(rep.Findings, opaqueNote(p.found.Opaque, p.unlike))
+		}
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}}, Message: message,
 		})

@@ -15,3 +15,6 @@ Consequences: The engine itself decides what changes. Costs two cached-state
 plans, of which the base plan is shared between PRs. We depend on `-target`,
 which is documented for exceptional use; its gaps are covered by the read set
 and by full plans in reconciliation (DESIGN.md 4, 13.1).
+
+Note, 2026-12-27: the base plan is not shared between pull requests. It was
+measured, would save little, and could be wrong without a sign (DESIGN.md 13.1).

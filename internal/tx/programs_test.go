@@ -132,10 +132,24 @@ func TestIsolateRefusesSettingsThatStartAProgram(t *testing.T) {
 	if _, err, log := s.planned("evil", &isolate.Settings{}); err == nil || !strings.Contains(err.Error(), "the backend names it") {
 		t.Errorf("%v\n%s", err, log)
 	}
+	// One that no search finds is refused as without Isolate: with a finding.
+	s.branch("hidden", map[string]string{"aws.conf": "[profile x]\ncredent\u0130al_process = sh ./run.sh\n"})
+	if rep, err, log := s.planned("hidden", &isolate.Settings{}); err != nil || rep.Result != report.Unsupported || finding(rep, "UNSUPPORTED").Code == "" {
+		t.Errorf("%v %+v\n%s", err, rep, log)
+	}
 	s.startedNothing()
 	if rep, err, log := s.planned("d", &isolate.Settings{}); err != nil || rep.Result != report.OK {
 		t.Errorf("settings that start nothing: %v %+v\n%s", err, rep, log)
 	}
+	// One that the base has names no program either: what the program does can
+	// be in another file, of the change.
+	s.run(s.repo, "git", "checkout", "-q", "main")
+	s.run(s.repo, "git", "merge", "-q", "evil")
+	s.branch("on", map[string]string{"d.tf": changeOfD})
+	if _, err, log := s.planned("on", &isolate.Settings{}); err == nil || !strings.Contains(err.Error(), "the backend names it") {
+		t.Errorf("%v\n%s", err, log)
+	}
+	s.startedNothing()
 	outside := filepath.Join(t.TempDir(), "aws.conf")
 	if err := os.WriteFile(outside, []byte("[default]\ncredential_process = true\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -153,11 +167,25 @@ func TestIsolateRefusesSettingsThatStartAProgram(t *testing.T) {
 	} {
 		t.Run(tt.name+"="+filepath.Base(tt.value), func(t *testing.T) {
 			t.Setenv(tt.name, tt.value)
-			err := CheckSettings(ctx, s.root)
+			err := CheckSettings(ctx, s.root, "more")
 			if (err != nil) != tt.refused || err != nil && !strings.Contains(err.Error(), "names a program") {
 				t.Errorf("%v", err)
 			}
 		})
+	}
+}
+
+// Settings of git that the repository has are refused before git is asked for
+// anything that could start what they name.
+func TestIsolateRefusesSettingsOfGitInTheRepository(t *testing.T) {
+	f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
+	f.commit(map[string]string{".gitconfig": "[user]\n\tname = x\n"})
+	if err := CheckSettings(ctx, f.root, "main"); err != nil {
+		t.Errorf("a file that git does not read: %v", err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(f.repo, ".gitconfig"))
+	if err := CheckSettings(ctx, f.root, "main"); err == nil || !strings.Contains(err.Error(), "settings of git") {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -180,6 +208,180 @@ func TestCredentialsOfItsOwnForANewRootModule(t *testing.T) {
 	s3test.New(t) // no credentials of the machine
 	opt.Isolate = &isolate.Settings{Keys: &isolate.Keys{ID: "a", Secret: "b", Token: "c"}}
 	if _, err := Plan(ctx, opt); !errors.Is(err, errAddsRoot) {
+		t.Errorf("%v", err)
+	}
+}
+
+// Settings of git in the clone of a submodule count as those of the repository
+// do, also in a submodule of one, and in one that only the change has.
+func TestIsolateRefusesSettingsOfGitInASubmodule(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	mark := filepath.Join(t.TempDir(), "started")
+	settings := `printf '[filter "x"]\n\tsmudge = touch "` + mark + `"; cat\n' > .gitconfig; echo '*.tf filter=x' > .gitattributes; echo s > main.tf; git add -A; git commit -q -m s`
+	deep := gitRepo(t, settings)
+	sub := gitRepo(t, "g submodule -q add "+deep+" deep; "+settings)
+	repo := gitRepo(t, `
+echo x > a.txt; git add -A; git commit -q -m base
+git checkout -q -b adds
+g submodule -q add `+sub+` modules/sub; g submodule -q update --init --recursive
+git add -A; git commit -q -m adds`)
+	extracted := func(apart *isolate.Settings) error {
+		_, err := PlanOptions{Isolate: apart}.extract(ctx, repo, "adds", filepath.Join(t.TempDir(), "x"), "the change")
+		return err
+	}
+	if err := errors.Join(CheckSettings(ctx, repo, "main"), extracted(&isolate.Settings{})); err != nil {
+		t.Fatalf("without settings of theirs: %v", err)
+	}
+	for _, in := range []string{"modules/sub", "modules/sub/deep"} {
+		dir := filepath.Join(repo, in)
+		gitScript(t, dir, `git config include.path "$PWD/.gitconfig"`)
+		if err := CheckSettings(ctx, repo, "main"); err == nil || !strings.Contains(err.Error(), "settings of git") {
+			t.Errorf("%s, checked out: %v", in, err)
+		}
+		// The index of the base has no submodule, and the files are there.
+		gitScript(t, repo, "git checkout -q main 2>&1")
+		if err := CheckSettings(ctx, repo, "main"); err != nil {
+			t.Errorf("%s, not in the index: %v", in, err)
+		}
+		if err := extracted(&isolate.Settings{}); err == nil || !strings.Contains(err.Error(), "settings of git") {
+			t.Errorf("%s, of the change: %v", in, err)
+		}
+		if _, err := os.Stat(mark); err == nil {
+			t.Errorf("%s: its program was started", in)
+		}
+		// Without -isolate this is the business of the user, and it does start.
+		if err := extracted(nil); err != nil {
+			t.Errorf("%s, without isolation: %v", in, err)
+		}
+		if err := os.Remove(mark); err != nil {
+			t.Errorf("%s: nothing was started without isolation either", in)
+		}
+		gitScript(t, repo, "git checkout -q adds; git -C "+in+" config --unset include.path")
+	}
+}
+
+// Settings that the engines find without being told, at home or where a
+// variable leads.
+func TestIsolateRefusesSettingsAtHome(t *testing.T) {
+	const helper, executable = `credentials_helper "x" {}`, `{"credential_source": {"executable": {}}}`
+	for file, tt := range map[string]struct{ variable, at, text string }{
+		"home/.terraformrc":                                        {"HOME", "home", helper},
+		"home/.config/opentofu/tofurc":                             {"HOME", "home", helper},
+		"home/.terraform.d/x.tfrc":                                 {"HOME", "home", helper},
+		"home/.terraform.d/x.tfrc.json":                            {"HOME", "home", `{"credentials_helper": {}}`},
+		"xdg/opentofu/x.tfrc":                                      {"XDG_CONFIG_HOME", "xdg", helper},
+		"home/.azure/config":                                       {"HOME", "home", "x"},
+		"xdg/opentofu/tofurc":                                      {"XDG_CONFIG_HOME", "xdg", helper},
+		"az/cliextensions/x/a.py":                                  {"AZURE_CONFIG_DIR", "az", "x"},
+		"sdk/application_default_credentials.json":                 {"CLOUDSDK_CONFIG", "sdk", executable},
+		"home/.config/gcloud/application_default_credentials.json": {"HOME", "home", executable},
+	} {
+		t.Run(file, func(t *testing.T) {
+			outside := t.TempDir()
+			for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "AZURE_CONFIG_DIR", "CLOUDSDK_CONFIG"} {
+				t.Setenv(name, outside)
+			}
+			repo := gitRepo(t, "mkdir -p \"$(dirname "+file+")\"; echo x > a; git add -A; git commit -q -m base")
+			t.Setenv(tt.variable, filepath.Join(repo, tt.at))
+			if err := CheckSettings(ctx, repo, "main"); err != nil {
+				t.Errorf("without the file: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(repo, file), []byte(tt.text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			gitScript(t, repo, "git add -A; git commit -q -m file")
+			if err := CheckSettings(ctx, repo, "main"); err == nil {
+				t.Error("accepted")
+			}
+		})
+	}
+}
+
+// A file of a repository that a variable or the home directory leads to counts
+// only if the base has the same. What it says is not asked: these forms of the
+// name of a program are found by the readers of such files and by no search.
+func TestIsolateTakesSettingsOnlyAsTheBaseHasThem(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sub := gitRepo(t, "echo x > conf; git add -A; git commit -q -m base")
+	repo := gitRepo(t, `
+mkdir -p root ci; touch root/main.tf; printf 'region = r\n' > ci/conf; ln -s conf ci/link; ln -s ci linked; echo other > ci/other
+g submodule -q add `+sub+` mod
+printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q -b change`)
+	outside := filepath.Join(t.TempDir(), "conf")
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(name, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(outside, "region = r\n")
+	const same, altered, made = "", "printf '%s' \"$FORM\" > ci/conf", "touch made"
+	for name, tt := range map[string]struct {
+		variable, value, script string
+		refused                 bool
+	}{
+		"as the base has it":           {"AWS_CONFIG_FILE", repo + "/ci/conf", same, false},
+		"from the root module":         {"AWS_CONFIG_FILE", "../ci/conf", same, false},
+		"by a link, as the base":       {"AWS_CONFIG_FILE", repo + "/linked/link", same, false},
+		"with other ends of lines":     {"AWS_CONFIG_FILE", repo + "/ci/conf", "printf 'region = r\\r\\n' > ci/conf", false},
+		"a file of the job":            {"AWS_CONFIG_FILE", repo + "/made", made, false},
+		"outside":                      {"AWS_CONFIG_FILE", outside, altered, false},
+		"no file":                      {"GOOGLE_CREDENTIALS", `{"type": "service_account"}`, altered, false},
+		"altered":                      {"KUBE_CONFIG_PATH", repo + "/ci/conf", altered, true},
+		"altered, in a list":           {"KUBE_CONFIG_PATHS", outside + string(os.PathListSeparator) + repo + "/ci/conf", altered, true},
+		"altered, from the root":       {"TF_CLI_CONFIG_FILE", "../ci/conf", altered, true},
+		"altered, by a link":           {"KUBECONFIG", repo + "/linked/link", altered, true},
+		"altered and not committed":    {"GOOGLE_APPLICATION_CREDENTIALS", repo + "/ci/conf", altered + "; exit 0", true},
+		"a new file":                   {"AWS_CONFIG_FILE", repo + "/ci/new", "echo x > ci/new", true},
+		"a link that leads outside":    {"AWS_CONFIG_FILE", repo + "/ci/link", "ln -sf " + outside + " ci/link", true},
+		"a link to what the job made":  {"AWS_CONFIG_FILE", repo + "/ci/link", "touch made; ln -sf ../made ci/link", true},
+		"of a submodule":               {"AWS_CONFIG_FILE", repo + "/mod/conf", same, true},
+		"a directory named ~":          {"AWS_CONFIG_FILE", "~/conf", "mkdir root/~; echo x > root/~/conf", true},
+		"a path with a colon":          {"AWS_CONFIG_FILE", repo + "/a:b/conf", "mkdir a:b; echo x > a:b/conf", true},
+		"a file in the place of a dir": {"AWS_CONFIG_FILE", repo + "/linked/conf", "rm linked; mkdir linked; echo x > linked/conf", true},
+	} {
+		for i, form := range []string{"\"\\x65xec\": {command: x}\n---\n#" + strings.Repeat("x", 20000) + "\x00", "!!binary ZXhlYw==: {command: x}\n",
+			"? exec # x\n: {command: x}\n", "credent\u0130al_process = x\n", "{\"credentials\\u005fhelper\": {}}"} {
+			if i > 0 && !strings.Contains(tt.script, "FORM") {
+				break
+			}
+			t.Run(name+"/"+string(rune('0'+i)), func(t *testing.T) {
+				t.Setenv(tt.variable, "")
+				gitScript(t, repo, "git checkout -q -f -B change main; rm -f made")
+				write(filepath.Join(repo, "ci", "conf"), "region = r\n")
+				script, form := tt.script, form
+				if strings.Contains(script, "FORM") {
+					write(filepath.Join(repo, "ci", "conf"), form)
+				} else {
+					gitScript(t, repo, script)
+				}
+				if !strings.Contains(script, "exit 0") {
+					gitScript(t, repo, "git add -A; git commit -q --allow-empty -m change")
+				}
+				t.Setenv(tt.variable, tt.value)
+				err := CheckSettings(ctx, filepath.Join(repo, "root"), "main")
+				if (err != nil) != tt.refused || err != nil && !strings.Contains(err.Error(), "the base does not have it") {
+					t.Errorf("%v", err)
+				}
+			})
+		}
+	}
+}
+
+// A root module that the change adds has no backend in the base to compare its
+// own with. The files that it names count only as the base has them, whatever
+// they say.
+func TestIsolateRefusesFilesOfANewBackend(t *testing.T) {
+	needsNamespaces(t)
+	f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
+	f.branch("adds", map[string]string{
+		"new/main.tf": "terraform {\n  backend \"s3\" {\n    bucket = \"b\"\n    key = \"k\"\n    region = \"r\"\n    shared_config_files = [\"conf\"]\n  }\n}\n",
+		"new/conf":    "credent\u0130al_process = x\n",
+	})
+	f.run(f.repo, "git", "checkout", "-q", "adds")
+	_, err := Plan(ctx, PlanOptions{Dir: filepath.Join(f.root, "new"), Base: "main", Head: "adds", Engine: f.bin, Isolate: &isolate.Settings{}})
+	if err == nil || !strings.Contains(err.Error(), "to which the backend leads") {
 		t.Errorf("%v", err)
 	}
 }

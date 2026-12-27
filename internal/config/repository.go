@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
@@ -17,16 +18,23 @@ import (
 // namedOnly is a variable for the test of OwnRepository without it.
 var namedOnly = []string{"-c", "safe.bareRepository=explicit"}
 
+// startsNothing turns off the programs that git starts beside the command that
+// it was asked for. No command of tfbraid needs one.
+var startsNothing = []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}
+
 // GitCommand returns a git command that runs in dir. Every git command of
 // tfbraid is made here.
 //
 // Git takes a directory for a repository by the files in it, and a checkout
 // can have such files. With safe.bareRepository=explicit (git 2.38 and newer)
 // only a .git entry counts, or a GIT_DIR of the user. And an ID stands for the
-// object that has it: refs/replace of the clone do not count.
+// object that has it: refs/replace of the clone do not count. Hooks and the
+// monitor of files are off.
 func GitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", slices.Concat(namedOnly, []string{"-C", dir}, args)...)
-	cmd.Env = append(os.Environ(), "GIT_NO_REPLACE_OBJECTS=1")
+	cmd := exec.CommandContext(ctx, "git", slices.Concat(namedOnly, startsNothing, []string{"-C", dir}, args)...)
+	// With GIT_CONFIG, git config alone reads another file than all of git does,
+	// so its answer would not be about the other commands.
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_CONFIG=") }), "GIT_NO_REPLACE_OBJECTS=1")
 	return cmd
 }
 
@@ -220,12 +228,19 @@ func NotInRepository(ctx context.Context, name string) error {
 		return nil
 	}
 	real, links, err := follow(name)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil // whoever reads it says so
 	} else if err != nil {
 		return err
 	}
 	for _, at := range append(links, real) {
+		if top := repositoryAround(filepath.Dir(at)); top != "" {
+			// No commit can have an entry of that name. Above the top it says
+			// nothing: a further work tree can be in the .git of the first one.
+			if below, err := filepath.Rel(top, at); err == nil && slices.Contains(strings.Split(filepath.ToSlash(below), "/"), ".git") {
+				continue
+			}
+		}
 		// Everything above it is a directory and no link.
 		if is, err := tracked(ctx, filepath.Dir(at), filepath.Base(at)); err != nil {
 			return err
@@ -285,4 +300,136 @@ func tracked(ctx context.Context, dir, name string) (bool, error) {
 	}
 	found, err := git(ctx, in.Repo, "ls-files", "-z", "--", what)
 	return found != "", err
+}
+
+// GitSettingsNotInRepository fails if git reads settings for dir from a file
+// that a repository has, such as a .gitconfig where the home directory is in
+// the checkout, or a file that the settings include. Settings of git can name
+// programs in many ways, so what they say does not count.
+func GitSettingsNotInRepository(ctx context.Context, dir string) error {
+	for _, variable := range []string{"HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"} {
+		value := os.Getenv(variable)
+		if value != "" && value != os.DevNull && value[0] != '/' && !filepath.IsAbs(value) {
+			return errtext.Errorf("%s is set to a relative path, which is another place for every directory that git runs in, one with the files of a change included: set it to an absolute path", variable)
+		}
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return err
+	}
+	own, err := ownSettings(ctx, dir)
+	if err != nil {
+		return err
+	}
+	out, err := git(ctx, dir, "config", "--list", "--show-origin", "--name-only", "-z")
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	fields := strings.Split(out, "\x00") // the origin, the name, the origin, ...
+	for i := 0; i+1 < len(fields); i += 2 {
+		name, isFile := strings.CutPrefix(fields[i], "file:")
+		if !isFile || seen[name] {
+			continue
+		}
+		seen[name] = true
+		places := []string{name}
+		if !filepath.IsAbs(name) {
+			// From where git is when it reads the file, which is the top of the
+			// work tree or dir. Every directory above dir is looked at, and
+			// nothing is made shorter: in .git/../x, .git can be a link.
+			places = nil
+			for at := dir; ; at = filepath.Dir(at) {
+				places = append(places, strings.TrimSuffix(at, string(filepath.Separator))+string(filepath.Separator)+name)
+				if filepath.Dir(at) == at {
+					break
+				}
+			}
+		}
+		found := false
+		for _, place := range places {
+			if slices.ContainsFunc(own, func(file string) bool { return sameFile(file, place) }) {
+				found = true
+				continue
+			}
+			if err := NotInRepository(ctx, place); err != nil {
+				return fmt.Errorf("settings of git: %w. If that repository has nothing to do with the change, such as one of the files of a home directory, "+
+					"name a copy of the file outside of it with GIT_CONFIG_GLOBAL", err)
+			}
+			_, err := os.Stat(place)
+			found = found || err == nil
+		}
+		if !found {
+			return errtext.Errorf("git reads settings from %s, and there is no such file where it was looked for", errtext.Name(name))
+		}
+	}
+	return nil
+}
+
+// ownSettings returns the files with the settings of the clone that dir is in.
+// They can be in a directory of any name that a .git file leads to. Files that a
+// commit has are left out, as one can where that directory is in a work tree.
+func ownSettings(ctx context.Context, dir string) ([]string, error) {
+	if _, err := OwnRepository(ctx, dir); errors.Is(err, ErrNoRepository) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, which := range []string{"--absolute-git-dir", "--git-common-dir"} {
+		at, err := git(ctx, dir, "rev-parse", which)
+		if err != nil {
+			return nil, err
+		}
+		if at = strings.TrimSuffix(at, "\n"); !filepath.IsAbs(at) {
+			at = filepath.Join(dir, at)
+		}
+		if at, err = filepath.EvalSymlinks(at); err != nil {
+			return nil, err
+		}
+		for _, name := range []string{"config", "config.worktree"} {
+			// A link is not taken for what it leads to.
+			file := filepath.Join(at, name)
+			if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if is, err := trackedAbove(ctx, file); err != nil {
+				return nil, err
+			} else if !is {
+				files = append(files, file)
+			}
+		}
+	}
+	return files, nil
+}
+
+// trackedAbove reports whether any repository around the file has it. The file
+// can be in a directory that git takes for a repository, so that one is not
+// asked. The path has no links in it.
+func trackedAbove(ctx context.Context, file string) (bool, error) {
+	for at := filepath.Dir(file); ; at = filepath.Dir(at) {
+		if at = repositoryAround(at); at == "" {
+			return false, nil
+		}
+		rel, err := filepath.Rel(at, file)
+		if err != nil {
+			return false, err
+		}
+		rel = filepath.ToSlash(rel)
+		// Without a work tree it has nothing here, as a bare one with its work
+		// trees beside it.
+		if in, err := git(ctx, at, "rev-parse", "--is-inside-work-tree"); err != nil {
+			return false, err
+		} else if strings.TrimSpace(in) == "true" && !slices.Contains(strings.Split(rel, "/"), ".git") {
+			if found, err := git(ctx, at, "ls-files", "-z", "--", ":(top,literal,icase)"+rel); err != nil || found != "" {
+				return found != "", err
+			}
+		}
+		if filepath.Dir(at) == at {
+			return false, nil
+		}
+	}
 }

@@ -31,6 +31,7 @@ func newInputs(t *testing.T, command string) *action {
 		a.env[name] = ""
 	}
 	a.env["INPUT_ISOLATE"], a.env["INPUT_ISOLATE_CREDENTIALS"] = "false", "false"
+	a.env["GITHUB_WORKSPACE"] = a.dir
 	return a
 }
 
@@ -288,6 +289,107 @@ func TestActionLooksAtTheInputsFirst(t *testing.T) {
 	for name := range action.Inputs {
 		if strings.Contains(name, "aws") || strings.Contains(name, "secret") || strings.Contains(name, "access-key") {
 			t.Errorf("the input %s: credentials never come through an input", name)
+		}
+	}
+}
+
+// With isolate, nothing that the action starts before tfbraid can look has its
+// settings in the checkout, also by way of a link.
+func TestInputsKeepSettingsOutOfTheCheckout(t *testing.T) {
+	outside := t.TempDir()
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GH_CONFIG_DIR", "CURL_HOME", "GOENV"} {
+		for _, tt := range []struct {
+			value  string
+			refuse string
+		}{
+			{"DIR", "leads into the checkout"},
+			{"DIR/home", "leads into the checkout"},
+			{"DIR/not/there", "leads into the checkout"},
+			{"DIR/out", "leads into the checkout"}, // a link of the change
+			{outside + "/in", "leads into the checkout"},
+			{outside + "/in/.gitconfig", "leads into the checkout"},
+			{outside + "/file", "leads into the checkout"}, // a link that is a file
+			{outside + "/../" + filepath.Base(outside) + "/in/home", "leads into the checkout"},
+			{"home", "has to be an absolute path"},
+			{outside, ""},
+			{outside + "/not/there", ""},
+			{"DIR-beside", ""},
+			{os.DevNull, ""},
+			{"", ""},
+		} {
+			for _, isolate := range []string{"true", "false"} {
+				a := newInputs(t, "plan")
+				if err := os.Mkdir(filepath.Join(a.dir, "home"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, filepath.Join(a.dir, "out")); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Remove(filepath.Join(outside, "in"))
+				if err := os.Symlink(a.dir, filepath.Join(outside, "in")); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Remove(filepath.Join(outside, "file"))
+				if err := os.Symlink(filepath.Join(a.dir, ".git", "config"), filepath.Join(outside, "file")); err != nil {
+					t.Fatal(err)
+				}
+				a.env[name], a.env["INPUT_ISOLATE"] = strings.ReplaceAll(tt.value, "DIR", a.dir), isolate
+				out, code := a.run()
+				if refused := code != 0; refused != (tt.refuse != "" && isolate == "true") || refused && !strings.Contains(out, "::error title=tfbraid::isolate: "+name+" "+tt.refuse) || !refused && out != "" {
+					t.Errorf("%s=%s with isolate %s: exit %d\n%s", name, tt.value, isolate, code, out)
+				}
+			}
+		}
+	}
+	a := newInputs(t, "plan")
+	a.env["INPUT_ISOLATE"], a.env["GOENV"] = "true", "off"
+	if out, code := a.run(); code != 0 {
+		t.Errorf("GOENV=off: exit %d\n%s", code, out)
+	}
+	delete(a.env, "GITHUB_WORKSPACE")
+	if out, code := a.run(); code != 1 || !strings.Contains(out, "GITHUB_WORKSPACE") {
+		t.Errorf("without a workspace: exit %d\n%s", code, out)
+	}
+}
+
+// tfbraid looks at the settings before run.sh runs git, and what it refuses
+// ends the step.
+func TestRunChecksTheSettingsBeforeGit(t *testing.T) {
+	for _, isolate := range []string{"true", "false"} {
+		a := newAction(t, "plan")
+		a.env["INPUT_ISOLATE"], a.env["INPUT_BASE"] = isolate, "origin/main"
+		if err := os.WriteFile(filepath.Join(a.fake, "settings-refused"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git := "#!/usr/bin/env bash\necho \"$*\" >>\"$FAKE/git\"\nPATH=${PATH#*:} exec git \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(a.fake, "bin", "git"), []byte(git), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, code := a.run()
+		if isolate == "false" {
+			if code != 0 || a.read("checked") != "" || a.read("git") == "" {
+				t.Errorf("without isolate: exit %d\n%s", code, out)
+			}
+			continue
+		}
+		if code != 1 || !strings.Contains(out, "nothing was planned") || a.read("git") != "" || a.read("args") != "" {
+			t.Errorf("exit %d, git: %s\n%s", code, a.read("git"), out)
+		}
+		if got := a.read("checked"); got != "check-settings "+a.dir+"\n" {
+			t.Errorf("asked: %q", got)
+		}
+	}
+}
+
+// Before tfbraid is there, git runs without the settings of the user.
+func TestInstallTakesNoSettingsWithIsolate(t *testing.T) {
+	for isolate, want := range map[string]string{"true": "/dev/null /dev/null", "false": "mine mine", "": "mine mine"} {
+		r := newRunner(t)
+		r.env["INPUT_ISOLATE"], r.env["GIT_CONFIG_GLOBAL"], r.env["GIT_CONFIG_SYSTEM"] = isolate, "mine", "mine"
+		r.write(filepath.Join(r.bin, "git"), strings.Replace(fakeGit, "\n", "\necho \"$GIT_CONFIG_GLOBAL $GIT_CONFIG_SYSTEM\" >\"$FAKE/settings\"\n", 1))
+		r.mustInstall()
+		if got := strings.TrimSpace(r.read(filepath.Join(r.fake, "settings"))); got != want {
+			t.Errorf("isolate %q: %q", isolate, got)
 		}
 	}
 }

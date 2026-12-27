@@ -19,6 +19,7 @@ import (
 	ctyjson "github.com/zclconf/go-cty/cty/json"
 
 	"github.com/yusukensanta/tfbraid/internal/errtext"
+	"github.com/yusukensanta/tfbraid/internal/regular"
 )
 
 // The blocks that say where the state of a root module is kept.
@@ -112,7 +113,7 @@ func BackendsIn(repo, root string, tofu bool, work WorkTree) ([]Backend, error) 
 	r := &backendReader{repo: repo, root: root, abs: abs, dir: dir, tofu: tofu, work: work}
 	var out []Backend
 	for _, name := range names {
-		src, err := os.ReadFile(filepath.Join(abs, name)) // through a link, as the engines
+		src, err := regular.ReadPath(filepath.Join(abs, name)) // through a link, as the engines
 		if err != nil {
 			return nil, err
 		}
@@ -404,7 +405,7 @@ func (r *backendReader) behind(file string, uses *Symbol) (map[string]source, er
 		if name == "" {
 			return nil, &UnreadableBackend{file, "it depends on a file whose path cannot be told without evaluating the configuration"}
 		}
-		data, err := os.ReadFile(filepath.Join(r.repo, filepath.FromSlash(name)))
+		data, err := regular.ReadPath(filepath.Join(r.repo, filepath.FromSlash(name)))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			out["file "+name] = source{file: name, digest: "none"}
@@ -442,7 +443,7 @@ func (r *backendReader) define() error {
 	}
 	schema := &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "locals"}, {Type: "variable", LabelNames: []string{"name"}}}}
 	for _, name := range names {
-		src, err := os.ReadFile(filepath.Join(r.abs, name))
+		src, err := regular.ReadPath(filepath.Join(r.abs, name))
 		if err != nil {
 			return err
 		}
@@ -493,7 +494,7 @@ func (r *backendReader) given(variable string, out map[string]source) error {
 		if e.IsDir() || name != "terraform.tfvars" && !strings.HasSuffix(name, ".auto.tfvars") {
 			continue
 		}
-		src, err := os.ReadFile(filepath.Join(r.abs, e.Name()))
+		src, err := regular.ReadPath(filepath.Join(r.abs, e.Name()))
 		if err != nil {
 			return err
 		}

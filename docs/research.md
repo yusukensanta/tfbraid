@@ -128,7 +128,7 @@ corpora provide realistic configurations. Candidate venues: IaC workshops
 
 ### Measurement metadata
 The transaction log retains metadata sufficient to compute and publish:
-- block rate, conflict rate, drift repair rate (per Section 15)
+- block rate, conflict rate, drift repair rate (docs/DESIGN.md 13.9)
 - plan/apply latency per transaction and queue wait avoided
 - footprint sizes (read/write set cardinality), closure widening events
 - actor type (human vs AI agent), PR reference, Terraform/OpenTofu version
