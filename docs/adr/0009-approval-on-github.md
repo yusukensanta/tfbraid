@@ -4,8 +4,9 @@ Status: accepted
 
 Built: `command: approval` of the action, and the digest and the link to the run
 in the first paragraph of `command: comment`, both tested with a stand-in for
-`gh`. Not built: the workflow, its trial in this repository, and the example in
-docs/usage.md. Nothing of it has run on GitHub. A number in brackets is a source at the end, which was
+`gh`; and the workflows of the trial in this repository
+([e2e/approval/](../../e2e/approval/README.md)). Not built: the example in
+docs/usage.md, which follows the trial. Nothing of it has run on GitHub. A number in brackets is a source at the end, which was
 read. "Reasoned" marks what follows from those and was not tried. "Tried" was
 run on a machine, not on GitHub.
 

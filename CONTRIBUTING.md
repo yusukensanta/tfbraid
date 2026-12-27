@@ -91,6 +91,11 @@ only a person starts and approves; [e2e/trial/](e2e/trial/README.md) says how
 the account is set up. It sets `E2E_FULL`, as the job `e2e` of `verify.yml`
 does.
 
+An approval on GitHub is tried by the workflows `trial-approval-plan` and
+`trial-approval`, which run for a pull request that changes `e2e/approval` and
+then wait for the reviewer; [e2e/approval/](e2e/approval/README.md) has the
+cases. They reach no cloud.
+
 [docs/validation/](docs/validation/) records what was checked and what was not.
 
 ## Continuous integration
