@@ -34,6 +34,9 @@ type Change struct {
 	// Before and After are the objects before and after the change. One of
 	// them is nil for a create and for a delete.
 	Before, After any
+	// Replaced says that the write ends the object before and makes a new one, in
+	// either order, so that After is of an object that does not exist yet.
+	Replaced bool
 	// AfterUnknown marks the values that are not known before the apply, and
 	// the other two the sensitive ones, in the shape of the plan JSON: true in
 	// place of a value, or of anything that holds it.
@@ -430,9 +433,10 @@ func (k *keys) parent(s side, rule Rule, t Touch) {
 
 // leftOut reports whether the write makes a new object and its configuration
 // gives the argument no value, so that the plan does not know it only because the
-// provider will report one.
+// provider will report one. What an object had that is replaced is claimed from
+// the values before.
 func (k *keys) leftOut(attribute string) bool {
-	return k.change.Before == nil && k.unvalued(attribute)
+	return (k.change.Before == nil || k.change.Replaced) && k.unvalued(attribute)
 }
 
 // unvalued reports whether the configuration leaves an argument out or sets it to

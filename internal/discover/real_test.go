@@ -835,6 +835,19 @@ data "d" "x" {}
 	if got := claims(load(`["rtb-1"]`), gateway); got != "c aws_route_table/rtb-1, c aws_vpc/vpc-1" {
 		t.Errorf("a gateway endpoint: %s", got)
 	}
+	// A replacement in either order leaves the tables that it had, and names none.
+	for _, order := range []tfjson.Actions{{tfjson.ActionDelete, tfjson.ActionCreate}, {tfjson.ActionCreate, tfjson.ActionDelete}} {
+		replaced := change(none.Address, attrs{"id": "vpce-1", "arn": nil, "vpc_id": "vpc-1", "route_table_ids": []any{"rtb-9"}}, attrs{"vpc_id": "vpc-1"})
+		replaced.Change.Actions, replaced.Change.AfterUnknown = order, attrs{"id": true, "arn": true, "route_table_ids": true}
+		if got := claims(load(`["rtb-1"]`), replaced); got != "c aws_route_table/rtb-9, c aws_vpc/vpc-1, w aws_vpc_endpoint/vpce-1" {
+			t.Errorf("a replacement, %v: %s", order, got)
+		}
+	}
+	update := change(none.Address, attrs{"id": "vpce-1", "arn": nil, "vpc_id": "vpc-1", "route_table_ids": []any{"rtb-9"}}, attrs{"id": "vpce-1", "arn": nil, "vpc_id": "vpc-1"})
+	update.Change.AfterUnknown = attrs{"route_table_ids": true}
+	if got := claims(load(`["rtb-1"]`), update); !strings.Contains(got, "route_table_ids is not known") {
+		t.Errorf("an update that does not know the tables: %s", got)
+	}
 	// Where the tables come from a data source, nobody can say what is unknown.
 	if got := claims(load("data.d.x.ids"), endpoint("ec2", attrs{"vpc_id": "vpc-1"}, attrs{"id": true, "arn": true, "route_table_ids": true})); !strings.Contains(got, "route_table_ids is not known") {
 		t.Errorf("tables from a data source: %s", got)

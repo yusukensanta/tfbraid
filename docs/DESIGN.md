@@ -2311,18 +2311,21 @@ rule says what else holds for a type. All of its fields but `type` are optional:
 | `import_id` | The ID by which the engine imports an object of the type, as a template: `{path}` stands for the value of the attribute at that path, and everything else is taken as written, as in `"{name}"` or `"{bucket}/{key}"`. `recover` imports by it (13.7). Without the field an object is imported by the ID that the apply reported for it |
 | `import_check` | Attributes that an object must have as planned before `recover` takes it for the one that a creation without a recorded end was to make (13.7). It is for a type whose names are shared with objects of another kind, such as the `engine` of a database cluster. Each is a text that the object itself has, not one inside another attribute. The field needs `natural_key` and `import_id` beside it |
 
-**An argument that is left out.** For many arguments the provider reads back what
-the cloud made of them. The plan of a creation that leaves such an argument out
-shows its value as not known, which is what it shows for a parent that a default
-stands for, too, and the change takes the whole state (13.5). For some of them
-nothing stands for it: a network ACL without `subnet_ids` is the ACL of no subnet.
-That is a statement about the provider and the API, and a plan cannot make it. So
-`unset: none` makes it for one attribute of one type. It counts only for a write
-that creates an object, and only where the configuration does not have the
-argument, or sets it to nothing (13.5, "An argument that is set to nothing"). A value that is not known although the argument is there takes the whole
-state as before, and so does an update or a replacement. The field is wrong
-where a default takes the place, such as the default VPC for `vpc_id` of a
-security group: the claim that it leaves out would be missed.
+**An argument that is left out.** For many arguments the provider reads back
+what the cloud made of them. The plan of a creation that leaves such an
+argument out shows its value as not known, which is what it shows for a parent
+that a default stands for, too, and the change takes the whole state (13.5).
+For some of them nothing stands for it: a network ACL without `subnet_ids` is
+the ACL of no subnet. That is a statement about the provider and the API, and a
+plan cannot make it. So `unset: none` makes it for one attribute of one type.
+It counts only for a write that creates an object, a replacement included, and
+only where the configuration does not have the argument, or sets it to nothing
+(13.5, "An argument that is set to nothing"). A value that is not known
+although the argument is there takes the whole state as before, and so does an
+update. What a replaced object had is claimed from its values before the
+change. The field is wrong where a default takes the place, such as the default
+VPC for `vpc_id` of a security group: the claim that it leaves out would be
+missed.
 
 An attribute path is names joined by dots, with a number for an element of a
 list: `vpc_id`, `vpc_config.0.vpc_id`. In an `attribute` of `touches`, one step can
@@ -2768,7 +2771,7 @@ ephemeral, a splat, an index that is computed, a module as a whole, and
 the functions `timestamp`, `uuid`, `bcrypt`, those that read a file or a template,
 and those of a provider. An import counts as no creation. In all of these cases the
 change takes the whole state. The same answer serves `unset: none` (13.4), for a
-creation only.
+creation and for a replacement.
 
 **A part that stands for a default.** In a natural key of several parts, a part that
 is not set can be a default and not a made-up name: a security group without
