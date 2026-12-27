@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -204,4 +205,42 @@ func sameFile(a, b string) bool {
 	x, errX := os.Stat(a)
 	y, errY := os.Stat(b)
 	return errX == nil && errY == nil && os.SameFile(x, y)
+}
+
+// NotInRepository fails if the file is one that a repository has, or is
+// reached through a link of one: a commit can have made or altered it. A file
+// that only lies in the checkout, such as one with credentials that a step of
+// the job wrote there, is none of the repository. Without a name, nothing is
+// checked.
+func NotInRepository(ctx context.Context, name string) error {
+	if name == "" {
+		return nil
+	}
+	name, err := filepath.Abs(name)
+	if err != nil {
+		return err
+	}
+	at, err := Locate(ctx, filepath.Dir(name))
+	switch {
+	case errors.Is(err, ErrNoRepository), errors.Is(err, fs.ErrNotExist): // whoever reads it says what is not there
+		return nil
+	case err != nil:
+		return err
+	}
+	tracked, err := git(ctx, at.Repo, "--literal-pathspecs", "ls-files", "-z", "--", filepath.Join(at.Dir, filepath.Base(name)))
+	if err != nil {
+		return err
+	}
+	if info, err := os.Lstat(name); err == nil && info.Mode()&fs.ModeSymlink != 0 && tracked == "" {
+		// A link that a step of the job made: what counts is where it leads.
+		to, err := filepath.EvalSymlinks(name)
+		if err != nil {
+			return err
+		}
+		return NotInRepository(ctx, to)
+	}
+	if tracked != "" {
+		return errtext.Errorf("the file %s is one of the repository, so a change can have altered it. Name a file that a step of the job wrote", errtext.Name(name))
+	}
+	return nil
 }

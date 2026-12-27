@@ -195,6 +195,7 @@ Processes find each other through the coordinator.
 | Where the jobs run | Coordinator | Needs |
 |---|---|---|
 | CI with separate runners | `s3://bucket/prefix` | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket`; conditional writes |
+| CI with separate runners | `gcs://bucket/prefix` | a role with the permissions [below](#a-coordinator-in-google-cloud-storage). Tried with an emulator only |
 | One machine | `sqlite:/path/to/log.db` | a local disk |
 
 The state bucket with its own prefix is a good place. With S3, plan needs read
@@ -217,6 +218,73 @@ variable, a `local` backend with a `path`, and a root module that the base
 branch does not have yet. Apply, land, recover, status, show, export, and mode then stop
 and say so; plan goes on without a forecast. The S3 coordinator is opened with the region
 and credentials of the environment, not with those of the backend block.
+
+### A coordinator in Google Cloud Storage
+
+```bash
+tfbraid plan -base origin/main -coordinator gcs://my-bucket/tfbraid/v1/prod
+```
+
+Write `gcs://`, as Terraform calls its backend; `gs://` is refused. tfbraid does
+not derive this coordinator from a `gcs` backend: name it, with `-coordinator`,
+`TFBRAID_COORDINATOR`, or `coordinator` in the file below. **It was tried with an
+emulator (fake-gcs-server) and not on a real bucket.** The roles and settings
+here follow the documentation of Google and were not tried on a real bucket
+either. Try it with a state that does not matter first.
+
+**The bucket:**
+
+- *No retention policy, no default hold, and no object retention* on the
+  objects of the coordinator: they are replaced all the time. A command that
+  writes refuses a registry that is under one. If the bucket of the state has
+  one, use another bucket.
+- *Uniform bucket-level access*, for the conditions in the roles below.
+- *Soft delete* can stay on. It is the way back if somebody deletes the log. The
+  bucket pays for each replaced copy for as long as it is kept.
+- *No public access.* Reading the coordinator includes the key of the digests.
+- A default encryption key of the bucket (Cloud KMS) needs nothing from tfbraid.
+  Keys that the client has to send are not supported.
+
+**The roles.** Make custom roles with these permissions and bind them on the
+bucket:
+
+| Who | Permissions |
+|---|---|
+| Audit: `status`, `show`, `export`, `mode` | `storage.objects.get`, `storage.objects.list` |
+| Plan, and `reconcile -dry-run` | the same; and `storage.objects.create`, with the condition below, if a plan may create the key for digests before anything was applied |
+| Apply, land, rollback, recover, reconcile, `mode aggressive` | `storage.objects.get`, `storage.objects.list`, `storage.objects.create`, `storage.objects.delete` |
+
+- `storage.objects.delete` is what Google Cloud Storage asks for to *replace* an
+  object. tfbraid deletes nothing. But whoever has that role can delete the log,
+  so give it to the job that applies and to no other.
+- The condition for the plan, in a binding of its own:
+  `resource.name == "projects/_/buckets/my-bucket/objects/tfbraid/v1/prod/digest-key.json"`.
+- The other permissions can be limited to the prefix with
+  `resource.name.startsWith("projects/_/buckets/my-bucket/objects/tfbraid/v1/prod/")`,
+  but not `storage.objects.list`: whoever may list sees the names of all objects of the
+  bucket. Bind it without the condition, or use a bucket for the coordinator alone.
+
+**The credentials** are the Application Default Credentials: the file that
+`GOOGLE_APPLICATION_CREDENTIALS` names, else those of gcloud, else those of the
+machine. In GitHub Actions, run
+[google-github-actions/auth](https://github.com/google-github-actions/auth) with
+workload identity federation after the checkout and before tfbraid. It writes a
+file `gha-creds-….json` into the checkout; add `gha-creds-*.json` to `.gitignore`.
+tfbraid refuses a file that git tracks. The variables of the backend of Terraform,
+such as `GOOGLE_CREDENTIALS` and `GOOGLE_BACKEND_CREDENTIALS`, are not read for the
+coordinator.
+
+**Limits.** Google Cloud Storage takes about one write a second of one object, and
+every reservation, apply, and landing changes the list of transactions of its
+state. tfbraid waits and tries again, for up to a minute. So a few applies at the
+same moment take some seconds longer; many in a row are too much for it. Give
+each state a coordinator of its own.
+
+**`-isolate`.** With `-isolate` the engine is given the variables that begin with
+`GOOGLE_`, and with `-isolate-env` and `-isolate-file` whatever you name. So the
+code of the change has what those credentials may do, the coordinator included,
+if they lead to it from there. Give a plan credentials that may only read.
+`-isolate-credentials` is for AWS, and is an error with this coordinator.
 
 **Workspaces.** A coordinator is for one state. When tfbraid derives it, every
 workspace but `default` gets its own, so that changes to different workspaces
@@ -537,7 +605,7 @@ repository. Every field is optional:
 ```yaml
 version: 1
 engine: tofu                                  # terraform | tofu | auto
-coordinator: s3://my-bucket/tfbraid/v1/prod   # or sqlite:/path/to/log.db, or auto
+coordinator: s3://my-bucket/tfbraid/v1/prod   # or gcs://…, sqlite:/path/to/log.db, or auto
 allow_untested_engine: false
 inputs:                                       # what -input names, for every plan
   - terraform.tfvars
@@ -2564,7 +2632,8 @@ ran `land`, a recovery by a version up to v0.2.8, which recorded nobody, and a
 that apply then committed; `show` still has that one.
 
 **Which rights on the bucket.** tfbraid has no roles of its own; give them to
-the jobs with the policy of the bucket or of their IAM roles.
+the jobs with the policy of the bucket or of their IAM roles. This is for S3; the same
+for Google Cloud Storage is [above](#a-coordinator-in-google-cloud-storage).
 
 | Who | On the prefix of the coordinator |
 |---|---|
@@ -2987,7 +3056,8 @@ engine a second set of AWS credentials and keeps the first from it.
 - **A second role with a way to the first**: one that may take it on
   (`sts:AssumeRole`), or a metadata service of the machine. The network is not cut.
 - **Other clouds.** It is for AWS. `GOOGLE_*`, `ARM_*`, and all of `TF_*`, such as
-  `TF_HTTP_PASSWORD`, are given to the engine as before.
+  `TF_HTTP_PASSWORD`, are given to the engine as before. With a coordinator in
+  Google Cloud Storage the option is an error.
 - **An apply.** Like `-isolate`, it is for `plan` only.
 - **A job that runs `init` on the change.** That runs with tfbraid's credentials,
   outside of any isolation, and can start a program of the change, which then has
@@ -3146,7 +3216,7 @@ action builds from source at the pinned commit.
 |---|---|---|
 | `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `comment`, `approval`, or `merge` |
 | `working-directory` | all | the root module, default `.` |
-| `coordinator` | all | `s3://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
+| `coordinator` | all | `s3://bucket/prefix` or `gcs://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
