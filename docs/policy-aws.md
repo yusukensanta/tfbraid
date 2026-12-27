@@ -593,7 +593,9 @@ of AWS (botocore 1.45.8).
   [usage.md](usage.md#one-name-in-two-regions) says in which.
 - A value that is neither a name nor such an ARN makes the change take the whole
   state, and so does the ARN of another kind of the same service, such as a layer
-  of Lambda. One with a slash in it, such as a runtime in
+  of Lambda. So does the alias of a KMS key, `alias/app` or its ARN, where a rule
+  asks for the key. AWS refuses an alias in the attributes that the rules here
+  name; a rule of yours for something like `kms_key_id` can meet one. One with a slash in it, such as a runtime in
   `aws_lambda_resource_policy`, and one of another service claim what they did.
 
 ## Import IDs

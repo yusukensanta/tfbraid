@@ -85,12 +85,21 @@ type reading struct {
 	whole bool
 }
 
+// alias is how the alias of a KMS key begins, by itself and in its ARN. It
+// stands for a key and does not tell which, so it is no other object that
+// could keep a key of its own. By itself it is told from a name only where the
+// ARN has the name behind a slash: the name of a secret can begin like that.
+const alias = "alias/"
+
 var errARNForm = errors.New("the value is neither a name nor an ARN that arn_name fits")
 
 // read tells which names a value can stand for. It looks at each byte a few
 // times at most. An error means that this cannot be told; it holds no value.
 func (p arnPattern) read(value string) (reading, error) {
 	if !strings.HasPrefix(value, "arn:") {
+		if strings.HasSuffix(p.prefix, "/") && strings.HasPrefix(value, alias) {
+			return reading{}, errARNForm
+		}
 		names, ok := p.short(value)
 		if !ok {
 			return reading{}, errARNForm
@@ -106,6 +115,8 @@ func (p arnPattern) read(value string) (reading, error) {
 	}
 	rest, ours := strings.CutPrefix(f[5], p.prefix)
 	switch {
+	case f[2] == p.service && strings.HasPrefix(f[5], alias):
+		return reading{}, errARNForm
 	case f[2] != p.service || !ours && strings.Contains(f[5], "/"):
 		return reading{}, nil // of another kind, such as a runtime of Lambda
 	case !ours:

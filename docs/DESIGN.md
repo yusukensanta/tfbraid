@@ -2404,8 +2404,10 @@ rules of the types that refer to it.
   which fields are missing, does not tell which object it names, and the change
   takes the whole state. So does an ARN of the same service and another kind,
   such as a layer of Lambda: Lambda takes an ARN without the kind as well, and
-  then nothing tells the two apart. Only an ARN of another service, and one of
-  another kind with a slash, such as a runtime, keeps the one key that it had.
+  then nothing tells the two apart. So does the alias of a KMS key, as
+  `alias/...` or as an ARN: it stands for a key and does not say which, and a
+  change of the key would not meet it. Only an ARN of another service, and one
+  of another kind with a slash, such as a runtime, keeps the one key that it had.
 - *One entry joins four such values at most*, counted are those that can have a
   part behind the name. Each has two forms or more, and a key is made of every
   combination. A policy that asks for more is refused when it is read, also

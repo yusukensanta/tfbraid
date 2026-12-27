@@ -15,6 +15,7 @@ const (
 	lambdaARNs = "arn:*:lambda:*:*:function:{name}[:*]"
 	secretARNs = "arn:*:secretsmanager:*:*:secret:{name}[-??????]"
 	ecsARNs    = "arn:*:ecs:*:*:cluster/{name}"
+	kmsARNs    = "arn:*:kms:*:*:key/{name}"
 )
 
 func TestParseARNName(t *testing.T) {
@@ -89,6 +90,13 @@ func TestReadARNName(t *testing.T) {
 		{ecsARNs, "arn:aws-cn:ecs:cn-north-1:123456789012:cluster/main", reading{names: []string{"main"}, whole: true}, false},
 		{ecsARNs, "arn:aws:ecs:eu-west-1:123456789012:service/main/web", refused, false},
 		{ecsARNs, "main:x", refused, true},
+
+		// The alias of a key does not tell the key. A secret can be called so.
+		{kmsARNs, "1234abcd-12ab-34cd-56ef-1234567890ab", reading{names: []string{"1234abcd-12ab-34cd-56ef-1234567890ab"}}, false},
+		{kmsARNs, "alias/app", refused, true},
+		{kmsARNs, "arn:aws:kms:eu-west-1:123456789012:alias/app", refused, true},
+		{kmsARNs, "arn:aws:s3:::alias/app", refused, false}, // of another service
+		{secretARNs, "alias/app", reading{names: []string{"alias/app"}}, false},
 
 		{secretARNs, "app/db", reading{names: []string{"app/db"}}, false},
 		{secretARNs, "app-abcdef", reading{names: []string{"app-abcdef"}}, false}, // the name itself: no ARN ends here
@@ -412,6 +420,13 @@ func TestARNNameInDoubt(t *testing.T) {
 	sensitive.AfterSensitive = object{"function_name": true}
 	if _, why := policy.Keys(sensitive); !strings.Contains(why, whySensitive) || strings.Contains(why, "private") {
 		t.Errorf("sensitive: %q", why)
+	}
+	// An alias stands for a key and does not tell which.
+	for _, alias := range []string{"alias/private", "arn:aws:kms:eu-west-1:123456789012:alias/private"} {
+		c := newChild("aws_kms_grant", object{"key_id": alias, "name": "g"})
+		if claims, why := policy.Keys(c); claims != nil || !strings.HasPrefix(why, c.Address+": key_id "+whyForm) || strings.Contains(why, "private") {
+			t.Errorf("an alias where a key is named: %v, %q", claims, why)
+		}
 	}
 	// The ARN of another kind keeps the one key that it has.
 	runtime := newChild("aws_lambda_resource_policy", object{"resource_arn": "arn:aws:lambda:eu-west-1::runtime/abc"})
