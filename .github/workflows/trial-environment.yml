@@ -1,0 +1,17 @@
+name: trial-environment
+
+# Of the trial in e2e/land/README.md, for the branch trial-environment and never
+# for main: GitHub is to refuse this job, whose environment admits main alone.
+on:
+  push:
+    branches: [trial-environment]
+
+permissions: {}
+
+jobs:
+  refused:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: approval-trial
+    steps:
+      - run: echo "this job was to be refused"
