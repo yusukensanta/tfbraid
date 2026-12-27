@@ -196,6 +196,7 @@ Processes find each other through the coordinator.
 |---|---|---|
 | CI with separate runners | `s3://bucket/prefix` | `s3:GetObject`, `s3:PutObject`, `s3:ListBucket`; conditional writes |
 | CI with separate runners | `gcs://bucket/prefix` | a role with the permissions [below](#a-coordinator-in-google-cloud-storage). Tried with an emulator only |
+| CI with separate runners | `azblob://account/container/prefix` | a role with the rights [below](#a-coordinator-in-azure-blob-storage). Tried with an emulator only |
 | One machine | `sqlite:/path/to/log.db` | a local disk |
 
 The state bucket with its own prefix is a good place. With S3, plan needs read
@@ -289,6 +290,93 @@ each state a coordinator of its own.
 code of the change has what those credentials may do, the coordinator included,
 if they lead to it from there. Give a plan credentials that may only read.
 `-isolate-credentials` is for AWS, and is an error with this coordinator.
+
+### A coordinator in Azure Blob Storage
+
+```bash
+tfbraid plan -base origin/main -coordinator azblob://myaccount/tfstate/tfbraid/v1/prod
+```
+
+The address has the name of the storage account, the container, and a prefix.
+`azurerm://` and `https://` are refused. tfbraid does not derive this coordinator
+from an `azurerm` backend: name it, with `-coordinator`, `TFBRAID_COORDINATOR`, or
+`coordinator` in the file below. **It was tried with an emulator (Azurite) and
+not on a real storage account.** The roles and settings here follow the
+documentation of Microsoft and were not tried either. Try it with a state that
+does not matter first.
+
+**The container** has to exist. tfbraid does not make it.
+
+- *No policy for immutable storage and no legal hold*: the objects of the
+  coordinator are replaced all the time. A command that writes refuses a
+  container with either. If that of the state has one, use another container.
+- *No leases* on the objects of the coordinator. A command that needs to write one
+  ends with the error `LeaseIdMissing`. If that is an apply that has begun, it ends
+  with exit code 4, and `tfbraid recover` settles the transaction afterwards.
+- *Soft delete and versioning* can stay on. They are the way back if somebody
+  deletes the log, and you pay for each replaced copy for as long as it is kept.
+- *No public access.* Reading the coordinator includes the key of the digests.
+- *The public cloud of Azure only*, by the address `<account>.blob.core.windows.net`.
+
+**The roles.** Make custom roles with these rights and assign them on the
+container. All begin with `Microsoft.Storage/storageAccounts/blobServices/containers/`:
+
+| Who | Data actions | Actions |
+|---|---|---|
+| Audit: `status`, `show`, `export`, `mode` | `blobs/read` | none |
+| Plan, and `reconcile -dry-run` | the same; and `blobs/add/action`, with the condition below, if a plan may create the key for digests before anything was applied | none |
+| Apply, land, rollback, recover, reconcile, `mode aggressive` | `blobs/read`, `blobs/write`, `blobs/add/action` | `read`, to see whether a policy keeps blobs from being replaced |
+
+- The built-in role *Storage Blob Data Reader* has what the first line needs. *Storage Blob
+  Data Contributor* has what the last one needs and can delete as well, which
+  tfbraid never does.
+- The condition for the plan, on the assignment of a role that has `blobs/add/action`:
+  `@Resource[Microsoft.Storage/storageAccounts/blobServices/containers/blobs:path] StringEquals 'tfbraid/v1/prod/digest-key.json'`.
+
+**The credentials** come from the environment, by one of these ways. The log says
+which one was taken:
+
+| Where | Set |
+|---|---|
+| GitHub Actions | the permission `id-token: write`, `AZURE_TENANT_ID`, and `AZURE_CLIENT_ID` |
+| Kubernetes with workload identity | nothing: `AZURE_FEDERATED_TOKEN_FILE` and the other two are there |
+| Another CI | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, and `AZURE_CLIENT_SECRET` |
+| A virtual machine in Azure with a managed identity | nothing, or `AZURE_CLIENT_ID` for one that you assigned |
+| Your own machine, after `az login` | `AZURE_TOKEN_CREDENTIALS=AzureCLICredential` |
+
+```yaml
+permissions:
+  id-token: write
+  contents: read
+env:
+  TFBRAID_COORDINATOR: azblob://myaccount/tfstate/tfbraid/v1/prod
+  AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+```
+
+- The application needs a federated credential for the repository, as for
+  [azure/login](https://github.com/Azure/login). tfbraid does not need that action: it asks
+  GitHub for a token itself, and for a new one when the first ends.
+- A secret or a token file goes before the token of GitHub. The two together are an error.
+- The login of `az` is taken only where the variable asks for it, and never with `plan -isolate`.
+- A token file, `az`, and its settings must not be files of the repository.
+- Shared keys, connection strings, signatures (SAS), and certificates are not supported. The
+  variables of the backend and the provider of Terraform (`ARM_*`) are not read for the coordinator.
+
+**`-isolate`.** The engine is given the variables that begin with `ARM_` and `AZURE_`,
+`AZURE_CLIENT_SECRET` included, and it can reach the metadata service of the machine. So the
+code of the change has what those may do, the coordinator included. Give a plan an identity
+that may only read. It is not given the variables by which a job asks GitHub for a token.
+`-isolate-credentials` is for AWS, and is an error with this coordinator.
+
+**An emulator.** `TFBRAID_AZBLOB_EMULATOR=https://127.0.0.1:10000` takes one on this machine in
+place of Azure, by https and an address of loopback. Azurite needs `--oauth basic`, `--cert`, and
+`--key`, and `SSL_CERT_FILE` makes tfbraid trust its certificate on Linux. It protects nothing.
+
+**What only a real account shows,** and nobody has seen yet: the status that Azure gives for a blob
+that is already there, for a version that no blob has, and for a version where there is no blob;
+whether a token for the one account is given and taken by each of the ways; and the roles above
+with their condition. [ADR 0013](adr/0013-azure-blob-over-the-rest-api.md) has what is expected and how that is known.
 
 **Workspaces.** A coordinator is for one state. When tfbraid derives it, every
 workspace but `default` gets its own, so that changes to different workspaces
@@ -612,7 +700,7 @@ repository. Every field is optional:
 ```yaml
 version: 1
 engine: tofu                                  # terraform | tofu | auto
-coordinator: s3://my-bucket/tfbraid/v1/prod   # or gcs://…, sqlite:/path/to/log.db, or auto
+coordinator: s3://my-bucket/tfbraid/v1/prod   # or gcs://…, azblob://…, sqlite:/path/to/log.db, or auto
 allow_untested_engine: false
 inputs:                                       # what -input names, for every plan
   - terraform.tfvars
@@ -2664,7 +2752,8 @@ that apply then committed; `show` still has that one.
 
 **Which rights on the bucket.** tfbraid has no roles of its own; give them to
 the jobs with the policy of the bucket or of their IAM roles. This is for S3; the same
-for Google Cloud Storage is [above](#a-coordinator-in-google-cloud-storage).
+for Google Cloud Storage is [above](#a-coordinator-in-google-cloud-storage), and so is
+that for [Azure Blob Storage](#a-coordinator-in-azure-blob-storage).
 
 | Who | On the prefix of the coordinator |
 |---|---|
@@ -3088,7 +3177,7 @@ engine a second set of AWS credentials and keeps the first from it.
   (`sts:AssumeRole`), or a metadata service of the machine. The network is not cut.
 - **Other clouds.** It is for AWS. `GOOGLE_*`, `ARM_*`, and all of `TF_*`, such as
   `TF_HTTP_PASSWORD`, are given to the engine as before. With a coordinator in
-  Google Cloud Storage the option is an error.
+  Google Cloud Storage or Azure Blob Storage the option is an error.
 - **An apply.** Like `-isolate`, it is for `plan` only.
 - **A job that runs `init` on the change.** That runs with tfbraid's credentials,
   outside of any isolation, and can start a program of the change, which then has
@@ -3247,7 +3336,7 @@ action builds from source at the pinned commit.
 |---|---|---|
 | `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `comment`, `approval`, or `merge` |
 | `working-directory` | all | the root module, default `.` |
-| `coordinator` | all | `s3://bucket/prefix` or `gcs://bucket/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
+| `coordinator` | all | `s3://bucket/prefix`, `gcs://bucket/prefix`, or `azblob://account/container/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
