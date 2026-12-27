@@ -2,6 +2,7 @@ package isolate
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,6 +35,9 @@ func TestKeysFrom(t *testing.T) {
 		if err == nil {
 			if *k != (Keys{"a", "b", "c"}) {
 				t.Error("other keys than those that were given")
+			}
+			if text, err := json.Marshal(Settings{Keys: k}); err != nil || strings.Contains(string(text), `"b"`) {
+				t.Errorf("as JSON: %s %v", text, err)
 			}
 			if text := fmt.Sprintf("%v %+v %#v", k, Settings{Keys: k}, k); strings.Contains(text, `"b"`) || strings.Contains(text, "{a b c}") {
 				t.Errorf("printed: %s", text)
@@ -114,10 +118,15 @@ func TestCheckKeys(t *testing.T) {
 		"the directory around it":   {Settings{Files: []string{job}}, []string{"AWS_WEB_IDENTITY_TOKEN_FILE=" + token}, nil, "-isolate-file"},
 		"by a link":                 {Settings{Files: []string{link}}, []string{"AWS_WEB_IDENTITY_TOKEN_FILE=" + token}, nil, "-isolate-file"},
 		"where the variable links":  {Settings{Files: []string{token}}, []string{"AWS_WEB_IDENTITY_TOKEN_FILE=" + link}, nil, "-isolate-file"},
-		"a variable of tomorrow":    {Settings{Files: []string{job}}, []string{"AWS_INVENTED_TOMORROW=" + token}, nil, "-isolate-file"},
+		"a file of tomorrow":        {Settings{Files: []string{job}}, []string{"AWS_INVENTED_TOMORROW_FILE=" + token}, nil, "-isolate-file"},
 		"the home directory":        {Settings{Files: []string{home}}, nil, nil, "-isolate-file"},
 		"below the plugin cache":    {Settings{}, []string{"AWS_CONFIG_FILE=" + token, cacheVariable + "=" + job}, nil, cacheVariable},
 		"no plugin cache":           {Settings{}, []string{"AWS_CONFIG_FILE=" + here, cacheVariable + "=", configVariable + "=keys_test.go"}, nil, ""},
+		"the cache of a login":      {Settings{Files: []string{job}}, []string{"AWS_LOGIN_CACHE_DIRECTORY=" + job}, nil, "-isolate-file"},
+		"a program and data":        {Settings{Files: []string{job}}, []string{"AWS_PAGER=/usr/bin/env", "AWS_DATA_PATH=" + job}, nil, ""},
+		"a secret like a path":      {Settings{}, []string{"AWS_SECRET_ACCESS_KEY=/" + secret, "TF_VAR_x=/" + secret}, nil, "TF_VAR_x"},
+		"a name that is too long":   {Settings{Files: []string{job}}, []string{"AWS_INVENTED_TOMORROW_FILE=/" + strings.Repeat("x", 5000)}, nil, ""},
+		"below a file":              {Settings{Files: []string{job}}, []string{"AWS_CONFIG_FILE=" + token + "/x"}, nil, ""},
 		"below the system":          {Settings{}, []string{"AWS_CONFIG_FILE=/usr/bin/env"}, nil, "the system"},
 		"an input":                  {Settings{}, []string{"AWS_CONFIG_FILE=" + token}, []Shown{{"the input", token}}, "the input"},
 	} {

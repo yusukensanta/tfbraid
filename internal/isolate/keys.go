@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
@@ -19,6 +20,9 @@ type Keys struct{ ID, Secret, Token string }
 // String keeps them out of whatever prints the settings.
 func (Keys) String() string   { return "(credentials)" }
 func (Keys) GoString() string { return "(credentials)" }
+
+// MarshalJSON does the same.
+func (Keys) MarshalJSON() ([]byte, error) { return []byte(`"(credentials)"`), nil }
 
 // The variables that a job gives them in. The plain AWS_* stay the
 // credentials of tfbraid, because the init of the job, which comes before,
@@ -111,9 +115,13 @@ func (s *Settings) CheckKeys(env []string, shown ...Shown) error {
 		if !s.Withheld(name) || strings.HasPrefix(name, keysPrefix) {
 			continue
 		}
-		file := strings.HasSuffix(name, "_FILE")
-		if file && value != "" || filepath.IsAbs(value) {
-			places = append(places, value)
+		// By the name alone: a secret can begin with a slash, and what looks
+		// like a path can be a program or data. A name that nobody knows is
+		// withheld, and the log of the plan says so.
+		if strings.HasSuffix(name, "_FILE") || name == "AWS_LOGIN_CACHE_DIRECTORY" {
+			if value != "" {
+				places = append(places, value)
+			}
 		} else if (strings.Contains(name, "SECRET") || strings.Contains(name, "TOKEN")) && len(value) >= 8 {
 			secrets = append(secrets, value)
 		}
@@ -136,14 +144,14 @@ func (s *Settings) CheckKeys(env []string, shown ...Shown) error {
 	}
 	for _, place := range places {
 		real, err := resolved(place)
-		if errors.Is(err, fs.ErrNotExist) {
+		if absent(err) {
 			continue
 		} else if err != nil {
 			return errtext.Errorf("-isolate-credentials: find the credentials of tfbraid: %w", err)
 		}
 		for _, f := range shown {
 			seen, err := resolved(f.Path)
-			if errors.Is(err, fs.ErrNotExist) {
+			if absent(err) {
 				continue // whoever shows it says so
 			} else if err != nil {
 				return errtext.Errorf("-isolate-credentials: %s %s: %w", f.By, errtext.Name(f.Path), err)
@@ -159,6 +167,12 @@ func (s *Settings) CheckKeys(env []string, shown ...Shown) error {
 
 // Shown is a file or directory that an engine will see, and what shows it.
 type Shown struct{ By, Path string }
+
+// absent reports whether an error says that there can be no such file: it is
+// not there, its name is longer than one may be, or what is above it is a file.
+func absent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) || errors.Is(err, syscall.ENOTDIR)
+}
 
 // resolved is the path without any link.
 func resolved(path string) (string, error) {

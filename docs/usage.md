@@ -2968,6 +2968,10 @@ what to change:
 | nothing shows that they cannot read it | the store failed, or answered something else; the error has its code |
 | a variable or a file has the credentials of tfbraid | leave out that `-isolate-env`, or name less with `-isolate-file` |
 
+This rests on the store answering a refused read with the status 403 and the code
+`AccessDenied`, as S3 does. MinIO and moto do so, too. RustFS was not tried. With a
+store that uses another code the command always ends with an error.
+
 The log says what was not tried, such as a coordinator in a file or a backend
 with `-backend-config`. That the role cannot write is never tried: see to it in its
 policy.

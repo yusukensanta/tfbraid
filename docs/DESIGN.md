@@ -6189,7 +6189,8 @@ digests and the transactions of others, and whatever else the bucket has.
   later. `ACTIONS_ID_TOKEN_REQUEST_*` is withheld as before. `-isolate-env` with a
   withheld name is an error, and so is a variable that is given and has the secret
   key or the session token of the job in its value.
-- *Files.* What a withheld variable names, and `~/.aws`, may not be in or around
+- *Files.* What a withheld variable names whose own name says that it leads to
+  credentials or settings (`..._FILE`, `AWS_LOGIN_CACHE_DIRECTORY`), and `~/.aws`, may not be in or around
   anything that the engine sees: a path of `-isolate-file`, the plugin cache, the
   CLI configuration, an input, the system. Links are resolved on both sides. A
   copy of such a file, and a file that is named only inside the configuration of
