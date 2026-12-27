@@ -56,7 +56,12 @@ type Backend struct {
 
 // source is a definition, a value, or a file: where it stands, relative to
 // the repository, and a digest of what it says.
-type source struct{ file, digest string }
+type source struct {
+	file, digest string
+	// named says that the name of an argument leads to the file, and missing
+	// that it is not there (backendfiles.go).
+	named, missing bool
+}
 
 func (b Backend) same(o Backend) bool {
 	return b.block == o.block && maps.EqualFunc(b.behind, o.behind, func(x, y source) bool { return x.digest == y.digest })
@@ -88,14 +93,23 @@ func (u *UnreadableBackend) Brief() string {
 // the variable files of the directory give, and the files that it reads.
 // Values from the environment are not known here. Where it cannot be told
 // what an argument is made of, the error is an UnreadableBackend.
+//
+// A file of the repository that an argument names, such as one with the
+// settings of AWS, is part of the content, too, with both engines.
 func Backends(repo, root string, tofu bool) ([]Backend, error) {
+	return BackendsIn(repo, root, tofu, WorkTree{Repo: repo})
+}
+
+// BackendsIn is Backends for the files of a commit, in the directory repo, that
+// the engine has in the work tree work.
+func BackendsIn(repo, root string, tofu bool, work WorkTree) ([]Backend, error) {
 	dir := filepath.ToSlash(root)
 	abs := filepath.Join(repo, root)
 	names, err := moduleFiles(abs, tofu)
 	if err != nil {
 		return nil, err
 	}
-	r := &backendReader{repo: repo, abs: abs, dir: dir, tofu: tofu}
+	r := &backendReader{repo: repo, root: root, abs: abs, dir: dir, tofu: tofu, work: work}
 	var out []Backend
 	for _, name := range names {
 		src, err := os.ReadFile(filepath.Join(abs, name)) // through a link, as the engines
@@ -182,9 +196,10 @@ func unreadable(file string, diags hcl.Diagnostics) error {
 
 // backendReader makes the digests of blocks.
 type backendReader struct {
-	repo, abs, dir string
-	tofu           bool
-	defined        map[string]definition // read when an argument refers to something
+	repo, root, abs, dir string
+	tofu                 bool
+	work                 WorkTree
+	defined              map[string]definition // read when an argument refers to something
 }
 
 // definition is a variable or a local of the module. unread says why it
@@ -224,8 +239,10 @@ func (r *backendReader) read(to *Backend, src []byte, b *hcl.Block) error {
 		return err
 	}
 	to.block = hash(string(text))
-	to.behind, err = r.behind(to.File, uses)
-	return err
+	if to.behind, err = r.behind(to.File, uses); err != nil {
+		return err
+	}
+	return r.addFiles(to, b.Body)
 }
 
 func body(l *loader, uses *Symbol, file string, b hcl.Body) (content, error) {
@@ -373,7 +390,7 @@ func (r *backendReader) behind(file string, uses *Symbol) (map[string]source, er
 		}
 		l := newLoader(&Module{Dir: r.dir}, r.dir)
 		l.src = def.src
-		out[key] = source{path.Join(r.dir, def.file), l.digest(def.at)}
+		out[key] = source{file: path.Join(r.dir, def.file), digest: l.digest(def.at)}
 		if err := follow(&l, uses, def.file, def.node); err != nil {
 			return nil, err
 		}
@@ -390,11 +407,11 @@ func (r *backendReader) behind(file string, uses *Symbol) (map[string]source, er
 		data, err := os.ReadFile(filepath.Join(r.repo, filepath.FromSlash(name)))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			out["file "+name] = source{name, "none"}
+			out["file "+name] = source{file: name, digest: "none"}
 		case err != nil:
 			return nil, &UnreadableBackend{file, "it depends on a path that cannot be read as a file"}
 		default:
-			out["file "+name] = source{name, hash(string(data))}
+			out["file "+name] = source{file: name, digest: hash(string(data))}
 		}
 	}
 	return out, nil
@@ -495,7 +512,7 @@ func (r *backendReader) given(variable string, out map[string]source) error {
 				return &UnreadableBackend{e.Name(), "a variable has a value that is not written out"}
 			}
 			// The file is part of the name: which one wins goes by it.
-			out["value of var."+variable+" in "+e.Name()] = source{path.Join(r.dir, e.Name()), hash(text)}
+			out["value of var."+variable+" in "+e.Name()] = source{file: path.Join(r.dir, e.Name()), digest: hash(text)}
 		}
 	}
 	return nil

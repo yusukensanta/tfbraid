@@ -267,7 +267,9 @@ nothing is reserved or written. Then:
 
 tfbraid refuses a pull request that changes where the state is kept
 (`unsupported`): the state and the coordinator of a root module belong
-together, and an apply would write a state that nobody else looks at. You
+together, and an apply would write a state that nobody else looks at. The same
+holds for a file of the repository that the backend names, such as one of
+`shared_config_files`: it can lead to another state, and start a program. You
 change the backend by hand, on the base branch, while nothing is in flight:
 
 1. **Stop every job that runs tfbraid** for this root module: plan, apply,
@@ -943,7 +945,8 @@ provider.
   with `init -backend-config`, or write the whole block into an untracked file.
 - **Keep the arguments of init out of the pull request.** tfbraid does not see
   what `init -backend-config=...` was given, nor a variable of the backend
-  that a job gives to OpenTofu. A job that gives values from its workflow
+  that a job gives to OpenTofu, but for the content of a file of the repository that
+  such an argument names. A job that gives values from its workflow
   chooses the state itself. A job that takes them from a file of the checkout
   lets the pull request choose: in a job for pull requests, take that file
   from the base branch, or write the values into the workflow or the backend
@@ -984,11 +987,11 @@ provider.
 | 3, `MERGED_NOT_APPLIED`, next action `wait` or `recover` | the same, and a transaction of the pull request that has not ended holds those resources | wait until it has committed and run the command again; if it is QUARANTINED, `tfbraid recover <tx>` first |
 | 3, `NOT_MERGED` or `PARTIAL_APPLY`, from `land` | the change that was applied is not in the base branch, or its apply did not finish; nothing was landed | merge or fetch, or finish the apply, then land. See [below](#a-landing-that-is-refused) |
 | 3, `DRIFT_IN_RANGE` | real resources that the plan depends on kept changing while it was made, three times in a row | find out what changes them outside tfbraid, then run the command again; see below |
-| 3, `PLAN_CHANGED` | the plan is not the one that was approved: the pull request, a provider version, a downloaded module, or what a filter of git makes of a file changed since, or the digest is of tfbraid v0.2.4 or older. Nothing was applied | review the plan of the report and approve its commit and digest |
+| 3, `PLAN_CHANGED` | the plan is not the one that was approved: the pull request, a provider version, a downloaded module, what a filter of git makes of a file, or the addresses of `-accept-loss` changed since, or the digest is of tfbraid v0.2.4 or older. Nothing was applied | review the plan of the report and approve its commit and digest |
 | 3, `PLAN_CHANGED`, no transaction in the report | an apply with `-digest` whose `-head` is not the ID of a commit: a branch or another name, a short ID, a tag whose name looks like an ID, or the ID of an annotated tag. Nothing was planned | pass the commit of the approved plan as `-head`: `head_sha` of its report, in the comment beside the digest |
 | 4, `PARTIAL_APPLY` | the apply failed part way; what happened is in the state. The finding lists the resources at which the engine reported the failure; why it failed is in the log of the run (standard error), never in the report or the comment | read the log, fix the pull request, and apply again: the same transaction continues |
 | 4, `FOREIGN_WRITE` | someone changed a reserved resource in the state | `tfbraid recover <tx>` |
-| 4, note `DRIFT_IN_RANGE` from recover | the change gives a resource another provider, or its provider other settings, and its object is not found; the entry stays in the state | look for the object with the provider and the settings from before the change: see [A job that died](#a-job-that-died) |
+| 4, note `DRIFT_IN_RANGE` from recover | the change gives a resource another provider, or its provider other settings, or a change before it did so and was merged without an apply, and its object is not found; the entry stays in the state | look for the object with the provider and the settings from before the change: see [A job that died](#a-job-that-died) |
 | 1, "the registry is damaged" | what the coordinator has does not have the form that tfbraid writes; nothing was read from it or changed | find out what else writes to that place. Then, with no apply running, put back the newest `registry.json` that was right, from the versions of the bucket, or the SQLite file from a copy |
 | 1, `FOREIGN_WRITE` from recover or reconcile, beside an error | someone changed these resources in the state while the command ran. It wrote nothing of them there | reconcile: run it again. Recover: `tfbraid recover -show <tx>`, find out who writes the state, then recover again |
 | 4, `STATE_NOT_COMMITTED` | the changes are applied, and the backend refused the state; the log of the run says why. The state of the transaction is kept only where `-keep-state` or `keep_state` says, and the command of the finding has the file | once the backend works again and the lease has run out: `tfbraid recover <tx> -state <file>` with the file, `tfbraid recover <tx>` without one; see [When the backend refuses the state](#when-the-backend-refuses-the-state) |
@@ -996,8 +999,8 @@ provider.
 | 4, `IN_DOUBT` from apply, rollback, or `reconcile -apply`, next action `recover` | the engine or a provider was killed, the apply was interrupted while something was being created, the engine could not write its state, or its output was not read to its end, while tfbraid itself lived: a change has no known end, or the state may lack something, and the transaction is QUARANTINED. How the engine ended is in the log of the run | `tfbraid recover <tx>`, at once; do not run the job again before that. See [A job that died](#a-job-that-died) |
 | 5, `UNSUPPORTED` with a file as key | the commit has a name that a private workspace needs for itself, an override file that sets the backend, or a file of Git LFS whose content is not there, or configuration that a filter of git changes | take it out of the repository, or out of the override file; for Git LFS, set it up in the job; see [Rules to keep](#rules-to-keep) |
 | 1, `UNSUPPORTED` from recover, beside an error | recover cannot work with the file of the applied change that the key names: a name of the private workspace, a backend in an override file, a pointer of Git LFS, or what a filter made or could not make. Taking it out of the repository does not help, since recover takes the commit that was applied | what the error says: make Git LFS or the filter work and recover again, or put the state right by hand and end the transaction with `tfbraid recover -release <tx>` |
-| 5, `UNSUPPORTED`, "another backend configuration than its base" | the change adds, removes, or changes where the state is kept. Nothing was read or planned; the log says which block | take it out of the pull request; to change the backend, see [Changing the backend](#changing-the-backend) |
-| 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout is not that of the base commit, or a file of the job has one | check out the base branch, or bring the branch of the pull request up to date, and run init again; name an untracked file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
+| 5, `UNSUPPORTED`, "another backend configuration than its base" | the change adds, removes, or changes where the state is kept, or a file of the repository that the backend names. Nothing was read or planned; the log says which block | take it out of the pull request; to change the backend, see [Changing the backend](#changing-the-backend) |
+| 1, "the work tree in which tfbraid runs has another backend configuration" | the backend block of the checkout, or a file of the repository that it names, is not that of the base commit, or a file of the job has a block | check out the base branch, or bring the branch of the pull request up to date, and run init again; name an untracked file that the job writes with `-input`. To land without touching the state: `-skip-outputs` |
 | 5, `UNSUPPORTED` with addresses | the change destroys or replaces resources with a provider whose settings its configuration does not have any more, or of which nothing says whether it had any | keep the `provider` block until the resources are destroyed; see [Providers that come and go](#providers-that-come-and-go) |
 | 4, `STATE_DRIFT` with the next action `ask_human` | reconcile did not find a resource where the base branch says, and it may be where its provider looked before | look there first: see [Reconcile](#reconcile) |
 | 3, `STATE_DRIFT` from plan or apply | the change touches a resource that was not found, and it may be where its provider looked before a change that was merged without an apply | look there first: see [A resource that is not found](#a-resource-that-is-not-found) |
@@ -1401,8 +1404,10 @@ apply compare the settings of its provider with those of the last complete run o
   where an earlier pull request was applied with another `-input` that a provider block
   can read, or where the settings of a provider come from a resource or a data source
   and the inputs were others: give the same inputs, or look for the resource and accept.
-- There is no coordinator, or nothing in the log yet: there is nothing to compare with,
-  and the note says so.
+- There is no coordinator, or the log has no run, and no transaction that is known to have
+  had the resource: it is then compared with nothing, or only with what the oldest
+  transaction started from, which can be from after the change of the settings. The note
+  says so. Look for the resource before you approve.
 
 `tfbraid rollback` asks the same. Where it would create the resource again, it stops with
 `NOT_REVERSIBLE`; where it was to destroy it, it goes on and names it in `NOT_RESTORED`. The GitHub Action has no
@@ -2259,8 +2264,9 @@ compares three things:
 
   For this, reconcile runs `init` and reads with earlier commits of the base branch
   and with changes that were applied. Run it with the credentials, the inputs, and
-  the `TF_CLI_ARGS_plan` that applies have. If the log has neither a run nor a
-  transaction yet, there is nothing to compare with, and the finding says so.
+  the `TF_CLI_ARGS_plan` that applies have. If the log has no run, and no transaction
+  that is known to have had the object, there is nothing to compare with but what the
+  oldest transaction started from, and the finding says so.
   - If the provider gets its region or role from a resource of the same state, and any
     attribute of that was changed since, tfbraid cannot find the old place. The entry
     stays, also of a resource that is really gone, until you apply something at it or say
@@ -2892,12 +2898,24 @@ ends, as without the option.
   the option.
 - **It does not protect what the engine needs**: the state of the root module and
   the credentials of the cloud. Give a plan a role that can only read. If that
-  role reads the coordinator too, so can the code.
+  role reads the coordinator too, so can the code, unless the engine has
+  [credentials of its own](#other-credentials-for-the-engine).
 - **It does not cut the network.** The code can reach whatever the job can,
   a metadata service with credentials of the machine included, and can send
   away what it reads.
 - **It is about tfbraid's own engines.** What the job runs beside tfbraid is as
-  it was, `terraform init` included.
+  it was, `terraform init` included. An `init` on the files of the change can start a
+  program of the change, with everything that the job has: the backend can name
+  settings with a `credential_process`, for example. So **run `init` on the base
+  commit, and do not check out the change**: tfbraid reads it from git, by `-head`. The
+  example [below](#other-credentials-for-the-engine) does so.
+
+With `-isolate`, tfbraid stops if a file of settings in the repository names a program:
+one that the backend names, or that `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE`,
+`TF_CLI_CONFIG_FILE`, or a variable of Google or kubectl leads to. Get credentials in
+a step of their own, and keep such settings out of the repository. If the engine is
+installed by a version manager, name the engine itself with `-engine`: a version manager
+can read files of the directory that it is started in.
 
 **What the engine is given.** Of the variables: `PATH`, `HOME`, those for
 language, proxies, and certificates, and all that begin with `TF_`, `AWS_`,
@@ -2941,6 +2959,117 @@ runs this line by itself.
 Run tfbraid as an ordinary user. As root it works, and the log says that an
 ordinary user is safer: what the engine can see of the system it then reads as
 root.
+
+### Other credentials for the engine
+
+tfbraid reads the state and the coordinator, and a provider reads the resources.
+With one role, the code of a change can do both. `-isolate-credentials` gives the
+engine a second set of AWS credentials and keeps the first from it.
+
+**What it does not protect against:**
+
+- **Reading the state of this root module.** The engine is given a copy of it, and
+  so the code has it. What is kept from the code is the coordinator, with
+  the key of the digests and the transactions of others, and the rest of the bucket.
+- **Someone who can change the workflow.** On `pull_request` the workflow file is
+  that of the pull request, and an edited one can take tfbraid's role itself. What can
+  prevent that is the trust of the role: GitHub can put the workflow of a job
+  that uses a reusable workflow into the subject of its token (`job_workflow_ref`),
+  and the role can then trust a reusable workflow at a fixed ref alone. This was not
+  tried.
+- **A second role with a way to the first**: one that may take it on
+  (`sts:AssumeRole`), or a metadata service of the machine. The network is not cut.
+- **Other clouds.** It is for AWS. `GOOGLE_*`, `ARM_*`, and all of `TF_*`, such as
+  `TF_HTTP_PASSWORD`, are given to the engine as before.
+- **An apply.** Like `-isolate`, it is for `plan` only.
+- **A job that runs `init` on the change.** That runs with tfbraid's credentials,
+  outside of any isolation, and can start a program of the change, which then has
+  them. The order in the example matters.
+
+**How to use it.** Leave tfbraid's credentials in the plain `AWS_*` variables or
+wherever they are, since `terraform init` needs them as well. Put those of
+the engine into three variables, all of them required. Check out the base commit and
+nothing of the change; `-head` names the change, and git has it:
+
+```yaml
+# Not run on GitHub: an example.
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  with:            # the base, not the change; with the history of all branches
+    ref: ${{ github.event.pull_request.base.ref }}
+    fetch-depth: 0
+    persist-credentials: false
+- id: engine       # may read the resources, and nothing of the state's bucket
+  uses: aws-actions/configure-aws-credentials@<full commit SHA>
+  with:
+    role-to-assume: <role of the engine>
+    aws-region: <region>
+    output-credentials: true
+    output-env-credentials: false
+- uses: aws-actions/configure-aws-credentials@<full commit SHA>
+  with:            # may read the state and the coordinator
+    role-to-assume: <role of tfbraid>
+    aws-region: <region>
+- run: terraform init
+- run: tfbraid plan -base HEAD -head "$CHANGE" -isolate -isolate-credentials
+  env:
+    CHANGE: ${{ github.event.pull_request.head.sha }}
+    TFBRAID_ISOLATED_AWS_ACCESS_KEY_ID: ${{ steps.engine.outputs.aws-access-key-id }}
+    TFBRAID_ISOLATED_AWS_SECRET_ACCESS_KEY: ${{ steps.engine.outputs.aws-secret-access-key }}
+    TFBRAID_ISOLATED_AWS_SESSION_TOKEN: ${{ steps.engine.outputs.aws-session-token }}
+```
+
+The action of this repository has no input for `-isolate` yet, so this example runs
+the binary.
+
+The commit of a pull request from a fork is in no branch of the repository: fetch
+`refs/pull/<number>/head` first, which checks out nothing.
+
+A pull request that adds the root module cannot be planned this way, because its own
+backend block would say which state tfbraid reads and gives to its code. Merge the root
+module with its backend block and without resources first, or plan it without
+`-isolate-credentials` and with a role that can read nothing else.
+
+**What the role of the engine needs:** to read the resources, as the provider
+does in a plan, and nothing on the coordinator or the state of this root module. Three
+things can need more:
+
+- *A module that comes from S3*: init fetches it with the credentials of the engine.
+- *`terraform_remote_state` from S3*: the engine reads it with its own credentials.
+  Allow `s3:GetObject` on exactly those state objects. Terraform (tried with 1.6.6)
+  also lists the bucket below `env:/` first, which takes `s3:ListBucket`; OpenTofu
+  (tried with 1.13.11) goes on without that. Limit it with the condition `s3:prefix`.
+  The code of the change can read every state that you allow here.
+- *A resource that is not found*: the engine then also reads it with the settings that its
+  provider had before, such as another region or role, and with these same credentials. If
+  the role may not read there, the plan stops with `STATE_DRIFT`, as for a lost object:
+  see [A resource that is not found](#a-resource-that-is-not-found).
+
+**What is checked.** Before an engine runs, tfbraid tries to read the registry and
+the digest key of an S3 coordinator with the credentials of the engine, and the
+state, at the place that `init` recorded. It goes on only
+if the store refuses. If it does not, the command ends with exit code 1 and says
+what to change:
+
+| The error says | Do this |
+|---|---|
+| a variable is not set, or empty | look at the step that gets the credentials |
+| the two access keys are the same | give the engine another role |
+| the credentials of the engine can read an object | take that right from its role: it may be the same role twice |
+| the store told them that an object does not exist | the role may list the bucket: limit `s3:ListBucket`. This comes up before the first apply |
+| the credentials do not work | they have expired, or are not whole |
+| nothing shows that they cannot read it | the store failed, or answered something else; the error has its code |
+| a variable or a file has the credentials of tfbraid | leave out that `-isolate-env`, or name less with `-isolate-file` |
+
+This rests on the store answering a refused read with the status 403 and the code
+`AccessDenied`, as S3 does. MinIO and moto do so, too. RustFS was not tried. With a
+store that uses another code the command always ends with an error.
+
+The state that is tried is the one that `init` recorded, also where `-backend-config` gave
+its key. The log says what was not tried, such as a coordinator in a file. That the role
+cannot write is never tried: see to it in its policy.
+
+Of the job's `AWS_*` variables the engine then gets only the region, the endpoints, the
+CA bundle, and a few switches. The log names those that are withheld.
 
 ## GitHub Actions
 

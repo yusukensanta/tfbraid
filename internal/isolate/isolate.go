@@ -40,6 +40,9 @@ type Settings struct {
 	// Mount is an empty directory, over which the new root is mounted. In the
 	// namespaces only: outside it stays empty.
 	Mount string
+	// Keys are the credentials of AWS that the engine gets, and then it gets
+	// none of the job. Without them it gets those of the job.
+	Keys *Keys
 }
 
 // Phase is what an engine is run for.
@@ -105,6 +108,10 @@ func (s *Settings) Variables(env []string, phase Phase) (give, left []string) {
 		case name == "TMPDIR", name == "_", name == "PWD", name == "OLDPWD", name == "SHLVL":
 			// The engine has a /tmp of its own, and TMPDIR is that. The others
 			// are notes of a shell to itself, and nobody misses them.
+		case s.Keys != nil && strings.HasPrefix(name, keysPrefix):
+			// The engine gets them below, under the names that it knows.
+		case s.Withheld(name):
+			left = append(left, name)
 		case slices.Contains(s.Env, name),
 			name == configVariable && s.sees(value),
 			matches(given, name) && (phase == Init || !matches(forInit, name)):
@@ -114,6 +121,9 @@ func (s *Settings) Variables(env []string, phase Phase) (give, left []string) {
 		}
 	}
 	slices.Sort(left)
+	if s.Keys != nil {
+		give = append(give, idName+"="+s.Keys.ID, secretName+"="+s.Keys.Secret, tokenName+"="+s.Keys.Token)
+	}
 	return append(give, "TMPDIR=/tmp"), slices.Compact(left)
 }
 
@@ -160,6 +170,9 @@ func (s *Settings) Ready() error {
 	}
 	defer os.Remove(dir)
 	if err := s.CheckFiles(dir); err != nil {
+		return err
+	}
+	if err := s.CheckKeys(os.Environ()); err != nil {
 		return err
 	}
 	probe := *s

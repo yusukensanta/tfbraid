@@ -16,6 +16,7 @@ import (
 	"time"
 
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/yusukensanta/tfbraid/internal/config"
@@ -39,6 +40,9 @@ type command struct {
 	where          *string
 	asJSON         *bool
 	markdown       *string
+	// commit is the base commit, or nil, and workspace the one that is selected.
+	commit    *config.Commit
+	workspace string
 	// underived says why no coordinator follows from the backend.
 	underived error
 	// mayNotWrite says that there is no directory for a SQLite log and that
@@ -145,7 +149,22 @@ func (c *command) isolate() func() (*isolate.Settings, error) {
 		set.Files = append(set.Files, path)
 		return nil
 	})
+	keys := c.flags.Bool("isolate-credentials", false, "with -isolate: give the engine credentials of AWS of its own, those of TFBRAID_ISOLATED_AWS_ACCESS_KEY_ID, TFBRAID_ISOLATED_AWS_SECRET_ACCESS_KEY, "+
+		"and TFBRAID_ISOLATED_AWS_SESSION_TOKEN, and none of the job, with which tfbraid reads the state and the coordinator. "+
+		"An error unless they are refused at an S3 coordinator. It does not protect the state of this root module, which the engine is given, nor does it help against someone who can change the workflow")
 	return func() (*isolate.Settings, error) {
+		given := isolate.KeysGiven(os.LookupEnv)
+		switch {
+		case *keys && !*on:
+			return nil, errors.New("-isolate-credentials is only for -isolate: without it, the code of the change can read the credentials of tfbraid from its process")
+		case !*keys && len(given) > 0:
+			return nil, fmt.Errorf("%s: set, but only -isolate-credentials gives the engine these credentials. Without that option it would have those of tfbraid", strings.Join(given, ", "))
+		case *keys:
+			var err error
+			if set.Keys, err = isolate.KeysFrom(os.LookupEnv); err != nil {
+				return nil, err
+			}
+		}
 		if !*on {
 			if len(set.Env)+len(set.Files) > 0 {
 				return nil, errors.New("-isolate-env and -isolate-file are only for -isolate")
@@ -194,11 +213,12 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	})
 	set := config.Resolve(file, opt, dir, os.Getenv)
 	derived := set.Coordinator == ""
+	workspace, err := config.Workspace(dir, os.Getenv)
+	c.commit, c.workspace = commit, workspace // empty if it cannot be read, which has no state
 	if derived {
 		// A workspace has a state of its own, so its transactions have nothing
 		// to do with those of another one. A coordinator that was given is
 		// used as it is, whatever is selected.
-		workspace, err := config.Workspace(dir, os.Getenv)
 		if err == nil {
 			set.Coordinator, err = commit.Coordinator(ctx, workspace)
 		}
@@ -385,14 +405,10 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 		return c.withoutLog(store, false, err)
 	case scheme == "s3" && strings.HasPrefix(rest, "//"):
 		bucket, prefix, _ := strings.Cut(strings.TrimPrefix(rest, "//"), "/")
-		cfg, err := awsconfig.LoadDefaultConfig(ctx)
+		client, err := s3Client(ctx)
 		if err != nil {
-			return nil, errtext.Hide("the configuration of AWS in the environment cannot be loaded, such as the profile that AWS_PROFILE names", err)
+			return nil, err
 		}
-		client := s3.NewFromConfig(cfg, func(o *s3.Options) {
-			// Local and S3-compatible servers rarely serve a host per bucket.
-			o.UsePathStyle = os.Getenv("AWS_ENDPOINT_URL") != "" || os.Getenv("AWS_ENDPOINT_URL_S3") != ""
-		})
 		switch {
 		case !c.onlyReads():
 			return s3coord.Open(ctx, client, bucket, prefix, s3coord.Log(c.logf))
@@ -404,6 +420,70 @@ func (c *command) coordinator(ctx context.Context, required bool) (coord.Coordin
 		return c.withoutLog(store, false, err)
 	}
 	return nil, errtext.Errorf("coordinator %q: want s3://bucket/prefix or sqlite:path", errtext.Name(where))
+}
+
+// s3Client is a client with the settings of AWS of the environment, and with
+// what options change.
+func s3Client(ctx context.Context, options ...func(*awsconfig.LoadOptions) error) (*s3.Client, error) {
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, options...)
+	if err != nil {
+		return nil, errtext.Hide("the configuration of AWS in the environment cannot be loaded, such as the profile that AWS_PROFILE names", err)
+	}
+	return s3.NewFromConfig(cfg, func(o *s3.Options) {
+		// Local and S3-compatible servers rarely serve a host per bucket.
+		o.UsePathStyle = os.Getenv("AWS_ENDPOINT_URL") != "" || os.Getenv("AWS_ENDPOINT_URL_S3") != ""
+	}), nil
+}
+
+// refusedToEngine finds out by trying that the credentials of the engine do not
+// read what they are there to keep from it: the coordinator, and the object
+// of the state (DESIGN.md 13.10, "Other credentials for the engine"). It goes
+// on only where the store refused, only reads, and says in the log what was
+// not tried.
+func (c *command) refusedToEngine(ctx context.Context, keys *isolate.Keys) error {
+	own := awsconfig.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(keys.ID, keys.Secret, keys.Token))
+	var tried, not []string
+	if place, ok := strings.CutPrefix(*c.where, "s3://"); ok {
+		client, err := s3Client(ctx, own)
+		if err != nil {
+			return err
+		}
+		bucket, prefix, _ := strings.Cut(place, "/")
+		for _, key := range s3coord.Guarded(prefix) {
+			if err := s3coord.Refused(ctx, client, bucket, key); err != nil {
+				return fmt.Errorf("-isolate-credentials: the coordinator: %w", err)
+			}
+		}
+		tried = append(tried, "the coordinator")
+	} else {
+		not = append(not, "the coordinator (there is none in S3)")
+	}
+	state, err := c.commit.State(ctx, c.workspace)
+	if err == nil {
+		options := []func(*awsconfig.LoadOptions) error{own}
+		if state.Region != "" {
+			options = append(options, awsconfig.WithRegion(state.Region))
+		}
+		client, err := s3Client(ctx, options...)
+		if err != nil {
+			return err
+		}
+		if err := s3coord.Refused(ctx, client, state.Bucket, state.Key); err != nil {
+			return fmt.Errorf("-isolate-credentials: the state: %w", err)
+		}
+		tried = append(tried, "the state")
+	} else {
+		not = append(not, fmt.Sprintf("the state (%v)", err))
+	}
+	line := "nothing was tried with the credentials of the engine"
+	if len(tried) > 0 {
+		line = "the credentials of the engine were refused when they tried to read " + strings.Join(tried, " and ")
+	}
+	if len(not) > 0 {
+		line += ". Not tried: " + strings.Join(not, "; ")
+	}
+	c.logf("-isolate-credentials: %s. Whether they may write was not tried", line)
+	return nil
 }
 
 // withoutLog settles what a command that only reads does at a place where
@@ -466,6 +546,11 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 		if err := checkChange(&opt); err != nil {
 			return report.Report{}, err
 		}
+		if opt.Isolate != nil {
+			if err := tx.CheckSettings(ctx, opt.Dir); err != nil {
+				return report.Report{}, err
+			}
+		}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}
@@ -476,6 +561,11 @@ part of it. Without a coordinator, no conflicts are forecast.`, stdout, stderr)
 		if store != nil {
 			defer store.Close()
 			opt.Coordinator = store
+		}
+		if opt.Isolate != nil && opt.Isolate.Keys != nil {
+			if err := c.refusedToEngine(ctx, opt.Isolate.Keys); err != nil {
+				return report.Report{}, err
+			}
 		}
 		opt.Strict = c.strict
 		return tx.Plan(ctx, opt)

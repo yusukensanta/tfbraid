@@ -1,8 +1,12 @@
 package config
 
 import (
+	stdjson "encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,7 +22,8 @@ import (
 var (
 	rootSchema      = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "terraform"}}}
 	terraformSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{{Type: "backend", LabelNames: []string{"type"}}, {Type: "cloud"}}}
-	backendSchema   = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "bucket"}, {Name: "key"}, {Name: "path"}, {Name: "workspace_dir"}}}
+	backendSchema   = &hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "bucket"}, {Name: "key"}, {Name: "path"}, {Name: "workspace_dir"},
+		{Name: "region"}, {Name: "workspace_key_prefix"}, {Name: "endpoint"}, {Name: "endpoints"}}}
 )
 
 // IsConfiguration reports whether a file name in a module directory is a
@@ -42,57 +47,12 @@ func IsConfiguration(name string) bool {
 // guess would be a coordinator that the other jobs do not use, and then no
 // change sees another.
 func Derive(files map[string][]byte, dir, workspace string) (string, error) {
-	if len(files) == 0 {
-		return "", errors.New("the root module has no configuration at that commit")
+	b, attrs, err := backendBlock(files)
+	if err != nil {
+		return "", err
 	}
-	var backends []*hcl.Block
-	for _, name := range slices.Sorted(func(yield func(string) bool) {
-		for name := range files {
-			if !yield(name) {
-				return
-			}
-		}
-	}) {
-		var file *hcl.File
-		var diags hcl.Diagnostics
-		if strings.HasSuffix(name, ".json") {
-			file, diags = json.Parse(files[name], name)
-		} else {
-			file, diags = hclsyntax.ParseConfig(files[name], name, hcl.InitialPos)
-		}
-		if diags.HasErrors() {
-			return "", errtext.Errorf("%s does not parse: %s", errtext.Name(name), diags[0].Summary)
-		}
-		root, _, diags := file.Body.PartialContent(rootSchema)
-		if diags.HasErrors() {
-			return "", errtext.Errorf("%s: %s", errtext.Name(name), diags[0].Summary)
-		}
-		for _, terraform := range root.Blocks {
-			content, _, diags := terraform.Body.PartialContent(terraformSchema)
-			if diags.HasErrors() {
-				return "", errtext.Errorf("%s: %s", errtext.Name(name), diags[0].Summary)
-			}
-			for _, b := range content.Blocks {
-				if b.Type == "cloud" {
-					return "", errors.New("the root module has a cloud block")
-				}
-				backends = append(backends, b)
-			}
-		}
-	}
-	switch {
-	case len(backends) > 1:
-		// The engines take one, or let an override file replace it. Which one
-		// wins also depends on the engine: OpenTofu prefers a .tofu file.
-		return "", errtext.Errorf("the root module has more than one backend block (%s and %s)",
-			errtext.Name(backends[0].DefRange.Filename), errtext.Name(backends[1].DefRange.Filename))
-	case len(backends) == 0:
+	if b == nil {
 		return local(dir, workspace)
-	}
-	b := backends[0]
-	attrs, _, diags := b.Body.PartialContent(backendSchema)
-	if diags.HasErrors() {
-		return "", errtext.Errorf("%s: %s", errtext.Name(b.DefRange.Filename), diags[0].Summary)
 	}
 	switch kind := b.Labels[0]; kind {
 	case "local":
@@ -128,6 +88,166 @@ func Derive(files map[string][]byte, dir, workspace string) (string, error) {
 	default:
 		return "", errtext.Errorf("tfbraid has no coordinator for the backend %q", errtext.Name(kind))
 	}
+}
+
+// backendBlock finds the one backend block of a root module and its
+// arguments, or nil where it has none. It is an error if there is any doubt
+// which one counts.
+func backendBlock(files map[string][]byte) (b *hcl.Block, attrs *hcl.BodyContent, err error) {
+	if len(files) == 0 {
+		return nil, nil, errors.New("the root module has no configuration at that commit")
+	}
+	var backends []*hcl.Block
+	for _, name := range slices.Sorted(func(yield func(string) bool) {
+		for name := range files {
+			if !yield(name) {
+				return
+			}
+		}
+	}) {
+		var file *hcl.File
+		var diags hcl.Diagnostics
+		if strings.HasSuffix(name, ".json") {
+			file, diags = json.Parse(files[name], name)
+		} else {
+			file, diags = hclsyntax.ParseConfig(files[name], name, hcl.InitialPos)
+		}
+		if diags.HasErrors() {
+			return nil, nil, errtext.Errorf("%s does not parse: %s", errtext.Name(name), diags[0].Summary)
+		}
+		root, _, diags := file.Body.PartialContent(rootSchema)
+		if diags.HasErrors() {
+			return nil, nil, errtext.Errorf("%s: %s", errtext.Name(name), diags[0].Summary)
+		}
+		for _, terraform := range root.Blocks {
+			content, _, diags := terraform.Body.PartialContent(terraformSchema)
+			if diags.HasErrors() {
+				return nil, nil, errtext.Errorf("%s: %s", errtext.Name(name), diags[0].Summary)
+			}
+			for _, b := range content.Blocks {
+				if b.Type == "cloud" {
+					return nil, nil, errors.New("the root module has a cloud block")
+				}
+				backends = append(backends, b)
+			}
+		}
+	}
+	switch {
+	case len(backends) > 1:
+		// The engines take one, or let an override file replace it. Which one
+		// wins also depends on the engine: OpenTofu prefers a .tofu file.
+		return nil, nil, errtext.Errorf("the root module has more than one backend block (%s and %s)",
+			errtext.Name(backends[0].DefRange.Filename), errtext.Name(backends[1].DefRange.Filename))
+	case len(backends) == 0:
+		return nil, nil, nil
+	}
+	b = backends[0]
+	attrs, _, diags := b.Body.PartialContent(backendSchema)
+	if diags.HasErrors() {
+		return nil, nil, errtext.Errorf("%s: %s", errtext.Name(b.DefRange.Filename), diags[0].Summary)
+	}
+	return b, attrs, nil
+}
+
+// StateObject is where the s3 backend of a root module keeps the state of a
+// workspace. Region is empty where it is left to the environment.
+type StateObject struct{ Bucket, Key, Region string }
+
+// argument returns an argument of an s3 backend: whether it is set, and its
+// value, or an error if it is set and the value is not known.
+type argument func(name string) (value string, set bool, err error)
+
+// stateInBlock reads it from the configuration files of a root module. An error
+// says why it is not known: there is no such backend, or something of the block
+// that says where the object is, the server included, is not written out.
+func stateInBlock(files map[string][]byte, workspace string) (StateObject, error) {
+	b, attrs, err := backendBlock(files)
+	if err != nil {
+		return StateObject{}, err
+	}
+	if b == nil || b.Labels[0] != "s3" {
+		return StateObject{}, errors.New("the root module has no s3 backend")
+	}
+	return stateObject(func(name string) (string, bool, error) {
+		if _, set := attrs.Attributes[name]; !set {
+			return "", false, nil
+		}
+		value, err := literal(attrs, name)
+		return value, true, err
+	}, workspace)
+}
+
+// stateInRecord reads it from what init recorded in the directory of a root
+// module, which is what the engine goes by: it has what -backend-config gave,
+// and what OpenTofu evaluated. ok is false if nothing is recorded.
+func stateInRecord(dir, workspace string) (at StateObject, ok bool, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, ".terraform", "terraform.tfstate"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return at, false, nil
+	}
+	var record struct {
+		Backend struct {
+			Type   string
+			Config map[string]any
+		}
+	}
+	if err != nil || stdjson.Unmarshal(data, &record) != nil { // its error could quote a value
+		return at, true, errors.New("what init recorded of the backend, in .terraform, cannot be read")
+	}
+	if record.Backend.Type != "s3" {
+		return at, true, errors.New("init recorded no s3 backend")
+	}
+	at, err = stateObject(func(name string) (string, bool, error) {
+		v := record.Backend.Config[name]
+		if v == nil || v == "" {
+			return "", false, nil
+		}
+		value, isText := v.(string)
+		if !isText {
+			return "", true, fmt.Errorf("%q of the s3 backend is not a string", name)
+		}
+		return value, true, nil
+	}, workspace)
+	return at, true, err
+}
+
+func stateObject(get argument, workspace string) (at StateObject, err error) {
+	for _, name := range []string{"endpoint", "endpoints"} {
+		if _, set, _ := get(name); set {
+			return at, fmt.Errorf("the s3 backend sets %q", name)
+		}
+	}
+	for _, a := range []struct {
+		name string
+		to   *string
+	}{{"bucket", &at.Bucket}, {"key", &at.Key}} {
+		value, set, err := get(a.name)
+		if err != nil {
+			return StateObject{}, err
+		}
+		if !set {
+			return StateObject{}, fmt.Errorf("the s3 backend does not set %q", a.name)
+		}
+		*a.to = value
+	}
+	if at.Region, _, err = get("region"); err != nil {
+		return StateObject{}, err
+	}
+	if workspace == DefaultWorkspace {
+		return at, nil
+	}
+	if err := checkWorkspace(workspace); err != nil {
+		return StateObject{}, err
+	}
+	prefix, set, err := get("workspace_key_prefix")
+	if err != nil {
+		return StateObject{}, err
+	}
+	if !set {
+		prefix = "env:"
+	}
+	at.Key = path.Join(prefix, workspace, at.Key) // as the engines join it
+	return at, nil
 }
 
 // local is the coordinator beside a state in the directory of the root module.

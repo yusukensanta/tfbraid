@@ -211,7 +211,10 @@ func (s *store) look(ctx context.Context) error {
 var errDeleted = errors.New("registry.json was deleted; restore it, or delete " + probeKey +
 	" to start empty when no transaction is active")
 
-const probeKey = "probe.json"
+const (
+	probeKey  = "probe.json"
+	digestKey = "digest-key.json"
+)
 
 func (s *store) init(ctx context.Context) error {
 	// If the probe exists without the registry, the registry was deleted.
@@ -513,7 +516,7 @@ func (s *store) Heartbeat(ctx context.Context, txID string, epoch int64, until t
 func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 	for {
 		var stored struct{ Key []byte }
-		_, err := s.getJSON(ctx, "digest-key.json", &stored)
+		_, err := s.getJSON(ctx, digestKey, &stored)
 		if err == nil && len(stored.Key) < 32 {
 			err = errors.New("digest-key.json is damaged")
 		}
@@ -528,7 +531,7 @@ func (s *store) DigestKey(ctx context.Context) ([]byte, error) {
 		// Even a plan, which only reads, tries this one write: without the key
 		// the first plans of a new coordinator would have no digest to approve.
 		// The key is created once and never changed, so the attempt is harmless.
-		err = s.write(ctx, "digest-key.json", stored, &s3.PutObjectInput{IfNoneMatch: aws.String("*")})
+		err = s.write(ctx, digestKey, stored, &s3.PutObjectInput{IfNoneMatch: aws.String("*")})
 		switch code := status(err); {
 		case code == 412 || code == 409:
 			continue // another process created it
@@ -1235,4 +1238,61 @@ func (s *store) completeIndex(ctx context.Context, token string, records []recor
 	}
 	_, err = s.setIndex(ctx, env, etag, token, indexComplete)
 	return err
+}
+
+// Guarded are the objects of a coordinator that code of a change must not
+// read with credentials that are meant to keep it away: the registry, and
+// the key of the digests, for which a policy can have a line of its own.
+func Guarded(prefix string) []string {
+	prefix = strings.Trim(prefix, "/") + "/"
+	return []string{prefix + "registry.json", prefix + digestKey}
+}
+
+// Refused asks for an object with a client that must not get it, and returns
+// nil only if the store said that this is not allowed. It reads nothing of an
+// object that it does get. Every other answer is an error, since it does not
+// show that the client is kept out:
+//
+//   - The object is there, or the store says that it is not, which S3 tells
+//     only those who may list the bucket. This one may read, or no answer
+//     says that it may not.
+//   - The store does not take the credentials themselves. It says that with
+//     the status 403, too, and it is no word about what they may do.
+//   - Anything else, such as a network that fails.
+//
+// The errors have the status and the code of the answer and none of its text,
+// which can name the role and the account.
+func Refused(ctx context.Context, client *s3.Client, bucket, key string) error {
+	name := errtext.Name("s3://" + bucket + "/" + key)
+	out, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket, Key: &key})
+	if err == nil {
+		out.Body.Close()
+		return errtext.Errorf("the credentials of the engine can read %s, so the code of the change could. "+
+			"Give the engine a role without rights there", name)
+	}
+	var api interface{ ErrorCode() string }
+	code := ""
+	if errors.As(err, &api) {
+		code = api.ErrorCode()
+	}
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case status(err) == 403 && code == "AccessDenied":
+		return nil
+	case status(err) == 404 && !isNoSuchBucket(err):
+		return errtext.Errorf("the store told the credentials of the engine that %s does not exist, and it tells that only to who may list the bucket. "+
+			"So nothing shows that they could not read it once it is there. "+
+			"Take s3:ListBucket from the role of the engine, or limit it by s3:prefix to what the engine needs", name)
+	case slices.Contains(badCredentials, code):
+		return errtext.Errorf("the credentials of the engine do not work, so nothing shows what they may read. "+
+			"The store did not take them when they asked for %s: %s", name, code)
+	}
+	return errtext.Errorf("nothing shows that the credentials of the engine cannot read %s: %s", name, errtext.Public(err))
+}
+
+// badCredentials are the codes by which S3 says that it does not take the
+// credentials, or the signature that was made with them.
+var badCredentials = []string{
+	"InvalidAccessKeyId", "SignatureDoesNotMatch", "ExpiredToken", "InvalidToken", "TokenRefreshRequired", "RequestTimeTooSkewed",
 }

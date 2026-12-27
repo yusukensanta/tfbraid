@@ -67,6 +67,23 @@ func (c *Commit) Coordinator(ctx context.Context, workspace string) (string, err
 	return Derive(files, c.dir, workspace)
 }
 
+// State returns the object that the s3 backend of the root module keeps the
+// state of a workspace in: as init recorded it in the directory, or else as the
+// backend block has it at the commit. An error says why that is not known.
+func (c *Commit) State(ctx context.Context, workspace string) (StateObject, error) {
+	if c == nil {
+		return StateObject{}, ErrNoRepository
+	}
+	if at, ok, err := stateInRecord(c.dir, workspace); ok {
+		return at, err
+	}
+	files, err := c.files(ctx, c.prefix, IsConfiguration)
+	if err != nil {
+		return StateObject{}, err
+	}
+	return stateInBlock(files, workspace)
+}
+
 // files returns the content of files at the commit by their name: the file at
 // the path at, or with a path that ends in "/" or is empty, the files of that
 // directory that want names. Nothing at the path gives no files.
