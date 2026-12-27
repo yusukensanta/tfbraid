@@ -15,7 +15,10 @@ inputs:
       about, head, pr, and github-token, and installs nothing. approval refuses a run that nobody
       approved: it is the first step of a job that applies after the reviewers of an environment
       said yes, takes environment, head, pr, base, self-approval, and github-token, and installs
-      nothing either. merge merges the pull request whose change was applied, in a job of its
+      nothing either. In a run on issue_comment it refuses unless the comment approves a plan, by
+      somebody on the list .tfbraid/approvers.json of the default branch, and takes base,
+      plan-workflow, self-approval, and github-token.
+      merge merges the pull request whose change was applied, in a job of its
       own that runs no code of it: it takes head, pr, base, merge-method, and github-token, and
       installs nothing.
     required: true
@@ -45,11 +48,13 @@ inputs:
       40 or 64 digits of its ID. The comment of the plan shows it beside the digest, and plan
       gives it as the output commit. For comment it is required: the commit that the workflow
       knows from its event or its input, never from the report, which must name the same. For
-      approval it is required as well: the commit that was planned. For merge, too: the commit
-      that was applied, and no other is merged.
+      approval it is required as well: the commit that was planned. For approval by a comment, the
+      comment names the commit: leave it out, or give what an earlier job of the run found,
+      together with digest and actor (human: and its approver), and it has to be the same.
+      For merge it is required, too: the commit that was applied, and no other is merged.
     default: ""
   pr:
-    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event, but for approval and merge, which need it.
+    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event, but for approval and merge, which need it. An approval by a comment takes none.
     default: ""
   digest:
     description: >-
@@ -198,6 +203,17 @@ inputs:
       paragraph then says so, and the output merge-method is what to give to merge. For merge it
       is required: that output, so that the run does what the comment said.
     default: ""
+  plan-workflow:
+    description: >-
+      For approval by a comment, and only there, the file name of the workflow that plans, such
+      as tfbraid-plan.yml. Its runs for the commit say who started a plan of it, and the last one
+      has the plan, in the artifact tfbraid-plan.
+    default: ""
+  approval-comment:
+    description: >-
+      For comment about a plan, "true" says that a comment approves it: the first paragraph then
+      ends with the line to copy. Not together with environment or merge-method.
+    default: "false"
 
 outputs:
   result:
@@ -207,8 +223,10 @@ outputs:
     description: Exit code of tfbraid. 0 ok, 1 error, 3 blocked, 4 needs attention, 5 unsupported.
     value: ${{ steps.run.outputs.exit-code || steps.comment.outputs.exit-code }}
   digest:
-    description: The plan digest, to be approved and passed to apply, or to reconcile with apply-base
-    value: ${{ steps.run.outputs.digest || steps.comment.outputs.digest }}
+    description: >-
+      The plan digest, to be approved and passed to apply, or to reconcile with apply-base. For
+      approval by a comment, the digest that was approved.
+    value: ${{ steps.run.outputs.digest || steps.comment.outputs.digest || steps.approval.outputs.digest }}
   commit:
     description: >-
       For plan and apply, the commit of the change that was planned, by its full ID. An approval
@@ -223,7 +241,7 @@ outputs:
     value: ${{ steps.run.outputs.report || steps.comment.outputs.report }}
   approvable:
     description: >-
-      For comment about a plan with environment, "true" if the plan can be approved: the report
+      For comment about a plan with environment or approval-comment, "true" if the plan can be approved: the report
       names the commit of the workflow, has a digest, and its result is ok or blocked. The job
       that applies runs only then.
     value: ${{ steps.comment.outputs.approvable }}
@@ -372,9 +390,11 @@ runs:
         INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
         INPUT_ENVIRONMENT: ${{ inputs.environment }}
         INPUT_MERGE_METHOD: ${{ inputs.merge-method }}
+        INPUT_APPROVAL_COMMENT: ${{ inputs.approval-comment }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
       run: '"$GITHUB_ACTION_PATH/action/comment.sh"'
-    # Whether a person approved this run, asked before anything of the pull
+    # Whether a person approved this run, or the comment that started it
+    # approves a plan, asked before anything of the pull
     # request is checked out. If it fails, the next steps do not run.
     - id: approval
       if: inputs.command == 'approval'
@@ -385,6 +405,9 @@ runs:
         INPUT_PR: ${{ inputs.pr }}
         INPUT_BASE: ${{ inputs.base }}
         INPUT_SELF_APPROVAL: ${{ inputs.self-approval }}
+        INPUT_DIGEST: ${{ inputs.digest }}
+        INPUT_ACTOR: ${{ inputs.actor }}
+        INPUT_PLAN_WORKFLOW: ${{ inputs.plan-workflow }}
         INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: '"$GITHUB_ACTION_PATH/action/approval.sh"'
     # The merge of what was applied, by a job that runs no code of the pull

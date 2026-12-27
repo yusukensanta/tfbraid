@@ -449,7 +449,8 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 			}
 		case "comment":
 			if !strings.Contains(step.Run, "action/comment.sh") || step.If != "inputs.command == 'comment'" ||
-				step.Env["INPUT_GITHUB_TOKEN"] != "${{ inputs.github-token }}" || step.Env["INPUT_HEAD"] != "${{ inputs.head }}" {
+				step.Env["INPUT_GITHUB_TOKEN"] != "${{ inputs.github-token }}" || step.Env["INPUT_HEAD"] != "${{ inputs.head }}" ||
+				step.Env["INPUT_APPROVAL_COMMENT"] != "${{ inputs.approval-comment }}" {
 				t.Errorf("the step comment: %+v", step)
 			}
 			for name, value := range step.Env {
@@ -463,6 +464,7 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 			want := map[string]string{
 				"INPUT_ENVIRONMENT": "${{ inputs.environment }}", "INPUT_HEAD": "${{ inputs.head }}", "INPUT_PR": "${{ inputs.pr }}",
 				"INPUT_BASE": "${{ inputs.base }}", "INPUT_SELF_APPROVAL": "${{ inputs.self-approval }}", "INPUT_GITHUB_TOKEN": "${{ inputs.github-token }}",
+				"INPUT_DIGEST": "${{ inputs.digest }}", "INPUT_ACTOR": "${{ inputs.actor }}", "INPUT_PLAN_WORKFLOW": "${{ inputs.plan-workflow }}",
 			}
 			if step.Run != `"$GITHUB_ACTION_PATH/action/approval.sh"` || step.If != "inputs.command == 'approval'" || !maps.Equal(step.Env, want) {
 				t.Errorf("the step approval: %+v", step)
@@ -484,6 +486,7 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 	for name, want := range map[string]string{
 		"approver": "${{ steps.approval.outputs.approver }}", "approvable": "${{ steps.comment.outputs.approvable }}",
 		"commit": "${{ steps.run.outputs.commit || steps.comment.outputs.commit || steps.approval.outputs.commit }}",
+		"digest": "${{ steps.run.outputs.digest || steps.comment.outputs.digest || steps.approval.outputs.digest }}",
 	} {
 		if action.Outputs[name].Value != want {
 			t.Errorf("the output %s is %q, want %q", name, action.Outputs[name].Value, want)
@@ -493,7 +496,7 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 	if self := action.Inputs["self-approval"]; self.Default == nil || *self.Default != "false" {
 		t.Errorf("the input self-approval: %+v", self)
 	}
-	for _, name := range []string{"result", "digest", "transaction", "report", "comment-file", "exit-code"} {
+	for _, name := range []string{"result", "transaction", "report", "comment-file", "exit-code"} {
 		if want := "${{ steps.run.outputs." + name + " || steps.comment.outputs." + name + " }}"; action.Outputs[name].Value != want {
 			t.Errorf("the output %s is %q, want %q", name, action.Outputs[name].Value, want)
 		}
