@@ -1,0 +1,370 @@
+# ADR 0010: Approve a plan with a comment, where GitHub has no required reviewers
+
+Status: proposed. Nothing of it is built.
+
+This is the second way that [ADR 0009](0009-approval-on-github.md) names under
+"Consequences", for issue 151. What 0009 decided stays: where an environment can
+have required reviewers, that is the way to use, and "What it is worth" below
+says why. A number in brackets is a source at the end, which was read.
+"Reasoned" marks what follows from those and was not tried. "Seen" was read
+from the API for this repository on 27 December 2026.
+
+## Context
+
+Required reviewers of a private repository need GitHub Enterprise. The rule that
+only the default branch may deploy to an environment, and the protection of a
+branch, need Pro or Team there [1, 2]. So with Pro or Team, GitHub can keep the
+role of the apply away from the workflow of another branch, and cannot ask
+anybody. Asking is what this record adds.
+
+What GitHub does, beyond what 0009 has:
+
+- **`issue_comment`** runs the workflow file of the default branch, at the last
+  commit of it, for comments on issues and on pull requests alike;
+  `github.event.issue.pull_request` tells them apart. The types are `created`,
+  `edited`, and `deleted` [3]. For a pull request from a fork the event goes to
+  the base repository [4], and the job then is no job of a fork: it gets the
+  token and the secrets that the file gives it (reasoned from [4, 5]).
+- **A run is made for every comment.** What the `if` of a job refuses costs no
+  runner (reasoned). `startsWith` and `contains` ignore case [6].
+- **The event does not say** which commit the pull request has, whether it is from
+  a fork, or who pushed. The API has to be asked.
+- **Editing.** Anyone with write access can edit the comment of another person on
+  a pull request, and delete it [7]. The API gives `created_at` and
+  `updated_at`, in whole seconds. Of a comment that was changed they differ
+  (seen).
+- **Who wrote it.** `user` has the ID and the type. A comment of an app has the
+  type `Bot`, and `performed_via_github_app` names the app (seen). Where an app
+  acts for a user, GitHub shows the user, with the badge of the app [8], so the
+  type is expected to be `User` and the app to stand in that same field
+  (reasoned). No page was found that says anything of the kind about a personal
+  access token or the token of an OAuth app.
+- **A comment written with `GITHUB_TOKEN` starts nothing** (0009, source 18).
+- **Running again.** Anyone with write access can run a run again for 30 days,
+  as a whole or one job of it; a job that is not run again keeps its outputs
+  [9]. A run that is repeated has the same event.
+- **The list of runs** of a workflow can be asked by its file name, event, and
+  commit [10]. Each run has the actor, the triggering actor, and the pull
+  requests; for a pull request that is closed that list is empty (seen).
+- **Caches.** A run on `issue_comment` can read the caches of the default branch
+  and not write them, unless the file says `cache-mode: write` [11].
+- **Policies.** An organization can restrict the events and the actors that may
+  start workflows [12]. A policy without `issue_comment`, or one that leaves out
+  an approver, means that nothing starts.
+- `actions/checkout` refuses the commit of a fork on `pull_request_target` and
+  `workflow_run`, and **not on `issue_comment`** [13]. So nothing but our check
+  holds a fork back here.
+
+## Decision
+
+A comment on the pull request that is exactly
+
+```
+tfbraid apply <all digits of the commit> sha256:<64 digits>
+```
+
+written by a person whom a list on the default branch names, starts the apply of
+that commit with that digest. `command: approval` of the action checks it: on
+`workflow_run` it asks for a review, as before, and on `issue_comment` for this
+comment. Which of the two is no input, because the event decides what there is
+to check.
+
+### The workflow
+
+The plan and its comment stay as they are, in two files; the comment shows the
+line to copy. A third file, on `issue_comment`, applies:
+
+| Job | Starts if | May | Runs of the pull request |
+|---|---|---|---|
+| `approval` | a comment was `created`, on a pull request, that starts with `tfbraid apply ` and has ` sha256:` in it | `actions`, `contents`, `pull-requests`: `read` | nothing |
+| `apply` | `approval` gave a commit | the same three, and `id-token: write`, in the environment `tfbraid-apply`, which admits the default branch alone | nothing before its first step, the same check once more, has passed; then the approved commit |
+| `applied` | the apply left a report | `pull-requests: write` | nothing. It reads the report as data |
+
+At the top is `permissions: {}`. No job that runs code of the change can write
+with its token, and none that can write runs such code. There are no secrets in
+the file, and no `cache-mode`.
+
+**Why the check runs twice.** Any stranger who can comment can write the exact
+form. The first job answers them with nothing to lose: no environment, no role.
+The second time closes what lies between the jobs. It sees a push, an edit, a
+deletion, and a change of the list since the first; and if somebody runs the
+job `apply` alone again, weeks later, with the outputs that the first job left,
+it refuses the second attempt.
+
+**Between check and checkout** there is nothing that can move. What is checked
+out is the commit that the comment named, by its full ID, as an output of the
+check. A push in that moment changes the branch and not the commit. If the state
+changed, the digest does not fit, and tfbraid answers `PLAN_CHANGED`.
+
+### What the check asks, in this order
+
+It refuses unless all of it is certain, and what cannot be read is a refusal, as
+in 0009. Whoever is not on the list costs one question to the API.
+
+1. **The event.** `issue_comment`, `created`, on a pull request, the first attempt
+   of the run. The body has the exact form: one line, from its first character;
+   after it only white space may follow, since a browser or a copy can add a line
+   end. The commit has 40 or 64 digits, in small letters.
+2. **The person.** The comment is of a user (type `User`), who is also the sender of
+   the event, and not of an app that acts for one. The list has an entry with this
+   ID and this login.
+3. **The comment, read again.** Asked by its ID, the API has the same body, author,
+   and pull request, no app, and `created_at` equal to `updated_at`. A comment that
+   was edited or deleted by then is an approval that was taken back.
+4. **Who started the plan.** All runs of the plan's workflow for that commit on
+   `pull_request`: they are of this repository, and one names this pull request.
+   The approver is the actor or the triggering actor of none of them, and none is
+   `github-actions[bot]`. A plan that still runs refuses: its answer can be another
+   one.
+5. **The plan.** The report in the artifact `tfbraid-plan` of the one of those runs
+   that started last, read as data as `command: comment` does, is of a plan, `ok`
+   or `blocked`, and names the commit and the digest of the comment. An artifact that is gone,
+   after seven days in the example, refuses: plan again.
+6. **The pull request,** last, since its head can move: open, of this repository,
+   for the branch that `base` names, its last commit is the one of the comment, and
+   the approver did not open it.
+
+`self-approval: "true"` switches off the comparison with the approver, and the one
+with `github-actions[bot]`, in 4 and 6, and nothing else. The outputs are
+`approver`, `commit`, and `digest`. New is one input, `plan-workflow`, the file
+name of the workflow that plans. `head`, `pr`, `digest`, and `environment` must be
+empty here: they come from the comment and the event, and a value that is not
+used must not look as if it were compared.
+
+Step 5 unpacks a file that code of the pull request made. That happens only after
+a person on the list, who did not push it, has named that very commit.
+
+**What step 5 is worth.** The digest that counts is the one that tfbraid computes in
+the apply. The report is as untrusted as the job that made it. The comparison
+finds a line that was copied from another plan, or from a comment that somebody
+forged or edited, before a role is taken. It is no proof that the plan is true.
+
+### The text of a comment
+
+It is text of a stranger. The script reads it with jq from the file of the event.
+No `${{ }}` puts it into a script, into the environment of a step, or into
+`run-name`; the `if` of a job compares it, and GitHub evaluates that without a
+shell. What leaves jq is a commit and a digest that consist of hexadecimal digits,
+and the login after its form was checked. Neither the body nor the answers of
+GitHub are printed. This holds for a refusal, too, which says which rule it was in
+words of the script.
+
+An ordinary comment ends at the `if`: the run is there with its jobs skipped. A
+comment that passes the `if` and has not the exact form ends with exit code 1, and
+not silently with 0. The step has one promise, that nothing goes on after it
+unless somebody approved, and a workflow that somebody shortened to one job would
+otherwise go on to a checkout with an empty `ref`, which is the default branch.
+What is left are attempts with a wrong character, and their author is who GitHub
+notifies [14].
+
+### The list
+
+`.tfbraid/approvers.json`, read from the default branch through the API as it is at
+that moment (no `ref`, which is the default branch [15]), never from a commit that
+the pull request or the comment names, nor from its base branch:
+
+```json
+{"version": 1, "approvers": [{"login": "octocat", "id": 583231}]}
+```
+
+- **Both have to fit.** The ID, since a login can change hands. And the login,
+  without regard to case: the people who review a change of the list read names,
+  and an entry with the name of one person and the ID of another would pass them.
+  The price is that somebody who changes their login is refused until the list
+  says so.
+- **The whole list refuses** if it is missing, empty, larger than the API gives in
+  one answer, no JSON, or has another version, a field that is not known, or an
+  entry of another form. JSON, because the script has jq and no reader of YAML.
+- **No teams and no roles.** To read the members of a team needs the permission
+  `members` of an organization, which the token of a job cannot be given.
+- **No question for the permission of the approver.** To ask for `write` would be
+  the wrong way round: a person who can only read cannot push what they approve,
+  and is the better approver. In a private repository who cannot read it cannot
+  comment. In a public one a person who left stays an approver until the list
+  changes; but there GitHub has required reviewers.
+- Who may change the list decides who approves: name owners for the file and for
+  `.github/workflows/`, and require their review on the default branch.
+
+A file of its own and not a field of `.tfbraid/config.yaml`: a released tfbraid
+refuses a field there that it does not know.
+
+### What the plan comment shows
+
+`command: comment` gets the input `approval-comment: "true"`, for a plan, and not
+together with `environment`. The first paragraph then ends with the line to copy,
+and the output `approvable` means what it does today. The same text is in the
+summary of that run, which nobody can edit.
+
+## What it is worth
+
+It is weaker than an environment with required reviewers, and each repository that
+has those should use them:
+
+- **GitHub does not ask; a script of ours does.** The role trusts the environment,
+  the environment admits the default branch, and what is on the default branch
+  runs this check. Whoever can change the default branch can take it out.
+- **A token that acts for an approver can approve.** GitHub tells a person from an
+  app that acts for them, and the app is refused. It does not tell a person from
+  their personal access token, nor, as far as is known, from an OAuth app such as
+  the `gh` command. Any of those that may write a comment on the pull request can
+  approve, and that is a common right for a token to have. **A machine or an agent
+  that has a token of an approver is an approver.** Give agents an account or an
+  app of their own.
+- **A bot** is refused by its type. A machine account is a user for GitHub: it
+  approves if somebody puts it into the list, and that is a decision of whoever
+  reviews the list.
+- **Who pushed is known for the last commit only,** as in 0009. An approver who may
+  push and wants to get round it can: with an earlier commit under someone else's,
+  with a commit that starts no plan (`[skip ci]`) and a colleague who reopens the
+  pull request, or by deleting a run. Who must be held back gets no write access.
+- **The approver sees no page of GitHub** with the commit and the digest, only a
+  comment that anyone with write access can edit. Such a person can put in the
+  line of another commit. If that is the last commit of the pull request, with its
+  true plan, the check passes. So the approver compares the commit with the one
+  that they read.
+- A stolen account of an approver approves, as with a review.
+
+### Where GitHub does not have the rule for branches
+
+A private repository on the Free plan has neither that rule nor protected branches
+[1, 2]. Then three things are lost, and the check brings back none of them:
+
+- An environment has no rules, so the workflow of any branch can name it and gets
+  the subject that the role trusts. It needs no comment.
+- Whoever may push can change the default branch: the list, and the workflow that
+  asks.
+- So everyone with write access can apply, and nobody can see from the outside that
+  the check was left out.
+
+This way is not for such a repository, and docs/usage.md says so: start applies
+outside of GitHub Actions, with credentials that only those have who may apply.
+The check does not look for the rule. What the API answers where a rule is kept
+and ignored is not known, and a check that passes there would promise too much.
+
+### What an attacker can do
+
+| Who | Can | Cannot |
+|---|---|---|
+| Anyone who can comment | write the exact form, which starts the first job and ends there | get into the environment, have their text run, or see it in a log |
+| Anyone with a fork | the same on their own pull request, and have an approver comment there | get it applied: step 4 finds no run of this repository, step 6 refuses the fork |
+| Someone who can push a branch | what 0009 says; edit the comment with the plan; delete or edit the comment of an approver, which refuses it | make an approval out of a comment: an edit starts nothing, and the text that counts is that of the event |
+| An approver | approve what others pushed, and more by the ways above | approve a plan that they started or a pull request that they opened, without `self-approval` |
+| Someone who can change the default branch | everything | nothing here; protect it |
+
+## Other ways that were looked at
+
+- *One job.* It works, with the check as its first step. But every stranger's
+  comment would then start a job with the role within reach, and an entry in the
+  list of deployments.
+- *The digest from the comment of the workflow.* That comment can be edited.
+- *An artifact that the commenting workflow makes,* in place of that of the plan. It
+  would hold the same untrusted report, and one more file would have to be found
+  and its origin checked.
+- *Who pushed, from the activity of the repository.* The API lists every push with
+  its actor, and `contents: read` is enough [16]; it does for this repository
+  (seen). It would name who pushed the last commit even where no plan ran, and
+  everyone else who pushed to the branch. 0009 did not know of it. It is one more
+  answer to depend on, and both ways of approving should get it or none, so it is
+  not part of this and worth an issue.
+- *An answer on the pull request to a refusal.* It would need the right to write, and
+  let any stranger have the workflow write comments.
+
+## Consequences
+
+- A repository with Pro or Team gets an approval that starts the apply, and has one
+  more file of the default branch to protect.
+- After any refusal a new comment is a new try. A failed apply needs a new comment,
+  too, and a new plan if the digest changed. Two approvers who comment at once start
+  two applies of one pull request, where the second
+  waits or is told that the plan changed (DESIGN.md 13.7).
+- An approver who runs a failed plan again counts as one who started it, and is
+  refused. Someone else runs it, or pushes.
+- One root module for each repository, as in the examples of docs/usage.md. With
+  several, each would have a workflow, and each of them would answer every comment.
+  The name of the artifact is fixed for the same reason.
+- Issue 34 can follow `apply` in this run, as in that of 0009.
+- CodeQL looks at checkouts on `issue_comment` and takes the environment as
+  protection for a commit by its ID [17]. Its result for the new workflow has to be
+  seen before the merge.
+
+## How it can be tested
+
+1. **The script,** with the stand-in for `gh`: one test for each refusal above, each
+   seen to fail without its rule; bodies with quotes, `$( )`, workflow commands, line
+   breaks, and control characters, which must reach neither the log nor a shell; and
+   the tests of the way of 0009, unchanged.
+2. **The example** in docs/usage.md: what each job may, that the check is the first
+   step, that the checkout takes its output, that no script has the text of an event
+   in it, and that the workflow of the trial is the same but for what it says.
+3. **A trial in this repository,** as for 0009.
+
+### The trial
+
+A workflow `trial-approval-comment.yml` on `issue_comment`, which uses the plan and
+the coordinator file of the trial that is there, with no secret and no `id-token`.
+A job `record` shows the forms of the fields below, no texts, and asks once without
+`self-approval`. It has to be on `main` first, and pins a commit of the action that
+has this command.
+
+The owner makes the environment `approval-comment-trial`: `main` as the only branch,
+no reviewers, no secret; and merges `.tfbraid/approvers.json` with their own ID.
+
+| | What the owner does | Expected |
+|---|---|---|
+| A | copies the exact line for the last commit | applied, `COMMITTED`; without `self-approval` refused |
+| B | an ordinary comment on the pull request; the exact line on an issue | a run, all jobs skipped |
+| C | the line with another digit in the digest | refused in the first job, no entry of a deployment |
+| D | pushes, and comments with the line of the commit before | refused: not the last commit |
+| E | edits an old ordinary comment into the exact line | no run |
+| F | writes the line, and edits or deletes it at once | refused, if the edit came before the check |
+| G | runs A again: all of it, then the job `apply` alone | refused both times at the check |
+| H | has an app that acts for them write the line | refused: an app |
+| I | writes the line with `gh`, with a personal access token | expected to be applied: this shows the limit |
+| J | a second account, not on the list, writes the line | refused after the list |
+| K | the owner writes the line on a pull request from a fork | refused |
+| L | a workflow on a branch names the environment | GitHub does not start the job |
+
+J and K need a second account. H and I decide a sentence of docs/usage.md each.
+
+### What only the trial can show
+
+- Whether `performed_via_github_app` is in the event and in the answer of the API for a
+  comment of a person, and what it has in H and I. The check refuses if the field is
+  missing, so an answer without it would refuse everyone.
+- That a run whose jobs are all skipped uses no runner, and what the page shows.
+- How soon a finished run and its artifact are in the lists of the API, and what
+  `pull_requests` has while the pull request is open.
+- That `gh api` follows the link to the artifact with the token of a job.
+- That GitHub leaves the body as it was typed, and which line ends it has.
+- Whether anything but an edit changes `updated_at`, such as a reaction. It would refuse.
+- Whose notification a refusal is.
+- Nothing about a private repository with Pro or Team, where this is to be used: the
+  trial is in a public one. What differs there by the documentation is who can
+  comment. The rules of the environment are to be the same.
+
+## Sources
+
+Pages of docs.github.com were read as their sources in `github/docs` at commit
+4810584 of 23 December 2026, below `content/`; the REST API and the payloads in
+`src/rest/data/` and `src/webhooks/data/` of the same.
+
+1. `data/reusables/gated-features/environments.md` (from the top)
+2. `data/reusables/gated-features/protected-branches.md` (from the top)
+3. `actions/reference/workflows-and-actions/events-that-trigger-workflows.md`, "issue_comment"
+4. `data/reusables/developer-site/pull_request_forked_repos_link.md` (from the top)
+5. `actions/reference/security/securely-using-pull_request_target.md` and
+   `actions/concepts/security/compromised-runners.md`
+6. `actions/reference/workflows-and-actions/expressions.md`
+7. `communities/moderating-comments-and-conversations/managing-disruptive-comments.md`
+8. `apps/using-github-apps/authorizing-github-apps.md`
+9. `actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs.md`
+10. REST API, "List workflow runs for a workflow", "List workflow run artifacts"
+11. `actions/reference/workflows-and-actions/dependency-caching.md`, "Cache access for
+    low-trust workflow triggers"
+12. `actions/concepts/about-actions-policies.md`
+13. `actions/checkout` at f548e57, `src/unsafe-pr-checkout-helper.ts`
+14. `actions/concepts/workflows-and-actions/notifications-for-workflow-runs.md`
+15. REST API, "Get repository content"; "Get an issue comment"
+16. REST API, "List repository activities"
+17. `github/codeql` at 6afd16c, `actions/ql/lib/codeql/actions/security/ControlChecks.qll`
+    and `UntrustedCheckoutQuery.qll`
