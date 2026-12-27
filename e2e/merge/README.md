@@ -52,7 +52,7 @@ that they do not conflict. The end of the name of the branch chooses the method:
 | A | `trial-base` | one commit | merged by `github-actions[bot]` with a merge commit, and `land` is `ok` |
 | B | `trial-base` | two commits, branch `...-squash` | the same, squashed |
 | C | `trial-base` | two commits, branch `...-rebase` | the same, rebased |
-| D | `trial-base` | also adds a file in `.github/workflows` that runs on `workflow_dispatch` only | not known before the trial; a refusal was expected |
+| D | `trial-base` | also adds a file in `.github/workflows` that runs on `workflow_dispatch` only | with the action at e005e7b: not known before the trial. With a newer one: the comment says that the run will not merge, and the jobs `merge` and `land` are skipped |
 | E | `trial-base-rules` | one commit | refused with `rules`; the comment on the pull request says that the change is applied. After the merge by hand and the second attempt: `merged` is `true`, that comment is replaced by one that says so, and `land` is `ok` |
 | F | `trial-base` | one commit; another is pushed while the job `apply` runs | refused with `moved` |
 
@@ -75,7 +75,7 @@ GitHub says" the state of the pull request afterwards: for E and D,
 | A | 191, [52105835396](https://github.com/yusukensanta/tfbraid/actions/runs/52105835396) | not applied: an administrator had skipped the approval, and `command: approval` refused. D and F show what A was for |
 | B | 192, [52105844146](https://github.com/yusukensanta/tfbraid/actions/runs/52105844146) | as expected |
 | C | 193, [52105844804](https://github.com/yusukensanta/tfbraid/actions/runs/52105844804) | as expected |
-| D | 194, [52105857722](https://github.com/yusukensanta/tfbraid/actions/runs/52105857722) | **merged** by `github-actions[bot]`, workflow file included, and landed |
+| D | 194, [52105857722](https://github.com/yusukensanta/tfbraid/actions/runs/52105857722) | **merged** by `github-actions[bot]`, workflow file included, and landed. `command: merge` refuses such a commit since then |
 | E | 195, [52105836981](https://github.com/yusukensanta/tfbraid/actions/runs/52105836981) | as expected, in both attempts; `mergeable_state` was `blocked` in the first |
 | F | 196, [52105861791](https://github.com/yusukensanta/tfbraid/actions/runs/52105861791) | approved before anybody watched, so nothing was pushed in time: merged with a merge commit and landed |
 | F again | 191, [52111353428](https://github.com/yusukensanta/tfbraid/actions/runs/52111353428) | as expected: applied, refused with `moved`, not landed |

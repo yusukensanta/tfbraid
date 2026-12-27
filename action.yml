@@ -199,7 +199,9 @@ inputs:
     description: >-
       merge, squash, or rebase. For comment about a plan with environment, it says that the run
       also merges the pull request with this method after the apply, and lands: the first
-      paragraph then says so, and the output merge-method is what to give to merge. For merge it
+      paragraph then says so, and the output merge-method is what to give to merge. Where the
+      commit changes files that decide about later runs, which merge leaves to a person, it says
+      that instead, and the output is empty. For merge it
       is required: that output, so that the run does what the comment said.
     default: ""
   plan-workflow:
@@ -266,7 +268,7 @@ outputs:
   refusal:
     description: >-
       For merge, why it was refused, in one word: closed, moved, base, fork, draft, stack, queue,
-      behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, merged-moved, or merged-base
+      behind, conflict, rules, declined, again, unavailable, unfinished, unreadable, control-files, merged-moved, or merged-base
     value: ${{ steps.merge.outputs.refusal }}
   approver:
     description: For approval, the login of who approved. Empty if nobody did, and the step has failed then.

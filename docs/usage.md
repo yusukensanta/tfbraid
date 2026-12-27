@@ -3210,7 +3210,7 @@ action builds from source at the pinned commit.
 | `plan-workflow` | approval by a comment | required: the file name of the workflow that plans, such as `tfbraid-plan.yml`. Refused after a review |
 | `head`, `digest`, `actor` | approval by a comment | what an earlier job of the same run found: the outputs `commit` and `digest`, and `human:` with the output `approver`. All three or none; they have to be the same again |
 | `base` | approval | required: the branch that pull requests are applied for, by its bare name, such as `main` |
-| `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so. Needs `environment` |
+| `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment` |
 | `self-approval` | approval | `true` also takes the approval of who started the plan or opened the pull request; default `false` |
 | `github-token` | approval after a review | required: a token with `actions: read` and `pull-requests: read` |
 | `github-token` | approval by a comment | required: a token with `actions: read`, `contents: read` for the list of approvers, and `pull-requests: read` |
@@ -3878,7 +3878,7 @@ jobs:
     # reviewers were told that the run merges.
     if: needs.applied.outputs.committed == 'true' && needs.comment.outputs.merge-method != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 15 # the command ends by itself within ten
+    timeout-minutes: 15 # the command ends by itself before that
     permissions:
       contents: write # to merge
       pull-requests: write # to say it on the pull request if it cannot
@@ -3933,18 +3933,23 @@ workflow "Land" beside it, for what a person merges.
   The merge asks for no more than the rules of that branch do: if they ask for a
   review or a check, it is needed; if they ask for nothing, nobody else is
   asked. Protect the branch.
-- *That can be a workflow file.* In the trial, the token of the job merged a pull
-  request that added a file in `.github/workflows`. What such a file says runs from
-  then on with the rights of the base branch, the environments that admit it
-  included. So do not count on GitHub to refuse it. What helps is a rule of the
-  branch: a `CODEOWNERS` file, on the base branch, that names the owners of
-  `/.github/`, and "Require review from Code Owners". The approval of the
-  environment is no such review, so the merge is refused with `rules` until an
-  owner has given one. A private repository needs GitHub Pro, Team, or Enterprise
-  for it. Without such a rule, whoever approves is the only one who looks. The
-  plan lists resources and no workflow files: the first paragraph of its comment
-  says that the approval also merges, and that is the word to read the whole
-  commit, `.github/` and `.tfbraid/` included.
+- *Files that decide about later runs are left to a person.* The approval is asked
+  about resources, and the plan does not list such files: anything in `.github/`,
+  which says what GitHub Actions runs; a `CODEOWNERS` file, which says who has to
+  review; and `.tfbraid/`, which says what tfbraid checks by. If the pull request
+  adds, changes, removes, or renames one, the run applies it and does not merge it.
+  The comment of the plan says so beforehand, in place of the sentence that the
+  approval also merges, and names the kind and no file. The jobs `merge` and
+  `land` are then skipped. GitHub itself would merge it: in the trial the token of
+  the job merged a new file in `.github/workflows`.
+
+  This covers those names and nothing more. A script elsewhere in the repository
+  that a workflow runs, or an action in another directory, is merged like any
+  file. The better protection is a rule of the branch: a `CODEOWNERS` file, on the
+  base branch, that names the owners of `/.github/`, `/.tfbraid/`, and whatever
+  else your workflows run, and "Require review from Code Owners". It holds for
+  merges by hand as well. In a private repository it needs GitHub Pro, Team, or
+  Enterprise.
 - *Nothing else starts.* Workflows of yours that run on a push to the base
   branch do not run for a merge with the token of a job. If you need them, give
   `command: merge` the token of a GitHub App that may write contents and pull
@@ -3979,6 +3984,7 @@ that comment. The word is also the output `refusal`:
 | `moved` | something was pushed after the approval | the same; do not merge the new commit without its apply |
 | `merged-moved` | **it is merged**, with a commit that was pushed after the approval | `tfbraid status`; land the transaction if it is there, and `tfbraid reconcile` shows what is not applied |
 | `merged-base` | **it is merged**, into another branch than the one it was applied for | `tfbraid status`; bring the change into the base branch and land, or `tfbraid rollback` |
+| `control-files` | the pull request changes files that decide about later runs, in `.github/`, `.tfbraid/`, or a `CODEOWNERS` | let somebody review those files, and merge by hand |
 | `queue` | the branch has a merge queue, which this does not use, or the pull request is in it already | add it to the queue by hand, or wait for the queue |
 | `draft` | it is a draft | mark it as ready, and merge by hand |
 | `closed` | it was closed | open it again and merge, or `tfbraid rollback` |
@@ -3987,7 +3993,7 @@ that comment. The word is also the output `refusal`:
 | `fork` | it is from another repository | find out what was applied |
 | `again` | the run was started again; the change can have been rolled back since | see `tfbraid status`, and merge by hand if the transaction is COMMITTED |
 | `unfinished` | GitHub did not say how it ended, or said that it merged and the pull request does not show it | look again in some minutes. If it is merged, run the failed job again |
-| `unreadable` | an answer of GitHub is missing or not known | merge by hand |
+| `unreadable` | an answer of GitHub is missing or not known; or it did not give the whole list of the files, as with 3000 or more | look at the files, and merge by hand |
 
 **If somebody else asked GitHub to merge a moment before,** the command waits for
 that request and makes none of its own. If the pull request is then merged at the

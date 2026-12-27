@@ -112,17 +112,19 @@ checks nothing out, and prints nothing that GitHub answers.
 2. If it is merged already, with that last commit and into that branch, the
    command succeeds: somebody was faster, or this is a second run.
 3. In a second attempt of the run it goes no further (below).
-4. It asks for the rules of the branch (`GET .../rules/branches/{branch}` [8]) and
+4. It asks which files the pull request changes, and refuses with `control-files` if
+   one of them decides about later runs ("Files that decide about later runs").
+5. It asks for the rules of the branch (`GET .../rules/branches/{branch}` [8]) and
    refuses if one is `merge_queue`, so that nothing depends on what GitHub makes of
    `direct_merge` there. An answer that cannot be read is a refusal, and so is a
    list of 100 rules, which is a full page and may not be all.
-5. It calls `merge-async` with `sha`, the method, `merge_action: direct_merge`,
+6. It calls `merge-async` with `sha`, the method, `merge_action: direct_merge`,
    and `bypass_rules: false`, and asks for the result, for up to five minutes by
    the clock. A single call is ended after 30 seconds.
-6. If a request was pending already, GitHub answers with that one and what it was
+7. If a request was pending already, GitHub answers with that one and what it was
    made with (409) [1]. The command waits for it and makes none of its own. It
    compares the four values with its own.
-7. Whatever the answer was, it asks for the pull request again, and only that
+8. Whatever the answer was, it asks for the pull request again, and only that
    decides: merged, with this last commit, into this branch.
 
 The outputs are `merged` (`true` or `false`), `merge-commit`, and `refusal`, one
@@ -246,16 +248,50 @@ The method goes to the merge as an output of that comment and from nowhere else,
 and the output is empty if the paragraph does not say it. So a comment cannot
 promise less than the run does. The approval of the environment is no review: if the branch
 asks for reviews, they are still needed. If it asks for nothing, the approval
-alone brings the commit into the base branch, and **a workflow file with it**, as the
-trial showed. From then on that file runs with the rights of the base branch, and
-an environment that admits this branch alone admits it. So the branch needs a
-rule for `.github/`: a review by a code owner, which GitHub enforces at the merge,
-and which the approval of an environment does not replace. A rule that restricts
-file paths is another thing: it is one of the push rulesets, which are for
-private and internal repositories, and it keeps the files out of every push [5].
-`command: merge` does not look at the files of the commit itself. It could refuse
-those that change a workflow; that would be a rule of tfbraid in place of one of
-the repository, and it is not decided here.
+alone brings the commit into the base branch.
+
+### Files that decide about later runs
+
+The trial showed that GitHub lets the token of a job merge a new file in
+`.github/workflows`. From then on that file runs with the rights of the base
+branch, and an environment that admits this branch alone admits it. Whoever
+approved was asked about resources, and the plan shows no such file. So the
+command leaves these pull requests to a person (decided after the trial). A merge
+by hand costs little, the transaction stays reserved, and the landing follows on
+the push.
+
+- **Which.** Anything in `.github/`: what GitHub Actions runs, and more than that,
+  because a list of the harmless files there would have to be kept. `CODEOWNERS` at
+  the top, in `.github/`, and in `docs/`, where GitHub reads it [10]: who has to
+  review. Anything in `.tfbraid/`, which is at the top of the repository only: what
+  tfbraid checks by, and with which coordinator. The name of the directory itself
+  counts too, since it can be a link or a submodule. Added, changed, removed, and
+  renamed from or to; in any case of letters, which is the side of refusing.
+- **From where.** `GET .../pulls/{n}/files` [11], in pages. It gives 3000 files at
+  most, and the pull request says how many it has. A list that is empty, shorter or
+  longer than that, has a file twice, or cannot be read refuses, and so do 3000 files
+  and more.
+- **Of which commit.** The list is of the last commit of the moment, and the merge
+  names the applied one. Somebody who pushes another commit and the applied one again
+  could show the list of the other. So the pull request is asked before and after
+  the list, and each entry has to name the applied commit: GitHub puts it at the end
+  of `contents_url`. That is not described. It was so for all 598 entries of 45
+  pull requests of this repository; none of them was of a removed file, so of those it
+  is not asked. If GitHub changes the form, the command refuses.
+- **Said before the approval.** `command: comment` with `merge-method` asks the same,
+  with the same code. If the run will not merge, the paragraph says that and why, in
+  place of the promise, and the output `merge-method` is empty, so that the job
+  `merge` is skipped. That needs no further right: `pull-requests: write` can read
+  the list. The command asks again and by itself.
+- **What it does not cover.** Files under other names that a workflow runs: a script,
+  a composite action in another directory. A review by a code owner is the better
+  protection, because the repository says what counts, and it holds for merges by
+  hand; many repositories do not have it. A rule that restricts file paths is
+  another thing: it is one of the push rulesets, which are for private and internal
+  repositories, and it keeps the files out of every push [5].
+- **No switch.** An input that turns this off, for a repository whose rules ask for
+  a review by code owners, is possible later. Until somebody needs it, there is one
+  behaviour to explain.
 
 ## `apply_on: merge`: an issue of its own
 
@@ -338,7 +374,7 @@ requests and approved, OpenTofu, no cloud, and the action at e005e7b:
 | merge commit | 52105861791 | merged by `github-actions[bot]` at the applied commit, and landed |
 | squash of two commits | 52105844146 | the same |
 | rebase of two commits | 52105844804 | the same; `land` found the change in the new commits |
-| a commit that adds a file in `.github/workflows` | 52105857722 | the same: merged with the token of the job, and landed |
+| a commit that adds a file in `.github/workflows` | 52105857722 | the same: merged with the token of the job, and landed. Since then `command: merge` refuses it |
 | a required check that is missing | 52105836981, first attempt | refused with `rules`, `mergeable_state` was `blocked`; the comment came, and no landing |
 | the same, merged by a person after the rule was switched off, then "Re-run failed jobs" | 52105836981, second attempt | found the merge, replaced the comment, landed |
 | a push while the apply ran | 52111353428 | the approved commit was applied; refused with `moved`; no landing |
@@ -351,7 +387,7 @@ requests and approved, OpenTofu, no cloud, and the action at e005e7b:
   also those that did not run again. The times of the jobs tell them apart.
 - The workflow file was merged into a branch of the trial, not into the default
   branch, in a repository of a user. Nothing more is known about when GitHub lets
-  the token of a job do that. It is reason enough not to count on a refusal.
+  the token of a job do that. It was reason enough to refuse in the command itself.
 
 **Still open:**
 
@@ -359,6 +395,7 @@ requests and approved, OpenTofu, no cloud, and the action at e005e7b:
   branch protection, and whether the rules of the branch then name it. GitHub has no
   merge queues for a repository of a user [9], so this repository cannot show it.
 - GitHub Enterprise Server, the token of an app, and that of an administrator.
+- What the list of files looks like for a file that was removed, and for a submodule.
 - What `mergeable_state` is where the branch is behind or in conflict, and what
   GitHub answers to a method that the repository does not allow. Only the wording
   depends on it.
@@ -404,3 +441,5 @@ Read on 27 December 2026: `github/rest-api-description` at 969698b, and
 7. `actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs.md`
 8. Source 1, "Get rules for a branch"
 9. `data/reusables/gated-features/merge-queue.md` (from the top)
+10. `repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners.md`
+11. Source 1, "List pull requests files"
