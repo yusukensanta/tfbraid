@@ -112,15 +112,18 @@ ModifySubnetAttribute DeleteSubnet
 AttachInternetGateway DetachInternetGateway
   on aws_internet_gateway w InternetGatewayId
   on aws_vpc c VpcId
+  name aws_internet_gateway_attachment VpcId
 DeleteInternetGateway
   on aws_internet_gateway w InternetGatewayId
 AttachVpnGateway DetachVpnGateway
   on aws_vpn_gateway w VpnGatewayId
   on aws_vpc c VpcId
+  name aws_vpn_gateway_attachment VpcId
 DeleteVpnGateway
   on aws_vpn_gateway w VpnGatewayId
 CreateEgressOnlyInternetGateway
   on aws_vpc c VpcId
+  name aws_egress_only_internet_gateway VpcId
 DeleteEgressOnlyInternetGateway
   on aws_egress_only_internet_gateway w EgressOnlyInternetGatewayId
 

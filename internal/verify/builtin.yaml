@@ -281,9 +281,13 @@ rules:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
       - { attribute: subnet_ids, as: aws_subnet, mode: c, unset: none }
       - { attribute: subnet_ids, as: aws_network_acl_association, mode: w, unset: none }
+  # A VPC has one at a time ("You can attach only one egress-only internet gateway
+  # to a VPC at a time", Amazon VPC quotas, as a search engine showed the page in
+  # December 2026): the last entry is that place.
   - type: aws_egress_only_internet_gateway
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: vpc_id, as: aws_egress_only_internet_gateway, mode: w }
   # A gateway endpoint adds a route to each of its tables, by a call that names
   # only what is added or removed. Left out, it has none.
   - type: aws_vpc_endpoint
@@ -307,22 +311,32 @@ rules:
       - { attribute: peer_vpc_id, as: aws_vpc, mode: c }
   # AttachInternetGateway and AttachVpnGateway are calls to the VPC as well.
   # Left out, the gateway is attached to nothing, not to the default VPC.
+  # A VPC has one internet gateway and one virtual private gateway at a time ("You
+  # can attach only one internet gateway to a VPC at a time", Amazon VPC quotas;
+  # "You can attach one virtual private gateway to a VPC at a time", AWS
+  # Site-to-Site VPN quotas; both as a search engine showed the pages in December
+  # 2026). The entries under the names of the attachments are these places.
   - type: aws_internet_gateway
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }
+      - { attribute: vpc_id, as: aws_internet_gateway_attachment, mode: w, unset: none }
   - type: aws_vpn_gateway
     touches:
       - { attribute: vpc_id, as: aws_vpc, mode: c, unset: none }
+      - { attribute: vpc_id, as: aws_vpn_gateway_attachment, mode: w, unset: none }
   # A gateway is attached to one VPC at a time: the attachment sets the one
-  # value that the gateway has. To the VPC it is one more thing attached.
+  # value that the gateway has, and takes the one place that the VPC has. Beside
+  # everything else in the VPC it is one more thing.
   - type: aws_internet_gateway_attachment
     touches:
       - { attribute: internet_gateway_id, as: aws_internet_gateway, mode: w }
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: vpc_id, as: aws_internet_gateway_attachment, mode: w }
   - type: aws_vpn_gateway_attachment
     touches:
       - { attribute: vpn_gateway_id, as: aws_vpn_gateway, mode: w }
       - { attribute: vpc_id, as: aws_vpc, mode: c }
+      - { attribute: vpc_id, as: aws_vpn_gateway_attachment, mode: w }
   # A VPC has one set of DHCP options and one main route table. These set it,
   # and the last one wins: they do not add to the VPC, they change it.
   - type: aws_vpc_dhcp_options_association

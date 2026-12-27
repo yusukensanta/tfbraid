@@ -192,6 +192,14 @@ does not claim its VPC: see [Security groups](#security-groups).
 
 - `AttachInternetGateway` and `AttachVpnGateway` are calls to the VPC as well,
   so the gateways claim it.
+- A VPC has one internet gateway, one virtual private gateway, and one egress-only
+  internet gateway at a time ([Amazon VPC
+  quotas](https://docs.aws.amazon.com/vpc/latest/userguide/amazon-vpc-limits.html),
+  [Site-to-Site VPN
+  quotas](https://docs.aws.amazon.com/vpn/latest/s2svpn/vpn-limits.html), seen in the
+  result of a search in December 2026). The entries under the names of the
+  attachments, and of the egress-only gateway itself, are these places: two
+  gateways of one kind for one VPC wait for each other.
 - A gateway endpoint adds a route to each of its route tables, so it claims them.
 - `subnet_ids` of a network ACL sets the one network ACL of each subnet:
   `ReplaceNetworkAclAssociation` "changes which network ACL a subnet is
@@ -204,16 +212,16 @@ does not claim its VPC: see [Security groups](#security-groups).
 | `aws_subnet` | `aws_vpc` c by `vpc_id` |  |  |
 | `aws_route_table` | `aws_vpc` c by `vpc_id` |  |  |
 | `aws_network_acl` | `aws_vpc` c by `vpc_id`; `aws_subnet` c by `subnet_ids`; `aws_network_acl_association` w by `subnet_ids` |  |  |
-| `aws_egress_only_internet_gateway` | `aws_vpc` c by `vpc_id` |  |  |
+| `aws_egress_only_internet_gateway` | `aws_vpc` c by `vpc_id`; `aws_egress_only_internet_gateway` w by `vpc_id` |  |  |
 | `aws_vpc_endpoint` | `aws_vpc` c by `vpc_id`; `aws_route_table` c by `route_table_ids` |  |  |
 | `aws_vpc_endpoint_policy` | `aws_vpc_endpoint` w by `vpc_endpoint_id` |  |  |
 | `aws_vpc_ipv4_cidr_block_association` | `aws_vpc` c by `vpc_id` |  |  |
 | `aws_vpc_ipv6_cidr_block_association` | `aws_vpc` c by `vpc_id` |  |  |
-| `aws_internet_gateway` | `aws_vpc` c by `vpc_id` |  |  |
-| `aws_vpn_gateway` | `aws_vpc` c by `vpc_id` |  |  |
+| `aws_internet_gateway` | `aws_vpc` c by `vpc_id`; `aws_internet_gateway_attachment` w by `vpc_id` |  |  |
+| `aws_vpn_gateway` | `aws_vpc` c by `vpc_id`; `aws_vpn_gateway_attachment` w by `vpc_id` |  |  |
 | `aws_vpc_peering_connection` | `aws_vpc` c by `vpc_id`; `aws_vpc` c by `peer_vpc_id` |  |  |
-| `aws_internet_gateway_attachment` | `aws_internet_gateway` w by `internet_gateway_id`; `aws_vpc` c by `vpc_id` |  |  |
-| `aws_vpn_gateway_attachment` | `aws_vpn_gateway` w by `vpn_gateway_id`; `aws_vpc` c by `vpc_id` |  |  |
+| `aws_internet_gateway_attachment` | `aws_internet_gateway` w by `internet_gateway_id`; `aws_vpc` c by `vpc_id`; `aws_internet_gateway_attachment` w by `vpc_id` |  |  |
+| `aws_vpn_gateway_attachment` | `aws_vpn_gateway` w by `vpn_gateway_id`; `aws_vpc` c by `vpc_id`; `aws_vpn_gateway_attachment` w by `vpc_id` |  |  |
 | `aws_vpc_dhcp_options_association` | `aws_vpc` w by `vpc_id` |  |  |
 | `aws_main_route_table_association` | `aws_vpc` w by `vpc_id`; `aws_route_table` c by `route_table_id` |  |  |
 | `aws_default_vpc` | `aws_vpc` w by `id` |  |  |

@@ -178,6 +178,8 @@ func TestKeysOfV033(t *testing.T) {
 		"aws_lambda_permission",
 		// The VPC of a private zone.
 		"aws_route53_zone",
+		// The one place of a VPC for a gateway of each kind.
+		"aws_internet_gateway", "aws_internet_gateway_attachment", "aws_vpn_gateway", "aws_vpn_gateway_attachment", "aws_egress_only_internet_gateway",
 		// The name without the VPC.
 		"aws_security_group",
 		// A record by what it is called without its zone.

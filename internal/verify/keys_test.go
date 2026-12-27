@@ -1276,6 +1276,28 @@ rules:
 	}
 }
 
+// A VPC has one gateway of each kind, whichever type attaches it.
+func TestBuiltinAWSOneGatewayOfAVPC(t *testing.T) {
+	policy := builtinPolicy(t)
+	in := func(typ, vpc string) Change {
+		return newChild(typ, object{"vpc_id": vpc, "internet_gateway_id": "igw-" + vpc, "vpn_gateway_id": "vgw-" + vpc})
+	}
+	kinds := map[string]string{
+		"aws_internet_gateway": "internet", "aws_internet_gateway_attachment": "internet",
+		"aws_vpn_gateway": "vpn", "aws_vpn_gateway_attachment": "vpn", "aws_egress_only_internet_gateway": "egress",
+	}
+	for a, kind := range kinds {
+		for b, other := range kinds {
+			if got := meet(t, policy, in(a, "vpc-1"), in(b, "vpc-1")); got != (kind == other) {
+				t.Errorf("%s and %s in one VPC meet: %t", a, b, got)
+			}
+			if meet(t, policy, in(a, "vpc-1"), in(b, "vpc-2")) {
+				t.Errorf("%s and %s in two VPCs meet", a, b)
+			}
+		}
+	}
+}
+
 // `default_parts`: a creation that leaves out a part which stands for a default
 // meets every other one that has the rest of the key.
 func TestKeysWithoutADefaultPart(t *testing.T) {
