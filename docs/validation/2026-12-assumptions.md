@@ -1358,6 +1358,59 @@ error about an option showed before was put into them after the release.
 Not checked: what the lines above leave out, and the list under "The checks
 before v0.3.3".
 
+## The checks before v0.4.0
+
+27 December 2026, on everything since v0.3.3: `plan -isolate` (issue 115),
+provider settings that change without an apply (issue 152), one object under two
+names and what recover takes for the object of a change (issues 157 and 158),
+the plugin cache, and references with `resource.` in front. Each was read by
+somebody who did not write it, before it was merged.
+
+**`plan -isolate`.** Tests of a reader tried to reach the processes, files, and
+variables of the job from a provider and an `external` program. One point was
+found and closed before the merge: as root, the code could change the mode of
+device files such as `/dev/null` for the whole machine, through the mount and
+through the descriptor of stdin. The tests of `-isolate` pass on GitHub's runners
+(`ubuntu-latest`) with the setting that usage.md names (run 52020476673), with
+eight engines. Without the setting it was not tried there. An isolated apply was tried as a
+prototype and left out (13.10).
+
+**Provider settings.** Read three times, with 63 tests of the reader and a
+stand-in for a provider, on OpenTofu 1.13.11 and Terraform 1.6.6:
+
+- *Losses*: after the third time, none is left but for what 13.9 names as limits.
+- *False alarms*: the third time, a change of a README held the whole state where
+  a provider block reads a file by a variable, a workspace, or `pathexpand`, and
+  reconcile repaired nothing there. Closed; a week of merges, applies, and drift
+  runs through with seven ordinary forms of a provider.
+- On the code that was merged, eight cases of those tests fail, and are meant to: seven
+  for the limits, and one for a comment inside of a reference in JSON.
+
+**One object, two names.** Of 231,384 pairs of claims that have to meet, none is
+missed. `go run ./e2e/predicted`, AWS provider 6.75.0, moto 5.2.7, OpenTofu 1.13.11:
+842 write calls, 194 types, nothing unpredicted but for the lines of `types.txt`.
+
+**Recover.** Interrupted creations and replacements of `aws_rds_cluster` and
+`aws_docdb_cluster` with the AWS provider against the emulator, with a cluster of
+another engine, the right one, the old one, or none under the name, 15 cases. The
+reader found two ways, both also in the versions before, by which a retry could destroy an
+object of somebody else: what had the name of a deleted object went into the
+state, and the advice led there. A third was found while they were closed. A
+fourth, in the fix itself, would have dropped a deposed object from the state. All are closed,
+and have tests.
+
+**References.** `resource.TYPE.NAME` was not seen as a reference in any version.
+Found while issue 152 was read; closed for the footprint and for settings.
+
+**What ran.** The suites with an engine in full on OpenTofu 1.13.11 and Terraform
+1.6.6, for each change on its own branch. `verify.yml` runs on the commit that is
+tagged, with the suites on eight engines, `e2e/aws.sh` in full, and
+`e2e/predicted`.
+
+Not checked: a real AWS account for anything above, provider settings with a real
+provider, a repository with a long history, and Windows and macOS beyond the unit
+tests.
+
 ## One-off checks
 
 Not scripted, because they need provider downloads and an AWS emulator. Terraform

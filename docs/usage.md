@@ -2871,7 +2871,8 @@ installed by a version manager, name the engine itself with `-engine`.
 it does not, tfbraid ends with an error (exit code 1) before it runs anything:
 it never goes on without isolation. Many containers do not allow it. Ubuntu 24.04
 does not by default, and by the reports of others neither do GitHub's runners
-with it; it was not tried there. This line of a workflow allows it:
+with it. This line of a workflow allows it, and with it the tests of `-isolate`
+pass on `ubuntu-latest`:
 
 ```yaml
 - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

@@ -363,8 +363,8 @@ jobs:
   # minors of each engine (DESIGN.md 13.6).
   contract:
     runs-on: ubuntu-latest
-    # The suite takes six to ten minutes, more on a slow runner.
-    timeout-minutes: 30
+    # The suite takes 10 to 23 minutes; Terraform 1.6 is the slowest.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -402,7 +402,7 @@ jobs:
       # Everything that runs the engine: its output formats, whole plans, and
       # random pairs of changes that must converge when applied in parallel.
       # Without -timeout, go stops a package after ten minutes.
-      - run: go test -timeout 25m ./internal/engine ./internal/isolate ./internal/tx ./cmd/tfbraid
+      - run: go test -timeout 45m ./internal/engine ./internal/isolate ./internal/tx ./cmd/tfbraid
         env:
           TFBRAID_TEST_ENGINE: ${{ matrix.engine }}
 

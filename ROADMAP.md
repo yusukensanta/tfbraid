@@ -36,7 +36,8 @@ parts were planned, and as the list of what each part still lacks. So a release
 can carry parts of several of them: what is in one is in its notes, such as
 those of [v0.2.0](docs/releases/v0.2.0.md),
 [v0.3.0](docs/releases/v0.3.0.md), [v0.3.1](docs/releases/v0.3.1.md),
-[v0.3.2](docs/releases/v0.3.2.md), and [v0.3.3](docs/releases/v0.3.3.md).
+[v0.3.2](docs/releases/v0.3.2.md), [v0.3.3](docs/releases/v0.3.3.md), and
+[v0.4.0](docs/releases/v0.4.0.md).
 
 Built:
 - [x] Footprints from plan differences and configuration symbols; whole-state
@@ -88,9 +89,9 @@ it closes the gap in guarantee G3.
       domains over lists, normal forms, and the rest of the issue
 - [x] Compare predicted real IDs with the calls the provider makes
       ([#55](https://github.com/yusukensanta/tfbraid/issues/55))
-- [ ] One key for a parent that is named by its name in one place and by its ARN
+- [x] One key for a parent that is named by its name in one place and by its ARN
       in another ([#157](https://github.com/yusukensanta/tfbraid/issues/157))
-- [ ] Database clusters and search domains that share their names
+- [x] Database clusters and search domains that share their names
       ([#158](https://github.com/yusukensanta/tfbraid/issues/158))
 - [x] Recover: find objects in doubt by natural key, import by other IDs
       ([#56](https://github.com/yusukensanta/tfbraid/issues/56))
@@ -151,9 +152,11 @@ parallelism is paying off are measured. Guarantee G5 depends on this release.
 - [x] Recover keeps the entry of an object that a change of the settings of a
       provider moves out of sight
       ([#143](https://github.com/yusukensanta/tfbraid/issues/143))
-- [ ] A change of the settings of a provider that comes only through a local, a
+- [x] A change of the settings of a provider that comes only through a local, a
       variable, or a module argument, in a plan and in reconcile
       ([#152](https://github.com/yusukensanta/tfbraid/issues/152))
+- [ ] A later change of a resource whose provider moved without an apply
+      ([#162](https://github.com/yusukensanta/tfbraid/issues/162))
 - [x] Reading again gets the values that a plan gets
       ([#155](https://github.com/yusukensanta/tfbraid/issues/155))
 - [ ] Moves in the JSON report; a landing with a pending move; the rollback of
@@ -191,8 +194,11 @@ Less to set up and less to wait for in CI.
 - [x] A command that prints the whole record of one transaction, `tfbraid show`
 - [x] Per-agent audit trail: the transactions of one actor
       ([#42](https://github.com/yusukensanta/tfbraid/issues/42))
-- [ ] The engine as another user, or in a sandbox of its own, so that the
-      code of a change cannot read what its job holds
+- [x] The engine of a plan apart from the job, `plan -isolate`, so that the code
+      of a change cannot read what its job holds; for an apply it is not
+      planned ([#115](https://github.com/yusukensanta/tfbraid/issues/115))
+- [ ] Other credentials for the engine of a plan than for tfbraid itself
+      ([#166](https://github.com/yusukensanta/tfbraid/issues/166))
 - [x] No unencrypted state file when a push fails ([#44](https://github.com/yusukensanta/tfbraid/issues/44))
 - [x] Checkouts: submodules, export-ignore, inputs outside git ([#45](https://github.com/yusukensanta/tfbraid/issues/45))
 - [x] A coordinator per workspace when it is derived ([#59](https://github.com/yusukensanta/tfbraid/issues/59))
