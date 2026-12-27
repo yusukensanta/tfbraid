@@ -1,6 +1,12 @@
-# ADR 0010: Approve a plan with a comment, where GitHub has no required reviewers
+# ADR 0011: Approve a plan with a comment, where GitHub has no required reviewers
 
-Status: proposed. Nothing of it is built.
+Status: accepted
+
+Built: the approval by a comment in `command: approval`, and the line to copy in
+`command: comment`, both tested with a stand-in for `gh`; the example in
+docs/usage.md; and the workflow of a trial
+([e2e/approval-comment/](../../e2e/approval-comment/README.md)). **Nothing of it ran on
+GitHub yet**: "What only the trial can show" is open.
 
 This is the second way that [ADR 0009](0009-approval-on-github.md) names under
 "Consequences", for issue 151. What 0009 decided stays: where an environment can
@@ -89,7 +95,8 @@ form. The first job answers them with nothing to lose: no environment, no role.
 The second time closes what lies between the jobs. It sees a push, an edit, a
 deletion, and a change of the list since the first; and if somebody runs the
 job `apply` alone again, weeks later, with the outputs that the first job left,
-it refuses the second attempt.
+it refuses the second attempt. The second check is also given what the first one
+found, commit, digest, and approver, and refuses if its own answer is another.
 
 **Between check and checkout** there is nothing that can move. What is checked
 out is the commit that the comment named, by its full ID, as an output of the
@@ -112,14 +119,15 @@ in 0009. Whoever is not on the list costs one question to the API.
    and pull request, no app, and `created_at` equal to `updated_at`. A comment that
    was edited or deleted by then is an approval that was taken back.
 4. **Who started the plan.** All runs of the plan's workflow for that commit on
-   `pull_request`: they are of this repository, and one names this pull request.
-   The approver is the actor or the triggering actor of none of them, and none is
-   `github-actions[bot]`. A plan that still runs refuses: its answer can be another
-   one.
+   `pull_request`, of this repository: one of them names this pull request. Runs of
+   a fork are left out, since a fork can have the same commit, and a stranger could
+   keep a plan from its approval with one. The approver is the actor or the
+   triggering actor of none of them, and none is `github-actions[bot]`. A plan that still runs refuses: its answer can be another
+   one. If the approver started one, the check ends here.
 5. **The plan.** The report in the artifact `tfbraid-plan` of the one of those runs
    that started last, read as data as `command: comment` does, is of a plan, `ok`
-   or `blocked`, and names the commit and the digest of the comment. An artifact that is gone,
-   after seven days in the example, refuses: plan again.
+   or `blocked`, and names the commit and the digest of the comment. An artifact that
+   is gone, after seven days in the example, refuses: plan again.
 6. **The pull request,** last, since its head can move: open, of this repository,
    for the branch that `base` names, its last commit is the one of the comment, and
    the approver did not open it.
@@ -127,12 +135,22 @@ in 0009. Whoever is not on the list costs one question to the API.
 `self-approval: "true"` switches off the comparison with the approver, and the one
 with `github-actions[bot]`, in 4 and 6, and nothing else. The outputs are
 `approver`, `commit`, and `digest`. New is one input, `plan-workflow`, the file
-name of the workflow that plans. `head`, `pr`, `digest`, and `environment` must be
-empty here: they come from the comment and the event, and a value that is not
-used must not look as if it were compared.
+name of the workflow that plans; in a run on `workflow_run` it is refused. `pr` and
+`environment` must be empty here: a value that is not used must not look as if it
+were compared. `head`, `digest`, and `actor` (`human:` and the approver) are what the
+first job found: none of them, or all three.
 
-Step 5 unpacks a file that code of the pull request made. That happens only after
-a person on the list, who did not push it, has named that very commit.
+**A list that lacks a page is a refusal.** The runs and the artifacts come in pages,
+each with the number of all. If what came is not that many different ones, nobody can
+say that the approver started none, and the check refuses.
+
+**The zip.** Step 5 reads a file that code of the pull request could have made. That
+happens only after a person on the list, who did not push it, has named that very
+commit. Of the zip, at most 8 MiB are fetched, whatever size the API names. The entry
+`tfbraid-plan-report.json` has to be there once, by its whole name, and no link; it is
+read as a stream, at most 4 MiB of it, and no file is written but the zip itself, which
+is deleted. The other entries are not read. This needs `unzip`, which the runners of
+GitHub have.
 
 **What step 5 is worth.** The digest that counts is the one that tfbraid computes in
 the apply. The report is as untrusted as the job that made it. The comparison
@@ -191,9 +209,9 @@ refuses a field there that it does not know.
 ### What the plan comment shows
 
 `command: comment` gets the input `approval-comment: "true"`, for a plan, and not
-together with `environment`. The first paragraph then ends with the line to copy,
-and the output `approvable` means what it does today. The same text is in the
-summary of that run, which nobody can edit.
+together with `environment`. The first paragraph then ends with the line to copy, alone
+in a code block, so that the button of GitHub copies exactly the line. The output
+`approvable` means what it does today. The same text is in the summary of that run, which nobody can edit.
 
 ## What it is worth
 
@@ -300,31 +318,33 @@ and ignored is not known, and a check that passes there would promise too much.
 
 ### The trial
 
-A workflow `trial-approval-comment.yml` on `issue_comment`, which uses the plan and
-the coordinator file of the trial that is there, with no secret and no `id-token`.
-A job `record` shows the forms of the fields below, no texts, and asks once without
-`self-approval`. It has to be on `main` first, and pins a commit of the action that
-has this command.
+`trial-approval-comment.yml` on `issue_comment` uses the plan and the file of the
+coordinator of the trial that is there, with no secret and no `id-token`. A job `record`
+shows the forms of the fields below, no texts, and asks once more without
+`self-approval`. It has to be on `main` first, and pins a commit of the action that has
+this command. [Its page](../../e2e/approval-comment/README.md) has the order of things.
 
-The owner makes the environment `approval-comment-trial`: `main` as the only branch,
-no reviewers, no secret; and merges `.tfbraid/approvers.json` with their own ID.
+The owner makes the environment `approval-comment-trial`: `main` as the only branch, no
+reviewers, no secret. `.tfbraid/approvers.json` with their own ID is merged with the
+workflow.
 
-| | What the owner does | Expected |
-|---|---|---|
-| A | copies the exact line for the last commit | applied, `COMMITTED`; without `self-approval` refused |
-| B | an ordinary comment on the pull request; the exact line on an issue | a run, all jobs skipped |
-| C | the line with another digit in the digest | refused in the first job, no entry of a deployment |
-| D | pushes, and comments with the line of the commit before | refused: not the last commit |
-| E | edits an old ordinary comment into the exact line | no run |
-| F | writes the line, and edits or deletes it at once | refused, if the edit came before the check |
-| G | runs A again: all of it, then the job `apply` alone | refused both times at the check |
-| H | has an app that acts for them write the line | refused: an app |
-| I | writes the line with `gh`, with a personal access token | expected to be applied: this shows the limit |
-| J | a second account, not on the list, writes the line | refused after the list |
-| K | the owner writes the line on a pull request from a fork | refused |
-| L | a workflow on a branch names the environment | GitHub does not start the job |
+| | What is done | Expected | Who |
+|---|---|---|---|
+| A | the exact line for the last commit | applied, `COMMITTED`; without `self-approval` refused | the owner |
+| B | an ordinary comment | a run, all jobs skipped | the owner |
+| C | the line with another digit in the digest | refused in the first job, no entry of a deployment | the owner |
+| D | the line of the commit before the last | refused: not the last commit | the owner; the pushes are prepared |
+| E | the comment of B is edited into the exact line | no run | the owner |
+| F | the line is edited or deleted at once | refused, if that came before the check | left out: a race, and the stand-in shows the refusal |
+| G | A is run again, all of it, or `apply` alone | refused at the check | the owner, one click; one of the two is enough |
+| H | an app that acts for the owner writes the line | refused: an app | a tool writes as the owner: only on the owner's word |
+| I | the line with `gh` and a personal access token | expected to be applied, which shows the limit | the same |
+| J | a second account, not on the list, writes the line | refused after the list | left out: needs a second account |
+| K | the line on a pull request from a fork | refused | left out: needs a second account |
+| L | a workflow on a branch names the environment | GitHub does not start the job | a push, no person; a branch of its own |
 
-J and K need a second account. H and I decide a sentence of docs/usage.md each.
+For the owner that is one visit: four comments, one edit, and one click. Without H and I
+docs/usage.md goes on saying "as far as is known" and "expected".
 
 ### What only the trial can show
 
