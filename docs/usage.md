@@ -3136,9 +3136,9 @@ installed by a version manager, name the engine itself with `-engine`.
 **What it needs.** Linux 5.12 or newer that lets you make user namespaces. If
 it does not, tfbraid ends with an error (exit code 1) before it runs anything:
 it never goes on without isolation. Many containers do not allow it. Ubuntu 24.04
-does not by default, and by the reports of others neither do GitHub's runners
-with it. This line of a workflow allows it, and with it the tests of `-isolate`
-pass on `ubuntu-latest`:
+does not by default, and neither does `ubuntu-latest` of GitHub, which was Ubuntu 26.04
+when it was looked at in December 2026. This line of a workflow allows it, and with it
+the tests of `-isolate` pass there:
 
 ```yaml
 - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -3532,7 +3532,7 @@ steps:
       persist-credentials: false
   # ... read-only credentials, setup-terraform ...
   - run: terraform init
-  # Ubuntu 24.04 needs this line. The action does not run it for you.
+  # Ubuntu 24.04 and ubuntu-latest (26.04) need this line. The action does not run it for you.
   - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
   - id: plan
     uses: yusukensanta/tfbraid@<full commit SHA>
@@ -3601,7 +3601,13 @@ These workflows are examples to adapt. The plan, and the comment with the
 approval and the apply, ran on GitHub in
 [the trial of this repository](../e2e/approval/README.md), and with the merge and
 the landing after it in [another](../e2e/merge/README.md), both without a cloud and
-with OpenTofu. **The others were written and not run on GitHub.** The action itself is tested before every release with a local
+with OpenTofu. **These were written and not run on GitHub:**
+[approve with a comment](#approve-with-a-comment), [apply by hand](#apply-by-hand),
+[land](#land) on a push and by hand, [reconcile](#reconcile),
+[one job with a token](#one-job-with-a-token), and the examples for `isolate`,
+`isolate-credentials`, and `accept-loss`.
+[docs/validation](validation/2026-12-assumptions.md#the-example-workflows-on-github)
+has the runs, and what each assumption about GitHub rests on. The action itself is tested before every release with a local
 coordinator, for plan, apply, land, status, a reconcile that finds nothing,
 export, a comment that is posted to a stand-in, a plan with `isolate` on Linux, and
 its refusal on macOS. Every action in them is
@@ -3615,7 +3621,8 @@ your organization where it depends on a setting.
 
 - **A workflow of a pull request is the file as the pull request has it.**
   On `pull_request`, for a branch of the same repository, GitHub runs the
-  workflow file of the pull request, with the permissions that this file
+  workflow file of the pull request (as its documentation has it, that of the
+  commit that would merge it into the base), with the permissions that this file
   asks for, within what the settings of the repository and the organization
   allow. So the author of a pull request can rewrite every job that runs
   on `pull_request`. Nothing that such a run does or says is trusted, and
@@ -3660,13 +3667,9 @@ The settings that carry this, outside of any file of the repository:
   environment, with an exact match: never the subject of pull requests, and
   never a pattern over branches, which a new branch can satisfy. Only a role
   that can read, and nothing stronger, may trust the subject of pull
-  requests. The form of the subject depends on settings of the organization
-  and the repository, so do not write it from memory: let a job print the
-  `sub` claim of its token once, and put exactly that into the policy.
-  [The trial of this repository](../e2e/trial/README.md) does it that way,
-  with a role for applies that trusts
-  `repo:<owner>/<repository>:environment:<name>` in the form that GitHub
-  gave it.
+  requests. The subject has more than one form, so do not write it from
+  memory: [see what yours is](#the-subject-of-your-token) and put exactly that
+  into the policy.
 - **The environments.** One for applies, with required reviewers and with
   the default branch as the only branch that may deploy to it: the reviewers
   are who approves an apply, and the branch rule is what keeps a workflow
@@ -3726,6 +3729,53 @@ post a comment of their own under the same account, with any paragraph.
 Whoever may write to the repository can also edit the comment of the workflow.
 Whoever approves a deployment to the environment looks at the commit and the
 digest in the summary of the run, and at the commit itself.
+
+#### The subject of your token
+
+GitHub's documentation, as of December 2026, has two forms of the default subject. For
+a job with an environment they are:
+
+| Form | Which repositories |
+|---|---|
+| `repo:<owner>@<owner ID>/<repository>@<repository ID>:environment:<name>` | those made, renamed, or transferred after 15 July 2026, and older ones that opted in |
+| `repo:<owner>/<repository>:environment:<name>` | the others, and GitHub Enterprise Server |
+
+Opting in is a setting for OpenID Connect of the repository or the organization. The
+same settings can put other claims into the subject. So one name can give another
+subject tomorrow: after a rename, a transfer, or a change of these settings, look
+again. One observation: this repository was made in December 2026, and got the first
+form, with an environment in [its trial](../e2e/trial/README.md) and on `pull_request`.
+There the end is `:pull_request` in the place of `:environment:<name>`.
+
+Before you write a policy, let a job print the subject. It has to be a job like the one
+that takes the role: on the same event, and with the same `environment`, or without
+one if that job has none. This is for the role of the applies; for the role of the plan,
+put the step into a job on `pull_request` without an environment. An environment with
+reviewers asks them first, as always:
+
+```yaml
+name: subject of the token
+on: workflow_dispatch
+permissions: {}
+jobs:
+  subject:
+    runs-on: ubuntu-latest
+    environment: tfbraid-apply
+    permissions:
+      id-token: write
+    steps:
+      # It prints three claims and never the token. No cloud knows this audience.
+      - shell: bash # with pipefail
+        run: |
+          curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=nobody.invalid" |
+            jq '.value | split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | {sub, aud, iss}'
+```
+
+A policy with a subject that does not match does no harm: the cloud refuses the role, and
+the job fails. The remedy is the subject that was printed, whole and compared for
+equality. A wildcard, or a condition that compares a part, is none: it also lets in what
+you did not mean.
 
 ### Plan
 

@@ -156,6 +156,7 @@ is merged. The workflows are kept small so that merging stays fast:
 | `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS; a plan with `isolate` on Linux, where a program of the change looks for a variable of the job, and its refusal on macOS |
 | `action-release` | the GitHub Action pinned to the latest release, on Linux and macOS; change the commit after a release |
 | `docker` | the image builds and starts |
+| `pins` | every action that `docs/usage.md` and `action.yml` pin is at the commit that the tag of its version names (`e2e/pins.sh`) |
 
 Start it by hand, on the branch of a change that touches what it covers, from
 the Actions page or with `gh workflow run verify.yml --ref <branch>`.
