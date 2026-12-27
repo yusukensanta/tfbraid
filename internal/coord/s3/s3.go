@@ -1286,9 +1286,9 @@ func Refused(ctx context.Context, client *s3.Client, bucket, key string) error {
 			"Take s3:ListBucket from the role of the engine, or limit it by s3:prefix to what the engine needs", name)
 	case slices.Contains(badCredentials, code):
 		return errtext.Errorf("the credentials of the engine do not work, so nothing shows what they may read. "+
-			"The store did not take them when they asked for %s: %s", name, errtext.Own(code))
+			"The store did not take them when they asked for %s: %s", name, code)
 	}
-	return errtext.Errorf("nothing shows that the credentials of the engine cannot read %s: %s", name, errtext.Own(errtext.Public(err)))
+	return errtext.Errorf("nothing shows that the credentials of the engine cannot read %s: %s", name, errtext.Public(err))
 }
 
 // badCredentials are the codes by which S3 says that it does not take the

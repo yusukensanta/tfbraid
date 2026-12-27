@@ -303,6 +303,12 @@ var said = []group{
 		`internal/tx: tx.LeaseUntil.Format(time.RFC3339)`,
 	}},
 	{"text of tfbraid's own: constants, and variables that only get such text", []string{
+		`cmd/tfbraid: strings.Join(given, ", ")`,
+		`internal/coord/s3.Refused: code`, // one of badCredentials
+		`internal/isolate.KeysFrom: idName`,
+		`internal/isolate.KeysFrom: keysPrefix`,
+		`internal/isolate: f.By`,
+		`internal/isolate: strings.Join(missing, ", ")`,
 		`cmd/tfbraid.withoutLog: check`,
 		`cmd/tfbraid: config.Path`,
 		`cmd/tfbraid.status: empty`,
@@ -313,6 +319,7 @@ var said = []group{
 		`internal/config.literal: name`,
 		`internal/config.oneOf: name`,
 		`internal/config.set: name`,
+		`internal/config.stateObject: name`,
 		`internal/config: strings.Join(fields, ", ")`,
 		`internal/config: strings.Join(values, ", ")`,
 		`internal/config: values[0]`,
@@ -381,6 +388,8 @@ var said = []group{
 		`internal/footprint.tokenize: c`,
 	}},
 	{"a Text already, or what Public made", []string{
+		`internal/coord/s3: errtext.Public(err)`,
+		`internal/coord/s3.Refused: name`,
 		`internal/coord/s3: keyText(key)`,
 		`internal/coord/sqlite: idText(a.ID)`,
 		`internal/coord/sqlite: idText(t.ID)`,

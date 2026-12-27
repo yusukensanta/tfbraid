@@ -59,7 +59,7 @@ func KeysFrom(lookup func(string) (string, bool)) (*Keys, error) {
 	}
 	if len(missing) > 0 {
 		return nil, errtext.Errorf("-isolate-credentials: not set, or empty: %s. The engine gets the keys of a session of its own, "+
-			"with the session token, and never those of the job in their place", errtext.Own(strings.Join(missing, ", ")))
+			"with the session token, and never those of the job in their place", strings.Join(missing, ", "))
 	}
 	if own, _ := lookup(idName); own == k.ID {
 		return nil, errors.New("-isolate-credentials: " + keysPrefix + idName + " and " + idName + " are the same: " +
@@ -124,7 +124,7 @@ func (s *Settings) CheckKeys(env []string, shown ...Shown) error {
 		if slices.ContainsFunc(secrets, func(secret string) bool { return strings.Contains(value, secret) }) {
 			return errtext.Errorf("-isolate-credentials: the variable %s, which the engine is given, holds a secret of the credentials of tfbraid", errtext.Name(name))
 		}
-		if name == cacheVariable || name == configVariable {
+		if (name == cacheVariable || name == configVariable) && filepath.IsAbs(value) { // no other is shown to an engine
 			shown = append(shown, Shown{"the variable " + name, value})
 		}
 	}
@@ -146,11 +146,11 @@ func (s *Settings) CheckKeys(env []string, shown ...Shown) error {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue // whoever shows it says so
 			} else if err != nil {
-				return errtext.Errorf("-isolate-credentials: %s %s: %w", errtext.Own(f.By), errtext.Name(f.Path), err)
+				return errtext.Errorf("-isolate-credentials: %s %s: %w", f.By, errtext.Name(f.Path), err)
 			}
 			if within(seen, real) || within(real, seen) {
 				return errtext.Errorf("-isolate-credentials: %s %s: the credentials or the settings of AWS that tfbraid itself uses are there (%s), and the engine would see them",
-					errtext.Own(f.By), errtext.Name(f.Path), errtext.Name(place))
+					f.By, errtext.Name(f.Path), errtext.Name(place))
 			}
 		}
 	}

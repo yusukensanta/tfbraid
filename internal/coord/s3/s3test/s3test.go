@@ -134,7 +134,7 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		io.WriteString(w, body)
 	}
-	fail := func(status int, code string) {
+	refuse := func(status int, code string) {
 		answer(status, "<Error><Code>"+code+"</Code><Message>made up</Message></Error>")
 	}
 	if op == http.MethodPost && object == "" { // the engines ask STS who they are
@@ -153,7 +153,7 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.Answer != nil {
 		if status, code := s.Answer(who, op, object); status != 0 {
-			fail(status, code)
+			refuse(status, code)
 			return
 		}
 	}
@@ -161,13 +161,13 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	bucket, _, _ := strings.Cut(object, "/")
 	switch {
 	case who == "":
-		fail(403, "InvalidAccessKeyId")
+		refuse(403, "InvalidAccessKeyId")
 	case !s.May(who, asks, object):
-		fail(403, "AccessDenied")
+		refuse(403, "AccessDenied")
 	case asks == http.MethodGet && !there && !s.May(who, "LIST", bucket+"/"):
-		fail(403, "AccessDenied") // S3 says what is missing only to who may list
+		refuse(403, "AccessDenied") // S3 says what is missing only to who may list
 	case asks == http.MethodGet && !there:
-		fail(404, "NoSuchKey")
+		refuse(404, "NoSuchKey")
 	case asks == http.MethodGet:
 		w.Header().Set("ETag", etag(old))
 		w.Header().Set("Content-Length", fmt.Sprint(len(old)))
@@ -190,7 +190,7 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case op == http.MethodPut:
 		match := r.Header.Get("If-Match")
 		if r.Header.Get("If-None-Match") == "*" && there || match != "" && match != etag(old) {
-			fail(412, "PreconditionFailed")
+			refuse(412, "PreconditionFailed")
 			return
 		}
 		if strings.Contains(r.Header.Get("Content-Encoding"), "aws-chunked") {
@@ -200,7 +200,7 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", etag(body))
 		answer(200, "")
 	default:
-		fail(501, "NotImplemented")
+		refuse(501, "NotImplemented")
 	}
 }
 

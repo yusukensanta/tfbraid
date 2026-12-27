@@ -91,6 +91,10 @@ func TestCheckKeys(t *testing.T) {
 	}
 	t.Setenv("HOME", home)
 	secret := rand.Text()
+	here, err := filepath.Abs("keys_test.go") // a file where this process runs
+	if err != nil {
+		t.Fatal(err)
+	}
 	keys := &Keys{"a", "b", "c"}
 	for name, tt := range map[string]struct {
 		set   Settings
@@ -113,6 +117,7 @@ func TestCheckKeys(t *testing.T) {
 		"a variable of tomorrow":    {Settings{Files: []string{job}}, []string{"AWS_INVENTED_TOMORROW=" + token}, nil, "-isolate-file"},
 		"the home directory":        {Settings{Files: []string{home}}, nil, nil, "-isolate-file"},
 		"below the plugin cache":    {Settings{}, []string{"AWS_CONFIG_FILE=" + token, cacheVariable + "=" + job}, nil, cacheVariable},
+		"no plugin cache":           {Settings{}, []string{"AWS_CONFIG_FILE=" + here, cacheVariable + "=", configVariable + "=keys_test.go"}, nil, ""},
 		"below the system":          {Settings{}, []string{"AWS_CONFIG_FILE=/usr/bin/env"}, nil, "the system"},
 		"an input":                  {Settings{}, []string{"AWS_CONFIG_FILE=" + token}, []Shown{{"the input", token}}, "the input"},
 	} {
