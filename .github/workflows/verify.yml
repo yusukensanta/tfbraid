@@ -67,6 +67,39 @@ jobs:
             -d "{\"name\": \"$TFBRAID_GCS_TEST_BUCKET\"}" "http://$STORAGE_EMULATOR_HOST/storage/v1/b"
       - run: go test -race -count=3 -run TestRealStore -v ./internal/coord/gcs
 
+  # The coordinator in Azure Blob Storage against Azurite, the emulator of
+  # Microsoft. It takes a token that nobody signed, and only over https: so it
+  # gets a certificate made here, and a key for its account that nobody uses.
+  azblob:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TFBRAID_AZBLOB_EMULATOR: https://127.0.0.1:10000
+      TFBRAID_AZBLOB_TEST_CONTAINER: account1/container
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: Start the server
+        run: |
+          mkdir "$RUNNER_TEMP/azurite" && cd "$RUNNER_TEMP/azurite"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=azurite \
+            -addext subjectAltName=IP:127.0.0.1 -keyout key.pem -out cert.pem
+          chmod 644 key.pem
+          docker run -d --name azurite -p 127.0.0.1:10000:10000 -v "$PWD:/tls:ro" \
+            -e "AZURITE_ACCOUNTS=account1:$(openssl rand -base64 32)" \
+            mcr.microsoft.com/azure-storage/azurite:3.38.0@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec \
+            azurite-blob --blobHost 0.0.0.0 --inMemoryPersistence --disableTelemetry \
+            --oauth basic --cert /tls/cert.pem --key /tls/key.pem
+      # Built first: with SSL_CERT_FILE, go trusts no server but this one.
+      - run: go test -c -race -o "$RUNNER_TEMP/azblob.test" ./internal/coord/azblob
+      - run: SSL_CERT_FILE="$RUNNER_TEMP/azurite/cert.pem" "$RUNNER_TEMP/azblob.test" -test.count=3 -test.run TestRealStore -test.v
+      - if: failure()
+        run: docker logs azurite
+
   # The whole flow with a real provider, the AWS provider against an emulator:
   # applies at the same time, a process killed during an apply, recover, retry,
   # land, and reconcile, and then what v0.2.1 to v0.2.3 fixed. The state and

@@ -50,6 +50,22 @@ TFBRAID_GCS_TEST_BUCKET=bucket STORAGE_EMULATOR_HOST=127.0.0.1:4443 go test -run
 Without `STORAGE_EMULATOR_HOST`, that test writes to a real bucket, with the
 credentials of the environment.
 
+The coordinator in Azure Blob Storage against Azurite, which takes its tokens
+only over https. So it needs a certificate, and its account needs a key, which
+nobody uses. The test makes the container:
+
+```bash
+T=$(mktemp -d)
+npm install --prefix "$T" azurite@3.38.0
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=azurite -addext subjectAltName=IP:127.0.0.1 -keyout "$T/key.pem" -out "$T/cert.pem"
+AZURITE_ACCOUNTS="account1:$(openssl rand -base64 32)" "$T/node_modules/.bin/azurite-blob" --inMemoryPersistence --oauth basic --cert "$T/cert.pem" --key "$T/key.pem" &
+go test -c -o "$T/azblob.test" ./internal/coord/azblob
+SSL_CERT_FILE="$T/cert.pem" TFBRAID_AZBLOB_EMULATOR=https://127.0.0.1:10000 TFBRAID_AZBLOB_TEST_CONTAINER=account1/container "$T/azblob.test" -test.run TestRealStore
+```
+
+Without `TFBRAID_AZBLOB_EMULATOR`, that test writes to a real container, with the
+credentials of the environment.
+
 `TestRefusedRealStore` checks how a store says that somebody may not read. It
 needs an object, `TFBRAID_S3_TEST_OBJECT=bucket/key`, and two profiles of the AWS
 configuration: `TFBRAID_S3_TEST_MAY`, which may read it, and
@@ -138,6 +154,7 @@ is merged. The workflows are kept small so that merging stays fast:
 | `contract` | the engine behaviours the design relies on (`spikes/assumptions/check.sh`) and every test that runs an engine, on Terraform 1.6 and its three newest minors and the same for OpenTofu |
 | `s3` | the S3 coordinator against RustFS |
 | `gcs` | the GCS coordinator against fake-gcs-server |
+| `azblob` | the coordinator in Azure Blob Storage against Azurite |
 | `e2e` | `e2e/aws.sh` against moto, with `E2E_FULL=1` |
 | `predicted` | `e2e/predicted` against moto, with OpenTofu 1.13: the calls of the AWS provider against the built-in policy |
 | `action` | the GitHub Action, called the way a user calls it, and its download of a release, on Linux and macOS; a plan with `isolate` on Linux, where a program of the change looks for a variable of the job, and its refusal on macOS |

@@ -49,7 +49,8 @@ git commit -q -a -m change`
 	plainEnvironment(t)
 	t.Setenv("TFBRAID_ENGINE", bin)
 	comment := filepath.Join(t.TempDir(), "comment.md")
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
 	args := []string{"plan", "-dir", dir, "-base", "main", "-json", "-markdown", comment, "-coordinator", "sqlite:" + filepath.Join(t.TempDir(), "log.db")}
 	if code := run(context.Background(), args, &stdout, &stderr); code != exitError {
 		t.Fatalf("exit code %d\n%s%s", code, stdout.String(), stderr.String())
@@ -110,7 +111,8 @@ git add -A; git commit -q -m base`
 	plainEnvironment(t)
 	for _, args := range [][]string{{"status"}, {"plan", "-base", "main"}, {"land", "TX"}, {"recover", "TX"}, {"rollback", "TX"}, {"reconcile"}} {
 		comment := filepath.Join(t.TempDir(), "comment.md")
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		code := run(context.Background(), append(args, "-dir", dir, "-json", "-markdown", comment), &stdout, &stderr)
 		var rep struct{ Result, Error string }
 		if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil || code != exitError || rep.Result != "error" {
@@ -140,7 +142,8 @@ func TestErrorAboutTheProfileNamesItInTheLog(t *testing.T) {
 	t.Setenv("AWS_PROFILE", "no-such-profile")
 	t.Setenv("AWS_CONFIG_FILE", os.DevNull)
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", os.DevNull)
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
 	run(context.Background(), []string{"status", "-dir", t.TempDir(), "-json", "-coordinator", "s3://bucket/prefix"}, &stdout, &stderr)
 	if strings.Contains(stdout.String(), "no-such-profile") || !strings.Contains(stdout.String(), "the configuration of AWS in the environment cannot be loaded") ||
 		!strings.Contains(stderr.String(), "no-such-profile") {

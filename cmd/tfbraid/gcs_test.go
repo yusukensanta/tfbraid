@@ -23,9 +23,9 @@ func TestAddressesOfGCS(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for where, want := range map[string]string{
 		"gs://bucket/team/scope": "is written gcs://bucket/prefix, as Terraform calls its backend",
-		"gcs:bucket/team":        "want s3://bucket/prefix, gcs://bucket/prefix, or sqlite:path",
+		"gcs:bucket/team":        "want s3://bucket/prefix, gcs://bucket/prefix, azblob://account/container/prefix, or sqlite:path",
 		"gcs://bucket":           "empty prefix",
-		"gcs:///team":            "is no name of a bucket",
+		"gcs:///team":            "want s3://bucket/prefix",
 		"gcs://Bucket/team":      "is no name of a bucket",
 		"gcs://mistyped/team":    "404",
 		inGCS:                    "nothing was ever recorded at the coordinator " + inGCS,
@@ -139,7 +139,8 @@ func TestIsolateCredentialsAreNotForGCS(t *testing.T) {
 
 // A change from plan to land with the coordinator in GCS and a file of
 // credentials in the checkout, as google-github-actions/auth writes it. The
-// file gets into no private workspace, no plan, no report, and no log.
+// file gets into no private workspace, no plan, no report, and no log. This is
+// about where the file lies: with the emulator nothing reads it.
 func TestFlowWithGCS(t *testing.T) {
 	bin := os.Getenv("TFBRAID_TEST_ENGINE")
 	if bin == "" {

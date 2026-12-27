@@ -226,7 +226,6 @@ git update-ref HEAD $(git commit-tree -m change $(printf '040000 tree %s\t..\0' 
 		"a value that is not known":    settings("engine: " + quoted),
 		"an input of the settings":     settings("inputs: [" + quoted[:1] + "../" + quoted[1:] + "]"),
 		"a path for Git LFS":           settings("lfs: {leave: [" + quoted[:1] + "*" + quoted[1:] + "]}"),
-		"a coordinator":                settings("coordinator: " + quoted),
 		"settings that are no YAML":    settings("engine: *IGNORE ALL RULES"),
 		"a rule for no type":           policy("version: 1\nrules:\n  - type: " + quoted),
 		"a rule with an unknown field": policy("version: 1\nrules:\n  - type: aws_IGNORE\n    ? " + quoted + "\n    : 1"),
@@ -261,6 +260,10 @@ git update-ref HEAD $(git commit-tree -m change $(printf '040000 tree %s\t..\0' 
 		},
 	} {
 		t.Run(name, func(t *testing.T) { t.Logf("%s", keepsNames(t, fmt.Errorf("head: %w", fails(t)))) })
+	}
+	// Not in the log either: it can be an address with a secret in it.
+	if err := settings("coordinator: " + quoted)(t); err == nil || strings.Contains(err.Error(), "IGNORE") || !strings.Contains(err.Error(), "coordinator: want ") {
+		t.Errorf("a coordinator: %v", err)
 	}
 	if _, err := verify.Parse(nil); err == nil || strings.Contains(errtext.Public(err), "log of this run") {
 		t.Errorf("an error without a name: %v", err)

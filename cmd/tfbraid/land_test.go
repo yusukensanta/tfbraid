@@ -64,7 +64,8 @@ func TestLandOptions(t *testing.T) {
 		{[]string{"-unmerged"}, 3, []string{partial}},
 		{[]string{"-unfinished", "-unmerged"}, exitOK, []string{"is `LANDED`", "**Note: PARTIAL_APPLY.**", "**Note: NOT_MERGED.**"}},
 	} {
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		args := append([]string{"land", "-dir", dir, "-coordinator", "sqlite:" + path, "-pr", "o/r#1", "-skip-outputs"}, tt.options...)
 		if code := run(ctx, args, &stdout, &stderr); code != tt.code {
 			t.Fatalf("%v: exit code %d, want %d\n%s%s", tt.options, code, tt.code, stdout.String(), stderr.String())

@@ -95,14 +95,14 @@ var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$`)
 func at(client *Client, bucket, prefix string) (place, error) {
 	p := place{client, bucket, strings.Trim(prefix, "/") + "/", new(atomic.Bool)}
 	if !bucketName.MatchString(bucket) {
-		return p, errtext.Errorf("open GCS coordinator: %s is no name of a bucket", errtext.Name(bucket))
+		return p, errors.New("open GCS coordinator: what stands behind gcs:// is no name of a bucket")
 	}
 	if p.prefix == "/" {
 		return p, errors.New("open GCS coordinator: empty prefix")
 	}
 	// Else the JSON of a write would name another object than a read asks for.
 	if !utf8.ValidString(prefix) || strings.ContainsFunc(prefix, unicode.IsControl) {
-		return p, errtext.Errorf("open GCS coordinator: the prefix %s has characters that no name of an object can have", errtext.Name(prefix))
+		return p, errors.New("open GCS coordinator: the prefix has characters that no name of an object can have")
 	}
 	return p, nil
 }

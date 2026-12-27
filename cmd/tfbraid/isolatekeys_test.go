@@ -114,7 +114,8 @@ func TestIsolateCredentialsAreTriedFirst(t *testing.T) {
 			if tt.args == nil {
 				tt.args = []string{"-isolate", "-isolate-credentials"}
 			}
-			var out, errs bytes.Buffer
+			var out bytes.Buffer
+			var errs lockedBuffer
 			store.Take()
 			code := run(context.Background(), append(args, tt.args...), &out, &errs)
 			if code != exitError || !strings.Contains(errs.String(), tt.want) { // the engine of the test always fails
@@ -164,7 +165,8 @@ git checkout -q -b change
 sed -i 's/input = "0"/input = "1"/' a.tf
 git commit -q -a -m change`)
 	store.NewKeys("engine").Set(t, "TFBRAID_ISOLATED_")
-	var out, errs bytes.Buffer
+	var out bytes.Buffer
+	var errs lockedBuffer
 	if code := run(context.Background(), []string{"plan", "-dir", repo, "-base", "main", "-engine", bin, "-isolate", "-isolate-credentials"}, &out, &errs); code != exitOK || !strings.Contains(out.String(), "terraform_data.a") {
 		t.Fatalf("exit %d: %s\n%s", code, out.String(), errs.String())
 	}
@@ -198,7 +200,8 @@ git add -A && git commit -q -m settings`)
 		if apart {
 			args = append(args, "-isolate")
 		}
-		var out, errs bytes.Buffer
+		var out bytes.Buffer
+		var errs lockedBuffer
 		run(context.Background(), args, &out, &errs)
 		_, err := os.Stat(mark)
 		if apart && (err == nil || len(calls()) > 0 || len(store.Take()) > 0 || !strings.Contains(errs.String(), "names a program")) {
@@ -252,7 +255,8 @@ sed -i 's/input = "0"/input = "1"/' a.tf
 git commit -q -a -m change`)
 			store.NewKeys("engine").Set(t, "TFBRAID_ISOLATED_")
 			plan := func() (int, string) {
-				var out, errs bytes.Buffer
+				var out bytes.Buffer
+				var errs lockedBuffer
 				code := run(context.Background(), append([]string{"plan", "-dir", repo, "-base", "main", "-engine", bin, "-isolate", "-isolate-credentials"}, tt.where...), &out, &errs)
 				return code, errs.String()
 			}

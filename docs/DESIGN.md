@@ -3011,7 +3011,7 @@ lifecycle rule may delete, and what is lost with it.
 | SQLite | `BEGIN IMMEDIATE` |
 | S3 | `PutObject` with `If-Match`; `If-None-Match: *` to create |
 | GCS | `ifGenerationMatch` |
-| Azure Blob | `If-Match` on the ETag |
+| Azure Blob | `If-Match` on the ETag; `If-None-Match: *` to create |
 | Postgres | `SELECT … FOR UPDATE` on the registry row |
 
 **Object storage.** Under the prefix given with `-coordinator`, by convention
@@ -3120,6 +3120,20 @@ layout gets a version of its own is decided with the format freeze for 1.0:
   The file with the credentials must not be one that git tracks, nor be reached
   through a link that git tracks. It was tried
   with an emulator, and not with a real bucket.
+- **Azure Blob Storage** ([ADR 0013](adr/0013-azure-blob-over-the-rest-api.md)) has the
+  same objects and the same rules. The version is the ETag, which is another one after
+  every write. The status does not say enough there: a create of what is there gets
+  409, and 412 is also the answer while somebody has a lease on the blob. So only the
+  codes that speak of the condition count as a condition that is false. 408, 429, 5xx, a
+  failure of the network, and a blob with a lease are sent again as with GCS, within
+  the same 106 seconds. Any other 412 or 409 is an error at once. An apply that such an error ends
+  after the engine has started leaves its transaction to `recover`. Only `BlobNotFound`
+  is a missing object. A container with a policy for immutable storage or a legal
+  hold is refused when a command that writes opens it, before anything is written,
+  and so is a registry that somebody has a lease on. Replacing takes no right to
+  delete. The credentials are taken by the one way that the environment asks
+  for, and what is read or started for them must not be of the repository. It was tried
+  with an emulator, and not with a real account.
 
 **Who asked, in the history.** A retry can be asked for by another actor, and
 of another pull request. The history of both stores has those of the last
@@ -3199,7 +3213,7 @@ Whether a command only reads is decided in one place (`onlyReads` in
 `cmd/tfbraid`), for how the coordinator is opened and for the check of hosted
 runners (13.11).
 
-The SQLite implementation came first, S3 second, GCS third; Postgres follows in Phase 2.
+The SQLite implementation came first, S3 second, GCS third, Azure Blob Storage fourth; Postgres follows in Phase 2.
 
 **Versions.** Terraform >= 1.6 and OpenTofu >= 1.6. CI runs the assumption checks
 and contract tests on 1.6 and the three newest minors of each. An untested newer
@@ -6551,8 +6565,9 @@ readable*, since the engine is given it. *It does not help against someone who c
 change the workflow*, who can take the role of tfbraid itself; for that the trust
 of the role has to exclude a workflow that a pull request can change. *It is for
 AWS alone*: `GOOGLE_*`, `ARM_*`, and `TF_HTTP_*` are given as before. So with a
-coordinator in GCS the option is an error, before anything runs: the code of the
-change could read the coordinator with the credentials of the job. *It does not
+coordinator in GCS or Azure Blob Storage the option is an error, before anything runs: the code of the
+change could read the coordinator with the credentials of the job. With one in Azure, `-isolate` is also an
+error together with the login of `az`, which would run outside. *It does not
 cut the network*: a metadata service, or a role of the engine that may take on the
 other role, leads back to the first set. *And it is worth nothing without
 `-isolate`*: the code read the first set from the environment of the process that
@@ -6657,9 +6672,11 @@ lives on when tfbraid is killed. A container needs an image and a runtime.
 
 `tfbraid plan` plans the commit `-head` merged into `-base`, in the root module
 `-dir`, which must be initialized because the state is read through its backend.
-`-coordinator` is `s3://bucket/prefix`, `gcs://bucket/prefix`, or `sqlite:path`. If none is given and
+`-coordinator` is `s3://bucket/prefix`, `gcs://bucket/prefix`, `azblob://account/container/prefix`, or `sqlite:path`. If none is given and
 none follows from the backend (see below), the report has no forecast and no
-transaction, and a line on standard error says why. A plan reserves nothing.
+transaction, and a line on standard error says why. A value that has none of these forms is an
+error that names the setting and does not repeat the value, not in the log either: it can be a connection
+string, or an address with a signature. A plan reserves nothing.
 The one thing that it may write to the coordinator is the digest key; it makes
 a SQLite log to hold it if there is none, and never migrates one (13.6,
 "Commands that only read").
@@ -7057,7 +7074,7 @@ addresses over again (13.5).
 # .tfbraid/config.yaml — every field is optional
 version: 1
 engine: auto                 # terraform | tofu | auto
-coordinator: auto            # s3://bucket/prefix | gcs://bucket/prefix | sqlite:path | auto
+coordinator: auto            # s3://bucket/prefix | gcs://bucket/prefix | azblob://account/container/prefix | sqlite:path | auto
 apply_on: pr                 # pr | merge
 mode: aggressive             # aggressive | strict
 proxy: off                   # off | observe | enforce
@@ -7281,7 +7298,9 @@ are not recognized: there the table of section 12 is for the user to follow.
 | `internal/coord` | Coordinator interface, retry loop, conformance tests | registry |
 | `internal/coord/{sqlite,object}` | Coordinator implementations; `object` is the one for object storage, without the requests: the layout, the write IDs, the probe, and the index of 13.6, for every store | coord |
 | `internal/coord/s3` | the requests of `object` for S3, and what is asked with the credentials of an engine (13.10) | object |
-| `internal/coord/gcs` | the requests of `object` for GCS over its JSON API, with the credentials of the environment | object |
+| `internal/coord/gcs` | the requests of `object` for GCS over its JSON API, with the credentials of the environment | object, tokens |
+| `internal/coord/azblob` | the requests of `object` for Azure Blob Storage over its REST API, with the credentials of the environment | object, tokens |
+| `internal/coord/tokens` | keeps the token of a client and renews it beside the requests | nothing |
 | `internal/engine` | run terraform/tofu, parse plan JSON and events | — |
 | `internal/isolate` | runs an engine in namespaces of its own, and with credentials of its own (13.10); Linux, and refuses elsewhere | errtext |
 | `internal/regular` | reads files where code of a change may have put a link or a pipe in their place (13.10) | nothing |

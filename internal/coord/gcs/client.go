@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/coord/tokens"
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
@@ -42,7 +43,7 @@ var waits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * t
 type Client struct {
 	http   *http.Client
 	base   string
-	tokens *tokens // nil for an emulator, which gets no credentials
+	tokens *tokens.Cache // nil for an emulator, which gets no credentials
 	perTry time.Duration
 	sleep  func(context.Context, time.Duration) error
 }
@@ -83,7 +84,7 @@ func newTransport() *http.Transport {
 	return t
 }
 
-func newClient(base string, tokens *tokens) *Client {
+func newClient(base string, tokens *tokens.Cache) *Client {
 	transport := newTransport()
 	transport.DisableCompression = true
 	return &Client{
@@ -163,7 +164,7 @@ func (c *Client) do(ctx context.Context, operation, method, path string, query u
 func (c *Client) once(ctx context.Context, operation, method, path string, query url.Values, contentType string, body []byte) (got answer, again bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.perTry)
 	defer cancel()
-	r, err := http.NewRequestWithContext(ctx, method, c.base+path+"?"+query.Encode(), bytes.NewReader(body))
+	r, err := http.NewRequestWithContext(ctx, method, c.base+path+"?"+strings.ReplaceAll(query.Encode(), "+", "%20"), bytes.NewReader(body))
 	if err != nil {
 		return got, false, &failure{operation: operation, err: err}
 	}
@@ -171,11 +172,11 @@ func (c *Client) once(ctx context.Context, operation, method, path string, query
 		r.Header.Set("Content-Type", contentType)
 	}
 	if c.tokens != nil {
-		token, err := c.tokens.get(ctx)
+		header, err := c.tokens.Get(ctx)
 		if err != nil {
 			return got, !refusedForGood(err), noCredentials(err)
 		}
-		token.SetAuthHeader(r)
+		r.Header.Set("Authorization", header)
 	}
 	response, err := c.http.Do(r)
 	if err != nil {

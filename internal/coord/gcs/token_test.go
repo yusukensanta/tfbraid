@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/oauth2"
-
 	"github.com/yusukensanta/tfbraid/internal/coord"
+	"github.com/yusukensanta/tfbraid/internal/coord/coordtest"
 	"github.com/yusukensanta/tfbraid/internal/coord/gcs/gcstest"
 	"github.com/yusukensanta/tfbraid/internal/coord/object"
+	"github.com/yusukensanta/tfbraid/internal/coord/tokens"
 )
 
 // identity stands for the servers that credentials are exchanged with: that of
@@ -97,9 +96,7 @@ func TestTokenServerThatCutsTheConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 		reserve(t, c, "A")
-		client.tokens.mu.Lock()
-		client.tokens.current = nil // as if it had ended
-		client.tokens.mu.Unlock()
+		client.tokens = &tokens.Cache{Fetch: client.tokens.Fetch, Stuck: client.tokens.Stuck} // as if the token had ended
 		i.mu.Lock()
 		// The transport itself sends a GET again on a connection that it had.
 		i.cut[path] = 3
@@ -197,144 +194,9 @@ func TestWaitingForATokenEndsWithTheContext(t *testing.T) {
 	}
 	// The fetch went on, and its token is there for the next one.
 	close(i.hang)
-	if token, err := client.tokens.get(ctx); err != nil || token.AccessToken != "second" || i.asked["/sts"] != 1 {
+	if token, err := client.tokens.Get(ctx); err != nil || token != "Bearer second" || i.asked["/sts"] != 1 {
 		t.Errorf("%v, %v, %d", token, err, i.asked["/sts"])
 	}
-}
-
-func TestTokensAreRenewedEarly(t *testing.T) {
-	ending := func(name string, in time.Duration) *oauth2.Token {
-		return &oauth2.Token{AccessToken: name, Expiry: time.Now().Add(in)}
-	}
-	answers := make(chan any)
-	var fetches atomic.Int32
-	tk := &tokens{stuck: time.Hour, current: ending("old", early-time.Second), fetch: func() (*oauth2.Token, error) {
-		fetches.Add(1)
-		switch a := (<-answers).(type) {
-		case error:
-			return nil, a
-		case *oauth2.Token:
-			return a, nil
-		}
-		return nil, nil
-	}}
-	is := func(want string) {
-		t.Helper()
-		if got, err := tk.get(ctx); err != nil || got.AccessToken != want {
-			t.Errorf("%v, %v; want %s", got, err, want)
-		}
-	}
-	finish := func(a any) {
-		tk.mu.Lock()
-		run := tk.running
-		tk.mu.Unlock()
-		answers <- a
-		<-run.done
-	}
-	is("old") // while the next one is fetched
-	is("old")
-	finish(errors.New("a server that does not answer"))
-	is("old") // and nobody hears of the failure
-	if n := fetches.Load(); n != 1 {
-		t.Errorf("%d fetches", n)
-	}
-	tk.running.began = tk.running.began.Add(-2 * between)
-	is("old")
-	finish(ending("new", time.Hour))
-	is("new")
-	if n := fetches.Load(); n != 2 {
-		t.Errorf("%d fetches", n)
-	}
-	// One that is about to end is not used: the request waits.
-	tk.current = ending("new", late-time.Second)
-	go func() { answers <- ending("newer", time.Hour) }()
-	is("newer")
-	// One that is given with no time left is an error, and not used.
-	tk.current = nil
-	go func() { answers <- ending("ended", -time.Second) }()
-	if _, err := tk.get(ctx); err == nil || !strings.Contains(err.Error(), "clock") {
-		t.Error(err)
-	}
-	// A fetch that hangs is given up for another.
-	tk.stuck, tk.current = time.Nanosecond, nil
-	short, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancel()
-	if _, err := tk.get(short); !errors.Is(err, context.DeadlineExceeded) {
-		t.Error(err)
-	}
-	before := fetches.Load()
-	short, cancel = context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancel()
-	tk.get(short)
-	if fetches.Load() == before {
-		t.Error("no other fetch was begun")
-	}
-	answers <- ending("a", time.Hour)
-	answers <- ending("b", time.Hour)
-}
-
-// relay passes connections on until it goes silent. Then the ones that it has
-// stay open and nothing goes through them, as when a machine on the way forgets
-// them. New ones work.
-type relay struct {
-	net.Listener
-	mu          sync.Mutex
-	silent      []*atomic.Bool
-	connections int
-}
-
-func newRelay(t *testing.T, to string) *relay {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := &relay{Listener: l}
-	t.Cleanup(func() { l.Close() })
-	go func() {
-		for {
-			in, err := l.Accept()
-			if err != nil {
-				return
-			}
-			out, err := net.Dial("tcp", to)
-			if err != nil {
-				in.Close()
-				return
-			}
-			t.Cleanup(func() { in.Close(); out.Close() })
-			quiet := new(atomic.Bool)
-			r.mu.Lock()
-			r.silent = append(r.silent, quiet)
-			r.connections++
-			r.mu.Unlock()
-			pass := func(to, from net.Conn) {
-				buffer := make([]byte, 32<<10)
-				for {
-					n, err := from.Read(buffer)
-					if err != nil {
-						to.Close()
-						return
-					}
-					if !quiet.Load() {
-						to.Write(buffer[:n])
-					}
-				}
-			}
-			go pass(out, in)
-			go pass(in, out)
-		}
-	}()
-	return r
-}
-
-func (r *relay) goSilent() (had int) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, q := range r.silent {
-		q.Store(true)
-	}
-	return r.connections
 }
 
 // Connections that went silent cost one try, however many there are, and not
@@ -349,7 +211,7 @@ func TestConnectionsThatGoSilent(t *testing.T) {
 	server.EnableHTTP2 = true
 	server.StartTLS()
 	defer server.Close()
-	through := newRelay(t, server.Listener.Addr().String())
+	through := coordtest.NewRelay(t, server.Listener.Addr().String())
 	client := clientOf(s)
 	client.base, client.perTry = "https://"+through.Addr().String(), time.Second
 	transport := client.http.Transport.(*http.Transport)
@@ -366,7 +228,7 @@ func TestConnectionsThatGoSilent(t *testing.T) {
 		})
 	}
 	all.Wait()
-	had := through.goSilent()
+	had := through.GoSilent()
 	s.Take()
 	began := time.Now()
 	if err := p.Put(ctx, "a.json", []byte("[]"), object.Condition{Always: true}); err != nil {

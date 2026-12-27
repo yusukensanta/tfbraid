@@ -48,7 +48,8 @@ func TestShowUsage(t *testing.T) {
 		{"show in a directory that does not exist", []string{"show", "tx1", "-dir", "nowhere"}, exitError, "", "nowhere"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
+			var stdout bytes.Buffer
+			var stderr lockedBuffer
 			plainEnvironment(t)
 			t.Chdir(t.TempDir())
 			if code := run(context.Background(), tt.args, &stdout, &stderr); code != tt.code {
@@ -216,7 +217,8 @@ func TestShowCommand(t *testing.T) {
 			}
 			show := func(wantCode int, args ...string) (string, string) {
 				t.Helper()
-				var stdout, stderr bytes.Buffer
+				var stdout bytes.Buffer
+				var stderr lockedBuffer
 				if code := run(context.Background(), append([]string{"show", "-coordinator", where}, args...), &stdout, &stderr); code != wantCode {
 					t.Fatalf("%v: exit code %d, want %d\n%s%s", args, code, wantCode, stdout.String(), stderr.String())
 				}
@@ -327,7 +329,8 @@ func TestShowWithoutGit(t *testing.T) {
 	plainEnvironment(t)
 	t.Chdir(t.TempDir())
 	t.Setenv("PATH", t.TempDir())
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
 	if code := run(context.Background(), []string{"show", shownOld, "-coordinator", "sqlite:" + path}, &stdout, &stderr); code != exitOK ||
 		!strings.Contains(stdout.String(), shownOld) {
 		t.Errorf("exit code %d, %q %q", code, stdout.String(), stderr.String())
@@ -347,7 +350,8 @@ func TestShowWithoutALog(t *testing.T) {
 			plainEnvironment(t)
 			t.Chdir(t.TempDir())
 			for _, args := range [][]string{{shownOld}, {"-pr", "o/r#7", "-json"}} {
-				var stdout, stderr bytes.Buffer
+				var stdout bytes.Buffer
+				var stderr lockedBuffer
 				code := run(context.Background(), append([]string{"show", "-coordinator", where(t)}, args...), &stdout, &stderr)
 				if code != exitError || stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), "tfbraid show: ") {
 					t.Errorf("%v: exit code %d, %q %q", args, code, stdout.String(), stderr.String())
@@ -418,7 +422,8 @@ git checkout -q main`)
 	log := "sqlite:" + filepath.Join(t.TempDir(), "log.db")
 	tfbraid := func(wantCode int, args ...string) string {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		if code := run(context.Background(), append(args, "-dir", repo, "-coordinator", log), &stdout, &stderr); code != wantCode {
 			t.Fatalf("%v: exit code %d, want %d\n%s%s", args, code, wantCode, stdout.String(), stderr.String())
 		}
@@ -612,7 +617,8 @@ func TestShowOnAHostedRunner(t *testing.T) {
 	t.Chdir(t.TempDir())
 	t.Setenv("GITHUB_ACTIONS", "true")
 	t.Setenv("RUNNER_ENVIRONMENT", "github-hosted")
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
 	if code := run(t.Context(), []string{"show", "-coordinator", "sqlite:" + path, shownNew}, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit code %d\n%s%s", code, stdout.String(), stderr.String())
 	}
@@ -631,7 +637,7 @@ func TestShowWhereTheOutputCannotBeWritten(t *testing.T) {
 	plainEnvironment(t)
 	t.Chdir(t.TempDir())
 	for _, extra := range [][]string{nil, {"-json"}} {
-		var stderr bytes.Buffer
+		var stderr lockedBuffer
 		code := run(t.Context(), append([]string{"show", "-coordinator", "sqlite:" + path, shownNew}, extra...), fullDisk{}, &stderr)
 		if code != exitError || !strings.Contains(stderr.String(), "tfbraid show: write the record: the disk is full") {
 			t.Errorf("%v: exit code %d, %s", extra, code, stderr.String())
@@ -647,7 +653,8 @@ func TestShowBesideADamagedRecord(t *testing.T) {
 	plainEnvironment(t)
 	t.Chdir(t.TempDir())
 	readOnlyStore(t, "/log/team/scope/", objects)
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr lockedBuffer
 	if code := run(t.Context(), []string{"show", "-coordinator", "s3://log/team/scope", "-json", shownNew}, &stdout, &stderr); code != exitOK {
 		t.Fatalf("exit code %d: %s", code, stderr.String())
 	}
@@ -687,7 +694,8 @@ git add -A && git commit -q -m base`)
 	}
 	keys := func(dir string) (out []string) {
 		t.Helper()
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		if code := run(t.Context(), []string{"show", "-coordinator", "sqlite:" + path, "-dir", dir, "-json", shownNew}, &stdout, &stderr); code != exitOK {
 			t.Fatalf("exit code %d: %s", code, stderr.String())
 		}

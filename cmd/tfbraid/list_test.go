@@ -38,7 +38,8 @@ func TestStatusByActorAndPullRequest(t *testing.T) {
 			}
 			status := func(args ...string) string {
 				t.Helper()
-				var stdout, stderr bytes.Buffer
+				var stdout bytes.Buffer
+				var stderr lockedBuffer
 				if code := run(context.Background(), append([]string{"status", "-coordinator", where}, args...), &stdout, &stderr); code != exitOK || stderr.Len() != 0 {
 					t.Fatalf("%v: exit code %d\n%s%s", args, code, stdout.String(), stderr.String())
 				}
@@ -134,7 +135,8 @@ func TestStatusQueryUsage(t *testing.T) {
 		{[]string{"recover", "tx1", "-actor", "claude", "-coordinator", "x://y"}, `-actor "claude": want kind:name`},
 		{[]string{"recover", "tx1", "-actor", "robot:x", "-coordinator", "x://y"}, "want kind:name"},
 	} {
-		var stdout, stderr bytes.Buffer
+		var stdout bytes.Buffer
+		var stderr lockedBuffer
 		plainEnvironment(t)
 		t.Chdir(t.TempDir())
 		run(context.Background(), tt.args, &stdout, &stderr)
