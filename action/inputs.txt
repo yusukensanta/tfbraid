@@ -1,0 +1,42 @@
+# Which command of the action uses which input of action.yml. On each line:
+# the input, its default in action.yml ("-" for none), and the commands that
+# use it. inputs.sh reads this and warns about an input that is given to a
+# command that is not on its line; a test compares it with action.yml.
+#
+# A command uses an input if its script reads it: run.sh for plan, apply,
+# land, status, reconcile, and export, then comment.sh, approval.sh, and
+# merge.sh. Every command uses the token: where a script does not, the step
+# that installs tfbraid reads the attestation of a release with it.
+command              -      plan apply land status reconcile export comment approval merge
+working-directory    .      plan apply land status reconcile export comment merge
+coordinator          -      plan apply land status reconcile export
+base                 -      plan apply land reconcile approval merge
+head                 -      plan apply comment approval merge
+pr                   -      plan apply land comment approval merge
+digest               -      apply reconcile approval
+auto-approve         false  apply reconcile
+wait                 -      apply
+actor                -      apply reconcile approval
+apply-base           false  reconcile
+skip-outputs         false  land
+unfinished           false  land
+unmerged             false  land
+engine               -      plan apply land reconcile
+inputs               -      plan apply reconcile
+isolate              false  plan
+isolate-env          -      plan
+isolate-file         -      plan
+isolate-credentials  false  plan
+accept-loss          -      plan apply
+comment              true   plan apply land
+fail-on-blocked      -      plan apply land status reconcile export
+github-token         -      plan apply land status reconcile export comment approval merge
+comment-author       github-actions[bot]  plan apply land comment merge
+about                plan   comment
+report-file          -      comment
+comment-file         -      comment
+environment          -      comment approval
+self-approval        false  approval
+merge-method         -      comment merge
+plan-workflow        -      approval
+approval-comment     false  comment

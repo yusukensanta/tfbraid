@@ -4,6 +4,7 @@ package action
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,10 +28,14 @@ var notForAll = map[string]string{
 func newInputs(t *testing.T, command string) *action {
 	a := newAction(t, command)
 	a.script = "inputs.sh"
-	for name := range notForAll {
-		a.env[name] = ""
+	for _, row := range inputsTable(t) {
+		if row.forAll {
+			delete(a.env, row.variable) // the step is not given it
+		} else {
+			a.env[row.variable] = row.def
+		}
 	}
-	a.env["INPUT_ISOLATE"], a.env["INPUT_ISOLATE_CREDENTIALS"] = "false", "false"
+	a.env["INPUT_COMMAND"] = command
 	a.env["GITHUB_WORKSPACE"] = a.dir
 	return a
 }
@@ -252,8 +257,19 @@ func TestActionLooksAtTheInputsFirst(t *testing.T) {
 	if first.ID != "inputs" || first.If != "" || first.Continue != nil || first.Run != `"$GITHUB_ACTION_PATH/action/inputs.sh"` || first.Env["INPUT_COMMAND"] != "${{ inputs.command }}" {
 		t.Errorf("the first step: %+v", first)
 	}
-	if len(first.Env) != len(notForAll)+1 {
-		t.Errorf("the first step has the variables %v", first.Env)
+	want := map[string]string{"INPUT_COMMAND": "${{ inputs.command }}"}
+	for _, row := range inputsTable(t) {
+		if !row.forAll {
+			want[row.variable] = "${{ inputs." + row.name + " }}"
+		}
+	}
+	if !maps.Equal(first.Env, want) {
+		t.Errorf("the first step has the variables\n%v, want those of the inputs that not every command uses:\n%v", first.Env, want)
+	}
+	for name := range notForAll {
+		if _, ok := want[name]; !ok {
+			t.Errorf("the table action/inputs.txt has %s for every command", name)
+		}
 	}
 	run := action.Runs.Steps[slices.IndexFunc(action.Runs.Steps, func(s struct {
 		ID, If, Run string

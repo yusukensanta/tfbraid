@@ -7256,6 +7256,14 @@ them for every command, before anything is installed:
   The workflow that applies after an approval on GitHub (ADR 0009) passes none, and
   such a change is applied by hand.
 
+Every other input that a command does not use gives a warning from the same step, with
+the name of the input and of the command and never with what was given. One table,
+`action/inputs.txt`, says which command uses which input and what the default is: the
+script reads it, and a test compares it with `action.yml` and with the examples. Given
+is what is not empty and differs from the default. A later version refuses such an
+input (decided on 27 December 2026); the step has every input but the token, which
+every command uses.
+
 Where a step does not fail for a blocked result, but for `land`, its log names the codes of the
 findings that block, and nothing else of the report.
 

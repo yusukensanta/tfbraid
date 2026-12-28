@@ -3477,8 +3477,8 @@ action builds from source at the pinned commit.
 | Input | For | Meaning |
 |---|---|---|
 | `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `comment`, `approval`, or `merge` |
-| `working-directory` | all | the root module, default `.` |
-| `coordinator` | all | `s3://bucket/prefix`, `gcs://bucket/prefix`, or `azblob://account/container/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
+| `working-directory` | plan, apply, land, status, reconcile, export | the root module, default `.` |
+| `coordinator` | plan, apply, land, status, reconcile, export | `s3://bucket/prefix`, `gcs://bucket/prefix`, or `azblob://account/container/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
@@ -3507,6 +3507,7 @@ action builds from source at the pinned commit.
 | `head` | comment | required: the commit that the report is about, with all 40 or 64 digits, from the event or from what the workflow was given. Never from the report |
 | `pr` | comment | default: the pull request of the event |
 | `working-directory` | comment | the root module that the report is of, as the job that ran tfbraid had it: each root module has a comment of its own, and this names which one is replaced. Nothing is read there |
+| `working-directory` | merge | as for comment: it names which comment on a refusal is replaced. Nothing is read there |
 | `github-token` | comment | required: a token with `pull-requests: write` |
 | `environment` | comment about a plan | the environment whose reviewers approve the apply, where a later job of the same run applies. The first paragraph then has the digest and the link to the run |
 | `environment` | approval after a review | required: the environment that the job names, written as in the settings |
@@ -3522,7 +3523,24 @@ action builds from source at the pinned commit.
 | `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, by its bare name |
 | `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval |
 | `github-token` | merge | required: a token with `contents: write` and `pull-requests: write`, the second for the comment on a refusal. The token of the job, or of a GitHub App that may bypass no rule; never that of an administrator |
-| `fail-on-blocked` | all | default: `false` for plan, `true` otherwise |
+| `fail-on-blocked` | plan, apply, land, status, reconcile, export | default: `false` for plan, `true` otherwise |
+
+**An input that the command does not use.** The table says which command
+uses which input, and the action has the same as a list, `action/inputs.txt`.
+An input that is given to a command that does not use it, such as `digest` to
+plan or `wait` to land, does nothing. The action says so with a warning, as an
+annotation of the run and as a line of the log:
+
+```
+tfbraid: warning: the command plan does not use the input digest
+```
+
+It names the input and the command, never what the input has. Given is what
+is not empty and differs from the default: `auto-approve: "false"` is no more
+than leaving it out, and so is an expression that comes out empty. Take the
+input out of the step, because a later version refuses it and the step then
+fails. The inputs of `isolate` and `accept-loss` are refused already, with any
+command that they are not for.
 
 Outputs: `result`, `exit-code`, `digest` (for an approval by a comment, the one that
 was approved), `commit` (for plan and apply, the

@@ -2,8 +2,10 @@
 # Looks at the inputs that not every command takes, before anything is
 # installed or run (action.yml). One that is given with another command is
 # refused: whoever asks for isolation, or accepts a loss, and does not get it
-# has to hear of it. It never prints what an input has: that could be a secret
-# in the wrong place, or a line that the runner takes for a command.
+# has to hear of it. Any other input that the command does not use gives a
+# warning, by the table inputs.txt. It never prints what an input has: that
+# could be a secret in the wrong place, or a line that the runner takes for a
+# command.
 set -euo pipefail
 
 fail() {
@@ -70,5 +72,36 @@ if [ "${INPUT_ISOLATE:-}" = true ]; then
         "$workspace"/* | "$inside"/*) fail "isolate: $name leads into the checkout, where a change can bring settings that start a program outside of the isolation. Set it to a place outside of the workspace" ;;
       esac
     done
+  done
+fi
+
+# Every other input that the command does not use is ignored, and whoever gave
+# it may believe that it does something: a warning says so, with the name of
+# the input and of the command, which are words of the table, and never with
+# what the input has. Given is what is not empty and not the default. A
+# command that the table does not have is refused by the step that would run it.
+table=$(dirname "${BASH_SOURCE[0]}")/inputs.txt
+[ -r "$table" ] || fail "the action is not complete: action/inputs.txt is missing"
+known=false
+unused=""
+while read -r name default commands || [ -n "$name" ]; do
+  case $name in "" | "#"*) continue ;; esac
+  case " $commands " in
+    *" $cmd "*)
+      [ "$name" != command ] || known=true
+      continue
+      ;;
+  esac
+  variable=INPUT_$(printf '%s' "$name" | tr 'a-z-' 'A-Z_')
+  value=${!variable:-}
+  value=${value#"${value%%[![:space:]]*}"}
+  value=${value%"${value##*[![:space:]]}"}
+  [ "$default" != - ] || default=""
+  if [ -n "$value" ] && [ "$value" != "$default" ]; then unused="$unused $name"; fi
+done <"$table"
+if [ "$known" = true ] && [[ $cmd =~ ^[a-z]+$ ]]; then
+  for name in $unused; do
+    echo "::warning title=tfbraid::the command $cmd does not use the input $name, and nothing was done with it: take it out of the step. A later version of tfbraid refuses it"
+    echo "tfbraid: warning: the command $cmd does not use the input $name"
   done
 fi
