@@ -169,6 +169,52 @@ The ruleset of `main` forbids deleting it and force-pushing to it. Third-party
 actions and container images are pinned to a commit or digest. Dependabot
 proposes updates for Go modules, actions, and the Dockerfile.
 
+## The version of Go
+
+One place names the version of Go: the line `toolchain` of `go.mod`. It is an
+exact release, such as `go1.27.5`. The binaries of a release, its image, the
+tests, and a build from source all use it:
+
+- Every workflow, and the action when it builds from source, sets up Go with
+  `go-version-file` and `go.mod`.
+- The Dockerfile cannot read `go.mod` before the build starts, so it names the
+  same version in the tag of its image, `golang:1.27.5-alpine`.
+- `go build` and `go install` with an older Go download the one of `go.mod`. A
+  newer Go builds with itself.
+- The release workflow and the Dockerfile compare the Go they have with
+  `go.mod` before they build, and stop at a difference.
+
+The tests in [release/goversion_test.go](release/goversion_test.go) fail where
+a workflow, the Dockerfile, and `go.mod` do not agree. The line `go` of `go.mod`
+is something else: the oldest Go that compiles the code.
+
+Raise the version:
+
+- **For security, at once.** When a release of Go corrects a vulnerability that
+  tfbraid can reach. The job `vulnerabilities` of `ci.yml` fails from then on,
+  on every pull request and push, since govulncheck runs with the Go of
+  `go.mod`. The announcements of Go and the check before a release say so too. Released binaries hold the code of Go that
+  they were built with, so a new release of tfbraid follows where the
+  vulnerability matters to its users ([SECURITY.md](SECURITY.md)).
+- **For the newest patch, before a release.** A release is built with the newest
+  patch of its minor version.
+- **For a new minor version**, when it is released and all of `verify.yml`
+  passes with it. Never a release candidate.
+
+How, in one pull request with nothing else in it:
+
+```bash
+go mod edit -toolchain=go1.27.6
+```
+
+Then set the same version in the `FROM` line of the Dockerfile, and run
+`go mod tidy` and `go test ./release`. Start `verify.yml` on the branch. The
+pull request changes the Dockerfile, so the release workflow builds the binaries
+and the image with the new version and publishes nothing.
+
+Dependabot proposes a newer image of Go for the Dockerfile. That pull request
+fails the test until `go.mod` is raised in it too.
+
 ## Releases
 
 A tag `vX.Y.Z` on `main` starts `.github/workflows/release.yml`. It first runs
@@ -246,8 +292,8 @@ tagged. tfbraid runs with the credentials of a job and is given text that a pull
 request chooses, so it is looked at as an attacker would:
 
 - **What is known.** The job `vulnerabilities` (govulncheck) passes on the commit,
-  and so do CodeQL and the scan for secrets. The Go release that the archives are
-  built with, each module of `go.mod`, the base of the image, and each action
+  and so do CodeQL and the scan for secrets. The Go release that `go.mod` names
+  ([The version of Go](#the-version-of-go)), each module of `go.mod`, the base of the image, and each action
   that a workflow pins have no advisory that applies; one that does is updated
   first.
 - **What is new.** A reader who did not write the code goes through everything

@@ -2,6 +2,8 @@ module github.com/yusukensanta/tfbraid
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	cloud.google.com/go/compute/metadata v0.3.0
 	github.com/aws/aws-sdk-go-v2 v1.51.2
