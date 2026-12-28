@@ -319,6 +319,14 @@ git commit -q -a -m change`)
 	} {
 		refused(t, args, true)
 	}
+	// In a job for a pull request the change is checked out and committed, and
+	// the base is that of the pull request, also where no option names one.
+	gitScript(t, repo, "git update-ref refs/remotes/origin/main main")
+	t.Setenv("GITHUB_BASE_REF", "main")
+	for _, args := range [][]string{{"status"}, {"show", "tx1"}, {"export"}, {"mode"}, {"land", "tx1"}, {"recover", "tx1"}, {"reconcile", "-dry-run"}, {"rollback", "tx1", "-auto-approve"}} {
+		refused(t, args, true)
+	}
+	t.Setenv("GITHUB_BASE_REF", "")
 	// Where the base is what is checked out, a file that differs from it.
 	if err := os.WriteFile(filepath.Join(repo, "aws.conf"), []byte("[default]\nregion = ap-northeast-1\n"), 0o600); err != nil {
 		t.Fatal(err)

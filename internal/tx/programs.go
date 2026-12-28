@@ -73,14 +73,22 @@ func namedBy(variables []string, at config.Location, here, home string) []settin
 	return out
 }
 
-// atHome returns the places in the home directory, as files.
-func atHome(home string, places []string) []settingsFile {
-	if home == "" {
+// atHome returns the places in the home directory, as files. A home directory
+// that is no whole path is another one for tfbraid, which runs here, than for
+// the engine, which runs in the root module at.
+func atHome(home string, places []string, at config.Location, here string) []settingsFile {
+	homes := []string{home}
+	switch {
+	case home == "":
 		return nil
+	case !filepath.IsAbs(home):
+		homes = []string{filepath.Join(at.Repo, at.Dir) + "/" + home, here + "/" + home}
 	}
-	names := make([]string, len(places))
-	for i, place := range places {
-		names[i] = filepath.Join(home, filepath.FromSlash(place))
+	var names []string
+	for _, home := range homes {
+		for _, place := range places {
+			names = append(names, filepath.Join(home, filepath.FromSlash(place)))
+		}
 	}
 	return filesBy(names, "the home directory")
 }
@@ -106,8 +114,32 @@ func CheckSettingsOfAWS(ctx context.Context, dir, base string) error {
 		return err
 	}
 	home, _ := os.UserHomeDir()
-	files := append(namedBy(awsVariables, at, here, home), atHome(home, awsAtHome)...)
-	return asTheBaseHas(ctx, at.Repo, base, files, false)
+	files := append(namedBy(awsVariables, at, here, home), atHome(home, awsAtHome, at, here)...)
+	if err := asTheBaseHas(ctx, at.Repo, base, files, false); err != nil {
+		return err
+	}
+	// As the base has it, such a file can still name a program that is of the
+	// change, or that reads files of it.
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f.name
+	}
+	inRepo, err := discover.WorkTree{Repo: at.Repo}.Named(at.Dir, names)
+	if err != nil {
+		return err
+	}
+	if len(inRepo) == 0 {
+		return nil
+	}
+	// Where the checkout is the base, nothing is of a change.
+	is, err := config.ResolveCommit(ctx, at.Repo, base)
+	if err != nil {
+		return err
+	}
+	if head, err := config.ResolveCommit(ctx, at.Repo, "HEAD"); err == nil && head == is {
+		return nil
+	}
+	return startNothing(inRepo, "a variable of the environment or the home directory", false)
 }
 
 // namesProgram finds what makes such a file start a program: in the settings of
@@ -152,7 +184,7 @@ func CheckSettings(ctx context.Context, dir, base string) error {
 	clouds, engines := []string{os.Getenv("AZURE_CONFIG_DIR")}, []string{}
 	if home != "" {
 		files = append(files, atHome(home, append(slices.Clone(awsAtHome), ".kube/config", ".terraformrc", ".tofurc",
-			".config/opentofu/tofurc", ".config/gcloud/application_default_credentials.json"))...)
+			".config/opentofu/tofurc", ".config/gcloud/application_default_credentials.json"), at, here)...)
 		clouds = append(clouds, filepath.Join(home, ".azure"))
 		engines = append(engines, filepath.Join(home, ".terraform.d"), filepath.Join(home, ".config", "opentofu"))
 	}
@@ -184,7 +216,7 @@ func CheckSettings(ctx context.Context, dir, base string) error {
 	if err != nil {
 		return err
 	}
-	return startNothing(inRepo, "a variable of the environment")
+	return startNothing(inRepo, "a variable of the environment", true)
 }
 
 // asTheBaseHas refuses each of the files that a repository has, or that a link of
@@ -215,8 +247,32 @@ func asTheBaseHas(ctx context.Context, repo, base string, files []settingsFile, 
 				return err
 			}
 		}
-		same := false
-		if real, err := filepath.EvalSymlinks(name); err == nil {
+		// The way there has to be the one of the base as well: a link that a
+		// repository has can lead to another file than it did.
+		real, links, err := config.Way(name)
+		same := err == nil
+		for _, link := range links {
+			if !same {
+				break
+			}
+			is, err := config.Tracked(ctx, link)
+			if err != nil {
+				return err
+			}
+			if !is {
+				continue // of the machine, and no commit moves it
+			}
+			to, errLink := os.Readlink(link)
+			rel, errRel := filepath.Rel(top, link)
+			if same = errLink == nil && errRel == nil && filepath.IsLocal(rel); !same {
+				break
+			}
+			entry, errEntry := git(ctx, repo, "ls-tree", "-z", sha, "--", filepath.ToSlash(rel))
+			has, errBase := git(ctx, repo, "cat-file", "blob", sha+":"+filepath.ToSlash(rel))
+			same = errEntry == nil && errBase == nil && strings.HasPrefix(entry, "120000 blob ") && has == to
+		}
+		if same {
+			same = false
 			if rel, err := filepath.Rel(top, real); err == nil && filepath.IsLocal(rel) {
 				has, errBase := git(ctx, repo, "cat-file", "blob", sha+":"+filepath.ToSlash(rel))
 				is, errFile := regular.ReadPath(real)
@@ -226,8 +282,8 @@ func asTheBaseHas(ctx context.Context, repo, base string, files []settingsFile, 
 			}
 		}
 		if !same && !isolated {
-			return errtext.Errorf("the file %s, to which %s leads, is of the repository, and the base does not have it as it is here: "+
-				"a change, a filter of git, or a newer base made the difference. It has settings of AWS, which say with which account tfbraid and the engine work "+
+			return errtext.Errorf("the file %s, to which %s leads, is of the repository or of one in the checkout, or a link on the way to it is, and the base does not have it as it is here: "+
+				"a change, a filter of git, or a newer base made the difference. It has settings of AWS or of the backend, which say with which account tfbraid and the engine work "+
 				"and can name a program that gives them their credentials, so a change may not alter it. Run tfbraid in a checkout of the base, where plan and apply take the change by -head, "+
 				"or write such settings to a file outside of the repository in a step of the job", errtext.Name(name), f.by)
 		}
@@ -240,8 +296,9 @@ func asTheBaseHas(ctx context.Context, repo, base string, files []settingsFile, 
 	return nil
 }
 
-// startNothing refuses files that name a program.
-func startNothing(files []string, by string) error {
+// startNothing refuses files that name a program. isolated says that it is
+// asked for a plan with Isolate, which the error is then about.
+func startNothing(files []string, by string, isolated bool) error {
 	for _, file := range files {
 		if info, err := os.Stat(file); err == nil && info.IsDir() {
 			continue // no reader of these takes one
@@ -249,6 +306,11 @@ func startNothing(files []string, by string) error {
 		data, err := regular.ReadPath(file)
 		if err != nil {
 			return errtext.Errorf("-isolate: the file %s, which %s names, cannot be read: %w", errtext.Name(file), by, err)
+		}
+		if namesProgram.Match(data) && !isolated {
+			return errtext.Errorf("the file %s is in the repository, %s names it, and it names a program (credential_process). "+
+				"That program would give tfbraid and the engine their credentials, and it, or a file that it reads, can be of the change. "+
+				"Get the credentials in a step before this one, and keep such settings outside of the repository", errtext.Name(file), by)
 		}
 		if namesProgram.Match(data) {
 			return errtext.Errorf("-isolate: the file %s is in the repository, %s names it, and it names a program "+

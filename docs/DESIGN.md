@@ -6532,17 +6532,24 @@ while the backend block stays the same. So:
   see that.
 - A file with settings of AWS that the repository has counts only as the base has it,
   with and without `-isolate`, in every command: one that `AWS_CONFIG_FILE` or
-  `AWS_SHARED_CREDENTIALS_FILE` leads to, and `config` and `credentials` of `~/.aws` where
-  the home directory is in the checkout. The base is the commit that
-  `.tfbraid/config.yaml` is read from (13.11), and the reason is the same: a pull request
-  does not choose its own checks. These settings say with which account tfbraid reads a
+  `AWS_SHARED_CREDENTIALS_FILE` leads to, `config` and `credentials` of `~/.aws` where
+  the home directory is in the checkout, and, in plan and apply, a file that the backend
+  names. The base is the commit that `.tfbraid/config.yaml` is read from (13.11), and the
+  reason is the same: a pull request does not choose its own checks. Where that commit
+  would be what is checked out, in a job of GitHub Actions for a pull request, it is the
+  base of the pull request: the job has the change checked out, and its HEAD says nothing
+  about it. Elsewhere such a command compares with what is checked out, and protects in
+  a checkout of the base only. Each link of the repository on the way to the file has to
+  be the same link in the base. And where another commit than the base is checked out, a
+  file that names a program is refused as the base has it, too: the program can be of
+  the change. These settings say with which account tfbraid reads a
   coordinator in S3 and the engine a state there, and which program gives them the
   credentials. A plan without `-isolate` runs code of the change in any case, so this
   closes nothing for a plan; it is for the apply, whose approval is of a commit and not
   of what is checked out, and for the commands that read the coordinator alone. It is
   asked where the configuration is read, before the coordinator is opened. Without
-  `-isolate` only the repository of the work tree counts, with its submodules: a file
-  that another repository has is not one that a change alters. A link that leads out of
+  `-isolate` only the repository of the work tree counts, with what lies in it: a file
+  that a repository around the checkout has is not one that a change alters. A link that leads out of
   the repository and a file of a submodule are refused whatever the base has, since no
   commit of the repository has their content. The settings of other tools are left as
   they were: tfbraid reads none of them without `-isolate`, but those of Google and Azure

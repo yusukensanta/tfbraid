@@ -531,6 +531,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if err := CheckSettings(ctx, opt.Dir, rep.BaseSHA); err != nil {
 			return p, err
 		}
+	}
+	{
 		work, err := discover.WorkTreeOf(repo, rootDir)
 		if err != nil {
 			return p, err
@@ -539,8 +541,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if err != nil && !errors.As(err, new(*discover.UnreadableBackend)) { // that is refused below
 			return p, err
 		}
-		if err := startNothing(named, "the backend"); err != nil {
-			return p, err
+		if opt.Isolate != nil {
+			if err := startNothing(named, "the backend", true); err != nil {
+				return p, err
+			}
 		}
 	}
 	if shared.Untested() {
@@ -633,13 +637,11 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	} else if err != nil {
 		return p, err
 	}
-	if opt.Isolate != nil {
-		// Where the base has this root module, the comparison above has said so
-		// already, as a finding. One that the change adds was compared with
-		// itself.
-		if err := asTheBaseHas(ctx, repo, rep.BaseSHA, filesBy(named, "the backend"), true); err != nil {
-			return p, err
-		}
+	// Where the base has this root module, the comparison above has said so
+	// already, as a finding. One that the change adds was compared with
+	// itself. Without Isolate, too: the engine reads the state by these files.
+	if err := asTheBaseHas(ctx, repo, rep.BaseSHA, filesBy(named, "the backend"), opt.Isolate != nil); err != nil {
+		return p, err
 	}
 	state, err := pullState(ctx, shared)
 	if err != nil {

@@ -630,7 +630,9 @@ by version.
 Upgrading from v0.5.0 or older, if a file of the repository has settings of AWS that
 `AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` names: a job that checks out a pull
 request which changes that file, or a branch from before the base branch changed it, ends
-with an error now, in every command. See
+with an error now. So does one whose file names a program (`credential_process`) while
+a change is checked out, and one whose backend names a file of the repository that the
+change alters. See
 [Settings in the repository](#settings-in-the-repository) for the ways on. A job
 whose file is the same on the base branch goes on as before.
 
@@ -805,9 +807,21 @@ with which account tfbraid reads a coordinator in S3 and the engine a state ther
 can name a program that gives the credentials (`credential_process`). So every command
 stops, before it opens the coordinator or runs an engine, if a file that
 `AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` leads to is one of the repository
-and is not the same in the commit that `.tfbraid/config.yaml` is read from. The same goes
-for `~/.aws/config` and `~/.aws/credentials` where the home directory is in the
-repository. The error names the file and the variable. What to do:
+and is not the same in the base. The same goes for `~/.aws/config` and
+`~/.aws/credentials` where the home directory is in the repository, and, in plan and
+apply, for a file that the backend names. The error names the file and what leads to it.
+
+The base is the commit of `-base`. A command that has none, or was given none, takes the
+base of the pull request in a job of GitHub Actions for one (`GITHUB_BASE_REF`, as
+`origin/` has it), and otherwise what is checked out: then only what is not committed
+differs. So outside of GitHub Actions, give `-base` where a change is checked out, or run
+status, show, export and mode in a checkout of the base branch.
+
+A file that is the same in the base can still name a program, and the program, or a file
+that it reads, can be of the change. So where another commit than the base is checked
+out, a file of the repository that names a program is refused whatever the base has.
+
+What to do:
 
 - **A pull request that changes such a file** is not planned or applied from a checkout of
   itself, which is what the examples under [GitHub Actions](#github-actions) check out.
@@ -820,10 +834,13 @@ repository. The error names the file and the variable. What to do:
 - Or have a step of the job write the settings to a file that git does not track. Such a
   file is not of the repository, wherever it lies, and nothing is asked of it.
 
-A link of the repository that leads out of it and a file of a submodule are refused
-always, since no commit of the repository has what they say. A file that another
-repository has, as a `~/.aws/config` that is kept in git with other files of a home
-directory, is not looked at: no change of this repository alters it. With
+A link of the repository on the way to the file has to be the same link in the base. One
+that leads out of the repository, a file of a submodule, and a file of another
+repository that lies in the checkout are refused always, since no commit of the
+repository has what they say. A file that a repository around the checkout has, as a
+`~/.aws/config` that is kept in git with other files of a home directory, is not looked
+at: no change of this repository alters it. Nor is anything looked at where git is not
+installed, and the commands that need it fail by themselves. With
 [`-isolate`](#running-the-engine-apart) the rule is stricter, and covers the settings of
 other tools as well.
 

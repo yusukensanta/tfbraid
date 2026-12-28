@@ -201,6 +201,11 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	// Before the coordinator is opened and before an engine runs: both read
 	// the settings of AWS.
 	if err == nil {
+		// In a run for a pull request, what is checked out is the change, and
+		// HEAD says nothing about it: there the base is that of the pull request.
+		if ref := os.Getenv("GITHUB_BASE_REF"); rev == "HEAD" && ref != "" {
+			rev = "refs/remotes/origin/" + ref
+		}
 		if err := tx.CheckSettingsOfAWS(ctx, dir, rev); err != nil {
 			return err
 		}

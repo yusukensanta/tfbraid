@@ -394,7 +394,8 @@ func TestSettingsOfAWSOnlyAsTheBaseHasThem(t *testing.T) {
 	sub := gitRepo(t, "echo x > conf; git add -A; git commit -q -m base")
 	other := gitRepo(t, "echo x > conf; git add -A; git commit -q -m base")
 	repo := gitRepo(t, `
-mkdir -p root ci home/.aws; touch root/main.tf; printf 'region = r\n' > ci/conf; ln -s conf ci/link; printf 'region = r\n' > home/.aws/config
+mkdir -p root ci alt home/.aws root/rel/.aws; touch root/main.tf; printf 'region = r\n' > ci/conf; ln -s conf ci/link; printf 'region = r\n' > home/.aws/config
+printf 'region = other\n' > alt/conf; printf 'credential_process = sh ci/run.sh\n' > ci/program; echo true > ci/run.sh; printf 'region = r\n' > root/rel/.aws/config
 g submodule -q add `+sub+` mod
 printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q -b change`)
 	outside := filepath.Join(t.TempDir(), "conf")
@@ -424,6 +425,15 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 		"a link to what the job made":  {"AWS_CONFIG_FILE", repo + "/ci/link", "touch made; ln -sf ../made ci/link", true, true},
 		"of a submodule":               {"AWS_CONFIG_FILE", repo + "/mod/conf", same, true, true},
 		"a file in the place of a dir": {"AWS_CONFIG_FILE", repo + "/ci/conf/x", "rm ci/conf; mkdir ci/conf; echo x > ci/conf/x", true, true},
+		// Each file is as the base has it, and what is read is another one.
+		"a link in place of the file":  {"AWS_CONFIG_FILE", repo + "/ci/conf", "ln -sf ../alt/conf ci/conf", true, true},
+		"a link to another file":       {"AWS_CONFIG_FILE", repo + "/ci/link", "ln -sf ../alt/conf ci/link", true, true},
+		"a link in place of the dir":   {"AWS_CONFIG_FILE", repo + "/ci/conf", "git rm -q -r ci; ln -s alt ci", true, true},
+		"a link in place of the home":  {"HOME", repo + "/home", "git rm -q -r home/.aws; mkdir althome; cp -r root/rel/.aws althome; printf 'region = z\n' > althome/.aws/config; mkdir -p home; ln -s ../althome/.aws home/.aws", true, true},
+		"a home that is no whole path": {"HOME", "rel", "echo x >> root/rel/.aws/config", true, true},
+		"the same link":                {"AWS_CONFIG_FILE", repo + "/ci/link", same, false, false},
+		// The file is as the base has it, and the program that it names is not.
+		"a program of the change": {"AWS_CONFIG_FILE", repo + "/ci/program", "echo false > ci/run.sh", true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(tt.variable, "")
@@ -435,10 +445,10 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 			}
 			t.Setenv(tt.variable, tt.value)
 			err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main")
-			if (err != nil) != tt.refused || err != nil && (!strings.Contains(err.Error(), "the base does not have it") || strings.Contains(err.Error(), "isolat")) {
+			if (err != nil) != tt.refused || err != nil && (!strings.Contains(err.Error(), "the base does not have it") && !strings.Contains(err.Error(), "names a program") || strings.Contains(err.Error(), "isolat")) {
 				t.Errorf("%v", err)
 			}
-			if tt.refused && !strings.Contains(err.Error(), "to which the variable "+tt.variable+" leads") && !strings.Contains(err.Error(), "to which the home directory leads") {
+			if tt.refused && !strings.Contains(err.Error(), "to which the variable "+tt.variable+" leads") && !strings.Contains(err.Error(), "to which the home directory leads") && !strings.Contains(err.Error(), "names a program") {
 				t.Errorf("it does not say what leads there: %v", err)
 			}
 			if err := CheckSettings(ctx, filepath.Join(repo, "root"), "main"); (err != nil) != tt.isolated {
@@ -446,7 +456,7 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 			}
 			// What is checked out is the base: nothing is of a change. Left are
 			// what is not committed, and what no commit has the content of.
-			always := strings.Contains(tt.script, "exit 0") || name == "of a submodule" || strings.HasPrefix(name, "a link ")
+			always := strings.Contains(tt.script, "exit 0") || name == "of a submodule" || name == "a link that leads outside" || name == "a link to what the job made"
 			if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "HEAD"); (err != nil) != (tt.refused && always) {
 				t.Errorf("with the checkout as the base: %v", err)
 			}
@@ -456,5 +466,18 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 	t.Setenv("AWS_CONFIG_FILE", outside)
 	if err := CheckSettingsOfAWS(ctx, t.TempDir(), "main"); err != nil {
 		t.Error(err)
+	}
+}
+
+// A file that the backend names is read by the engine that reads the state,
+// with or without Isolate: it counts as the base has it.
+func TestFilesOfTheBackendAreOfTheBase(t *testing.T) {
+	f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
+	const backend = "terraform {\n  backend \"s3\" {\n    bucket = \"b\"\n    key = \"k\"\n    region = \"r\"\n    shared_config_files = [\"conf\"]\n  }\n}\n"
+	f.branch("adds", map[string]string{"new/main.tf": backend, "new/conf": "region = r\n"})
+	f.run(f.repo, "git", "checkout", "-q", "adds")
+	_, err := Plan(ctx, PlanOptions{Dir: filepath.Join(f.root, "new"), Base: "main", Head: "adds", Engine: f.bin})
+	if err == nil || !strings.Contains(err.Error(), "to which the backend leads") || strings.Contains(err.Error(), "isolat") {
+		t.Errorf("%v", err)
 	}
 }
