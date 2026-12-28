@@ -542,9 +542,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return p, err
 		}
 		if opt.Isolate != nil {
-			if err := startNothing(named, "the backend", true); err != nil {
-				return p, err
-			}
+			err = startNothing(named, "the backend", true)
+		} else {
+			err = programsOfTheBase(ctx, repo, rep.BaseSHA, named, "the backend")
+		}
+		if err != nil {
+			return p, err
 		}
 	}
 	if shared.Untested() {
@@ -637,11 +640,15 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	} else if err != nil {
 		return p, err
 	}
-	// Where the base has this root module, the comparison above has said so
-	// already, as a finding. One that the change adds was compared with
-	// itself. Without Isolate, too: the engine reads the state by these files.
-	if err := asTheBaseHas(ctx, repo, rep.BaseSHA, filesBy(named, "the backend"), opt.Isolate != nil); err != nil {
-		return p, err
+	if opt.Isolate != nil {
+		// Where the base has this root module, the comparison above has said so
+		// already, as a finding. One that the change adds was compared with
+		// itself. Without Isolate that stands: the files of a root module that
+		// is new are new, and the plan runs code of the change in any case.
+		// What such a file may not do there is name a program (programsOfTheBase).
+		if err := asTheBaseHas(ctx, repo, rep.BaseSHA, filesBy(named, "the backend"), true); err != nil {
+			return p, err
+		}
 	}
 	state, err := pullState(ctx, shared)
 	if err != nil {

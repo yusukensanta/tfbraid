@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/yusukensanta/tfbraid/internal/config"
@@ -62,7 +63,7 @@ func namedBy(variables []string, at config.Location, here, home string) []settin
 				// Not every reader takes ~ for the home directory: to the others it is
 				// the name of a directory.
 				if rest, ofHome := strings.CutPrefix(name, "~/"); ofHome {
-					names = append(names, filepath.Join(home, rest))
+					names = append(names, home+"/"+rest) // not made shorter either
 				}
 				// tfbraid runs elsewhere than the engine. Nothing is made shorter: a link can be on the way
 				names = append(names, filepath.Join(at.Repo, at.Dir)+"/"+name, here+"/"+name)
@@ -87,7 +88,8 @@ func atHome(home string, places []string, at config.Location, here string) []set
 	var names []string
 	for _, home := range homes {
 		for _, place := range places {
-			names = append(names, filepath.Join(home, filepath.FromSlash(place)))
+			// Nothing is made shorter: a link can be on the way.
+			names = append(names, home+"/"+place)
 		}
 	}
 	return filesBy(names, "the home directory")
@@ -124,22 +126,40 @@ func CheckSettingsOfAWS(ctx context.Context, dir, base string) error {
 	for i, f := range files {
 		names[i] = f.name
 	}
-	inRepo, err := discover.WorkTree{Repo: at.Repo}.Named(at.Dir, names)
+	return programsOfTheBase(ctx, at.Repo, base, names, "a variable of the environment or the home directory")
+}
+
+// programsOfTheBase refuses each of the files that the repository of the work
+// tree tracks, or that lies in one in it, and that names a program, where
+// another commit than base is checked out: the file can be as the base has
+// it, and the program, or what it reads, of the change. A file that git does
+// not track is of the job, and nothing is asked of it. Where the checkout is
+// the base, nothing is of a change.
+func programsOfTheBase(ctx context.Context, repo, base string, names []string, by string) error {
+	top, err := filepath.EvalSymlinks(repo)
 	if err != nil {
 		return err
 	}
-	if len(inRepo) == 0 {
+	var tracked []string
+	for _, name := range names {
+		if info, err := os.Stat(name); err != nil || info.IsDir() {
+			continue
+		}
+		if config.NotInRepositoryBelow(ctx, name, top) != nil {
+			tracked = append(tracked, name)
+		}
+	}
+	if len(tracked) == 0 {
 		return nil
 	}
-	// Where the checkout is the base, nothing is of a change.
-	is, err := config.ResolveCommit(ctx, at.Repo, base)
+	is, err := config.ResolveCommit(ctx, repo, base)
 	if err != nil {
 		return err
 	}
-	if head, err := config.ResolveCommit(ctx, at.Repo, "HEAD"); err == nil && head == is {
+	if head, err := config.ResolveCommit(ctx, repo, "HEAD"); err == nil && head == is {
 		return nil
 	}
-	return startNothing(inRepo, "a variable of the environment or the home directory", false)
+	return startNothing(tracked, by, false)
 }
 
 // namesProgram finds what makes such a file start a program: in the settings of
@@ -259,8 +279,8 @@ func asTheBaseHas(ctx context.Context, repo, base string, files []settingsFile, 
 			if err != nil {
 				return err
 			}
-			if !is {
-				continue // of the machine, and no commit moves it
+			if !is || !isolated && !config.Under(top, filepath.Dir(link)) {
+				continue // of the machine, or of a repository around the checkout: no change moves it
 			}
 			to, errLink := os.Readlink(link)
 			rel, errRel := filepath.Rel(top, link)
@@ -269,7 +289,9 @@ func asTheBaseHas(ctx context.Context, repo, base string, files []settingsFile, 
 			}
 			entry, errEntry := git(ctx, repo, "ls-tree", "-z", sha, "--", filepath.ToSlash(rel))
 			has, errBase := git(ctx, repo, "cat-file", "blob", sha+":"+filepath.ToSlash(rel))
-			same = errEntry == nil && errBase == nil && strings.HasPrefix(entry, "120000 blob ") && has == to
+			// git (the function) leaves out a last line break, which the text of a link can have.
+			size, errSize := git(ctx, repo, "cat-file", "-s", sha+":"+filepath.ToSlash(rel))
+			same = errEntry == nil && errBase == nil && errSize == nil && strings.HasPrefix(entry, "120000 blob ") && has == to && size == strconv.Itoa(len(to))
 		}
 		if same {
 			same = false
@@ -305,6 +327,9 @@ func startNothing(files []string, by string, isolated bool) error {
 		}
 		data, err := regular.ReadPath(file)
 		if err != nil {
+			if !isolated {
+				return errtext.Errorf("the file %s, which %s names, cannot be read: %w", errtext.Name(file), by, err)
+			}
 			return errtext.Errorf("-isolate: the file %s, which %s names, cannot be read: %w", errtext.Name(file), by, err)
 		}
 		if namesProgram.Match(data) && !isolated {

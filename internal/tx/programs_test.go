@@ -396,6 +396,8 @@ func TestSettingsOfAWSOnlyAsTheBaseHasThem(t *testing.T) {
 	repo := gitRepo(t, `
 mkdir -p root ci alt home/.aws root/rel/.aws; touch root/main.tf; printf 'region = r\n' > ci/conf; ln -s conf ci/link; printf 'region = r\n' > home/.aws/config
 printf 'region = other\n' > alt/conf; printf 'credential_process = sh ci/run.sh\n' > ci/program; echo true > ci/run.sh; printf 'region = r\n' > root/rel/.aws/config
+ln -s "$(printf 'conf\nx')" ci/nl; ln -s 'conf
+' ci/br
 g submodule -q add `+sub+` mod
 printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q -b change`)
 	outside := filepath.Join(t.TempDir(), "conf")
@@ -426,12 +428,15 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 		"of a submodule":               {"AWS_CONFIG_FILE", repo + "/mod/conf", same, true, true},
 		"a file in the place of a dir": {"AWS_CONFIG_FILE", repo + "/ci/conf/x", "rm ci/conf; mkdir ci/conf; echo x > ci/conf/x", true, true},
 		// Each file is as the base has it, and what is read is another one.
-		"a link in place of the file":  {"AWS_CONFIG_FILE", repo + "/ci/conf", "ln -sf ../alt/conf ci/conf", true, true},
-		"a link to another file":       {"AWS_CONFIG_FILE", repo + "/ci/link", "ln -sf ../alt/conf ci/link", true, true},
-		"a link in place of the dir":   {"AWS_CONFIG_FILE", repo + "/ci/conf", "git rm -q -r ci; ln -s alt ci", true, true},
-		"a link in place of the home":  {"HOME", repo + "/home", "git rm -q -r home/.aws; mkdir althome; cp -r root/rel/.aws althome; printf 'region = z\n' > althome/.aws/config; mkdir -p home; ln -s ../althome/.aws home/.aws", true, true},
-		"a home that is no whole path": {"HOME", "rel", "echo x >> root/rel/.aws/config", true, true},
-		"the same link":                {"AWS_CONFIG_FILE", repo + "/ci/link", same, false, false},
+		"a link in place of the file":   {"AWS_CONFIG_FILE", repo + "/ci/conf", "ln -sf ../alt/conf ci/conf", true, true},
+		"a link to another file":        {"AWS_CONFIG_FILE", repo + "/ci/link", "ln -sf ../alt/conf ci/link", true, true},
+		"a link in place of the dir":    {"AWS_CONFIG_FILE", repo + "/ci/conf", "git rm -q -r ci; ln -s alt ci", true, true},
+		"a link in place of the home":   {"HOME", repo + "/home", "git rm -q -r home/.aws; mkdir althome; cp -r root/rel/.aws althome; printf 'region = z\n' > althome/.aws/config; mkdir -p home; ln -s ../althome/.aws home/.aws", true, true},
+		"a home that is no whole path":  {"HOME", "rel", "echo x >> root/rel/.aws/config", true, true},
+		"the same link":                 {"AWS_CONFIG_FILE", repo + "/ci/link", same, false, false},
+		"a link without its line break": {"AWS_CONFIG_FILE", repo + "/ci/br", "ln -sfn conf ci/br", true, true},
+		"a home made longer":            {"HOME", repo + "/l/../home", "mkdir -p x/y x/home/.aws; echo z > x/home/.aws/config; ln -s x/y l", true, true},
+		"a program of the job":          {"AWS_CONFIG_FILE", repo + "/made", "printf 'credential_process = x\\n' > made", false, true},
 		// The file is as the base has it, and the program that it names is not.
 		"a program of the change": {"AWS_CONFIG_FILE", repo + "/ci/program", "echo false > ci/run.sh", true, true},
 	} {
@@ -462,6 +467,12 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 			}
 		})
 	}
+	// A file of the job asks nothing of the base, which a job need not have fetched.
+	gitScript(t, repo, "git checkout -q -f -B change main; printf 'credential_process = x\\n' > made")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(repo, "made"))
+	if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "refs/remotes/origin/none"); err != nil {
+		t.Error(err)
+	}
 	// Without a repository there is no change.
 	t.Setenv("AWS_CONFIG_FILE", outside)
 	if err := CheckSettingsOfAWS(ctx, t.TempDir(), "main"); err != nil {
@@ -469,15 +480,17 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 	}
 }
 
-// A file that the backend names is read by the engine that reads the state,
-// with or without Isolate: it counts as the base has it.
-func TestFilesOfTheBackendAreOfTheBase(t *testing.T) {
-	f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
+// Without Isolate, a file that the backend names and that a root module of the
+// change brings is planned with, as before. It may not name a program.
+func TestFilesOfANewBackendWithoutIsolate(t *testing.T) {
 	const backend = "terraform {\n  backend \"s3\" {\n    bucket = \"b\"\n    key = \"k\"\n    region = \"r\"\n    shared_config_files = [\"conf\"]\n  }\n}\n"
-	f.branch("adds", map[string]string{"new/main.tf": backend, "new/conf": "region = r\n"})
-	f.run(f.repo, "git", "checkout", "-q", "adds")
-	_, err := Plan(ctx, PlanOptions{Dir: filepath.Join(f.root, "new"), Base: "main", Head: "adds", Engine: f.bin})
-	if err == nil || !strings.Contains(err.Error(), "to which the backend leads") || strings.Contains(err.Error(), "isolat") {
-		t.Errorf("%v", err)
+	for content, refused := range map[string]bool{"region = r\n": false, "credential_process = x\n": true} {
+		f := newFixture(t, ".", "", base("a0", "b0", "d0", "e0"))
+		f.branch("adds", map[string]string{"new/main.tf": backend, "new/conf": content})
+		f.run(f.repo, "git", "checkout", "-q", "adds")
+		_, err := Plan(ctx, PlanOptions{Dir: filepath.Join(f.root, "new"), Base: "main", Head: "adds", Engine: f.bin})
+		if is := err != nil && strings.Contains(err.Error(), "names a program"); is != refused || err != nil && (strings.Contains(err.Error(), "isolat") || strings.Contains(err.Error(), "the base does not have it")) {
+			t.Errorf("%q: %v", content, err)
+		}
 	}
 }
