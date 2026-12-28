@@ -35,6 +35,11 @@ type reservedApply struct {
 	keeps  string   // what a partial apply says about its footprint
 	retry  []string // the command that goes on after a partial apply
 	digest string   // the digest that was given, for the log
+	// always: the state that the engine left is asked for what to commit also
+	// where the plan was to write nothing, and one that cannot be read is then
+	// reported. A rollback did so and an apply did not, before the two had one
+	// path, and nothing says why: each keeps what it did.
+	always bool
 	// begin makes the transaction APPLYING. A rollback takes over in the same
 	// step what the transaction that it undoes still holds.
 	begin func(*holder) error
@@ -75,14 +80,14 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 	}
 	// On whose word it goes on where an object may be in another place: on
 	// record before anything is applied.
-	for _, a := range p.bound.lost {
-		who := opt.lossAccepted(a, opt.Actor)
+	for _, address := range p.bound.lost {
+		who := opt.lossAccepted(address, opt.Actor)
 		if err := c.AppendEvent(ctx, tx.ID, who); err != nil {
 			held.giveUp()
 			status()
 			return nil, nil, fmt.Errorf("record who accepted that objects may stay in another place; nothing was applied: %w", err)
 		}
-		opt.logf("%s: going on although its object may be where its provider looked before, on the word of %s", a, who.IDValue)
+		opt.logf("%s: going on although its object may be where its provider looked before, on the word of %s", address, who.IDValue)
 	}
 	// What this attempt was approved for and runs with: in the log of the
 	// run, and in the journal, where it has to be before anything is applied.
@@ -149,7 +154,7 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 	ours = left.data
 	created.lostState = left.lost
 	commitErr := error(nil)
-	if len(written) > 0 {
+	if len(written) > 0 || a.always {
 		if readErr != nil {
 			commitErr = readErr
 		} else if open, written, commitErr = p.toCommit(created, ours, private, applyErr, opt.logf); commitErr == nil && len(written) > 0 {
