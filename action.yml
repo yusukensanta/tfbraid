@@ -282,16 +282,43 @@ runs:
   using: composite
   steps:
     # Before everything else, for every command: an input that the command does
-    # not take ends the run here.
+    # not take ends the run here, or gives a warning (action/inputs.txt). The
+    # step has every input that some command does not use, and so no token.
     - id: inputs
       shell: bash
       env:
         INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_COORDINATOR: ${{ inputs.coordinator }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_PR: ${{ inputs.pr }}
+        INPUT_DIGEST: ${{ inputs.digest }}
+        INPUT_AUTO_APPROVE: ${{ inputs.auto-approve }}
+        INPUT_WAIT: ${{ inputs.wait }}
+        INPUT_ACTOR: ${{ inputs.actor }}
+        INPUT_APPLY_BASE: ${{ inputs.apply-base }}
+        INPUT_SKIP_OUTPUTS: ${{ inputs.skip-outputs }}
+        INPUT_UNFINISHED: ${{ inputs.unfinished }}
+        INPUT_UNMERGED: ${{ inputs.unmerged }}
+        INPUT_ENGINE: ${{ inputs.engine }}
+        INPUT_INPUTS: ${{ inputs.inputs }}
         INPUT_ISOLATE: ${{ inputs.isolate }}
         INPUT_ISOLATE_ENV: ${{ inputs.isolate-env }}
         INPUT_ISOLATE_FILE: ${{ inputs.isolate-file }}
         INPUT_ISOLATE_CREDENTIALS: ${{ inputs.isolate-credentials }}
         INPUT_ACCEPT_LOSS: ${{ inputs.accept-loss }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_FAIL_ON_BLOCKED: ${{ inputs.fail-on-blocked }}
+        INPUT_COMMENT_AUTHOR: ${{ inputs.comment-author }}
+        INPUT_ABOUT: ${{ inputs.about }}
+        INPUT_REPORT_FILE: ${{ inputs.report-file }}
+        INPUT_COMMENT_FILE: ${{ inputs.comment-file }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_SELF_APPROVAL: ${{ inputs.self-approval }}
+        INPUT_MERGE_METHOD: ${{ inputs.merge-method }}
+        INPUT_PLAN_WORKFLOW: ${{ inputs.plan-workflow }}
+        INPUT_APPROVAL_COMMENT: ${{ inputs.approval-comment }}
       run: '"$GITHUB_ACTION_PATH/action/inputs.sh"'
     # What is trusted is the commit that the workflow pins. If it is the commit of
     # a release, action/install.sh downloads the binary and proves that it was

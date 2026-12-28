@@ -3,6 +3,7 @@ package logline
 import (
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -78,5 +79,24 @@ func TestTheLinesOfAnErrorArePassedOn(t *testing.T) {
 	Printf(&log, "tfbraid: ", "done")
 	if log.String() != "tfbraid plan: warning: 2 of x\ntfbraid: done\n" {
 		t.Errorf("%q", log.String())
+	}
+}
+
+// Two that log at once write one after the other, also to what cannot be
+// written to by two: every message arrives whole.
+func TestMessagesOfTwoAtOnceArriveWhole(t *testing.T) {
+	var log strings.Builder
+	var wg sync.WaitGroup
+	const writers, messages = 8, 500
+	for range writers {
+		wg.Go(func() {
+			for range messages {
+				Printf(&log, "tfbraid: ", "planning %s", "base")
+			}
+		})
+	}
+	wg.Wait()
+	if got := strings.Count(log.String(), "tfbraid: planning base\n"); got != writers*messages || len(log.String()) != got*len("tfbraid: planning base\n") {
+		t.Errorf("%d whole messages in %d bytes, want %d", got, len(log.String()), writers*messages)
 	}
 }
