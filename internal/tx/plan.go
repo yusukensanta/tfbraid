@@ -542,12 +542,9 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			return p, err
 		}
 		if opt.Isolate != nil {
-			err = startNothing(named, "the backend", true)
-		} else {
-			err = programsOfTheBase(ctx, repo, rep.BaseSHA, named, "the backend")
-		}
-		if err != nil {
-			return p, err
+			if err := startNothing(named, "the backend", true); err != nil {
+				return p, err
+			}
 		}
 	}
 	if shared.Untested() {
@@ -649,6 +646,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if err := asTheBaseHas(ctx, repo, rep.BaseSHA, filesBy(named, "the backend"), true); err != nil {
 			return p, err
 		}
+	} else if err := programsOfTheBase(ctx, repo, rep.BaseSHA, named, "the backend"); err != nil {
+		// After the comparison of the backends, which says as a finding that a
+		// change alters such a file. Left is a file as the base has it.
+		return p, err
 	}
 	state, err := pullState(ctx, shared)
 	if err != nil {
