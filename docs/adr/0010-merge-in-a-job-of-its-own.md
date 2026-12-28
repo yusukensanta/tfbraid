@@ -5,7 +5,9 @@ Status: accepted
 Built: `command: merge` of the action, the outputs `committed` and `merge-method`
 and the input `merge-method` of `command: comment`, tested with a stand-in for
 `gh`; the example in docs/usage.md; and the workflows of a trial
-([e2e/merge/](../../e2e/merge/README.md)), which ran on GitHub. Under "What the
+([e2e/merge/](../../e2e/merge/README.md)), which ran on GitHub and are removed
+since ([docs/validation](../validation/2026-12-assumptions.md#the-example-workflows-on-github)
+says at which commit they were last there). Under "What the
 trial showed" is what is known from it, and what is still open. `apply_on: merge`
 is not built. A number in brackets is a source at the end, which was read.
 "Reasoned" marks what follows from those and was not tried.
@@ -406,12 +408,11 @@ requests and approved, OpenTofu, no cloud, and the action at e005e7b:
 - The landing in an environment of its own, and with a coordinator that several
   runs share.
 
-The two workflows stay. The example in docs/usage.md is compared with them by a
-test, and a later change of `command: merge` can be tried again. They do nothing by
-themselves: they run for pull requests to `trial-base` and `trial-base-rules`, which
-exist only during a trial, and apply and merge only after an approval of the
-environment `approval-trial`. Whoever can make those branches can also run a workflow
-of their own with the same token.
+The two workflows are removed since: the trial had ended, and one of them had a job
+that may write contents. They did nothing by themselves: they ran for pull requests to
+`trial-base` and `trial-base-rules`, which exist only during a trial, and applied and
+merged only after an approval of the environment `approval-trial`. The example in
+docs/usage.md was compared with them by a test, which now checks the example itself.
 
 ## Consequences
 

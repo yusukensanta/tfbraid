@@ -1,0 +1,40 @@
+jobs:
+    land:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-base
+        permissions:
+            contents: read
+            id-token: write
+            pull-requests: read
+        runs-on: ubuntu-latest
+        steps:
+            - env:
+                GH_TOKEN: ${{ github.token }}
+              id: pr
+              run: |
+                number=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+                  --jq '[.[] | select(.merged_at != null)][0].number // empty')
+                if ! [[ $number =~ ^[0-9]+$ ]]; then
+                  echo "no merged pull request has this commit: nothing lands"
+                  exit 0
+                fi
+                echo "number=$number" >> "$GITHUB_OUTPUT"
+            - if: steps.pr.outputs.number != ''
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+                persist-credentials: false
+            - if: steps.pr.outputs.number != ''
+              run: terraform init
+            - if: steps.pr.outputs.number != ''
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                command: land
+                pr: ${{ github.repository }}#${{ steps.pr.outputs.number }}
+name: tfbraid land
+"on":
+    push:
+        branches:
+            - main
+permissions: {}

@@ -5,7 +5,9 @@ Status: accepted
 Built: `command: approval` of the action, and the digest and the link to the run
 in the first paragraph of `command: comment`, both tested with a stand-in for
 `gh`; the workflows of the trial in this repository
-([e2e/approval/](../../e2e/approval/README.md)), which ran on GitHub; and the
+([e2e/approval/](../../e2e/approval/README.md)), which ran on GitHub and are
+removed since ([docs/validation](../validation/2026-12-assumptions.md#the-example-workflows-on-github)
+says at which commit they were last there); and the
 example in docs/usage.md. Under "What the trial showed" is what is known from
 it. A number in brackets is a source at the end, which was
 read. "Reasoned" marks what follows from those and was not tried. "Tried" was
@@ -269,7 +271,8 @@ Without a cloud account, in three layers:
    In real use that file would be trusted input from an untrusted job, and
    nobody may copy this part.
 3. **The example,** compared by a test with the workflow of the trial, so that
-   docs/usage.md shows what ran.
+   docs/usage.md shows what ran. Since the workflows of the trial are removed,
+   the test checks the example itself.
 
 The trial is safe in a public repository, since there is nothing to take: no
 secret, no `id-token`, a token that reads what is public, in an environment of

@@ -2,23 +2,27 @@
 
 [ADR 0010](../../docs/adr/0010-merge-in-a-job-of-its-own.md) has the design: after
 an approval, one run applies a change, merges its pull request, and lands it. This
-directory and two workflows try that on GitHub itself:
+directory and two workflows tried that on GitHub itself.
 
-| File | What it is |
+| File | What it was |
 |---|---|
 | `main.tf` | the root module: a value and an output, and no resource of any cloud |
-| `.github/workflows/trial-merge-plan.yml` | plans a pull request to a branch of the trial that changes this directory |
-| `.github/workflows/trial-merge.yml` | posts the plan, waits for the reviewer, applies, merges, lands, and records what GitHub said |
+| `.github/workflows/trial-merge-plan.yml` | planned a pull request to a branch of the trial that changed this directory |
+| `.github/workflows/trial-merge.yml` | posted the plan, waited for the reviewer, applied, merged, landed, and recorded what GitHub said |
 
-**Nothing is merged into `main`.** The base of every pull request is `trial-base`
-or `trial-base-rules`, and the second workflow takes no other. The state is empty
-in every run and is thrown away; the coordinator and the state are files that one
-job hands to the next. There is no secret and no cloud role. **Do not copy that
-part into a real workflow.** The comment at the top of `trial-merge.yml` says what
-else differs from the examples of [docs/usage.md](../../docs/usage.md#merge-and-land-in-the-same-run).
+**Nothing was merged into `main`.** The base of every pull request was `trial-base`
+or `trial-base-rules`, and the second workflow took no other. The state was empty
+in every run and was thrown away; the coordinator and the state were files that one
+job handed to the next. There was no secret and no cloud role. **Do not copy that
+part into a real workflow.** The comment at the top of `trial-merge.yml` said what
+else differed from the examples of [docs/usage.md](../../docs/usage.md#merge-and-land-in-the-same-run).
 
-It ran on 27 December 2026: see [how it ended](#how-it-ended). The workflows stay,
-for a later trial.
+It ran on 27 December 2026: see [how it ended](#how-it-ended).
+
+**The trial ended, and its two workflows are removed** (issue 230). They were last in the repository at commit
+`f583977ebbfd397c519005ff6bbf7ce0c949ad8e`:
+`git show f583977ebbfd397c519005ff6bbf7ce0c949ad8e:<path>` prints one. What follows is the record of the trial, written
+while they were there.
 
 ## What only the owner can do
 

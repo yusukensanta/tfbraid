@@ -5,7 +5,9 @@ Status: accepted
 Built: the approval by a comment in `command: approval`, and the line to copy in
 `command: comment`, both tested with a stand-in for `gh`; the example in
 docs/usage.md; and the workflow of a trial
-([e2e/approval-comment/](../../e2e/approval-comment/README.md)), which ran on GitHub.
+([e2e/approval-comment/](../../e2e/approval-comment/README.md)), which ran on GitHub and is
+removed since ([docs/validation](../validation/2026-12-assumptions.md#the-example-workflows-on-github)
+says at which commit it was last there).
 Under "What the trial showed" is what is known from it, and what is not.
 
 This is the second way that [ADR 0009](0009-approval-on-github.md) names under
@@ -336,10 +338,14 @@ and ignored is not known, and a check that passes there would promise too much.
    the tests of the way of 0009, unchanged.
 2. **The example** in docs/usage.md: what each job may, that the check is the first
    step, that the checkout takes its output, that no script has the text of an event
-   in it, and that the workflow of the trial is the same but for what it says.
+   in it. While the workflow of the trial was there, also that it was the same but for
+   what it says.
 3. **A trial in this repository,** as for 0009.
 
 ### The trial
+
+This is the plan of the trial, as it was written before it ran. Its workflow and its list
+of approvers are removed since.
 
 `trial-approval-comment.yml` on `issue_comment` uses the plan and the file of the
 coordinator of the trial that is there, with no secret and no `id-token`. A job `record`

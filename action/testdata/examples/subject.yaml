@@ -1,0 +1,15 @@
+jobs:
+    subject:
+        environment: tfbraid-apply
+        permissions:
+            id-token: write
+        runs-on: ubuntu-latest
+        steps:
+            - run: |
+                curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+                  "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=nobody.invalid" |
+                  jq '.value | split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | @base64d | fromjson | {sub, aud, iss}'
+              shell: bash
+name: subject of the token
+"on": workflow_dispatch
+permissions: {}

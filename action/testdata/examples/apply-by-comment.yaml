@@ -1,0 +1,96 @@
+jobs:
+    applied:
+        if: ${{ !cancelled() && needs.apply.outputs.reported == 'true' }}
+        needs:
+            - approval
+            - apply
+        permissions:
+            pull-requests: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+              with:
+                name: tfbraid-apply
+                path: ${{ runner.temp }}/tfbraid-apply
+            - uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                about: apply
+                command: comment
+                comment-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-comment.md
+                github-token: ${{ github.token }}
+                head: ${{ needs.approval.outputs.commit }}
+                pr: ${{ github.repository }}#${{ github.event.issue.number }}
+                report-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-report.json
+    apply:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-apply
+        if: needs.approval.outputs.commit != ''
+        needs: approval
+        outputs:
+            reported: ${{ steps.apply.outputs.report != '' }}
+        permissions:
+            actions: read
+            contents: read
+            id-token: write
+            pull-requests: read
+        runs-on: ubuntu-latest
+        steps:
+            - id: approval
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                actor: human:${{ needs.approval.outputs.approver }}
+                base: main
+                command: approval
+                digest: ${{ needs.approval.outputs.digest }}
+                github-token: ${{ github.token }}
+                head: ${{ needs.approval.outputs.commit }}
+                plan-workflow: tfbraid-plan.yml
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+                ref: ${{ steps.approval.outputs.commit }}
+            - run: terraform init
+            - id: apply
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                actor: human:${{ steps.approval.outputs.approver }}
+                base: origin/main
+                command: apply
+                digest: ${{ steps.approval.outputs.digest }}
+                head: ${{ steps.approval.outputs.commit }}
+                pr: ${{ github.repository }}#${{ github.event.issue.number }}
+                wait: 15m
+            - if: ${{ !cancelled() && steps.apply.outputs.report != '' }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                name: tfbraid-apply
+                path: |
+                    ${{ steps.apply.outputs.report }}
+                    ${{ steps.apply.outputs.comment-file }}
+                retention-days: 30
+    approval:
+        if: github.event.issue.pull_request && startsWith(github.event.comment.body, 'tfbraid apply ') && contains(github.event.comment.body, ' sha256:')
+        outputs:
+            approver: ${{ steps.approval.outputs.approver }}
+            commit: ${{ steps.approval.outputs.commit }}
+            digest: ${{ steps.approval.outputs.digest }}
+        permissions:
+            actions: read
+            contents: read
+            pull-requests: read
+        runs-on: ubuntu-latest
+        steps:
+            - id: approval
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                base: main
+                command: approval
+                github-token: ${{ github.token }}
+                plan-workflow: tfbraid-plan.yml
+name: tfbraid apply by comment
+"on":
+    issue_comment:
+        types:
+            - created
+permissions: {}

@@ -1684,7 +1684,7 @@ between. The change planned to the same digest, and was applied.
 | Open | Why |
 |---|---|
 | Reconcile as a workflow, on a schedule and with `apply-base`; land by hand | no trial of them was made. Their commands ran, but not these files |
-| the environment of the landing | `trial-land` runs on another branch than `main`, which such an environment refuses |
+| the environment of the landing | `trial-land` ran on another branch than `main`, which such an environment refuses |
 | approve with a comment: somebody who is not on the list, a fork, an app, a comment that is edited before the check, the line to copy, and the rule of its environment | a second account, or a comment by a tool as the owner; the rest was not done or could not be read |
 | one job with a token; the examples for `isolate`, `isolate-credentials`, and `accept-loss` | no trial was made |
 | any of the examples with a cloud role | every trial of an example was without one. `trial-aws` took roles, in a workflow that is no example |
@@ -1692,6 +1692,42 @@ between. The change planned to the same digest, and was applied.
 | "Prevent self-review"; an approval by a second person; `pull_requests` for a fork | they need a second account |
 | that a file on `pull_request` can raise its permissions, that a step fails without a permission it needs, the subject without IDs and on `workflow_run` | documentation only |
 | a private repository, where the action cannot fetch without the token of the checkout, and where the plan of GitHub decides which rules an environment has | this repository is public |
+
+**The workflows of these trials are removed.** 28 December 2026, issue 230. The trials
+ended, and the files went on running: `trial-approval-comment` started for every comment
+in the repository, and `trial-merge` had a job that may write contents. They were last
+in the repository at commit `f583977ebbfd397c519005ff6bbf7ce0c949ad8e`, and
+`git show f583977ebbfd397c519005ff6bbf7ce0c949ad8e:<path>` prints each as it was.
+
+| Removed | What it was |
+|---|---|
+| `.github/workflows/trial-approval-plan.yml` | the plan of a pull request that changes `e2e/approval` |
+| `.github/workflows/trial-approval.yml` | the comment, the approval of an environment, and the apply |
+| `.github/workflows/trial-approval-comment.yml` | the apply after a comment that approves |
+| `.github/workflows/trial-merge-plan.yml` | the plan of a pull request to a branch of the trial |
+| `.github/workflows/trial-merge.yml` | the same as `trial-approval`, with the merge and the landing after it |
+| `.github/workflows/trial-land.yml` | the landing on a push to the branch `trial-land` |
+| `.github/workflows/trial-apply.yml` | the apply by hand |
+| `.tfbraid/approvers.json` | the list of approvers that `trial-approval-comment` asked for: the owner of the repository |
+
+The list went with them because nothing else read it. `command: approval` reads the list
+of the repository that it runs in, through the API, and the tests of it make their own.
+
+With the files went the tests that were of them alone: of their permissions and
+triggers, of the jobs `record`, of the branches that `trial-merge` took, and that the list
+was one that the command takes. A test also compared each workflow with its example in
+docs/usage.md, and the checks of what a job may and of what is applied were made on the
+workflow. Those checks are now made on the examples themselves, as the page has them:
+`action/workflow_test.go`, `action/comment_workflow_test.go`, `action/hand_test.go`, and
+`TestMergeIsAJobOfItsOwn`. In place of the comparison with a workflow that ran, each
+example is compared with a copy of it in `action/testdata/examples`, so that no step, input,
+or condition of an example changes without a change of the tests. So nothing in the repository runs an example any more, and the
+runs above are what shows that they work, for the versions that they ran with.
+
+What stays: `trial-aws`, which only a person starts and approves; and the directories `e2e/approval`, `e2e/approval-comment`, `e2e/land`, and
+`e2e/merge`, with the record of each trial and the root module that it planned. The
+environments and the branches of the trials on GitHub are not in the repository, and the
+maintainer removes them.
 
 ## One-off checks
 

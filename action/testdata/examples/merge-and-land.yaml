@@ -1,0 +1,45 @@
+jobs:
+    land:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-base
+        if: needs.merge.outputs.merged == 'true'
+        needs:
+            - comment
+            - merge
+        permissions:
+            contents: read
+            id-token: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+                ref: main
+            - run: terraform init
+            - uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                command: land
+                pr: ${{ github.repository }}#${{ needs.comment.outputs.number }}
+    merge:
+        if: needs.applied.outputs.committed == 'true' && needs.comment.outputs.merge-method != ''
+        needs:
+            - comment
+            - applied
+        outputs:
+            merged: ${{ steps.merge.outputs.merged }}
+        permissions:
+            contents: write
+            pull-requests: write
+        runs-on: ubuntu-latest
+        steps:
+            - id: merge
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                base: main
+                command: merge
+                github-token: ${{ github.token }}
+                head: ${{ needs.comment.outputs.commit }}
+                merge-method: ${{ needs.comment.outputs.merge-method }}
+                pr: ${{ github.repository }}#${{ needs.comment.outputs.number }}
+        timeout-minutes: 15
