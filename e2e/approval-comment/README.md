@@ -4,6 +4,11 @@
 somebody on a list approves exactly the commit and the plan that it names. This trial
 ran on 27 December 2026 ([how it ended](#how-it-ended)).
 
+**The trial ended, and its workflows and its list of approvers are removed** (issue 230). They were last in the repository at commit
+`e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f`:
+`git show e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f:<path>` prints one. What follows is the record of the trial, written
+while they were there.
+
 | File | What it is |
 |---|---|
 | `.github/workflows/trial-approval-comment.yml` | answers the comment: checks, applies, and records what GitHub said |
@@ -74,8 +79,7 @@ Pull request 190. A, B, D, E, and G ended as the table says, but for one thing i
 What follows from it, and what was not shown, is in the
 [ADR](../../docs/adr/0011-approval-by-comment.md#what-the-trial-showed).
 
-The workflow stays for a later trial, on the commit that it pins: 2796fa4 has the check that
-was tried. It does not follow later changes of `action/`, so move the pin before another trial.
+The workflow pinned the commit 2796fa4 for the approval, which has the check that was tried.
 
 ## Reading a run
 

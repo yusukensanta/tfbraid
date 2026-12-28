@@ -694,7 +694,7 @@ func TestActionRunsTheMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	var file struct {
-		Runs struct{ Steps []trialStep }
+		Runs struct{ Steps []workflowStep }
 	}
 	if err := yaml.Unmarshal(data, &file); err != nil {
 		t.Fatal(err)
@@ -725,7 +725,7 @@ func TestActionRunsTheMerge(t *testing.T) {
 }
 
 // mergeExample is what docs/usage.md adds to the example of an apply.
-func mergeExample(t *testing.T) (w trialWorkflow, section string) {
+func mergeExample(t *testing.T) (w exampleWorkflow, section string) {
 	t.Helper()
 	page, err := os.ReadFile(filepath.Join("..", "docs", "usage.md"))
 	if err != nil {
@@ -742,8 +742,7 @@ func mergeExample(t *testing.T) (w trialWorkflow, section string) {
 }
 
 // The job with the strongest token has one step, and gets everything from the
-// jobs before it that ran no code of the pull request. Checked for the example
-// and for the workflow of the trial.
+// jobs before it that ran no code of the pull request.
 func TestMergeIsAJobOfItsOwn(t *testing.T) {
 	const committed, method = "${{ steps.applied.outputs.committed }}", "${{ steps.comment.outputs.merge-method }}"
 	example, section := mergeExample(t)
@@ -752,15 +751,10 @@ func TestMergeIsAJobOfItsOwn(t *testing.T) {
 			t.Errorf("docs/usage.md does not say to add %s", line)
 		}
 	}
-	trial, _ := readTrial(t, "trial-merge.yml")
-	if trial.Jobs["comment"].Outputs["merge-method"] != method || trial.Jobs["applied"].Outputs["committed"] != committed {
-		t.Errorf("the outputs of the trial: %v, %v", trial.Jobs["comment"].Outputs, trial.Jobs["applied"].Outputs)
-	}
 	for name, c := range map[string]struct {
-		w    trialWorkflow
+		w    exampleWorkflow
 		base string
-		more int // inputs of the trial alone
-	}{"docs/usage.md": {example, "main", 0}, "trial-merge.yml": {trial, "${{ needs.comment.outputs.base }}", 1}} {
+	}{"docs/usage.md": {example, "main"}} {
 		merge, land := c.w.Jobs["merge"], c.w.Jobs["land"]
 		if !maps.Equal(merge.Permissions, map[string]string{"contents": "write", "pull-requests": "write"}) || merge.Environment != nil {
 			t.Errorf("%s: the job merge may %v, in the environment %v", name, merge.Permissions, merge.Environment)
@@ -783,7 +777,7 @@ func TestMergeIsAJobOfItsOwn(t *testing.T) {
 				t.Errorf("%s: %s is %q", name, k, step.With[k])
 			}
 		}
-		if len(step.With) != 6+c.more || !strings.HasPrefix(step.Uses, "yusukensanta/tfbraid@") || step.ContinueOnError != nil {
+		if len(step.With) != 6 || !strings.HasPrefix(step.Uses, "yusukensanta/tfbraid@") || step.ContinueOnError != nil {
 			t.Errorf("%s: the step %+v", name, step)
 		}
 		if land.If != "needs.merge.outputs.merged == 'true'" || merge.Outputs["merged"] != "${{ steps.merge.outputs.merged }}" || land.Permissions["contents"] != "read" {
@@ -804,75 +798,6 @@ func TestMergeIsAJobOfItsOwn(t *testing.T) {
 	}
 	if example.Jobs["land"].Environment != "tfbraid-base" {
 		t.Errorf("the environment of the landing: %v", example.Jobs["land"].Environment)
-	}
-}
-
-// The trial has nothing to lose, and cannot reach the default branch.
-func TestTrialMergesIntoItsOwnBranchesOnly(t *testing.T) {
-	plan, planText := readTrial(t, "trial-merge-plan.yml")
-	run, runText := readTrial(t, "trial-merge.yml")
-	if len(plan.On) != 1 || !slices.Equal(plan.On["pull_request"]["branches"], []string{"trial-base", "trial-base-rules"}) || !slices.Equal(plan.On["pull_request"]["paths"], []string{"e2e/merge/**"}) {
-		t.Errorf("the plan runs on %v", plan.On)
-	}
-	if len(run.On) != 1 || !slices.Equal(run.On["workflow_run"]["workflows"], []string{plan.Name}) {
-		t.Errorf("the run waits for %v", run.On)
-	}
-	may := map[string]map[string]string{
-		"plan": {"contents": "read"}, "comment": {"actions": "read", "pull-requests": "write"}, "apply": {"actions": "read", "contents": "read", "pull-requests": "read"},
-		"applied": {"pull-requests": "write"}, "merge": {"contents": "write", "pull-requests": "write"}, "land": {"contents": "read"}, "record": {"pull-requests": "read"},
-	}
-	pinned, own := regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+@[0-9a-f]{40}$`), map[string]bool{}
-	seen := 0
-	for _, w := range []trialWorkflow{plan, run} {
-		if w.Permissions == nil || len(w.Permissions) != 0 {
-			t.Errorf("%s: the permissions of the workflow are %v", w.Name, w.Permissions)
-		}
-		for name, job := range w.Jobs {
-			seen++
-			if !maps.Equal(job.Permissions, may[name]) || (job.Environment != nil) != (name == "apply") {
-				t.Errorf("the job %s may %v, in the environment %v", name, job.Permissions, job.Environment)
-			}
-			for _, s := range job.Steps {
-				if strings.Contains(s.Run, "${{") || s.Uses != "" && !pinned.MatchString(s.Uses) || s.ContinueOnError != nil {
-					t.Errorf("%s: %+v", name, s)
-				}
-				if strings.HasPrefix(s.Uses, "yusukensanta/tfbraid@") {
-					own[s.Uses] = true
-				}
-			}
-		}
-	}
-	if seen != len(may) || len(own) != 1 {
-		t.Errorf("%d jobs, and the versions %v of tfbraid", seen, own)
-	}
-	for _, word := range []string{"secrets.", "id-token: ", "pull_request_target", "aws-actions/", "base: main", "ref: main", "origin/main"} {
-		if strings.Contains(planText+runText, word) {
-			t.Errorf("the trial has %q", word)
-		}
-	}
-	if apply := run.Jobs["apply"]; apply.Steps[0].With["command"] != "approval" || apply.Environment != "approval-trial" || apply.If != "needs.comment.outputs.approvable == 'true'" {
-		t.Errorf("the job apply: %+v", apply)
-	}
-
-	_, pr := run.step(t, "comment", "pr")
-	answer := func(base, ref, draft string) string {
-		return `{"head": {"sha": "` + approvedCommit + `", "ref": "` + ref + `"}, "base": {"ref": "` + base + `"}, "draft": ` + draft + `}`
-	}
-	for name, c := range map[string]struct{ answer, output string }{
-		"a merge":        {answer("trial-base", "x", "false"), "number=7\nbase=trial-base\nmethod=merge\n"},
-		"a squash":       {answer("trial-base", "x-squash", "false"), "number=7\nbase=trial-base\nmethod=squash\n"},
-		"a rebase":       {answer("trial-base-rules", "x-rebase", "false"), "number=7\nbase=trial-base-rules\nmethod=rebase\n"},
-		"main":           {answer("main", "x", "false"), ""},
-		"another branch": {answer("trial-base-2", "x", "false"), ""},
-		"a draft":        {answer("trial-base", "x", "true"), ""},
-		"a name to run":  {answer("trial-base", "$(id)*;x", "false"), "number=7\nbase=trial-base\nmethod=merge\n"},
-	} {
-		if a, out, code := runStep(t, pr.Run, c.answer, map[string]string{"NUMBER": "7", "HEAD": approvedCommit}); code != 0 || a.read("output") != c.output {
-			t.Errorf("%s: exit %d, outputs %q\n%s", name, code, a.read("output"), out)
-		}
-	}
-	if a, out, _ := runStep(t, pr.Run, answer("trial-base", "x", "false"), map[string]string{"NUMBER": "7", "HEAD": strings.Repeat("e", 40)}); a.read("output") != "" {
-		t.Errorf("another commit: %q\n%s", a.read("output"), out)
 	}
 }
 

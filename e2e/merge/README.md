@@ -17,8 +17,12 @@ job hands to the next. There is no secret and no cloud role. **Do not copy that
 part into a real workflow.** The comment at the top of `trial-merge.yml` says what
 else differs from the examples of [docs/usage.md](../../docs/usage.md#merge-and-land-in-the-same-run).
 
-It ran on 27 December 2026: see [how it ended](#how-it-ended). The workflows stay,
-for a later trial.
+It ran on 27 December 2026: see [how it ended](#how-it-ended).
+
+**The trial ended, and its two workflows are removed** (issue 230). They were last in the repository at commit
+`e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f`:
+`git show e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f:<path>` prints one. What follows is the record of the trial, written
+while they were there.
 
 ## What only the owner can do
 

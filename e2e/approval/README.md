@@ -3,7 +3,12 @@
 [ADR 0009](../../docs/adr/0009-approval-on-github.md) has the design: a
 reviewer approves a waiting run on GitHub, and that approval applies exactly the
 commit and the plan that the run names. This directory and two workflows try
-it on GitHub itself:
+it on GitHub itself.
+
+**The trial ended, and its two workflows are removed** (issue 230). They were last in the repository at commit
+`e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f`:
+`git show e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f:<path>` prints one. What follows is the record of the trial, written
+while they were there.
 
 | File | What it is |
 |---|---|
@@ -63,7 +68,7 @@ were 180 and 181, and are closed.
 What follows from them is in the
 [ADR](../../docs/adr/0009-approval-on-github.md#what-the-trial-showed). They ran
 with the action of v0.4.0, where the refusal of D has a more general message
-than it has since. The workflows and the environment stay, for a later trial.
+than it has since.
 
 ## Reading a run
 

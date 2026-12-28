@@ -119,22 +119,17 @@ only a person starts and approves; [e2e/trial/](e2e/trial/README.md) says how
 the account is set up. It sets `E2E_FULL`, as the job `e2e` of `verify.yml`
 does.
 
-An approval on GitHub is tried by the workflows `trial-approval-plan` and
-`trial-approval`, which run for a pull request that changes `e2e/approval` and
-then wait for the reviewer; [e2e/approval/](e2e/approval/README.md) has the
-cases. They reach no cloud. An approval by a comment has a trial of its own,
-`trial-approval-comment`, in
-[e2e/approval-comment/](e2e/approval-comment/README.md).
+The examples of docs/usage.md for GitHub were tried in this repository, without
+a cloud, by workflows that are removed since: an approval on GitHub
+([e2e/approval/](e2e/approval/README.md)), an approval by a comment
+([e2e/approval-comment/](e2e/approval-comment/README.md)), a merge after the
+apply ([e2e/merge/](e2e/merge/README.md)), and a landing on a push and an apply
+by hand ([e2e/land/](e2e/land/README.md)). Each page has the cases and how they
+ended. The tests of `action/` read the examples from docs/usage.md itself, so a
+change of an example needs its test changed with it.
 
-A merge after the apply is tried by `trial-merge-plan` and `trial-merge` in the
-same way, for pull requests to the branches of the trial and never to `main`;
-[e2e/merge/](e2e/merge/README.md) has the cases.
-
-A landing on the push of a merge and an apply that a person starts are tried by
-`trial-land`, for pushes to the branch of that name, and `trial-apply`;
-[e2e/land/](e2e/land/README.md) has both.
-
-[docs/validation/](docs/validation/) records what was checked and what was not.
+[docs/validation/](docs/validation/) records what was checked and what was not,
+and at which commit the workflows of those trials were last there.
 
 ## Continuous integration
 

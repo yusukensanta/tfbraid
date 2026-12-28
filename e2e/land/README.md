@@ -1,9 +1,13 @@
 # The trials of a landing on a push and of an apply by hand, on GitHub
 
 Two examples of [docs/usage.md](../../docs/usage.md#github-actions) that no other
-trial covers. They ran on 27 December 2026: see [how it ended](#how-it-ended). The
-workflows stay, for a later trial. Nothing of them reaches a cloud, holds a
-secret, or merges into `main`.
+trial covers. They ran on 27 December 2026: see [how it ended](#how-it-ended).
+Nothing of them reached a cloud, held a secret, or merged into `main`.
+
+**The trial ended, and their workflows are removed** (issue 230). They were last in the repository at commit
+`e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f`:
+`git show e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f:<path>` prints one. What follows is the record of the trial, written
+while they were there.
 
 | File | What it is |
 |---|---|
@@ -12,7 +16,7 @@ secret, or merges into `main`.
 | `.github/workflows/trial-apply.yml` | the example [Apply by hand](../../docs/usage.md#apply-by-hand), for a pull request that `trial-approval-plan` planned |
 
 The comment at the top of each workflow says what differs from the example and why,
-and a test compares the two.
+and a test compared the two while they were there.
 
 ## The landing
 
@@ -67,13 +71,8 @@ summary on the page of each run.
 [docs/validation](../../docs/validation/2026-12-assumptions.md#the-example-workflows-on-github)
 has what follows from the runs.
 
-## Moving the pin
-
-Both workflows pin tfbraid to v0.4.1. To try another release, put the commit of its tag
-and its version into every line `uses: yusukensanta/tfbraid@...` of the two files. For
-`trial-apply`, move `trial-approval-plan.yml` to the same release in the same commit: the
-digest of a plan is compared with one that the apply makes, and another version can make
-another. Leave both alone while a trial is going on.
+Both workflows pinned tfbraid to v0.4.1, as `trial-approval-plan.yml` did: the digest of a
+plan is compared with one that the apply makes, and another version can make another.
 
 ## What they do not try
 
