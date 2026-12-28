@@ -241,13 +241,32 @@ and in the action; and is a rule written once in the code. A question of design
 that either answer fits is not settled on the way: all of them go to the
 maintainer in one list, with the options and a recommendation.
 
+Before every release, of any size, a check for vulnerabilities, on what will be
+tagged. tfbraid runs with the credentials of a job and is given text that a pull
+request chooses, so it is looked at as an attacker would:
+
+- **What is known.** The job `vulnerabilities` (govulncheck) passes on the commit,
+  and so do CodeQL and the scan for secrets. The Go release that the archives are
+  built with, each module of `go.mod`, the base of the image, and each action
+  that a workflow pins have no advisory that applies; one that does is updated
+  first.
+- **What is new.** A reader who did not write the code goes through everything
+  since the last release and asks only this: what can a change, a state, an
+  answer of a store, or a variable of the environment make tfbraid run, read,
+  write, or print that the base branch and the maintainer did not choose.
+  Commands and their arguments, paths and links, credentials in logs and reports,
+  and what runs before it is verified.
+
+A vulnerability of a released version is not described in public before the
+version that fixes it is out ([SECURITY.md](SECURITY.md)).
+
 What a check finds is fixed before the tag, or has an issue and a line
 under "does not do yet" in the notes. A finding that touches the order
 reserve, verify, apply, reconcile is always fixed first. Then:
 
 3. All of `verify.yml` passes on that commit: start it on `main` after the
    last merge. The workflow `tag` refuses a commit without it.
-4. [docs/validation/](docs/validation/) says what these checks covered, what
+4. [docs/validation/](docs/validation/) says what these checks, the one for vulnerabilities included, covered, what
    they found, and what they did not look at.
 
 ### After a release
