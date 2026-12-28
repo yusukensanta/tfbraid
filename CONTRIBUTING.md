@@ -319,6 +319,13 @@ Download an archive and check it against `checksums.txt`, run it, install with
 `go install`, and look at the tags and platforms of the image. Then set the
 commit of the job `action-release` to the new tag and run `verify.yml`.
 
+## The README in Japanese
+
+[README.ja.md](README.ja.md) is a translation of [README.md](README.md), which
+is the one that counts. A change of one changes the other in the same pull
+request. A test in [release/readme_test.go](release/readme_test.go) fails where
+the two have other headings in number, other commands, or other links.
+
 ## Security
 
 See [SECURITY.md](SECURITY.md). Never put credentials, state files, or

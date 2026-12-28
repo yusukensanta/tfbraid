@@ -5,6 +5,8 @@
   </picture>
 </h1>
 
+English | [日本語](README.ja.md)
+
 **Many pull requests, one Terraform state, applied at the same time.**
 
 tfbraid plans and applies changes to one Terraform or OpenTofu state in
