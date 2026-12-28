@@ -3,11 +3,13 @@
 # not allow everyone to pass it on. See docs/usage.md.
 
 # The build runs on the machine's own architecture and compiles for the target.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+# The Go version is the one that go.mod names: see CONTRIBUTING.md.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS build
 ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
+RUN test "$(go env GOVERSION)" = "$(sed -n 's/^toolchain //p' go.mod)"
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
