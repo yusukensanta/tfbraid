@@ -1,0 +1,217 @@
+package tx
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/registry"
+	"github.com/yusukensanta/tfbraid/internal/report"
+	"github.com/yusukensanta/tfbraid/internal/state"
+)
+
+// reservedApply is what an apply and a rollback do alike once the footprint is
+// reserved (DESIGN.md 3.0, 13.7): the record of what is about to be written,
+// the journal with the approval, the engine, the commit, and the outcome. A
+// rollback is an apply of another configuration, so the steps are written
+// once, here. What the two do differently in them is in the fields below
+// "what differs", and nowhere else.
+type reservedApply struct {
+	opt ApplyOptions
+	key []byte
+	p   *prepared
+	tmp string // the private workspace
+	m   *measured
+
+	// What differs.
+	what   string   // what a finding says was run: "apply" or "rollback"
+	noun   string   // whose record an error is about: "transaction" or "rollback"
+	holder string   // who held what somebody else wrote: "this transaction" or "the rollback"
+	doing  string   // what the log of the approval says is done: "applying", or "rolling back" with an ID
+	as     string   // what the log adds to the ID of the transaction: nothing, or what it rolls back
+	failed string   // what the log says when the engine fails
+	keeps  string   // what a partial apply says about its footprint
+	retry  []string // the command that goes on after a partial apply
+	digest string   // the digest that was given, for the log
+	// always: the state that the engine left is asked for what to commit also
+	// where the plan was to write nothing, and one that cannot be read is then
+	// reported. A rollback did so and an apply did not, before the two had one
+	// path, and nothing says why: each keeps what it did.
+	always bool
+	// begin makes the transaction APPLYING. A rollback takes over in the same
+	// step what the transaction that it undoes still holds.
+	begin func(*holder) error
+}
+
+// run applies the plan of tx, which reserved holds as granted, commits what
+// that wrote, and records how each write ended. rep gets the status of the
+// transaction, the result, and the findings. ours is the state that the
+// engine left, and written the addresses that were committed. With an error,
+// rep says how far it came.
+func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved registry.Registry, tx registry.Tx) (ours []byte, written []string, err error) {
+	opt, key, p, tmp, c := a.opt, a.key, a.p, a.tmp, a.opt.Coordinator
+	held, err := holderOf(opt, reserved, tx.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	stop := held.keepAlive()
+	defer stop()
+	status := func() { rep.Transaction.Status = string(held.status) }
+	status()
+
+	// What will be written goes to the log first, with digests of what is
+	// there now: after a crash nothing else has them.
+	records, private, before, err := opt.recordPlanned(ctx, key, tx.ID, held.epoch, p)
+	if err != nil {
+		held.giveUp()
+		status()
+		return nil, nil, fmt.Errorf("record what the %s writes: %w", a.noun, err)
+	}
+	// The journal of this attempt begins here, with what the attempt is about
+	// to write, and nothing is applied if it cannot: recover tells the
+	// attempts apart by these events.
+	log := opt.journal(tx.ID, held.epoch)
+	if err := log.begin(ctx); err != nil {
+		held.giveUp()
+		status()
+		return nil, nil, fmt.Errorf("begin the journal of the %s: %w", a.noun, err)
+	}
+	// On whose word it goes on where an object may be in another place: on
+	// record before anything is applied.
+	for _, address := range p.bound.lost {
+		who := opt.lossAccepted(address, opt.Actor)
+		if err := c.AppendEvent(ctx, tx.ID, who); err != nil {
+			held.giveUp()
+			status()
+			return nil, nil, fmt.Errorf("record who accepted that objects may stay in another place; nothing was applied: %w", err)
+		}
+		opt.logf("%s: going on although its object may be where its provider looked before, on the word of %s", address, who.IDValue)
+	}
+	// What this attempt was approved for and runs with: in the log of the
+	// run, and in the journal, where it has to be before anything is applied.
+	record := opt.approvalOf(key, held.epoch, rep.BaseSHA, rep.HeadSHA, tx.PlanDigest, p)
+	opt.logApproval(tx.ID, a.doing, record, a.digest, p)
+	if err := log.approved(ctx, record); err != nil {
+		held.giveUp()
+		status()
+		return nil, nil, fmt.Errorf("record what the %s was approved for: %w", a.noun, err)
+	}
+	if err := log.planned(ctx, p.found.Writes, p.plannedBefore(before)); err != nil {
+		held.giveUp()
+		status()
+		return nil, nil, fmt.Errorf("say in the journal what the %s is about to write: %w", a.noun, err)
+	}
+	crash("apply:reserved")
+	// From here on, cloud APIs are called. Whatever happens, the log and the
+	// state must follow reality, so nothing below stops for a cancelled ctx.
+	if err := a.begin(held); err != nil {
+		// The lease ran out while we waited. Nothing was done, and a
+		// transaction that was to be taken over keeps what it holds.
+		status()
+		return nil, nil, fmt.Errorf("the reservation was lost before the apply started: %w", err)
+	}
+	status()
+	crash("apply:applying")
+	var failed []string
+	seen, created := map[string]progress{}, creations{}
+	var applyErr error
+	if p.planFile != "" {
+		opt.logf("applying %d changes as transaction %s%s", len(p.found.Writes), tx.ID, a.as)
+		if n := len(p.found.Rebound); n > 0 {
+			opt.logf("%d resources can get another provider configuration: the state takes the name of it from the engine", n)
+		}
+		applied := a.m.during(&a.m.a.Applying)
+		applyErr = p.engineApply(ctx, opt.logf, func(e engine.ApplyEvent) {
+			if e.Type == "apply_errored" {
+				failed = append(failed, e.Address)
+			}
+			seen[e.Address] = seen[e.Address].with(e.Type)
+			created.note(e)
+			log.record(context.WithoutCancel(ctx), e)
+			crash("apply:" + e.Type + ":" + e.Action)
+		})
+		applied()
+	}
+	log.complete(context.WithoutCancel(ctx), applyErr)
+	if applyErr != nil {
+		// Here, and in no report: see failedApply.
+		opt.logf("%s: %v", a.failed, applyErr)
+	}
+	crash("apply:applied")
+	if opt.died != nil {
+		opt.died()
+	}
+	after := context.WithoutCancel(ctx)
+
+	// What the engine did is committed, except where its state does not say
+	// what a creation left: the engine was killed.
+	var open []string
+	written = p.found.Touched()
+	cut := errors.Is(applyErr, engine.ErrOutputCut)
+	left, readErr := p.leftState(applyErr)
+	ours = left.data
+	created.lostState = left.lost
+	commitErr := error(nil)
+	if len(written) > 0 || a.always {
+		if readErr != nil {
+			commitErr = readErr
+		} else if open, written, commitErr = p.toCommit(created, ours, private, applyErr, opt.logf); commitErr == nil && len(written) > 0 {
+			commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
+		}
+	}
+	crash("apply:pushed")
+	doubt := opt.recordOutcomes(after, key, tx.ID, held.epoch, p, records, ours, readErr, private, seen, applyErr == nil, cut, open, before)
+	crash("apply:recorded")
+	rep.Findings = afterApply(rep.Findings, p.unmade)
+
+	var foreign *state.ForeignWriteError
+	switch {
+	case errors.As(commitErr, &foreign):
+		// Someone wrote what we had reserved. Nothing was pushed; a person has
+		// to look at it.
+		err = held.advance(registry.Applied, registry.Quarantined)
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "FOREIGN_WRITE", Blocking: true, Addresses: foreign.Addresses,
+			Message:     "These resources changed in the shared state while " + a.holder + " held them. Its changes are applied but not in the state.",
+			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
+		})
+	case commitErr != nil:
+		// The transaction stays as it is and keeps its footprint. Our state is
+		// kept only where the user said that it may be (notCommitted).
+		if applyErr == nil {
+			held.advance(registry.Applied)
+		}
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, opt.notCommitted(after, key, tx.ID, p.snapshot, ours, written, open, commitErr))
+	case cut || left.unwritten || len(doubt)+len(open) > 0:
+		// The engine ended and did not say how something ended that it had
+		// begun, or a provider did not answer it, or its state does not have
+		// what it said that it created, or it could not write its state. A
+		// retry would plan that again, and create a second object if the
+		// first exists: the transaction is left to recover, as after the
+		// death of this process.
+		err = held.advance(registry.Applied, registry.Quarantined)
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, leftToRecover(a.what, tx.ID, slices.Concat(doubt, open), left.unwritten))
+	case applyErr != nil:
+		// What did happen is committed. The rest needs a retry.
+		err = held.advance(registry.Partial)
+		rep.Result = report.NeedsAttention
+		rep.Findings = append(rep.Findings, report.Finding{
+			Code: "PARTIAL_APPLY", Blocking: true, Addresses: failed,
+			Message:     failedApply(a.what, failed) + " What was changed is in the state. " + a.keeps,
+			NextActions: []report.Action{{Action: "retry", Command: a.retry}},
+		})
+	default:
+		err = held.advance(registry.Applied, registry.Committed)
+	}
+	status()
+	if err != nil {
+		rep.Result = report.NeedsAttention
+		return ours, written, fmt.Errorf("the transaction log could not be updated: %w", err)
+	}
+	return ours, written, nil
+}

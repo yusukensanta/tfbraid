@@ -16,7 +16,6 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
-	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
 	"github.com/yusukensanta/tfbraid/internal/registry"
@@ -437,143 +436,26 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		return rep, false, nil
 	}
 
-	held, err := holderOf(apply, reserved, tx.ID)
-	if err != nil {
-		return rep, false, err
-	}
-	stop := held.keepAlive()
-	defer stop()
-	status := func() { rep.Transaction.Status = string(held.status) }
-	status()
-
-	// What will be written goes to the log first, as for any apply: the
-	// rollback can be rolled back by it.
-	planned, private, before, err := apply.recordPlanned(ctx, key, tx.ID, held.epoch, p)
-	if err != nil {
-		held.giveUp()
-		status()
-		return rep, false, fmt.Errorf("record what the rollback writes: %w", err)
-	}
-	// The journal of this attempt begins here, as for any apply.
-	log := apply.journal(tx.ID, held.epoch)
-	if err := log.begin(ctx); err != nil {
-		held.giveUp()
-		status()
-		return rep, false, fmt.Errorf("begin the journal of the rollback: %w", err)
-	}
-	// As for any apply: what it was approved for, in the log and the journal.
+	// From here on it is the apply of any transaction, but that it takes over
+	// what the transaction that it undoes still holds.
 	apply.AutoApprove = opt.AutoApprove
-	record := apply.approvalOf(key, held.epoch, rep.BaseSHA, rep.HeadSHA, tx.PlanDigest, p)
-	apply.logApproval(tx.ID, "rolling back "+x.ID, record, opt.Digest, p)
-	if err := log.approved(ctx, record); err != nil {
-		held.giveUp()
-		status()
-		return rep, false, fmt.Errorf("record what the rollback was approved for: %w", err)
-	}
-	if err := log.planned(ctx, p.found.Writes, p.plannedBefore(before)); err != nil {
-		held.giveUp()
-		status()
-		return rep, false, fmt.Errorf("say in the journal what the rollback is about to write: %w", err)
-	}
-	// From here on, cloud APIs are called. Whatever happens, the log and the
-	// state must follow reality, so nothing below stops for a cancelled ctx.
-	took, err := opt.start(held, x.ID)
-	if err != nil {
-		// The lease ran out while we waited. Nothing was done, and the
-		// transaction keeps what it holds.
-		status()
-		return rep, false, fmt.Errorf("the reservation was lost before the apply started: %w", err)
-	}
-	summary.TookOver = took
-	status()
-	var failed []string
-	seen, created := map[string]progress{}, creations{}
-	var applyErr error
-	if p.planFile != "" {
-		logf("applying %d changes as transaction %s, the rollback of %s", len(p.found.Writes), tx.ID, x.ID)
-		applied := m.during(&m.a.Applying)
-		applyErr = p.engineApply(ctx, logf, func(e engine.ApplyEvent) {
-			if e.Type == "apply_errored" {
-				failed = append(failed, e.Address)
+	ours, written, err := reservedApply{
+		opt: apply, key: key, p: p, tmp: tmp, m: m, digest: opt.Digest,
+		what: "rollback", noun: "rollback", holder: "the rollback", doing: "rolling back " + x.ID, as: ", the rollback of " + x.ID,
+		failed: "the apply of the rollback failed",
+		keeps:  "The rollback keeps its footprint until it is run again or landed.",
+		retry:  []string{"tfbraid", "rollback", x.ID},
+		always: true,
+		begin: func(held *holder) error {
+			took, err := opt.start(held, x.ID)
+			if err == nil {
+				summary.TookOver = took
 			}
-			seen[e.Address] = seen[e.Address].with(e.Type)
-			created.note(e)
-			log.record(context.WithoutCancel(ctx), e)
-		})
-		applied()
-	}
-	after := context.WithoutCancel(ctx)
-	log.complete(after, applyErr)
-	if applyErr != nil {
-		logf("the apply of the rollback failed: %v", applyErr) // here, and in no report (failedApply)
-	}
-
-	// As for any apply: nothing is committed where the state of the engine
-	// does not say what a creation left.
-	var open []string
-	written, cut := p.found.Touched(), errors.Is(applyErr, engine.ErrOutputCut)
-	left, readErr := p.leftState(applyErr)
-	ours := left.data
-	created.lostState = left.lost
-	commitErr := readErr
-	if commitErr == nil {
-		open, written, commitErr = p.toCommit(created, ours, private, applyErr, logf)
-	}
-	if commitErr == nil && len(written) > 0 {
-		commitErr = commit(after, p.shared, tmp, p.snapshot, ours, written)
-	}
-	doubt := apply.recordOutcomes(after, key, tx.ID, held.epoch, p, planned, ours, readErr, private, seen, applyErr == nil, cut, open, before)
-
-	rep.Findings = afterApply(rep.Findings, p.unmade)
-	retry := []string{"tfbraid", "rollback", x.ID}
-	var foreign *state.ForeignWriteError
-	switch {
-	case errors.As(commitErr, &foreign):
-		// Someone wrote what we had reserved. Nothing was pushed; a person has
-		// to look at it.
-		err = held.advance(registry.Applied, registry.Quarantined)
-		rep.Result = report.NeedsAttention
-		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "FOREIGN_WRITE", Blocking: true, Addresses: foreign.Addresses,
-			Message:     "These resources changed in the shared state while the rollback held them. Its changes are applied but not in the state.",
-			NextActions: []report.Action{{Action: "recover", Command: []string{"tfbraid", "recover", tx.ID}}},
-		})
-	case commitErr != nil:
-		// The transaction stays as it is and keeps its footprint. Its state is
-		// kept only where the user said that it may be, as for any apply.
-		if applyErr == nil {
-			held.advance(registry.Applied)
-		}
-		rep.Result = report.NeedsAttention
-		rep.Findings = append(rep.Findings, apply.notCommitted(after, key, tx.ID, p.snapshot, ours, written, open, commitErr))
-	case cut || left.unwritten || len(doubt)+len(open) > 0:
-		// The engine did not say how something ended that it had begun, or a
-		// provider did not answer it, or its state does not have what it
-		// created, or it could not write its state: the rollback is left to
-		// recover, as an apply is.
-		err = held.advance(registry.Applied, registry.Quarantined)
-		rep.Result = report.NeedsAttention
-		rep.Findings = append(rep.Findings, leftToRecover("rollback", tx.ID, slices.Concat(doubt, open), left.unwritten))
-	case applyErr != nil:
-		// What did happen is committed. The rest needs another run.
-		err = held.advance(registry.Partial)
-		rep.Result = report.NeedsAttention
-		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "PARTIAL_APPLY", Blocking: true, Addresses: failed,
-			Message: failedApply("rollback", failed) + " What was changed is in the state. " +
-				"The rollback keeps its footprint until it is run again or landed.",
-			NextActions: []report.Action{{Action: "retry", Command: retry}},
-		})
-	default:
-		err = held.advance(registry.Applied, registry.Committed)
-	}
-	status()
-	if err != nil {
-		rep.Result = report.NeedsAttention
-		return rep, false, fmt.Errorf("the transaction log could not be updated: %w", err)
-	}
-	if rep.Result != report.OK {
-		return rep, false, nil
+			return err
+		},
+	}.run(ctx, &rep, reserved, tx)
+	if err != nil || rep.Result != report.OK {
+		return rep, false, err
 	}
 
 	// 5. Is everything as it was before the transaction?
