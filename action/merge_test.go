@@ -733,12 +733,21 @@ func mergeExample(t *testing.T) (w exampleWorkflow, section string) {
 	}
 	_, section, _ = strings.Cut(string(page), "\n### Merge and land in the same run\n")
 	section, _, _ = strings.Cut(section, "\n### ")
-	_, text, _ := strings.Cut(section, "\n```yaml\n")
-	text, _, found := strings.Cut(text, "\n```\n")
-	if err := yaml.Unmarshal([]byte(text), &w); err != nil || !found {
+	if err := yaml.Unmarshal([]byte(mergeText(t, section)), &w); err != nil {
 		t.Fatalf("the example: %v", err)
 	}
 	return w, section
+}
+
+// mergeText is the YAML of that section: the two jobs that it adds.
+func mergeText(t *testing.T, section string) string {
+	t.Helper()
+	_, text, _ := strings.Cut(section, "\n```yaml\n")
+	text, _, found := strings.Cut(text, "\n```\n")
+	if !found {
+		t.Fatal("docs/usage.md has no example of a merge")
+	}
+	return text + "\n"
 }
 
 // The job with the strongest token has one step, and gets everything from the

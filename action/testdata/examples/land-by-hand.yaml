@@ -1,0 +1,40 @@
+jobs:
+    land:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-base
+        permissions:
+            contents: read
+            id-token: write
+        runs-on: ubuntu-latest
+        steps:
+            - env:
+                NUMBER: ${{ inputs.pr }}
+              run: '[[ $NUMBER =~ ^[0-9]+$ ]] || { echo "not the number of a pull request"; exit 1; }'
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+            - run: terraform init
+            - uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                base: origin/main
+                command: land
+                pr: ${{ github.repository }}#${{ inputs.pr }}
+                unfinished: ${{ inputs.unfinished }}
+                unmerged: ${{ inputs.unmerged }}
+name: tfbraid land by hand
+"on":
+    workflow_dispatch:
+        inputs:
+            pr:
+                description: Number of the pull request
+                required: true
+            unfinished:
+                default: false
+                description: Its apply did not finish, and the rest is to stay undone
+                type: boolean
+            unmerged:
+                default: false
+                description: The base branch does not have it as it was applied, and I know why
+                type: boolean
+permissions: {}

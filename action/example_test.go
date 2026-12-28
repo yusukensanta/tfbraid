@@ -29,17 +29,8 @@ type exampleJob struct {
 // exampleOf returns the jobs of the workflow of that name on the page.
 func exampleOf(t *testing.T, name string) map[string]exampleJob {
 	t.Helper()
-	page, err := os.ReadFile(filepath.Join("..", "docs", "usage.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, rest, found := strings.Cut(string(page), "\n```yaml\nname: "+name+"\n")
-	text, _, closed := strings.Cut(rest, "\n```\n")
-	if !found || !closed {
-		t.Fatalf("docs/usage.md has no workflow %q", name)
-	}
 	var workflow struct{ Jobs map[string]exampleJob }
-	if err := yaml.Unmarshal([]byte(text), &workflow); err != nil {
+	if err := yaml.Unmarshal([]byte(exampleText(t, name)), &workflow); err != nil {
 		t.Fatal(err)
 	}
 	return workflow.Jobs

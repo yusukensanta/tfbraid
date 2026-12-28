@@ -1,0 +1,96 @@
+concurrency: tfbraid-apply-${{ inputs.pr }}
+jobs:
+    apply:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-apply
+        needs: check
+        permissions:
+            contents: read
+            id-token: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+                ref: ${{ inputs.commit }}
+            - run: terraform init
+            - id: apply
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                base: origin/main
+                command: apply
+                digest: ${{ inputs.digest }}
+                head: ${{ inputs.commit }}
+                pr: ${{ github.repository }}#${{ inputs.pr }}
+                wait: 15m
+            - if: ${{ !cancelled() }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                name: tfbraid-apply
+                path: |
+                    ${{ steps.apply.outputs.report }}
+                    ${{ steps.apply.outputs.comment-file }}
+                retention-days: 30
+    check:
+        permissions:
+            pull-requests: read
+        runs-on: ubuntu-latest
+        steps:
+            - env:
+                BASE: main
+                COMMIT: ${{ inputs.commit }}
+                DIGEST: ${{ inputs.digest }}
+                GH_TOKEN: ${{ github.token }}
+                NUMBER: ${{ inputs.pr }}
+              run: |
+                refuse() { echo "::error::$1"; exit 1; }
+                [[ $NUMBER =~ ^[1-9][0-9]*$ ]] || refuse "pr is not the number of a pull request"
+                [[ $COMMIT =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || refuse "commit is not the full ID of a commit"
+                [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || refuse "digest is not the digest of a plan"
+                now=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" \
+                  --jq '"\(.state) \(.head.repo.id) \(.head.sha) \(.base.ref)"') || refuse "the pull request cannot be read"
+                [ "$now" = "open $GITHUB_REPOSITORY_ID $COMMIT $BASE" ] ||
+                  refuse "the commit is not the last one of an open pull request of this repository for $BASE"
+                {
+                  echo "### To be applied, if you approve"
+                  echo
+                  echo "- Pull request: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$NUMBER, for \`$BASE\`"
+                  echo "- Commit: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$COMMIT"
+                  echo "- Plan digest: \`$DIGEST\`"
+                } >> "$GITHUB_STEP_SUMMARY"
+    comment:
+        if: ${{ !cancelled() && needs.apply.result != 'skipped' }}
+        needs: apply
+        permissions:
+            pull-requests: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+              with:
+                name: tfbraid-apply
+                path: ${{ runner.temp }}/tfbraid-apply
+            - uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                about: apply
+                command: comment
+                comment-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-comment.md
+                github-token: ${{ github.token }}
+                head: ${{ inputs.commit }}
+                pr: ${{ github.repository }}#${{ inputs.pr }}
+                report-file: ${{ runner.temp }}/tfbraid-apply/tfbraid-apply-report.json
+name: tfbraid apply
+"on":
+    workflow_dispatch:
+        inputs:
+            commit:
+                description: Commit that was planned and approved, all 40 digits
+                required: true
+            digest:
+                description: 'Plan digest that was approved, sha256: and 64 digits'
+                required: true
+            pr:
+                description: Number of the pull request
+                required: true
+permissions: {}
+run-name: apply pull request ${{ inputs.pr }} at ${{ inputs.commit }} with ${{ inputs.digest }}

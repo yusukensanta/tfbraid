@@ -5,6 +5,7 @@ package action
 import (
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -84,41 +85,34 @@ func TestCommentWorkflowAppliesWhatWasApproved(t *testing.T) {
 			t.Errorf("the output %s of the job approval is %q", out, first.Outputs[out])
 		}
 	}
+	if len(first.Outputs) != 3 {
+		t.Errorf("the outputs of the job approval: %v", first.Outputs)
+	}
+	checkSequence(t, "approval", first.Steps, "approval: "+tfbraidAction)
 	asks, again := first.Steps[0], apply.Steps[0]
-	if len(first.Steps) != 1 || asks.ID != "approval" || again.ID != "approval" || asks.With["command"] != "approval" || asks.If != "" || again.If != "" {
+	if len(first.Steps) != 1 || asks.ID != "approval" || again.ID != "approval" || asks.Uses != ownUses || again.Uses != ownUses || asks.If != "" || again.If != "" || len(asks.Env)+len(again.Env) != 0 {
 		t.Fatalf("the first steps: %+v, %+v", asks, again)
 	}
-	for k, v := range map[string]string{
-		"head": "${{ needs.approval.outputs.commit }}", "digest": "${{ needs.approval.outputs.digest }}", "actor": "human:${{ needs.approval.outputs.approver }}",
-	} {
-		if again.With[k] != v {
-			t.Errorf("the second check: %s is %q", k, again.With[k])
-		}
-		delete(again.With, k)
+	// Nothing more than these: one person alone never approves in the example.
+	want := map[string]string{"command": "approval", "base": "main", "plan-workflow": "tfbraid-plan.yml", "github-token": "${{ github.token }}"}
+	if !maps.Equal(asks.With, want) {
+		t.Errorf("the first check is asked with %v", asks.With)
 	}
-	if !maps.Equal(asks.With, again.With) || asks.Uses != again.Uses {
-		t.Errorf("the two checks differ:\n%v\n%v", asks, again)
+	// The second is the first again, about what the first found.
+	want["head"], want["digest"], want["actor"] = "${{ needs.approval.outputs.commit }}", "${{ needs.approval.outputs.digest }}", "human:${{ needs.approval.outputs.approver }}"
+	if !maps.Equal(again.With, want) {
+		t.Errorf("the second check is asked with %v", again.With)
 	}
-	if _, self := asks.With["self-approval"]; self {
-		t.Error("one person alone approves in the example")
-	}
-	for n, s := range apply.Steps {
-		if s.ContinueOnError != nil || s.If != "" && s.If != "${{ !cancelled() && steps.apply.outputs.report != '' }}" {
-			t.Errorf("step %d goes on after a failure: %+v", n, s)
-		}
-		if strings.HasPrefix(s.Uses, "actions/checkout@") && s.With["ref"] != "${{ steps.approval.outputs.commit }}" {
-			t.Errorf("the checkout is of %q", s.With["ref"])
-		}
-	}
-	_, step := w.step(t, "apply", "apply")
-	for k, v := range map[string]string{
+	checkApplyJob(t, apply.Steps, apply.Outputs, map[string]string{
 		"command": "apply", "base": "origin/main", "head": "${{ steps.approval.outputs.commit }}", "digest": "${{ steps.approval.outputs.digest }}",
-		"actor": "human:${{ steps.approval.outputs.approver }}", "pr": commentTo, "auto-approve": "",
-	} {
-		if step.With[k] != v {
-			t.Errorf("apply: %s is %q", k, step.With[k])
-		}
+		"actor": "human:${{ steps.approval.outputs.approver }}", "pr": commentTo, "wait": "15m",
+	})
+	// The result is posted by a job that has nothing of the pull request, for what the apply reported.
+	applied := w.Jobs["applied"]
+	if applied.If != "${{ !cancelled() && needs.apply.outputs.reported == 'true' }}" || !slices.Equal(needs(applied.Needs), []string{"approval", "apply"}) || len(applied.Outputs) != 0 {
+		t.Errorf("the job applied: if %v, needs %v, outputs %v", applied.If, applied.Needs, applied.Outputs)
 	}
+	checkApplied(t, "applied", applied.Steps, "${{ needs.approval.outputs.commit }}", commentTo)
 }
 
 // The plan runs for a draft that becomes ready, which is a plan to approve.

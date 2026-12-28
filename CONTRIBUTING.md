@@ -125,8 +125,11 @@ a cloud, by workflows that are removed since: an approval on GitHub
 ([e2e/approval-comment/](e2e/approval-comment/README.md)), a merge after the
 apply ([e2e/merge/](e2e/merge/README.md)), and a landing on a push and an apply
 by hand ([e2e/land/](e2e/land/README.md)). Each page has the cases and how they
-ended. The tests of `action/` read the examples from docs/usage.md itself, so a
-change of an example needs its test changed with it.
+ended. The tests of `action/` read the examples from docs/usage.md itself, and
+compare each with its copy in `action/testdata/examples`, which has the same
+YAML without the comments. So a change of an example fails
+`TestExamplesAreTheRecordedOnes` until the copy has it too, and a change of what
+a job may or of what a step is given fails the test that says why it is so.
 
 [docs/validation/](docs/validation/) records what was checked and what was not,
 and at which commit the workflows of those trials were last there.

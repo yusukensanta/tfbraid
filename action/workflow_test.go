@@ -80,17 +80,95 @@ const ownUses = "yusukensanta/tfbraid@<full commit SHA>"
 var pinnedUses = regexp.MustCompile(`^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+@[0-9a-f]{40}$`)
 
 // checkSteps looks at what holds for every step of every example: no
-// expression in the text of a script, no step that goes on after a failure
-// unless the test allows it, and every action by a commit.
+// expression in the text of a script, no step that goes on after a failure,
+// and every action by a commit.
 func checkSteps(t *testing.T, job string, steps []workflowStep) {
 	t.Helper()
-	for _, s := range steps {
+	for n, s := range steps {
+		if s.ContinueOnError != nil {
+			t.Errorf("%s: step %d goes on after a failure", job, n)
+		}
 		if strings.Contains(s.Run, "${{") {
 			t.Errorf("%s: a script has an expression in its text, which would be run as code:\n%s", job, s.Run)
 		}
 		if s.Uses != "" && s.Uses != ownUses && !pinnedUses.MatchString(s.Uses) {
 			t.Errorf("%s uses %s, which is not pinned to a commit", job, s.Uses)
 		}
+	}
+}
+
+// sequence names the steps of a job in their order: the ID of a step, then the
+// action without its version, or "run" and, where the step has no ID, the
+// first line of its script. A test compares it with the whole list, so that a
+// step more or less, or in another place, fails.
+func sequence(steps []workflowStep) (names []string) {
+	for _, s := range steps {
+		name := "run"
+		if s.Uses != "" {
+			name, _, _ = strings.Cut(s.Uses, "@")
+		} else if s.ID == "" {
+			first, _, _ := strings.Cut(s.Run, "\n")
+			name += ": " + first
+		}
+		if s.ID != "" {
+			name = s.ID + ": " + name
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// checkSequence fails if the job has other steps than these, or in another order.
+func checkSequence(t *testing.T, job string, steps []workflowStep, want ...string) {
+	t.Helper()
+	if got := sequence(steps); !slices.Equal(got, want) {
+		t.Errorf("the steps of the job %s are\n%q\nwant\n%q", job, got, want)
+	}
+}
+
+// What the examples do with the files of an apply, the same in each: the job
+// that applies uploads the two that the action made, and a job without a
+// checkout takes them into a new directory of the runner and posts them.
+const (
+	tfbraidAction = "yusukensanta/tfbraid"
+	checkout      = "actions/checkout"
+	upload        = "actions/upload-artifact"
+	download      = "actions/download-artifact"
+	reported      = "${{ !cancelled() && steps.apply.outputs.report != '' }}"
+)
+
+func uploadOf(step, days string) map[string]string {
+	return map[string]string{
+		"name": "tfbraid-" + step, "retention-days": days,
+		"path": "${{ steps." + step + ".outputs.report }}\n${{ steps." + step + ".outputs.comment-file }}\n",
+	}
+}
+
+var downloadOfApply = map[string]string{"name": "tfbraid-apply", "path": "${{ runner.temp }}/tfbraid-apply"}
+
+func commentOfApply(head, pr string) map[string]string {
+	return map[string]string{
+		"command": "comment", "about": "apply", "head": head, "pr": pr, "github-token": "${{ github.token }}",
+		"report-file":  "${{ runner.temp }}/tfbraid-apply/tfbraid-apply-report.json",
+		"comment-file": "${{ runner.temp }}/tfbraid-apply/tfbraid-apply-comment.md",
+	}
+}
+
+// checkApplied looks at a job that posts what an apply reported: it has two
+// steps, and takes and posts those files and no others.
+func checkApplied(t *testing.T, job string, steps []workflowStep, head, pr string) {
+	t.Helper()
+	checkSequence(t, job, steps, download, tfbraidAction)
+	if len(steps) != 2 {
+		return
+	}
+	for n, want := range []map[string]string{downloadOfApply, commentOfApply(head, pr)} {
+		if s := steps[n]; s.If != "" || len(s.Env) != 0 || !maps.Equal(s.With, want) {
+			t.Errorf("%s, step %d: if %q, env %v, with %v", job, n, s.If, s.Env, s.With)
+		}
+	}
+	if steps[1].Uses != ownUses {
+		t.Errorf("%s posts with %s", job, steps[1].Uses)
 	}
 }
 
@@ -143,6 +221,30 @@ func TestExampleHoldsNoMoreThanItNeeds(t *testing.T) {
 			}
 		}
 	}
+
+	// The job that runs the code of a pull request: a checkout that leaves no
+	// token behind, the action without a token, and the two files that it made.
+	job := plan.Jobs["plan"]
+	if len(plan.Jobs) != 1 || job.If != nil || job.Needs != nil || len(job.Outputs) != 0 {
+		t.Errorf("the plan has %d jobs; if %v, needs %v, outputs %v", len(plan.Jobs), job.If, job.Needs, job.Outputs)
+	}
+	checkSequence(t, "plan", job.Steps, checkout, "run: terraform init", "plan: "+tfbraidAction, upload)
+	if len(job.Steps) == 4 {
+		for n, want := range []struct {
+			cond string
+			with map[string]string
+		}{
+			{"", map[string]string{"fetch-depth": "0", "persist-credentials": "false"}}, {"", nil},
+			{"", map[string]string{"command": "plan"}}, {"${{ !cancelled() }}", uploadOf("plan", "7")},
+		} {
+			if s := job.Steps[n]; s.If != want.cond || len(s.Env) != 0 || !maps.Equal(s.With, want.with) {
+				t.Errorf("plan, step %d: if %q, env %v, with %v", n, s.If, s.Env, s.With)
+			}
+		}
+		if job.Steps[2].Uses != ownUses {
+			t.Errorf("the plan is made with %s", job.Steps[2].Uses)
+		}
+	}
 	if !maps.EqualFunc(got, want, func(a, b may) bool { return maps.Equal(a, b) }) {
 		t.Errorf("the permissions of the jobs:\n%v\nwant:\n%v", got, want)
 	}
@@ -169,34 +271,10 @@ func TestExampleAppliesWhatWasApproved(t *testing.T) {
 	}; !maps.Equal(approval.With, want) {
 		t.Errorf("the approval is asked with %v", approval.With)
 	}
-	checkouts := 0
-	for n, s := range apply.Steps {
-		if s.ContinueOnError != nil {
-			t.Errorf("step %d goes on after a failure", n)
-		}
-		// The upload of a report that is there is the one exception.
-		if s.If != "" && s.If != "${{ !cancelled() && steps.apply.outputs.report != '' }}" {
-			t.Errorf("step %d runs if %q", n, s.If)
-		}
-		if strings.HasPrefix(s.Uses, "actions/checkout@") {
-			checkouts++
-			if s.With["ref"] != "${{ steps.approval.outputs.commit }}" || s.With["fetch-depth"] != "0" {
-				t.Errorf("the checkout is with %v", s.With)
-			}
-		}
-	}
-	if checkouts != 1 {
-		t.Errorf("the job apply has %d checkouts", checkouts)
-	}
-	_, step := w.step(t, "apply", "apply")
-	for k, v := range map[string]string{
+	checkApplyJob(t, apply.Steps, apply.Outputs, map[string]string{
 		"command": "apply", "base": "origin/main", "head": "${{ steps.approval.outputs.commit }}", "pr": "${{ github.repository }}#${{ needs.comment.outputs.number }}",
-		"digest": "${{ needs.comment.outputs.digest }}", "actor": "human:${{ steps.approval.outputs.approver }}", "auto-approve": "",
-	} {
-		if step.With[k] != v {
-			t.Errorf("apply: %s is %q", k, step.With[k])
-		}
-	}
+		"digest": "${{ needs.comment.outputs.digest }}", "actor": "human:${{ steps.approval.outputs.approver }}", "wait": "15m",
+	})
 	// The digest and the commit are those that command comment checked.
 	comment := w.Jobs["comment"]
 	if comment.If != "github.event.workflow_run.event == 'pull_request'" || comment.Needs != nil {
@@ -210,14 +288,26 @@ func TestExampleAppliesWhatWasApproved(t *testing.T) {
 	if comment.Outputs["number"] != "${{ steps.pr.outputs.number }}" {
 		t.Errorf("the output number of the job comment is %q", comment.Outputs["number"])
 	}
-	_, c := w.step(t, "comment", "comment")
-	for k, v := range map[string]string{
-		"command": "comment", "about": "plan", "environment": "${{ steps.pr.outputs.environment }}", "head": "${{ github.event.workflow_run.head_sha }}",
-		"pr": "${{ github.repository }}#${{ steps.pr.outputs.number }}",
-	} {
-		if c.With[k] != v {
-			t.Errorf("comment: %s is %q", k, c.With[k])
+	if len(comment.Outputs) != 4 {
+		t.Errorf("the outputs of the job comment: %v", comment.Outputs)
+	}
+	// The files of the other run go into a new directory of the runner, and
+	// the comment is made of those. Nothing here says that the run merges.
+	checkSequence(t, "comment", comment.Steps, "pr: run", download, "comment: "+tfbraidAction)
+	const files = "${{ runner.temp }}/tfbraid-plan"
+	if len(comment.Steps) == 3 {
+		d := comment.Steps[1]
+		if want := map[string]string{"name": "tfbraid-plan", "run-id": "${{ github.event.workflow_run.id }}", "github-token": "${{ github.token }}", "path": files}; !maps.Equal(d.With, want) || len(d.Env) != 0 {
+			t.Errorf("the download: with %v, env %v", d.With, d.Env)
 		}
+	}
+	_, c := w.step(t, "comment", "comment")
+	if want := map[string]string{
+		"command": "comment", "about": "plan", "environment": "${{ steps.pr.outputs.environment }}", "head": "${{ github.event.workflow_run.head_sha }}",
+		"pr": "${{ github.repository }}#${{ steps.pr.outputs.number }}", "github-token": "${{ github.token }}",
+		"report-file": files + "/tfbraid-plan-report.json", "comment-file": files + "/tfbraid-plan-comment.md",
+	}; !maps.Equal(c.With, want) || c.Uses != ownUses || len(c.Env) != 0 {
+		t.Errorf("the comment: %s, with %v, env %v", c.Uses, c.With, c.Env)
 	}
 	// Without a pull request whose last commit was planned, nothing is read or posted.
 	for n, s := range comment.Steps {
@@ -230,8 +320,38 @@ func TestExampleAppliesWhatWasApproved(t *testing.T) {
 	if applied.If != "${{ !cancelled() && needs.apply.outputs.reported == 'true' }}" || !slices.Equal(needs(applied.Needs), []string{"comment", "apply"}) {
 		t.Errorf("the job applied: if %v, needs %v", applied.If, applied.Needs)
 	}
-	if last := applied.Steps[len(applied.Steps)-1].With; last["command"] != "comment" || last["about"] != "apply" || last["head"] != "${{ needs.comment.outputs.commit }}" || last["pr"] != "${{ github.repository }}#${{ needs.comment.outputs.number }}" {
-		t.Errorf("the comment of the apply: %v", last)
+	if len(applied.Outputs) != 0 {
+		t.Errorf("the outputs of the job applied: %v", applied.Outputs)
+	}
+	checkApplied(t, "applied", applied.Steps, "${{ needs.comment.outputs.commit }}", "${{ github.repository }}#${{ needs.comment.outputs.number }}")
+}
+
+// checkApplyJob looks at the job that applies after an approval, which is the
+// same in both examples of one: the approval, then the checkout of the commit
+// that it gave and of nothing else, then the apply with exactly these inputs.
+func checkApplyJob(t *testing.T, steps []workflowStep, outputs, with map[string]string) {
+	t.Helper()
+	checkSequence(t, "apply", steps, "approval: "+tfbraidAction, checkout, "run: terraform init", "apply: "+tfbraidAction, upload)
+	if !maps.Equal(outputs, map[string]string{"reported": "${{ steps.apply.outputs.report != '' }}"}) {
+		t.Errorf("the outputs of the job apply: %v", outputs)
+	}
+	if len(steps) != 5 {
+		return
+	}
+	for n, want := range []struct {
+		cond string
+		with map[string]string
+	}{
+		1: {"", map[string]string{"fetch-depth": "0", "ref": "${{ steps.approval.outputs.commit }}"}}, 2: {"", nil},
+		3: {"", with}, 4: {reported, uploadOf("apply", "30")},
+	} {
+		// The upload of a report that is there is the one step with a condition.
+		if s := steps[n]; n > 0 && (s.If != want.cond || !maps.Equal(s.With, want.with)) || len(s.Env) != 0 {
+			t.Errorf("apply, step %d: if %q, env %v, with %v", n, s.If, s.Env, s.With)
+		}
+	}
+	if steps[3].Uses != ownUses {
+		t.Errorf("the apply is made with %s", steps[3].Uses)
 	}
 }
 
@@ -283,7 +403,7 @@ func runStep(t *testing.T, script, answer string, env map[string]string) (a *act
 func TestExampleOffersOnlyTheLastCommit(t *testing.T) {
 	w, _ := readExample(t, "tfbraid comment and apply")
 	i, pr := w.step(t, "comment", "pr")
-	if i != 0 || pr.Uses != "" || pr.Env["NUMBER"] != "${{ github.event.workflow_run.pull_requests[0].number }}" || pr.Env["HEAD"] != "${{ github.event.workflow_run.head_sha }}" {
+	if want := map[string]string{"GH_TOKEN": "${{ github.token }}", "NUMBER": "${{ github.event.workflow_run.pull_requests[0].number }}", "HEAD": "${{ github.event.workflow_run.head_sha }}"}; i != 0 || pr.Uses != "" || pr.If != "" || !maps.Equal(pr.Env, want) {
 		t.Errorf("the step pr is step %d, and is given %v", i, pr.Env)
 	}
 	answer := func(head, draft string) string { return `{"head": {"sha": "` + head + `"}, "draft": ` + draft + `}` }
@@ -304,5 +424,48 @@ func TestExampleOffersOnlyTheLastCommit(t *testing.T) {
 	}
 	if a, out, code := runStep(t, pr.Run, "{}", map[string]string{"NUMBER": "7", "HEAD": approvedCommit, "FAIL": "1"}); code == 0 || a.read("output") != "" {
 		t.Errorf("GitHub did not answer: exit %d, outputs %q\n%s", code, a.read("output"), out)
+	}
+}
+
+// Every example, whole: each workflow of the page is the one in
+// testdata/examples, which has the same YAML without the comments and with the
+// keys in order. The tests above say what must hold and why. This one says
+// that nothing else changed: a step, an input, a permission, or a condition
+// that somebody adds to the page fails here until the file has it too, and
+// whoever changes the file sees in the review what the example now does.
+func TestExamplesAreTheRecordedOnes(t *testing.T) {
+	_, merge := mergeExample(t)
+	texts := map[string]string{"merge-and-land": mergeText(t, merge)}
+	for file, name := range map[string]string{
+		"subject": "subject of the token", "plan": "tfbraid plan", "comment-and-apply": "tfbraid comment and apply", "apply-by-comment": "tfbraid apply by comment",
+		"apply": "tfbraid apply", "land": "tfbraid land", "land-by-hand": "tfbraid land by hand", "reconcile": "tfbraid reconcile",
+	} {
+		texts[file] = exampleText(t, name)
+	}
+	for file, text := range texts {
+		var w map[string]any
+		if err := yaml.Unmarshal([]byte(text), &w); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		got, err := yaml.Marshal(w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join("testdata", "examples", file+".yaml")
+		want, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("the example in docs/usage.md is not the one of %s. It is now:\n%s", path, got)
+		}
+	}
+	// And the page has no workflow that this test does not know.
+	page, err := os.ReadFile(filepath.Join("..", "docs", "usage.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(page), "\n```yaml\nname: "); n != len(texts)-1 {
+		t.Errorf("docs/usage.md has %d workflows with a name, and %d are recorded", n, len(texts)-1)
 	}
 }

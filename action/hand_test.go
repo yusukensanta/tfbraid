@@ -42,11 +42,6 @@ func handExample(t *testing.T, name string) (w handWorkflow) {
 	checkText(t, name, text)
 	for job, j := range w.Jobs {
 		checkSteps(t, job, j.Steps)
-		for n, s := range j.Steps {
-			if s.ContinueOnError != nil {
-				t.Errorf("%s: step %d goes on after a failure", job, n)
-			}
-		}
 	}
 	return w
 }
@@ -63,7 +58,8 @@ func TestLandExample(t *testing.T) {
 	}
 
 	// The lookup is the first thing that the job does, and has the token alone.
-	if len(land.Steps) < 2 || land.Steps[0].ID != "pr" || land.Steps[0].Uses != "" || land.Steps[0].If != "" {
+	checkSequence(t, "land", land.Steps, "pr: run", checkout, "run: terraform init", tfbraidAction)
+	if len(land.Steps) != 4 || land.Steps[0].ID != "pr" || land.Steps[0].Uses != "" || land.Steps[0].If != "" || land.If != nil || land.Needs != nil {
 		t.Fatalf("the first step is not the lookup: %+v", land.Steps)
 	}
 	pr := land.Steps[0]
@@ -71,7 +67,7 @@ func TestLandExample(t *testing.T) {
 		t.Errorf("the lookup is given %v", pr.Env)
 	}
 	for _, s := range land.Steps[1:] {
-		if s.If != "steps.pr.outputs.number != ''" {
+		if s.If != "steps.pr.outputs.number != ''" || len(s.Env) != 0 {
 			t.Errorf("a step runs without a merged pull request: %+v", s)
 		}
 	}
@@ -114,8 +110,14 @@ func TestReconcileExample(t *testing.T) {
 	if len(w.Jobs) != 1 || job.Environment != "tfbraid-base" || !maps.Equal(job.Permissions, map[string]string{"contents": "read", "id-token": "write"}) {
 		t.Errorf("jobs %d, permissions %v, environment %v", len(w.Jobs), job.Permissions, job.Environment)
 	}
-	if len(job.Steps) < 2 {
-		t.Fatalf("the steps: %+v", job.Steps)
+	checkSequence(t, "reconcile", job.Steps, checkout, "run: terraform init", tfbraidAction)
+	if len(job.Steps) != 3 || job.If != nil {
+		t.Fatalf("if %v, the steps: %+v", job.If, job.Steps)
+	}
+	for n, s := range job.Steps {
+		if s.If != "" || len(s.Env) != 0 {
+			t.Errorf("step %d: if %q, env %v", n, s.If, s.Env)
+		}
 	}
 	// With the history, and of the default branch: no ref.
 	if checkout := job.Steps[0]; !strings.HasPrefix(checkout.Uses, "actions/checkout@") || !maps.Equal(checkout.With, map[string]string{"fetch-depth": "0"}) {
@@ -167,27 +169,28 @@ func TestApplyByHandExample(t *testing.T) {
 	if checkout := apply.Steps[0]; !strings.HasPrefix(checkout.Uses, "actions/checkout@") || !maps.Equal(checkout.With, map[string]string{"fetch-depth": "0", "ref": "${{ inputs.commit }}"}) {
 		t.Errorf("the checkout: %+v", checkout)
 	}
-	i := slices.IndexFunc(apply.Steps, func(s workflowStep) bool { return s.ID == "apply" })
-	if i < 0 {
-		t.Fatalf("the job apply has no step apply: %+v", apply.Steps)
+	checkSequence(t, "apply", apply.Steps, checkout, "run: terraform init", "apply: "+tfbraidAction, upload)
+	if len(apply.Steps) != 4 || len(apply.Outputs) != 0 {
+		t.Fatalf("the job apply: outputs %v, steps %+v", apply.Outputs, apply.Steps)
 	}
-	if step := apply.Steps[i]; step.Uses != ownUses || step.If != "" || !maps.Equal(step.With, map[string]string{
+	if step := apply.Steps[2]; step.Uses != ownUses || step.If != "" || !maps.Equal(step.With, map[string]string{
 		"command": "apply", "base": "origin/main", "pr": "${{ github.repository }}#${{ inputs.pr }}", "head": "${{ inputs.commit }}", "digest": "${{ inputs.digest }}", "wait": "15m",
 	}) {
 		t.Errorf("the apply: %+v", step)
 	}
+	// The upload is the one step with a condition: the comment job reads what is there.
 	for n, s := range apply.Steps {
-		if s.If != "" && (n != len(apply.Steps)-1 || s.If != "${{ !cancelled() }}" || !strings.HasPrefix(s.Uses, "actions/upload-artifact@")) {
-			t.Errorf("step %d runs if %q", n, s.If)
+		if want := map[bool]string{true: "${{ !cancelled() }}"}[n == 3]; s.If != want || len(s.Env) != 0 {
+			t.Errorf("step %d: if %q, env %v", n, s.If, s.Env)
 		}
+	}
+	if with := apply.Steps[3].With; !maps.Equal(with, uploadOf("apply", "30")) {
+		t.Errorf("the upload: %v", with)
 	}
 
 	comment := w.Jobs["comment"]
 	if comment.Needs != "apply" || comment.If != "${{ !cancelled() && needs.apply.result != 'skipped' }}" {
 		t.Errorf("the job comment: needs %v, if %v", comment.Needs, comment.If)
 	}
-	if last := comment.Steps[len(comment.Steps)-1]; last.Uses != ownUses || last.With["command"] != "comment" || last.With["about"] != "apply" ||
-		last.With["head"] != "${{ inputs.commit }}" || last.With["pr"] != "${{ github.repository }}#${{ inputs.pr }}" {
-		t.Errorf("the comment: %+v", last)
-	}
+	checkApplied(t, "comment", comment.Steps, "${{ inputs.commit }}", "${{ github.repository }}#${{ inputs.pr }}")
 }

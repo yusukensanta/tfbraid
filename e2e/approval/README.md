@@ -2,25 +2,25 @@
 
 [ADR 0009](../../docs/adr/0009-approval-on-github.md) has the design: a
 reviewer approves a waiting run on GitHub, and that approval applies exactly the
-commit and the plan that the run names. This directory and two workflows try
+commit and the plan that the run names. This directory and two workflows tried
 it on GitHub itself.
 
 **The trial ended, and its two workflows are removed** (issue 230). They were last in the repository at commit
-`e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f`:
-`git show e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f:<path>` prints one. What follows is the record of the trial, written
+`f583977ebbfd397c519005ff6bbf7ce0c949ad8e`:
+`git show f583977ebbfd397c519005ff6bbf7ce0c949ad8e:<path>` prints one. What follows is the record of the trial, written
 while they were there.
 
-| File | What it is |
+| File | What it was |
 |---|---|
 | `main.tf` | the root module: one `terraform_data`, which is a value and no resource of any cloud |
-| `.github/workflows/trial-approval-plan.yml` | plans a pull request that changes this directory |
-| `.github/workflows/trial-approval.yml` | posts the plan, waits for the reviewer, applies, and records what GitHub said |
+| `.github/workflows/trial-approval-plan.yml` | planned a pull request that changed this directory |
+| `.github/workflows/trial-approval.yml` | posted the plan, waited for the reviewer, applied, and recorded what GitHub said |
 
-Both are the examples of [docs/usage.md](../../docs/usage.md#github-actions);
-the comment at the top of each says what differs and why. The state is empty in
-every run and is thrown away with the runner, so each apply creates the one
-value again. The coordinator is a file that the plan job hands to the apply
-job. Nothing of this has a secret, a cloud role, or anything to lose.
+Both were the examples of [docs/usage.md](../../docs/usage.md#github-actions);
+the comment at the top of each said what differed and why. The state was empty in
+every run and was thrown away with the runner, so each apply created the one
+value again. The coordinator was a file that the plan job handed to the apply
+job. Nothing of this had a secret, a cloud role, or anything to lose.
 
 **Do not copy the file of the coordinator into a real workflow.** There the
 coordinator is a place that a job which runs the code of a change cannot write.

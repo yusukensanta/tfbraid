@@ -5,17 +5,17 @@ trial covers. They ran on 27 December 2026: see [how it ended](#how-it-ended).
 Nothing of them reached a cloud, held a secret, or merged into `main`.
 
 **The trial ended, and their workflows are removed** (issue 230). They were last in the repository at commit
-`e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f`:
-`git show e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f:<path>` prints one. What follows is the record of the trial, written
+`f583977ebbfd397c519005ff6bbf7ce0c949ad8e`:
+`git show f583977ebbfd397c519005ff6bbf7ce0c949ad8e:<path>` prints one. What follows is the record of the trial, written
 while they were there.
 
-| File | What it is |
+| File | What it is, or was |
 |---|---|
 | `main.tf` | the root module of the landing: a value and an output |
-| `.github/workflows/trial-land.yml` | the example [Land](../../docs/usage.md#land), and after it the command of [Reconcile](../../docs/usage.md#reconcile), on a push to `trial-land` |
-| `.github/workflows/trial-apply.yml` | the example [Apply by hand](../../docs/usage.md#apply-by-hand), for a pull request that `trial-approval-plan` planned |
+| `.github/workflows/trial-land.yml` | the example [Land](../../docs/usage.md#land), and after it the command of [Reconcile](../../docs/usage.md#reconcile), on a push to `trial-land`. Removed |
+| `.github/workflows/trial-apply.yml` | the example [Apply by hand](../../docs/usage.md#apply-by-hand), for a pull request that `trial-approval-plan` planned. Removed |
 
-The comment at the top of each workflow says what differs from the example and why,
+The comment at the top of each workflow said what differed from the example and why,
 and a test compared the two while they were there.
 
 ## The landing

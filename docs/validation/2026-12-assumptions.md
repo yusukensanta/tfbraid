@@ -1696,8 +1696,8 @@ between. The change planned to the same digest, and was applied.
 **The workflows of these trials are removed.** 28 December 2026, issue 230. The trials
 ended, and the files went on running: `trial-approval-comment` started for every comment
 in the repository, and `trial-merge` had a job that may write contents. They were last
-in the repository at commit `e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f`, and
-`git show e6f01eae8a0db0b70b5a5ee18c3dd176184e1c7f:<path>` prints each as it was.
+in the repository at commit `f583977ebbfd397c519005ff6bbf7ce0c949ad8e`, and
+`git show f583977ebbfd397c519005ff6bbf7ce0c949ad8e:<path>` prints each as it was.
 
 | Removed | What it was |
 |---|---|
@@ -1719,7 +1719,9 @@ was one that the command takes. A test also compared each workflow with its exam
 docs/usage.md, and the checks of what a job may and of what is applied were made on the
 workflow. Those checks are now made on the examples themselves, as the page has them:
 `action/workflow_test.go`, `action/comment_workflow_test.go`, `action/hand_test.go`, and
-`TestMergeIsAJobOfItsOwn`. So nothing in the repository runs an example any more, and the
+`TestMergeIsAJobOfItsOwn`. In place of the comparison with a workflow that ran, each
+example is compared with a copy of it in `action/testdata/examples`, so that no step, input,
+or condition of an example changes without a change of the tests. So nothing in the repository runs an example any more, and the
 runs above are what shows that they work, for the versions that they ran with.
 
 What stays: `trial-aws`, which only a person starts and approves; and the directories `e2e/approval`, `e2e/approval-comment`, `e2e/land`, and
