@@ -161,7 +161,6 @@ func (opt ApplyOptions) leave(queued []string) {
 // attempt is one run from plan to commit. It returns stale if the plan has to
 // be made again on a newer state.
 func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last bool, m *measured) (rep report.Report, stale bool, err error) {
-	c := opt.Coordinator
 	tmp, err := os.MkdirTemp("", "tfbraid-")
 	if err != nil {
 		return rep, false, err
@@ -225,87 +224,37 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	}
 
 	// Reserve the whole footprint, or queue for it.
-	deadline := opt.now().Add(opt.Wait)
-	var decision registry.Decision
-	var reserved registry.Registry
-	for {
-		reserved, err = coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
-			if _, ok := reg.Find(opt.TxID); opt.TxID != "" && !ok {
-				// Reserving would begin another transaction under an ID that
-				// the history may have already.
-				return reg, fmt.Errorf("transaction %s cannot be continued: %w. It has ended, or there never was one; "+
-					"without its ID, the change is applied as a new transaction", opt.TxID, registry.ErrNotFound)
-			}
-			if opt.TxID == "" && tx.PRRef != "" {
-				// Continue what an earlier, failed apply of this pull request began.
-				for _, old := range reg.Txs {
-					if old.PRRef == tx.PRRef && old.Status == registry.Partial {
-						tx.ID = old.ID
-					}
+	reserved, ended, replan, err := opt.reserveOrQueue(ctx, &rep, m, p, last, func() string { return tx.ID }, func(reg registry.Registry) (registry.Registry, registry.Decision, error) {
+		if _, ok := reg.Find(opt.TxID); opt.TxID != "" && !ok {
+			// Reserving would begin another transaction under an ID that
+			// the history may have already.
+			return reg, registry.Decision{}, fmt.Errorf("transaction %s cannot be continued: %w. It has ended, or there never was one; "+
+				"without its ID, the change is applied as a new transaction", opt.TxID, registry.ErrNotFound)
+		}
+		if opt.TxID == "" && tx.PRRef != "" {
+			// Continue what an earlier, failed apply of this pull request began.
+			for _, old := range reg.Txs {
+				if old.PRRef == tx.PRRef && old.Status == registry.Partial {
+					tx.ID = old.ID
 				}
 			}
-			// The plan is a retry of the attempt that it was made after, and
-			// of no other: if this apply waited while another apply of the
-			// pull request failed part way, its plan is from before what that
-			// one wrote, and Reserve says to plan again.
-			tx = p.continues.retryOf(tx)
-			if err := checkLineage(reg, tx.Lineage); err != nil {
-				return reg, err
-			}
-			// One reading of the clock for both: what expires in this step
-			// must not be old enough to be forgotten in it.
-			now := opt.now()
-			next, d, err := registry.Reserve(reg, tx, opt.Wait > 0, now, opt.Registry)
-			decision = d
-			return reserveAndForget(next, d, now, opt.Registry), err
-		})
-		if err != nil {
-			if opt.Wait > 0 {
-				// It may stand in the queue from an earlier round: a place
-				// that nobody comes for is in the way of others.
-				opt.leave([]string{tx.ID})
-			}
-			return rep, false, fmt.Errorf("reserve: %w", err)
 		}
-		if err := noteMode(&rep, reserved, opt.Strict); err != nil {
-			return rep, false, err
+		// The plan is a retry of the attempt that it was made after, and
+		// of no other: if this apply waited while another apply of the
+		// pull request failed part way, its plan is from before what that
+		// one wrote, and Reserve says to plan again.
+		tx = p.continues.retryOf(tx)
+		if err := checkLineage(reg, tx.Lineage); err != nil {
+			return reg, registry.Decision{}, err
 		}
-		if decision.Outcome != registry.Blocked {
-			break
-		}
-		if opt.Wait > 0 {
-			m.refused()
-		}
-		wait := time.NewTimer(opt.Poll)
-		if !opt.now().Before(deadline) {
-			wait.Reset(0)
-		} else {
-			opt.logf("waiting for %s", blockers(decision))
-		}
-		select {
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-wait.C:
-		}
-		if err != nil || !opt.now().Before(deadline) {
-			m.unqueued()
-			// A retry goes on under the ID of the transaction that it continues.
-			rep.Transaction.ID = tx.ID
-			rep.Result, rep.Transaction.Status = report.Blocked, opt.gaveUp(tx.ID, reserved)
-			rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
-			return rep, false, err
-		}
-	}
-	m.unqueued()
-
-	rep.Transaction.ID = tx.ID
-	if decision.Outcome == registry.Stale {
-		if !last {
-			return rep, true, nil
-		}
-		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
-		return rep, false, nil
+		// One reading of the clock for both: what expires in this step
+		// must not be old enough to be forgotten in it.
+		now := opt.now()
+		next, d, err := registry.Reserve(reg, tx, opt.Wait > 0, now, opt.Registry)
+		return reserveAndForget(next, d, now, opt.Registry), d, err
+	}, nil)
+	if ended || replan || err != nil {
+		return rep, replan, err
 	}
 
 	_, _, err = reservedApply{

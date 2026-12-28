@@ -16,6 +16,7 @@ func TestTheStepsOfAnApplyAreWrittenOnce(t *testing.T) {
 	steps := map[string][]string{
 		"recordPlanned": nil, "begin": nil, "approved": nil, "planned": nil, "engineApply": nil, "complete": nil,
 		"leftState": nil, "toCommit": nil, "recordOutcomes": nil, "notCommitted": nil,
+		"gaveUp": nil, // the wait for a reservation, which has one place as well (reserveOrQueue)
 	}
 	journal := map[string]bool{"begin": true, "approved": true, "planned": true, "complete": true}
 	files := token.NewFileSet()
