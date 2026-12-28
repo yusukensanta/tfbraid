@@ -21,6 +21,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -48,8 +49,14 @@ func Printf(w io.Writer, prefix, format string, args ...any) {
 			b.WriteString(Passed + OneLine(strings.TrimSuffix(line, "\r")) + "\n")
 		}
 	}
+	// One message at a time, whatever takes it: a plan logs for its two sides
+	// at once, and not every writer can be written to by two.
+	writing.Lock()
+	defer writing.Unlock()
 	io.WriteString(w, b.String())
 }
+
+var writing sync.Mutex
 
 // name is a string argument of a message. With %q it is quoted as Go quotes
 // a string, which says where it ends as well; with any other verb it is
