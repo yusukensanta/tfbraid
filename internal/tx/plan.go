@@ -531,6 +531,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if err := CheckSettings(ctx, opt.Dir, rep.BaseSHA); err != nil {
 			return p, err
 		}
+	}
+	{
 		work, err := discover.WorkTreeOf(repo, rootDir)
 		if err != nil {
 			return p, err
@@ -539,7 +541,12 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		if err != nil && !errors.As(err, new(*discover.UnreadableBackend)) { // that is refused below
 			return p, err
 		}
-		if err := startNothing(named, "the backend"); err != nil {
+		if opt.Isolate != nil {
+			err = startNothing(named, "the backend", true)
+		} else {
+			err = programsOfTheBase(ctx, repo, rep.BaseSHA, named, "the backend")
+		}
+		if err != nil {
 			return p, err
 		}
 	}
@@ -636,8 +643,10 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if opt.Isolate != nil {
 		// Where the base has this root module, the comparison above has said so
 		// already, as a finding. One that the change adds was compared with
-		// itself.
-		if err := asTheBaseHas(ctx, repo, rep.BaseSHA, named, "the backend"); err != nil {
+		// itself. Without Isolate that stands: the files of a root module that
+		// is new are new, and the plan runs code of the change in any case.
+		// What such a file may not do there is name a program (programsOfTheBase).
+		if err := asTheBaseHas(ctx, repo, rep.BaseSHA, filesBy(named, "the backend"), true); err != nil {
 			return p, err
 		}
 	}

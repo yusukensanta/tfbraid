@@ -224,6 +224,45 @@ func sameFile(a, b string) bool {
 // "a/../b", a link a counts, and ".." is where that leads. Nothing is cleaned
 // before that.
 func NotInRepository(ctx context.Context, name string) error {
+	return notInRepository(ctx, name, "")
+}
+
+// NotInRepositoryBelow is NotInRepository for the repositories in the directory
+// below and under it alone: that of a work tree, and those of its submodules.
+// A file that another repository has, such as one of a home directory that is
+// kept in git, is none that a change of this work tree can alter. below has no
+// links in it.
+func NotInRepositoryBelow(ctx context.Context, name, below string) error {
+	return notInRepository(ctx, name, below)
+}
+
+// Under reports whether at is the directory dir or something in it, by the
+// files and not by the names: a system can take two spellings for one name.
+// Neither has a link in it.
+func Under(dir, at string) bool {
+	for {
+		if sameFile(at, dir) {
+			return true
+		}
+		up := filepath.Dir(at)
+		if up == at {
+			return false
+		}
+		at = up
+	}
+}
+
+// Way returns where a name leads, as the system goes there, and the links on
+// the way. The directory of each link has no link in it.
+func Way(name string) (real string, links []string, err error) { return follow(name) }
+
+// Tracked reports whether a repository tracks the entry at, whose directory
+// has no link in it.
+func Tracked(ctx context.Context, at string) (bool, error) {
+	return tracked(ctx, filepath.Dir(at), filepath.Base(at))
+}
+
+func notInRepository(ctx context.Context, name, below string) error {
 	if name == "" {
 		return nil
 	}
@@ -234,6 +273,9 @@ func NotInRepository(ctx context.Context, name string) error {
 		return err
 	}
 	for _, at := range append(links, real) {
+		if below != "" && !Under(below, at) {
+			continue
+		}
 		if top := repositoryAround(filepath.Dir(at)); top != "" {
 			// No commit can have an entry of that name. Above the top it says
 			// nothing: a further work tree can be in the .git of the first one.

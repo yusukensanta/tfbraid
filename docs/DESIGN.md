@@ -6530,6 +6530,31 @@ while the backend block stays the same. So:
   backend configuration, with and without `-isolate` (13.7). A change that alters it is
   refused before the state is read. v0.4.0, the first version with `-isolate`, did not
   see that.
+- A file with settings of AWS that the repository has counts only as the base has it,
+  with and without `-isolate`, in every command: one that `AWS_CONFIG_FILE` or
+  `AWS_SHARED_CREDENTIALS_FILE` leads to, and `config` and `credentials` of `~/.aws` where
+  the home directory is in the checkout. The base is the commit that `.tfbraid/config.yaml` is read from (13.11), and the
+  reason is the same: a pull request does not choose its own checks. Where that commit
+  would be what is checked out, in a job of GitHub Actions for a pull request, it is the
+  base of the pull request: the job has the change checked out, and its HEAD says nothing
+  about it. Elsewhere such a command compares with what is checked out, and protects in
+  a checkout of the base only. Each link of the repository on the way to the file has to
+  be the same link in the base. And where another commit than the base is checked out, a
+  file that the repository tracks and that names a program is refused as the base has
+  it, too: the program can be of the change. That goes for a file that the backend
+  names as well, which is compared with the base where the backends are (13.7). A file
+  that git does not track is of the job, and nothing is asked of it. These settings say with which account tfbraid reads a
+  coordinator in S3 and the engine a state there, and which program gives them the
+  credentials. A plan without `-isolate` runs code of the change in any case, so this
+  closes nothing for a plan; it is for the apply, whose approval is of a commit and not
+  of what is checked out, and for the commands that read the coordinator alone. It is
+  asked where the configuration is read, before the coordinator is opened. Without
+  `-isolate` only the repository of the work tree counts, with what lies in it: a file
+  that a repository around the checkout has is not one that a change alters. A link that leads out of
+  the repository and a file of a submodule are refused whatever the base has, since no
+  commit of the repository has their content. The settings of other tools are left as
+  they were: tfbraid reads none of them without `-isolate`, but those of Google and Azure
+  for a coordinator there, which are refused in a repository already (13.6).
 - With `-isolate` it is an error if such a file, or one in the repository that a
   variable of the environment names, names a program itself, since what that starts
   can be of the change: settings of AWS and of Google, a kubeconfig, and the
