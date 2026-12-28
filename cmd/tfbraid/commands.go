@@ -198,6 +198,13 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	case err != nil:
 		return err
 	}
+	// Before the coordinator is opened and before an engine runs: both read
+	// the settings of AWS.
+	if err == nil {
+		if err := tx.CheckSettingsOfAWS(ctx, dir, rev); err != nil {
+			return err
+		}
+	}
 	opt := config.Options{Coordinator: *c.where}
 	if engine != nil {
 		opt.Engine = *engine

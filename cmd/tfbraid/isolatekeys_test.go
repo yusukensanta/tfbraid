@@ -284,3 +284,58 @@ git commit -q -a -m change`)
 		})
 	}
 }
+
+// No command works with settings of AWS that a change brought or altered: the
+// coordinator is not opened and no engine runs, with or without -isolate.
+func TestSettingsOfAWSAreOfTheBase(t *testing.T) {
+	plainEnvironment(t)
+	store := s3test.New(t)
+	store.May = func(string, string, string) bool { return true }
+	store.NewKeys("tfbraid").Set(t, "")
+	repo := gitRepository(t, keysRoot+`
+printf '[default]\nregion = us-east-1\n' > aws.conf
+git add -A && git commit -q -m settings
+git checkout -q -b change
+printf '[default]\nregion = eu-west-1\n' > aws.conf
+git commit -q -a -m change`)
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(repo, "aws.conf"))
+	bin, calls := fakeEngines(t)
+	where := []string{"-dir", repo, "-coordinator", "s3://shared/log", "-engine", filepath.Join(bin, "tofu")}
+	refused := func(t *testing.T, args []string, want bool) {
+		t.Helper()
+		var out bytes.Buffer
+		var errs lockedBuffer
+		code := run(context.Background(), append(args, where[:len(where)-2*btoi(args[0] == "status" || args[0] == "show" || args[0] == "export" || args[0] == "mode")]...), &out, &errs)
+		is := strings.Contains(errs.String(), "the base does not have it as it is here")
+		if is != want || want && (code != exitError || len(store.Take()) > 0 || len(calls()) > 0 || !strings.Contains(errs.String(), "the variable AWS_CONFIG_FILE")) {
+			t.Errorf("%v: exit %d, refused %v, want %v\n%s", args, code, is, want, errs.String())
+		}
+		store.Take()
+	}
+	// A change that is checked out, by the base that the command is given.
+	for _, args := range [][]string{
+		{"plan", "-base", "main"}, {"apply", "-base", "main", "-auto-approve"}, {"rollback", "tx1", "-base", "main", "-auto-approve"},
+		{"reconcile", "-base", "main", "-dry-run"}, {"land", "tx1", "-base", "main"}, {"recover", "tx1", "-base", "main"},
+	} {
+		refused(t, args, true)
+	}
+	// Where the base is what is checked out, a file that differs from it.
+	if err := os.WriteFile(filepath.Join(repo, "aws.conf"), []byte("[default]\nregion = ap-northeast-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"status"}, {"show", "tx1"}, {"export"}, {"mode"}, {"land", "tx1"}, {"recover", "tx1"}, {"reconcile", "-dry-run"}, {"rollback", "tx1", "-auto-approve"}} {
+		refused(t, args, true)
+	}
+	// As the base has it, the commands go on to the coordinator.
+	gitScript(t, repo, "git checkout -q -f main")
+	for _, args := range [][]string{{"status"}, {"plan", "-base", "main", "-head", "change"}} {
+		refused(t, args, false)
+	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

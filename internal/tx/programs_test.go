@@ -385,3 +385,76 @@ func TestIsolateRefusesFilesOfANewBackend(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// Without Isolate, a file with settings of AWS that the repository has counts
+// only as the base has it, for every command. A file of another repository, as
+// one of a home directory that is kept in git, is none of a change.
+func TestSettingsOfAWSOnlyAsTheBaseHasThem(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sub := gitRepo(t, "echo x > conf; git add -A; git commit -q -m base")
+	other := gitRepo(t, "echo x > conf; git add -A; git commit -q -m base")
+	repo := gitRepo(t, `
+mkdir -p root ci home/.aws; touch root/main.tf; printf 'region = r\n' > ci/conf; ln -s conf ci/link; printf 'region = r\n' > home/.aws/config
+g submodule -q add `+sub+` mod
+printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q -b change`)
+	outside := filepath.Join(t.TempDir(), "conf")
+	if err := os.WriteFile(outside, []byte("region = r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const same, altered = "true", "printf '[default]\ncredential_process = x\n' > ci/conf"
+	for name, tt := range map[string]struct {
+		variable, value, script string
+		refused, isolated       bool // isolated: what a plan with Isolate says, where that differs
+	}{
+		"as the base has it":           {"AWS_CONFIG_FILE", repo + "/ci/conf", same, false, false},
+		"from the root module":         {"AWS_SHARED_CREDENTIALS_FILE", "../ci/conf", same, false, false},
+		"a file of the job":            {"AWS_CONFIG_FILE", repo + "/made", "touch made", false, false},
+		"outside":                      {"AWS_CONFIG_FILE", outside, altered, false, false},
+		"of another repository":        {"AWS_CONFIG_FILE", other + "/conf", "echo y > " + other + "/conf", false, true},
+		"no settings of AWS":           {"KUBECONFIG", repo + "/ci/conf", altered, false, true},
+		"altered":                      {"AWS_CONFIG_FILE", repo + "/ci/conf", altered, true, true},
+		"altered, the credentials":     {"AWS_SHARED_CREDENTIALS_FILE", repo + "/ci/conf", altered, true, true},
+		"altered, from the root":       {"AWS_CONFIG_FILE", "../ci/conf", altered, true, true},
+		"altered, by a link":           {"AWS_CONFIG_FILE", repo + "/ci/link", altered, true, true},
+		"altered and not committed":    {"AWS_CONFIG_FILE", repo + "/ci/conf", altered + "; exit 0", true, true},
+		"altered, at home":             {"HOME", repo + "/home", "echo x >> home/.aws/config", true, true},
+		"a new file":                   {"AWS_CONFIG_FILE", repo + "/ci/new", "echo x > ci/new", true, true},
+		"a new file at home":           {"HOME", repo + "/home", "echo x > home/.aws/credentials", true, true},
+		"a link that leads outside":    {"AWS_CONFIG_FILE", repo + "/ci/link", "ln -sf " + outside + " ci/link", true, true},
+		"a link to what the job made":  {"AWS_CONFIG_FILE", repo + "/ci/link", "touch made; ln -sf ../made ci/link", true, true},
+		"of a submodule":               {"AWS_CONFIG_FILE", repo + "/mod/conf", same, true, true},
+		"a file in the place of a dir": {"AWS_CONFIG_FILE", repo + "/ci/conf/x", "rm ci/conf; mkdir ci/conf; echo x > ci/conf/x", true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(tt.variable, "")
+			gitScript(t, repo, "git checkout -q -f -B change main; git clean -q -f -d; rm -f made")
+			gitScript(t, other, "git checkout -q -f main")
+			gitScript(t, repo, tt.script)
+			if !strings.Contains(tt.script, "exit 0") {
+				gitScript(t, repo, "git add -A; git commit -q --allow-empty -m change")
+			}
+			t.Setenv(tt.variable, tt.value)
+			err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main")
+			if (err != nil) != tt.refused || err != nil && (!strings.Contains(err.Error(), "the base does not have it") || strings.Contains(err.Error(), "isolat")) {
+				t.Errorf("%v", err)
+			}
+			if tt.refused && !strings.Contains(err.Error(), "to which the variable "+tt.variable+" leads") && !strings.Contains(err.Error(), "to which the home directory leads") {
+				t.Errorf("it does not say what leads there: %v", err)
+			}
+			if err := CheckSettings(ctx, filepath.Join(repo, "root"), "main"); (err != nil) != tt.isolated {
+				t.Errorf("with Isolate: %v", err)
+			}
+			// What is checked out is the base: nothing is of a change. Left are
+			// what is not committed, and what no commit has the content of.
+			always := strings.Contains(tt.script, "exit 0") || name == "of a submodule" || strings.HasPrefix(name, "a link ")
+			if err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "HEAD"); (err != nil) != (tt.refused && always) {
+				t.Errorf("with the checkout as the base: %v", err)
+			}
+		})
+	}
+	// Without a repository there is no change.
+	t.Setenv("AWS_CONFIG_FILE", outside)
+	if err := CheckSettingsOfAWS(ctx, t.TempDir(), "main"); err != nil {
+		t.Error(err)
+	}
+}

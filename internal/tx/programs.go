@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/yusukensanta/tfbraid/internal/config"
@@ -18,11 +19,95 @@ import (
 // settingsVariables are the variables of the environment by which the engine
 // that reads the shared state, or tfbraid when it reads the coordinator, finds
 // a file with settings that can name a program.
-var settingsVariables = []string{
-	"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+var settingsVariables = append(slices.Clone(awsVariables),
 	"GOOGLE_BACKEND_CREDENTIALS", "GOOGLE_CREDENTIALS", "GOOGLE_APPLICATION_CREDENTIALS",
 	"KUBE_CONFIG_PATH", "KUBE_CONFIG_PATHS", "KUBECONFIG",
 	"TF_CLI_CONFIG_FILE", "TERRAFORM_CONFIG",
+)
+
+// The settings of AWS say with which account tfbraid reads a coordinator in S3
+// and the engine a state there, and they can name a program. They are found by
+// these variables, or at these places in the home directory.
+var (
+	awsVariables = []string{"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"}
+	awsAtHome    = []string{".aws/config", ".aws/credentials"}
+)
+
+// settingsFile is a file with settings, and what leads a reader to it.
+type settingsFile struct{ name, by string }
+
+func filesBy(names []string, by string) []settingsFile {
+	out := make([]settingsFile, len(names))
+	for i, name := range names {
+		out[i] = settingsFile{name, by}
+	}
+	return out
+}
+
+// namedBy returns the files that the variables lead to, for tfbraid, which
+// runs here, and for the engine, which runs in the root module at.
+func namedBy(variables []string, at config.Location, here, home string) []settingsFile {
+	var out []settingsFile
+	for _, v := range variables {
+		// Only some of them are lists, and a path can have the separator in it.
+		value := os.Getenv(v)
+		for _, name := range append(filepath.SplitList(value), value) {
+			var names []string
+			switch {
+			case name == "":
+				continue
+			case filepath.IsAbs(name):
+				names = []string{name}
+			default:
+				// Not every reader takes ~ for the home directory: to the others it is
+				// the name of a directory.
+				if rest, ofHome := strings.CutPrefix(name, "~/"); ofHome {
+					names = append(names, filepath.Join(home, rest))
+				}
+				// tfbraid runs elsewhere than the engine. Nothing is made shorter: a link can be on the way
+				names = append(names, filepath.Join(at.Repo, at.Dir)+"/"+name, here+"/"+name)
+			}
+			out = append(out, filesBy(names, "the variable "+v)...)
+		}
+	}
+	return out
+}
+
+// atHome returns the places in the home directory, as files.
+func atHome(home string, places []string) []settingsFile {
+	if home == "" {
+		return nil
+	}
+	names := make([]string, len(places))
+	for i, place := range places {
+		names[i] = filepath.Join(home, filepath.FromSlash(place))
+	}
+	return filesBy(names, "the home directory")
+}
+
+// CheckSettingsOfAWS refuses, for every command, a file with settings of AWS
+// that the repository of the root module has, unless the commit base has the
+// same file in its place (DESIGN.md 13.10). A change says what its own code
+// does, and not with which account tfbraid and the engine work, or which
+// program gives them their credentials. It is asked before the coordinator is
+// opened, and base is the commit that .tfbraid/config.yaml is read from.
+//
+// A file that only lies in the checkout, as one that a step of the job wrote,
+// is not of the repository, and neither is one that another repository has.
+func CheckSettingsOfAWS(ctx context.Context, dir, base string) error {
+	at, err := config.Locate(ctx, dir)
+	if errors.Is(err, config.ErrNoRepository) {
+		return nil // no commit, and so no change
+	} else if err != nil {
+		return err
+	}
+	here, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	home, _ := os.UserHomeDir()
+	files := append(namedBy(awsVariables, at, here, home), atHome(home, awsAtHome)...)
+	return asTheBaseHas(ctx, at.Repo, base, files, false)
 }
 
 // namesProgram finds what makes such a file start a program: in the settings of
@@ -60,45 +145,23 @@ func CheckSettings(ctx context.Context, dir, base string) error {
 		return err
 	}
 	home, _ := os.UserHomeDir()
-	var names []string
-	for _, v := range settingsVariables {
-		// Only some of them are lists, and a path can have the separator in it.
-		value := os.Getenv(v)
-		for _, name := range append(filepath.SplitList(value), value) {
-			if name == "" {
-				continue
-			}
-			if filepath.IsAbs(name) {
-				names = append(names, name)
-				continue
-			}
-			// Not every reader takes ~ for the home directory: to the others it is
-			// the name of a directory.
-			if rest, ofHome := strings.CutPrefix(name, "~/"); ofHome {
-				names = append(names, filepath.Join(home, rest))
-			}
-			// tfbraid runs elsewhere than the engine. Nothing is made shorter: a link can be on the way
-			names = append(names, filepath.Join(at.Repo, at.Dir)+"/"+name, here+"/"+name)
-		}
-	}
+	files := namedBy(settingsVariables, at, here, home)
 	// Where settings are found without being told, and the directories of which
 	// the engines read all of them. Extensions of az are code, so of its
 	// directory nothing may be of a repository.
 	clouds, engines := []string{os.Getenv("AZURE_CONFIG_DIR")}, []string{}
 	if home != "" {
-		for _, name := range []string{".aws/config", ".aws/credentials", ".kube/config", ".terraformrc", ".tofurc",
-			".config/opentofu/tofurc", ".config/gcloud/application_default_credentials.json"} {
-			names = append(names, filepath.Join(home, filepath.FromSlash(name)))
-		}
+		files = append(files, atHome(home, append(slices.Clone(awsAtHome), ".kube/config", ".terraformrc", ".tofurc",
+			".config/opentofu/tofurc", ".config/gcloud/application_default_credentials.json"))...)
 		clouds = append(clouds, filepath.Join(home, ".azure"))
 		engines = append(engines, filepath.Join(home, ".terraform.d"), filepath.Join(home, ".config", "opentofu"))
 	}
 	if in := os.Getenv("XDG_CONFIG_HOME"); in != "" {
-		names = append(names, filepath.Join(in, "opentofu", "tofurc"))
+		files = append(files, settingsFile{filepath.Join(in, "opentofu", "tofurc"), "the variable XDG_CONFIG_HOME"})
 		engines = append(engines, filepath.Join(in, "opentofu"))
 	}
 	if in := os.Getenv("CLOUDSDK_CONFIG"); in != "" {
-		names = append(names, filepath.Join(in, "application_default_credentials.json"))
+		files = append(files, settingsFile{filepath.Join(in, "application_default_credentials.json"), "the variable CLOUDSDK_CONFIG"})
 	}
 	for _, in := range clouds {
 		if err := config.NothingInRepository(ctx, in); err != nil {
@@ -106,35 +169,45 @@ func CheckSettings(ctx context.Context, dir, base string) error {
 		}
 	}
 	for _, in := range engines {
-		names = append(names, ofCLI(in)...)
+		files = append(files, filesBy(ofCLI(in), "a directory with settings of the engine")...)
 	}
 	if base != "" {
-		if err := asTheBaseHas(ctx, at.Repo, base, names, "a variable of the environment or the home directory"); err != nil {
+		if err := asTheBaseHas(ctx, at.Repo, base, files, true); err != nil {
 			return err
 		}
 	}
-	files, err := discover.WorkTree{Repo: at.Repo}.Named(at.Dir, names)
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f.name
+	}
+	inRepo, err := discover.WorkTree{Repo: at.Repo}.Named(at.Dir, names)
 	if err != nil {
 		return err
 	}
-	return startNothing(files, "a variable of the environment")
+	return startNothing(inRepo, "a variable of the environment")
 }
 
 // asTheBaseHas refuses each of the files that a repository has, or that a link of
 // one leads to, unless the commit base has the same file in its place. What a
 // change can have altered is not read for what it says: the readers of these
 // files know more ways to write a name than tfbraid does.
-func asTheBaseHas(ctx context.Context, repo, base string, names []string, by string) error {
+//
+// isolated says that it is asked for a plan with Isolate. Then a file of any
+// repository counts, since nothing tells that no change alters it, and the
+// error is about the isolation. Without it, only the repository of the work
+// tree counts, with what is under it.
+func asTheBaseHas(ctx context.Context, repo, base string, files []settingsFile, isolated bool) error {
 	top, err := filepath.EvalSymlinks(repo)
 	if err != nil {
 		return err
 	}
 	sha := ""
-	for _, name := range names {
+	for _, f := range files {
+		name := f.name
 		if info, err := os.Stat(name); err != nil || info.IsDir() {
 			continue // nobody can read it, or no reader of these takes one. A variable can also have the credentials themselves
 		}
-		if config.NotInRepository(ctx, name) == nil {
+		if isolated && config.NotInRepository(ctx, name) == nil || !isolated && config.NotInRepositoryBelow(ctx, name, top) == nil {
 			continue
 		}
 		if sha == "" {
@@ -152,10 +225,16 @@ func asTheBaseHas(ctx context.Context, repo, base string, names []string, by str
 				same = errBase == nil && errFile == nil && text == strings.TrimSuffix(strings.ReplaceAll(has, "\r\n", "\n"), "\r")
 			}
 		}
+		if !same && !isolated {
+			return errtext.Errorf("the file %s, to which %s leads, is of the repository, and the base does not have it as it is here: "+
+				"a change, a filter of git, or a newer base made the difference. It has settings of AWS, which say with which account tfbraid and the engine work "+
+				"and can name a program that gives them their credentials, so a change may not alter it. Run tfbraid in a checkout of the base, where plan and apply take the change by -head, "+
+				"or write such settings to a file outside of the repository in a step of the job", errtext.Name(name), f.by)
+		}
 		if !same {
 			return errtext.Errorf("-isolate: the file %s, to which %s leads, is of a repository, "+
 				"and the base does not have it as it is here: a change, a filter of git, or a newer base made the difference. It has settings that can name a program, which would run outside of the isolation, "+
-				"with the credentials of the job, so a change may not alter it. Plan from a checkout of the base, or write such settings to a file outside of the repository in a step of the job", errtext.Name(name), by)
+				"with the credentials of the job, so a change may not alter it. Plan from a checkout of the base, or write such settings to a file outside of the repository in a step of the job", errtext.Name(name), f.by)
 		}
 	}
 	return nil

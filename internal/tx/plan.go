@@ -637,7 +637,7 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 		// Where the base has this root module, the comparison above has said so
 		// already, as a finding. One that the change adds was compared with
 		// itself.
-		if err := asTheBaseHas(ctx, repo, rep.BaseSHA, named, "the backend"); err != nil {
+		if err := asTheBaseHas(ctx, repo, rep.BaseSHA, filesBy(named, "the backend"), true); err != nil {
 			return p, err
 		}
 	}

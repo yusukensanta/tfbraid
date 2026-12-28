@@ -224,6 +224,19 @@ func sameFile(a, b string) bool {
 // "a/../b", a link a counts, and ".." is where that leads. Nothing is cleaned
 // before that.
 func NotInRepository(ctx context.Context, name string) error {
+	return notInRepository(ctx, name, "")
+}
+
+// NotInRepositoryBelow is NotInRepository for the repositories in the directory
+// below and under it alone: that of a work tree, and those of its submodules.
+// A file that another repository has, such as one of a home directory that is
+// kept in git, is none that a change of this work tree can alter. below has no
+// links in it.
+func NotInRepositoryBelow(ctx context.Context, name, below string) error {
+	return notInRepository(ctx, name, below)
+}
+
+func notInRepository(ctx context.Context, name, below string) error {
 	if name == "" {
 		return nil
 	}
@@ -234,6 +247,11 @@ func NotInRepository(ctx context.Context, name string) error {
 		return err
 	}
 	for _, at := range append(links, real) {
+		if below != "" {
+			if rel, err := filepath.Rel(below, at); err != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+		}
 		if top := repositoryAround(filepath.Dir(at)); top != "" {
 			// No commit can have an entry of that name. Above the top it says
 			// nothing: a further work tree can be in the .git of the first one.
