@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/engine"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -214,4 +216,85 @@ func (a reservedApply) run(ctx context.Context, rep *report.Report, reserved reg
 		return ours, written, fmt.Errorf("the transaction log could not be updated: %w", err)
 	}
 	return ours, written, nil
+}
+
+// reserveOrQueue reserves the footprint of an apply or of a rollback, or
+// queues for it and waits, for as long as Wait says (DESIGN.md 3.0, 13.2). An
+// apply and a rollback differ in what the step in the registry does, which is
+// reserve, and wait alike.
+//
+//   - reserve is that step. It can run more than once, and returns the
+//     registry to store with the decision of the reservation.
+//   - id returns the ID of the transaction, which reserve can change: a
+//     retry goes on under the ID of the transaction that it continues.
+//   - refuse, if there is one, is asked after each step whether reserve found
+//     a reason to end that is no decision of the registry. It then writes the
+//     report.
+//
+// ended says that the attempt is over with rep as it is: blocked, refused, or
+// out of time. again says that the plan is stale and to be made again, which
+// is asked for unless this attempt is the last. Otherwise reserved is the
+// registry with the reservation as it was granted.
+func (opt ApplyOptions) reserveOrQueue(ctx context.Context, rep *report.Report, m *measured, p *prepared, last bool, id func() string,
+	reserve func(registry.Registry) (registry.Registry, registry.Decision, error), refuse func() bool) (reserved registry.Registry, ended, again bool, err error) {
+	deadline := opt.now().Add(opt.Wait)
+	var decision registry.Decision
+	for {
+		reserved, err = coord.Update(ctx, opt.Coordinator, func(reg registry.Registry) (registry.Registry, error) {
+			next, d, err := reserve(reg)
+			decision = d
+			return next, err
+		})
+		if err != nil {
+			if opt.Wait > 0 {
+				// It may stand in the queue from an earlier round: a place
+				// that nobody comes for is in the way of others.
+				opt.leave([]string{id()})
+			}
+			return reserved, true, false, fmt.Errorf("reserve: %w", err)
+		}
+		if err := noteMode(rep, reserved, opt.Strict); err != nil {
+			return reserved, true, false, err
+		}
+		if refuse != nil && refuse() {
+			return reserved, true, false, nil
+		}
+		if decision.Outcome != registry.Blocked {
+			break
+		}
+		if opt.Wait > 0 {
+			m.refused()
+		}
+		wait := time.NewTimer(opt.Poll)
+		if !opt.now().Before(deadline) {
+			wait.Reset(0)
+		} else {
+			opt.logf("waiting for %s", blockers(decision))
+		}
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-wait.C:
+		}
+		if err != nil || !opt.now().Before(deadline) {
+			m.unqueued()
+			rep.Transaction.ID = id()
+			rep.Result, rep.Transaction.Status = report.Blocked, opt.gaveUp(id(), reserved)
+			// For a rollback this is forecast: it is of no pull request.
+			rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
+			return reserved, true, false, err
+		}
+	}
+	m.unqueued()
+
+	rep.Transaction.ID = id()
+	if decision.Outcome == registry.Stale {
+		if !last {
+			return reserved, false, true, nil
+		}
+		rep.Result = report.Blocked
+		rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
+		return reserved, true, false, nil
+	}
+	return reserved, false, false, nil
 }

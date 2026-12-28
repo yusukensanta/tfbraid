@@ -352,88 +352,47 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 
 	// Reserve the whole footprint, or queue for it. A transaction that still
 	// holds what it wrote hands it over in the same step.
-	var decision registry.Decision
 	var late []dependent
-	reserve := func(reg registry.Registry) (registry.Registry, error) {
-		late, decision = nil, registry.Decision{}
+	reserved, ended, replan, err := apply.reserveOrQueue(ctx, &rep, m, p, last, func() string { return tx.ID }, func(reg registry.Registry) (registry.Registry, registry.Decision, error) {
+		late = nil
 		current, err := findAnywhere(ctx, c, reg, x.ID)
 		if err != nil {
-			return reg, err
+			return reg, registry.Decision{}, err
 		}
 		// Asked again where it counts: a transaction that reserved since the
 		// first look is in this registry, or was forgotten by it since.
 		if view, whole, err = later.with(ctx, reg); err != nil || !whole {
-			return reg, err
+			return reg, registry.Decision{}, err
 		}
 		if late, err = dependents(view, current, probe, tx.ID); err != nil || len(late) > 0 {
-			return reg, err
+			return reg, registry.Decision{}, err
 		}
 		if err := checkLineage(reg, tx.Lineage); err != nil {
-			return reg, err
+			return reg, registry.Decision{}, err
 		}
 		at := now() // one reading of the clock for both, as in apply
 		next, d, err := reserveOver(reg, tx, current, opt.Wait > 0, at, opt.Registry)
 		if err != nil {
-			return reg, err
+			return reg, registry.Decision{}, err
 		}
-		decision = d
-		return reserveAndForget(next, d, at, opt.Registry), nil
-	}
-	deadline := now().Add(opt.Wait)
-	var reserved registry.Registry
-	for {
-		if reserved, err = coord.Update(ctx, c, reserve); err != nil {
-			if opt.Wait > 0 {
-				apply.leave([]string{tx.ID}) // as in an apply
-			}
-			return rep, false, fmt.Errorf("reserve: %w", err)
+		return reserveAndForget(next, d, at, opt.Registry), d, nil
+	}, func() bool {
+		// Nothing was reserved: something builds on what the transaction
+		// wrote, or the history does not say any more whether something does.
+		if len(late) == 0 && whole {
+			return false
 		}
-		if err := noteMode(&rep, reserved, opt.Strict); err != nil {
-			return rep, false, err
-		}
-		if len(late) > 0 || !whole {
-			apply.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
-			rep.Result, rep.Transaction = report.Blocked, nil
-			if !whole {
-				rep.Result, rep.Findings = report.Unsupported, append(rep.Findings, historyGone(x.ID))
-			} else {
-				rep.Findings = append(rep.Findings, dependentTx(x.ID, late))
-			}
-			return rep, false, nil
-		}
-		if decision.Outcome != registry.Blocked {
-			break
-		}
-		if opt.Wait > 0 {
-			m.refused()
-		}
-		wait := time.NewTimer(opt.Poll)
-		if !now().Before(deadline) {
-			wait.Reset(0)
+		apply.update(tx.ID, func(reg registry.Registry) (registry.Registry, error) { return registry.Leave(reg, tx.ID), nil })
+		rep.Result, rep.Transaction = report.Blocked, nil
+		if !whole {
+			rep.Result, rep.Findings = report.Unsupported, append(rep.Findings, historyGone(x.ID))
 		} else {
-			logf("waiting for %s", blockers(decision))
+			rep.Findings = append(rep.Findings, dependentTx(x.ID, late))
 		}
-		select {
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-wait.C:
-		}
-		if err != nil || !now().Before(deadline) {
-			m.unqueued()
-			rep.Result, rep.Transaction.Status = report.Blocked, apply.gaveUp(tx.ID, reserved)
-			rep.Findings = append(rep.Findings, forecast(decision, rep.Writes, p.shown)...)
-			return rep, false, err
-		}
-	}
-	m.unqueued()
-
-	if decision.Outcome == registry.Stale {
-		if !last {
-			return rep, true, nil
-		}
-		rep.Result = report.Blocked
-		rep.Findings = append(rep.Findings, forecast(decision, rep.Writes, p.shown)...)
-		return rep, false, nil
+		return true
+	})
+	if ended || replan || err != nil {
+		return rep, replan, err
 	}
 
 	// From here on it is the apply of any transaction, but that it takes over
