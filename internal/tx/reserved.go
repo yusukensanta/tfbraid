@@ -280,6 +280,7 @@ func (opt ApplyOptions) reserveOrQueue(ctx context.Context, rep *report.Report, 
 			m.unqueued()
 			rep.Transaction.ID = id()
 			rep.Result, rep.Transaction.Status = report.Blocked, opt.gaveUp(id(), reserved)
+			// For a rollback this is forecast: it is of no pull request.
 			rep.Findings = append(rep.Findings, opt.refusedBy(decision, rep.Writes, p.shown)...)
 			return reserved, true, false, err
 		}
