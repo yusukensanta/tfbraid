@@ -185,33 +185,7 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 	rep.Transaction = &report.Transaction{
 		ID: tx.ID, Kind: tx.Kind, Status: "PLANNED", PRRef: tx.PRRef, BaseSerial: tx.BaseSerial, PlanDigest: tx.PlanDigest,
 	}
-	approved := opt.AutoApprove || tx.PlanDigest == opt.Digest
-	if len(tx.Claims) == 0 && p.appliedDigest != "" && p.appliedDigest == opt.Digest {
-		// The pull request is merged, and the plan that was approved is the
-		// one that its transaction applied: that nothing is left of it is no
-		// change of the plan. Nothing is applied on this approval.
-		approved = true
-	}
-	m.planned(tx, len(p.found.Writes), opt.Digest, approved)
-	if !approved {
-		rep.Result = report.Blocked
-		if p.bound.converted != "" {
-			opt.logf("the approval covers files that a filter of git made and whose content the commit does not fix (the log names them above): " +
-				"another content of one of them makes the plan another one, also if the base branch changed it")
-		}
-		if p.bound.lineEnds != "" {
-			opt.logf("the approval covers that the git configuration here writes CR LF (%s): a plan that was made without that is another one", p.bound.lineEnds)
-		}
-		if len(p.found.Opaque) > 0 {
-			// This report is the plan that an approval is asked for now.
-			rep.Findings = append(rep.Findings, opaqueNote(p.found.Opaque, p.unlike))
-		}
-		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}},
-			Message: "The plan is not the one that was approved: what it writes, what it moves to another address, the content of its commit, " +
-				"what the filters of git made of its files, what init fetched for it, or the losses that -accept-loss names are not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +
-				"Nothing was reserved or applied. Review this plan, and approve its commit and its digest together.",
-		})
+	if !opt.mayApply(&rep, m, p, tx, opt.Digest, opt.AutoApprove) {
 		return rep, false, nil
 	}
 	if len(tx.Claims) == 0 {
@@ -244,24 +218,21 @@ func (opt ApplyOptions) attempt(ctx context.Context, key []byte, id string, last
 		// pull request failed part way, its plan is from before what that
 		// one wrote, and Reserve says to plan again.
 		tx = p.continues.retryOf(tx)
-		if err := checkLineage(reg, tx.Lineage); err != nil {
-			return reg, registry.Decision{}, err
-		}
-		// One reading of the clock for both: what expires in this step
-		// must not be old enough to be forgotten in it.
-		now := opt.now()
-		next, d, err := registry.Reserve(reg, tx, opt.Wait > 0, now, opt.Registry)
-		return reserveAndForget(next, d, now, opt.Registry), d, err
+		return opt.reserveIn(reg, tx, registry.Reserve)
 	}, nil)
 	if ended || replan || err != nil {
 		return rep, replan, err
 	}
 
+	keeps, retry := "The transaction keeps its footprint until it is retried or landed.", []string{"tfbraid", "apply", "-tx", tx.ID}
+	if tx.Kind == "repair" {
+		keeps += " Reconcile lands it all the same: what it applied is the base branch, which waits for no merge. The next run finds what still differs."
+		retry = []string{"tfbraid", "reconcile", "-apply"}
+	}
 	_, _, err = reservedApply{
 		opt: opt, key: key, p: p, tmp: tmp, m: m, digest: opt.Digest,
 		what: "apply", noun: "transaction", holder: "this transaction", doing: "applying", failed: "the apply failed",
-		keeps: "The transaction keeps its footprint until it is retried or landed.",
-		retry: []string{"tfbraid", "apply", "-tx", tx.ID},
+		keeps: keeps, retry: retry,
 		begin: func(held *holder) error { return held.advance(registry.Applying) },
 	}.run(ctx, &rep, reserved, tx)
 	return rep, false, err

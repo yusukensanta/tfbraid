@@ -24,6 +24,28 @@ func reserveAndForget(next registry.Registry, d registry.Decision, now time.Time
 	return registry.Prune(next, now, opt)
 }
 
+// reserveIn is the step in the registry by which every transaction reserves
+// that writes to the shared state: a change, a rollback, and both repairs of
+// reconcile. reserve is registry.Reserve, or for a rollback what takes the
+// transaction that it undoes into account. It queues where there is a time to
+// wait.
+//
+// The registry has to be of the state that the plan was made on. And it is one
+// reading of the clock for all of the step: what expires in it must not be old
+// enough to be forgotten in it.
+func (opt ApplyOptions) reserveIn(reg registry.Registry, tx registry.Tx,
+	reserve func(reg registry.Registry, tx registry.Tx, queue bool, now time.Time, opt registry.Options) (registry.Registry, registry.Decision, error)) (registry.Registry, registry.Decision, error) {
+	if err := checkLineage(reg, tx.Lineage); err != nil {
+		return reg, registry.Decision{}, err
+	}
+	now := opt.now()
+	next, d, err := reserve(reg, tx, opt.Wait > 0, now, opt.Registry)
+	if err != nil {
+		return reg, registry.Decision{}, err
+	}
+	return reserveAndForget(next, d, now, opt.Registry), d, nil
+}
+
 // findAnywhere returns the transaction with the given ID, from the registry, or
 // from the history if the registry has forgotten it.
 func findAnywhere(ctx context.Context, c coord.Coordinator, reg registry.Registry, id string) (registry.Tx, error) {

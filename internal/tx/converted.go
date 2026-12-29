@@ -264,16 +264,11 @@ func (opt PlanOptions) logConverted(what string, c conversions) {
 	}
 }
 
-// extract makes a checkout for a command. Files of Git LFS below LeaveLFS
-// stay pointers. what names the checkout in the log, which says how many
-// stayed and which files are not as the commit has them.
-func (opt PlanOptions) extract(ctx context.Context, repo, tree, dest, what string) (conversions, error) {
-	files, _, err := opt.extractWithLineEnds(ctx, repo, tree, dest, what)
-	return files, err
-}
-
-// extractWithLineEnds is extract and tells by which settings the checkout has
-// CR LF (parts.lineEnds).
+// extractWithLineEnds writes the files of a checkout for a command
+// (staging.stage). Files of Git LFS below LeaveLFS stay pointers. what names
+// the checkout in the log, which says how many stayed and which files are not
+// as the commit has them. It also tells by which settings the checkout has CR
+// LF (parts.lineEnds).
 func (opt PlanOptions) extractWithLineEnds(ctx context.Context, repo, tree, dest, what string) (conversions, []string, error) {
 	left := 0
 	var files []converted

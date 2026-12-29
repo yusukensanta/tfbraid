@@ -179,22 +179,18 @@ func (from applications) load(ctx context.Context, tree, checkout string) (disco
 	return from.start(ctx, files, checkout)
 }
 
+// staging is how the checkouts are made.
+func (from applications) staging() staging {
+	return staging{opt: from.plan, repo: from.repo, rootDir: from.rootDir, tofu: from.tofu, from: from.dir, inputs: from.inputs}
+}
+
 // stage makes the checkout, with every check that comes before init.
 func (from applications) stage(ctx context.Context, tree, checkout string) (conversions, error) {
-	files, err := from.plan.extract(ctx, from.repo, tree, checkout, "an earlier configuration")
+	made, err := from.staging().stage(ctx, tree, checkout, "an earlier configuration")
 	if err != nil {
 		return nil, err
 	}
-	if err := stagedRoot(checkout, from.rootDir); err != nil {
-		return nil, err
-	}
-	if err := copyInputs(from.dir, filepath.Join(checkout, from.rootDir), from.inputs); err != nil {
-		return nil, err
-	}
-	if err := supported(checkout, from.rootDir, from.tofu); err != nil {
-		return nil, err
-	}
-	return files, files.configuration(checkout, from.rootDir)
+	return made.converted, nil
 }
 
 // start initializes a checkout of stage.
@@ -208,11 +204,8 @@ func (from applications) start(ctx context.Context, files conversions, checkout 
 	if err != nil {
 		return none, nil, err
 	}
-	cfg, err := readsPointer(checkout, from.rootDir, from.tofu)
+	cfg, _, err := from.staging().load(checkout, files)
 	if err != nil {
-		return none, nil, err
-	}
-	if err := files.configuration(checkout, modules(cfg)...); err != nil {
 		return none, nil, err
 	}
 	return discover.Side{Config: cfg, Checkout: checkout, Root: from.rootDir, Workspace: from.workspace}, dir, nil

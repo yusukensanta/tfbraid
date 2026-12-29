@@ -378,8 +378,6 @@ var said = []group{
 		`internal/tx.pass: pointerFix`,
 		`internal/tx.Recover: pointerLeft`,
 		`internal/tx.pass: pointerLeft`,
-		`internal/tx.Reconcile: pointerRead`,
-		`internal/tx.prepare: pointerRead`,
 		`internal/tx.readsPointer: pointerRead`,
 		`internal/tx.policyAt: policyDir`,
 		`internal/tx.policyAt: policyFile`,

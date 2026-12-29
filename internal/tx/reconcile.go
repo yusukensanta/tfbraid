@@ -186,32 +186,14 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	}
 	defer removeWorkspace(tmp, logf)
 	checkout := filepath.Join(tmp, "base")
-	files, err := plan.extract(ctx, repo, rep.BaseSHA, checkout, "the base branch")
-	if refused, err := refuse(&rep, err, logf); refused || err != nil {
-		return rep, err
-	}
-	root := filepath.Join(checkout, rootDir)
-	var feature unsupported
-	// Before anything but the commit is written there.
-	if err := stagedRoot(checkout, rootDir); errors.As(err, &feature) {
-		logf("%v", feature)
-		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
+	root, tofu := filepath.Join(checkout, rootDir), shared.Kind == engine.OpenTofu
+	making := staging{opt: plan, repo: repo, rootDir: rootDir, tofu: tofu, from: opt.Dir, inputs: inputs}
+	made, err := making.stage(ctx, rep.BaseSHA, checkout, "the base branch")
+	if refused, err := refuse(&rep, err, logf); refused {
 		return rep, nil
-	} else if err != nil {
+	} else if err != nil && made.step == stepRoot {
 		return rep, fmt.Errorf("the commit %s has no root module %s: %w", opt.Base, rootDir, err)
-	}
-	if err := copyInputs(opt.Dir, root, inputs); err != nil {
-		return rep, err
-	}
-	tofu := shared.Kind == engine.OpenTofu
-	if err := supported(checkout, rootDir, tofu); errors.As(err, &feature) {
-		logf("%v", feature)
-		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
-		return rep, nil
 	} else if err != nil {
-		return rep, err
-	}
-	if refused, err := refuse(&rep, files.configuration(checkout, rootDir), logf); refused || err != nil {
 		return rep, err
 	}
 	// Before the state is read, as for a plan: the work tree has the backend
@@ -255,16 +237,8 @@ func Reconcile(ctx context.Context, opt ReconcileOptions) (report.Report, error)
 	if err != nil {
 		return rep, err
 	}
-	cfg, err := discover.Load(checkout, rootDir, tofu)
-	if err != nil {
-		return rep, err
-	}
-	if file := lfsPointerRead(checkout, cfg); file != "" {
-		feature = unsupported{file: file, what: pointerRead}
-		rep.Result, rep.Findings = report.Unsupported, []report.Finding{feature.finding()}
-		return rep, nil
-	}
-	if refused, err := refuse(&rep, files.configuration(checkout, modules(cfg)...), logf); refused || err != nil {
+	cfg, _, err := making.load(checkout, made.converted)
+	if refused, err := refuse(&rep, err, logf); refused || err != nil {
 		return rep, err
 	}
 	logf("planning the base branch with refresh")
@@ -667,7 +641,8 @@ func (opt ReconcileOptions) settleOutputs(ctx context.Context, plan PlanOptions,
 // away are the entries that the run keeps because their objects may be in
 // another place. A repair that writes at one of them is refused (writesAtKept).
 //
-// The report is that of the apply, with the findings worded for a repair.
+// The report is that of the apply, whose findings are worded for a repair by
+// the kind of the transaction.
 func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresses, away []string) (report.Report, error) {
 	plan := PlanOptions{
 		Dir: opt.Dir, Base: base, Head: base, Engine: opt.Engine, Inputs: opt.Inputs, Coordinator: opt.Coordinator,
@@ -678,20 +653,6 @@ func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresse
 		PlanOptions: plan, Actor: opt.Actor, Digest: opt.Digest, AutoApprove: opt.AutoApprove,
 		AllowUntestedEngine: opt.AllowUntestedEngine, Registry: opt.Registry,
 	})
-	again := []string{"tfbraid", "reconcile", "-apply"}
-	for i, f := range rep.Findings {
-		switch {
-		case f.Code == "PLAN_CHANGED" && opt.Digest == "":
-			rep.Findings[i].Message = "The repair is planned, and nothing of it is reserved or applied. Review what it would write, " +
-				"then run reconcile again with -apply, -digest, and the digest of this plan."
-		case f.Code == "PLAN_CHANGED":
-			rep.Findings[i].Message = "The plan of the repair is not the one that was approved. Review it and approve its digest."
-		case f.Code == "PARTIAL_APPLY":
-			rep.Findings[i].Message += " Reconcile lands it all the same: what it applied is the base branch, which waits for no merge. " +
-				"The next run finds what still differs."
-			rep.Findings[i].NextActions = []report.Action{{Action: "retry", Command: again}}
-		}
-	}
 	if err != nil || rep.Transaction == nil {
 		return rep, err
 	}
@@ -1140,6 +1101,7 @@ func refreshDigest(addresses []string) string {
 // with the transactions in the way; the rest is repaired.
 func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *reconcileWorkspace, addresses []string) (refused map[string][]report.TxRef, err error) {
 	c, logf := opt.Coordinator, plan.logf
+	apply := ApplyOptions{PlanOptions: plan, Registry: opt.Registry} // without Wait: it does not queue
 	refused = map[string][]report.TxRef{}
 	var reserved registry.Registry
 	// read are the addresses with those that their objects are moved from.
@@ -1151,14 +1113,9 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 			w.tx.Claims = append(w.tx.Claims, footprint.Claim{Key: footprint.Addr(a), Mode: footprint.Write, Reason: "reconcile: the state differs from the real object"})
 		}
 		var decision registry.Decision
-		reserved, err = coord.Update(ctx, c, func(reg registry.Registry) (registry.Registry, error) {
-			if err := checkLineage(reg, w.tx.Lineage); err != nil {
-				return reg, err
-			}
-			now := plan.now() // one reading of the clock for both, as in apply
-			next, d, err := registry.Reserve(reg, w.tx, false, now, opt.Registry)
-			decision = d
-			return reserveAndForget(next, d, now, opt.Registry), err
+		reserved, err = coord.Update(ctx, c, func(reg registry.Registry) (next registry.Registry, err error) {
+			next, decision, err = apply.reserveIn(reg, w.tx, registry.Reserve)
+			return next, err
 		})
 		if err != nil {
 			return refused, fmt.Errorf("reserve: %w", err)
@@ -1194,7 +1151,7 @@ func (opt ReconcileOptions) repair(ctx context.Context, plan PlanOptions, w *rec
 	}
 	w.reserved = true
 
-	held, err := holderOf(ApplyOptions{PlanOptions: plan, Registry: opt.Registry}, reserved, w.tx.ID)
+	held, err := holderOf(apply, reserved, w.tx.ID)
 	if err != nil {
 		return refused, err
 	}

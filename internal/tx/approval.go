@@ -24,6 +24,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/errtext"
+	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/regular"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -112,6 +113,66 @@ func planDigest(key []byte, writes []discover.Write, more bound) string {
 		json.NewEncoder(sum).Encode([]string{"line ends", more.lineEnds})
 	}
 	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
+}
+
+// mayApply reports whether the plan p may be applied as the transaction tx, on
+// the word that was given: a digest, which is that of the approved plan, or
+// auto, which takes whatever the plan is. If not, the report asks for an
+// approval of this plan, and nothing is reserved or applied.
+//
+// It is one question for a change, a rollback, and the repair of reconcile
+// that applies the base branch. What differs is what they say (askAgain), and
+// when they ask: a change does so before it looks whether anything is left to
+// do, since a digest was approved for a plan that did something. A rollback
+// with nothing left to do needs nobody's word.
+func (opt ApplyOptions) mayApply(rep *report.Report, m *measured, p *prepared, tx registry.Tx, digest string, auto bool) bool {
+	approved := auto || tx.PlanDigest == digest
+	if len(tx.Claims) == 0 && p.appliedDigest != "" && p.appliedDigest == digest {
+		// The pull request is merged, and the plan that was approved is the
+		// one that its transaction applied: that nothing is left of it is no
+		// change of the plan. Nothing is applied on this approval.
+		approved = true
+	}
+	m.planned(tx, len(p.found.Writes), digest, approved)
+	if approved {
+		return true
+	}
+	rep.Result = report.Blocked
+	if p.bound.converted != "" {
+		opt.logf("the approval covers files that a filter of git made and whose content the commit does not fix (the log names them above): " +
+			"another content of one of them makes the plan another one, also if the base branch changed it")
+	}
+	if p.bound.lineEnds != "" {
+		opt.logf("the approval covers that the git configuration here writes CR LF (%s): a plan that was made without that is another one", p.bound.lineEnds)
+	}
+	if len(p.found.Opaque) > 0 {
+		// This report is the plan that an approval is asked for now.
+		rep.Findings = append(rep.Findings, opaqueNote(p.found.Opaque, p.unlike))
+	}
+	rep.Findings = append(rep.Findings, report.Finding{
+		Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}}, Message: askAgain(tx.Kind, digest != ""),
+	})
+	return false
+}
+
+// askAgain says what the plan of a kind of transaction waits for. given says
+// that there was a digest, of another plan.
+func askAgain(kind string, given bool) string {
+	switch {
+	case kind == "rollback" && !given:
+		return "The rollback is planned, and nothing is reserved or applied. Review what it would write, " +
+			"then run it again with -digest and the digest of this plan."
+	case kind == "rollback":
+		return "The plan of the rollback is not the one that was approved. Review it and approve its digest."
+	case kind == "repair" && !given:
+		return "The repair is planned, and nothing of it is reserved or applied. Review what it would write, " +
+			"then run reconcile again with -apply, -digest, and the digest of this plan."
+	case kind == "repair":
+		return "The plan of the repair is not the one that was approved. Review it and approve its digest."
+	}
+	return "The plan is not the one that was approved: what it writes, what it moves to another address, the content of its commit, " +
+		"what the filters of git made of its files, what init fetched for it, or the losses that -accept-loss names are not what the digest was made of, or the digest is of a version of tfbraid that did not cover those. " +
+		"Nothing was reserved or applied. Review this plan, and approve its commit and its digest together."
 }
 
 // commitID is the full ID of a commit, as git prints it: SHA-1 or SHA-256.
