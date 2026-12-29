@@ -40,7 +40,8 @@ func TestSpan(t *testing.T) {
 
 // aHistory returns what a scope recorded: an attempt that was committed, one
 // that waited and gave up, and one of 40 days ago, and the transaction of the
-// first, which landed and was found to have caused a difference.
+// first, which landed and was found to have caused a difference, by a run of
+// reconcile that put two more down to a change from outside.
 func aHistory(t *testing.T, now time.Time) ([]coord.Attempt, registry.Registry, coord.Verification) {
 	t.Helper()
 	committed, refused, old := coordtest.Attempt(now.Add(-time.Hour), 1), coordtest.Attempt(now.Add(-2*time.Hour), 2), coordtest.Attempt(now.Add(-40*day), 3)
@@ -57,7 +58,7 @@ func aHistory(t *testing.T, now time.Time) ([]coord.Attempt, registry.Registry, 
 		t.Fatal(err)
 	}
 	return []coord.Attempt{committed, refused, old}, reg, coord.Verification{
-		Seq: reg.Seq, CommitSHA: "c0ffee", Checked: 5, ConfigDifferences: 1, ByTransaction: 1, Transactions: []string{committed.TxID}, At: now,
+		Seq: reg.Seq, CommitSHA: "c0ffee", Checked: 5, ConfigDifferences: 3, ByTransaction: 1, ByOutside: 2, Transactions: []string{committed.TxID}, At: now,
 	}
 }
 
@@ -134,6 +135,10 @@ func TestExportCommand(t *testing.T) {
 			if e.Window.Seconds != 28*24*3600 || e.SchemaVersion != metrics.SchemaVersion {
 				t.Errorf("%+v", e.Window)
 			}
+			// The one run of reconcile, with what it put down to outside.
+			if r := e.Reconcile; r.Outside != 2 || len(r.Runs) != 1 || r.Runs[0].Outside != 2 || !r.Runs[0].At.Equal(verification.At) {
+				t.Errorf("from outside: %+v", r)
+			}
 			if e := decode(export("-since", "90m", "-format", "json")); e.Rates.Block.Denominator != 1 || e.Window.Seconds != 5400 {
 				t.Errorf("the last 90 minutes: %+v", e)
 			}
@@ -141,6 +146,7 @@ func TestExportCommand(t *testing.T) {
 			for _, want := range []string{
 				"# TYPE tfbraid_block_ratio gauge\ntfbraid_block_ratio{kind=\"change\"} 0.5\n",
 				"tfbraid_attempts{kind=\"change\",outcome=\"committed\"} 1\n", "tfbraid_drift_repair_ratio{kind=\"change\"} 1\n",
+				"# TYPE tfbraid_reconcile_differences_outside gauge\ntfbraid_reconcile_differences_outside 2\n", "tfbraid_reconcile_runs 1\n",
 			} {
 				if !strings.Contains(text, want) {
 					t.Errorf("no %q in\n%s", want, text)

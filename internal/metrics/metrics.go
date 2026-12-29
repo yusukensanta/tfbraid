@@ -28,6 +28,29 @@ type Export struct {
 	// Mode is the mode that reservations are made in: aggressive or strict.
 	// Compute leaves it empty; it is no number of the log.
 	Mode string `json:"mode,omitempty"`
+	// Reconcile has what the runs of reconcile in the window found and no rate
+	// counts.
+	Reconcile Reconcile `json:"reconcile"`
+}
+
+// Reconcile counts the differences that the runs of reconcile put down to a
+// change from outside. Two transactions that no rule relates show as that
+// (DESIGN.md 13.9), so the number can mean a gap in the rules. It is only
+// printed: the switch to strict mode does not read it.
+type Reconcile struct {
+	// Outside is the sum over Runs.
+	Outside int `json:"outside"`
+	// Runs are the runs that recorded a verification in the window, the
+	// oldest first. A log position has one verification, so a run that found
+	// the log where an earlier run had left it is not among them.
+	Runs []ReconcileRun `json:"runs"`
+}
+
+// ReconcileRun is one run of reconcile: when, and how many of the instances
+// with a difference it put down to a change from outside.
+type ReconcileRun struct {
+	At      time.Time `json:"at"`
+	Outside int       `json:"outside"`
 }
 
 // Window is the time that an export covers. What happened after From and not
@@ -127,6 +150,7 @@ func Conflicted(a coord.Attempt) bool {
 // transaction that landed in the window counts as the cause of a difference
 // whenever that was found. So txs must have every transaction that landed in
 // the window, whenever it began, and verifications should be all of the log.
+// The differences from outside are those of the verifications of the window.
 func Compute(from, to time.Time, attempts []coord.Attempt, txs []registry.Tx, verifications []coord.Verification) Export {
 	window := Window{From: from.UTC(), To: to.UTC(), Seconds: to.Sub(from).Seconds()}
 	causes := map[string]bool{}
@@ -137,7 +161,14 @@ func Compute(from, to time.Time, attempts []coord.Attempt, txs []registry.Tx, ve
 			causes[id] = true
 		}
 	}
-	out := Export{SchemaVersion: SchemaVersion, Window: window, Kinds: map[string]Kind{}}
+	out := Export{SchemaVersion: SchemaVersion, Window: window, Kinds: map[string]Kind{}, Reconcile: Reconcile{Runs: []ReconcileRun{}}}
+	for _, v := range verifications {
+		if window.has(v.At) {
+			out.Reconcile.Outside += v.ByOutside
+			out.Reconcile.Runs = append(out.Reconcile.Runs, ReconcileRun{At: v.At.UTC(), Outside: v.ByOutside})
+		}
+	}
+	slices.SortStableFunc(out.Reconcile.Runs, func(a, b ReconcileRun) int { return a.At.Compare(b.At) })
 	for _, kind := range coord.Kinds {
 		k := Kind{Outcomes: map[string]int{}, Actors: map[string]int{}}
 		for _, o := range coord.Outcomes {

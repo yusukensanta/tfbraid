@@ -89,8 +89,9 @@ func aLog() ([]coord.Attempt, []registry.Tx, []coord.Verification) {
 		tx("BEFORE", 2, func(t *registry.Tx) { t.UpdatedAt = from.Add(-day) }),
 	}
 	verifications := []coord.Verification{
-		{Seq: 5, ByTransaction: 2, Transactions: []string{"B", "BEFORE"}},
-		{Seq: 10, ByTransaction: 1, ByOutside: 3, Transactions: []string{"S"}},
+		{Seq: 1, ByOutside: 7, At: from}, // the window before
+		{Seq: 5, ByTransaction: 2, Transactions: []string{"B", "BEFORE"}, At: to.Add(-2 * day)},
+		{Seq: 10, ByTransaction: 1, ByOutside: 3, ByUnknown: 4, Transactions: []string{"S"}, At: to.Add(-day)},
 	}
 	return attempts, txs, verifications
 }
@@ -227,6 +228,38 @@ func TestLandedOnly(t *testing.T) {
 	}
 }
 
+// The differences from outside are those of the runs in the window: each run
+// with its own number, the oldest first, and all together. No other number of
+// a verification is among them.
+func TestOutside(t *testing.T) {
+	at := []time.Time{to.Add(time.Nanosecond), to, from.Add(time.Nanosecond), from, to.Add(-day)}
+	var found []coord.Verification
+	for i, when := range at {
+		found = append(found, coord.Verification{
+			Seq: int64(i + 1), At: when, ByOutside: 1 << i, ByTransaction: 100, ByUnknown: 1000, Drifted: 10000, Transactions: []string{"T"},
+		})
+	}
+	found = append(found, coord.Verification{Seq: 9, At: to.Add(-2 * day)}) // a run that found nothing
+	got := Compute(from, to, nil, nil, found).Reconcile
+	want := Reconcile{Outside: 2 + 4 + 16, Runs: []ReconcileRun{{from.Add(time.Nanosecond), 4}, {to.Add(-2 * day), 0}, {to.Add(-day), 16}, {to, 2}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, want %+v", got, want)
+	}
+	// The windows before and after have the rest, each once.
+	if before, after := Compute(from.Add(-day), from, nil, nil, found).Reconcile, Compute(to, to.Add(day), nil, nil, found).Reconcile; before.Outside != 8 || after.Outside != 1 {
+		t.Errorf("before %+v, after %+v", before, after)
+	}
+	// Without a run the list is empty and there, and so in JSON.
+	none := Compute(from, to, nil, nil, nil)
+	doc, _ := json.Marshal(none)
+	if none.Reconcile.Outside != 0 || !strings.Contains(string(doc), `"reconcile":{"outside":0,"runs":[]}`) {
+		t.Errorf("%s", doc)
+	}
+	// It is in no rate.
+	_, txs, _ := aLog()
+	check(t, "drift repair rate", Compute(from, to, nil, txs, found).Rates.DriftRepair, 0, 4)
+}
+
 func TestDurations(t *testing.T) {
 	seconds := func(n int) (out []time.Duration) {
 		for i := range n {
@@ -297,14 +330,18 @@ func TestExportFollowsTheSchema(t *testing.T) {
 		}
 	}
 	for name, change := range map[string][2]string{
-		"another version":            {`"schema_version": "1"`, `"schema_version": "2"`},
-		"a rate above 1":             {`"rate": 0.4`, `"rate": 1.4`},
-		"no rate of something":       {`"rate": 0.4`, `"rate": null`},
-		"a negative count":           {`"attempts": 10`, `"attempts": -1`},
-		"a missing outcome":          {`"partial": 1,`, ``},
-		"a missing kind":             {`"repair": {`, `"repairs": {`},
-		"a window without beginning": {`"from":`, `"since":`},
-		"no median of something":     {`"median": 240`, `"median": null`},
+		"another version":             {`"schema_version": "1"`, `"schema_version": "2"`},
+		"a rate above 1":              {`"rate": 0.4`, `"rate": 1.4`},
+		"no rate of something":        {`"rate": 0.4`, `"rate": null`},
+		"a negative count":            {`"attempts": 10`, `"attempts": -1`},
+		"a missing outcome":           {`"partial": 1,`, ``},
+		"a missing kind":              {`"repair": {`, `"repairs": {`},
+		"a window without beginning":  {`"from":`, `"since":`},
+		"a negative sum from outside": {`"outside": 3,`, `"outside": -3,`},
+		"a run without its count":     {`"outside": 0`, `"differences": 0`},
+		"a run without its time":      {`"at": "2026-12-22T03:00:00Z"`, `"when": "2026-12-22T03:00:00Z"`},
+		"no list of the runs":         {`"runs": [`, `"each": [`},
+		"no median of something":      {`"median": 240`, `"median": null`},
 	} {
 		broken := strings.Replace(string(example), change[0], change[1], 1)
 		if broken == string(example) {
@@ -423,6 +460,8 @@ func TestPrometheus(t *testing.T) {
 		"tfbraid_apply_seconds{kind=rollback,quantile=0.5}":   8,
 		"tfbraid_plan_attempts{kind=change}":                  10,
 		"tfbraid_apply_attempts{kind=repair}":                 0,
+		"tfbraid_reconcile_runs{}":                            2,
+		"tfbraid_reconcile_differences_outside{}":             3,
 	} {
 		if got, ok := samples[key]; !ok || got != want {
 			t.Errorf("%s = %v (there: %t), want %v", key, got, ok, want)
@@ -457,6 +496,9 @@ func TestPrometheus(t *testing.T) {
 	}
 	if v, ok := samples["tfbraid_attempts{kind=change,outcome=blocked}"]; !ok || v != 0 || math.IsNaN(v) {
 		t.Errorf("attempts = %v, %t", v, ok)
+	}
+	if v, ok := samples["tfbraid_reconcile_differences_outside{}"]; !ok || v != 0 || samples["tfbraid_reconcile_runs{}"] != 0 {
+		t.Errorf("differences from outside = %v, %t", v, ok)
 	}
 }
 

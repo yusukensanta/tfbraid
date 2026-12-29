@@ -2,6 +2,8 @@ package metrics
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/yusukensanta/tfbraid/internal/coord"
@@ -61,6 +63,29 @@ func TestCountDrift(t *testing.T) {
 				check(t, "the export", Compute(from, to, nil, tt.txs, tt.found).Rates.DriftRepair, got.Drifted, got.Landed)
 			}
 		})
+	}
+	// The differences from outside do not decide it: the count and the answer
+	// are the same with any number of them, at the thresholds and beside them.
+	for _, n := range []int{99, 100, 101, 200} {
+		for _, causes := range [][]string{nil, {"T007"}, {"T007", "T008"}} {
+			without := []coord.Verification{found(1), found(int64(n), causes...)}
+			with := slices.Clone(without)
+			for i := range with {
+				with[i].ByOutside = 1000 * n
+			}
+			a, b := CountDrift(from, to, 0, manyLanded(n), 0, without), CountDrift(from, to, 0, manyLanded(n), 0, with)
+			if !reflect.DeepEqual(a, b) || TooMuchDrift(a) != TooMuchDrift(b) {
+				t.Errorf("%d landed, %d at fault: %+v without differences from outside and %+v with", n, len(causes), a, b)
+			}
+			if TooMuchDrift(b) != (n >= MinLanded && 100*len(causes) >= n) {
+				t.Errorf("%d landed, %d at fault: strict %t", n, len(causes), TooMuchDrift(b))
+			}
+			// The export has them, and the same rate with and without.
+			e := Compute(from, to, nil, manyLanded(n), with)
+			if e.Reconcile.Outside != 2000*n || !reflect.DeepEqual(e.Rates, Compute(from, to, nil, manyLanded(n), without).Rates) {
+				t.Errorf("%d landed: the export has %d from outside, and the rates %+v", n, e.Reconcile.Outside, e.Rates)
+			}
+		}
 	}
 	var all []string
 	for _, tx := range manyLanded(100) {

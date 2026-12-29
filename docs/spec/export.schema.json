@@ -28,6 +28,26 @@
         "rollback": { "$ref": "#/$defs/kind" },
         "repair": { "$ref": "#/$defs/kind" }
       }
+    },
+    "reconcile": {
+      "type": "object",
+      "description": "The differences that the runs of reconcile put down to a change from outside. They are in no rate, and the switch to strict mode does not use them. Two transactions that no rule relates look like a write from outside, so a high number can mean a gap in the rules. Absent in exports of versions that did not count them.",
+      "required": ["outside", "runs"],
+      "properties": {
+        "outside": { "$ref": "#/$defs/count", "description": "The sum over the runs. A difference that stays counts in every run that finds it." },
+        "runs": {
+          "type": "array",
+          "description": "The runs that recorded a verification in the window, the oldest first. A log position has one verification: a run that found the log where an earlier run had left it is not here.",
+          "items": {
+            "type": "object",
+            "required": ["at", "outside"],
+            "properties": {
+              "at": { "type": "string", "format": "date-time" },
+              "outside": { "$ref": "#/$defs/count", "description": "Instances with a difference that this run put down to a change from outside." }
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {
