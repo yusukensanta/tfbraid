@@ -771,17 +771,22 @@ printf 'apply_on: merge\n' > .tfbraid/config.yaml && git commit -q -a -m merging
 		for _, args := range commands {
 			f := setup(t)
 			gitScript(t, f.repo, `git remote add origin /nowhere && git remote add fork /nowhere && git update-ref refs/remotes/origin/main main
-git update-ref refs/remotes/fork/main pr && git checkout -q -f --detach pr && git branch -D -q main pr`)
-			// Two remotes that differ about the name: it is not clear.
+git update-ref refs/remotes/fork/theirs pr && git update-ref refs/remotes/origin/FETCH_HEAD pr && git tag main pr && git checkout -q -f --detach pr && git branch -D -q main pr`)
 			args = slices.Insert(args, 1, "-dir", f.repo, "-base", "main")
-			if got := tfbraid(t, exitError, args...); !strings.Contains(got, "as a branch of a remote it can be refs/remotes/fork/main or refs/remotes/origin/main, which are different commits") {
+			// A tag of that name on another commit: it is not clear.
+			if got := tfbraid(t, exitError, args...); !strings.Contains(got, `"main" can be refs/tags/main or the branch of origin, refs/remotes/origin/main, which are different commits`) {
 				t.Errorf("%s: %s", args[0], got)
 			}
-			// No commit: the error says where it was looked for.
-			args[4] = "nowhere"
-			if got := tfbraid(t, exitError, args...); !strings.Contains(got, `the commit "nowhere", which is not in the repository. It was looked for where git looks for a ref of that name (nowhere, refs/nowhere, `) ||
-				!strings.Contains(got, "as a branch of a remote (refs/remotes/fork/nowhere, refs/remotes/origin/nowhere), and as the ID of an object") {
-				t.Errorf("%s: %s", args[0], got)
+			// No commit: the error says where it was looked for. Another
+			// remote is not asked, and a name that git keeps for itself is no
+			// branch.
+			for base, branch := range map[string]bool{"nowhere": true, "theirs": true, "FETCH_HEAD": false} {
+				args[4] = base
+				got := tfbraid(t, exitError, args...)
+				if !strings.Contains(got, `the commit "`+base+`", which is not in the repository. It was looked for where git looks for a ref of that name (`+base+`, refs/`+base+`, `) ||
+					strings.Contains(got, "as the branch of origin (refs/remotes/origin/"+base+"), and as the ID of an object") != branch || strings.Contains(got, "fork") {
+					t.Errorf("%s -base %s: %s", args[0], base, got)
+				}
 			}
 			check(t, f, "", false, false)
 		}

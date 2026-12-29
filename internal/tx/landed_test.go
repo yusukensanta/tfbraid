@@ -1042,12 +1042,21 @@ func TestLandTakesBothNamesOfTheBase(t *testing.T) {
 	}
 	tx, err := land("NONE", "nowhere")
 	if err == nil || tx.Status != registry.Committed || !strings.Contains(err.Error(), `-base "nowhere" names no commit`) ||
-		!strings.Contains(err.Error(), "as a branch of a remote (refs/remotes/fork/nowhere, refs/remotes/origin/nowhere), and as the ID of an object") {
+		!strings.Contains(err.Error(), "as the branch of origin (refs/remotes/origin/nowhere), and as the ID of an object") {
 		t.Errorf("%+v, %v", tx, err)
 	}
-	// Two remotes that differ about the name: refused, and nothing is recorded.
-	gitScript(t, r.clone, "git update-ref refs/remotes/fork/pr HEAD")
-	if tx, err := land("TWO", "pr"); !errors.Is(err, config.ErrAmbiguous) || tx.Status != registry.Committed {
+	// Only origin is asked: a branch that another remote has is no commit,
+	// and where both have it, it is the one of origin.
+	gitScript(t, r.clone, "git update-ref refs/remotes/fork/theirs HEAD && git update-ref refs/remotes/fork/pr HEAD")
+	if tx, err := land("FORK", "theirs"); err == nil || errors.Is(err, config.ErrAmbiguous) || tx.Status != registry.Committed {
+		t.Errorf("%+v, %v", tx, err)
+	}
+	if tx, err := land("BOTH", "pr"); err != nil || tx.LandedSHA != pr {
+		t.Errorf("%+v, %v", tx, err)
+	}
+	// A tag of that name on another commit: refused, and nothing is recorded.
+	gitScript(t, r.clone, "git tag pr HEAD")
+	if tx, err := land("TAG", "pr"); !errors.Is(err, config.ErrAmbiguous) || tx.Status != registry.Committed {
 		t.Errorf("%+v, %v", tx, err)
 	}
 }

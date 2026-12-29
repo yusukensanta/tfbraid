@@ -99,12 +99,14 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    name, is what git takes it for: a local branch `main` if your clone has
    one, which is only as new as you made it. Where the clone has nothing of
    that name, as in the checkout of a CI job, `main` is the branch `main` of
-   the remote. tfbraid refuses a name that is not clear, and plans nothing:
-   one that a tag and a branch have on different commits, a bare name that two
-   remotes have on different commits, and a bare name of a branch of a remote
-   that git can also take for something else, such as the first digits of the
-   ID of an object. A name that is no commit is an error, and the log says
-   where tfbraid looked for it.
+   the remote `origin`, and of no other remote. tfbraid refuses a name that is
+   not clear, and plans nothing: a bare name that a tag has on another commit
+   than the branch of `origin` or than the local branch, and a bare name of a
+   branch of `origin` that git can also take for something else, such as the
+   first digits of the ID of an object. A name that git keeps for itself,
+   such as `FETCH_HEAD`, and one that begins with the name of a remote, such
+   as `upstream/main`, are never taken for a branch of `origin`. A name that
+   is no commit is an error, and the log says where tfbraid looked for it.
 
 2. **Apply** what was reviewed, with the commit and the digest of the plan.
    The report of the plan has both, as `head_sha` and
@@ -644,6 +646,10 @@ by version.
 Upgrading from v0.5.0 or older, if a job uses the action more than once: pin every use
 in the job to the same commit. The first one installs tfbraid for all of them, and the
 action ends with an error where that tfbraid is older than itself.
+
+Upgrading from v0.5.0 or older: a name `-base main` in a clone without a local branch
+`main` was an error and is now the branch of `origin`; with a tag `main` on another commit
+it is refused.
 
 Upgrading from v0.5.0 or older, if a file of the repository has settings of AWS that
 `AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` names: a job that checks out a pull
@@ -1366,7 +1372,7 @@ tfbraid apply -base origin/main ...
 ```
 
 In the JSON report the action has the command when `-base` named a branch of a
-remote, as `origin/main` or by a bare name that only the remote has. With a
+remote, as `origin/main` or by a bare name that only `origin` has. With a
 base that you named as a commit or as a local branch, name a
 newer one, or move the branch. If the base branch is up to date and the
 finding stays, the record does not fit the base branch: go on as in the
@@ -3529,7 +3535,7 @@ action builds from source at the pinned commit.
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
-| `base` | plan, apply, land, reconcile | a commit, or the base branch as `origin/main` or by its bare name, `main`. Both forms are the branch of origin, which plan, apply, and land fetch first; the local branch of that name does not count. A bare name that a tag or another ref of the clone has on another commit is an error. A name that origin has no branch for, such as a tag, a commit ID, or `main~1`, is passed on as it is |
+| `base` | plan, apply, land, reconcile | a commit, or the base branch as `origin/main` or by its bare name, `main`. Both forms are the branch of origin, which plan, apply, and land fetch first; the local branch of that name does not count, and the fetch of a bare name leaves `FETCH_HEAD` as it is (git 2.29 or newer; an older one does not fetch it and says so). A bare name that a tag or another ref of the clone has on another commit is an error. Passed on as it is, with nothing fetched: a name that origin has no branch for, such as a tag; a commit ID; `main~1`; a name that git keeps for itself, such as `FETCH_HEAD`; and a name that begins with another remote of the clone, such as `upstream/main` |
 | `head` | apply with `digest` | required: the commit that the approved plan was made of, with all 40 or 64 digits of its ID. No default, and no name: a branch, `HEAD`, and the head of the pull request can be another commit by now |
 | `base` | reconcile | the commit that is compared; default `HEAD` |
 | `base` | land | the commit to record as the one of the base branch that has the change (`-base`); default `HEAD`. Set it where the checkout of the job is not the base branch |

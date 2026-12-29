@@ -25,7 +25,7 @@ var ErrAmbiguous = errors.New("the name of the commit is not clear")
 // A branch can be named as the clone has it, origin/main, or by its bare name,
 // main. The bare name is what git takes it for, a local branch or a tag, where
 // the clone has one. Where git can take it for nothing, it is the branch of
-// that name of a remote (Revision).
+// that name of origin (Revision, and DESIGN.md 13.7 for the whole rule).
 func ResolveCommit(ctx context.Context, dir, rev string) (string, error) {
 	ask, err := Revision(ctx, dir, rev)
 	if err != nil {
@@ -40,7 +40,7 @@ func ResolveCommit(ctx context.Context, dir, rev string) (string, error) {
 }
 
 // Revision returns the name to ask git with for the commit that a person
-// named: rev as it is, or, for the bare name of a branch that only a remote
+// named: rev as it is, or, for the bare name of a branch that only origin
 // has, with the whole name of that ref in its place, so that main~1 becomes
 // refs/remotes/origin/main~1. A name that is not clear is an error
 // (ErrAmbiguous). Whether the name is a commit at all is not asked here.
@@ -76,14 +76,8 @@ func LookedFor(ctx context.Context, dir, rev string) errtext.Text {
 	}
 	list := func(names []string) errtext.Text { return errtext.Aside(errtext.Plain(strings.Join(names, ", "))) }
 	said := errtext.Own("It was looked for where git looks for a ref of that name").Then(list(places(name)))
-	if remotes, bare := remotesFor(ctx, dir, name); bare && len(remotes) > 0 {
-		var branches []string
-		for _, r := range remotes {
-			branches = append(branches, "refs/remotes/"+r+"/"+name)
-		}
-		said = said.Then(errtext.Own(", as a branch of a remote")).Then(list(branches))
-	} else if bare {
-		said = said.Then(errtext.Own(", as no branch of a remote, since the clone has no remote"))
+	if bare(ctx, dir, name) {
+		said = said.Then(errtext.Own(", as the branch of origin")).Then(list([]string{originBranch + name}))
 	}
 	return said.Then(errtext.Own(", and as the ID of an object"))
 }
@@ -93,26 +87,54 @@ func places(name string) []string {
 	return []string{name, "refs/" + name, "refs/tags/" + name, "refs/heads/" + name, "refs/remotes/" + name, "refs/remotes/" + name + "/HEAD"}
 }
 
-// remotesFor returns the remotes of the clone, and whether name is the bare
-// name of a branch: one that says nothing about where the branch is. A name
-// that begins as the name of a ref in full does, or with the name of a remote,
-// is not bare: it is for one place, and is looked for nowhere else.
-func remotesFor(ctx context.Context, dir, name string) (remotes []string, bare bool) {
-	out, err := git(ctx, dir, "remote")
-	if err != nil {
-		return nil, false
+// originBranch is where the branches of the remote origin are in a clone.
+const originBranch = "refs/remotes/origin/"
+
+// bare reports whether name is the bare name of a branch: one that says
+// nothing about where the branch is, and that git keeps for nothing of its
+// own. Only such a name can stand for the branch of origin.
+//
+// A name that begins as the name of a ref in full does, or with the name of
+// any remote of the clone, is for one place, and is looked for nowhere else.
+// A name of capital letters, digits, "_", and "-" is one that git can keep a
+// ref of its own under, beside refs/: HEAD, FETCH_HEAD, ORIG_HEAD,
+// MERGE_HEAD. Whether git has one at the moment changes with what the job did
+// before, so such a name is never the name of a branch here.
+func bare(ctx context.Context, dir, name string) bool {
+	if name == "" || rootRef.MatchString(name) || name == "origin" {
+		return false
 	}
-	bare = true
-	for _, prefix := range []string{"refs/", "heads/", "tags/", "remotes/"} {
-		bare = bare && !strings.HasPrefix(name, prefix)
-	}
-	for r := range strings.Lines(out) {
-		if r = strings.TrimSuffix(r, "\n"); r != "" {
-			remotes = append(remotes, r)
-			bare = bare && !strings.HasPrefix(name, r+"/") && name != r
+	for _, prefix := range []string{"refs/", "heads/", "tags/", "remotes/", "origin/"} {
+		if strings.HasPrefix(name, prefix) {
+			return false
 		}
 	}
-	return remotes, bare
+	out, err := git(ctx, dir, "remote")
+	if err != nil {
+		return false
+	}
+	for r := range strings.Lines(out) {
+		if r = strings.TrimSuffix(r, "\n"); r != "" && (name == r || strings.HasPrefix(name, r+"/")) {
+			return false
+		}
+	}
+	return true
+}
+
+// ofOrigin returns the commit of the branch name of origin, or "" if the
+// clone has no such branch.
+func ofOrigin(ctx context.Context, dir, name string) (string, error) {
+	out, err := git(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname)", "--", originBranch+name)
+	if err != nil {
+		return "", err
+	}
+	// A pattern also matches what is below it, so the names are compared.
+	for line := range strings.Lines(out) {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == originBranch+name {
+			return f[1], nil
+		}
+	}
+	return "", nil
 }
 
 var (
@@ -120,6 +142,9 @@ var (
 	shortID = regexp.MustCompile(`^[0-9a-f]{7,63}$`)
 	// anyID is what git can take for the first digits of an ID: four or more.
 	anyID = regexp.MustCompile(`^[0-9a-f]{4,64}$`)
+	// rootRef is a name that git can keep a ref under outside of refs/: git
+	// takes capital letters, "_", and "-" for one. Digits are refused with them.
+	rootRef = regexp.MustCompile(`^[A-Z0-9_-]+$`)
 	// afterName is where the name of a ref ends in main~1, main^2, main@{1}.
 	afterName = regexp.MustCompile(`[~^:]|@\{`)
 )
@@ -150,6 +175,23 @@ func unambiguous(ctx context.Context, dir, name string) (string, error) {
 		return ofARemote(ctx, dir, name)
 	case slices.Contains(refs, name):
 		return name, nil // the ref of that full name, which git takes first
+	}
+	// A bare name is also a way to name the branch of origin. Where the clone
+	// has a local branch of that name, it is that one, as git has it: it is
+	// the user's own. A tag or another ref of that name on another commit
+	// than the branch of origin is not clear: whoever may push a tag would
+	// choose the commit.
+	if !slices.Contains(refs, "refs/heads/"+name) && bare(ctx, dir, name) {
+		is, err := ofOrigin(ctx, dir, name)
+		if err != nil {
+			return "", err
+		}
+		if is != "" && slices.ContainsFunc(commits, func(c string) bool { return c != is }) {
+			return "", errtext.Errorf("%w: %s can be %s or the branch of origin, %s, which are different commits. Name the one that is meant in full, such as refs/remotes/origin/main",
+				ErrAmbiguous, errtext.Name(name), errtext.Plain(strings.Join(refs, " or ")), errtext.Plain(originBranch+name))
+		}
+	}
+	switch {
 	case len(slices.Compact(slices.Sorted(slices.Values(commits)))) > 1:
 		return "", fmt.Errorf("%w: %q can be %s, which are different commits. Name the one that is meant in full, such as refs/remotes/origin/main", ErrAmbiguous, name, strings.Join(refs, " or "))
 	case shortID.MatchString(name):
@@ -178,47 +220,27 @@ func unambiguous(ctx context.Context, dir, name string) (string, error) {
 }
 
 // ofARemote is for a name that no ref has where git looks for it. If it is
-// the bare name of a branch, and a remote of the clone has a branch of that
-// name, it returns the whole name of that ref: main is refs/remotes/origin/main
-// in a clone without a local branch main, as the checkout of a job is one.
-// Else it returns name, for git to say what it is.
+// the bare name of a branch, and origin has a branch of that name, it returns
+// the whole name of that ref: main is refs/remotes/origin/main in a clone
+// without a local branch main, as the checkout of a job is one. Else it
+// returns name, for git to say what it is. No other remote is looked at:
+// which of them has the base branch is not for a name to say.
 //
 // The branch is taken only where nothing else can be meant. Git also takes a
 // name for the ID of an object, by its first digits, and for other things
 // that are no ref. An object comes into a clone with any commit that is
 // fetched, so a change could make one that a name of a branch fits, and be the
-// base. So a name that git can take for anything else than that commit is
-// refused, and so is a name that branches of two remotes have on different
-// commits.
+// base. So a name that git can take for anything else is refused.
 func ofARemote(ctx context.Context, dir, name string) (string, error) {
-	remotes, bare := remotesFor(ctx, dir, name)
-	if !bare || len(remotes) == 0 {
+	if !bare(ctx, dir, name) {
 		return name, nil
 	}
-	var patterns []string
-	for _, r := range remotes {
-		patterns = append(patterns, "refs/remotes/"+r+"/"+name)
-	}
-	out, err := git(ctx, dir, append([]string{"for-each-ref", "--format=%(refname) %(objectname)", "--"}, patterns...)...)
-	if err != nil {
-		return "", err
-	}
-	var refs, commits []string
-	for line := range strings.Lines(out) {
-		if f := strings.Fields(line); len(f) == 2 && slices.Contains(patterns, f[0]) {
-			refs, commits = append(refs, f[0]), append(commits, f[1])
-		}
-	}
-	if len(refs) == 0 {
-		return name, nil
-	}
-	if len(slices.Compact(slices.Sorted(slices.Values(commits)))) > 1 {
-		return "", errtext.Errorf("%w: no ref of this clone is named %s, and as a branch of a remote it can be %s, which are different commits. "+
-			"Name the one that is meant with its remote, such as origin/main", ErrAmbiguous, errtext.Name(name), errtext.Plain(strings.Join(refs, " or ")))
+	if is, err := ofOrigin(ctx, dir, name); err != nil || is == "" {
+		return name, err
 	}
 	other := errtext.Errorf("%w: no ref of this clone is named %s, and git can take the name for something else than the branch %s: "+
-		"for an object by the first digits of its ID, or for a name that is no ref. Name the branch with its remote, such as origin/main, or the commit by its whole ID",
-		ErrAmbiguous, errtext.Name(name), errtext.Plain(refs[0]))
+		"for an object by the first digits of its ID, or for a name that is no ref. Name the branch as origin has it, such as origin/main, or the commit by its whole ID",
+		ErrAmbiguous, errtext.Name(name), errtext.Plain(originBranch+name))
 	if anyID.MatchString(name) {
 		// Also where the digits fit more than one object, which git takes
 		// for none.
@@ -229,5 +251,5 @@ func ofARemote(ctx context.Context, dir, name string) (string, error) {
 	if is, err := git(ctx, dir, "rev-parse", "--verify", "--quiet", name); err == nil && strings.TrimSpace(is) != "" {
 		return "", other
 	}
-	return refs[0], nil
+	return originBranch + name, nil
 }

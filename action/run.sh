@@ -155,25 +155,43 @@ add_approval() {
 #
 # A branch of origin is named as the clone has it, origin/main, or by its bare
 # name, main, as approval and merge take it. Both are the same branch, and
-# tfbraid is given its ref by the whole name, which no other ref has.
+# tfbraid is given its ref by the whole name, which no other ref has. Which
+# names are bare, and when one is the branch, is the rule of tfbraid itself
+# (DESIGN.md 13.7, "Which commit a name stands for"): the base decides what is
+# trusted, so a name in doubt is passed on as it is or refused, never guessed.
 #
 # base_for BASE [fetch|must]: sets base_arg to what tfbraid is given for BASE.
 # With "fetch" the branch is fetched first, and with "must" the job fails
 # where that cannot be done. Without, the branch is as the clone has it.
 base_for() {
-  local branch bare="" fetched
+  local branch bare="" fetched="" failed=""
   base_arg=$1
   case $1 in
     origin/?*) branch=${1#origin/} ;;
     *) branch=$(bare_branch "$1") bare=yes ;;
   esac
   [ -n "$branch" ] && git check-ref-format "refs/heads/$branch" || return 0
-  if [ -n "${2:-}" ] &&
-    ! fetched=$(git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
+  if [ -n "${2:-}" ] && [ -z "$bare" ]; then
+    fetched=$(git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1) || failed=yes
+  elif [ -n "${2:-}" ]; then
+    # A bare name can be something else than a branch, as a tag. So origin is
+    # asked first whether it has the branch, and nothing is fetched that is
+    # not there. The fetch leaves FETCH_HEAD as it is: that can be the base
+    # of a later step.
+    if ! origin_has "$branch"; then
+      failed=yes
+    elif [[ $(git_in_dir fetch -h 2>&1 || true) != *write-fetch-head* ]]; then
+      failed=yes
+      fetched="this git cannot fetch and leave FETCH_HEAD as it is, which takes git 2.29: the bare name of a branch is not fetched. Name the branch with origin/ before it"
+    else
+      fetched=$(git_in_dir fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1) || failed=yes
+    fi
+  fi
+  if [ -n "$failed" ]; then
     # A bare name that the clone has no branch of origin for is something
     # else, as a tag, or nothing. tfbraid says which, and what it looked for.
     if [ -n "$bare" ] && ! has_branch_of_origin "$branch"; then return 0; fi
-    printf '%s\n' "$fetched" | sed 's/^/  git: /'
+    [ -z "$fetched" ] || printf '%s\n' "$fetched" | sed 's/^/  git: /'
     # A landing records the commit that it is given. One from before the
     # merge would be recorded as the commit that has the change.
     [ "$2" != must ] || fail "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
@@ -182,36 +200,61 @@ base_for() {
   if [ -n "$bare" ]; then
     has_branch_of_origin "$branch" || return 0
     only_the_branch "$branch" ||
-      fail "base is the bare name of a branch of origin, and this clone has a tag or another ref of that name on another commit: which one is the base is not clear. Name the branch with origin/ before it, or the other one in full, such as refs/tags/NAME"
+      fail "base is the bare name of a branch of origin, and this clone has a tag or another ref of that name on another commit, or git takes the name for something that is no ref: which one is the base is not clear. Name the branch with origin/ before it, or the other one in full, such as refs/tags/NAME"
   fi
   base_arg=refs/remotes/origin/$branch
 }
 
 # bare_branch BASE: BASE, if it can be the bare name of a branch, or nothing.
-# What says where it is, HEAD, and what can be the first digits of the ID of a
-# commit are not: tfbraid takes those as they are.
+# These are not, and tfbraid takes them as they are: what says where it is,
+# by the beginning of a whole name or by the name of any remote of the clone;
+# a name that git keeps for refs of its own, which is made of capital letters,
+# digits, "_", and "-", as HEAD, FETCH_HEAD, and ORIG_HEAD are, whether git
+# has such a ref now or not; and what can be the first digits of an ID.
 bare_branch() {
+  local remote
   case $1 in
-    HEAD | @ | -* | refs/* | heads/* | tags/* | remotes/* | origin/*) return 0 ;;
+    -* | refs/* | heads/* | tags/* | remotes/* | origin | origin/*) return 0 ;;
   esac
-  if [[ $1 =~ ^[0-9a-f]{4,64}$ ]]; then return 0; fi
+  if [[ $1 =~ ^[A-Z0-9_-]+$ ]] || [[ $1 =~ ^[0-9a-f]{4,64}$ ]]; then return 0; fi
+  while IFS= read -r remote; do
+    if [ -n "$remote" ] && { [ "$1" = "$remote" ] || [[ $1 == "$remote"/* ]]; }; then return 0; fi
+  done < <(git_in_dir remote 2>/dev/null || echo origin)
   # No name of a branch has what follows a name, as in main~1 or main@{1}.
   if git check-ref-format "refs/heads/$1" 2>/dev/null; then printf '%s\n' "$1"; fi
 }
 
 has_branch_of_origin() { git_in_dir show-ref --verify --quiet "refs/remotes/origin/$1"; }
 
-# only_the_branch BRANCH: whether nothing else that git would take the bare
-# name for is on another commit than the branch of origin. The local branch
-# of that name does not count: it is the same branch, as old as the checkout.
+# origin_has BRANCH: whether origin says that it has the branch. A pattern of
+# ls-remote also fits a longer name that ends so, so the names are compared.
+origin_has() {
+  local commit ref
+  while read -r commit ref; do
+    if [ "$ref" = "refs/heads/$1" ]; then return 0; fi
+  done < <(git_in_dir ls-remote origin "refs/heads/$1" 2>/dev/null)
+  return 1
+}
+
+# only_the_branch BRANCH: whether git would take the bare name for nothing
+# that is on another commit than the branch of origin: no tag or other ref
+# where git looks for the name, and nothing that is no ref. The local branch
+# of that name does not count: in a job it is the same branch, as old as the
+# checkout.
 only_the_branch() {
-  local is ref commit peeled
+  local is ref commit peeled refs=0
   is=$(git_in_dir rev-parse --verify --quiet "refs/remotes/origin/$1^{commit}") || return 1
   while read -r ref commit peeled; do
     case $ref in
-      "refs/$1" | "refs/tags/$1" | "refs/remotes/$1" | "refs/remotes/$1/HEAD") [ "${peeled:-$commit}" = "$is" ] || return 1 ;;
+      "refs/heads/$1") refs=$((refs + 1)) ;;
+      "refs/$1" | "refs/tags/$1" | "refs/remotes/$1" | "refs/remotes/$1/HEAD")
+        refs=$((refs + 1))
+        [ "${peeled:-$commit}" = "$is" ] || return 1
+        ;;
     esac
-  done < <(git_in_dir for-each-ref --format='%(refname) %(objectname) %(*objectname)' -- "refs/$1" "refs/tags/$1" "refs/remotes/$1" "refs/remotes/$1/HEAD")
+  done < <(git_in_dir for-each-ref --format='%(refname) %(objectname) %(*objectname)' -- "refs/$1" "refs/tags/$1" "refs/heads/$1" "refs/remotes/$1" "refs/remotes/$1/HEAD")
+  # No ref has the name, and git takes it for something all the same.
+  if [ "$refs" = 0 ] && git_in_dir rev-parse --verify --quiet "$1" >/dev/null 2>&1; then return 1; fi
   return 0
 }
 

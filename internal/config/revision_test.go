@@ -106,20 +106,22 @@ i=0; while [ $i -lt 2000 ]; do printf 'blob\nmark :%d\ndata <<E\n%d\nE\n\n' $((i
 }
 
 // A branch is named as the clone has it, origin/main, or by its bare name.
-// The bare name is the branch of a remote only where git can take it for
-// nothing else, and where the remotes do not differ about it.
+// The bare name is the branch of origin, and of no other remote, only where
+// git can take it for nothing else and keeps the name for nothing of its own.
 func TestBareNameOfABranch(t *testing.T) {
 	repo := t.TempDir()
 	// As the checkout of a job is: HEAD on no branch, the branches under the remote.
 	script(t, repo, `
 git init -q -b work . && git commit -q --allow-empty -m one && git commit -q --allow-empty -m two && git commit -q --allow-empty -m three
 git checkout -q --detach && git branch -D -q work
-git remote add origin /nowhere && git remote add team/infra /nowhere
+git remote add origin /nowhere && git remote add team/infra /nowhere && git remote add fork /nowhere
 git update-ref refs/remotes/origin/main HEAD~1 && git update-ref refs/remotes/origin/release/1 HEAD~2
-git update-ref refs/remotes/team/infra/main HEAD~1 && git update-ref refs/remotes/team/infra/theirs HEAD
-git update-ref refs/remotes/origin/split HEAD && git update-ref refs/remotes/team/infra/split HEAD~1
+git update-ref refs/remotes/team/infra/main HEAD~1 && git update-ref refs/remotes/team/infra/theirs HEAD && git update-ref refs/remotes/fork/theirs HEAD
+git update-ref refs/remotes/origin/split HEAD && git update-ref refs/remotes/fork/split HEAD~1
 git update-ref refs/remotes/origin/origin/main HEAD && git update-ref refs/remotes/origin/heads/x HEAD && git update-ref refs/remotes/origin/team/infra HEAD
-git update-ref refs/remotes/origin/FETCH_HEAD HEAD~2 && git update-ref FETCH_HEAD HEAD`)
+git update-ref refs/remotes/origin/fork/main HEAD
+git update-ref refs/remotes/origin/tagged HEAD && git tag tagged HEAD~1 && git update-ref refs/remotes/origin/same HEAD && git tag -a -m x same HEAD
+for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD AUTO_MERGE V2 X-1; do git update-ref refs/remotes/origin/$name HEAD~2; done`)
 	id := func(rev string) string {
 		out, err := exec.Command("git", "-C", repo, "rev-parse", "--verify", rev+"^{commit}").Output()
 		if err != nil {
@@ -137,8 +139,12 @@ git update-ref refs/remotes/origin/FETCH_HEAD HEAD~2 && git update-ref FETCH_HEA
 				if !errors.Is(err, ErrAmbiguous) || got != "" {
 					t.Errorf("%s: %s is %q, %v", when, rev, got, err)
 				}
+				if _, _, err := Load(context.Background(), repo, rev); !errors.Is(err, ErrAmbiguous) {
+					t.Errorf("%s: settings of %s: %v", when, rev, err)
+				}
 			case "none":
-				if err == nil || errors.Is(err, ErrAmbiguous) || got != "" {
+				// The error from before there was a bare name.
+				if err == nil || errors.Is(err, ErrAmbiguous) || got != "" || !strings.Contains(err.Error(), "git cannot take \""+rev+"\" for one commit of this clone") {
 					t.Errorf("%s: %s is %q, %v", when, rev, got, err)
 				}
 			default:
@@ -149,20 +155,34 @@ git update-ref refs/remotes/origin/FETCH_HEAD HEAD~2 && git update-ref FETCH_HEA
 		}
 	}
 	check("in a clone without local branches", map[string]string{
-		"main": two, "origin/main": two, "refs/remotes/origin/main": two, "main~1": one, "main^": one, "release/1": one, "theirs": three,
-		// The remotes differ about it.
-		"split": "ambiguous", "origin/split": three, "team/infra/split": two,
-		// Not bare: each says where it is, and is looked for nowhere else.
+		"main": two, "origin/main": two, "refs/remotes/origin/main": two, "main~1": one, "main^": one, "release/1": one,
+		// Only origin is looked at: a branch that other remotes have is none,
+		// and they are not asked where origin has it.
+		"theirs": "none", "split": three, "fork/split": two, "fork/theirs": three,
+		// Not bare: each says where it is, and is looked for nowhere else,
+		// also not as a branch of origin whose name begins like a remote.
 		"origin/origin/main": three, "origin/none": "none", "heads/x": "none", "remotes/x": "none", "refs/main": "none", "team/infra/none": "none", "team/infra": "none",
-		"none": "none",
-		// git takes the name for something that is no ref.
-		"FETCH_HEAD": "ambiguous",
+		"fork/main": "none", "origin": "none", "none": "none",
+		// A name that git keeps for refs of its own is no name of a branch,
+		// whether git has such a ref at the moment or not.
+		"FETCH_HEAD": "none", "ORIG_HEAD": "none", "MERGE_HEAD": "none", "AUTO_MERGE": "none", "V2": "none", "X-1": "none", "origin/FETCH_HEAD": one,
+		// A tag of the name: on another commit it is not clear, on the same it is.
+		"tagged": "ambiguous", "tagged~1": "ambiguous", "refs/tags/tagged": two, "origin/tagged": three, "same": three,
 	})
 
-	// A ref where git looks for the name is what the name stands for, as
-	// before: the local branch, however old it is.
-	script(t, repo, "git branch main HEAD~2 && git tag release/1 HEAD")
-	check("with a local branch and a tag", map[string]string{"main": one, "origin/main": two, "release/1": three, "origin/release/1": one})
+	// What git keeps under such a name is what the name stands for, as before:
+	// it is not refused, and it is not the branch.
+	script(t, repo, "git update-ref FETCH_HEAD HEAD && git update-ref ORIG_HEAD HEAD~1")
+	check("with refs of git's own", map[string]string{"FETCH_HEAD": three, "ORIG_HEAD": two, "MERGE_HEAD": "none"})
+	script(t, repo, ": > \"$(git rev-parse --git-dir)/FETCH_HEAD\"")
+	check("with an empty FETCH_HEAD", map[string]string{"FETCH_HEAD": "none"})
+
+	// A local branch is what the name stands for, as before, however old it
+	// is: it is the user's own. A tag beside it has to agree with it.
+	script(t, repo, "git branch main HEAD~2 && git branch tagged HEAD~1")
+	check("with a local branch", map[string]string{"main": one, "origin/main": two, "tagged": two, "origin/tagged": three})
+	script(t, repo, "git tag main HEAD")
+	check("with a local branch and a tag that differ", map[string]string{"main": "ambiguous"})
 
 	// The first digits of the ID of an object: whoever brings a commit into
 	// the clone chooses those. A branch of that name is not taken for them,
@@ -180,7 +200,7 @@ func TestErrorSaysWhatWasLookedFor(t *testing.T) {
 	script(t, repo, `git init -q -b work . && git commit -q --allow-empty -m one && git remote add origin /nowhere && git remote add fork /nowhere`)
 	for rev, want := range map[string]string{
 		"main": `It was looked for where git looks for a ref of that name (main, refs/main, refs/tags/main, refs/heads/main, refs/remotes/main, refs/remotes/main/HEAD), ` +
-			`as a branch of a remote (refs/remotes/fork/main, refs/remotes/origin/main), and as the ID of an object.`,
+			`as the branch of origin (refs/remotes/origin/main), and as the ID of an object.`,
 		"origin/main~2": `It was looked for where git looks for a ref of that name (origin/main, refs/origin/main, refs/tags/origin/main, refs/heads/origin/main, ` +
 			`refs/remotes/origin/main, refs/remotes/origin/main/HEAD), and as the ID of an object.`,
 		"refs/heads/gone":       `(refs/heads/gone, refs/refs/heads/gone, refs/tags/refs/heads/gone, refs/heads/refs/heads/gone, refs/remotes/refs/heads/gone, refs/remotes/refs/heads/gone/HEAD), and as the ID of an object.`,
@@ -190,7 +210,7 @@ func TestErrorSaysWhatWasLookedFor(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v\nwant %s", rev, err, want)
 		}
-		if brief := errtext.Public(err); strings.Contains(brief, "refs/tags/") || strings.Contains(brief, "refs/remotes/fork") || !strings.Contains(brief, "It was looked for") {
+		if brief := errtext.Public(err); strings.Contains(brief, "refs/tags/") || strings.Contains(brief, "(refs/remotes/origin/main)") || !strings.Contains(brief, "It was looked for") {
 			t.Errorf("%s: the report has %q", rev, brief)
 		}
 		want = strings.TrimSuffix(want, ".")
@@ -198,10 +218,8 @@ func TestErrorSaysWhatWasLookedFor(t *testing.T) {
 			t.Errorf("settings of %s: %v", rev, err)
 		}
 	}
-	// A clone without a remote has no branch of one.
-	alone := t.TempDir()
-	script(t, alone, `git init -q -b work . && git commit -q --allow-empty -m one`)
-	if _, err := ResolveCommit(context.Background(), alone, "main"); err == nil || !strings.Contains(err.Error(), "as no branch of a remote, since the clone has no remote, and as the ID of an object.") {
+	// A name that git keeps for itself is looked for as no branch.
+	if _, err := ResolveCommit(context.Background(), repo, "FETCH_HEAD"); err == nil || strings.Contains(err.Error(), "branch of origin") {
 		t.Error(err)
 	}
 }
