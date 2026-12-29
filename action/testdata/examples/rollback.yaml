@@ -34,7 +34,7 @@ jobs:
     plan:
         env:
             TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
-        environment: tfbraid-base
+        environment: tfbraid-apply
         outputs:
             digest: ${{ steps.plan.outputs.digest }}
         permissions:

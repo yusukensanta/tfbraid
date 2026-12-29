@@ -692,10 +692,12 @@ func TestRollbackExample(t *testing.T) {
 		}
 	}
 
-	// The plan: the environment of the landing and of reconcile, which asks
-	// nobody. It is given no digest and nothing that approves, and its one
+	// The plan: behind the environment of the applies as well, and not that
+	// of the landing and of reconcile, which asks nobody. It runs
+	// configuration with a role of the cloud and opens the coordinator as a
+	// writer. It is given no digest and nothing that approves, and its one
 	// output is the digest of the step.
-	if plan.Environment != "tfbraid-base" || plan.Environment != reconcile.Environment || plan.If != nil || plan.Needs != nil {
+	if plan.Environment != "tfbraid-apply" || plan.Environment != byHand.Environment || plan.Environment == reconcile.Environment || plan.If != nil || plan.Needs != nil {
 		t.Errorf("the job plan: environment %v, if %v, needs %v", plan.Environment, plan.If, plan.Needs)
 	}
 	if !maps.Equal(plan.Outputs, map[string]string{"digest": "${{ steps.plan.outputs.digest }}"}) {

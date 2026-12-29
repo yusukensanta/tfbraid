@@ -7500,18 +7500,22 @@ a rollback has no pull request of its own. The log line of the step is that
 of a recover, with the transaction of the rollback.
 
 The example has two jobs. The first plans and gives the digest as an output
-of the job; the second needs it, names the environment of the applies, and
-passes that digest, so the reviewers approve after the plan is there to read,
-and what is applied is the plan of the first job and not a value that a
-person typed. The first job is not without an environment and not with a role
-that only reads: `rollback` opens the coordinator as a command that writes,
-also where it only plans (13.6, "Commands that only read"). It names the
-environment of the landing and of reconcile, without reviewers and for the
-default branch only, whose role reads what a full plan reads. Not built, and
-so left to a person at a machine: the push of the revert commit, which is in
-the checkout of the job alone and which a job that may only read the
-repository cannot push, and `tfbraid land <rollback>`, since `command: land`
-takes the pull request of a transaction and a rollback has none.
+of the job; the second needs it and passes that digest, so what is applied is
+the plan of the first job and not a value that a person typed. Decided (29
+December 2026): both jobs name the environment of the applies, and neither
+that of the landing and of reconcile. The plan of a rollback of a change that
+was applied and not merged runs the configuration of that change with a role
+of the cloud, and `rollback` opens the coordinator as a command that writes,
+also where it only plans (13.6, "Commands that only read"), so the plan gets
+the gate of an apply. The price is two approvals, one before the plan runs
+and one when it is there to read. A run that only plans leaves nothing in
+the coordinator, no reservation, no transaction, no event, and no attempt
+(13.3), and writes no state, so a plan that nobody approves has nothing to
+expire or to recover. Not built, and so left to a person at a machine: the
+push of the revert commit, which is in the checkout of the job alone and
+which a job that may only read the repository cannot push, and
+`tfbraid land <rollback>`, since `command: land` takes the pull request of a
+transaction and a rollback has none.
 
 **`keep_state`** is a directory, and has no default and no variable: a state
 on disk is not encrypted, so one is kept only where someone said so (13.10).

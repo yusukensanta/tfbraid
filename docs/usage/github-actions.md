@@ -89,7 +89,7 @@ action builds from source at the pinned commit.
 | `isolate-credentials` | plan with `isolate` | `true` gives the engine AWS credentials of its own (`-isolate-credentials`), from the three variables `TFBRAID_ISOLATED_AWS_*` in `env` of the step. Default `false`; anything else than these two is an error |
 | `accept-loss` | plan, apply | addresses of resources that were not found and whose loss a person accepts, one on each line (`-accept-loss`): see [a loss that a person accepts](#a-loss-that-a-person-accepts) |
 | `github-token` | plan, apply, land | default: none, and no comment is written. With a token the job that ran tfbraid writes the comment itself: see [one job with a token](#one-job-with-a-token) |
-| `github-token` | status, reconcile, export, recover | writes nothing. As for every command that installs tfbraid, the step that downloads a release reads its attestation with it; default: the token of the job |
+| `github-token` | status, reconcile, export, recover, rollback | writes nothing. As for every command that installs tfbraid, the step that downloads a release reads its attestation with it; default: the token of the job |
 | `comment` | plan, apply, land | with a `github-token`: `false` writes no comment, and the step that runs tfbraid is then given no token |
 | `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
 | `report-file`, `comment-file` | comment | the two files of the job that ran tfbraid, its outputs `report` and `comment-file`, as that job uploaded them: download them into a new directory of the runner. Neither a file nor a directory on the way to it may be a symbolic link |
@@ -1734,17 +1734,34 @@ runs rollback only in a run started by hand or through the API
 (`workflow_dispatch`), and the gate that counts is the environment. Start it
 on the default branch.
 
-**What the two roles need.** The job `apply` changes resources: it names the
-environment of the applies, whose reviewers approve each run, and takes their
-role. The job `plan` changes nothing, but a rollback opens the coordinator as
-a command that writes, also where it only plans, so a role that can only read
-does not do for it. It names the environment of the landing and of reconcile,
-which has no reviewers and lets only the default branch deploy, and takes
-that role: it reads the resources and the state as reconcile does. So the
-reviewers are asked once, when the plan is there to read. The plan of a
-rollback runs code of the base branch, its providers and modules. For a
-change that was applied and not merged it also runs the code of that change,
-which is the commit that an apply was approved for.
+**What the two roles need.** Both jobs name the environment of the applies,
+whose reviewers approve each run, and take their role. The job `apply`
+changes resources. The job `plan` changes none, and it has the same gate all
+the same: the plan of a rollback runs code of the base branch, its providers
+and modules, and for a change that was applied and not merged it also runs
+the configuration of that change, with a role of the cloud, and a rollback
+opens the coordinator as a command that writes, also where it only plans, so
+a role that can only read does not do for it. So the reviewers are asked
+twice, once before anything of the rollback runs and once when the plan is
+there to read: that is the price of planning the rollback behind the gate of
+an apply.
+
+**What the job `plan` writes.** It changes no resource, and it does not write
+the state or take its lock: tfbraid reads the state once and plans in a copy
+of the checkout with a state file of its own. In the coordinator it leaves no
+reservation, no transaction, no event in a journal, and no attempt in the
+measurements, so nothing waits for an approval that never comes: a plan that
+nobody approves needs no `recover` and nothing that runs out, and the run
+that waits for its reviewers holds nothing but the place in `concurrency`.
+What it sends is what every command that writes sends when it opens the
+coordinator. To S3, Google Cloud Storage, and Azure Blob Storage these are
+conditional writes of `probe.json` that the store refuses, which is the check
+that it honors conditions. A place that has no coordinator yet gets an empty
+one, with its key for digests, and the rollback then ends with the error that
+the transaction is not there: look at `TFBRAID_COORDINATOR` first. A SQLite
+log of an older version is brought to the schema of this one. The checkout of
+the job gets the commits that the plan was made from, and the runner is gone
+with them.
 
 **Read the summary of the job `plan`, not the title.** `run-name` is the
 input as it was typed. The summary of `plan` is the report of tfbraid: the
@@ -1764,12 +1781,13 @@ permissions: {}
 # transactions may.
 concurrency: tfbraid-rollback-${{ inputs.tx }}
 jobs:
-  # What the reviewer reads before the approval: the plan of the rollback.
-  # Nothing is reserved or applied here.
+  # What the reviewer reads before the second approval: the plan of the
+  # rollback. Nothing is reserved or applied here.
   plan:
     runs-on: ubuntu-latest
-    # No reviewers; the default branch as the only one that may deploy.
-    environment: tfbraid-base
+    # The environment of the applies here, too: the plan runs configuration
+    # with a role of the cloud and opens the coordinator as a writer.
+    environment: tfbraid-apply
     permissions:
       contents: read
       id-token: write
@@ -1783,7 +1801,7 @@ jobs:
       # action fetches the base branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 } # with files in Git LFS, also lfs: true
-      # ... the credentials of reconcile, setup-terraform ...
+      # ... the credentials of the apply, setup-terraform ...
       - run: terraform init
       - id: plan
         uses: yusukensanta/tfbraid@<full commit SHA>
@@ -1805,7 +1823,8 @@ jobs:
     if: ${{ needs.plan.outputs.digest != '' }}
     runs-on: ubuntu-latest
     # Required reviewers, and the default branch as the only one that may
-    # deploy: the environment of the applies, and their role.
+    # deploy: the environment of the applies, and their role. This approval
+    # is the one of the plan.
     environment: tfbraid-apply
     permissions:
       contents: read
