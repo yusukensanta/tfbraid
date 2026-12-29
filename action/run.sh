@@ -384,10 +384,14 @@ case $cmd in
     fi
     ;;
   recover)
-    # The word of a person about one transaction: a run that an event or a
-    # schedule starts has nobody who looked at what the transaction left.
+    # For one transaction, in a run that was started by hand or through the
+    # API (workflow_dispatch) and no other: a run that an event or a schedule
+    # starts has nobody who looked at what the transaction left. Who may
+    # start such a run is not the gate: the reviewers of the environment of
+    # the job are. A recover as a step behind an apply, in the run of another
+    # event, is refused with it, which was decided: docs/DESIGN.md, 13.11.
     [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] ||
-      fail "recover is for a run that a person starts: the workflow runs on workflow_dispatch and takes the ID of the transaction as its input"
+      fail "recover is for a run started by hand or through the API: the workflow runs on workflow_dispatch and takes the ID of the transaction as its input. A recover as a step in the run of another event is refused"
     # The form that tfbraid asks of an ID (registry.ValidID): letters and
     # digits, 40 at most. So it is one argument that is no option, and it is
     # printed nowhere by this script.
@@ -565,6 +569,9 @@ if [ "$code" = 1 ] && [ "${INPUT_ISOLATE:-false}" = true ] &&
 fi
 
 fail_on_blocked=$INPUT_FAIL_ON_BLOCKED
+# A recover has no blocked result, and does not use the input
+# (action/inputs.txt): whatever it ends with is the end of the step.
+if [ "$cmd" = recover ]; then fail_on_blocked=true; fi
 if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi

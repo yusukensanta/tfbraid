@@ -1576,11 +1576,27 @@ action ([a job that died](troubleshooting.md#a-job-that-died)). This workflow
 runs it from GitHub, for one transaction, so that nobody needs a machine with
 rights on the cloud for it.
 
-**Who may start it.** Anyone who may write to the repository can start a
-workflow by hand, from any branch, and then the file of that branch runs. So
-the gate is the environment, as for [apply by hand](#apply-by-hand): the job
-names the environment of the applies, whose reviewers approve each run and
-which lets only the default branch deploy. Start it on the default branch.
+**Who may start it.** The action runs recover only in a run started by hand
+or through the API (`workflow_dispatch`). Anyone who may write to the
+repository can start such a run, and so can a program with a token, from any
+branch, and then the file of that branch runs. So the event says little, and
+the gate that counts is the environment, as for
+[apply by hand](#apply-by-hand): the job names the environment of the applies,
+whose reviewers approve each run and which lets only the default branch
+deploy. Start it on the default branch.
+
+A recover as a step behind the apply, in the run of a pull request, a comment,
+a push, or a schedule, is refused: the step fails and tfbraid is not started.
+This was decided. Such a step would recover with nobody between the apply
+that failed and the state. So where a report says to run recover at once, as
+for `IN_DOUBT` from an apply, that means from GitHub: start this workflow now,
+and do not run the job of the apply again before it has ended.
+
+**One group for each transaction.** The `concurrency` group has the ID in it,
+so that a recover that waits for its approval is not cancelled by the recover
+of another transaction, as it would be in one group for all
+([apply by hand](#apply-by-hand) says how a group cancels). GitHub reads the
+group as a name and runs it nowhere, so the input in it is not run as code.
 
 **What the role needs.** The same role as an apply, and no other. Recover
 changes no real resource, but it reads the resources of the transaction with
@@ -1599,8 +1615,9 @@ on:
     inputs:
       tx: { description: "ID of the transaction, as tfbraid status and the report of the apply show it", required: true }
 permissions: {}
-# One recover at a time is enough.
-concurrency: tfbraid-recover
+# Two recovers of one transaction must not overlap. Those of different
+# transactions may.
+concurrency: tfbraid-recover-${{ inputs.tx }}
 jobs:
   recover:
     runs-on: ubuntu-latest
@@ -1626,7 +1643,7 @@ jobs:
           command: recover
           tx: ${{ inputs.tx }}
           base: origin/main
-      - if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() && steps.recover.outputs.report != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tfbraid-recover
@@ -1636,10 +1653,13 @@ jobs:
             ${{ steps.recover.outputs.comment-file }}
 ```
 
-The action runs `tfbraid recover <tx> -base origin/main` and nothing else of
-recover. It takes the ID only in the form that tfbraid gives one, letters and
-digits, and ends with an error before it starts tfbraid otherwise. It runs
-recover only in a run that was started by hand (`workflow_dispatch`). It
+The action runs `tfbraid recover <tx>` with `-dir`, with `-coordinator` and
+`-engine` where they are given, with `-actor` as for an apply, and with
+`-base` for the input `base`, here `-base refs/remotes/origin/main`. `-json`
+and `-markdown` write the report. It passes nothing else, and no input can
+make it. `fail-on-blocked` does nothing for recover, which has no blocked
+result. It takes the ID only in the form that tfbraid gives one, letters and
+digits, and ends with an error before it starts tfbraid otherwise. It
 fetches the base branch first and ends with an error where it cannot, or where
 `base` is neither `origin/NAME` nor the whole ID of a commit: recover goes by
 the settings and the backend of that commit, and checks that the work tree has

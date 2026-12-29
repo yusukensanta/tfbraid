@@ -12,7 +12,7 @@ inputs:
       conflict rate, and the drift repair rate of the last 28 days to the output report and the
       step summary. recover deals with the transaction of an apply that was cut off, which the
       input tx names: it reads the resources again, writes the state, and changes no resource. It
-      is for a run that a person starts (workflow_dispatch), in a job with the role of an apply,
+      is for a run started by hand or through the API (workflow_dispatch), in a job with the role of an apply,
       and takes tx, base, actor, and engine. comment posts the report of a plan, an apply, or a land that another job
       made, for a job that runs no code of the pull request: it takes report-file, comment-file,
       about, head, pr, and github-token, and installs nothing. approval refuses a run that nobody

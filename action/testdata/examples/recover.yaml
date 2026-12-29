@@ -1,4 +1,4 @@
-concurrency: tfbraid-recover
+concurrency: tfbraid-recover-${{ inputs.tx }}
 jobs:
     recover:
         env:
@@ -19,7 +19,7 @@ jobs:
                 base: origin/main
                 command: recover
                 tx: ${{ inputs.tx }}
-            - if: ${{ !cancelled() }}
+            - if: ${{ !cancelled() && steps.recover.outputs.report != '' }}
               uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
               with:
                 name: tfbraid-recover

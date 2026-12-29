@@ -165,19 +165,48 @@ func TestRunRecoverTakesOnlyTheIDOfATransaction(t *testing.T) {
 	}
 }
 
-// A recover is the word of a person about one transaction: the action runs
-// it only in a run that was started by hand.
+// A recover is for one transaction, in a run started by hand or through the
+// API: workflow_dispatch is the one event that the action runs it on. The
+// event of a run that calls a workflow is that of the caller, and a recover
+// as a step behind an apply has the event of the apply.
 func TestRunRecoverNeedsAPersonToStartIt(t *testing.T) {
-	for _, event := range []string{"", "push", "schedule", "pull_request", "issue_comment", "workflow_run", "repository_dispatch", "Workflow_Dispatch", "workflow_dispatch "} {
+	events := []string{
+		"workflow_dispatch", "", " ", "workflow_call", "merge_group", "schedule", "workflow_run", "issue_comment", "push", "pull_request",
+		"pull_request_target", "pull_request_review", "repository_dispatch", "deployment", "deployment_status", "check_suite", "release", "dynamic",
+		"Workflow_Dispatch", "WORKFLOW_DISPATCH", "workflow_dispatch ", " workflow_dispatch", "workflow_dispatch\n", "workflow_dispatch\npush",
+		"push\nworkflow_dispatch", "workflow_dispatch,push", "workflow-dispatch", "workflow_dispatc", "workflow_dispatchh", "*", "workflow_*",
+	}
+	var accepted []string
+	for _, event := range events {
 		a := newAction(t, "recover")
+		a.stub(0)
 		a.env["GITHUB_EVENT_NAME"] = event
 		out, code := a.run()
-		if code != 1 || a.read("args") != "" || !strings.HasPrefix(out, "::error title=tfbraid::recover is for a run that a person starts") {
+		if code == 0 && slices.Contains(a.arguments(), recoveredTx) {
+			accepted = append(accepted, event)
+			continue
+		}
+		// The script refuses pull_request_target for every command, before
+		// it looks at the command.
+		said := "recover is for a run started by hand or through the API"
+		if event == "pull_request_target" {
+			said = "tfbraid does not run on pull_request_target"
+		}
+		if code != 1 || a.read("args") != "" || !strings.HasPrefix(out, "::error title=tfbraid::"+said) {
 			t.Errorf("on %q: exit %d, arguments %q\n%s", event, code, a.read("args"), out)
 		}
 	}
+	if !slices.Equal(accepted, []string{"workflow_dispatch"}) {
+		t.Errorf("a recover runs on %q, want on workflow_dispatch and on nothing else", accepted)
+	}
+	// A run that has no name of an event at all.
+	a := newAction(t, "recover")
+	delete(a.env, "GITHUB_EVENT_NAME")
+	if out, code := a.run(); code != 1 || a.read("args") != "" || !strings.HasPrefix(out, "::error title=tfbraid::recover is for a run started by hand or through the API") {
+		t.Errorf("without an event: exit %d, arguments %q\n%s", code, a.read("args"), out)
+	}
 	// Every other command runs as before on such an event.
-	a := newAction(t, "status")
+	a = newAction(t, "status")
 	a.env["GITHUB_EVENT_NAME"], a.env["INPUT_BASE"] = "schedule", ""
 	if out, code := a.run(); code != 0 || !strings.HasPrefix(a.read("args"), "status ") {
 		t.Errorf("status on a schedule: exit %d\n%s", code, out)
@@ -214,7 +243,15 @@ func TestRunRecoverPassesNothingElse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var action struct{ Inputs map[string]any }
+	var action struct {
+		Inputs map[string]any
+		Runs   struct {
+			Steps []struct {
+				ID  string
+				Env map[string]string
+			}
+		}
+	}
 	if err := yaml.Unmarshal(data, &action); err != nil {
 		t.Fatal(err)
 	}
@@ -225,8 +262,19 @@ func TestRunRecoverPassesNothingElse(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(string(data), "INPUT_TX: ${{ inputs.tx }}\n") {
-		t.Error("action.yml does not give the step the input tx")
+	// The step that runs tfbraid is given the input, and so is the first
+	// step, which warns where another command is given it. No other step is,
+	// and no step has it under another name.
+	given := map[string]string{}
+	for _, step := range action.Runs.Steps {
+		for name, value := range step.Env {
+			if name == "INPUT_TX" || strings.Contains(value, "inputs.tx") {
+				given[step.ID+" "+name] = value
+			}
+		}
+	}
+	if want := map[string]string{"inputs INPUT_TX": "${{ inputs.tx }}", "run INPUT_TX": "${{ inputs.tx }}"}; !maps.Equal(given, want) {
+		t.Errorf("action.yml gives the input tx as %v, want %v", given, want)
 	}
 	script, err := os.ReadFile("run.sh")
 	if err != nil {
@@ -355,10 +403,22 @@ func TestRecoverExample(t *testing.T) {
 	if !reflect.DeepEqual(w.On, want) {
 		t.Errorf("it runs on %v", w.On)
 	}
-	if w.RunName != "recover transaction ${{ inputs.tx }}" || w.Concurrency != "tfbraid-recover" {
+	if w.RunName != "recover transaction ${{ inputs.tx }}" || w.Concurrency != "tfbraid-recover-${{ inputs.tx }}" {
 		t.Errorf("named %q, concurrency %v", w.RunName, w.Concurrency)
 	}
+	// One group for each transaction, above: the recover of another one
+	// does not cancel a run that waits for its approval. The group is a name
+	// that GitHub reads, and the input in it is run nowhere.
+	// Nothing sets a variable for the whole workflow.
+	if w.Env != nil {
+		t.Errorf("the workflow sets %v", w.Env)
+	}
 	job := w.Jobs["recover"]
+	// The job says where the coordinator is, and sets nothing else: no
+	// step has a variable, so no input and no secret is one.
+	if !maps.Equal(job.Env, map[string]string{"TFBRAID_COORDINATOR": "s3://my-bucket/tfbraid/v1/prod"}) {
+		t.Errorf("the job sets %v", job.Env)
+	}
 	// The environment of the applies, which is what the example of an apply
 	// by hand names.
 	if apply := handExample(t, "tfbraid apply").Jobs["apply"]; len(w.Jobs) != 1 || job.Environment != "tfbraid-apply" || job.Environment != apply.Environment ||
@@ -370,11 +430,15 @@ func TestRecoverExample(t *testing.T) {
 		t.Fatalf("if %v, needs %v, outputs %v, the steps: %+v", job.If, job.Needs, job.Outputs, job.Steps)
 	}
 	// The upload is the one step with a condition: it keeps the report of a
-	// recover that failed, too.
+	// recover that failed, too, and does not run where there is none, as
+	// when the step ended before tfbraid was started.
 	for n, s := range job.Steps {
-		if want := map[bool]string{true: "${{ !cancelled() }}"}[n == 3]; s.If != want || len(s.Env) != 0 {
-			t.Errorf("step %d: if %q, env %v", n, s.If, s.Env)
+		if want := map[bool]string{true: "${{ !cancelled() && steps.recover.outputs.report != '' }}"}[n == 3]; s.If != want || s.Env != nil || s.ContinueOnError != nil {
+			t.Errorf("step %d: if %q, env %v, continue-on-error %v", n, s.If, s.Env, s.ContinueOnError)
 		}
+	}
+	if job.Steps[2].ID != "recover" {
+		t.Errorf("the step of the action has the ID %q, and the upload reads the outputs of recover", job.Steps[2].ID)
 	}
 	// The default branch, with the history and the branches: no ref.
 	if checkout := job.Steps[0]; !strings.HasPrefix(checkout.Uses, "actions/checkout@") || !maps.Equal(checkout.With, map[string]string{"fetch-depth": "0"}) {
@@ -385,5 +449,40 @@ func TestRecoverExample(t *testing.T) {
 	}
 	if with := job.Steps[3].With; !maps.Equal(with, uploadOf("recover", "30")) {
 		t.Errorf("the upload: %v", with)
+	}
+}
+
+// A recover has no blocked result, and the table of the inputs does not
+// list fail-on-blocked for it: the first step warns about the input, and the
+// script does not go by it. Whatever tfbraid ends with ends the step.
+func TestRunRecoverDoesNotUseFailOnBlocked(t *testing.T) {
+	for _, row := range inputsTable(t) {
+		if row.name == "fail-on-blocked" && (slices.Contains(row.commands, "recover") || !slices.Contains(row.commands, "apply")) {
+			t.Errorf("action/inputs.txt has fail-on-blocked for %v", row.commands)
+		}
+	}
+	for _, value := range []string{"", "false", "true"} {
+		for _, exit := range []int{0, 3, 4} {
+			a := newAction(t, "recover")
+			a.stub(exit)
+			a.env["INPUT_FAIL_ON_BLOCKED"] = value
+			out, code := a.run()
+			if code != exit || strings.Contains(out, "blocked") || !slices.Contains(a.arguments(), recoveredTx) {
+				t.Errorf("fail-on-blocked %q, tfbraid ended with %d: exit %d\n%s", value, exit, code, out)
+			}
+		}
+		a := newInputs(t, "recover")
+		a.env["INPUT_FAIL_ON_BLOCKED"] = value
+		out, code := a.run()
+		if warned := strings.Contains(out, "::warning title=tfbraid::the command recover does not use the input fail-on-blocked"); code != 0 || warned != (value != "") {
+			t.Errorf("fail-on-blocked %q with recover: exit %d\n%s", value, code, out)
+		}
+	}
+	// For an apply the input still decides.
+	a := newAction(t, "apply")
+	a.stub(3)
+	a.env["INPUT_FAIL_ON_BLOCKED"] = "false"
+	if out, code := a.run(); code != 0 {
+		t.Errorf("an apply that is blocked, with fail-on-blocked false: exit %d\n%s", code, out)
 	}
 }
