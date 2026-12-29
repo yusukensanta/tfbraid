@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // Location says where a root module is.
@@ -72,6 +75,33 @@ func Locate(ctx context.Context, dir string) (Location, error) {
 			"If it is in no submodule now, the repository around it has files at the same place: a submodule of an earlier checkout was left there, so remove that directory and check out again; or a clone was made there, which has to be elsewhere")
 	}
 	return Location{Repo: top, Dir: filepath.Clean(strings.TrimSuffix(prefix, "\n"))}, nil
+}
+
+// CheckDirectory refuses a directory that Locate refuses. It is for a caller
+// that runs git there by itself afterwards: the script of the action.
+//
+// Where there is no repository, or no git, nothing is wrong with the directory,
+// and whoever needs them says so. A .git entry that git finds no repository by
+// is refused all the same: a checkout was there.
+func CheckDirectory(ctx context.Context, dir string) error {
+	_, err := Locate(ctx, dir)
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return nil
+	case !errors.Is(err, ErrNoRepository):
+		return err
+	case os.Getenv("GIT_DIR") != "":
+		return nil
+	}
+	real, _, err := follow(dir)
+	if err != nil {
+		return err
+	}
+	if top := repositoryAround(real); top != "" {
+		return errtext.Errorf("there is a .git entry in %q, and git finds no repository by it. It is damaged, or leads to a directory that is not there, "+
+			"or git does not go up to it (GIT_CEILING_DIRECTORIES, or another file system between the two)", errtext.Name(top))
+	}
+	return nil
 }
 
 func throughALink(link string) error {

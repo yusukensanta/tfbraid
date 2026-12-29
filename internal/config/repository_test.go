@@ -156,6 +156,16 @@ git checkout -q -f main 2>/dev/null; git clean -ffdxq; git reset -q --hard; test
 	}
 }
 
+// The index has a submodule at a place that is reached through a link now.
+func TestSubmoduleBehindALink(t *testing.T) {
+	outer := t.TempDir()
+	script(t, outer, `git init -q -b main repo && cd repo && git commit -q --allow-empty -m one
+git clone -q . y/z/sub && git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),x/sub" && git commit -qm two && ln -s y/z x`)
+	if at, err := Locate(context.Background(), filepath.Join(outer, "repo/y/z/sub")); err == nil || !strings.Contains(err.Error(), "in a submodule of another repository") {
+		t.Errorf("%+v, %v", at, err)
+	}
+}
+
 // A repository around the one of the root module that cannot be read is an
 // error, and not the answer that there is no repository.
 func TestRepositoryAroundIsDamaged(t *testing.T) {

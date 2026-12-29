@@ -627,6 +627,10 @@ The history of the workspace is lost with it: rollback, `show`, and the rates.
 and upgrade all jobs that share a coordinator at once.** What follows says why, version
 by version.
 
+Upgrading from v0.5.0 or older, if a job uses the action more than once: pin every use
+in the job to the same commit. The first one installs tfbraid for all of them, and the
+action ends with an error where that tfbraid is older than itself.
+
 Upgrading from v0.5.0 or older, if a file of the repository has settings of AWS that
 `AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` names: a job that checks out a pull
 request which changes that file, or a branch from before the base branch changed it, ends
@@ -3452,7 +3456,8 @@ pull request ends with `STALE_BASE` once that one has merged and landed: start
 the job again.
 
 **Which commit to pin.** The first use in a job installs tfbraid; later uses find
-it there. How it is installed depends on the commit:
+it there, so pin every use in a job to the same commit. How it is installed depends
+on the commit:
 
 - The commit of a release later than v0.1.0: the action downloads the binary of
   the release, on Linux and macOS runners with amd64 or arm64. This is the fast

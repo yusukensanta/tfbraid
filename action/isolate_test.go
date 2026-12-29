@@ -104,7 +104,7 @@ func TestInputsTakeNoValueOfAVariable(t *testing.T) {
 // of its own and ends with the code.
 func (a *action) stub(code int) {
 	a.t.Helper()
-	script := strings.Replace(fakeTfbraid, `printf '%s\n' "$*"`, `printf '<%s>\n' "$@"`, 1)
+	script := strings.Replace(a.standIn(), `printf '%s\n' "$*"`, `printf '<%s>\n' "$@"`, 1)
 	script = strings.Replace(script, `cat "$FAKE/report"`, fmt.Sprintf(`cat "$FAKE/report"; exit %d`, code), 1)
 	if err := os.WriteFile(filepath.Join(a.fake, "tfbraid"), []byte(script), 0o700); err != nil {
 		a.t.Fatal(err)
@@ -383,8 +383,8 @@ func TestRunChecksTheSettingsBeforeGit(t *testing.T) {
 		}
 		out, code := a.run()
 		if isolate == "false" {
-			if code != 0 || a.read("checked") != "" || a.read("git") == "" {
-				t.Errorf("without isolate: exit %d\n%s", code, out)
+			if code != 0 || a.read("checked") != "check-directory "+a.dir+"\n" || a.read("git") == "" {
+				t.Errorf("without isolate: exit %d, asked: %q\n%s", code, a.read("checked"), out)
 			}
 			continue
 		}

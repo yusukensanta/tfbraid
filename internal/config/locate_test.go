@@ -21,6 +21,50 @@ func script(t *testing.T, dir, text string) {
 	}
 }
 
+// The script of the action goes on where there is no repository, and leaves it
+// to the command to say so, but not where one is damaged.
+func TestCheckDirectory(t *testing.T) {
+	outer, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	script(t, outer, `
+git init -q -b main repo && mkdir -p repo/env/prod plain && ln -s prod repo/env/link
+mkdir -p damaged/.git damaged/env/prod file/env/prod && echo "gitdir: $PWD/gone" > file/.git
+mkdir -p repo/env/own && git init -q --bare repo/env/own`)
+	for dir, want := range map[string]string{
+		"repo/env/prod": "", "plain": "",
+		"nowhere":          "no such file",
+		"repo/env/link":    "goes through a symbolic link",
+		"repo/env/own":     "for a repository of its own",
+		"damaged/env/prod": "git finds no repository by it",
+		// Newer versions of git say by themselves that the file leads nowhere.
+		"file/env/prod": filepath.Join(outer, "file"),
+	} {
+		if err := CheckDirectory(context.Background(), filepath.Join(outer, dir)); (want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", dir, err, want)
+		}
+	}
+	t.Run("GIT_DIR", func(t *testing.T) {
+		t.Setenv("GIT_DIR", filepath.Join(outer, "gone"))
+		t.Setenv("GIT_WORK_TREE", filepath.Join(outer, "damaged"))
+		if err := CheckDirectory(context.Background(), filepath.Join(outer, "damaged/env/prod")); err != nil {
+			t.Errorf("the repository is what the user named: %v", err)
+		}
+	})
+	// status and export need git for nothing else. What needs no git to be
+	// seen is refused all the same.
+	t.Run("without git", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		if err := CheckDirectory(context.Background(), filepath.Join(outer, "repo/env/prod")); err != nil {
+			t.Error(err)
+		}
+		if err := CheckDirectory(context.Background(), filepath.Join(outer, "repo/env/own")); err == nil {
+			t.Error("a directory with the files of a repository was taken")
+		}
+	})
+}
+
 func TestLocate(t *testing.T) {
 	outer, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

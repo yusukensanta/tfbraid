@@ -12,22 +12,28 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+
+	_ "github.com/yusukensanta/tfbraid/internal/tx"
 )
 
 // The stand-ins of run.sh. tfbraid records its arguments and its whole
 // environment, which is what the engine and the code of a pull request
-// inherit, and writes a report and a comment. gh records what it was asked
-// and the token that it was given.
+// inherit, and writes a report and a comment. What it says about the directory
+// is the answer of the real one, REAL. gh records what it was asked and the
+// token that it was given.
 const (
 	fakeTfbraid = `#!/usr/bin/env bash
-if [ "$1" = check-settings ]; then
-  echo "$*" >>"$FAKE/checked"
-  if [ -e "$FAKE/settings-refused" ]; then exit 1; fi
-  exit 0
-fi
+case $1 in
+  check-*) echo "$*" >>"$FAKE/checked" ;;
+esac
+case $1 in
+  check-settings) if [ -e "$FAKE/settings-refused" ]; then exit 10; else exit 0; fi ;;
+  check-directory) exec 'REAL' "$@" ;;
+esac
 printf '%s\n' "$*" >>"$FAKE/args"
 env >"$FAKE/env"
 while [ $# -gt 0 ]; do
@@ -67,6 +73,41 @@ type action struct {
 	// script is the script of the step: run.sh, or comment.sh for the
 	// command comment.
 	script string
+	// real is a tfbraid built from this source.
+	real string
+}
+
+// tfbraid builds the program once for all tests, and TestMain deletes it. The
+// cache of go test does not see what another process reads: a change of the
+// packages counts through the import of internal/tx, and one of the program
+// because its files are read here.
+var tfbraid = sync.OnceValues(func() (string, error) {
+	files, err := filepath.Glob("../cmd/tfbraid/*.go")
+	if err != nil {
+		return "", err
+	}
+	for _, file := range files {
+		if _, err := os.ReadFile(file); err != nil {
+			return "", err
+		}
+	}
+	name := filepath.Join(buildDir, "tfbraid")
+	if out, err := exec.Command("go", "build", "-o", name, "../cmd/tfbraid").CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build: %w\n%s", err, out)
+	}
+	return name, nil
+})
+
+var buildDir string
+
+func TestMain(m *testing.M) {
+	var err error
+	if buildDir, err = os.MkdirTemp("", "tfbraid-action-test-"); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	os.RemoveAll(buildDir)
+	os.Exit(code)
 }
 
 func newAction(t *testing.T, command string) *action {
@@ -76,12 +117,16 @@ func newAction(t *testing.T, command string) *action {
 			t.Skipf("%s is not installed", tool)
 		}
 	}
-	a := &action{t: t, fake: t.TempDir(), dir: t.TempDir(), script: "run.sh"}
+	real, err := tfbraid()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &action{t: t, fake: t.TempDir(), dir: t.TempDir(), script: "run.sh", real: real}
 	bin := filepath.Join(a.fake, "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, script := range map[string]string{"bin/gh": fakeRunGh, "tfbraid": fakeTfbraid} {
+	for name, script := range map[string]string{"bin/gh": fakeRunGh, "tfbraid": a.standIn()} {
 		if err := os.WriteFile(filepath.Join(a.fake, name), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -106,6 +151,9 @@ func newAction(t *testing.T, command string) *action {
 	}
 	return a
 }
+
+// standIn is the script in place of tfbraid.
+func (a *action) standIn() string { return strings.Replace(fakeTfbraid, "REAL", a.real, 1) }
 
 func (a *action) report(doc string) {
 	a.t.Helper()
