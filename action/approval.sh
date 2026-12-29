@@ -46,14 +46,14 @@ unset INPUT_GITHUB_TOKEN
 # one can have left such a file where a runner is kept. Below /dev/null there
 # is none.
 jq() { HOME=/dev/null command jq "$@"; }
+# shellcheck source=action/shared.sh
+. "$(dirname "${BASH_SOURCE[0]}")/shared.sh"
 
 base=${INPUT_BASE:-}
 [ -n "$base" ] || fail "set base to the name of the branch that pull requests are applied for, such as main"
 # The branch by its bare name, such as main, or as plan, apply, and land name
-# it, origin/main: the same branch, so that one value serves every command. It
-# is one meaning and not two: with origin/ before it, a name is never the
-# branch that is itself called origin/main, which is origin/origin/main.
-base=${base#origin/}
+# it, origin/main with or without remotes/ or refs/remotes/ before it.
+base=$(branch_of_origin "$base")
 [ -n "$base" ] || fail "set base to the name of the branch that pull requests are applied for, such as main"
 case ${INPUT_SELF_APPROVAL:-false} in
   true | false) self=${INPUT_SELF_APPROVAL:-false} ;;
@@ -70,8 +70,8 @@ case ${GITHUB_EVENT_NAME:-} in
 esac
 [ "${GITHUB_RUN_ATTEMPT:-}" = 1 ] ||
   fail "this run is started again, and an approval counts for one attempt: $again"
-[[ ${GITHUB_RUN_ID:-} =~ ^[1-9][0-9]*$ ]] || fail "GITHUB_RUN_ID is not the ID of a run"
-[[ ${GITHUB_REPOSITORY_ID:-} =~ ^[1-9][0-9]*$ ]] || fail "GITHUB_REPOSITORY_ID is not the ID of a repository"
+matches "${GITHUB_RUN_ID:-}" '^[1-9][0-9]*$' || fail "GITHUB_RUN_ID is not the ID of a run"
+matches "${GITHUB_REPOSITORY_ID:-}" '^[1-9][0-9]*$' || fail "GITHUB_REPOSITORY_ID is not the ID of a repository"
 
 # What the programs below share, and who pushed.
 # shellcheck source=action/approval-pushes.sh

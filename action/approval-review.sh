@@ -7,13 +7,14 @@
 [ -z "${INPUT_PLAN_WORKFLOW:-}" ] ||
   fail "plan-workflow is for an approval by a comment: in a run on workflow_run, GitHub names the plan"
 environment=${INPUT_ENVIRONMENT:-}
-[[ $environment =~ ^[A-Za-z0-9][A-Za-z0-9\ ._/-]{0,200}$ ]] ||
+matches "$environment" '^[A-Za-z0-9][A-Za-z0-9 ._/-]{0,200}$' ||
   fail "set environment to the name of the environment that this job names, whose reviewers approve"
 head=${INPUT_HEAD:-}
-[[ $head =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+matches "$head" '^([0-9a-f]{40}|[0-9a-f]{64})$' ||
   fail "set head to the commit that was planned, with all 40 or 64 digits of its ID, from the job that posted the plan"
-[[ ${INPUT_PR:-} =~ ^"${GITHUB_REPOSITORY:?}"#([1-9][0-9]{0,17})$ ]] || fail "set pr to a pull request of this repository, as owner/repo#number"
-number=${BASH_REMATCH[1]}
+number=${INPUT_PR:-}
+[[ $number == "${GITHUB_REPOSITORY:?}#"* ]] && number=${number#"$GITHUB_REPOSITORY#"} && matches "$number" "$pull_number" ||
+  fail "set pr to a pull request of this repository, as owner/repo#number"
 
 # The plan that this run answers: who pushed or opened, and who started that
 # run again if someone did. The event has both as they were when it ended. It

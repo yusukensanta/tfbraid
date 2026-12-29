@@ -234,20 +234,25 @@ func TestInputsWarnAboutNoUnknownCommand(t *testing.T) {
 	}
 }
 
-// Without its table the step does not go on as if nothing were unused.
+// Without its table the step does not go on as if nothing were unused, and
+// without what the scripts share it does not begin.
 func TestInputsNeedTheTable(t *testing.T) {
-	a := newInputs(t, "plan")
-	script, err := os.ReadFile("inputs.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	alone := filepath.Join(t.TempDir(), "inputs.sh")
-	if err := os.WriteFile(alone, script, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	a.script = alone
-	if out, code := a.run(); code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::the action is not complete") {
-		t.Errorf("exit %d\n%s", code, out)
+	for missing, others := range map[string][]string{"inputs.txt": {"inputs.sh", "shared.sh"}, "shared.sh": {"inputs.sh", "inputs.txt"}} {
+		a := newInputs(t, "plan")
+		dir := t.TempDir()
+		for _, name := range others {
+			content, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), content, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a.script = filepath.Join(dir, "inputs.sh")
+		if out, code := a.run(); code != 1 || !strings.HasPrefix(out, "::error title=tfbraid::the action is not complete: action/"+missing+" is missing") {
+			t.Errorf("without %s: exit %d\n%s", missing, code, out)
+		}
 	}
 }
 

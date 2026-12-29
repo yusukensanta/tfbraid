@@ -247,16 +247,20 @@ func TestCommentNeedsItsInputs(t *testing.T) {
 		set  map[string]string
 		want string
 	}{
-		"no head":              {map[string]string{"INPUT_HEAD": ""}, "set head to the commit that the report is about"},
-		"a branch as head":     {map[string]string{"INPUT_HEAD": "main"}, "set head to the commit that the report is about"},
-		"a short head":         {map[string]string{"INPUT_HEAD": approvedCommit[:12]}, "set head to the commit that the report is about"},
-		"no token":             {map[string]string{"INPUT_GITHUB_TOKEN": ""}, "command comment needs github-token"},
-		"no pull request":      {map[string]string{"INPUT_PR": ""}, "set pr to a pull request of this repository"},
-		"another repository":   {map[string]string{"INPUT_PR": "other/repo#7"}, "set pr to a pull request of this repository"},
-		"no report":            {map[string]string{"INPUT_REPORT_FILE": ""}, "set report-file"},
-		"a report that is not": {map[string]string{"INPUT_REPORT_FILE": "/nonexistent/report.json"}, "set report-file"},
-		"no comment file":      {map[string]string{"INPUT_COMMENT_FILE": ""}, "set comment-file"},
-		"another command":      {map[string]string{"INPUT_ABOUT": "status"}, "about must be plan, apply, or land"},
+		"no head":               {map[string]string{"INPUT_HEAD": ""}, "set head to the commit that the report is about"},
+		"a branch as head":      {map[string]string{"INPUT_HEAD": "main"}, "set head to the commit that the report is about"},
+		"a short head":          {map[string]string{"INPUT_HEAD": approvedCommit[:12]}, "set head to the commit that the report is about"},
+		"no token":              {map[string]string{"INPUT_GITHUB_TOKEN": ""}, "command comment needs github-token"},
+		"no pull request":       {map[string]string{"INPUT_PR": ""}, "set pr to a pull request of this repository"},
+		"another repository":    {map[string]string{"INPUT_PR": "other/repo#7"}, "set pr to a pull request of this repository"},
+		"the pull request 0":    {map[string]string{"INPUT_PR": "o/r#0"}, "set pr to a pull request of this repository"},
+		"a zero before it":      {map[string]string{"INPUT_PR": "o/r#07"}, "set pr to a pull request of this repository"},
+		"a number of the event": {map[string]string{"INPUT_PR": "", "PR_NUMBER": "007"}, "set pr to a pull request of this repository"},
+		"a path as number":      {map[string]string{"INPUT_PR": "o/r#7/../8"}, "set pr to a pull request of this repository"},
+		"no report":             {map[string]string{"INPUT_REPORT_FILE": ""}, "set report-file"},
+		"a report that is not":  {map[string]string{"INPUT_REPORT_FILE": "/nonexistent/report.json"}, "set report-file"},
+		"no comment file":       {map[string]string{"INPUT_COMMENT_FILE": ""}, "set comment-file"},
+		"another command":       {map[string]string{"INPUT_ABOUT": "status"}, "about must be plan, apply, or land"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newComment(t, planReport(approvedCommit), planComment)

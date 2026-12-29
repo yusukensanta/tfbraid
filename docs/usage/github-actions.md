@@ -105,7 +105,7 @@ action builds from source at the pinned commit.
 | `environment`, `pr` | approval by a comment | refused: the comment is on the pull request, and no reviewers are asked |
 | `plan-workflow` | approval by a comment | required: the file name of the workflow that plans, such as `tfbraid-plan.yml`. Refused after a review |
 | `head`, `digest`, `actor` | approval by a comment | what an earlier job of the same run found: the outputs `commit` and `digest`, and `human:` with the output `approver`. All three or none; they have to be the same again |
-| `base` | approval | required: the branch that pull requests are applied for, as `main` or `origin/main`, which are the same branch. A branch that is itself called `origin/main` is `origin/origin/main` |
+| `base` | approval | required: the branch that pull requests are applied for, as `main` or `origin/main` (or `remotes/origin/main`, `refs/remotes/origin/main`), which are the same branch. A branch that is itself called `origin/main` is `origin/origin/main` |
 | `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment` |
 | `self-approval` | approval | `true` also takes the approval of who started the plan, opened the pull request, or pushed to its branch; default `false` |
 | `github-token` | approval after a review | required: a token with `actions: read`, `contents: read` for who pushed to the branch, and `pull-requests: read` |

@@ -26,29 +26,30 @@ unset INPUT_GITHUB_TOKEN
 # one can have left such a file where a runner is kept. Below /dev/null there
 # is none.
 jq() { HOME=/dev/null command jq "$@"; }
+# shellcheck source=action/shared.sh
+. "$(dirname "${BASH_SOURCE[0]}")/shared.sh"
 
 head=${INPUT_HEAD:-}
-[[ $head =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+matches "$head" '^([0-9a-f]{40}|[0-9a-f]{64})$' ||
   fail "set head to the commit that was applied, with all 40 or 64 digits of its ID, from the job that posted the plan"
 base=${INPUT_BASE:-}
 [ -n "$base" ] || fail "set base to the name of the branch that pull requests are applied for, such as main"
 # The branch by its bare name, such as main, or as plan, apply, and land name
-# it, origin/main: the same branch, so that one value serves every command. It
-# is one meaning and not two: with origin/ before it, a name is never the
-# branch that is itself called origin/main, which is origin/origin/main.
-base=${base#origin/}
+# it, origin/main with or without remotes/ or refs/remotes/ before it.
+base=$(branch_of_origin "$base")
 [ -n "$base" ] || fail "set base to the name of the branch that pull requests are applied for, such as main"
-[[ ${INPUT_PR:-} =~ ^"${GITHUB_REPOSITORY:?}"#([1-9][0-9]{0,17})$ ]] || fail "set pr to a pull request of this repository, as owner/repo#number"
-number=${BASH_REMATCH[1]}
+number=${INPUT_PR:-}
+[[ $number == "${GITHUB_REPOSITORY:?}#"* ]] && number=${number#"$GITHUB_REPOSITORY#"} && matches "$number" "$pull_number" ||
+  fail "set pr to a pull request of this repository, as owner/repo#number"
 method=${INPUT_MERGE_METHOD:-}
-[[ $method =~ ^(merge|squash|rebase)$ ]] ||
+matches "$method" '^(merge|squash|rebase)$' ||
   fail "set merge-method to merge, squash, or rebase: the output merge-method of the comment that asked for the approval, so that the run does what the comment said"
 [ -n "$token" ] || fail "command merge needs github-token: a token that may merge (permissions contents: write and pull-requests: write)"
 author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
-[[ $author =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]] ||
+matches "$author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
   fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
-[[ ${GITHUB_REPOSITORY_ID:-} =~ ^[1-9][0-9]*$ ]] || fail "GITHUB_REPOSITORY_ID is not the ID of a repository"
-[[ ${GITHUB_RUN_ATTEMPT:-} =~ ^[1-9][0-9]*$ ]] || fail "GITHUB_RUN_ATTEMPT is not the number of an attempt"
+matches "${GITHUB_REPOSITORY_ID:-}" '^[1-9][0-9]*$' || fail "GITHUB_REPOSITORY_ID is not the ID of a repository"
+matches "${GITHUB_RUN_ATTEMPT:-}" '^[1-9][0-9]*$' || fail "GITHUB_RUN_ATTEMPT is not the number of an attempt"
 
 pull="repos/$GITHUB_REPOSITORY/pulls/$number"
 # In seconds: how long GitHub has to merge.
@@ -71,7 +72,7 @@ post() {
     jq -r --arg author "$author" --arg marker "$marker" '
       .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' 2>/dev/null |
     tail -n 1) || id=""
-  if [[ $id =~ ^[0-9]+$ ]]; then
+  if matches "$id" '^[0-9]+$'; then
     printf '%s\n%s\n' "$marker" "$text" | ask -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent || id=failed
   elif [ "$1" = new ]; then
     printf '%s\n%s\n' "$marker" "$text" | ask -X POST "$comments" -F "body=@-" --silent || id=failed
