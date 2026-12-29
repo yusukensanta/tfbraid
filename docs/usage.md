@@ -165,7 +165,10 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    be run again: landing again releases nothing more, and in the same checkout
    it changes nothing. `-actor kind:name` says who lands, as for an apply: the
    journal of the transaction keeps it as `land_run`, which `tfbraid show`
-   prints.
+   prints. A transaction without a journal, as a repair of `reconcile -apply`
+   that had nothing to apply, keeps none. `tfbraid status -actor` does not
+   list who landed: it would have to read the journal of every transaction
+   that landed.
 
    `land` records the commit that is checked out where it runs as the commit
    of the base branch that has the change. From then on, a plan or an apply
@@ -647,9 +650,16 @@ Upgrading from v0.5.0 or older, if a job uses the action more than once: pin eve
 in the job to the same commit. The first one installs tfbraid for all of them, and the
 action ends with an error where that tfbraid is older than itself.
 
-Upgrading from v0.5.0 or older: a name `-base main` in a clone without a local branch
-`main` was an error and is now the branch of `origin`; with a tag `main` on another commit
-it is refused.
+Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
+the transaction, as an event `land_run` that older versions do not know. It is the last
+thing before the release, so a transaction that has landed is the only one that has it
+as a rule, and older versions read those as before; their `show` prints the event
+without its value. One case is left. If a landing of this version is killed, or the
+coordinator refuses its release, right after the event, the transaction still holds, and
+`recover -state` of an older version then refuses the kept state as "older than what was
+applied last". Run the landing again with this version, or recover with it. A name
+`-base main` in a clone without a local branch `main` was an error and is now the branch
+of `origin`; with a tag `main` on another commit it is refused.
 
 Upgrading from v0.5.0 or older, if a file of the repository has settings of AWS that
 `AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` names: a job that checks out a pull

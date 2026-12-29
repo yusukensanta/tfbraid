@@ -947,22 +947,36 @@ func (refusesEvents) AppendEvent(context.Context, string, coord.Event) error {
 	return errors.New("the journal is closed")
 }
 
-// Who landed a transaction is in its journal, written before the landing
-// acts. A landing that is refused writes nothing, and one that cannot write
-// it does not land.
+// Who landed a transaction is in its journal, written as the last thing
+// before the release. A landing that is refused writes nothing, and one that
+// cannot write it does not land. A journal without an event of an attempt
+// gets none: a tfbraid that does not know the event would take it for one.
 func TestLandRecordsWhoRanIt(t *testing.T) {
 	r := newRemoteAndClone(t)
 	c := logOf(t)
 	base, pr := r.sha(r.clone, "HEAD"), r.sha(r.clone, "origin/pr")
+	// journalled is applied with a journal as an attempt leaves one.
+	journalled := func(tx registry.Tx, events ...string) {
+		t.Helper()
+		applied(t, c, tx)
+		for _, typ := range events {
+			if err := c.AppendEvent(ctx, tx.ID, coord.Event{At: time.Now(), Type: typ, IDKey: "epoch", IDValue: "1"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	who := func(id string) (out []string) {
 		t.Helper()
 		events, err := c.Events(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, e := range events {
-			if e.Type != coord.EventLandRun || e.IDKey != coord.EventActor || e.Address != "" || e.At.IsZero() {
-				t.Errorf("%s: event %+v", id, e)
+		for i, e := range events {
+			if e.Type != coord.EventLandRun {
+				continue
+			}
+			if e.IDKey != coord.EventActor || e.Address != "" || e.At.IsZero() || i != len(events)-1 {
+				t.Errorf("%s: event %d of %d: %+v", id, i, len(events), e)
 			}
 			out = append(out, e.IDValue)
 		}
@@ -973,7 +987,7 @@ func TestLandRecordsWhoRanIt(t *testing.T) {
 		return Land(ctx, opt)
 	}
 
-	applied(t, c, registry.Tx{ID: "NAMED", BaseSHA: pr, HeadSHA: pr})
+	journalled(registry.Tx{ID: "NAMED", BaseSHA: pr, HeadSHA: pr}, eventJournalBegun, eventJournalComplete)
 	rep, err := land(c, LandOptions{TxID: "NAMED", Actor: registry.Actor{Kind: "agent", Name: "lander"}})
 	if err != nil || rep.Transaction.Status != "LANDED" {
 		t.Fatalf("%+v, %v", rep, err)
@@ -990,7 +1004,7 @@ func TestLandRecordsWhoRanIt(t *testing.T) {
 	}
 
 	// A caller that names nobody is on record all the same.
-	applied(t, c, registry.Tx{ID: "NOBODY", BaseSHA: pr, HeadSHA: pr})
+	journalled(registry.Tx{ID: "NOBODY", BaseSHA: pr, HeadSHA: pr}, eventJournalBegun)
 	if _, err := land(c, LandOptions{TxID: "NOBODY"}); err != nil {
 		t.Fatal(err)
 	}
@@ -998,10 +1012,22 @@ func TestLandRecordsWhoRanIt(t *testing.T) {
 		t.Errorf("the journal names %q", got)
 	}
 
+	// No journal, as a repair that only read resources again has none, and
+	// one with nothing but who ran recover: they land, and stay as they are.
+	for id, events := range map[string][]string{"EMPTY": nil, "ASKED": {coord.EventRecoverRun}} {
+		journalled(registry.Tx{ID: id, Kind: "repair", BaseSHA: pr, HeadSHA: pr}, events...)
+		if rep, err := land(c, LandOptions{TxID: id, Actor: registry.Actor{Kind: "human", Name: "me"}}); err != nil || rep.Transaction.Status != "LANDED" {
+			t.Fatalf("%s: %+v, %v", id, rep, err)
+		}
+		if after, err := c.Events(ctx, id); err != nil || len(after) != len(events) {
+			t.Errorf("%s: the journal has %+v, %v", id, after, err)
+		}
+	}
+
 	// The base branch does not have this change: refused, and nobody ended it.
 	changed := gitScript(t, r.remote, "git checkout -q pr; echo '# more' >> main.tf; git commit -q -a -m change; git rev-parse HEAD; git checkout -q main")
 	gitScript(t, r.clone, "git fetch -q origin")
-	applied(t, c, registry.Tx{ID: "REFUSED", BaseSHA: base, HeadSHA: changed})
+	journalled(registry.Tx{ID: "REFUSED", BaseSHA: base, HeadSHA: changed}, eventJournalBegun)
 	rep, err = land(c, LandOptions{TxID: "REFUSED", Actor: registry.Actor{Kind: "human", Name: "me"}})
 	if err != nil || rep.Result != report.Blocked {
 		t.Fatalf("%+v, %v", rep, err)
@@ -1011,7 +1037,7 @@ func TestLandRecordsWhoRanIt(t *testing.T) {
 	}
 
 	// What cannot be recorded is not done.
-	applied(t, c, registry.Tx{ID: "CLOSED", BaseSHA: pr, HeadSHA: pr})
+	journalled(registry.Tx{ID: "CLOSED", BaseSHA: pr, HeadSHA: pr}, eventJournalBegun)
 	if rep, err := land(refusesEvents{c}, LandOptions{TxID: "CLOSED"}); err == nil || !strings.Contains(err.Error(), "the journal is closed") {
 		t.Fatalf("%+v, %v", rep, err)
 	}

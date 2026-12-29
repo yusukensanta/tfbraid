@@ -1850,10 +1850,24 @@ normative schema. Its principles:
     says that somebody ran the command, not that it got through: what came of
     it is the status and the writes. That holds where the swap after it is lost
     and where the process is killed in between. `land_run` says the same of
-    `tfbraid land`, for a transaction that the run ends: it is appended once
-    nothing refuses the landing and before the outputs are settled, and a
-    landing that cannot append it lands nothing. A run that only corrects the
-    record of a transaction that has landed appends none. Whatever
+    `tfbraid land`, for a transaction that the run ends: it is appended after
+    the outputs are settled, as the last thing before the release, and a
+    landing that cannot append it releases nothing. A run that only corrects
+    the record of a transaction that has landed appends none. It comes that
+    late, and not for every transaction, because v0.5.0 and older do not know
+    the type and take it for an event of an attempt. Their `recover -state`
+    wants the kept state to be the last event, so a landing that fails while
+    it settles must leave the journal as it was. And their `show` takes any
+    such event for a journal: for a repair that only read resources again,
+    which has none, it would report the writes as missing. So a journal
+    without an event of an attempt gets no `land_run`, and who landed such a
+    transaction is not on record. What is left: a landing that is killed, or
+    whose swap is refused, between the event and the release leaves a
+    transaction that still holds with `land_run` as its last event, and the
+    older `recover -state` then refuses a kept state as older than what was
+    applied. `status -actor` does not list who landed: it reads a journal
+    only where recover can have been, and would have to read that of every
+    transaction that landed. Whatever
     concludes something from the journal reads it without them
     (`attemptEvents`), because some of that goes by where an event is: that
     `state_kept` was stored last, and that the `state_base` events stand right
@@ -6864,7 +6878,7 @@ checked out as the one that has the change, or the one that `-base` names.
 It refuses a PARTIAL transaction without `-unfinished`, and one whose change
 is certainly not in the base branch without `-unmerged`; `-skip-outputs` makes
 it release without settling the outputs (13.7, "Landing"). `-actor kind:name` says who lands, as for an
-apply and for recover, and the journal keeps it (13.3). Run again for a transaction that has landed, it corrects
+apply and for recover, and the journal keeps it where an attempt wrote one (13.3). Run again for a transaction that has landed, it corrects
 that record and does nothing else, and writes nothing to the journal. `tfbraid recover <tx>` brings the
 state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
 the inputs that the transaction recorded, `-base` names the base branch where the

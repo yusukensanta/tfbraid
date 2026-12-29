@@ -137,10 +137,6 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		rep.Result = report.Blocked
 		return rep, nil
 	}
-	// Before anything is written: what cannot be recorded is not done.
-	if err := recordActor(ctx, opt.Coordinator, tx.ID, coord.EventLandRun, opt.Actor, opt.plan().now()); err != nil {
-		return rep, fmt.Errorf("record who lands transaction %s: %w", tx.ID, err)
-	}
 	if !opt.SkipOutputs {
 		apart, err := opt.apart(ctx, commit)
 		if err == nil && !apart {
@@ -164,6 +160,10 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		}
 	}
 	crash("land:settled")
+	// Before the transaction ends: what cannot be recorded is not done.
+	if err := opt.recordLanding(ctx, tx); err != nil {
+		return rep, err
+	}
 	_, err = coord.Update(ctx, opt.Coordinator, func(reg registry.Registry) (registry.Registry, error) {
 		// It held when it was read. If it is gone, another run has landed it.
 		if now, ok := reg.Find(tx.ID); !ok || now.Status == registry.Landed {
@@ -176,6 +176,32 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	}
 	rep.Transaction.Status = string(registry.Landed)
 	return rep, nil
+}
+
+// recordLanding adds to the journal of tx who lands it (coord.EventLandRun),
+// as the last thing before the release.
+//
+// It comes late, and not for every transaction, because of the versions that
+// do not know the event and take it for one of an attempt (v0.5.0 and
+// older). Their recover -state wants the kept state to be the last event, so
+// a landing that fails while it settles outputs must not have written
+// anything. And their show takes a journal with any event for one that an
+// attempt wrote: for a repair that only read resources again, which has no
+// journal, it would report writes as missing. So a journal that has no event
+// of an attempt gets none here: who landed such a transaction is not on
+// record.
+func (opt LandOptions) recordLanding(ctx context.Context, tx registry.Tx) error {
+	events, err := opt.Coordinator.Events(ctx, tx.ID)
+	if err != nil {
+		return fmt.Errorf("read the journal of transaction %s: %w", tx.ID, err)
+	}
+	if len(attemptEvents(events)) == 0 {
+		return nil
+	}
+	if err := recordActor(ctx, opt.Coordinator, tx.ID, coord.EventLandRun, opt.Actor, opt.plan().now()); err != nil {
+		return fmt.Errorf("record who lands transaction %s: %w", tx.ID, err)
+	}
+	return nil
 }
 
 // landedCommit returns the commit of the base branch that has the change of
