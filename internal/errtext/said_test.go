@@ -197,7 +197,7 @@ type group struct {
 var said = []group{
 	{"names and values that the caller gave with an option, an argument, or a variable of the environment", []string{
 		`cmd/tfbraid: *actor`,
-		`cmd/tfbraid: *actorOf`,
+		`cmd/tfbraid.parseActor: value`,
 		`cmd/tfbraid: *format`,
 		`cmd/tfbraid: c.flags.Arg(0)`,
 		`cmd/tfbraid: rest[0]`,

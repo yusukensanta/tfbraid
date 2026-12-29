@@ -182,6 +182,27 @@ func (c *command) engine(binary *string) {
 	c.flags.StringVar(binary, "engine", "", "terraform or tofu `binary` (default: $TFBRAID_ENGINE, else "+config.Path+" of the base branch, else whichever is installed)")
 }
 
+// actor adds the option -actor of a command whose transaction or journal
+// records who ran it. By default it is a person: who started the workflow, or
+// who is logged in. Containers often have neither variable; the name is only
+// for the record.
+func (c *command) actor(usage string) *string {
+	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
+	return c.flags.String("actor", "human:"+name, usage)
+}
+
+// parseActor reads what -actor said: kind:name, with one of the kinds that a
+// record can have (coord.ActorKinds). Every command asks here, before it reads
+// a setting or opens the coordinator: the registry refuses another kind as
+// well, but only at the reservation, when the plan has run.
+func parseActor(value string) (registry.Actor, error) {
+	kind, who, _ := strings.Cut(value, ":")
+	if who == "" || !slices.Contains(coord.ActorKinds, kind) {
+		return registry.Actor{}, fmt.Errorf("-actor %q: want kind:name with kind human, agent, or system, such as agent:claude", value)
+	}
+	return registry.Actor{Kind: kind, Name: who}, nil
+}
+
 // configure settles what the options leave open: the environment, then
 // .tfbraid/config.yaml, then the defaults (DESIGN.md 13.11). The file is read
 // from the commit rev of the repository that dir is in, never from the work
@@ -715,18 +736,15 @@ is refused, because it can stand for another commit by now.`, stdout, stderr)
 	c.keep(&opt.KeepState)
 	opt.Registry = registry.DefaultOptions()
 	c.flags.DurationVar(&opt.Registry.Lease, "lease", opt.Registry.Lease, "how long this process may be silent before others take it for dead and it needs recover")
-	// Containers often have neither variable; the name is only for the record.
-	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
-	actor := c.flags.String("actor", "human:"+name, "who asks, as `kind:name` with kind human, agent, or system")
+	actor := c.actor("who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
 		if err := checkChange(&opt.PlanOptions); err != nil {
 			return report.Report{}, err
 		}
-		kind, who, _ := strings.Cut(*actor, ":")
-		if who == "" {
-			return report.Report{}, fmt.Errorf("-actor %q: want kind:name, such as agent:claude", *actor)
+		var err error
+		if opt.Actor, err = parseActor(*actor); err != nil {
+			return report.Report{}, err
 		}
-		opt.Actor = registry.Actor{Kind: kind, Name: who}
 		if opt.Registry.Lease < time.Second {
 			return report.Report{}, errors.New("-lease must be at least 1s")
 		}
@@ -778,8 +796,7 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 	c.flags.StringVar(&opt.Base, "base", "", "record this `commit` as the one of the base branch that has the change, such as origin/main after a fetch (default: HEAD, what is checked out)")
 	c.flags.BoolVar(&opt.Unfinished, "unfinished", false, "land a PARTIAL transaction as it is, with what its apply did not finish left undone")
 	c.flags.BoolVar(&opt.Unmerged, "unmerged", false, "land although the base branch does not have the change that was applied, as when it was merged with edits")
-	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
-	actor := c.flags.String("actor", "human:"+name, "who runs this, as `kind:name` with kind human, agent, or system, for the record of the transaction")
+	actor := c.actor("who runs this, as `kind:name` with kind human, agent, or system, for the record of the transaction")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if len(rest) == 1 {
 			opt.TxID = rest[0]
@@ -787,11 +804,10 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 		if opt.TxID == "" && opt.PRRef == "" {
 			return report.Report{}, errors.New("name the transaction, or its pull request with -pr")
 		}
-		kind, who, _ := strings.Cut(*actor, ":")
-		if who == "" || !slices.Contains(coord.ActorKinds, kind) {
-			return report.Report{}, fmt.Errorf("-actor %q: want kind:name, such as agent:claude", *actor)
+		var err error
+		if opt.Actor, err = parseActor(*actor); err != nil {
+			return report.Report{}, err
 		}
-		opt.Actor = registry.Actor{Kind: kind, Name: who}
 		if err := c.configure(ctx, opt.Dir, cmp.Or(opt.Base, "HEAD"), &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}
@@ -838,8 +854,8 @@ no proof of who ran it: what an approval bound is in "tfbraid show".`, stdout, s
 			return report.Report{}, errors.New("-since goes with -actor or -pr: without them status lists what holds or waits, however old")
 		}
 		if *actorOf != "" {
-			if kind, who, _ := strings.Cut(*actorOf, ":"); who == "" || !slices.Contains(coord.ActorKinds, kind) {
-				return report.Report{}, fmt.Errorf("-actor %q: want kind:name with kind human, agent, or system", *actorOf)
+			if _, err := parseActor(*actorOf); err != nil {
+				return report.Report{}, err
 			}
 		}
 		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {
@@ -890,8 +906,7 @@ next landing, a base commit that is older than what has landed is not noticed.`,
 	c.flags.StringVar(&opt.Base, "base", "", "the `commit` of the base branch, such as origin/main after a fetch: needed if the state was moved to another backend since the transaction was applied. "+
 		"The work tree must have its backend configuration, and "+config.Path+" is read from it (default: HEAD, for the file alone). "+
 		"Of the file, \"lfs: leave\" counts only as this commit and the base commit of the transaction have it, and never from HEAD")
-	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
-	actor := c.flags.String("actor", "human:"+name, "who runs this, as `kind:name` with kind human, agent, or system, for the record of the transaction")
+	actor := c.actor("who runs this, as `kind:name` with kind human, agent, or system, for the record of the transaction")
 	forgetBase := c.flags.Bool("forget-base", false, "remove every commit of the base branch that a landing recorded, and recover no transaction; for a person, only when STALE_BASE cannot be mended otherwise")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if *forgetBase {
@@ -913,11 +928,10 @@ next landing, a base commit that is older than what has landed is not noticed.`,
 			return report.Report{}, errors.New("name the transaction")
 		}
 		opt.TxID = rest[0]
-		kind, who, _ := strings.Cut(*actor, ":")
-		if who == "" || !slices.Contains(coord.ActorKinds, kind) {
-			return report.Report{}, fmt.Errorf("-actor %q: want kind:name, such as agent:claude", *actor)
+		var err error
+		if opt.Actor, err = parseActor(*actor); err != nil {
+			return report.Report{}, err
 		}
-		opt.Actor = registry.Actor{Kind: kind, Name: who}
 		if err := c.configure(ctx, opt.Dir, cmp.Or(opt.Base, "HEAD"), &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}
@@ -969,18 +983,16 @@ in the repository.`, stdout, stderr)
 	c.flags.DurationVar(&opt.Wait, "wait", 0, "how long to queue while another transaction is in the way, such as 15m")
 	c.flags.BoolVar(&opt.AllowUntestedEngine, "allow-untested-engine", false, "apply with an engine newer than any that tfbraid was tested with")
 	c.keep(&opt.KeepState)
-	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
-	actor := c.flags.String("actor", "human:"+name, "who asks, as `kind:name` with kind human, agent, or system")
+	actor := c.actor("who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if len(rest) != 1 {
 			return report.Report{}, errors.New("name the transaction")
 		}
 		opt.TxID = rest[0]
-		kind, who, _ := strings.Cut(*actor, ":")
-		if who == "" {
-			return report.Report{}, fmt.Errorf("-actor %q: want kind:name, such as agent:claude", *actor)
+		var err error
+		if opt.Actor, err = parseActor(*actor); err != nil {
+			return report.Report{}, err
 		}
-		opt.Actor = registry.Actor{Kind: kind, Name: who}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return report.Report{}, err
 		}
@@ -1043,8 +1055,7 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 		opt.AcceptLoss = append(opt.AcceptLoss, address)
 		return nil
 	})
-	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
-	actor := c.flags.String("actor", "human:"+name, "with -apply or -accept-loss: who asks, as `kind:name` with kind human, agent, or system")
+	actor := c.actor("with -apply or -accept-loss: who asks, as `kind:name` with kind human, agent, or system")
 	return c.run(ctx, args, 0, func([]string) (report.Report, error) {
 		switch {
 		case opt.Apply && opt.DryRun:
@@ -1052,11 +1063,10 @@ schedule and after a transaction was recovered.`, stdout, stderr)
 		case !opt.Apply && (opt.Digest != "" || opt.AutoApprove):
 			return report.Report{}, errors.New("-digest and -auto-approve approve what -apply does: give -apply with them")
 		}
-		kind, who, _ := strings.Cut(*actor, ":")
-		if who == "" {
-			return report.Report{}, fmt.Errorf("-actor %q: want kind:name, such as agent:claude", *actor)
+		var err error
+		if opt.Actor, err = parseActor(*actor); err != nil {
+			return report.Report{}, err
 		}
-		opt.Actor = registry.Actor{Kind: kind, Name: who}
 		if err := c.configure(ctx, opt.Dir, opt.Base, &opt.Engine, &opt.AllowUntestedEngine); err != nil {
 			return report.Report{}, err
 		}
@@ -1101,11 +1111,15 @@ of the base branch keeps strict mode on, whatever this command says.`, stdout, s
 		case !c.switches && opt.Reason != "":
 			return report.Report{}, errors.New("-reason is why strict mode ends: give it with \"tfbraid mode aggressive\"")
 		}
-		kind, who, _ := strings.Cut(*actor, ":")
-		if c.switches && who == "" {
-			return report.Report{}, fmt.Errorf("-actor %q: say who switches, as human:name", *actor)
+		// Only a switch has an actor. Which kind may switch is for the registry
+		// to say; what is no actor at all is said here, in the words of this
+		// command: it has no default, and "agent:claude" is no example for it.
+		if c.switches {
+			var err error
+			if opt.Actor, err = parseActor(*actor); err != nil {
+				return report.Report{}, fmt.Errorf("-actor %q: say who switches, as human:name", *actor)
+			}
 		}
-		opt.Actor = registry.Actor{Kind: kind, Name: who}
 		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {
 			return report.Report{}, err
 		}
