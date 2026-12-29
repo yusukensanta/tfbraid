@@ -5,7 +5,9 @@
 package gcstest
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -57,6 +59,8 @@ type Store struct {
 	Requests   []string // the operation and the name, of each request
 
 	Fault func(name string) Fault // called for each write, may be nil
+	first []Fault                 // of FirstTries
+	tried map[string]bool         // the writes that FirstTries has seen
 	// Answer can answer a request with a status and a reason; may be nil.
 	Answer                      func(operation, name string) (status int, reason string)
 	IgnoreAbsent, IgnoreVersion bool // the two conditions
@@ -140,6 +144,34 @@ func (s *Store) Next(suffix string, faults ...Fault) {
 			return first
 		}
 	})
+}
+
+// FirstTries makes the first try of each write fail in one of these ways, in
+// turn, and no later try of it. A write is a later try of another one when the
+// name, the condition and the body are the same, as they are when a client
+// sends a request again. So no client meets two faults in a row for one
+// request, in whatever order the requests of many clients arrive. Fault comes
+// first, where it is set and names a fault.
+func (s *Store) FirstTries(faults ...Fault) {
+	s.Do(func() { s.first, s.tried = faults, map[string]bool{} })
+}
+
+// fault returns what happens to a write.
+func (s *Store) fault(name, condition string, body []byte) Fault {
+	if s.Fault != nil {
+		if fault := s.Fault(name); fault != None {
+			return fault
+		}
+	}
+	if len(s.first) == 0 {
+		return None
+	}
+	write := fmt.Sprintf("%q %q %x", name, condition, sha256.Sum256(body))
+	if s.tried[write] {
+		return None
+	}
+	s.tried[write] = true
+	return s.first[(len(s.tried)-1)%len(s.first)]
 }
 
 // refuse writes an error as the API does. What it says must not be in a report.
@@ -247,10 +279,7 @@ func parts(contentType string, whole []byte) (name, cacheControl string, body []
 }
 
 func (s *Store) insert(w http.ResponseWriter, name string, q url.Values, body []byte) {
-	fault := None
-	if s.Fault != nil {
-		fault = s.Fault(name)
-	}
+	fault := s.fault(name, q.Get("ifGenerationMatch"), body)
 	old := s.Objects[name]
 	var now int64
 	if old != nil {

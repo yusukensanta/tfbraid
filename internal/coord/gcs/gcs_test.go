@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -72,21 +73,42 @@ func TestCoordinator(t *testing.T) {
 	})
 }
 
-// The conformance checks must hold when the first try of every other write
-// fails, in each of the ways in which it can.
+// The conformance checks must hold when the first try of every write fails, in
+// each of the ways in which it can. No later try of a write fails: the order in
+// which the requests of the clients arrive must not decide whether one client
+// meets a fault at each of its tries, and gives up as it should.
 func TestCoordinatorWithFaults(t *testing.T) {
 	coordtest.Run(t, func(t *testing.T) func() coord.Coordinator {
 		s := gcstest.New(t)
-		n, again := 0, false
-		s.Fault = func(string) gcstest.Fault {
-			if again = !again; !again {
-				return gcstest.None
-			}
-			n++
-			return []gcstest.Fault{gcstest.LoseResponse, gcstest.LoseRequest, gcstest.TooMany, gcstest.Unavailable, gcstest.StoredAnd503, gcstest.Conflict, gcstest.None}[n%7]
-		}
+		s.FirstTries(gcstest.LoseRequest, gcstest.TooMany, gcstest.Unavailable, gcstest.StoredAnd503, gcstest.Conflict, gcstest.None, gcstest.LoseResponse)
 		return func() coord.Coordinator { return open(t, s) }
 	})
+}
+
+// Each write of many clients at once meets one fault and no more, so each is
+// sent twice, in whatever order the requests arrive.
+func TestFirstTries(t *testing.T) {
+	const clients, writes = 8, 10
+	s := gcstest.New(t)
+	s.FirstTries(gcstest.TooMany, gcstest.Unavailable, gcstest.LoseRequest)
+	var wg sync.WaitGroup
+	for i := range clients {
+		p, err := at(clientOf(s), gcstest.Bucket, prefix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			for j := range writes {
+				if err := p.Put(ctx, "a.json", []byte(strconv.Itoa(i*writes+j)), object.Condition{Always: true}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if n := inserts(s, "a.json"); n != 2*clients*writes {
+		t.Errorf("%d tries, want %d", n, 2*clients*writes)
+	}
 }
 
 // TestRealStore runs the same checks against an emulator that

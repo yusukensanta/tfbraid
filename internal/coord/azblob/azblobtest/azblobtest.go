@@ -6,6 +6,7 @@ package azblobtest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/xml"
 	"fmt"
@@ -64,6 +65,8 @@ type Store struct {
 	Requests []string // the operation and the name, of each request
 
 	Fault func(name string) Fault // called for each write, may be nil
+	first []Fault                 // of FirstTries
+	tried map[string]bool         // the writes that FirstTries has seen
 	// Answer refuses a request with a status and a code, unless it returns 0.
 	Answer                      func(operation, name string) (status int, code string)
 	IgnoreAbsent, IgnoreVersion bool // the two conditions
@@ -183,6 +186,34 @@ func (s *Store) Next(suffix string, faults ...Fault) {
 	})
 }
 
+// FirstTries makes the first try of each write fail in one of these ways, in
+// turn, and no later try of it. A write is a later try of another one when the
+// name, the conditions and the body are the same, as they are when a client
+// sends a request again. So no client meets two faults in a row for one
+// request, in whatever order the requests of many clients arrive. Fault comes
+// first, where it is set and names a fault.
+func (s *Store) FirstTries(faults ...Fault) {
+	s.Do(func() { s.first, s.tried = faults, map[string]bool{} })
+}
+
+// fault returns what happens to a write.
+func (s *Store) fault(name string, header http.Header, body []byte) Fault {
+	if s.Fault != nil {
+		if fault := s.Fault(name); fault != None {
+			return fault
+		}
+	}
+	if len(s.first) == 0 {
+		return None
+	}
+	write := fmt.Sprintf("%q %q %q %x", name, header.Get("If-Match"), header.Get("If-None-Match"), sha256.Sum256(body))
+	if s.tried[write] {
+		return None
+	}
+	s.tried[write] = true
+	return s.first[(len(s.tried)-1)%len(s.first)]
+}
+
 // refuse writes an error as the API does. What it says must not be in a report.
 func refuse(w http.ResponseWriter, status int, code string) {
 	if code != "" {
@@ -274,10 +305,7 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Store) put(w http.ResponseWriter, name string, header http.Header, body []byte) {
-	fault := None
-	if s.Fault != nil {
-		fault = s.Fault(name)
-	}
+	fault := s.fault(name, header, body)
 	old, match := s.Objects[name], header.Get("If-Match")
 	switch {
 	case fault == TooMany:
