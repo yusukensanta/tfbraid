@@ -38,7 +38,8 @@ mkdir -p repo/env/own && git init -q --bare repo/env/own`)
 		"repo/env/link":    "goes through a symbolic link",
 		"repo/env/own":     "for a repository of its own",
 		"damaged/env/prod": "git finds no repository by it",
-		"file/env/prod":    "git finds no repository by it",
+		// Newer versions of git say by themselves that the file leads nowhere.
+		"file/env/prod": filepath.Join(outer, "file"),
 	} {
 		if err := CheckDirectory(context.Background(), filepath.Join(outer, dir)); (want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", dir, err, want)
