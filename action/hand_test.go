@@ -18,6 +18,8 @@ import (
 
 type handJob struct {
 	Needs, If, Environment any
+	RunsOn                 any `yaml:"runs-on"`
+	Timeout                any `yaml:"timeout-minutes"`
 	Permissions, Outputs   map[string]string
 	Env                    map[string]string
 	Steps                  []workflowStep

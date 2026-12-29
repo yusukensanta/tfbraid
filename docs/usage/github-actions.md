@@ -1662,7 +1662,10 @@ The action runs `tfbraid recover <tx>` with `-dir`, with `-coordinator` and
 `-engine` where they are given, with `-actor` as for an apply, and with
 `-base` for the input `base`, here `-base refs/remotes/origin/main`. `-json`
 and `-markdown` write the report. It passes nothing else, and no input can
-make it. `fail-on-blocked` does nothing for recover, which has no blocked
+make it. It starts tfbraid without the variables that name the files of the
+runner, such as `GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY`, and writes the
+outputs and the summary itself: [roll back by hand](#roll-back-by-hand) says
+what that is worth. `fail-on-blocked` does nothing for recover, which has no blocked
 result. It takes the ID only in the form that tfbraid gives one, letters and
 digits, and ends with an error before it starts tfbraid otherwise. It
 fetches the base branch first and ends with an error where it cannot, or where
@@ -1714,8 +1717,8 @@ workflow was written and not run on GitHub.
 its own ([rolling back](rollback-and-reconcile.md#rolling-back)). This
 workflow runs it from GitHub, for one transaction, with the approval by
 digest that an apply has: the first job plans the rollback and applies
-nothing, a reviewer reads that plan, and the second job applies exactly that
-plan and no other.
+nothing, a reviewer reads what it reported, and the second job plans again
+and applies only a plan that has the digest of the first.
 
 **Two runs of the command.** `command: rollback` without `digest` plans the
 rollback. tfbraid answers `blocked` with exit code 3 and the digest of the
@@ -1764,10 +1767,57 @@ the job gets the commits that the plan was made from, and the runner is gone
 with them.
 
 **Read the summary of the job `plan`, not the title.** `run-name` is the
-input as it was typed. The summary of `plan` is the report of tfbraid: the
+input as it was typed. The summary of `plan` shows what tfbraid reported: the
 transaction that is undone and its pull request, the resources that the
-rollback writes, and the digest. That digest is what the job `apply` is
-given, by the output of the job and not by anything that a person typed.
+rollback writes, and the digest. The job `apply` is given the digest by the
+output of the job `plan`, and not by anything that a person typed.
+
+**What the summary proves, and what it does not.** It is no proof against the
+code that the plan ran. That code is the configuration of the base branch,
+with its providers, its modules, and its `external` programs, and, for a
+transaction that was applied and not merged, the configuration of that change,
+which already ran once with the role of an apply. tfbraid passes the
+environment of the job on to the engine, and the code runs as the user of the
+job. So it can read what the processes of the job were started with and leave
+a process behind, and it can write what the reviewer reads: a line above the
+report in the summary, a summary that is rewritten after tfbraid has ended, a
+second `digest=` line among the outputs, which the runner takes in place of
+the first. The summary, the output `digest`, and the report can each have been
+written by that code, whatever they look like.
+
+The action makes this harder, and does not close it. For a recover and a
+rollback it starts tfbraid without the variables that name the files of the
+runner, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`, `GITHUB_ENV`, `GITHUB_PATH`,
+and `GITHUB_STATE`, and writes the outputs and the summary itself, after
+tfbraid has ended. The code of the plan, and a process that it leaves behind,
+is not told where those files are. That is hardening and no boundary: the code
+still reaches the file system of the runner and the processes of the job, and
+can find the files there. `isolate`, which keeps such code apart from the job,
+is for the plan of a pull request and not for a rollback: the action refuses
+the input with any other command than `plan`, since a rollback is an apply
+([running the engine apart](isolation.md#running-the-engine-apart)).
+
+What to rely on:
+
+- **The plan that is applied is the one that the job `apply` makes.** tfbraid
+  plans the rollback again there, compares the digest of that plan with the
+  one it was given, and applies only where they are the same. So nothing is
+  applied that was not planned in the job `apply`, from the base branch as
+  that job fetched it and the transaction that the input names. A digest that
+  the code of the plan made up fits no plan, and applies nothing.
+- **Not that the plan is the one you read.** A summary that was rewritten can
+  show other resources than the digest stands for. The artifact
+  `tfbraid-rollback-plan` has the same limit: its two files were written in
+  the job that ran the code.
+- **The base branch is what a review let in**, if it is protected
+  ([whom a workflow can trust](#whom-a-workflow-can-trust)). The case to think
+  about is a transaction that was applied and not merged: its change was
+  approved for an apply, and nobody merged it.
+- **For a change that you do not trust, roll back at a machine.** There
+  tfbraid prints the plan to your terminal, and no summary, output, or
+  artifact of a job stands between it and you. Read the commit of the change
+  first, as before any apply: its code runs there too, with what the machine
+  holds.
 
 ```yaml
 name: tfbraid rollback
@@ -1870,7 +1920,10 @@ plan of the second job can be another one, and then nothing is applied.
 
 **When the step fails.** By default, a rollback without `digest` fails the
 step for every answer but two: the plan that waits for its approval, and a
-rollback that has nothing left to do, which ends `ok`. The job `apply` is
+rollback that has nothing left to do, which ends `ok`. The plan that waits is
+the whole answer of tfbraid for one: exit code 3, the result `blocked`, a
+transaction that is `PLANNED` and has a digest, and `PLAN_CHANGED` as the one
+finding that blocks. A report that lacks one of these fails the step. The job `apply` is
 skipped where the job `plan` gave no digest. Where tfbraid refuses the rollback, as for later
 transactions that build on this one (`DEPENDENT_TX`), a write that can only
 be undone with a loss (`NOT_REVERSIBLE`), or a change that cannot be taken

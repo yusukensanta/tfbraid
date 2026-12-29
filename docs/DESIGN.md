@@ -7469,8 +7469,10 @@ the log has the exit code, the result, the transaction with its status, and
 the codes of the findings, each only in its known form.
 
 **The GitHub Action and rollback.** `command: rollback` runs
-`tfbraid rollback <tx>`, the second half of issue 221, with the approval by
-digest that an apply has (13.2). It takes the transaction, the event, the
+`tfbraid rollback <tx>`, with the approval by digest that an apply has
+(13.2). It is the second command of issue 221, which is not finished with it:
+the landing of a rollback from the action is left, and so are the push of the
+revert commit and the acceptance of a loss, which a person at a machine does. It takes the transaction, the event, the
 clone, and the base as recover does: the ID in the form of one, a run on
 `workflow_dispatch` and no other, no shallow clone, and a base that is
 `origin/NAME`, fetched first, or the whole ID of a commit. There are two runs
@@ -7479,7 +7481,10 @@ rollback and answers blocked with exit code 3 and the digest of the plan
 (13.8), nothing is reserved or applied, and the outputs `digest`, `result`,
 and `report` and the summary of the run say what would be undone. That answer
 is what the run was asked for, so it does not fail the step unless
-`fail-on-blocked` is `true`. A blocked answer without a digest is a rollback
+`fail-on-blocked` is `true`. The script takes for it only the whole answer:
+exit code 3, the result blocked, a transaction that is PLANNED and has a
+digest, and PLAN_CHANGED as the one finding that blocks, where a finding that
+blocks counts whatever its code is. A blocked answer without a digest is a rollback
 that tfbraid refuses, and fails the step as it does for an apply, and so does
 every blocked answer of a run with a digest; `fail-on-blocked` set to `false`
 takes the failure away for all of them. With `digest` the script passes
@@ -7498,6 +7503,28 @@ input `inputs`, since a rollback plans, `-actor` as for an apply, `-base`,
 action has no input, and no `-allow-untested-engine`. It writes no comment:
 a rollback has no pull request of its own. The log line of the step is that
 of a recover, with the transaction of the rollback.
+
+What the job that plans a rollback reports is no proof against the code that
+the plan ran. The engine is given the environment of the job (only
+`TF_DATA_DIR` is taken out), so the providers and the external programs of
+the planned configuration run as the user of the job: the configuration of
+the base branch and, for a transaction that was applied and not merged, that
+of its change, which already ran with the role of an apply. Such code can
+write the summary, the outputs, and the report: a line above the report, a
+summary that a process left behind rewrites, a later `digest=` line that the
+runner takes. What holds all the same is in the binary: the job that applies
+plans again and applies only a plan that has the digest it was given, so
+nothing is applied that was not planned there. What does not hold: that this
+plan is the one the reviewer read. The artifact of the report has the same
+limit. `-isolate` is not for a rollback, which is an apply (13.10). For a
+change that is not trusted, a person rolls back at a machine. Decided with it
+(29 December 2026), as hardening and no boundary: for `recover` and
+`rollback` the script starts tfbraid without `GITHUB_OUTPUT`,
+`GITHUB_STEP_SUMMARY`, `GITHUB_ENV`, `GITHUB_PATH`, and `GITHUB_STATE`, and
+writes the outputs and the summary itself. The code, and a process that it
+leaves behind, is not told where the files are; it still reaches the file
+system of the runner and what the processes of the job were started with.
+`plan` and `apply` are started as before.
 
 The example has two jobs. The first plans and gives the digest as an output
 of the job; the second needs it and passes that digest, so what is applied is

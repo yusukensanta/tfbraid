@@ -463,6 +463,20 @@ code=0
 if [ "$cmd" = export ]; then
   rm -f "$markdown" # of an earlier use in this job
   "$TFBRAID_BIN" "$cmd" "${args[@]}" >"$report" || code=$?
+elif [ "$cmd" = recover ] || [ "$cmd" = rollback ]; then
+  # A recover and a rollback run configuration that nobody approved by a
+  # digest before it ran: that of the base branch, and for a transaction that
+  # was applied and not merged that of its change. What it starts has no use
+  # for the files that the runner reads back from a step, so tfbraid, and with
+  # it the engine, the providers, and the external programs, is started
+  # without their names. The outputs and the summary are written below, by
+  # this script. It is no boundary: such code runs as the user of the job,
+  # can read what this shell was started with (on Linux, /proc/<pid>/environ),
+  # and reaches the files of the runner by their paths.
+  (
+    unset GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ENV GITHUB_PATH GITHUB_STATE
+    exec "$TFBRAID_BIN" "$cmd" "${args[@]}" -json -markdown "$markdown"
+  ) >"$report" || code=$?
 else
   "$TFBRAID_BIN" "$cmd" "${args[@]}" -json -markdown "$markdown" >"$report" || code=$?
 fi
@@ -605,12 +619,16 @@ if [ "$cmd" = recover ]; then fail_on_blocked=true; fi
 # tfbraid answers with them as blocked: that is what the run was for, and no
 # failure. Blocked without a digest is a rollback that tfbraid refuses, as
 # for a later transaction that builds on this one, and with a digest the run
-# is an apply.
+# is an apply. The plan that waits is told by all of what tfbraid says of it,
+# and by nothing less: the exit code 3, which is asked below, the result
+# blocked, a transaction that is PLANNED and has the digest, and one finding
+# that blocks, which asks for the approval.
 waits_for_approval=false
-if [ "$cmd" = rollback ] && [ -z "${INPUT_DIGEST:-}" ] && [ -n "$digest" ]; then
-  # And nothing else blocks: the one finding that does asks for the approval.
-  blocking=$(jq -r '[.findings[]? | select(.blocking == true) | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || blocking=""
-  [ "$blocking" != PLAN_CHANGED ] || waits_for_approval=true
+if [ "$cmd" = rollback ] && [ -z "${INPUT_DIGEST:-}" ] && [ -n "$digest" ] && [ "$result" = blocked ] && [ "$status" = PLANNED ]; then
+  # Every finding that blocks counts, also one whose code is no text: the
+  # codes are compared as the report has them.
+  blocking=$(jq -c '[.findings[]? | select(.blocking == true) | .code] | unique' <<<"$report_json" 2>/dev/null) || blocking=""
+  [ "$blocking" != '["PLAN_CHANGED"]' ] || waits_for_approval=true
 fi
 if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ] || [ "$waits_for_approval" = true ]; then fail_on_blocked=false; else fail_on_blocked=true; fi

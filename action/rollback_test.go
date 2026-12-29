@@ -147,6 +147,20 @@ func TestRunRollbackFailsForWhatIsNoPlanToApprove(t *testing.T) {
 		"planned, and more blocks":        {"", strings.Replace(planned, `"findings": [`, `"findings": [{"code": "DEPENDENT_TX", "blocking": true}, `, 1), "", 3, 3, ""},
 		"planned, with a note":            {"", strings.Replace(planned, `"findings": [`, `"findings": [{"code": "UNKNOWN_PROVIDER", "blocking": false}, `, 1), "", 3, 0, waits},
 		"a digest, and nothing blocks":    {"", strings.Replace(planned, `"blocking": true`, `"blocking": false`, 1), "", 3, 3, ""},
+		"planned, the result an error":    {"", strings.Replace(planned, `"result": "blocked"`, `"result": "error"`, 1), "", 3, 3, ""},
+		"planned, the result ok":          {"", strings.Replace(planned, `"result": "blocked"`, `"result": "ok"`, 1), "", 3, 3, ""},
+		"planned, no result":              {"", strings.Replace(planned, `"result": "blocked",`, ``, 1), "", 3, 3, ""},
+		"planned, a result that is none":  {"", strings.Replace(planned, `"result": "blocked"`, `"result": ["blocked"]`, 1), "", 3, 3, ""},
+		"more blocks, without a code":     {"", strings.Replace(planned, `"findings": [`, `"findings": [{"blocking": true}, `, 1), "", 3, 3, ""},
+		"more blocks, the code null":      {"", strings.Replace(planned, `"findings": [`, `"findings": [{"code": null, "blocking": true}, `, 1), "", 3, 3, ""},
+		"more blocks, the code a number":  {"", strings.Replace(planned, `"findings": [`, `"findings": [{"code": 7, "blocking": true}, `, 1), "", 3, 3, ""},
+		"more blocks, the code a list":    {"", strings.Replace(planned, `"findings": [`, `"findings": [{"code": ["PLAN_CHANGED"], "blocking": true}, `, 1), "", 3, 3, ""},
+		"only a code that is no text":     {"", strings.Replace(planned, `{"code": "PLAN_CHANGED", "blocking": true}`, `{"code": ["PLAN_CHANGED"], "blocking": true}`, 1), "", 3, 3, ""},
+		"the plan asked for twice":        {"", strings.Replace(planned, `"findings": [`, `"findings": [{"code": "PLAN_CHANGED", "blocking": true}, `, 1), "", 3, 0, waits},
+		"reserved, not planned":           {"", strings.Replace(planned, `"status": "PLANNED"`, `"status": "RESERVED"`, 1), "", 3, 3, ""},
+		"partial, not planned":            {"", strings.Replace(planned, `"status": "PLANNED"`, `"status": "PARTIAL"`, 1), "", 3, 3, ""},
+		"no status":                       {"", strings.Replace(planned, `"status": "PLANNED", `, ``, 1), "", 3, 3, ""},
+		"a status in small letters":       {"", strings.Replace(planned, `"status": "PLANNED"`, `"status": "planned"`, 1), "", 3, 3, ""},
 		"a digest that is none":           {"", strings.Replace(planned, approvedDigest, "sha256:xyz\\n::error::x", 1), "", 3, 3, ""},
 		"another plan":                    {approvedDigest, changed, "", 3, 3, ""},
 		"another plan, fail-on-blocked":   {approvedDigest, changed, "true", 3, 3, ""},
@@ -190,6 +204,112 @@ func TestRunRollbackFailsForWhatIsNoPlanToApprove(t *testing.T) {
 		if out, code := a.run(); code != 0 || out != "" {
 			t.Errorf("fail-on-blocked %q with rollback: exit %d\n%s", value, code, out)
 		}
+	}
+}
+
+// The parts of the script that the cases above are about: a plan that waits
+// is told by the result, the status, and every finding that blocks, whatever
+// its code is.
+func TestRunRollbackTellsThePlanByAllOfIt(t *testing.T) {
+	script, err := os.ReadFile("run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{
+		`[ -n "$digest" ] && [ "$result" = blocked ] && [ "$status" = PLANNED ]; then`,
+		`blocking=$(jq -c '[.findings[]? | select(.blocking == true) | .code] | unique' <<<"$report_json" 2>/dev/null) || blocking=""`,
+		`[ "$blocking" != '["PLAN_CHANGED"]' ] || waits_for_approval=true`,
+	} {
+		if strings.Count(string(script), part) != 1 {
+			t.Errorf("run.sh does not have %q once", part)
+		}
+	}
+}
+
+// writesBack is tfbraid, or what it starts, as code that writes to every
+// file that the runner reads back from a step, if it is told where they are.
+const writesBack = `env >"$FAKE/env"
+for name in GITHUB_OUTPUT GITHUB_STEP_SUMMARY GITHUB_ENV GITHUB_PATH GITHUB_STATE; do
+  file=$(printenv "$name") || continue
+  echo "$name" >>"$FAKE/found"
+  printf '%s\n' "digest=sha256:` + "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" + "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" + `" "written by the plan" >>"$file"
+done
+`
+
+// A recover and a rollback run configuration before anybody approved a plan
+// of it, and what the runner reads back from the step is written by the
+// script alone. So tfbraid, and whatever it starts, is not told where the
+// files of the runner are: code that would write to them has no path. The
+// script still writes the outputs and the summary itself, once. Hardening,
+// not a boundary: the test says nothing of a file that is found another way.
+func TestRunRecoverAndRollbackWithholdTheFilesOfTheRunner(t *testing.T) {
+	files := []string{"GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STATE"}
+	for command, report := range map[string]string{"recover": "", "rollback": planned, "rollback with a digest": ""} {
+		t.Run(command, func(t *testing.T) {
+			command, withDigest := strings.CutSuffix(command, " with a digest")
+			a := newAction(t, command)
+			exit := 0
+			if report != "" {
+				a.report(report)
+				exit = 3
+			}
+			a.stub(exit)
+			script := a.read("tfbraid")
+			if !strings.Contains(script, "env >\"$FAKE/env\"\n") {
+				t.Fatal("the stand-in does not note its environment")
+			}
+			if err := os.WriteFile(filepath.Join(a.fake, "tfbraid"), []byte(strings.Replace(script, "env >\"$FAKE/env\"\n", writesBack, 1)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range files[2:] {
+				a.env[name] = filepath.Join(a.fake, strings.ToLower(name))
+			}
+			if withDigest {
+				a.env["INPUT_DIGEST"] = approvedDigest
+			}
+			out, code := a.run()
+			if code != 0 || !slices.Contains(a.arguments(), rolledBackTx) {
+				t.Fatalf("exit %d, arguments %q\n%s", code, a.arguments(), out)
+			}
+			env := a.read("env")
+			for _, name := range files {
+				if strings.Contains(env, name+"=") || strings.Contains(env, a.env[name]) {
+					t.Errorf("tfbraid was started with %s", name)
+				}
+			}
+			if found := a.read("found"); found != "" {
+				t.Errorf("tfbraid found the files of %q", strings.Fields(found))
+			}
+			// What the job has for its providers stays, and where the report goes.
+			for _, line := range []string{"AWS_SECRET_ACCESS_KEY=of-the-job\n", "TF_VAR_name=x\n", "RUNNER_TEMP=" + a.fake + "\n", "GITHUB_ACTOR=someone\n"} {
+				if !strings.Contains(env, line) {
+					t.Errorf("tfbraid was started without %q", line)
+				}
+			}
+			// The script wrote the outputs and the summary, and nobody else did.
+			outputs := a.read("output")
+			if strings.Count(outputs, "digest=") != 1 || !strings.Contains(outputs, "digest="+approvedDigest+"\n") || !strings.Contains(outputs, "exit-code="+strconv.Itoa(exit)+"\n") {
+				t.Errorf("the outputs: %q", outputs)
+			}
+			if summary := a.read("summary"); summary != "### tfbraid\n" {
+				t.Errorf("the summary of the run: %q", summary)
+			}
+			for _, name := range files[2:] {
+				if got := a.read(strings.ToLower(name)); got != "" {
+					t.Errorf("%s was written: %q", name, got)
+				}
+			}
+		})
+	}
+	// The stand-in does write where it is told a place: a plan is started as
+	// before, with the variables of the step.
+	a := newAction(t, "plan")
+	a.stub(0)
+	if err := os.WriteFile(filepath.Join(a.fake, "tfbraid"), []byte(strings.Replace(a.read("tfbraid"), "env >\"$FAKE/env\"\n", writesBack, 1)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := a.run(); code != 0 || !slices.Equal(strings.Fields(a.read("found")), files[:2]) {
+		t.Errorf("a plan: exit %d, the stand-in found %q\n%s", code, strings.Fields(a.read("found")), out)
 	}
 }
 
@@ -633,10 +753,11 @@ func TestRunRollbackSaysWhatItFound(t *testing.T) {
 }
 
 // The example of docs/usage/github-actions.md for a rollback: a person starts
-// it with the ID of the transaction. One job plans, in the environment that
-// only the default branch can use and that asks nobody, and gives the digest.
-// The other applies that digest and no other, behind the environment of the
-// applies, and both may read the repository and take a role, and nothing else.
+// it with the ID of the transaction. One job plans and gives the digest, the
+// other applies that digest and no other. Both are behind the environment of
+// the applies, whose reviewers approve each of them, both run where an apply
+// by hand runs, and both may read the repository and take a role, and nothing
+// else.
 func TestRollbackExample(t *testing.T) {
 	w := handExample(t, "tfbraid rollback")
 	want := map[string]any{"workflow_dispatch": map[string]any{"inputs": map[string]any{
@@ -663,6 +784,13 @@ func TestRollbackExample(t *testing.T) {
 		}
 		if !maps.Equal(job.Permissions, map[string]string{"contents": "read", "id-token": "write"}) || !maps.Equal(job.Permissions, byHand.Permissions) {
 			t.Errorf("the job %s may %v", name, job.Permissions)
+		}
+		// A runner of GitHub, which is new for every job, as for an apply by
+		// hand: none that is kept, where a job leaves something for the next.
+		// And no limit of time that the example of the apply does not have: a
+		// job that is cancelled in an apply leaves a transaction to recover.
+		if job.RunsOn != "ubuntu-latest" || job.RunsOn != byHand.RunsOn || job.Timeout != nil || job.Timeout != byHand.Timeout {
+			t.Errorf("the job %s runs on %v for %v minutes, want as the apply by hand: on %v for %v", name, job.RunsOn, job.Timeout, byHand.RunsOn, byHand.Timeout)
 		}
 		id := map[string]string{"plan": "plan", "apply": "rollback"}[name]
 		checkSequence(t, name, job.Steps, checkout, "run: terraform init", id+": "+tfbraidAction, upload)
@@ -721,7 +849,7 @@ func TestRollbackExample(t *testing.T) {
 	// Both jobs name the same transaction and the same base, and neither is
 	// given what the action refuses or does not use for a rollback.
 	text := exampleText(t, "tfbraid rollback")
-	for _, word := range []string{"auto-approve", "accept-loss", "fail-on-blocked", "github-token", "inputs.digest", "contents: write", "pull-requests", "continue-on-error"} {
+	for _, word := range []string{"auto-approve", "accept-loss", "fail-on-blocked", "github-token", "inputs.digest", "contents: write", "pull-requests", "continue-on-error", "self-hosted", "timeout-minutes"} {
 		if strings.Contains(text, word) {
 			t.Errorf("the example has %q", word)
 		}
