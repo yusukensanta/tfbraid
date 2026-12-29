@@ -209,7 +209,15 @@ func parseActor(value string) (registry.Actor, error) {
 // tree: a pull request must not choose its own checks (13.10). engine and
 // untested are the options -engine and -allow-untested-engine of a command
 // that has them.
+//
+// A command has one base: the commit that the file is read from is the one
+// that the backend is read from for a coordinator that nothing names, and the
+// one that the settings of AWS are compared with (baseOfSettings).
 func (c *command) configure(ctx context.Context, dir, rev string, engine *string, untested *bool) error {
+	rev, err := baseOfSettings(ctx, dir, rev)
+	if err != nil {
+		return err
+	}
 	file, commit, err := config.Load(ctx, dir, rev)
 	switch {
 	case errors.Is(err, config.ErrNoRepository):
@@ -222,11 +230,6 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 	// Before the coordinator is opened and before an engine runs: both read
 	// the settings of AWS.
 	if err == nil {
-		// In a run for a pull request, what is checked out is the change, and
-		// HEAD says nothing about it: there the base is that of the pull request.
-		if ref := os.Getenv("GITHUB_BASE_REF"); rev == "HEAD" && ref != "" {
-			rev = "refs/remotes/origin/" + ref
-		}
 		if err := tx.CheckSettingsOfAWS(ctx, dir, rev); err != nil {
 			return err
 		}
@@ -302,6 +305,36 @@ func (c *command) configure(ctx context.Context, dir, rev string, engine *string
 		*c.leaveLFS = set.LeaveLFS
 	}
 	return nil
+}
+
+// baseOfSettings returns the commit that a command reads its settings from,
+// given the base that it has: rev, but for HEAD in a run for a pull request
+// (GITHUB_BASE_REF). What is checked out there is the change, and HEAD is no
+// base of it: the base is that of the pull request, as origin has it. So a
+// change chooses neither the coordinator nor the mode of a command that was
+// given no base (status, show, export, mode, and land, recover, rollback and
+// reconcile without -base), as it chooses none of plan and apply (13.10).
+// Another base than HEAD is what the command was told, and stays.
+//
+// A clone that lacks the branch gets an error, and no command reads the
+// settings of the change in its place: the job fetches the base branch.
+func baseOfSettings(ctx context.Context, dir, rev string) (string, error) {
+	ref := os.Getenv("GITHUB_BASE_REF")
+	if rev != "HEAD" || ref == "" {
+		return rev, nil
+	}
+	if _, err := config.Locate(ctx, dir); err != nil {
+		return rev, nil // no repository, or no git: the caller says what follows from it
+	}
+	if _, err := config.ResolveCommit(ctx, dir, "HEAD"); err != nil {
+		return rev, nil // no commit, and so no change
+	}
+	base := "refs/remotes/origin/" + ref
+	if _, err := config.ResolveCommit(ctx, dir, base); err != nil {
+		return "", errtext.Errorf("in a job for a pull request (GITHUB_BASE_REF), %s and the settings of AWS are read from the base of the pull request, "+
+			"and not from what is checked out, which is the change. Fetch the base branch into the clone before this command: %w", config.Path, err)
+	}
+	return base, nil
 }
 
 // onlyReads reports whether the command, with the options that it was given,

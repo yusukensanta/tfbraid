@@ -68,6 +68,17 @@ run them in a checkout of the base branch. One consequence: a pull request that
 changes `coordinator` is applied with the old one, so land it with
 `-coordinator` and the old value.
 
+In a job of GitHub Actions for a pull request (`GITHUB_BASE_REF`, in a run for
+`pull_request` or `pull_request_target`) the change is checked out, so `HEAD` is
+no base there. Every command whose base is `HEAD` (status, show, export, mode, and
+land, recover, rollback, and reconcile without `-base` or with `-base HEAD`) reads
+the file from the base of the pull request, as `origin/` has it: the coordinator,
+the mode, and every other setting are those of the base branch, as for plan and
+apply. The job has to have fetched that branch. Without it the command ends with an
+error that says so, and does not read the file of the change. A `-base` that names
+another commit is read as it is, and `-coordinator` and `TFBRAID_COORDINATOR` win
+over the file as anywhere.
+
 **Settings of AWS in the repository count as the base branch has them, too.** They say
 with which account tfbraid reads a coordinator in S3 and the engine a state there, and they
 can name a program that gives the credentials (`credential_process`). So every command
@@ -77,7 +88,7 @@ and is not the same in the base. The same goes for `~/.aws/config` and
 `~/.aws/credentials` where the home directory is in the repository. The error names the
 file and what leads to it.
 
-The base is the commit of `-base`. A command that has none (status, show, export, mode),
+The base is the commit of `-base`, the one that the file is read from. A command that has none (status, show, export, mode),
 or was given none or `HEAD` (land, recover, rollback, reconcile), takes the base of the
 pull request where GitHub Actions names one (`GITHUB_BASE_REF`, in
 a run for `pull_request` or `pull_request_target`, as `origin/` has it), and otherwise

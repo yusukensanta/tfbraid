@@ -16,6 +16,17 @@ as a rollback did, and its transaction stays APPLIED and keeps its footprint unt
 `tfbraid recover`. Before, such an apply ended well with a warning in its log. An apply
 that writes nothing and whose state can be read ends as before.
 
+Upgrading from v0.5.0 or older, if a job for a pull request (`pull_request` or
+`pull_request_target`) runs status, show, export, or mode, or runs land, recover,
+rollback, or reconcile without `-base`: these commands now read `.tfbraid/config.yaml`
+from the base of the pull request, as `origin/` has it, and no longer from the commit
+that is checked out. So the coordinator, the mode, and the other settings are those of
+the base branch there, and a pull request that changes the file no longer changes what
+these commands do in its own job. The job has to fetch the base branch first
+(`fetch-depth: 0` on `actions/checkout`, or a fetch of that branch): without it each of
+these commands ends with an error, where before only a repository with settings of AWS
+in it did. See [Settings in the repository](settings.md#settings-in-the-repository).
+
 Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last
 thing before the release, so a transaction that has landed is the only one that has it

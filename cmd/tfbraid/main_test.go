@@ -726,6 +726,90 @@ printf 'apply_on: merge\n' > .tfbraid/config.yaml && git commit -q -a -m merging
 		}
 		check(t, f, "", true, false)
 	})
+	// In a job for a pull request, what is checked out is the change. A
+	// command whose base is HEAD has the base of the pull request there: for
+	// the file as for the settings of AWS.
+	t.Run("in a job for a pull request, HEAD is no base", func(t *testing.T) {
+		const tx = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+		reading := [][]string{{"status"}, {"show", tx}, {"export"}, {"mode"}, {"reconcile", "-dry-run"}}
+		writing := [][]string{{"land", tx}, {"recover", tx}, {"rollback", tx}, {"mode", "aggressive", "-actor", "human:a", "-reason", "r"}, {"recover", "-forget-base"}}
+		inJob := func(t *testing.T) fixture {
+			f := setup(t) // HEAD is the change
+			gitScript(t, f.repo, "git update-ref refs/remotes/origin/main main")
+			t.Setenv("GITHUB_BASE_REF", "main")
+			return f
+		}
+		for _, args := range reading {
+			f := inJob(t)
+			got := tfbraid(t, exitError, slices.Insert(slices.Clone(args), 1, "-dir", f.repo)...)
+			if !strings.Contains(got, "sqlite:"+f.a) || strings.Contains(got, f.b) {
+				t.Errorf("%v does not name the coordinator of the base: %s", args, got)
+			}
+			engines := ""
+			if args[0] == "reconcile" {
+				engines = "tofu" // that of the base, too
+			}
+			check(t, f, engines, false, false)
+		}
+		for _, args := range writing {
+			f := inJob(t)
+			code := exitError // no such transaction
+			if args[0] == "mode" || args[1] == "-forget-base" {
+				code = exitOK // the mode is what it is switched to, and nothing is there to forget
+			}
+			tfbraid(t, code, slices.Insert(slices.Clone(args), 1, "-dir", f.repo)...)
+			check(t, f, "", true, false)
+		}
+		// A base that the command is given is its base, as anywhere.
+		for _, args := range [][]string{{"land", tx}, {"recover", tx}, {"rollback", tx}, {"reconcile"}} {
+			f := inJob(t)
+			tfbraid(t, exitError, slices.Insert(slices.Clone(args), 1, "-dir", f.repo, "-base", "pr")...)
+			if !exists(f.b) || exists(f.a) {
+				t.Errorf("%v -base pr: the coordinator of that commit was opened: %t; of the base of the pull request: %t", args, exists(f.b), exists(f.a))
+			}
+		}
+		// A coordinator that an option or the environment names is the one,
+		// whatever a file says.
+		for _, args := range [][]string{{"status"}, {"land", tx}} {
+			for _, by := range []string{"option", "environment"} {
+				f := inJob(t)
+				named := filepath.Join(t.TempDir(), "named.db")
+				args := slices.Insert(slices.Clone(args), 1, "-dir", f.repo)
+				if by == "option" {
+					args = slices.Insert(args, 1, "-coordinator", "sqlite:"+named)
+				} else {
+					t.Setenv("TFBRAID_COORDINATOR", "sqlite:"+named)
+				}
+				if got := tfbraid(t, exitError, args...); strings.Contains(got, f.a) || strings.Contains(got, f.b) || args[0] == "status" && !strings.Contains(got, "sqlite:"+named) {
+					t.Errorf("%v with a coordinator by the %s: %s", args, by, got)
+				}
+				check(t, f, "", false, false)
+				if args[0] == "land" && !exists(named) {
+					t.Errorf("%v with a coordinator by the %s: it was not opened", args, by)
+				}
+				t.Setenv("TFBRAID_COORDINATOR", "")
+			}
+		}
+		// A clone without the base branch: no command goes on with the
+		// settings of the change, and each says the same.
+		for _, args := range slices.Concat(reading, writing) {
+			f := setup(t)
+			t.Setenv("GITHUB_BASE_REF", "main")
+			gitScript(t, f.repo, "git checkout -q -f --detach pr && git branch -D -q main")
+			got := tfbraid(t, exitError, slices.Insert(slices.Clone(args), 1, "-dir", f.repo)...)
+			if !strings.Contains(got, "in a job for a pull request (GITHUB_BASE_REF), .tfbraid/config.yaml and the settings of AWS are read from the base of the pull request") ||
+				!strings.Contains(got, "Fetch the base branch into the clone before this command: git cannot take \"refs/remotes/origin/main\" for one commit of this clone") ||
+				!strings.Contains(got, "fetch it if the clone may lack it") {
+				t.Errorf("%v without the base branch: %s", args, got)
+			}
+			check(t, f, "", false, false)
+		}
+		// Outside of a repository there is no change, and nothing to fetch.
+		t.Setenv("GITHUB_BASE_REF", "main")
+		if got := tfbraid(t, exitError, "status", "-dir", t.TempDir()); strings.Contains(got, "GITHUB_BASE_REF") {
+			t.Error(got)
+		}
+	})
 	t.Run("land and recover with -base read the file of that commit", func(t *testing.T) {
 		for _, cmd := range []string{"land", "recover"} {
 			f := setup(t) // HEAD is the change
