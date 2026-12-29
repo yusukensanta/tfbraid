@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -81,21 +82,39 @@ func TestCoordinator(t *testing.T) {
 	})
 }
 
-// The conformance checks must hold when the first try of every other write
-// fails, in each of the ways in which it can.
+// The conformance checks must hold when the first try of every write fails, in
+// each of the ways in which it can. No later try of a write fails: the order in
+// which the requests of the clients arrive must not decide whether one client
+// meets a fault at each of its tries, and gives up as it should.
 func TestCoordinatorWithFaults(t *testing.T) {
 	coordtest.Run(t, func(t *testing.T) func() coord.Coordinator {
 		s := azblobtest.New(t)
-		n, again := 0, false
-		s.Fault = func(string) azblobtest.Fault {
-			if again = !again; !again {
-				return azblobtest.None
-			}
-			n++
-			return []azblobtest.Fault{azblobtest.LoseResponse, azblobtest.LoseRequest, azblobtest.TooMany, azblobtest.Busy, azblobtest.StoredAnd500, azblobtest.None}[n%6]
-		}
+		s.FirstTries(azblobtest.LoseRequest, azblobtest.TooMany, azblobtest.Busy, azblobtest.StoredAnd500, azblobtest.None, azblobtest.LoseResponse)
 		return func() coord.Coordinator { return open(t, s) }
 	})
+}
+
+// Each write of many clients at once meets one fault and no more, so each is
+// sent twice, in whatever order the requests arrive.
+func TestFirstTries(t *testing.T) {
+	const clients, writes = 8, 10
+	s := azblobtest.New(t)
+	s.FirstTries(azblobtest.TooMany, azblobtest.Busy, azblobtest.LoseRequest)
+	var wg sync.WaitGroup
+	for i := range clients {
+		c := clientOf(t, s)
+		wg.Go(func() {
+			for j := range writes {
+				if err := c.Put(ctx, "a.json", []byte(strconv.Itoa(i*writes+j)), object.Condition{Always: true}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if n := puts(s, "a.json"); n != 2*clients*writes {
+		t.Errorf("%d tries, want %d", n, 2*clients*writes)
+	}
 }
 
 // TestRealStore runs the same checks against the emulator that EmulatorVariable
