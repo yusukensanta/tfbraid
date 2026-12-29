@@ -149,6 +149,11 @@ func newAction(t *testing.T, command string) *action {
 		// What a job has for its providers is the job's own, and stays.
 		"AWS_SECRET_ACCESS_KEY": "of-the-job", "TF_VAR_name": "x", "HTTPS_PROXY": "http://proxy.invalid:3128",
 	}
+	if command == "land" {
+		// A landing takes origin/NAME or the whole ID of a commit, and the
+		// clone of these tests has no origin: the commit is what is checked out.
+		a.env["INPUT_BASE"] = ""
+	}
 	return a
 }
 

@@ -35,8 +35,8 @@ inputs:
   base:
     description: >-
       Commit of the base branch. Defaults to the base of the pull request. A branch of origin
-      is named as origin/main or by its bare name, main, in every command. For plan, apply and
-      land, it is fetched first. For reconcile, the commit whose configuration is
+      is named as origin/main: for plan, apply and land it is fetched first, and land takes
+      only that form or the whole ID of a commit. Any other name is passed on unfetched. For reconcile, the commit whose configuration is
       compared, which defaults to HEAD. For land, the commit to record as the one of the base
       branch that has the change, which defaults to HEAD: set it where the checkout of the job
       is not the base branch. For approval it is required: the branch that

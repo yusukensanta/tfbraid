@@ -157,173 +157,70 @@ add_approval() {
 # clone is as old as the checkout of the job. On a base commit from before a
 # transaction landed, tfbraid plans nothing (STALE_BASE), and a landing that
 # is given such a commit records one that is too old. So a base that is a
-# branch of origin is fetched first. With the refspec written out,
-# origin/<branch> moves whatever the clone is set up to fetch, and no name of
-# a branch is taken for an option. If the fetch fails, as without the
-# credentials of the checkout, the job goes on: the check of tfbraid is what
-# protects, and the fetch only saves a run that would be refused.
+# branch of origin is fetched first.
 #
-# A branch of origin is named as the clone has it, origin/main, or by its bare
-# name, main, as approval and merge take it. Both are the same branch, and
-# tfbraid is given its ref by the whole name, which no other ref has. Which
-# names are bare, and when one is the branch, is the rule of tfbraid itself
-# (DESIGN.md 13.7, "Which commit a name stands for"): the base decides what is
-# trusted, so a name in doubt is passed on as it is or refused, never guessed.
+# What a name stands for is the rule of tfbraid alone (DESIGN.md 13.7, "Which
+# commit a name stands for"), and this script has no copy of it. It knows one
+# thing: origin/NAME, remotes/origin/NAME, and refs/remotes/origin/NAME, with
+# nothing behind the name of the branch, are the branch NAME of origin. Only
+# these are fetched, and they are passed on by the whole name of the ref,
+# which no other ref has. Every other base is passed on as it is.
 #
 # base_for BASE [fetch|must]: sets base_arg to what tfbraid is given for BASE.
-# With "fetch" the branch is fetched first, and with "must" the job fails
-# where that cannot be done, or where it cannot be told whether BASE is a
-# branch of origin: a landing records the commit that it is given, and one
-# from before the merge would be recorded as the commit that has the change.
-# Without, the branch is as the clone has it.
+# With "fetch" the branch is fetched first, and the job goes on if that fails:
+# the check of tfbraid is what protects, and the fetch only saves a run that
+# would be refused. With "must" the job fails where the base is not known to
+# be as origin has it now: a landing records the commit that it is given, and
+# one from before the merge would be recorded as the commit that has the
+# change. Without, the branch is as the clone has it.
 base_for() {
-  local mode=${2:-} branch bare="" asked=0 said="" what="fetch the base branch from origin"
+  local mode=${2:-} branch="" said=""
   base_arg=$1
   case $1 in
     refs/remotes/origin/?*) branch=${1#refs/remotes/origin/} ;;
     remotes/origin/?*) branch=${1#remotes/origin/} ;;
     origin/?*) branch=${1#origin/} ;;
-    *) branch=$(could_be_branch "$1") bare=yes ;;
   esac
-  [ -n "$branch" ] && git check-ref-format "refs/heads/$branch" || return 0
-  if [ -n "$bare" ] && kept "$branch"; then
-    # Never the branch of origin, and passed on as it is. But a landing must
-    # not go by what the clone has under a name that origin has a branch for.
-    if [ "$mode" != must ] || matches "$branch" '^([0-9a-f]{40}|[0-9a-f]{64})$'; then return 0; fi
-    origin_has "$branch" || asked=$?
-    [ "$asked" = 1 ] ||
-      fail "base is a name that is never taken for a branch of origin without origin/ before it, and origin has a branch of that name, or could not be asked: a landing must not record a commit of that branch that may be old. Name the branch with origin/ before it, or the commit by its whole ID"
+  if [ -z "$branch" ] || ! git check-ref-format "refs/heads/$branch" 2>/dev/null; then
+    # The whole ID of a commit is the same commit at any time.
+    if [ -z "$mode" ] || matches "$1" '^([0-9a-f]{40}|[0-9a-f]{64})$'; then return 0; fi
+    [ "$mode" != must ] ||
+      fail "base is not a branch of origin in the form origin/NAME, and not the whole ID of a commit. A landing records the commit of the base branch as origin has it now, and only a base of that form is fetched: write origin/NAME, as origin/main"
+    echo "tfbraid: base is not of the form origin/NAME, so nothing was fetched for it, and tfbraid takes it as this clone has it"
     return 0
   fi
-  if [ -n "$mode" ]; then
-    # A fetch into a symbolic ref would write the ref that it points to, as
-    # origin/HEAD points to origin/main. So such a name is not fetched.
-    if [ "$branch" = HEAD ] || git_in_dir symbolic-ref -q "refs/remotes/origin/$branch" >/dev/null 2>&1; then
-      [ "$mode" != must ] || fail "base is origin/HEAD or another symbolic ref, which is not fetched, and a landing must not record a commit of it that may be old. Name the branch that it stands for, as origin/main"
-      return 0
-    fi
-    # A bare name can be something else than a branch, as a tag. So origin is
-    # asked first, and nothing is fetched that is not there. That fetch leaves
-    # FETCH_HEAD as it is: that can be the base of a later step.
-    [ -z "$bare" ] || origin_has "$branch" || asked=$?
-    case $asked in
-      0)
-        if [ -n "$bare" ] && [[ $(git_in_dir fetch -h 2>&1 || true) != *write-fetch-head* ]]; then
-          asked=4 said="this git cannot fetch and leave FETCH_HEAD as it is, which takes git 2.29: the bare name of a branch is not fetched. Name the branch with origin/ before it"
-        else
-          said=$(git_in_dir fetch --quiet --no-tags --no-recurse-submodules ${bare:+--no-write-fetch-head} origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1) || asked=4
-        fi
-        ;;
-      2) what="ask origin whether base is a branch of it" ;;
-      3) fail "base is the bare name of a branch of origin, and origin has a tag of that name on another commit: which one is the base is not clear. Name the branch with origin/ before it, or the tag in full, as refs/tags/NAME" ;;
-    esac
-    # Origin says that it has no such branch: then the name is something else,
-    # unless the clone still has the branch.
-    if [ "$asked" != 0 ] && { [ "$asked" != 1 ] || has_branch_of_origin "$branch"; }; then
-      [ -z "$said" ] || printf '%s\n' "$said" | sed 's/^/  git: /'
-      [ "$mode" != must ] || fail "could not $what, and a landing must not record a commit of it that may be old"
-      echo "tfbraid: warning: could not $what. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
-    fi
-  fi
-  if [ -n "$bare" ]; then
-    # Without a branch of origin in the clone the name is something else, as
-    # a tag, or nothing. tfbraid says which, and what it looked for.
-    has_branch_of_origin "$branch" || return 0
-    only_the_branch "$branch" ||
-      fail "base is the bare name of a branch of origin, and this clone has a tag or another ref of that name on another commit, or git takes the name for something that is no ref: which one is the base is not clear. Name the branch with origin/ before it, or the other one in full, such as refs/tags/NAME"
-    own_or_none "$branch" ||
-      fail "base is the bare name of a branch that this clone has as a local branch and origin has, too, on another commit, and the local one is not the branch that is checked out and behind origin's. Which one is the base is not clear. Name origin's with origin/ before it, or the local one in full, as refs/heads/NAME"
-  fi
   base_arg=refs/remotes/origin/$branch
-}
-
-# could_be_branch BASE: BASE, if it can be the name of a branch of origin, or
-# nothing: what says where it is, by the beginning of a whole name or by the
-# name of any remote of the clone, is not, nor is what follows a name, as in
-# main~1 or main@{1}.
-could_be_branch() {
-  local remote
-  case $1 in
-    -* | refs/* | heads/* | tags/* | remotes/* | origin | origin/*) return 0 ;;
-  esac
-  while IFS= read -r remote; do
-    if [ -n "$remote" ] && { [ "$1" = "$remote" ] || [[ $1 == "$remote"/* ]]; }; then return 0; fi
-  done < <(git_in_dir remote 2>/dev/null || echo origin)
-  if git check-ref-format "refs/heads/$1" 2>/dev/null; then printf '%s\n' "$1"; fi
-}
-
-# kept NAME: whether git keeps the name for something of its own, so that it
-# is never the bare name of a branch: a name made of capital letters, digits,
-# "_", and "-", as HEAD, FETCH_HEAD, and ORIG_HEAD are, whether git has such a
-# ref now or not; what can be the first digits of an ID; and "@", for HEAD.
-kept() { [ "$1" = @ ] || matches "$1" '^[A-Z0-9_-]+$' || matches "$1" '^[0-9a-f]{4,64}$'; }
-
-has_branch_of_origin() { git_in_dir show-ref --verify --quiet "refs/remotes/origin/$1"; }
-
-# origin_has NAME: 0 if origin says that it has the branch; 1 if it says that
-# it has none; 2 if it did not say, as without the credentials of the
-# checkout; 3 if it has the branch, and a tag of that name on another commit.
-# A clone with no remote origin has nobody to ask, which is "none", unless it
-# still has such a branch of origin. A pattern of ls-remote also fits a longer
-# name that ends so, so the names are compared.
-origin_has() {
-  local out code=0 commit ref branch="" tag="" peeled=""
-  if ! git_in_dir remote get-url origin >/dev/null 2>&1; then
-    if has_branch_of_origin "$1"; then return 2; else return 1; fi
+  [ -n "$mode" ] || return 0
+  if said=$(fetch_branch "$branch" 2>&1); then
+    keeps_fetch_head || echo "tfbraid: this git is older than 2.29, and the fetch of the base branch wrote FETCH_HEAD"
+    return 0
   fi
-  out=$(git_in_dir ls-remote --exit-code origin "refs/heads/$1" "refs/tags/$1" "refs/tags/$1^{}" 2>/dev/null) || code=$?
-  case $code in
-    0) ;;
-    2) return 1 ;; # the exit code of ls-remote for no such ref
-    *) return 2 ;;
-  esac
-  while read -r commit ref; do
-    case $ref in
-      "refs/heads/$1") branch=$commit ;;
-      "refs/tags/$1") tag=$commit ;;
-      "refs/tags/$1^{}") peeled=$commit ;;
-    esac
-  done <<<"$out"
-  tag=${peeled:-$tag}
-  [ -n "$branch" ] || return 1
-  [ -z "$tag" ] || [ "$tag" = "$branch" ] || return 3
+  # What git says can have text of the remote in it: no control characters.
+  [ -z "$said" ] || printf '%s\n' "$said" | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/  git: /'
+  [ "$mode" != must ] || fail "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
+  echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
 }
 
-# only_the_branch BRANCH: whether git would take the bare name for nothing
-# that is on another commit than the branch of origin: no tag or other ref
-# where git looks for the name, and nothing that is no ref. The local branch
-# of that name is for own_or_none.
-only_the_branch() {
-  local is ref commit peeled refs=0 got
-  is=$(git_in_dir rev-parse --verify --quiet "refs/remotes/origin/$1^{commit}") || return 1
-  while read -r ref commit peeled; do
-    case $ref in
-      "refs/heads/$1") refs=$((refs + 1)) ;;
-      "refs/$1" | "refs/tags/$1" | "refs/remotes/$1" | "refs/remotes/$1/HEAD")
-        refs=$((refs + 1))
-        [ "${peeled:-$commit}" = "$is" ] || return 1
-        ;;
-    esac
-  done < <(git_in_dir for-each-ref --format='%(refname) %(objectname) %(*objectname)' -- "refs/$1" "refs/tags/$1" "refs/heads/$1" "refs/remotes/$1" "refs/remotes/$1/HEAD")
-  # What git takes the name for is one of these refs, or the name is not clear.
-  git_in_dir rev-parse --verify --quiet "$1" >/dev/null 2>&1 || return 0
-  [ "$refs" != 0 ] || return 1
-  got=$(git_in_dir rev-parse --verify --quiet "$1^{commit}" 2>/dev/null) || return 1
-  [ "$got" = "$is" ] || [ "$got" = "$(git_in_dir rev-parse --verify --quiet "refs/heads/$1^{commit}")" ]
+# from_origin REFSPEC: fetches that, and nothing else changes: no tag, no ref
+# that the clone is set up to fetch along (--refmap=), and not FETCH_HEAD,
+# which can be the base of a later step, where git can leave it (2.29).
+from_origin() {
+  local keep=()
+  ! keeps_fetch_head || keep=(--no-write-fetch-head)
+  git_in_dir fetch --quiet --no-tags --no-recurse-submodules --refmap= ${keep[@]+"${keep[@]}"} origin "$1"
 }
+keeps_fetch_head() { [[ $(git_in_dir fetch -h 2>&1 || true) == *write-fetch-head* ]]; }
 
-# own_or_none BRANCH: whether the clone has no local branch of that name, or
-# one on the commit of origin's, or the branch that is checked out and that
-# origin's contains: the branch of the job, which is only older. Any other
-# local branch on another commit was put there by somebody, as an earlier step
-# does to name a commit that it trusts, and nothing that is pushed to origin
-# under its name stands for it, also not a commit that follows it.
-own_or_none() {
-  local mine theirs
-  mine=$(git_in_dir rev-parse --verify --quiet "refs/heads/$1^{commit}") || return 0
-  theirs=$(git_in_dir rev-parse --verify --quiet "refs/remotes/origin/$1^{commit}") || return 1
-  [ "$mine" != "$theirs" ] || return 0
-  [ "$(git_in_dir symbolic-ref -q HEAD 2>/dev/null)" = "refs/heads/$1" ] && git_in_dir merge-base --is-ancestor "$mine" "$theirs" 2>/dev/null
+# fetch_branch BRANCH: fetches the branch of origin into its ref of the clone.
+# A fetch into a symbolic ref would write the ref that it points to, as
+# origin/HEAD points to origin/main, so such a ref is not fetched, and no
+# branch that is called HEAD.
+fetch_branch() {
+  if [ "$1" = HEAD ] || git_in_dir symbolic-ref -q "refs/remotes/origin/$1" >/dev/null 2>&1; then
+    echo "the ref is symbolic, as origin/HEAD is, and is not fetched: name the branch that it stands for" >&2
+    return 1
+  fi
+  from_origin "+refs/heads/$1:refs/remotes/origin/$1"
 }
 
 # A landing looks whether the base branch has the commit that was applied, and
@@ -335,7 +232,7 @@ own_or_none() {
 fetch_head() {
   [ -n "$PR_NUMBER" ] || return 0
   [ "$(git_in_dir rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
-  git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head" >/dev/null 2>&1 || true
+  from_origin "refs/pull/$PR_NUMBER/head" >/dev/null 2>&1 || true
 }
 
 # A job that is run again checks out the commit of its first run. If the
@@ -351,7 +248,7 @@ newer_base() {
   branch=${branch#refs/heads/}
   git check-ref-format "refs/heads/$branch" || return 0
   [ "$(git_in_dir rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
-  git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 || return 0
+  fetch_branch "$branch" >/dev/null 2>&1 || return 0
   git_in_dir merge-base --is-ancestor HEAD "refs/remotes/origin/$branch" 2>/dev/null ||
     fail "the job is run again, and the branch that was pushed no longer has the commit that is checked out: its history was rewritten since. A landing would record a commit that the base branch lacks. Land by hand, with base set to the base branch"
   echo "tfbraid: the job is run again: the landing records the base branch as it is now"

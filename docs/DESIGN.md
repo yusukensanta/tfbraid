@@ -3593,44 +3593,26 @@ error that says where it was looked for: the places of git, the branch of
 are in the log and not in a report (13.10). The error for the settings of that
 commit and the one of `land -base` say the same.
 
-The script of the action goes by the same rule for its input `base`, before
-tfbraid starts (`action/run.sh`), with the differences that follow from where
-it runs:
+The script of the action has no copy of this rule (`action/run.sh`): tfbraid
+is the only one that says what a name stands for. The script knows one thing
+about its input `base`. `origin/NAME`, `remotes/origin/NAME`, and
+`refs/remotes/origin/NAME`, with the name of a branch and nothing behind it,
+are the branch of `origin`. Only these are fetched, for plan, apply, and land,
+and they are passed on as `refs/remotes/origin/NAME`, the whole name of the
+ref, which no other ref has. The fetch changes nothing else: no tag, no ref
+that the clone is set up to fetch along, and not `FETCH_HEAD`, where git can
+leave it (2.29); a symbolic ref, as `origin/HEAD`, is not fetched, because
+that would write the ref that it points to. The fetch of the head of the pull
+request, which a landing makes, is the same.
 
-- It fetches. For a bare name it first asks `origin` whether it has the
-  branch, fetches only then, and leaves `FETCH_HEAD` as it is, so a name that
-  is a tag causes no fetch that fails. With a git from before 2.29, which
-  cannot leave `FETCH_HEAD`, it does not fetch a bare name and says so. The
-  ref of the branch by its whole name, `refs/remotes/origin/main`, is fetched
-  as `origin/main` is. A symbolic ref, as `origin/HEAD`, is never fetched: the
-  fetch would write the ref that it points to.
-- A landing must not record a commit that may be old, so for `command: land`
-  every doubt of that kind ends the step with an error: `origin` does not
-  answer, or has the branch and the fetch fails; the base is a symbolic ref;
-  the clone has a branch of `origin` and no remote of that name any more; or
-  the name is one that is never bare by (a) or (c), as `PROD` or `cafe`, and
-  `origin` has a branch of that name or does not answer. A whole ID is passed
-  on. A plan and an apply warn where they cannot ask or fetch, and go on with
-  what the clone has.
-- It asks `origin` for a tag of the name, too: a checkout need not have the
-  tags. A tag there on another commit than the branch ends the step with an
-  error, as a tag of the clone does.
-- A local branch of that name is not taken as it is, since the script passes
-  the ref of `origin` on by its whole name. Where both exist on different
-  commits, origin's stands for the local one only if the local one is the
-  branch that is checked out and origin's contains it: that is the branch of
-  the job, which is merely older. Any other local branch was put on its
-  commit, as an earlier step does to name a commit that it trusts, and
-  whoever pushes a branch of that name to `origin` must not replace it, also
-  not with a commit that follows it: the step ends with an error.
-- `@` is never bare: git takes it for `HEAD`.
-- Which characters a name is made of is asked in the locale C, whatever the
-  job has set. What the script starts keeps the locale of the job.
+A landing records the commit that it is given, so `command: land` takes a base
+only in one of those forms, or as the whole ID of a commit. Any other value,
+as `main`, `origin/main~0`, `FETCH_HEAD`, or a tag, ends the step with an
+error, and so does a fetch that fails. For every other command any other
+value is passed on as it is, with nothing fetched, and tfbraid decides by the
+rule above on what the clone has; plan and apply say in the log that nothing
+was fetched.
 
-A name that is not bare by (a) and (b), a commit, and a name that `origin` has
-no branch for are passed on as they are, with nothing fetched, and tfbraid
-decides as above. A tag or another ref of the name on another commit, and a
-name that git takes for something that is no ref, end the step with an error.
 `command: approval` and `command: merge`
 compare the name of a branch with what GitHub says, and take `origin/main` as
 `main`: the prefix is taken off once. A branch that is itself called
