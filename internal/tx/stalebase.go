@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
@@ -241,6 +242,11 @@ func baseApart(base baseBranch, lacking []registry.Landing) report.Finding {
 // trackedBranch returns the remote and the branch that the name ref stands
 // for, if it is a remote-tracking branch such as origin/main; else "".
 func trackedBranch(ctx context.Context, repo, ref string) (remote, branch string) {
+	// As the commit was taken from it: a bare name can be a branch of a remote.
+	ref, err := config.Revision(ctx, repo, ref)
+	if err != nil {
+		return "", ""
+	}
 	full, err := git(ctx, repo, "rev-parse", "--symbolic-full-name", "--verify", "--quiet", ref)
 	name, ok := strings.CutPrefix(full, "refs/remotes/")
 	if err != nil || !ok {

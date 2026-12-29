@@ -49,6 +49,12 @@ jq() { HOME=/dev/null command jq "$@"; }
 
 base=${INPUT_BASE:-}
 [ -n "$base" ] || fail "set base to the name of the branch that pull requests are applied for, such as main"
+# The branch by its bare name, such as main, or as plan, apply, and land name
+# it, origin/main: the same branch, so that one value serves every command. It
+# is one meaning and not two: with origin/ before it, a name is never the
+# branch that is itself called origin/main, which is origin/origin/main.
+base=${base#origin/}
+[ -n "$base" ] || fail "set base to the name of the branch that pull requests are applied for, such as main"
 case ${INPUT_SELF_APPROVAL:-false} in
   true | false) self=${INPUT_SELF_APPROVAL:-false} ;;
   *) fail "self-approval must be \"true\" or \"false\"" ;;
@@ -92,7 +98,8 @@ fi
 # 3. and 4. The pull request, asked late, since its head can move: it is open,
 # of this repository, for the branch that the workflow names, and its last
 # commit is the approved one. Another base branch would bring a .tfbraid/ of
-# its own. The branch is compared whole: "origin/main" is another name.
+# its own. The branch is compared whole, by its bare name: a branch that is
+# itself called "origin/main" is another one than main.
 ask "repos/$GITHUB_REPOSITORY/pulls/$number" || fail "GitHub did not say what the pull request is now (permission pull-requests: read?)"
 now=$(jq -rs --arg number "$number" --arg head "$head" --arg base "$base" --arg repo "$GITHUB_REPOSITORY_ID" --arg self "$self" "$common"'
   if length != 1 or (.[0] | type) != "object" then "unreadable" else
@@ -113,7 +120,7 @@ case $now in
   "ok "*) read -r _ author branch <<<"$now" ;;
   closed) fail "the pull request is not open any more: there is nothing to apply before a merge" ;;
   fork) fail "the pull request is from another repository, or GitHub does not say from which: a fork is not applied" ;;
-  base) fail "the pull request is not for the branch that base names. Give base the bare name of the branch, such as main" ;;
+  base) fail "the pull request is not for the branch that base names. Give base the name of the branch, such as main, or origin/main, which is the same branch" ;;
   moved) fail "the approved commit $head is not the last one of the pull request any more: approve the plan of the last commit" ;;
   job) fail "the pull request $nobody. Otherwise close it, and let a person open one of the same branch" ;;
   who) fail "GitHub does not say who opened the pull request, so nobody can tell whether the approver is someone else" ;;

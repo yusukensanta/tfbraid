@@ -3540,6 +3540,44 @@ says: `origin/x` where the clone has the remote `origin`, no such branch of it,
 and a tag of that name. The error says how to name the ref in full. The action
 passes a branch of `origin` on as `refs/remotes/origin/...`, which it fetched.
 
+A branch has two names, `origin/main` and the bare `main`, and every command
+takes both (13.11). The bare name is what git takes it for where a ref has it
+in one of the places that git looks in, as a local branch `main` does: that is
+as before, and nothing is added to it. Only where git can take the name for
+nothing is it the branch of that name of a remote, as in the checkout of a job,
+which has no local branch. That is the one thing that the rule adds, and it
+must not let a change choose the base, so it is narrow:
+- The name is bare. One that begins with `refs/`, `heads/`, `tags/`,
+  `remotes/`, or the name of a remote says where it is, and is looked for
+  nowhere else: `origin/main` is never the branch `origin/main` of `origin`.
+- Branches of that name on two remotes have to be on one commit; else the name
+  is refused.
+- Git can take the name for nothing else. Beside refs, git takes a name for the
+  first digits of the ID of an object, and an object comes into the clone with
+  any commit that is fetched: whoever pushes a branch could make one whose ID
+  begins as the base branch is called. So a bare name of four or more
+  hexadecimal digits that begins the ID of any object is refused where a
+  remote has a branch of it, and so is every other name that git resolves
+  without a ref. None of them is taken for the branch, and none for the object.
+
+A name that is no commit is an error that says where it was looked for: the
+places of git, the branches of the remotes if the name is bare, and the IDs of
+objects. The names of those refs are in the log and not in a report (13.10).
+The error for the settings of that commit and the one of `land -base` say the
+same.
+
+The action does the same for its input `base`, before tfbraid starts
+(`action/run.sh`). A bare name of a branch of `origin` is fetched as
+`origin/main` is, and passed on as `refs/remotes/origin/main`. There the local
+branch of that name does not count: in a job it is the same branch, as old as
+the checkout. A tag or another ref of that name on another commit ends the
+step with an error. A name that `origin` has no branch for, a commit, and what
+can be the digits of an ID are passed on as they are, and tfbraid decides as
+above. `command: approval` and `command: merge` compare the name of a branch
+with what GitHub says, and take `origin/main` as `main`: the prefix is taken
+off once. A branch that is itself called `origin/main` is `origin/origin/main`
+in all of them, so each value has one meaning.
+
 **The backend of a change and of the work tree.** The shared state is read and
 written through the backend that was initialized in the work tree, and the
 coordinator is that of the base branch (13.11). In a job the work tree is often
@@ -6765,6 +6803,12 @@ The one thing that it may write to the coordinator is the digest key; it makes
 a SQLite log to hold it if there is none, and never migrates one (13.6,
 "Commands that only read").
 `-json` prints the report, and `-markdown file` writes the pull request comment.
+`-base`, in every command that has it, takes the base branch as the clone has
+it, `origin/main`, or by its bare name, `main`, which is the branch of the
+remote where the clone has nothing else of that name; a name that is not clear
+is refused, and one that is no commit is an error that says where it was looked
+for (13.7, "Which commit a name stands for"). The input `base` of the action
+takes both forms in every command.
 Inputs that git does not track, such as an ignored `terraform.tfvars`, are named
 with `-input path`, which may be repeated; the path is a file or directory of
 the root module (13.7). Values can also come through the environment. `inputs`

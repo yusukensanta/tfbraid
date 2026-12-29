@@ -152,29 +152,67 @@ add_approval() {
 # a branch is taken for an option. If the fetch fails, as without the
 # credentials of the checkout, the job goes on: the check of tfbraid is what
 # protects, and the fetch only saves a run that would be refused.
-fetch_base() {
-  local branch fetched
+#
+# A branch of origin is named as the clone has it, origin/main, or by its bare
+# name, main, as approval and merge take it. Both are the same branch, and
+# tfbraid is given its ref by the whole name, which no other ref has.
+#
+# base_for BASE [fetch|must]: sets base_arg to what tfbraid is given for BASE.
+# With "fetch" the branch is fetched first, and with "must" the job fails
+# where that cannot be done. Without, the branch is as the clone has it.
+base_for() {
+  local branch bare="" fetched
+  base_arg=$1
   case $1 in
-    origin/?*)
-      branch=${1#origin/}
-      if git check-ref-format "refs/heads/$branch" &&
-        ! fetched=$(git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
-        printf '%s\n' "$fetched" | sed 's/^/  git: /'
-        # A landing records the commit that it is given. One from before the
-        # merge would be recorded as the commit that has the change.
-        [ "${2:-}" != must ] || fail "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
-        echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
-      fi
-      ;;
+    origin/?*) branch=${1#origin/} ;;
+    *) branch=$(bare_branch "$1") bare=yes ;;
   esac
+  [ -n "$branch" ] && git check-ref-format "refs/heads/$branch" || return 0
+  if [ -n "${2:-}" ] &&
+    ! fetched=$(git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
+    # A bare name that the clone has no branch of origin for is something
+    # else, as a tag, or nothing. tfbraid says which, and what it looked for.
+    if [ -n "$bare" ] && ! has_branch_of_origin "$branch"; then return 0; fi
+    printf '%s\n' "$fetched" | sed 's/^/  git: /'
+    # A landing records the commit that it is given. One from before the
+    # merge would be recorded as the commit that has the change.
+    [ "$2" != must ] || fail "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
+    echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
+  fi
+  if [ -n "$bare" ]; then
+    has_branch_of_origin "$branch" || return 0
+    only_the_branch "$branch" ||
+      fail "base is the bare name of a branch of origin, and this clone has a tag or another ref of that name on another commit: which one is the base is not clear. Name the branch with origin/ before it, or the other one in full, such as refs/tags/NAME"
+  fi
+  base_arg=refs/remotes/origin/$branch
 }
 
-# The ref that fetch_base fetches, by its whole name, which no other ref has.
-in_full() {
+# bare_branch BASE: BASE, if it can be the bare name of a branch, or nothing.
+# What says where it is, HEAD, and what can be the first digits of the ID of a
+# commit are not: tfbraid takes those as they are.
+bare_branch() {
   case $1 in
-    origin/?*) if git check-ref-format "refs/heads/${1#origin/}"; then printf 'refs/remotes/%s\n' "$1"; else printf '%s\n' "$1"; fi ;;
-    *) printf '%s\n' "$1" ;;
+    HEAD | @ | -* | refs/* | heads/* | tags/* | remotes/* | origin/*) return 0 ;;
   esac
+  if [[ $1 =~ ^[0-9a-f]{4,64}$ ]]; then return 0; fi
+  # No name of a branch has what follows a name, as in main~1 or main@{1}.
+  if git check-ref-format "refs/heads/$1" 2>/dev/null; then printf '%s\n' "$1"; fi
+}
+
+has_branch_of_origin() { git_in_dir show-ref --verify --quiet "refs/remotes/origin/$1"; }
+
+# only_the_branch BRANCH: whether nothing else that git would take the bare
+# name for is on another commit than the branch of origin. The local branch
+# of that name does not count: it is the same branch, as old as the checkout.
+only_the_branch() {
+  local is ref commit peeled
+  is=$(git_in_dir rev-parse --verify --quiet "refs/remotes/origin/$1^{commit}") || return 1
+  while read -r ref commit peeled; do
+    case $ref in
+      "refs/$1" | "refs/tags/$1" | "refs/remotes/$1" | "refs/remotes/$1/HEAD") [ "${peeled:-$commit}" = "$is" ] || return 1 ;;
+    esac
+  done < <(git_in_dir for-each-ref --format='%(refname) %(objectname) %(*objectname)' -- "refs/$1" "refs/tags/$1" "refs/remotes/$1" "refs/remotes/$1/HEAD")
+  return 0
 }
 
 # A landing looks whether the base branch has the commit that was applied, and
@@ -217,7 +255,7 @@ case $cmd in
     if [ "$(git_in_dir rev-parse --is-shallow-repository)" = true ]; then
       fail "the checkout is shallow, so the base branch is missing: set fetch-depth: 0 on actions/checkout"
     fi
-    fetch_base "$base"
+    base_for "$base" fetch
     if [ "$cmd" = apply ] && [ -n "$INPUT_DIGEST" ] && [ "$INPUT_AUTO_APPROVE" != true ]; then
       # A digest is the approval of one commit, and whoever approved says
       # which: the plan shows it beside the digest. Nothing stands in for it
@@ -231,7 +269,7 @@ case $cmd in
     else
       head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
     fi
-    args+=(-dir "$dir" -base "$(in_full "$base")" -head "$head")
+    args+=(-dir "$dir" -base "$base_arg" -head "$head")
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -z "$pr" ] || args+=(-pr "$pr")
     add_inputs
@@ -276,8 +314,8 @@ case $cmd in
     # change is what is checked out, unless base names it: for a job whose
     # checkout is not the base branch.
     if [ -n "$INPUT_BASE" ]; then
-      fetch_base "$INPUT_BASE" must
-      args+=(-base "$(in_full "$INPUT_BASE")")
+      base_for "$INPUT_BASE" must
+      args+=(-base "$base_arg")
     fi
     if [ -z "$INPUT_BASE" ]; then newer_base; fi
     fetch_head
@@ -290,7 +328,10 @@ case $cmd in
     # The commit that is compared is HEAD, unless base names another: run it
     # in a checkout of the base branch.
     args+=(-dir "$dir")
-    [ -z "$INPUT_BASE" ] || args+=(-base "$(in_full "$INPUT_BASE")")
+    if [ -n "$INPUT_BASE" ]; then
+      base_for "$INPUT_BASE"
+      args+=(-base "$base_arg")
+    fi
     [ -z "$engine" ] || args+=(-engine "$engine")
     add_inputs
     if [ "${INPUT_APPLY_BASE:-false}" = true ]; then

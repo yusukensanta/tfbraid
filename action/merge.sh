@@ -32,6 +32,12 @@ head=${INPUT_HEAD:-}
   fail "set head to the commit that was applied, with all 40 or 64 digits of its ID, from the job that posted the plan"
 base=${INPUT_BASE:-}
 [ -n "$base" ] || fail "set base to the name of the branch that pull requests are applied for, such as main"
+# The branch by its bare name, such as main, or as plan, apply, and land name
+# it, origin/main: the same branch, so that one value serves every command. It
+# is one meaning and not two: with origin/ before it, a name is never the
+# branch that is itself called origin/main, which is origin/origin/main.
+base=${base#origin/}
+[ -n "$base" ] || fail "set base to the name of the branch that pull requests are applied for, such as main"
 [[ ${INPUT_PR:-} =~ ^"${GITHUB_REPOSITORY:?}"#([1-9][0-9]{0,17})$ ]] || fail "set pr to a pull request of this repository, as owner/repo#number"
 number=${BASH_REMATCH[1]}
 method=${INPUT_MERGE_METHOD:-}

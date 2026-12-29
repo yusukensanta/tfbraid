@@ -94,6 +94,18 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    a base from before another change landed, tfbraid plans nothing and answers
    `STALE_BASE`. See [a base branch that is behind](#a-base-branch-that-is-behind).
 
+   Every command that has `-base` takes the base branch in two forms.
+   `origin/main` is the branch as the last fetch left it. `main`, the bare
+   name, is what git takes it for: a local branch `main` if your clone has
+   one, which is only as new as you made it. Where the clone has nothing of
+   that name, as in the checkout of a CI job, `main` is the branch `main` of
+   the remote. tfbraid refuses a name that is not clear, and plans nothing:
+   one that a tag and a branch have on different commits, a bare name that two
+   remotes have on different commits, and a bare name of a branch of a remote
+   that git can also take for something else, such as the first digits of the
+   ID of an object. A name that is no commit is an error, and the log says
+   where tfbraid looked for it.
+
 2. **Apply** what was reviewed, with the commit and the digest of the plan.
    The report of the plan has both, as `head_sha` and
    `transaction.plan_digest`, and as `apply_command`; the comment shows them
@@ -1032,7 +1044,7 @@ provider.
   `MERGED_NOT_APPLIED`.
 - **Fetch the base branch before every plan and apply.** tfbraid plans on the
   commit that `-base` stands for in your clone and does not fetch. The GitHub
-  Action does it for a base such as `origin/main`.
+  Action does it for a base such as `origin/main` or `main`.
 - **Commit what the plan needs.** tfbraid plans commits, not the work tree:
   an uncommitted change of a tracked file is left out, with a warning.
 - **Name what git ignores.** A file or directory that the plan needs and git
@@ -1354,7 +1366,8 @@ tfbraid apply -base origin/main ...
 ```
 
 In the JSON report the action has the command when `-base` named a branch of a
-remote. With a base that you named as a commit or as a local branch, name a
+remote, as `origin/main` or by a bare name that only the remote has. With a
+base that you named as a commit or as a local branch, name a
 newer one, or move the branch. If the base branch is up to date and the
 finding stays, the record does not fit the base branch: go on as in the
 second form.
@@ -3516,6 +3529,7 @@ action builds from source at the pinned commit.
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
+| `base` | plan, apply, land, reconcile | a commit, or the base branch as `origin/main` or by its bare name, `main`. Both forms are the branch of origin, which plan, apply, and land fetch first; the local branch of that name does not count. A bare name that a tag or another ref of the clone has on another commit is an error. A name that origin has no branch for, such as a tag, a commit ID, or `main~1`, is passed on as it is |
 | `head` | apply with `digest` | required: the commit that the approved plan was made of, with all 40 or 64 digits of its ID. No default, and no name: a branch, `HEAD`, and the head of the pull request can be another commit by now |
 | `base` | reconcile | the commit that is compared; default `HEAD` |
 | `base` | land | the commit to record as the one of the base branch that has the change (`-base`); default `HEAD`. Set it where the checkout of the job is not the base branch |
@@ -3549,12 +3563,12 @@ action builds from source at the pinned commit.
 | `environment`, `pr` | approval by a comment | refused: the comment is on the pull request, and no reviewers are asked |
 | `plan-workflow` | approval by a comment | required: the file name of the workflow that plans, such as `tfbraid-plan.yml`. Refused after a review |
 | `head`, `digest`, `actor` | approval by a comment | what an earlier job of the same run found: the outputs `commit` and `digest`, and `human:` with the output `approver`. All three or none; they have to be the same again |
-| `base` | approval | required: the branch that pull requests are applied for, by its bare name, such as `main` |
+| `base` | approval | required: the branch that pull requests are applied for, as `main` or `origin/main`, which are the same branch. A branch that is itself called `origin/main` is `origin/origin/main` |
 | `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment` |
 | `self-approval` | approval | `true` also takes the approval of who started the plan, opened the pull request, or pushed to its branch; default `false` |
 | `github-token` | approval after a review | required: a token with `actions: read`, `contents: read` for who pushed to the branch, and `pull-requests: read` |
 | `github-token` | approval by a comment | required: a token with `actions: read`, `contents: read` for the list of approvers and for who pushed to the branch, and `pull-requests: read` |
-| `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, by its bare name |
+| `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, as for approval |
 | `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval |
 | `github-token` | merge | required: a token with `contents: write` and `pull-requests: write`, the second for the comment on a refusal. The token of the job, or of a GitHub App that may bypass no rule; never that of an administrator |
 | `fail-on-blocked` | plan, apply, land, status, reconcile, export | default: `false` for plan, `true` otherwise |

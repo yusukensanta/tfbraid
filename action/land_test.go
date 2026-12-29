@@ -217,7 +217,10 @@ git -c protocol.file.allow=always submodule --quiet add "$PWD-sub" sub && git co
 		"reconcile, a branch":      {"reconcile", "origin/main", "", "refs/remotes/origin/main"},
 		"plan, a commit before it": {"plan", "origin/main~1", "", "origin/main~1"},
 		"plan, a whole name":       {"plan", "refs/remotes/origin/main", "", "refs/remotes/origin/main"},
-		"plan, another name":       {"plan", "main", "", "main"},
+		"plan, the bare name":      {"plan", "main", "", "refs/remotes/origin/main"},
+		"land, the bare name":      {"land", "release/1", "", "refs/remotes/origin/release/1"},
+		"reconcile, the bare name": {"reconcile", "main", "", "refs/remotes/origin/main"},
+		"plan, a tag":              {"plan", "origin/main~0", "", "origin/main~0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAction(t, tt.command)
@@ -234,6 +237,70 @@ git -c protocol.file.allow=always submodule --quiet add "$PWD-sub" sub && git co
 			if tt.want == "refs/remotes/origin/main" && tt.command != "reconcile" && tt.input != tt.want &&
 				sh(t, dir, "git rev-parse refs/remotes/origin/main") != sh(t, remote, "git rev-parse refs/heads/main") {
 				t.Errorf("the branch was not fetched\n%s", out)
+			}
+		})
+	}
+}
+
+// The bare name of a branch is the branch of origin, as origin/ before it
+// says: fetched, and passed on by the whole name of its ref. A name that is
+// something else is passed on as it is, and one that a tag has on another
+// commit is refused.
+func TestRunTakesTheBareNameOfABranch(t *testing.T) {
+	remote := t.TempDir()
+	sh(t, remote, `git init -q -b main . && git commit -q --allow-empty -m one && git tag v1 && git tag same && git tag other
+git commit -q --allow-empty -m two && git branch same HEAD~1 && git branch other && git branch abc1234 && git branch release/1`)
+	const refused = "which one is the base is not clear"
+	for name, tt := range map[string]struct {
+		command, base, before string
+		want                  string // what tfbraid is given, or what is said for a refusal
+		fetched               bool
+	}{
+		"plan":                         {"plan", "main", "", "refs/remotes/origin/main", true},
+		"apply":                        {"apply", "main", "", "refs/remotes/origin/main", true},
+		"land":                         {"land", "main", "", "refs/remotes/origin/main", true},
+		"reconcile, as the clone has":  {"reconcile", "main", "", "refs/remotes/origin/main", false},
+		"with a slash":                 {"plan", "release/1", "", "refs/remotes/origin/release/1", true},
+		"a local branch that is older": {"plan", "main", "git branch -f main HEAD", "refs/remotes/origin/main", true},
+		"a tag on the same commit":     {"plan", "same", "", "refs/remotes/origin/same", true},
+		"a tag on another commit":      {"plan", "other", "", refused, true},
+		"a tag on another, for land":   {"land", "other", "", refused, true},
+		"a tag and no branch":          {"plan", "v1", "", "v1", true},
+		"no branch of origin":          {"plan", "nowhere", "", "nowhere", true},
+		"what follows a name":          {"plan", "main~1", "", "main~1", true},
+		"digits of an ID":              {"plan", "abc1234", "", "abc1234", true},
+		"a whole name":                 {"plan", "refs/heads/main", "", "refs/heads/main", true},
+		"another place":                {"plan", "heads/main", "", "heads/main", true},
+		"HEAD":                         {"plan", "HEAD", "", "HEAD", true},
+		"no remote any more":           {"plan", "main", "git remote set-url origin /nowhere", "refs/remotes/origin/main", false},
+		"no remote, for land":          {"land", "main", "git remote set-url origin /nowhere", "a landing must not record a commit of it that may be old", false},
+		"no remote and no branch":      {"land", "v1", "git remote set-url origin /nowhere", "v1", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAction(t, tt.command)
+			dir := t.TempDir()
+			// As a job has it: one commit behind, and on no branch.
+			sh(t, dir, "git clone -q file://"+remote+" . && git checkout -q --detach HEAD~1 && git branch -D -q main && git update-ref refs/remotes/origin/main HEAD")
+			if tt.before != "" {
+				sh(t, dir, tt.before)
+			}
+			a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"], a.env["GITHUB_BASE_REF"] = dir, tt.base, ""
+			out, code := a.run()
+			args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "
+			if strings.Contains(tt.want, " ") {
+				if code != 1 || !strings.Contains(out, tt.want) || args != " " {
+					t.Fatalf("exit %d, arguments %q\n%s", code, args, out)
+				}
+				return
+			}
+			if code != 0 || !strings.Contains(args, " -base "+tt.want+" ") {
+				t.Fatalf("exit %d, arguments %q\n%s", code, args, out)
+			}
+			if warned := strings.Contains(out, "could not fetch"); warned != (name == "no remote any more") || strings.Contains(out, "git: ") != warned {
+				t.Errorf("warned of a fetch: %t\n%s", warned, out)
+			}
+			if got := sh(t, dir, "git rev-parse refs/remotes/origin/main") == sh(t, remote, "git rev-parse refs/heads/main"); tt.base == "main" && got != tt.fetched {
+				t.Errorf("the branch was fetched: %t, want %t\n%s", got, tt.fetched, out)
 			}
 		})
 	}

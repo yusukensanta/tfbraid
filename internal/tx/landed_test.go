@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -237,7 +238,8 @@ func TestTrackedBranch(t *testing.T) {
 		"origin/main":                {"origin", "main"},
 		"refs/remotes/origin/main":   {"origin", "main"},
 		"team/infra/pr":              {"team/infra", "pr"},
-		"main":                       {}, // a local branch: nothing to fetch says how it moves
+		"main":                       {},               // a local branch: nothing to fetch says how it moves
+		"pr":                         {"origin", "pr"}, // only remotes have it, on one commit: it is their branch
 		"local":                      {},
 		"v1":                         {},
 		"HEAD":                       {},
@@ -1015,5 +1017,37 @@ func TestLandRecordsWhoRanIt(t *testing.T) {
 	}
 	if tx, _ := loaded(t, c).Find("CLOSED"); tx.Status != registry.Committed {
 		t.Errorf("landed without a record of who: %s", tx.Status)
+	}
+}
+
+// The base of a landing can be named as the clone has it or by the bare name
+// of the branch, and a name that is no commit says where it was looked for.
+func TestLandTakesBothNamesOfTheBase(t *testing.T) {
+	r := newRemoteAndClone(t)
+	c := logOf(t)
+	pr := r.sha(r.clone, "origin/pr")
+	gitScript(t, r.clone, "git remote add fork "+r.remote)
+	land := func(id, base string) (registry.Tx, error) {
+		t.Helper()
+		applied(t, c, registry.Tx{ID: id, BaseSHA: pr, HeadSHA: pr})
+		_, err := Land(ctx, LandOptions{Dir: r.clone, TxID: id, Base: base, Coordinator: c, SkipOutputs: true, Log: io.Discard})
+		tx, _ := loaded(t, c).Find(id)
+		return tx, err
+	}
+	// The clone has no local branch pr: it is the branch of origin.
+	for id, base := range map[string]string{"BARE": "pr", "REMOTE": "origin/pr", "FULL": "refs/remotes/origin/pr"} {
+		if tx, err := land(id, base); err != nil || tx.Status != registry.Landed || tx.LandedSHA != pr {
+			t.Errorf("-base %s: %+v, %v", base, tx, err)
+		}
+	}
+	tx, err := land("NONE", "nowhere")
+	if err == nil || tx.Status != registry.Committed || !strings.Contains(err.Error(), `-base "nowhere" names no commit`) ||
+		!strings.Contains(err.Error(), "as a branch of a remote (refs/remotes/fork/nowhere, refs/remotes/origin/nowhere), and as the ID of an object") {
+		t.Errorf("%+v, %v", tx, err)
+	}
+	// Two remotes that differ about the name: refused, and nothing is recorded.
+	gitScript(t, r.clone, "git update-ref refs/remotes/fork/pr HEAD")
+	if tx, err := land("TWO", "pr"); !errors.Is(err, config.ErrAmbiguous) || tx.Status != registry.Committed {
+		t.Errorf("%+v, %v", tx, err)
 	}
 }

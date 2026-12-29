@@ -17,6 +17,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
@@ -197,8 +198,8 @@ func (opt LandOptions) landedCommit(ctx context.Context, tx registry.Tx) (string
 			return "", err
 		}
 		if err != nil || !fullSHA(commit) {
-			return "", fmt.Errorf("-base %q names no commit in the repository of %s: the landing records the commit of the base branch "+
-				"that has the change, such as origin/main after a fetch", opt.Base, cmpOr(opt.Dir, "this directory"))
+			return "", errtext.Errorf("-base %q names no commit in the repository of %s: the landing records the commit of the base branch "+
+				"that has the change, such as origin/main after a fetch. %s", opt.Base, cmpOr(opt.Dir, "this directory"), config.LookedFor(ctx, opt.Dir, opt.Base))
 		}
 		return commit, nil
 	}
@@ -356,7 +357,12 @@ func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
 		return err
 	}
 	tree := workTree{repo: at.Repo, rootDir: at.Dir, tofu: shared.Kind == engine.OpenTofu, logf: opt.plan().logf}
-	if err := tree.hasCommit(ctx, cmpOr(opt.Base, "HEAD"), opt.Dir, tx.Inputs); err != nil {
+	// By its ID: the name is what landedCommit took it for.
+	with, err := config.ResolveCommit(ctx, opt.Dir, cmpOr(opt.Base, "HEAD"))
+	if err != nil {
+		return err
+	}
+	if err := tree.hasCommit(ctx, with, opt.Dir, tx.Inputs); err != nil {
 		return err
 	}
 	current, err := pullState(ctx, shared)

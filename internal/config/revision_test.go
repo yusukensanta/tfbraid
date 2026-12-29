@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 )
 
 // A name of a commit is what git takes it for, or refused if it is not clear.
@@ -100,5 +102,106 @@ i=0; while [ $i -lt 2000 ]; do printf 'blob\nmark :%d\ndata <<E\n%d\nE\n\n' $((i
 		if id != "" || err == nil || !strings.Contains(err.Error(), "git cannot take \""+rev+"\" for one commit of this clone: it is not there, it is no commit, or a short ID fits more than one object") {
 			t.Errorf("%s: %q, %v", what, id, err)
 		}
+	}
+}
+
+// A branch is named as the clone has it, origin/main, or by its bare name.
+// The bare name is the branch of a remote only where git can take it for
+// nothing else, and where the remotes do not differ about it.
+func TestBareNameOfABranch(t *testing.T) {
+	repo := t.TempDir()
+	// As the checkout of a job is: HEAD on no branch, the branches under the remote.
+	script(t, repo, `
+git init -q -b work . && git commit -q --allow-empty -m one && git commit -q --allow-empty -m two && git commit -q --allow-empty -m three
+git checkout -q --detach && git branch -D -q work
+git remote add origin /nowhere && git remote add team/infra /nowhere
+git update-ref refs/remotes/origin/main HEAD~1 && git update-ref refs/remotes/origin/release/1 HEAD~2
+git update-ref refs/remotes/team/infra/main HEAD~1 && git update-ref refs/remotes/team/infra/theirs HEAD
+git update-ref refs/remotes/origin/split HEAD && git update-ref refs/remotes/team/infra/split HEAD~1
+git update-ref refs/remotes/origin/origin/main HEAD && git update-ref refs/remotes/origin/heads/x HEAD && git update-ref refs/remotes/origin/team/infra HEAD
+git update-ref refs/remotes/origin/FETCH_HEAD HEAD~2 && git update-ref FETCH_HEAD HEAD`)
+	id := func(rev string) string {
+		out, err := exec.Command("git", "-C", repo, "rev-parse", "--verify", rev+"^{commit}").Output()
+		if err != nil {
+			t.Fatalf("%s: %v", rev, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	one, two, three := id("HEAD~2"), id("HEAD~1"), id("HEAD")
+	check := func(when string, want map[string]string) {
+		t.Helper()
+		for rev, commit := range want {
+			got, err := ResolveCommit(context.Background(), repo, rev)
+			switch commit {
+			case "ambiguous":
+				if !errors.Is(err, ErrAmbiguous) || got != "" {
+					t.Errorf("%s: %s is %q, %v", when, rev, got, err)
+				}
+			case "none":
+				if err == nil || errors.Is(err, ErrAmbiguous) || got != "" {
+					t.Errorf("%s: %s is %q, %v", when, rev, got, err)
+				}
+			default:
+				if err != nil || got != commit {
+					t.Errorf("%s: %s is %q, %v; want %s", when, rev, got, err, commit)
+				}
+			}
+		}
+	}
+	check("in a clone without local branches", map[string]string{
+		"main": two, "origin/main": two, "refs/remotes/origin/main": two, "main~1": one, "main^": one, "release/1": one, "theirs": three,
+		// The remotes differ about it.
+		"split": "ambiguous", "origin/split": three, "team/infra/split": two,
+		// Not bare: each says where it is, and is looked for nowhere else.
+		"origin/origin/main": three, "origin/none": "none", "heads/x": "none", "remotes/x": "none", "refs/main": "none", "team/infra/none": "none", "team/infra": "none",
+		"none": "none",
+		// git takes the name for something that is no ref.
+		"FETCH_HEAD": "ambiguous",
+	})
+
+	// A ref where git looks for the name is what the name stands for, as
+	// before: the local branch, however old it is.
+	script(t, repo, "git branch main HEAD~2 && git tag release/1 HEAD")
+	check("with a local branch and a tag", map[string]string{"main": one, "origin/main": two, "release/1": three, "origin/release/1": one})
+
+	// The first digits of the ID of an object: whoever brings a commit into
+	// the clone chooses those. A branch of that name is not taken for them,
+	// and they are not taken for the branch.
+	short := three[:7]
+	script(t, repo, "git update-ref refs/remotes/origin/"+short+" HEAD~2 && git update-ref refs/remotes/origin/"+three[:4]+" HEAD~2")
+	check("with the name of an ID", map[string]string{short: "ambiguous", three[:4]: "ambiguous", "origin/" + short: one, three: three})
+}
+
+// The error for a name that is no commit says where it was looked for, and
+// the settings and a landing pass that on. A report has the places in words
+// and not by name.
+func TestErrorSaysWhatWasLookedFor(t *testing.T) {
+	repo := t.TempDir()
+	script(t, repo, `git init -q -b work . && git commit -q --allow-empty -m one && git remote add origin /nowhere && git remote add fork /nowhere`)
+	for rev, want := range map[string]string{
+		"main": `It was looked for where git looks for a ref of that name (main, refs/main, refs/tags/main, refs/heads/main, refs/remotes/main, refs/remotes/main/HEAD), ` +
+			`as a branch of a remote (refs/remotes/fork/main, refs/remotes/origin/main), and as the ID of an object.`,
+		"origin/main~2": `It was looked for where git looks for a ref of that name (origin/main, refs/origin/main, refs/tags/origin/main, refs/heads/origin/main, ` +
+			`refs/remotes/origin/main, refs/remotes/origin/main/HEAD), and as the ID of an object.`,
+		"refs/heads/gone":       `(refs/heads/gone, refs/refs/heads/gone, refs/tags/refs/heads/gone, refs/heads/refs/heads/gone, refs/remotes/refs/heads/gone, refs/remotes/refs/heads/gone/HEAD), and as the ID of an object.`,
+		strings.Repeat("1", 40): "It was looked for as it is, and under no other name.",
+	} {
+		_, err := ResolveCommit(context.Background(), repo, rev)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v\nwant %s", rev, err, want)
+		}
+		if brief := errtext.Public(err); strings.Contains(brief, "refs/tags/") || strings.Contains(brief, "refs/remotes/fork") || !strings.Contains(brief, "It was looked for") {
+			t.Errorf("%s: the report has %q", rev, brief)
+		}
+		want = strings.TrimSuffix(want, ".")
+		if _, _, err := Load(context.Background(), repo, rev); err == nil || !strings.Contains(err.Error(), "which is not in the repository. It was looked for ") || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("settings of %s: %v", rev, err)
+		}
+	}
+	// A clone without a remote has no branch of one.
+	alone := t.TempDir()
+	script(t, alone, `git init -q -b work . && git commit -q --allow-empty -m one`)
+	if _, err := ResolveCommit(context.Background(), alone, "main"); err == nil || !strings.Contains(err.Error(), "as no branch of a remote, since the clone has no remote, and as the ID of an object.") {
+		t.Error(err)
 	}
 }
