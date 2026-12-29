@@ -256,6 +256,13 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name 
 	described := "v1-1-g" + sh(t, remote, "git rev-parse --short=7 HEAD")
 	const refused = "which one is the base is not clear"
 	const cannot = "a landing must not record a commit of it that may be old"
+	const unasked = "could not ask origin whether base is a branch of it"
+	const digits = "base can be the first digits of the ID of a commit"
+	const notBehind = "the local one is not behind origin's"
+	// On a commit that origin does not have, as a step before puts a branch
+	// to name a commit that it trusts.
+	const aside = "git commit -q --allow-empty -m aside && git branch -f main HEAD && git checkout -q --detach HEAD~1"
+	const offline = "git remote set-url origin /nowhere"
 	for name, tt := range map[string]struct {
 		command, base, before string
 		want                  string // what tfbraid is given, or what is said for a refusal
@@ -289,17 +296,35 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name 
 		"MERGE_HEAD, as it is": {"reconcile", "MERGE_HEAD", "git fetch -q origin MERGE_HEAD:refs/remotes/origin/MERGE_HEAD", "MERGE_HEAD", true},
 		"capitals and a digit": {"plan", "V2", "", "V2", true},
 		// The name of a remote before it says where the branch is.
-		"another remote":            {"plan", "upstream/main", "git remote add upstream /nowhere", "upstream/main", true},
-		"another remote, to land":   {"land", "upstream/main", "git remote add upstream /nowhere", "upstream/main", true},
-		"no such remote":            {"plan", "upstream/main", "", "refs/remotes/origin/upstream/main", true},
-		"the name of the remote":    {"plan", "origin", "", "origin", true},
-		"what git takes for no ref": {"plan", described, "", refused, true},
-		"no remote any more":        {"plan", "main", "git remote set-url origin /nowhere", "refs/remotes/origin/main", false},
-		"no remote, for land":       {"land", "main", "git remote set-url origin /nowhere", cannot, false},
-		"no remote and no branch":   {"land", "v1", "git remote set-url origin /nowhere", "v1", false},
-		"a git from before 2.29":    {"plan", "main", "old git", "refs/remotes/origin/main", false},
-		"such a git, for land":      {"land", "main", "old git", cannot, false},
-		"such a git and a tag":      {"land", "v1", "old git", "v1", false},
+		"another remote":                          {"plan", "upstream/main", "git remote add upstream /nowhere", "upstream/main", true},
+		"another remote, to land":                 {"land", "upstream/main", "git remote add upstream /nowhere", "upstream/main", true},
+		"no such remote":                          {"plan", "upstream/main", "", "refs/remotes/origin/upstream/main", true},
+		"the name of the remote":                  {"plan", "origin", "", "origin", true},
+		"what git takes for no ref":               {"plan", described, "", refused, true},
+		"a local branch on a commit of its own":   {"plan", "main", aside, notBehind, true},
+		"such a local branch, to land":            {"land", "main", aside, notBehind, true},
+		"such a local branch, for reconcile":      {"reconcile", "main", aside, notBehind, false},
+		"a local branch that is ahead":            {"reconcile", "release/1", "git fetch -q origin refs/heads/release/1:refs/remotes/origin/release/1 && git branch release/1 origin/release/1 && git update-ref refs/remotes/origin/release/1 HEAD", notBehind, false},
+		"such a branch, named in full":            {"plan", "refs/heads/main", aside, "refs/heads/main", true},
+		"such a branch, and origin's by its name": {"land", "origin/main", aside, "refs/remotes/origin/main", true},
+		// Digits of an ID are passed on, but a landing must not go by a
+		// branch of that name as the clone has it.
+		"digits of an ID, to land":             {"land", "abc1234", "", digits, true},
+		"digits and no such branch, to land":   {"land", "cafe", "", "cafe", true},
+		"digits, and origin is silent":         {"land", "cafe", offline, digits, false},
+		"digits, origin is silent, for a plan": {"plan", "cafe", offline, "cafe", false},
+		"a whole ID, and origin is silent":     {"land", strings.Repeat("a", 40), offline, strings.Repeat("a", 40), false},
+		// Origin does not answer: that is not "origin has none".
+		"no remote any more":            {"plan", "main", offline, "refs/remotes/origin/main", false},
+		"no remote, for land":           {"land", "main", offline, cannot, false},
+		"origin is silent, and a tag":   {"plan", "v1", offline, "v1", false},
+		"origin is silent, tag to land": {"land", "v1", offline, unasked, false},
+		// No origin at all: there is nothing to ask, and no branch of it.
+		"no origin":              {"plan", "main", "git remote remove origin", "main", false},
+		"no origin, to land":     {"land", "v1", "git remote remove origin", "v1", false},
+		"a git from before 2.29": {"plan", "main", "old git", "refs/remotes/origin/main", false},
+		"such a git, for land":   {"land", "main", "old git", cannot, false},
+		"such a git and a tag":   {"land", "v1", "old git", "v1", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAction(t, tt.command)
@@ -331,7 +356,10 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name 
 				}
 				return sh(t, dir, script)
 			}
-			before := state()
+			before := ""
+			if !strings.Contains(tt.want, " ") {
+				before = state()
+			}
 			a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"], a.env["GITHUB_BASE_REF"] = dir, tt.base, ""
 			out, code := a.run()
 			args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "
@@ -348,10 +376,15 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name 
 				t.Fatalf("exit %d, arguments %q\n%s", code, args, out)
 			}
 			failing := name == "no remote any more" || name == "a git from before 2.29"
+			if silent := strings.Contains(out, unasked); silent != (name == "origin is silent, and a tag") {
+				t.Errorf("warned that origin did not answer: %t\n%s", silent, out)
+			}
 			if warned := strings.Contains(out, "could not fetch"); warned != failing || strings.Contains(out, "git: ") != (name == "a git from before 2.29") {
 				t.Errorf("warned of a fetch: %t\n%s", warned, out)
 			}
-			if got := sh(t, dir, "git rev-parse refs/remotes/origin/main") == sh(t, remote, "git rev-parse refs/heads/main"); tt.base == "main" && got != tt.fetched {
+			if tt.base != "main" || !strings.HasPrefix(tt.want, "refs/") {
+				// Nothing to fetch, or nothing that the next lines know of.
+			} else if got := sh(t, dir, "git rev-parse refs/remotes/origin/main") == sh(t, remote, "git rev-parse refs/heads/main"); got != tt.fetched {
 				t.Errorf("the branch was fetched: %t, want %t\n%s", got, tt.fetched, out)
 			}
 			// Nothing else was fetched: no branch for a name that is none,
@@ -360,5 +393,59 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD; do git update-ref refs/heads/$name 
 				t.Errorf("the clone changed:\n%s\nwas:\n%s", after, before)
 			}
 		})
+	}
+}
+
+// Which characters a name is made of is asked in the locale C, whatever the
+// job has set: in other locales a range such as [a-f] or [A-Z] has more in it.
+// What the script starts keeps the locale of the job.
+func TestRunMatchesInTheLocaleC(t *testing.T) {
+	remote := t.TempDir()
+	sh(t, remote, `git init -q -b main . && git commit -q --allow-empty -m one && git commit -q --allow-empty -m two
+git branch V2 && git branch abc1234 && git branch ABc && git branch 'déf1' && git branch 'ÀB'`)
+	for _, locale := range []map[string]string{
+		{}, {"LC_ALL": "C"}, {"LC_ALL": "en_US.UTF-8"}, {"LC_ALL": "tr_TR.UTF-8", "LANG": "tr_TR.UTF-8"},
+		{"LC_COLLATE": "et_EE.UTF-8", "LC_CTYPE": "et_EE.UTF-8", "LANG": "en_US.UTF-8"}, {"LC_ALL": "C.UTF-8"}, {"LC_ALL": "no such locale"},
+	} {
+		for base, want := range map[string]string{
+			// Capital letters and digits only: a name that git can keep for itself.
+			"V2": "V2",
+			// Digits of an ID.
+			"abc1234": "abc1234",
+			// Neither: a letter of another case, or one that is no ASCII.
+			"ABc": "refs/remotes/origin/ABc", "déf1": "refs/remotes/origin/déf1", "ÀB": "refs/remotes/origin/ÀB", "main": "refs/remotes/origin/main",
+		} {
+			a := newAction(t, "plan")
+			dir := t.TempDir()
+			sh(t, dir, "git clone -q file://"+remote+" . && git checkout -q --detach && git branch -D -q main")
+			a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"], a.env["GITHUB_BASE_REF"] = dir, base, ""
+			for k, v := range locale {
+				a.env[k] = v
+			}
+			out, code := a.run()
+			if args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "; code != 0 || !strings.Contains(args, " -base "+want+" ") {
+				t.Errorf("%v, base %s: exit %d, arguments %q\n%s", locale, base, code, args, out)
+			}
+			// tfbraid, and so the engine, has the locale of the job.
+			env := "\n" + a.read("env")
+			for k, v := range locale {
+				if !strings.Contains(env, "\n"+k+"="+v+"\n") {
+					t.Errorf("%v: tfbraid was started without %s=%s", locale, k, v)
+				}
+			}
+			if _, set := locale["LC_ALL"]; !set && strings.Contains(env, "\nLC_ALL=") {
+				t.Errorf("%v: tfbraid was started with LC_ALL", locale)
+			}
+		}
+	}
+	// The script has no test of a range that is not made there.
+	script, err := os.ReadFile("run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n, line := range strings.Split(string(script), "\n") {
+		if strings.Contains(line, "=~") && !strings.Contains(line, "[[ $1 =~ $2 ]]") && strings.ContainsAny(line, "[") && strings.Contains(line, "-") && strings.Contains(line, "=~ ^[") {
+			t.Errorf("run.sh:%d tests a range outside of matches: %s", n+1, line)
+		}
 	}
 }

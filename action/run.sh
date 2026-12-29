@@ -30,9 +30,19 @@ unset INPUT_GITHUB_TOKEN
 # one can have left such a file where a runner is kept. Below /dev/null there
 # is none.
 jq() { HOME=/dev/null command jq "$@"; }
+# matches VALUE EXPRESSION: whether the value fits the extended regular
+# expression. A range such as [a-f] is by the order of the locale, and in some
+# locales it has capital letters and letters with accents in it. So every such
+# test of this script is made in the locale C, whatever the job has set, and
+# only here: the variable is local, and what the script starts keeps the
+# locale of the job.
+matches() {
+  local LC_ALL=C
+  [[ $1 =~ $2 ]]
+}
 # The login that the token writes comments as: only its comments are replaced.
 comment_author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
-[[ $comment_author =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]] ||
+matches "$comment_author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
   fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
 
 cmd=$INPUT_COMMAND
@@ -108,7 +118,7 @@ if [ -z "$pr" ] && [ -n "${PR_NUMBER:-}" ]; then pr="$GITHUB_REPOSITORY#$PR_NUMB
 
 # The comment goes to the pull request that the transaction belongs to, which
 # need not be the one of the event: a person may start a run and name one.
-if [[ $pr =~ ^"$GITHUB_REPOSITORY"#([0-9]+)$ ]]; then PR_NUMBER=${BASH_REMATCH[1]}; else PR_NUMBER=""; fi
+if [[ $pr == "$GITHUB_REPOSITORY#"* ]] && matches "${pr#"$GITHUB_REPOSITORY#"}" '^[0-9]+$'; then PR_NUMBER=${pr#"$GITHUB_REPOSITORY#"}; else PR_NUMBER=""; fi
 
 args=()
 [ -z "$coordinator" ] || args+=(-coordinator "$coordinator")
@@ -164,22 +174,38 @@ add_approval() {
 # With "fetch" the branch is fetched first, and with "must" the job fails
 # where that cannot be done. Without, the branch is as the clone has it.
 base_for() {
-  local branch bare="" fetched="" failed=""
+  local branch bare="" fetched="" failed="" asked=0 unasked=""
   base_arg=$1
   case $1 in
     origin/?*) branch=${1#origin/} ;;
     *) branch=$(bare_branch "$1") bare=yes ;;
   esac
+  # What can be the first digits of an ID is passed on as it is, and tfbraid
+  # refuses it where it is also a branch of origin as the clone has it. But a
+  # landing must not go by what the clone has: where origin has a branch of
+  # that name now, or does not say, the name can be that branch, unfetched.
+  if [ -n "$bare" ] && [ "${2:-}" = must ] && short_id "$1" && has_origin; then
+    origin_has "$1" || asked=$?
+    [ "$asked" = 1 ] ||
+      fail "base can be the first digits of the ID of a commit, and origin has a branch of that name, or could not be asked: a landing must not record a commit of that branch that may be old. Name the branch with origin/ before it, or the commit by its whole ID"
+    asked=0
+  fi
   [ -n "$branch" ] && git check-ref-format "refs/heads/$branch" || return 0
   if [ -n "${2:-}" ] && [ -z "$bare" ]; then
     fetched=$(git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1) || failed=yes
-  elif [ -n "${2:-}" ]; then
+  elif [ -n "${2:-}" ] && has_origin; then
     # A bare name can be something else than a branch, as a tag. So origin is
     # asked first whether it has the branch, and nothing is fetched that is
     # not there. The fetch leaves FETCH_HEAD as it is: that can be the base
     # of a later step.
-    if ! origin_has "$branch"; then
-      failed=yes
+    origin_has "$branch" || asked=$?
+    if [ "$asked" = 1 ]; then
+      failed=yes # origin says that it has none: only a branch that the clone still has is left
+    elif [ "$asked" != 0 ]; then
+      # Origin did not say. What the name is cannot be told, and a landing
+      # must not record what may be an old commit of the branch.
+      [ "$2" != must ] || fail "could not ask origin whether base is a branch of it, and a landing must not record a commit of it that may be old"
+      failed=yes unasked=yes
     elif [[ $(git_in_dir fetch -h 2>&1 || true) != *write-fetch-head* ]]; then
       failed=yes
       fetched="this git cannot fetch and leave FETCH_HEAD as it is, which takes git 2.29: the bare name of a branch is not fetched. Name the branch with origin/ before it"
@@ -190,7 +216,10 @@ base_for() {
   if [ -n "$failed" ]; then
     # A bare name that the clone has no branch of origin for is something
     # else, as a tag, or nothing. tfbraid says which, and what it looked for.
-    if [ -n "$bare" ] && ! has_branch_of_origin "$branch"; then return 0; fi
+    if [ -n "$bare" ] && ! has_branch_of_origin "$branch"; then
+      [ -z "$unasked" ] || echo "tfbraid: warning: could not ask origin whether base is a branch of it: the name is taken as the clone has it. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
+      return 0
+    fi
     [ -z "$fetched" ] || printf '%s\n' "$fetched" | sed 's/^/  git: /'
     # A landing records the commit that it is given. One from before the
     # merge would be recorded as the commit that has the change.
@@ -201,6 +230,8 @@ base_for() {
     has_branch_of_origin "$branch" || return 0
     only_the_branch "$branch" ||
       fail "base is the bare name of a branch of origin, and this clone has a tag or another ref of that name on another commit, or git takes the name for something that is no ref: which one is the base is not clear. Name the branch with origin/ before it, or the other one in full, such as refs/tags/NAME"
+    behind_origin "$branch" ||
+      fail "base is the bare name of a branch that this clone has as a local branch and origin has, too, and the local one is not behind origin's: it is on a commit that origin's branch does not have, or the history here is too short to tell. Which one is the base is not clear. Name origin's with origin/ before it, or the local one in full, as refs/heads/NAME"
   fi
   base_arg=refs/remotes/origin/$branch
 }
@@ -216,7 +247,7 @@ bare_branch() {
   case $1 in
     -* | refs/* | heads/* | tags/* | remotes/* | origin | origin/*) return 0 ;;
   esac
-  if [[ $1 =~ ^[A-Z0-9_-]+$ ]] || [[ $1 =~ ^[0-9a-f]{4,64}$ ]]; then return 0; fi
+  if matches "$1" '^[A-Z0-9_-]+$' || matches "$1" '^[0-9a-f]{4,64}$'; then return 0; fi
   while IFS= read -r remote; do
     if [ -n "$remote" ] && { [ "$1" = "$remote" ] || [[ $1 == "$remote"/* ]]; }; then return 0; fi
   done < <(git_in_dir remote 2>/dev/null || echo origin)
@@ -224,23 +255,35 @@ bare_branch() {
   if git check-ref-format "refs/heads/$1" 2>/dev/null; then printf '%s\n' "$1"; fi
 }
 
+# short_id NAME: whether git can take the name for the first digits of an ID.
+# A whole ID is what git takes it for before any ref.
+short_id() { matches "$1" '^[0-9a-f]{4,64}$' && ! matches "$1" '^([0-9a-f]{40}|[0-9a-f]{64})$'; }
+
+has_origin() { git_in_dir remote get-url origin >/dev/null 2>&1; }
 has_branch_of_origin() { git_in_dir show-ref --verify --quiet "refs/remotes/origin/$1"; }
 
-# origin_has BRANCH: whether origin says that it has the branch. A pattern of
-# ls-remote also fits a longer name that ends so, so the names are compared.
+# origin_has BRANCH: 0 if origin says that it has the branch, 1 if it says
+# that it has none, and 2 if it did not say, as without the credentials of the
+# checkout. A pattern of ls-remote also fits a longer name that ends so, so
+# the names are compared.
 origin_has() {
-  local commit ref
+  local out code=0 commit ref
+  out=$(git_in_dir ls-remote --exit-code origin "refs/heads/$1" 2>/dev/null) || code=$?
+  case $code in
+    0) ;;
+    2) return 1 ;; # the exit code of ls-remote for no such ref
+    *) return 2 ;;
+  esac
   while read -r commit ref; do
     if [ "$ref" = "refs/heads/$1" ]; then return 0; fi
-  done < <(git_in_dir ls-remote origin "refs/heads/$1" 2>/dev/null)
+  done <<<"$out"
   return 1
 }
 
 # only_the_branch BRANCH: whether git would take the bare name for nothing
 # that is on another commit than the branch of origin: no tag or other ref
 # where git looks for the name, and nothing that is no ref. The local branch
-# of that name does not count: in a job it is the same branch, as old as the
-# checkout.
+# of that name is for behind_origin.
 only_the_branch() {
   local is ref commit peeled refs=0
   is=$(git_in_dir rev-parse --verify --quiet "refs/remotes/origin/$1^{commit}") || return 1
@@ -256,6 +299,20 @@ only_the_branch() {
   # No ref has the name, and git takes it for something all the same.
   if [ "$refs" = 0 ] && git_in_dir rev-parse --verify --quiet "$1" >/dev/null 2>&1; then return 1; fi
   return 0
+}
+
+# behind_origin BRANCH: whether the clone has no local branch of that name, or
+# one that origin's branch contains. That is the branch that the job checked
+# out, which is only older, and origin's stands for it. A local branch on a
+# commit that origin's does not have was put there by somebody, as an earlier
+# step of the job does to name a commit that it trusts: it is not replaced by
+# what was pushed to origin under its name. Where git cannot tell, as in a
+# history that is too short, that is doubt, and the answer is no.
+behind_origin() {
+  local mine theirs
+  mine=$(git_in_dir rev-parse --verify --quiet "refs/heads/$1^{commit}") || return 0
+  theirs=$(git_in_dir rev-parse --verify --quiet "refs/remotes/origin/$1^{commit}") || return 1
+  [ "$mine" = "$theirs" ] || git_in_dir merge-base --is-ancestor "$mine" "$theirs" 2>/dev/null
 }
 
 # A landing looks whether the base branch has the commit that was applied, and
@@ -306,7 +363,7 @@ case $cmd in
       # event has it, are the commit of now, which can be another one than
       # was approved, and tfbraid would plan it, with the credentials of this
       # job, before the digest could tell.
-      [[ $INPUT_HEAD =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+      matches "$INPUT_HEAD" '^([0-9a-f]{40}|[0-9a-f]{64})$' ||
         fail "with digest, set head to the commit that the approved plan was made of, with all 40 or 64 digits of its ID: the comment of the plan shows it beside the digest, and its report has it as head_sha. A branch, HEAD, or the head of the pull request can be another commit by now."
       head=$INPUT_HEAD
     else
@@ -447,10 +504,10 @@ if [ "$cmd" = plan ] || [ "$cmd" = apply ]; then
   commit=$(jq -r '.head_sha // ""' <<<"$report_json" 2>/dev/null || true)
 fi
 # Only values of the expected form become outputs.
-[[ $result =~ ^[a-z_]+$ ]] || result=error
-[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || digest=""
-[[ $transaction =~ ^[0-9A-Za-z]+$ ]] || transaction=""
-[[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || commit=""
+matches "$result" '^[a-z_]+$' || result=error
+matches "$digest" '^sha256:[0-9a-f]{64}$' || digest=""
+matches "$transaction" '^[0-9A-Za-z]+$' || transaction=""
+matches "$commit" '^([0-9a-f]{40}|[0-9a-f]{64})$' || commit=""
 {
   echo "result=$result"
   echo "exit-code=$code"
@@ -471,7 +528,7 @@ case $result in
   *) said="$said not known" ;;
 esac
 status=$(jq -r '.transaction.status // ""' <<<"$report_json" 2>/dev/null) || status=""
-if [[ $transaction =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
+if matches "$transaction" '^[0-9A-HJKMNP-TV-Z]{26}$'; then
   case $status in
     PLANNED | WAITING | RESERVED | APPLYING | APPLIED | COMMITTED | PARTIAL | QUARANTINED | LANDED | ABORTED)
       said="$said, transaction $transaction $status" ;;
@@ -481,7 +538,7 @@ fi
 if [ "$cmd" = reconcile ]; then
   for count in checked drifted repaired config_differences applied skipped; do
     number=$(jq -r --arg count "$count" '.reconciliation[$count] // "" | tostring' <<<"$report_json" 2>/dev/null) || number=""
-    if [[ $number =~ ^[0-9]{1,12}$ ]]; then said="$said, $count $number"; fi
+    if matches "$number" '^[0-9]{1,12}$'; then said="$said, $count $number"; fi
   done
 fi
 echo "$said"
@@ -509,7 +566,7 @@ if [ -n "$comment_text" ]; then
           .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' |
         tail -n 1) || id=""
       # An ID is a number, and becomes a part of a path below.
-      [[ $id =~ ^[0-9]+$ ]] || id=""
+      matches "$id" '^[0-9]+$' || id=""
       if [ -n "$id" ]; then
         printf '%s\n%s\n' "$marker" "$comment_text" |
           GH_TOKEN=$comment_token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent ||
@@ -540,7 +597,7 @@ if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
     # What blocks has a code, and only something of that form is printed: here
     # the runner takes a line for a command again.
     codes=$(jq -r '[.findings[]? | select(.blocking == true) | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
-    if [[ $codes =~ ^[A-Z_]+(,\ [A-Z_]+)*$ ]]; then
+    if matches "$codes" '^[A-Z_]+(, [A-Z_]+)*$'; then
       echo "tfbraid: blocked by $codes; see the report, and docs/usage.md, \"When something goes wrong\""
     else
       echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"

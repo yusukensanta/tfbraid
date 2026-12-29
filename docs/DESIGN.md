@@ -3594,18 +3594,41 @@ are in the log and not in a report (13.10). The error for the settings of that
 commit and the one of `land -base` say the same.
 
 The script of the action goes by the same rule for its input `base`, before
-tfbraid starts (`action/run.sh`), with two differences that follow from where
-it runs. It fetches: for a bare name it first asks `origin` whether it has the
-branch, fetches only then, and leaves `FETCH_HEAD` as it is, so a name that is
-a tag causes no fetch that fails. With a git from before 2.29, which cannot
-leave `FETCH_HEAD`, it does not fetch a bare name and says so. And the local
-branch of that name does not count there: in a job it is the same branch, as
-old as the checkout, and the script passes the ref of `origin` on by its whole
-name. A name that is not bare by (a) and (b), a commit, what can be the digits
-of an ID, and a name that `origin` has no branch for are passed on as they
-are, with nothing fetched, and tfbraid decides as above. A tag or another ref
-of the name on another commit, and a name that git takes for something that is
-no ref, end the step with an error. `command: approval` and `command: merge`
+tfbraid starts (`action/run.sh`), with the differences that follow from where
+it runs:
+
+- It fetches. For a bare name it first asks `origin` whether it has the
+  branch, fetches only then, and leaves `FETCH_HEAD` as it is, so a name that
+  is a tag causes no fetch that fails. With a git from before 2.29, which
+  cannot leave `FETCH_HEAD`, it does not fetch a bare name and says so.
+- "Origin has no such branch" and "origin did not answer" are two things. On
+  the second, a landing ends with an error, as it does where `origin/main`
+  cannot be fetched: it must not record a commit that may be old. A plan and
+  an apply warn, and go on with what the clone has. A clone without a remote
+  `origin` has nothing to ask.
+- A local branch of that name is not taken as it is, since the script passes
+  the ref of `origin` on by its whole name. Where both exist on different
+  commits, origin's stands for the local one only if it contains it: that is
+  the branch that the job checked out, which is merely older. A local branch
+  on a commit that origin's does not have was put there, as an earlier step
+  does to name a commit that it trusts, and whoever pushes a branch of that
+  name to `origin` must not replace it: the step ends with an error. Where
+  the history of the clone is too short to tell, that is doubt, and the step
+  ends the same way.
+- What can be the first digits of an ID is passed on, and tfbraid refuses it
+  where the clone has it as a branch of `origin`. For a landing that is not
+  enough, because the clone can lack the branch or have it old: where
+  `origin` has a branch of that name, or does not answer, the landing ends
+  with an error that says to write `origin/` before the name. A whole ID is
+  passed on.
+- Which characters a name is made of is asked in the locale C, whatever the
+  job has set. What the script starts keeps the locale of the job.
+
+A name that is not bare by (a) and (b), a commit, and a name that `origin` has
+no branch for are passed on as they are, with nothing fetched, and tfbraid
+decides as above. A tag or another ref of the name on another commit, and a
+name that git takes for something that is no ref, end the step with an error.
+`command: approval` and `command: merge`
 compare the name of a branch with what GitHub says, and take `origin/main` as
 `main`: the prefix is taken off once. A branch that is itself called
 `origin/main` is `origin/origin/main` in all of them, so each value has one
