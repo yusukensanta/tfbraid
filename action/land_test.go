@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -162,7 +163,9 @@ func TestRunLandAgainRecordsTheBranchOfNow(t *testing.T) {
 		"another event":                {"workflow_dispatch", "2", "true", false, 0},
 		"a history that was rewritten": {"push", "2", "git checkout -q --detach HEAD~1; git commit -q --allow-empty -m aside", false, 1},
 		"no remote":                    {"push", "2", "git remote remove origin", false, 0},
-		"a shallow clone":              {"push", "2", "git fetch -q --depth 1", false, 0},
+		// The history is read as it was fetched: no object stands for another.
+		"an object in the place of another": {"push", "2", "git checkout -q --detach HEAD~1; git commit -q --allow-empty -m aside; git replace --graft origin/main HEAD", false, 1},
+		"a shallow clone":                   {"push", "2", "git fetch -q --depth 1", false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAction(t, "land")
@@ -263,6 +266,7 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 	// The clone is set up to fetch every branch onto the local one, as a
 	// mirror is, and has a local branch that such a fetch would move.
 	const mirror = "git config --add remote.origin.fetch '+refs/heads/*:refs/heads/*' && git branch main HEAD && git branch other HEAD"
+	const noHead = "git remote set-head origin -d"
 	const main, mainOfOrigin = "refs/remotes/origin/main", "origin/main"
 	type row struct {
 		command, base, before string
@@ -281,6 +285,8 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 		"the same, to land":            {"land", mainOfOrigin, "git fetch -q origin other", main, true},
 		"a clone that mirrors":         {"plan", mainOfOrigin, mirror, main, true},
 		"such a clone, to land":        {"land", mainOfOrigin, mirror, main, true},
+		"a clone without origin/HEAD":  {"plan", mainOfOrigin, noHead, main, true},
+		"such a clone, for a landing":  {"land", mainOfOrigin, noHead, main, true},
 		// A symbolic ref is not fetched: that would write what it points to.
 		"origin/HEAD":                {"plan", "origin/HEAD", "", "refs/remotes/origin/HEAD", false},
 		"origin/HEAD, to land":       {"land", "origin/HEAD", "", cannot, false},
@@ -297,6 +303,7 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 		"the whole ID, for a plan":      {"plan", "ID", "", "ID", false},
 		"the whole ID, origin is gone":  {"land", "ID", offline, "ID", false},
 		"a name of the length of an ID": {"land", strings.Repeat("A", 40), "", notForm, false},
+		"an ID of another length":       {"land", strings.Repeat("a", 64), "", notForm, false},
 	}
 	// Every other name is passed on unread, and a landing takes none of them.
 	for _, base := range []string{
@@ -344,9 +351,15 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 				t.Helper()
 				return sh(t, dir, "git for-each-ref --format='%(refname) %(objectname)' | grep -v -e '^"+tt.want+" ' -e '^refs/remotes/origin/HEAD ' || true; echo; cat .git/FETCH_HEAD 2>/dev/null || true")
 			}
-			before := state()
+			before, was := state(), sh(t, dir, "git rev-parse refs/remotes/origin/main")
 			a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"], a.env["GITHUB_BASE_REF"] = dir, tt.base, ""
 			out, code := a.run()
+			if is := sh(t, dir, "git rev-parse refs/remotes/origin/main"); !tt.fetched && is != was {
+				t.Errorf("origin/main is %s, and was %s\n%s", is, was, out)
+			}
+			if got := sh(t, dir, "git rev-parse -q --verify refs/remotes/origin/HEAD || true"); tt.before == noHead && got != "" {
+				t.Errorf("the fetch made origin/HEAD: %s", got)
+			}
 			args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "
 			if strings.ContainsAny(out, "\r\x1b\a") {
 				t.Errorf("control characters in the log: %q", out)
@@ -372,7 +385,7 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 			if warned := strings.Contains(out, "warning: could not fetch the base branch"); warned != unfetched {
 				t.Errorf("warned of a fetch: %t, want %t\n%s", warned, unfetched, out)
 			}
-			if said := strings.Contains(out, "  git: "); said != unfetched || tt.before == "loud git" && !strings.Contains(out, "  git: remote: said[2K::error::this\n") {
+			if said := strings.Contains(out, "  git: "); said != unfetched || tt.before == "loud git" && !regexp.MustCompile(`(?m)^::stop-commands::[0-9a-f]{32}\n  git: remote: said\[2K::error::this\n::[0-9a-f]{32}::$`).MatchString(out) {
 				t.Errorf("what git said: %t\n%s", said, out)
 			}
 			if noted := strings.Contains(out, notice); noted != (tt.command == "plan" && tt.want == tt.base && !strings.HasPrefix(name, "the whole ID")) {
@@ -493,6 +506,23 @@ func TestRunTakesTheBaseOfTheUsualJobs(t *testing.T) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// The whole ID of a commit has the length of the IDs of the repository: with
+// another length it is a name that a ref can have.
+func TestRunTakesAWholeIDOfTheRepository(t *testing.T) {
+	for base, taken := range map[string]bool{strings.Repeat("a", 64): true, strings.Repeat("a", 40): false} {
+		a := newAction(t, "land")
+		dir := t.TempDir()
+		if out, err := exec.Command("git", "-C", dir, "init", "-q", "--object-format=sha256").CombinedOutput(); err != nil {
+			t.Skipf("this git makes no repository of SHA-256: %s", out)
+		}
+		a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"] = dir, base
+		out, code := a.run()
+		if args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "; taken != (code == 0 && strings.Contains(args, " -base "+base+" ")) || !taken && (code != 1 || args != " ") {
+			t.Errorf("base of %d digits: exit %d, arguments %q\n%s", len(base), code, args, out)
 		}
 	}
 }

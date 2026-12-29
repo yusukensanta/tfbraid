@@ -63,7 +63,16 @@ dir=$INPUT_WORKING_DIRECTORY
 # Every git command of this script that is about the repository. Only a .git
 # entry makes one, not the files of a directory (git 2.38 and newer). No hook
 # and no monitor of files is started: the clone can name some in the checkout.
-git_in_dir() { git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" "$@"; }
+# No object stands for another one: the history is as it was fetched.
+git_in_dir() { git --no-replace-objects -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" "$@"; }
+
+# quoted TEXT: prints a text that is not this script's own. Until the token
+# is printed, the runner takes none of it for a workflow command.
+quoted() {
+  local token
+  token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  printf '%s\n' "::stop-commands::$token" "$1" "::$token::"
+}
 
 # Asks tfbraid whether the directory is one to run git in, with the command $1,
 # before this script does. No is exit code 10, and $2 says what that means. Any
@@ -71,11 +80,10 @@ git_in_dir() { git -c safe.bareRepository=explicit -c core.fsmonitor=false -c co
 # that it does not know. Its message is printed as the output of the command is,
 # further down.
 ask_tfbraid() {
-  local said token code=0
+  local said code=0
   said=$("$TFBRAID_BIN" "$1" "$dir" 2>&1) || code=$?
   [ "$code" != 0 ] || return 0
-  token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
-  printf '%s\n' "::stop-commands::$token" "$said" "::$token::"
+  quoted "$said"
   case $code in
     10) fail "$2; see the message above" ;;
     1) fail "the tfbraid of this job is older than this action, which cannot use its answer to $1; see the message above. An earlier step installed it, with the action at another commit: pin every use of the action in a job to the same commit" ;;
@@ -182,8 +190,10 @@ base_for() {
     origin/?*) branch=${1#origin/} ;;
   esac
   if [ -z "$branch" ] || ! git check-ref-format "refs/heads/$branch" 2>/dev/null; then
-    # The whole ID of a commit is the same commit at any time.
-    if [ -z "$mode" ] || matches "$1" '^([0-9a-f]{40}|[0-9a-f]{64})$'; then return 0; fi
+    # The whole ID of a commit is the same commit at any time. It has the
+    # length of the IDs of this repository: with another one it is a name
+    # that a ref can have.
+    if [ -z "$mode" ] || whole_id "$1"; then return 0; fi
     [ "$mode" != must ] ||
       fail "base is not a branch of origin in the form origin/NAME, and not the whole ID of a commit. A landing records the commit of the base branch as origin has it now, and only a base of that form is fetched: write origin/NAME, as origin/main"
     echo "tfbraid: base is not of the form origin/NAME, so nothing was fetched for it, and tfbraid takes it as this clone has it"
@@ -196,18 +206,25 @@ base_for() {
     return 0
   fi
   # What git says can have text of the remote in it: no control characters.
-  [ -z "$said" ] || printf '%s\n' "$said" | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/  git: /'
+  [ -z "$said" ] || quoted "$(printf '%s\n' "$said" | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/  git: /')"
   [ "$mode" != must ] || fail "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
   echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
 }
 
+whole_id() {
+  local digits=40
+  [ "$(git_in_dir rev-parse --show-object-format 2>/dev/null)" != sha256 ] || digits=64
+  matches "$1" "^[0-9a-f]{$digits}\$"
+}
+
 # from_origin REFSPEC: fetches that, and nothing else changes: no tag, no ref
-# that the clone is set up to fetch along (--refmap=), and not FETCH_HEAD,
-# which can be the base of a later step, where git can leave it (2.29).
+# that the clone is set up to fetch along (--refmap=), not origin/HEAD, which
+# git makes by itself from 2.48, and not FETCH_HEAD, which can be the base of
+# a later step, where git can leave it (2.29).
 from_origin() {
   local keep=()
   ! keeps_fetch_head || keep=(--no-write-fetch-head)
-  git_in_dir fetch --quiet --no-tags --no-recurse-submodules --refmap= ${keep[@]+"${keep[@]}"} origin "$1"
+  git_in_dir -c remote.origin.followRemoteHEAD=never fetch --quiet --no-tags --no-recurse-submodules --refmap= ${keep[@]+"${keep[@]}"} origin "$1"
 }
 keeps_fetch_head() { [[ $(git_in_dir fetch -h 2>&1 || true) == *write-fetch-head* ]]; }
 

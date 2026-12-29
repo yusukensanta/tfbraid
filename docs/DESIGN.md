@@ -3552,10 +3552,11 @@ a tag would choose the base commit and the settings. So a name that fits refs
 on different commits is refused, as is one that can only be another ref than it
 says: `origin/x` where the clone has the remote `origin`, no such branch of it,
 and a tag of that name. The error says how to name the ref in full. The action
-passes a branch of `origin` on as `refs/remotes/origin/...`, which it fetched.
+passes a branch of `origin` on as `refs/remotes/origin/...`, which it fetched
+first for plan, apply, and land.
 
 A branch has two names, `origin/main` and the bare `main`, and every command
-takes both (13.11). The base decides what is trusted, so the bare name has a
+of tfbraid takes both (13.11); the action is narrower, as said below. The base decides what is trusted, so the bare name has a
 narrow meaning, and every doubt is a refusal or the error from before. A bare
 name B stands for the branch B of the remote `origin`,
 `refs/remotes/origin/B`, only if all of this holds:
@@ -3606,7 +3607,9 @@ that would write the ref that it points to. The fetch of the head of the pull
 request, which a landing makes, is the same.
 
 A landing records the commit that it is given, so `command: land` takes a base
-only in one of those forms, or as the whole ID of a commit. Any other value,
+only in one of those forms, or as the whole ID of a commit, of the length
+that the IDs of the repository have. Such an ID is what the workflow says the
+base is, and is not checked to be on a branch. Any other value,
 as `main`, `origin/main~0`, `FETCH_HEAD`, or a tag, ends the step with an
 error, and so does a fetch that fails. For every other command any other
 value is passed on as it is, with nothing fetched, and tfbraid decides by the
@@ -6848,8 +6851,8 @@ a SQLite log to hold it if there is none, and never migrates one (13.6,
 it, `origin/main`, or by its bare name, `main`, which is the branch of
 `origin` where the clone has nothing else of that name; a name that is not clear
 is refused, and one that is no commit is an error that says where it was looked
-for (13.7, "Which commit a name stands for"). The input `base` of the action
-takes both forms in every command.
+for (13.7, "Which commit a name stands for"). The action fetches a base of the form
+`origin/main`, and its `command: land` takes no bare name (13.7).
 Inputs that git does not track, such as an ignored `terraform.tfvars`, are named
 with `-input path`, which may be repeated; the path is a file or directory of
 the root module (13.7). Values can also come through the environment. `inputs`
