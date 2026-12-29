@@ -15,15 +15,16 @@ inputs:
       is for a run started by hand or through the API (workflow_dispatch), in a job with the role of an apply,
       and takes tx, base, actor, and engine. comment posts the report of a plan, an apply, or a land that another job
       made, for a job that runs no code of the pull request: it takes report-file, comment-file,
-      about, head, pr, and github-token, and installs nothing. approval refuses a run that nobody
+      about, head, pr, working-directory, comment-author, environment, merge-method,
+      approval-comment, and github-token, and installs nothing. approval refuses a run that nobody
       approved: it is the first step of a job that applies after the reviewers of an environment
       said yes, takes environment, head, pr, base, self-approval, and github-token, and installs
       nothing either. In a run on issue_comment it refuses unless the comment approves a plan, by
       somebody on the list .tfbraid/approvers.json of the default branch, and takes base,
       plan-workflow, self-approval, and github-token.
       merge merges the pull request whose change was applied, in a job of its
-      own that runs no code of it: it takes head, pr, base, merge-method, and github-token, and
-      installs nothing.
+      own that runs no code of it: it takes head, pr, base, merge-method, working-directory,
+      comment-author, and github-token, and installs nothing.
     required: true
   working-directory:
     description: Root module directory. It must be initialized (terraform init) before this action runs.
