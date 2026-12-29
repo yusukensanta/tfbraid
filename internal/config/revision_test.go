@@ -267,3 +267,123 @@ func TestErrorSaysWhatWasLookedFor(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// A name that says where it is has to be that ref, and a name that no ref has
+// is a commit only as git's own name or as the digits of an ID. Behind a name
+// only steps from its commit follow.
+func TestNameIsTheRefThatItSpells(t *testing.T) {
+	repo := t.TempDir()
+	// As the checkout of a job is: HEAD on no branch, the branches under the remote.
+	script(t, repo, `
+git init -q -b work . && git commit -q --allow-empty -m one && git commit -q --allow-empty -m two && git commit -q --allow-empty -m three
+git checkout -q --detach && git branch -D -q work
+git remote add origin /nowhere && git remote add fork /nowhere
+git update-ref refs/remotes/origin/main HEAD~1 && git tag v1 HEAD~2`)
+	id := func(rev string) string {
+		out, err := exec.Command("git", "-C", repo, "rev-parse", "--verify", rev+"^{commit}").Output()
+		if err != nil {
+			t.Fatalf("%s: %v", rev, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	one, two, three := id("HEAD~2"), id("HEAD~1"), id("HEAD")
+	check := func(when string, want map[string]string) {
+		t.Helper()
+		for rev, commit := range want {
+			got, err := ResolveCommit(context.Background(), repo, rev)
+			_, at, loadErr := Load(context.Background(), repo, rev)
+			switch commit {
+			case "none":
+				if err == nil || errors.Is(err, ErrAmbiguous) || got != "" || !strings.Contains(err.Error(), "git cannot take \""+rev+"\" for one commit of this clone") ||
+					!strings.Contains(err.Error(), "It was looked for ") {
+					t.Errorf("%s: %s is %q, %v", when, rev, got, err)
+				}
+				if loadErr == nil || at != nil {
+					t.Errorf("%s: settings of %s: %v, %v", when, rev, at, loadErr)
+				}
+			case "ambiguous":
+				if !errors.Is(err, ErrAmbiguous) || got != "" || !errors.Is(loadErr, ErrAmbiguous) || at != nil {
+					t.Errorf("%s: %s is %q, %v; settings: %v, %v", when, rev, got, err, at, loadErr)
+				}
+			case "no name":
+				if err == nil || errors.Is(err, ErrAmbiguous) || got != "" || !strings.Contains(err.Error(), "is no name of a commit") {
+					t.Errorf("%s: %s is %q, %v", when, rev, got, err)
+				}
+				if loadErr == nil || at != nil {
+					t.Errorf("%s: settings of %s: %v, %v", when, rev, at, loadErr)
+				}
+			default:
+				if err != nil || got != commit {
+					t.Errorf("%s: %s is %q, %v; want %s", when, rev, got, err, commit)
+				}
+				if loadErr != nil || at == nil || at.id != commit {
+					t.Errorf("%s: settings of %s: %v, %v", when, rev, at, loadErr)
+				}
+			}
+		}
+	}
+	// Names that end as the output of git describe does, with digits that
+	// begin the ID of a commit of the clone.
+	digits := three[:7]
+	named := []string{
+		"refs/remotes/origin/x-g" + digits, "remotes/origin/x-g" + digits, "origin/x-g" + digits, "fork/x-g" + digits,
+		"refs/heads/x-g" + digits, "heads/x-g" + digits, "refs/tags/x-g" + digits, "tags/v1-2-g" + digits, "refs/x-g" + digits,
+		"refs/remotes/origin/main-3-g" + three, "origin/main-g" + strings.ToUpper(digits),
+	}
+	bareNames := []string{"x-g" + digits, "v1-2-g" + digits, "v1-g" + digits, "release-g" + three[:4], "main-g" + digits, "release/1-g" + three, "a..b-g" + digits, "-g" + digits}
+	missing := map[string]string{}
+	for _, name := range append(named, bareNames...) {
+		missing[name] = "none"
+		for _, steps := range []string{"~1", "^", "^{commit}", "@{0}"} {
+			missing[name+steps] = "none"
+		}
+	}
+	missing["-g"+digits], missing["-g"+digits+"~1"], missing["-g"+digits+"^"], missing["-g"+digits+"^{commit}"], missing["-g"+digits+"@{0}"] = "no name", "no name", "no name", "no name", "no name"
+	check("where no ref has the name", missing)
+
+	check("with something behind the name that is no step", map[string]string{
+		"refs/remotes/origin/main~1-g" + digits: "no name", "origin/main^-g" + digits: "no name", "origin/main^{commit}-g" + digits: "no name",
+		"origin/main@{0}-g" + digits: "no name", "main~1-g" + digits: "no name", "HEAD~1-g" + digits: "no name", "@{0}-g" + digits: "no name",
+		two + "~1x": "no name", "HEAD^{commit}x": "no name", "HEAD~x": "no name",
+		"origin/main:f": "no name", "HEAD:f": "no name", "main:": "no name", "HEAD:": "no name", "origin/main^{tree}:f": "no name",
+		"origin/main..HEAD": "none", "origin/main...HEAD": "none", "main..": "none", "HEAD..origin/main": "none", "HEAD^..HEAD": "no name", "HEAD^!": "no name", "HEAD^@": "no name", "HEAD^-": "no name",
+		"origin/main^{/one}}": "no name", "origin/main^{{}": "no name", "origin/main@{0": "no name", "origin/main^{commit": "no name",
+		// The log of a ref that is named in full is read by number only.
+		"origin/main@{upstream}": "no name", "refs/remotes/origin/main@{u}": "no name", "main@{push}": "no name", "origin/main@{-1}": "no name", "origin/main@{yesterday}": "no name",
+		// Other names of the clone that are no ref.
+		"origin/x": "none", "fork/main": "none", "refs/remotes/origin": "none", "refs/remotes/origin/": "none", "refs/remotes/origin/main/": "none", "refs/remotes/origin/mai": "none",
+		"refs/remotes/origin/*": "none", "refs/remotes/origin/ma?n": "none", "refs/remotes/origin/[m]ain": "none", "refs/heads/@": "none", "refs/remotes/origin/main@": "none", "main@": "none", "@@": "none",
+	})
+
+	check("as before", map[string]string{
+		"HEAD": three, "@": three, "HEAD~1": two, "HEAD^": two, "HEAD~2": one, "HEAD^^": one, "HEAD^{commit}": three, "HEAD^0": three, "HEAD~": two, "@~1": two, "HEAD@{0}": three,
+		three: three, three[:10]: three, digits: three, digits + "~1": two, three + "^": two, strings.ToUpper(three): three, strings.ToUpper(digits): three,
+		"main": two, "main~1": one, "main^": one, "main^{commit}": two, "main~1^0": one,
+		"origin/main": two, "origin/main~1": one, "origin/main^": one, "remotes/origin/main^{commit}": two, "refs/remotes/origin/main~1": one, "origin/main^{/one}": one,
+		"v1": one, "tags/v1": one, "refs/tags/v1": one, "refs/tags/v1^{}": one, "tags/v1^{commit}": one,
+	})
+
+	// With the ref, the name is the commit of the ref, also with a tag of the
+	// short name on the same commit.
+	script(t, repo, `
+for name in x v1-2 main-3 main; do git update-ref refs/remotes/origin/$name-g`+digits+` HEAD~2; done
+git update-ref refs/remotes/origin/main-3-g`+three+` HEAD~2 && git update-ref refs/remotes/fork/x-g`+digits+` HEAD~1
+git branch x-g`+digits+` HEAD~1 && git tag x-g`+digits+` HEAD~1 && git tag -a -m x v1-2-g`+digits+` HEAD~2
+git tag origin/x-g`+digits+` HEAD~2`)
+	check("where the clone has the ref", map[string]string{
+		"refs/remotes/origin/x-g" + digits: one, "remotes/origin/x-g" + digits: one, "origin/x-g" + digits: one, "origin/x-g" + digits + "~0": one, "fork/x-g" + digits: two,
+		"fork/x-g" + digits + "~1": one, "refs/remotes/origin/main-3-g" + three: one, "origin/main-3-g" + three + "^{commit}": one,
+		"refs/heads/x-g" + digits: two, "heads/x-g" + digits: two, "refs/tags/x-g" + digits: two, "tags/v1-2-g" + digits: one, "tags/v1-2-g" + digits + "^{}": one,
+		"x-g" + digits: two, "x-g" + digits + "~1": one, "v1-2-g" + digits: one,
+		"origin/v1-2-g" + digits: one, "origin/main-g" + digits: one, "origin/main-3-g" + digits: one,
+		// A bare name that only origin has, and that git can read without a
+		// ref, is not taken for the branch, as before.
+		"main-g" + digits: "ambiguous", "main-g" + digits + "^{commit}": "ambiguous", "main-3-g" + digits: "ambiguous",
+		// The ref is there under another remote only, or under none.
+		"origin/v1-g" + digits: "none", "fork/main-g" + digits: "none", "refs/remotes/x-g" + digits: "none", "v1-g" + digits: "none",
+	})
+
+	// The log of a ref by number is the ref that was named.
+	script(t, repo, "git -c core.logAllRefUpdates=always update-ref -m moved refs/remotes/origin/logged HEAD~2 && git -c core.logAllRefUpdates=always update-ref -m moved refs/remotes/origin/logged HEAD")
+	check("with a log", map[string]string{"origin/logged": three, "origin/logged@{0}": three, "origin/logged@{1}": one, "refs/remotes/origin/logged@{1}~0": one, "logged@{1}": one})
+}
