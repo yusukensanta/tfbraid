@@ -10,6 +10,12 @@ Upgrading from v0.5.0 or older, if a job uses the action more than once: pin eve
 in the job to the same commit. The first one installs tfbraid for all of them, and the
 action ends with an error where that tfbraid is older than itself.
 
+Upgrading from v0.5.0 or older: an apply whose plan writes nothing, and whose engine
+leaves a state that cannot be read, now ends with `STATE_NOT_COMMITTED` and exit code 4,
+as a rollback did, and its transaction stays APPLIED and keeps its footprint until
+`tfbraid recover`. Before, such an apply ended well with a warning in its log. An apply
+that writes nothing and whose state can be read ends as before.
+
 Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last
 thing before the release, so a transaction that has landed is the only one that has it

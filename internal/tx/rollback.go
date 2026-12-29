@@ -383,7 +383,6 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		failed: "the apply of the rollback failed",
 		keeps:  "The rollback keeps its footprint until it is run again or landed.",
 		retry:  []string{"tfbraid", "rollback", x.ID},
-		always: true,
 		begin: func(held *holder) error {
 			took, err := opt.start(held, x.ID)
 			if err == nil {
