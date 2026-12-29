@@ -3624,7 +3624,10 @@ the places of git, the branch of `origin` if the name is bare, and the IDs of
 objects if the name is four or more hexadecimal digits. `HEAD`, a whole ID,
 and steps without a name were looked for as they are. The names of those refs
 are in the log and not in a report (13.10). The error for the settings of that
-commit and the one of `land -base` say the same.
+commit and the one of `land -base` say the same. In a repository the command
+ends with the first, since it reads the settings of the commit before it
+lands. The one of `land -base` is left for a directory that is in no
+repository, where no settings are read.
 
 The script of the action has no copy of this rule (`action/run.sh`): tfbraid
 is the only one that says what a name stands for. The script knows one thing

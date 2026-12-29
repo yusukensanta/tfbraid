@@ -226,6 +226,13 @@ func (opt LandOptions) recordLanding(ctx context.Context, tx registry.Tx) error 
 // Without a checkout to ask it returns no commit, and the landing records
 // none. A Base that names no commit is an error: who gives one wants it
 // recorded.
+//
+// The command reads the settings of the commit that Base names before it
+// lands (configure), so in a repository a name that is no commit ends there,
+// with the error of the settings. The error here is what is left: for a
+// directory that is in no repository, where no settings are read and the
+// landing goes on to this point, and for a caller that is not the command.
+// Both say where the name was looked for in the same words (config.LookedFor).
 func (opt LandOptions) landedCommit(ctx context.Context, tx registry.Tx) (string, error) {
 	if opt.Base != "" {
 		commit, err := config.ResolveCommit(ctx, opt.Dir, opt.Base)
