@@ -667,7 +667,7 @@ func (opt ReconcileOptions) applyBase(ctx context.Context, base string, addresse
 		}
 	case string(registry.Committed), string(registry.Partial):
 		// The outputs are settled by the run, with all that it compared.
-		landed, err := Land(ctx, LandOptions{Dir: opt.Dir, Engine: opt.Engine, Coordinator: opt.Coordinator, TxID: id, SkipOutputs: true, Now: opt.Now, Log: opt.Log})
+		landed, err := Land(ctx, LandOptions{Dir: opt.Dir, Engine: opt.Engine, Coordinator: opt.Coordinator, TxID: id, SkipOutputs: true, Actor: opt.Actor, Now: opt.Now, Log: opt.Log})
 		if err != nil {
 			return rep, fmt.Errorf("the base branch is applied as transaction %s, which still holds what it wrote: \"tfbraid land %s\" releases it: %w", id, id, err)
 		}

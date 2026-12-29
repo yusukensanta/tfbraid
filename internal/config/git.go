@@ -40,7 +40,7 @@ func Load(ctx context.Context, dir, rev string) (File, *Commit, error) {
 	case err != nil && rev == "HEAD":
 		return Defaults(), nil, fmt.Errorf("%w: HEAD is no commit", ErrNoRepository)
 	case err != nil:
-		return Defaults(), nil, fmt.Errorf("%s is read from the commit %q, which is not in the repository", Path, rev)
+		return Defaults(), nil, errtext.Errorf("%s is read from the commit %q, which is not in the repository. %s", Path, rev, LookedFor(ctx, dir, rev))
 	}
 	c := &Commit{dir: dir, id: id, prefix: at.prefix()}
 	files, err := c.files(ctx, Path, func(string) bool { return true })

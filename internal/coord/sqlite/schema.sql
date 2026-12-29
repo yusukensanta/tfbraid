@@ -92,9 +92,9 @@ CREATE TABLE tx_writes (
 -- journal_settled is written by recover when it ends with nothing in doubt:
 -- no address, id_key 'events', and in id_value the number of events that it
 -- had read (DESIGN.md 13.7, "The last attempt").
--- recover_run and release_run say who ran recover or recover -release: no
--- address, id_key 'actor', and "kind:name" in id_value. Nothing is decided by
--- them.
+-- recover_run, release_run, and land_run say who ran recover, recover
+-- -release, or land: no address, id_key 'actor', and "kind:name" in id_value.
+-- Nothing is decided by them.
 -- state_base, with an address, and state_kept tie a kept state to the
 -- transaction, by a keyed digest in id_value. approval_checked follows
 -- journal_begun and says what the attempt was approved for: no address,

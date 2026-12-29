@@ -16,7 +16,7 @@ pr                   -      plan apply land comment approval merge
 digest               -      apply reconcile approval
 auto-approve         false  apply reconcile
 wait                 -      apply
-actor                -      apply reconcile approval
+actor                -      apply land reconcile approval
 apply-base           false  reconcile
 skip-outputs         false  land
 unfinished           false  land

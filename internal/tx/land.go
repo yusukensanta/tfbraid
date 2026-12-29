@@ -17,6 +17,7 @@ import (
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/discover"
 	"github.com/yusukensanta/tfbraid/internal/engine"
+	"github.com/yusukensanta/tfbraid/internal/errtext"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 	"github.com/yusukensanta/tfbraid/internal/state"
@@ -46,8 +47,11 @@ type LandOptions struct {
 	// change the base branch does not have. Each is the word of a person who
 	// knows it: without, the landing is refused (check).
 	Unfinished, Unmerged bool
-	Now                  func() time.Time
-	Log                  io.Writer
+	// Actor is who runs this, for the journal of a transaction that this run
+	// ends.
+	Actor registry.Actor
+	Now   func() time.Time
+	Log   io.Writer
 }
 
 func (opt LandOptions) plan() PlanOptions { return PlanOptions{Now: opt.Now, Log: opt.Log} }
@@ -136,7 +140,12 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	if !opt.SkipOutputs {
 		apart, err := opt.apart(ctx, commit)
 		if err == nil && !apart {
-			err = opt.settle(ctx, tx)
+			// What Base names is settled with as the commit that is recorded.
+			with := ""
+			if opt.Base != "" {
+				with = commit
+			}
+			err = opt.settle(ctx, tx, with)
 		}
 		var pointer unsupported
 		if errors.As(err, &pointer) && pointer.what == pointerInTree {
@@ -156,6 +165,10 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 		}
 	}
 	crash("land:settled")
+	// Before the transaction ends: what cannot be recorded is not done.
+	if err := opt.recordLanding(ctx, tx); err != nil {
+		return rep, err
+	}
 	_, err = coord.Update(ctx, opt.Coordinator, func(reg registry.Registry) (registry.Registry, error) {
 		// It held when it was read. If it is gone, another run has landed it.
 		if now, ok := reg.Find(tx.ID); !ok || now.Status == registry.Landed {
@@ -168,6 +181,32 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	}
 	rep.Transaction.Status = string(registry.Landed)
 	return rep, nil
+}
+
+// recordLanding adds to the journal of tx who lands it (coord.EventLandRun),
+// as the last thing before the release.
+//
+// It comes late, and not for every transaction, because of the versions that
+// do not know the event and take it for one of an attempt (v0.5.0 and
+// older). Their recover -state wants the kept state to be the last event, so
+// a landing that fails while it settles outputs must not have written
+// anything. And their show takes a journal with any event for one that an
+// attempt wrote: for a repair that only read resources again, which has no
+// journal, it would report writes as missing. So a journal that has no event
+// of an attempt gets none here: who landed such a transaction is not on
+// record.
+func (opt LandOptions) recordLanding(ctx context.Context, tx registry.Tx) error {
+	events, err := opt.Coordinator.Events(ctx, tx.ID)
+	if err != nil {
+		return fmt.Errorf("read the journal of transaction %s: %w", tx.ID, err)
+	}
+	if len(attemptEvents(events)) == 0 {
+		return nil
+	}
+	if err := recordActor(ctx, opt.Coordinator, tx.ID, coord.EventLandRun, opt.Actor, opt.plan().now()); err != nil {
+		return fmt.Errorf("record who lands transaction %s: %w", tx.ID, err)
+	}
+	return nil
 }
 
 // landedCommit returns the commit of the base branch that has the change of
@@ -190,8 +229,8 @@ func (opt LandOptions) landedCommit(ctx context.Context, tx registry.Tx) (string
 			return "", err
 		}
 		if err != nil || !fullSHA(commit) {
-			return "", fmt.Errorf("-base %q names no commit in the repository of %s: the landing records the commit of the base branch "+
-				"that has the change, such as origin/main after a fetch", opt.Base, cmpOr(opt.Dir, "this directory"))
+			return "", errtext.Errorf("-base %q names no commit in the repository of %s: the landing records the commit of the base branch "+
+				"that has the change, such as origin/main after a fetch. %s", opt.Base, cmpOr(opt.Dir, "this directory"), config.LookedFor(ctx, opt.Dir, opt.Base))
 		}
 		return commit, nil
 	}
@@ -335,7 +374,7 @@ func (opt LandOptions) forgotten(ctx context.Context, reg registry.Registry, not
 // commits of the transaction do not count. A clone that lands need not have
 // them, and the state can have been moved since they were applied. It must
 // be the state that the transaction was planned on, by its lineage.
-func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
+func (opt LandOptions) settle(ctx context.Context, tx registry.Tx, with string) error {
 	written := writtenAddresses(tx)
 	if len(written) == 0 {
 		return nil
@@ -349,7 +388,14 @@ func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
 		return err
 	}
 	tree := workTree{repo: at.Repo, rootDir: at.Dir, tofu: shared.Kind == engine.OpenTofu, logf: opt.plan().logf}
-	if err := tree.hasCommit(ctx, cmpOr(opt.Base, "HEAD"), opt.Dir, tx.Inputs); err != nil {
+	// With what Base names, by the ID that is recorded: the name is not read
+	// a second time. Else with what is checked out.
+	if with == "" {
+		if with, err = config.ResolveCommit(ctx, opt.Dir, "HEAD"); err != nil {
+			return err
+		}
+	}
+	if err := tree.hasCommit(ctx, with, opt.Dir, tx.Inputs); err != nil {
 		return err
 	}
 	current, err := pullState(ctx, shared)

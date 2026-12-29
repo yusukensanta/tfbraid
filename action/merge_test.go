@@ -319,6 +319,22 @@ func TestMergeOfTheAppliedCommit(t *testing.T) {
 	if !strings.Contains(m.read("gh"), "rules/branches/release%2F1%20x?per_page=100\n") {
 		t.Errorf("calls:\n%s", m.read("gh"))
 	}
+	// The branch as plan, apply, and land name it: origin/main is main, and
+	// the rules that are asked for are those of main.
+	m = newMerge(t)
+	m.env["INPUT_BASE"] = "origin/main"
+	m.mustMerge()
+	if calls := m.read("gh"); !strings.Contains(calls, "rules/branches/main?per_page=100\n") || strings.Contains(calls, "origin") {
+		t.Errorf("calls:\n%s", calls)
+	}
+	// It is never the branch that is itself called origin/main.
+	m = newMerge(t)
+	m.env["INPUT_BASE"] = "origin/main"
+	m.answers("pull", openPull(func(p object) { at(p, "base")["ref"] = "origin/main" }))
+	m.mustRefuse("base")
+	if m.requests() != 0 {
+		t.Errorf("a merge was asked for:\n%s", m.read("gh"))
+	}
 }
 
 // Merged already: by a person who was faster, or by an earlier attempt that
@@ -520,19 +536,20 @@ func TestMergeRefusalsAreDocumented(t *testing.T) {
 
 func TestMergeNeedsItsInputs(t *testing.T) {
 	for name, c := range map[string]struct{ key, value, want string }{
-		"no head":               {"INPUT_HEAD", "", "set head to the commit that was applied"},
-		"a short head":          {"INPUT_HEAD", approvedCommit[:12], "set head to the commit that was applied"},
-		"a branch":              {"INPUT_HEAD", "main", "set head to the commit that was applied"},
-		"no base":               {"INPUT_BASE", "", "set base"},
-		"no pull request":       {"INPUT_PR", "", "set pr to a pull request of this repository"},
-		"of another":            {"INPUT_PR", "o/x#7", "set pr to a pull request of this repository"},
-		"a path as number":      {"INPUT_PR", "o/r#7/../8", "set pr to a pull request of this repository"},
-		"no method":             {"INPUT_MERGE_METHOD", "", "set merge-method"},
-		"another method":        {"INPUT_MERGE_METHOD", "fast-forward", "set merge-method"},
-		"no token":              {"INPUT_GITHUB_TOKEN", "", "command merge needs github-token"},
-		"an author with quotes": {"INPUT_COMMENT_AUTHOR", `x" or "`, "comment-author must be"},
-		"no attempt":            {"GITHUB_RUN_ATTEMPT", "", "GITHUB_RUN_ATTEMPT"},
-		"no repository":         {"GITHUB_REPOSITORY_ID", "x", "GITHUB_REPOSITORY_ID"},
+		"no head":                {"INPUT_HEAD", "", "set head to the commit that was applied"},
+		"a short head":           {"INPUT_HEAD", approvedCommit[:12], "set head to the commit that was applied"},
+		"a branch":               {"INPUT_HEAD", "main", "set head to the commit that was applied"},
+		"no base":                {"INPUT_BASE", "", "set base"},
+		"a base of origin/ only": {"INPUT_BASE", "origin/", "set base"},
+		"no pull request":        {"INPUT_PR", "", "set pr to a pull request of this repository"},
+		"of another":             {"INPUT_PR", "o/x#7", "set pr to a pull request of this repository"},
+		"a path as number":       {"INPUT_PR", "o/r#7/../8", "set pr to a pull request of this repository"},
+		"no method":              {"INPUT_MERGE_METHOD", "", "set merge-method"},
+		"another method":         {"INPUT_MERGE_METHOD", "fast-forward", "set merge-method"},
+		"no token":               {"INPUT_GITHUB_TOKEN", "", "command merge needs github-token"},
+		"an author with quotes":  {"INPUT_COMMENT_AUTHOR", `x" or "`, "comment-author must be"},
+		"no attempt":             {"GITHUB_RUN_ATTEMPT", "", "GITHUB_RUN_ATTEMPT"},
+		"no repository":          {"GITHUB_REPOSITORY_ID", "x", "GITHUB_REPOSITORY_ID"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := newMerge(t)

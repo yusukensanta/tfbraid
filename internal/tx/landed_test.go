@@ -2,7 +2,9 @@ package tx
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/coord"
 	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/footprint"
@@ -235,7 +238,8 @@ func TestTrackedBranch(t *testing.T) {
 		"origin/main":                {"origin", "main"},
 		"refs/remotes/origin/main":   {"origin", "main"},
 		"team/infra/pr":              {"team/infra", "pr"},
-		"main":                       {}, // a local branch: nothing to fetch says how it moves
+		"main":                       {},               // a local branch: nothing to fetch says how it moves
+		"pr":                         {"origin", "pr"}, // only remotes have it, on one commit: it is their branch
 		"local":                      {},
 		"v1":                         {},
 		"HEAD":                       {},
@@ -934,4 +938,151 @@ func TestPlanInAShallowClone(t *testing.T) {
 	}
 	rep, err = Plan(ctx, plan)
 	passes(t, "with the history", rep, err)
+}
+
+// refusesEvents is a coordinator whose journal takes nothing.
+type refusesEvents struct{ coord.Coordinator }
+
+func (refusesEvents) AppendEvent(context.Context, string, coord.Event) error {
+	return errors.New("the journal is closed")
+}
+
+// Who landed a transaction is in its journal, written as the last thing
+// before the release. A landing that is refused writes nothing, and one that
+// cannot write it does not land. A journal without an event of an attempt
+// gets none: a tfbraid that does not know the event would take it for one.
+func TestLandRecordsWhoRanIt(t *testing.T) {
+	r := newRemoteAndClone(t)
+	c := logOf(t)
+	base, pr := r.sha(r.clone, "HEAD"), r.sha(r.clone, "origin/pr")
+	// journalled is applied with a journal as an attempt leaves one.
+	journalled := func(tx registry.Tx, events ...string) {
+		t.Helper()
+		applied(t, c, tx)
+		for _, typ := range events {
+			if err := c.AppendEvent(ctx, tx.ID, coord.Event{At: time.Now(), Type: typ, IDKey: "epoch", IDValue: "1"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	who := func(id string) (out []string) {
+		t.Helper()
+		events, err := c.Events(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, e := range events {
+			if e.Type != coord.EventLandRun {
+				continue
+			}
+			if e.IDKey != coord.EventActor || e.Address != "" || e.At.IsZero() || i != len(events)-1 {
+				t.Errorf("%s: event %d of %d: %+v", id, i, len(events), e)
+			}
+			out = append(out, e.IDValue)
+		}
+		return out
+	}
+	land := func(c coord.Coordinator, opt LandOptions) (report.Report, error) {
+		opt.Dir, opt.Coordinator, opt.SkipOutputs, opt.Log = r.clone, c, true, io.Discard // no engine: nothing is settled
+		return Land(ctx, opt)
+	}
+
+	journalled(registry.Tx{ID: "NAMED", BaseSHA: pr, HeadSHA: pr}, eventJournalBegun, eventJournalComplete)
+	rep, err := land(c, LandOptions{TxID: "NAMED", Actor: registry.Actor{Kind: "agent", Name: "lander"}})
+	if err != nil || rep.Transaction.Status != "LANDED" {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	if got := who("NAMED"); !slices.Equal(got, []string{"agent:lander"}) {
+		t.Errorf("the journal names %q", got)
+	}
+	// A second run changes nothing, and ends nothing: it is not recorded.
+	if _, err := land(c, LandOptions{TxID: "NAMED", Actor: registry.Actor{Kind: "human", Name: "again"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := who("NAMED"); len(got) != 1 {
+		t.Errorf("after a second run the journal names %q", got)
+	}
+
+	// A caller that names nobody is on record all the same.
+	journalled(registry.Tx{ID: "NOBODY", BaseSHA: pr, HeadSHA: pr}, eventJournalBegun)
+	if _, err := land(c, LandOptions{TxID: "NOBODY"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := who("NOBODY"); !slices.Equal(got, []string{"system:unknown"}) {
+		t.Errorf("the journal names %q", got)
+	}
+
+	// No journal, as a repair that only read resources again has none, and
+	// one with nothing but who ran recover: they land, and stay as they are.
+	for id, events := range map[string][]string{"EMPTY": nil, "ASKED": {coord.EventRecoverRun}} {
+		journalled(registry.Tx{ID: id, Kind: "repair", BaseSHA: pr, HeadSHA: pr}, events...)
+		if rep, err := land(c, LandOptions{TxID: id, Actor: registry.Actor{Kind: "human", Name: "me"}}); err != nil || rep.Transaction.Status != "LANDED" {
+			t.Fatalf("%s: %+v, %v", id, rep, err)
+		}
+		if after, err := c.Events(ctx, id); err != nil || len(after) != len(events) {
+			t.Errorf("%s: the journal has %+v, %v", id, after, err)
+		}
+	}
+
+	// The base branch does not have this change: refused, and nobody ended it.
+	changed := gitScript(t, r.remote, "git checkout -q pr; echo '# more' >> main.tf; git commit -q -a -m change; git rev-parse HEAD; git checkout -q main")
+	gitScript(t, r.clone, "git fetch -q origin")
+	journalled(registry.Tx{ID: "REFUSED", BaseSHA: base, HeadSHA: changed}, eventJournalBegun)
+	rep, err = land(c, LandOptions{TxID: "REFUSED", Actor: registry.Actor{Kind: "human", Name: "me"}})
+	if err != nil || rep.Result != report.Blocked {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	if got := who("REFUSED"); len(got) != 0 {
+		t.Errorf("a refused landing is in the journal: %q", got)
+	}
+
+	// What cannot be recorded is not done.
+	journalled(registry.Tx{ID: "CLOSED", BaseSHA: pr, HeadSHA: pr}, eventJournalBegun)
+	if rep, err := land(refusesEvents{c}, LandOptions{TxID: "CLOSED"}); err == nil || !strings.Contains(err.Error(), "the journal is closed") {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+	if tx, _ := loaded(t, c).Find("CLOSED"); tx.Status != registry.Committed {
+		t.Errorf("landed without a record of who: %s", tx.Status)
+	}
+}
+
+// The base of a landing can be named as the clone has it or by the bare name
+// of the branch, and a name that is no commit says where it was looked for.
+func TestLandTakesBothNamesOfTheBase(t *testing.T) {
+	r := newRemoteAndClone(t)
+	c := logOf(t)
+	pr := r.sha(r.clone, "origin/pr")
+	gitScript(t, r.clone, "git remote add fork "+r.remote)
+	land := func(id, base string) (registry.Tx, error) {
+		t.Helper()
+		applied(t, c, registry.Tx{ID: id, BaseSHA: pr, HeadSHA: pr})
+		_, err := Land(ctx, LandOptions{Dir: r.clone, TxID: id, Base: base, Coordinator: c, SkipOutputs: true, Log: io.Discard})
+		tx, _ := loaded(t, c).Find(id)
+		return tx, err
+	}
+	// The clone has no local branch pr: it is the branch of origin.
+	for id, base := range map[string]string{"BARE": "pr", "REMOTE": "origin/pr", "FULL": "refs/remotes/origin/pr"} {
+		if tx, err := land(id, base); err != nil || tx.Status != registry.Landed || tx.LandedSHA != pr {
+			t.Errorf("-base %s: %+v, %v", base, tx, err)
+		}
+	}
+	tx, err := land("NONE", "nowhere")
+	if err == nil || tx.Status != registry.Committed || !strings.Contains(err.Error(), `-base "nowhere" names no commit`) ||
+		!strings.Contains(err.Error(), "as the branch of origin (refs/remotes/origin/nowhere), and as the ID of an object") {
+		t.Errorf("%+v, %v", tx, err)
+	}
+	// Only origin is asked: a branch that another remote has is no commit,
+	// and where both have it, it is the one of origin.
+	gitScript(t, r.clone, "git update-ref refs/remotes/fork/theirs HEAD && git update-ref refs/remotes/fork/pr HEAD")
+	if tx, err := land("FORK", "theirs"); err == nil || errors.Is(err, config.ErrAmbiguous) || tx.Status != registry.Committed {
+		t.Errorf("%+v, %v", tx, err)
+	}
+	if tx, err := land("BOTH", "pr"); err != nil || tx.LandedSHA != pr {
+		t.Errorf("%+v, %v", tx, err)
+	}
+	// A tag of that name on another commit: refused, and nothing is recorded.
+	gitScript(t, r.clone, "git tag pr HEAD")
+	if tx, err := land("TAG", "pr"); !errors.Is(err, config.ErrAmbiguous) || tx.Status != registry.Committed {
+		t.Errorf("%+v, %v", tx, err)
+	}
 }

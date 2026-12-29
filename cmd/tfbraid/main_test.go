@@ -752,6 +752,46 @@ printf 'apply_on: merge\n' > .tfbraid/config.yaml && git commit -q -a -m merging
 		check(t, f, "tofu", true, false)
 	})
 
+	// Both names of the base branch, in every command that has -base, in a
+	// clone as a job has it: HEAD on no branch, and the branch under origin.
+	t.Run("the bare name of the base branch is the branch of the remote", func(t *testing.T) {
+		const tx = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+		commands := [][]string{{"plan"}, {"apply", "-auto-approve"}, {"reconcile"}, {"land", tx}, {"recover", tx}, {"rollback", tx}}
+		for _, base := range []string{"main", "origin/main", "refs/remotes/origin/main"} {
+			for _, args := range commands {
+				f := setup(t)
+				gitScript(t, f.repo, "git remote add origin /nowhere && git update-ref refs/remotes/origin/main main && git checkout -q -f --detach pr && git branch -D -q main pr")
+				tfbraid(t, exitError, slices.Insert(args, 1, "-dir", f.repo, "-base", base)...)
+				// The coordinator of the base branch was opened, by its settings.
+				if !exists(f.a) || exists(f.b) {
+					t.Errorf("%s -base %s: the coordinator of the base was opened: %t; of the change: %t", args[0], base, exists(f.a), exists(f.b))
+				}
+			}
+		}
+		for _, args := range commands {
+			f := setup(t)
+			gitScript(t, f.repo, `git remote add origin /nowhere && git remote add fork /nowhere && git update-ref refs/remotes/origin/main main
+git update-ref refs/remotes/fork/theirs pr && git update-ref refs/remotes/origin/FETCH_HEAD pr && git tag main pr && git checkout -q -f --detach pr && git branch -D -q main pr`)
+			args = slices.Insert(args, 1, "-dir", f.repo, "-base", "main")
+			// A tag of that name on another commit: it is not clear.
+			if got := tfbraid(t, exitError, args...); !strings.Contains(got, `"main" can be refs/tags/main or the branch of origin, refs/remotes/origin/main, which are different commits`) {
+				t.Errorf("%s: %s", args[0], got)
+			}
+			// No commit: the error says where it was looked for. Another
+			// remote is not asked, and a name that git keeps for itself is no
+			// branch.
+			for base, branch := range map[string]bool{"nowhere": true, "theirs": true, "FETCH_HEAD": false} {
+				args[4] = base
+				got := tfbraid(t, exitError, args...)
+				if !strings.Contains(got, `the commit "`+base+`", which is not in the repository. It was looked for where git looks for a ref of that name (`+base+`, refs/`+base+`, `) ||
+					strings.Contains(got, "as the branch of origin (refs/remotes/origin/"+base+"), and as the ID of an object") != branch || strings.Contains(got, "fork") {
+					t.Errorf("%s -base %s: %s", args[0], base, got)
+				}
+			}
+			check(t, f, "", false, false)
+		}
+	})
+
 	// Precedence: an option, the environment, the file.
 	t.Run("the environment wins over the file", func(t *testing.T) {
 		f := setup(t)

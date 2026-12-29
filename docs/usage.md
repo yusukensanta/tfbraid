@@ -94,6 +94,20 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    a base from before another change landed, tfbraid plans nothing and answers
    `STALE_BASE`. See [a base branch that is behind](#a-base-branch-that-is-behind).
 
+   Every command that has `-base` takes the base branch in two forms.
+   `origin/main` is the branch as the last fetch left it. `main`, the bare
+   name, is what git takes it for: a local branch `main` if your clone has
+   one, which is only as new as you made it. Where the clone has nothing of
+   that name, as in the checkout of a CI job, `main` is the branch `main` of
+   the remote `origin`, and of no other remote. tfbraid refuses a name that is
+   not clear, and plans nothing: a bare name that a tag has on another commit
+   than the branch of `origin` or than the local branch, and a bare name of a
+   branch of `origin` that git can also take for something else, such as the
+   first digits of the ID of an object. A name that git keeps for itself,
+   such as `FETCH_HEAD`, and one that begins with the name of a remote, such
+   as `upstream/main`, are never taken for a branch of `origin`. A name that
+   is no commit is an error, and the log says where tfbraid looked for it.
+
 2. **Apply** what was reviewed, with the commit and the digest of the plan.
    The report of the plan has both, as `head_sha` and
    `transaction.plan_digest`, and as `apply_command`; the comment shows them
@@ -149,7 +163,12 @@ branch ──plan──▶ review ──apply──▶ merge ──land
 
    This brings outputs up to date and releases the reservation. The job can
    be run again: landing again releases nothing more, and in the same checkout
-   it changes nothing.
+   it changes nothing. `-actor kind:name` says who lands, as for an apply: the
+   journal of the transaction keeps it as `land_run`, which `tfbraid show`
+   prints. A transaction without a journal, as a repair of `reconcile -apply`
+   that had nothing to apply, keeps none. `tfbraid status -actor` does not
+   list who landed: it would have to read the journal of every transaction
+   that landed.
 
    `land` records the commit that is checked out where it runs as the commit
    of the base branch that has the change. From then on, a plan or an apply
@@ -631,6 +650,22 @@ Upgrading from v0.5.0 or older, if a job uses the action more than once: pin eve
 in the job to the same commit. The first one installs tfbraid for all of them, and the
 action ends with an error where that tfbraid is older than itself.
 
+Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
+the transaction, as an event `land_run` that older versions do not know. It is the last
+thing before the release, so a transaction that has landed is the only one that has it
+as a rule, and older versions read those as before; their `show` prints the event
+without its value. One case is left. If a landing of this version is killed, or the
+coordinator refuses its release, right after the event, the transaction still holds, and
+`recover -state` of an older version then refuses the kept state as "older than what was
+applied last". Run the landing again with this version, or recover with it. A name
+`-base main` in a clone without a local branch `main` was an error and is now the branch
+of `origin`; with a tag `main` on another commit it is refused.
+
+Upgrading from v0.5.0 or older, if a job lands with the action and sets `base`:
+`command: land` with a base that is not `origin/NAME` or the whole ID of a commit now
+ends with an error. Before, such a name was passed on unfetched, and the landing could
+record an old commit of the base branch. Write `origin/` and the name of the branch.
+
 Upgrading from v0.5.0 or older, if a file of the repository has settings of AWS that
 `AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` names: a job that checks out a pull
 request which changes that file, or a branch from before the base branch changed it, ends
@@ -1030,7 +1065,7 @@ provider.
   `MERGED_NOT_APPLIED`.
 - **Fetch the base branch before every plan and apply.** tfbraid plans on the
   commit that `-base` stands for in your clone and does not fetch. The GitHub
-  Action does it for a base such as `origin/main`.
+  Action does it for a base of the form `origin/main`, and for no other name.
 - **Commit what the plan needs.** tfbraid plans commits, not the work tree:
   an uncommitted change of a tracked file is left out, with a warning.
 - **Name what git ignores.** A file or directory that the plan needs and git
@@ -1352,7 +1387,8 @@ tfbraid apply -base origin/main ...
 ```
 
 In the JSON report the action has the command when `-base` named a branch of a
-remote. With a base that you named as a commit or as a local branch, name a
+remote, as `origin/main` or by a bare name that only `origin` has. With a
+base that you named as a commit or as a local branch, name a
 newer one, or move the branch. If the base branch is up to date and the
 finding stays, the record does not fit the base branch: go on as in the
 second form.
@@ -2767,7 +2803,7 @@ In a bucket or a container, a run of reconcile reads one object for each transac
 ## Measuring
 
 ```bash
-tfbraid export                                 # JSON, the last 28 days
+tfbraid export                                 # JSON, the last 28 days; -json says the same
 tfbraid export -since 72h -format prometheus   # text for Prometheus
 ```
 
@@ -2836,7 +2872,9 @@ What to know when you read the numbers:
   for a position, so a run that found the log where an earlier run had left it
   is not there, and neither is a run with `-dry-run`.
 
-`-since` takes hours, minutes, and days (`d`). `-coordinator` and `-dir` are as
+`-since` takes hours, minutes, and days (`d`). `-json` is another word for
+`-format json`, the default: export takes it because every other command has
+it, and refuses it together with `-format prometheus`. `-coordinator` and `-dir` are as
 for `tfbraid status`. Export only reads, so in a bucket or a container read access to the
 coordinator is enough, and it needs no engine. tfbraid sends the numbers
 nowhere: for
@@ -2884,7 +2922,7 @@ time.
 **A name is no proof of identity.** `-actor` is what the job said, by default
 `human:` and `GITHUB_ACTOR` or `USER` (the GitHub Action names a bot
 `agent:`), and whoever can write the coordinator
-can write any name. Set it in your workflows, for `apply`, `rollback`,
+can write any name. Set it in your workflows, for `apply`, `land`, `rollback`,
 `reconcile -apply`, and `recover`, and treat it as a label. For who approved
 what, take the commit and the plan digest from `approval_checked` in `show`
 and hold them against the reviews of the pull request.
@@ -3145,8 +3183,8 @@ not listed: the record of such a run has no pull request. Its ID is in the
 report of that run.
 
 Who ran `tfbraid recover` or `recover -release` for it is in the journal, as
-`recover_run` and `release_run` with the name, and who accepted a loss for
-`reconcile` or an apply as `accept_loss`. Not in it: what the engine
+`recover_run` and `release_run` with the name, who landed it as `land_run`,
+and who accepted a loss for `reconcile` or an apply as `accept_loss`. Not in it: what the engine
 printed.
 
 `tfbraid status` shows the transactions that hold or wait for something,
@@ -3512,6 +3550,7 @@ action builds from source at the pinned commit.
 | `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
+| `base` | plan, apply, land, reconcile | a commit, or the base branch. Written as `origin/main` (or `remotes/origin/main`, `refs/remotes/origin/main`), it is the branch of origin: plan, apply, and land fetch it first, and that fetch changes no other ref and not `FETCH_HEAD` (git 2.29 or newer; with an older one it writes `FETCH_HEAD`, and the log says so). `origin/HEAD` and other symbolic refs are not fetched: name the branch. Land takes only that form or the whole ID of a commit, and ends with an error for anything else, as `main`, `origin/main~1`, `FETCH_HEAD`, or a tag, and where the fetch fails: it records the commit of the base branch as origin has it now. The whole ID of a commit, of the length that the IDs of the repository have, is taken as what the workflow says the base is, and is not checked to be on a branch. For plan, apply, and reconcile every other value is passed to tfbraid as it is, with nothing fetched, and means what it means for `-base` of tfbraid: the bare name `main` is the local branch if the clone has one, else the branch of origin as the clone has it, which may be old; never the branch of origin are a name of capital letters, digits, `_`, and `-` only, such as `FETCH_HEAD`, a name that begins with `refs/`, `heads/`, `tags/`, `remotes/`, or a remote, and what begins the ID of an object. A bare name that a tag or another ref has on another commit is refused, so whoever can push a tag or a branch of the name of the base can make the step fail, and cannot choose the base: write `origin/main`, or the ref in full, as `refs/heads/main` |
 | `head` | apply with `digest` | required: the commit that the approved plan was made of, with all 40 or 64 digits of its ID. No default, and no name: a branch, `HEAD`, and the head of the pull request can be another commit by now |
 | `base` | reconcile | the commit that is compared; default `HEAD` |
 | `base` | land | the commit to record as the one of the base branch that has the change (`-base`); default `HEAD`. Set it where the checkout of the job is not the base branch |
@@ -3522,7 +3561,7 @@ action builds from source at the pinned commit.
 | `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head` |
 | `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is |
 | `wait` | apply | how long to queue, such as `15m` |
-| `actor` | apply, reconcile with `apply-base` | `kind:name`; default: who started the workflow |
+| `actor` | apply, land, reconcile with `apply-base` | `kind:name`; default: who started the workflow |
 | `isolate` | plan | `true` runs the engine apart from the job (`-isolate`): see [a plan that is kept apart](#a-plan-that-is-kept-apart). Default `false`; anything else than these two is an error |
 | `isolate-env` | plan with `isolate` | names of variables that the engine is given as well, one on each line (`-isolate-env`). A name, never a value |
 | `isolate-file` | plan with `isolate` | files and directories that the engine can read as well, one absolute path on each line (`-isolate-file`) |
@@ -3545,12 +3584,12 @@ action builds from source at the pinned commit.
 | `environment`, `pr` | approval by a comment | refused: the comment is on the pull request, and no reviewers are asked |
 | `plan-workflow` | approval by a comment | required: the file name of the workflow that plans, such as `tfbraid-plan.yml`. Refused after a review |
 | `head`, `digest`, `actor` | approval by a comment | what an earlier job of the same run found: the outputs `commit` and `digest`, and `human:` with the output `approver`. All three or none; they have to be the same again |
-| `base` | approval | required: the branch that pull requests are applied for, by its bare name, such as `main` |
+| `base` | approval | required: the branch that pull requests are applied for, as `main` or `origin/main`, which are the same branch. A branch that is itself called `origin/main` is `origin/origin/main` |
 | `merge-method` | comment about a plan | `merge`, `squash`, or `rebase`, where the run also merges the pull request after the apply: see [merge and land in the same run](#merge-and-land-in-the-same-run). The first paragraph then says so, or why the run will not merge. Needs `environment` |
 | `self-approval` | approval | `true` also takes the approval of who started the plan, opened the pull request, or pushed to its branch; default `false` |
 | `github-token` | approval after a review | required: a token with `actions: read`, `contents: read` for who pushed to the branch, and `pull-requests: read` |
 | `github-token` | approval by a comment | required: a token with `actions: read`, `contents: read` for the list of approvers and for who pushed to the branch, and `pull-requests: read` |
-| `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, by its bare name |
+| `head`, `pr`, `base` | merge | required: the commit that was applied, by its full ID, the pull request, and the branch, as for approval |
 | `merge-method` | merge | required: the output `merge-method` of the comment that asked for the approval |
 | `github-token` | merge | required: a token with `contents: write` and `pull-requests: write`, the second for the comment on a refusal. The token of the job, or of a GitHub App that may bypass no rule; never that of an administrator |
 | `fail-on-blocked` | plan, apply, land, status, reconcile, export | default: `false` for plan, `true` otherwise |

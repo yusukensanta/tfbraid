@@ -629,6 +629,36 @@ func TestApprovalIsOfThePullRequestAsItIs(t *testing.T) {
 	})
 }
 
+// The branch is named by its bare name or as plan, apply, and land name it:
+// origin/main is main. It is never the branch that is itself called
+// origin/main, so one name stands for one branch.
+func TestApprovalTakesBothNamesOfTheBase(t *testing.T) {
+	g := newGate(t)
+	g.env["INPUT_BASE"] = "origin/main"
+	g.mustPass("reviewer")
+	const refused = "not for the branch that base names"
+	for name, c := range map[string]struct{ base, ref string }{
+		"a branch called origin/main, by that name":    {"origin/main", "origin/main"},
+		"a branch called origin/main, by the bare one": {"main", "origin/main"},
+		"twice origin/ for main":                       {"origin/origin/main", "main"},
+		"another remote":                               {"upstream/main", "main"},
+		"the whole name of the ref":                    {"refs/remotes/origin/main", "main"},
+		"the whole name of the branch":                 {"refs/heads/main", "main"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newGate(t)
+			g.env["INPUT_BASE"] = c.base
+			at(g.pull, "base")["ref"] = c.ref
+			g.mustRefuse(refused)
+		})
+	}
+	// Who has a branch of that name writes origin/ before all of it.
+	g = newGate(t)
+	g.env["INPUT_BASE"] = "origin/origin/main"
+	at(g.pull, "base")["ref"] = "origin/main"
+	g.mustPass("reviewer")
+}
+
 func TestApprovalNeedsItsInputs(t *testing.T) {
 	for name, c := range map[string]struct{ input, value, want string }{
 		"no environment":                   {"INPUT_ENVIRONMENT", "", "set environment"},
@@ -643,7 +673,7 @@ func TestApprovalNeedsItsInputs(t *testing.T) {
 		"a number that is a path":          {"INPUT_PR", "o/r#7/../8", "set pr"},
 		"no token":                         {"INPUT_GITHUB_TOKEN", "", "needs github-token"},
 		"another word for yes":             {"INPUT_SELF_APPROVAL", "yes", "self-approval must be"},
-		"the base as a branch of origin":   {"INPUT_BASE", "origin/main", "Give base the bare name"},
+		"a base that is only origin/":      {"INPUT_BASE", "origin/", "set base"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newGate(t)

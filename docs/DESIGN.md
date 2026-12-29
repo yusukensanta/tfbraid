@@ -1849,7 +1849,25 @@ normative schema. Its principles:
     releases it, and if the log does not take it, it does neither. So the event
     says that somebody ran the command, not that it got through: what came of
     it is the status and the writes. That holds where the swap after it is lost
-    and where the process is killed in between. Whatever
+    and where the process is killed in between. `land_run` says the same of
+    `tfbraid land`, for a transaction that the run ends: it is appended after
+    the outputs are settled, as the last thing before the release, and a
+    landing that cannot append it releases nothing. A run that only corrects
+    the record of a transaction that has landed appends none. It comes that
+    late, and not for every transaction, because v0.5.0 and older do not know
+    the type and take it for an event of an attempt. Their `recover -state`
+    wants the kept state to be the last event, so a landing that fails while
+    it settles must leave the journal as it was. And their `show` takes any
+    such event for a journal: for a repair that only read resources again,
+    which has none, it would report the writes as missing. So a journal
+    without an event of an attempt gets no `land_run`, and who landed such a
+    transaction is not on record. What is left: a landing that is killed, or
+    whose swap is refused, between the event and the release leaves a
+    transaction that still holds with `land_run` as its last event, and the
+    older `recover -state` then refuses a kept state as older than what was
+    applied. `status -actor` does not list who landed: it reads a journal
+    only where recover can have been, and would have to read that of every
+    transaction that landed. Whatever
     concludes something from the journal reads it without them
     (`attemptEvents`), because some of that goes by where an event is: that
     `state_kept` was stored last, and that the `state_base` events stand right
@@ -3534,7 +3552,76 @@ a tag would choose the base commit and the settings. So a name that fits refs
 on different commits is refused, as is one that can only be another ref than it
 says: `origin/x` where the clone has the remote `origin`, no such branch of it,
 and a tag of that name. The error says how to name the ref in full. The action
-passes a branch of `origin` on as `refs/remotes/origin/...`, which it fetched.
+passes a branch of `origin` on as `refs/remotes/origin/...`, which it fetched
+first for plan, apply, and land.
+
+A branch has two names, `origin/main` and the bare `main`, and every command
+of tfbraid takes both (13.11); the action is narrower, as said below. The base decides what is trusted, so the bare name has a
+narrow meaning, and every doubt is a refusal or the error from before. A bare
+name B stands for the branch B of the remote `origin`,
+`refs/remotes/origin/B`, only if all of this holds:
+
+- (a) B is no name that git keeps for refs of its own, beside `refs/`: `HEAD`,
+  `FETCH_HEAD`, `ORIG_HEAD`, `MERGE_HEAD`, and the like. Git takes a name of
+  capital letters, `_`, and `-` for one; here digits count with them. Such a
+  name is never a branch, whether git has that ref at the moment or not:
+  that changes with what a job did before, and an empty `FETCH_HEAD` must not
+  turn the name into a branch that somebody pushed.
+- (b) B does not say where it is: it does not begin with `refs/`, `heads/`,
+  `tags/`, `remotes/`, or the name of any remote of the clone and a slash, and
+  it is not the name of a remote. `origin/main` is never the branch
+  `origin/main` of `origin`, and `upstream/main` is never a branch of `origin`
+  where the clone has a remote `upstream`.
+- (c) Git can take B for nothing else. A ref of that name in one of the places
+  where git looks is what the name stands for, as before. But a tag or another
+  such ref on another commit than the branch of `origin` is refused as not
+  clear, since whoever may push a tag would choose the base. The one exception
+  is a local branch B, which wins as git has it: it is the user's own
+  checkout. Beside refs, git takes a name for the first digits of the ID of an
+  object, and an object comes into the clone with any commit that is fetched.
+  So a bare name of four or more hexadecimal digits that begins the ID of any
+  object is refused where `origin` has a branch of it, and so is every other
+  name that git resolves without a ref. None of them is taken for the branch,
+  and none for the object.
+- (d) Only `origin` is looked at. A branch that another remote has is not
+  found by its bare name: which remote has the base branch is not for a name
+  to say.
+
+Where one of (a), (b), and (d) does not hold, the name is what git takes it
+for, and the error is the one from before. A name that is no commit is an
+error that says where it was looked for: the places of git, the branch of
+`origin` if the name is bare, and the IDs of objects. The names of those refs
+are in the log and not in a report (13.10). The error for the settings of that
+commit and the one of `land -base` say the same.
+
+The script of the action has no copy of this rule (`action/run.sh`): tfbraid
+is the only one that says what a name stands for. The script knows one thing
+about its input `base`. `origin/NAME`, `remotes/origin/NAME`, and
+`refs/remotes/origin/NAME`, with the name of a branch and nothing behind it,
+are the branch of `origin`. Only these are fetched, for plan, apply, and land,
+and they are passed on as `refs/remotes/origin/NAME`, the whole name of the
+ref, which no other ref has. The fetch changes nothing else: no tag, no ref
+that the clone is set up to fetch along, and not `FETCH_HEAD`, where git can
+leave it (2.29); a symbolic ref, as `origin/HEAD`, is not fetched, because
+that would write the ref that it points to. It is only from a remote that is
+configured under the name `origin`. The fetch of the head of the pull
+request, which a landing makes, is the same.
+
+A landing records the commit that it is given, so `command: land` takes a base
+only in one of those forms, or as the whole ID of a commit, of the length
+that the IDs of the repository have. Such an ID is what the workflow says the
+base is, and is not checked to be on a branch. Any other value,
+as `main`, `origin/main~0`, `FETCH_HEAD`, or a tag, ends the step with an
+error, and so does a fetch that fails. For every other command any other
+value is passed on as it is, with nothing fetched, and tfbraid decides by the
+rule above on what the clone has; plan and apply say in the log that nothing
+was fetched.
+
+`command: approval` and `command: merge`
+compare the name of a branch with what GitHub says, and take `origin/main` as
+`main`: the prefix is taken off once. A branch that is itself called
+`origin/main` is `origin/origin/main` in all of them, so each value has one
+meaning.
 
 **The backend of a change and of the work tree.** The shared state is read and
 written through the backend that was initialized in the work tree, and the
@@ -6761,6 +6848,12 @@ The one thing that it may write to the coordinator is the digest key; it makes
 a SQLite log to hold it if there is none, and never migrates one (13.6,
 "Commands that only read").
 `-json` prints the report, and `-markdown file` writes the pull request comment.
+`-base`, in every command that has it, takes the base branch as the clone has
+it, `origin/main`, or by its bare name, `main`, which is the branch of
+`origin` where the clone has nothing else of that name; a name that is not clear
+is refused, and one that is no commit is an error that says where it was looked
+for (13.7, "Which commit a name stands for"). The action fetches a base of the form
+`origin/main`, and its `command: land` takes no bare name (13.7).
 Inputs that git does not track, such as an ignored `terraform.tfvars`, are named
 with `-input path`, which may be repeated; the path is a file or directory of
 the root module (13.7). Values can also come through the environment. `inputs`
@@ -6796,8 +6889,9 @@ module at the base branch after the merge. It records the commit that is
 checked out as the one that has the change, or the one that `-base` names.
 It refuses a PARTIAL transaction without `-unfinished`, and one whose change
 is certainly not in the base branch without `-unmerged`; `-skip-outputs` makes
-it release without settling the outputs (13.7, "Landing"). Run again for a transaction that has landed, it corrects
-that record and does nothing else. `tfbraid recover <tx>` brings the
+it release without settling the outputs (13.7, "Landing"). `-actor kind:name` says who lands, as for an
+apply and for recover, and the journal keeps it where an attempt wrote one (13.3). Run again for a transaction that has landed, it corrects
+that record and does nothing else, and writes nothing to the journal. `tfbraid recover <tx>` brings the
 state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
 the inputs that the transaction recorded, `-base` names the base branch where the
 state was moved to another backend since (13.7), `-show` only reports what the journal knows, and
@@ -6840,8 +6934,10 @@ format 0.0.4. `-since` is the window up to now, such as `28d`, the default, or
 `72h`; Go has no unit for days, so `d` is added to what its durations know. It
 finds the coordinator as `status` does, with `-coordinator` and `-dir`, only
 reads it, and needs no engine. For a place without a log it prints no numbers
-and ends with 1 (13.6, "Commands that only read"). It is no report, so it has neither `-json` nor
-`-markdown`, and its exit code is 0 or 1.
+and ends with 1 (13.6, "Commands that only read"). It is no report, so it has no
+`-markdown`, and its exit code is 0 or 1. `-json` is taken as another word for
+`-format json`, because every command with a report has it: it changes
+nothing, and together with `-format prometheus` it is an error.
 - The JSON has the window, the three rates, and for each kind of transaction
   its rates, the attempts by outcome and by kind of actor, and how long
   attempts waited, planned, and applied: count, sum, median, and 95th
@@ -6909,7 +7005,7 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
   - In the journal the value of the ID is printed only for the types whose
     value tfbraid made: `journal_begun`, `journal_complete`, and
     `journal_settled` (an epoch or a count), `approval_checked`, `recover_run`,
-    `release_run`, and `accept_loss` (who ran the command), and the keyed
+    `release_run`, `land_run`, and `accept_loss` (who ran the command), and the keyed
     digests of `write_planned`, `state_base`, and `state_kept`. For every other
     type, those of the engine and any that this version does not know, the
     value is left out: in JSON `id_value` is absent and `id_withheld` is true,

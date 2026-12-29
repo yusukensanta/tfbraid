@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -65,6 +66,26 @@ git update-ref refs/pull/7/head HEAD; git rev-parse HEAD; git checkout -q main`)
 	}
 }
 
+// A landing says who runs it, as an apply does: the input, or who started the
+// workflow, with a bot as an agent.
+func TestRunLandPassesTheActor(t *testing.T) {
+	for name, tt := range map[string]struct{ input, started, want string }{
+		"the input":  {"agent:lander", "someone", " -actor agent:lander"},
+		"who merged": {"", "someone", " -actor human:someone"},
+		"a bot":      {"", "merger[bot]", " -actor agent:merger[bot]"},
+	} {
+		a := newAction(t, "land")
+		a.env["INPUT_BASE"], a.env["INPUT_ACTOR"], a.env["GITHUB_ACTOR"] = "", tt.input, tt.started
+		out, code := a.run()
+		if args := a.read("args"); code != 0 || !strings.HasPrefix(args, "land ") || strings.Count(args, " -actor ") != 1 || !strings.Contains(args+" ", tt.want+" ") {
+			t.Errorf("%s: exit %d, arguments %q\n%s", name, code, args, out)
+		}
+		if strings.Contains(out, "does not use the input") {
+			t.Errorf("%s: a warning about an input that land uses:\n%s", name, out)
+		}
+	}
+}
+
 // The two words of a person reach tfbraid when they are given, and only then.
 func TestRunLandPassesTheWordOfAPerson(t *testing.T) {
 	for name, tt := range map[string]struct{ set, want string }{
@@ -107,7 +128,7 @@ func TestRunLandRefusesTheCheckoutOfAPullRequest(t *testing.T) {
 	}{
 		"the merge commit of the test":        {"refs/pull/7/merge", "", "GITHUB_SHA", true},
 		"the head":                            {"refs/pull/7/merge", "", "PR_HEAD_SHA", true},
-		"with the base branch named":          {"refs/pull/7/merge", "main", "GITHUB_SHA", false},
+		"with the base commit named":          {"refs/pull/7/merge", strings.Repeat("1", 40), "GITHUB_SHA", false},
 		"another commit is checked out":       {"refs/pull/7/merge", "", "", false},
 		"the base branch, as after the merge": {"refs/heads/main", "", "GITHUB_SHA", false},
 	} {
@@ -142,7 +163,9 @@ func TestRunLandAgainRecordsTheBranchOfNow(t *testing.T) {
 		"another event":                {"workflow_dispatch", "2", "true", false, 0},
 		"a history that was rewritten": {"push", "2", "git checkout -q --detach HEAD~1; git commit -q --allow-empty -m aside", false, 1},
 		"no remote":                    {"push", "2", "git remote remove origin", false, 0},
-		"a shallow clone":              {"push", "2", "git fetch -q --depth 1", false, 0},
+		// The history is read as it was fetched: no object stands for another.
+		"an object in the place of another": {"push", "2", "git checkout -q --detach HEAD~1; git commit -q --allow-empty -m aside; git replace --graft origin/main HEAD", false, 1},
+		"a shallow clone":                   {"push", "2", "git fetch -q --depth 1", false, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAction(t, "land")
@@ -197,7 +220,10 @@ git -c protocol.file.allow=always submodule --quiet add "$PWD-sub" sub && git co
 		"reconcile, a branch":      {"reconcile", "origin/main", "", "refs/remotes/origin/main"},
 		"plan, a commit before it": {"plan", "origin/main~1", "", "origin/main~1"},
 		"plan, a whole name":       {"plan", "refs/remotes/origin/main", "", "refs/remotes/origin/main"},
-		"plan, another name":       {"plan", "main", "", "main"},
+		"plan, the bare name":      {"plan", "main", "", "main"},
+		"land, a whole name":       {"land", "refs/remotes/origin/release/1", "", "refs/remotes/origin/release/1"},
+		"reconcile, the bare name": {"reconcile", "main", "", "main"},
+		"plan, a tag":              {"plan", "origin/main~0", "", "origin/main~0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newAction(t, tt.command)
@@ -216,5 +242,292 @@ git -c protocol.file.allow=always submodule --quiet add "$PWD-sub" sub && git co
 				t.Errorf("the branch was not fetched\n%s", out)
 			}
 		})
+	}
+}
+
+// The script fetches the branch of origin only where the base names it as
+// origin/NAME or by the whole name of that ref, and passes that ref on. What
+// any other name stands for is for tfbraid to say: it is passed on as it is,
+// and nothing is fetched for it. A landing takes no such name: it would
+// record what the clone has, which may be old. No fetch changes FETCH_HEAD or
+// any ref but the one that is meant.
+func TestRunFetchesOnlyTheBranchOfOrigin(t *testing.T) {
+	remote := t.TempDir()
+	sh(t, remote, `git init -q -b main . && git commit -q --allow-empty -m one && git tag v1
+git commit -q --allow-empty -m two && git branch other && git branch abc1234 && git branch cafe && git branch release/1
+git branch upstream/main && git branch V2 && git update-ref refs/heads/FETCH_HEAD HEAD
+git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')`)
+	pull := sh(t, remote, "git rev-parse refs/pull/7/head")
+	const cannot = "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
+	const notForm = "base is not a branch of origin in the form origin/NAME, and not the whole ID of a commit"
+	const notice = "base is not of the form origin/NAME, so nothing was fetched for it"
+	const offline = "git remote set-url origin /nowhere"
+	const symbolic = "git update-ref refs/remotes/origin/release/1 HEAD && git symbolic-ref refs/remotes/origin/release/1 refs/remotes/origin/main"
+	// The clone is set up to fetch every branch onto the local one, as a
+	// mirror is, and has a local branch that such a fetch would move.
+	const mirror = "git config --add remote.origin.fetch '+refs/heads/*:refs/heads/*' && git branch main HEAD && git branch other HEAD"
+	// A fetch is only from a remote that is configured.
+	const noRemote = "git remote remove origin && git update-ref refs/remotes/origin/main HEAD && git init -q --bare origin && git push -q ./origin $(git commit-tree -m other 'HEAD^{tree}'):refs/heads/main"
+	const noHead = "git remote set-head origin -d"
+	const main, mainOfOrigin = "refs/remotes/origin/main", "origin/main"
+	type row struct {
+		command, base, before string
+		want                  string // what tfbraid is given, or what is said for a refusal
+		fetched               bool   // whether origin/main is as origin has it afterwards
+	}
+	rows := map[string]row{
+		"plan":                         {"plan", mainOfOrigin, "", main, true},
+		"apply":                        {"apply", mainOfOrigin, "", main, true},
+		"land":                         {"land", mainOfOrigin, "", main, true},
+		"reconcile, as the clone has":  {"reconcile", mainOfOrigin, "", main, false},
+		"the name from remotes":        {"plan", "remotes/origin/main", "", main, true},
+		"the whole name of the ref":    {"land", "refs/remotes/origin/main", "", main, true},
+		"with a slash":                 {"plan", "origin/release/1", "", "refs/remotes/origin/release/1", false},
+		"with a FETCH_HEAD of the job": {"plan", mainOfOrigin, "git fetch -q origin other", main, true},
+		"the same, to land":            {"land", mainOfOrigin, "git fetch -q origin other", main, true},
+		"a clone that mirrors":         {"plan", mainOfOrigin, mirror, main, true},
+		"such a clone, to land":        {"land", mainOfOrigin, mirror, main, true},
+		"a clone without origin/HEAD":  {"plan", mainOfOrigin, noHead, main, true},
+		"such a clone, for a landing":  {"land", mainOfOrigin, noHead, main, true},
+		"no remote of that name":       {"plan", mainOfOrigin, noRemote, main, false},
+		"no such remote, to land":      {"land", mainOfOrigin, noRemote, cannot, false},
+		"no such remote, to reconcile": {"reconcile", mainOfOrigin, noRemote, main, false},
+		// A symbolic ref is not fetched: that would write what it points to.
+		"origin/HEAD":                {"plan", "origin/HEAD", "", "refs/remotes/origin/HEAD", false},
+		"origin/HEAD, to land":       {"land", "origin/HEAD", "", cannot, false},
+		"origin/HEAD, for reconcile": {"reconcile", "origin/HEAD", "", "refs/remotes/origin/HEAD", false},
+		"a symbolic ref":             {"plan", "origin/release/1", symbolic, "refs/remotes/origin/release/1", false},
+		"a symbolic ref, to land":    {"land", "origin/release/1", symbolic, cannot, false},
+		// The fetch fails.
+		"no remote any more":            {"plan", mainOfOrigin, offline, main, false},
+		"no remote, to land":            {"land", mainOfOrigin, offline, cannot, false},
+		"what git says":                 {"plan", mainOfOrigin, "loud git", main, false},
+		"a git from before 2.29":        {"plan", mainOfOrigin, "old git", main, true},
+		"a branch that origin has not":  {"land", "origin/nowhere", "", cannot, false},
+		"the whole ID of a commit":      {"land", "ID", "", "ID", false},
+		"the whole ID, for a plan":      {"plan", "ID", "", "ID", false},
+		"the whole ID, origin is gone":  {"land", "ID", offline, "ID", false},
+		"a name of the length of an ID": {"land", strings.Repeat("A", 40), "", notForm, false},
+		"an ID of another length":       {"land", strings.Repeat("a", 64), "", notForm, false},
+	}
+	// Every other name is passed on unread, and a landing takes none of them.
+	for _, base := range []string{
+		"main", "main~1", "origin/main~0", "origin/main^0", "origin/main@{0}", "refs/remotes/origin/main^{commit}", "FETCH_HEAD", "HEAD", "@", "V2", "cafe", "abc1234",
+		"v1", "tags/v1", "refs/tags/v1", "heads/main", "refs/heads/main", "upstream/main", "origin", "remotes/origin", "nowhere", "refs/remotes/upstream/main",
+	} {
+		rows["plan with "+base] = row{"plan", base, "git fetch -q origin other", base, false}
+		rows["reconcile with "+base] = row{"reconcile", base, "git fetch -q origin other", base, false}
+		rows["land with "+base] = row{"land", base, "git fetch -q origin other", notForm, false}
+	}
+	for name, tt := range rows {
+		t.Run(name, func(t *testing.T) {
+			a := newAction(t, tt.command)
+			dir := t.TempDir()
+			// As a job has it: one commit behind, and on no branch.
+			sh(t, dir, "git clone -q file://"+remote+" . && git checkout -q --detach HEAD~1 && git branch -D -q main && git update-ref refs/remotes/origin/main HEAD"+
+				" && git for-each-ref --format='delete %(refname)' refs/remotes/origin | grep -v -e /main$ -e /HEAD$ | git update-ref --stdin")
+			if tt.base == "ID" {
+				tt.base = sh(t, dir, "git rev-parse HEAD")
+				tt.want = tt.base
+			}
+			switch tt.before {
+			case "":
+			case "old git", "loud git":
+				real, err := exec.LookPath("git")
+				if err != nil {
+					t.Fatal(err)
+				}
+				// One that does not know the option, and one whose fetch
+				// fails with what a remote can put into the message.
+				fake := "#!/usr/bin/env bash\nfor a in \"$@\"; do\n  if [ \"$a\" = -h ]; then echo 'usage: git fetch [<options>]'; exit 129; fi\n" +
+					"  if [ \"$a\" = --no-write-fetch-head ]; then echo 'error: unknown option' >&2; exit 129; fi\ndone\nexec '" + real + "' \"$@\"\n"
+				if tt.before == "loud git" {
+					fake = "#!/usr/bin/env bash\nfor a in \"$@\"; do\n  if [ \"$a\" = --refmap= ]; then printf 'remote: said\\r\\033[2K::error::this\\a\\n' >&2; exit 1; fi\ndone\nexec '" + real + "' \"$@\"\n"
+				}
+				if err := os.WriteFile(filepath.Join(a.fake, "bin", "git"), []byte(fake), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				sh(t, dir, tt.before)
+			}
+			// All refs but the one that is meant, and FETCH_HEAD. origin/HEAD
+			// follows main.
+			state := func() string {
+				t.Helper()
+				return sh(t, dir, "git for-each-ref --format='%(refname) %(objectname)' | grep -v -e '^"+tt.want+" ' -e '^refs/remotes/origin/HEAD ' || true; echo; cat .git/FETCH_HEAD 2>/dev/null || true")
+			}
+			before, was := state(), sh(t, dir, "git rev-parse refs/remotes/origin/main")
+			a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"], a.env["GITHUB_BASE_REF"] = dir, tt.base, ""
+			out, code := a.run()
+			if is := sh(t, dir, "git rev-parse refs/remotes/origin/main"); !tt.fetched && is != was {
+				t.Errorf("origin/main is %s, and was %s\n%s", is, was, out)
+			}
+			if got := sh(t, dir, "git rev-parse -q --verify refs/remotes/origin/HEAD || true"); tt.before == noHead && got != "" {
+				t.Errorf("the fetch made origin/HEAD: %s", got)
+			}
+			args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "
+			if strings.ContainsAny(out, "\r\x1b\a") {
+				t.Errorf("control characters in the log: %q", out)
+			}
+			// Nothing else was fetched, and FETCH_HEAD is as it was, but
+			// where git cannot leave it.
+			if after := state(); after != before && tt.before != "old git" {
+				t.Errorf("the clone changed:\n%s\nwas:\n%s", after, before)
+			}
+			if fetched := sh(t, dir, "git rev-parse refs/remotes/origin/main") == sh(t, remote, "git rev-parse refs/heads/main"); fetched != tt.fetched {
+				t.Errorf("origin/main was fetched: %t, want %t\n%s", fetched, tt.fetched, out)
+			}
+			if strings.Contains(tt.want, " ") {
+				if code != 1 || !strings.Contains(out, tt.want) || args != " " {
+					t.Fatalf("exit %d, arguments %q\n%s", code, args, out)
+				}
+				return
+			}
+			if code != 0 || !strings.Contains(args, " -base "+tt.want+" ") {
+				t.Fatalf("exit %d, arguments %q\n%s", code, args, out)
+			}
+			unfetched := name == "no remote of that name" || name == "origin/HEAD" || name == "a symbolic ref" || name == "no remote any more" || name == "what git says"
+			if warned := strings.Contains(out, "warning: could not fetch the base branch"); warned != unfetched {
+				t.Errorf("warned of a fetch: %t, want %t\n%s", warned, unfetched, out)
+			}
+			if said := strings.Contains(out, "  git: "); said != unfetched || tt.before == "loud git" && !regexp.MustCompile(`(?m)^::stop-commands::[0-9a-f]{32}\n  git: remote: said\[2K::error::this\n::[0-9a-f]{32}::$`).MatchString(out) {
+				t.Errorf("what git said: %t\n%s", said, out)
+			}
+			if noted := strings.Contains(out, notice); noted != (tt.command == "plan" && tt.want == tt.base && !strings.HasPrefix(name, "the whole ID")) {
+				t.Errorf("said that nothing was fetched: %t\n%s", noted, out)
+			}
+			if old := strings.Contains(out, "this git is older than 2.29"); old != (tt.before == "old git") {
+				t.Errorf("said that git is old: %t\n%s", old, out)
+			}
+			// A landing has the commit of the pull request, which no branch
+			// has, and FETCH_HEAD is not what brought it.
+			if got := sh(t, dir, "git cat-file -t "+pull+" 2>/dev/null || true"); (got == "commit") != (tt.command == "land" && tt.before != offline) {
+				t.Errorf("the commit of the pull request is %q here", got)
+			}
+		})
+	}
+}
+
+// Which characters a name is made of is asked in the locale C, whatever the
+// job has set: in other locales a range such as [a-f] or [A-Z] has more in it.
+// What the script starts keeps the locale of the job.
+func TestRunMatchesInTheLocaleC(t *testing.T) {
+	remote := t.TempDir()
+	sh(t, remote, `git init -q -b main . && git commit -q --allow-empty -m one`)
+	id := sh(t, remote, "git rev-parse HEAD")
+	for _, locale := range []map[string]string{
+		{}, {"LC_ALL": "C"}, {"LC_ALL": "en_US.UTF-8"}, {"LC_ALL": "tr_TR.UTF-8", "LANG": "tr_TR.UTF-8"},
+		{"LC_COLLATE": "et_EE.UTF-8", "LC_CTYPE": "et_EE.UTF-8", "LANG": "en_US.UTF-8"}, {"LC_ALL": "C.UTF-8"}, {"LC_ALL": "no such locale"},
+	} {
+		// The whole ID of a commit is the one base of a landing that is no
+		// branch of origin: small letters a to f and digits, and nothing
+		// that some locale has between them.
+		for base, taken := range map[string]bool{id: true, strings.ToUpper(id): false, id[:39] + "B": false, id[:38] + "é": false, id[:39] + "é": false} {
+			a := newAction(t, "land")
+			dir := t.TempDir()
+			sh(t, dir, "git clone -q file://"+remote+" .")
+			a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"], a.env["GITHUB_BASE_REF"] = dir, base, ""
+			for k, v := range locale {
+				a.env[k] = v
+			}
+			out, code := a.run()
+			args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "
+			if !taken {
+				if code != 1 || args != " " || !strings.Contains(out, "base is not a branch of origin in the form origin/NAME") {
+					t.Errorf("%v, base %s: exit %d, arguments %q\n%s", locale, base, code, args, out)
+				}
+				continue
+			}
+			if code != 0 || !strings.Contains(args, " -base "+base+" ") {
+				t.Errorf("%v, base %s: exit %d, arguments %q\n%s", locale, base, code, args, out)
+			}
+			// tfbraid, and so the engine, has the locale of the job.
+			env := "\n" + a.read("env")
+			for k, v := range locale {
+				if !strings.Contains(env, "\n"+k+"="+v+"\n") {
+					t.Errorf("%v: tfbraid was started without %s=%s", locale, k, v)
+				}
+			}
+			if _, set := locale["LC_ALL"]; !set && strings.Contains(env, "\nLC_ALL=") {
+				t.Errorf("%v: tfbraid was started with LC_ALL", locale)
+			}
+		}
+	}
+	// The script has no test of a range that is not made there.
+	script, err := os.ReadFile("run.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n, line := range strings.Split(string(script), "\n") {
+		if strings.Contains(line, "=~") && !strings.Contains(line, "[[ $1 =~ $2 ]]") && strings.ContainsAny(line, "[") && strings.Contains(line, "-") && strings.Contains(line, "=~ ^[") {
+			t.Errorf("run.sh:%d tests a range outside of matches: %s", n+1, line)
+		}
+	}
+}
+
+// The jobs that are usual: a checkout of a pull request, which is on no
+// branch, and one of a push, which is on the branch, each whole or with one
+// commit only, and origin has a commit more by now. origin/main is fetched
+// where the command does, and main is passed on as it is.
+func TestRunTakesTheBaseOfTheUsualJobs(t *testing.T) {
+	for _, depth := range []string{"", "--depth 1"} {
+		for _, event := range []string{"pull_request", "push"} {
+			for _, base := range []string{"main", "origin/main"} {
+				for _, command := range []string{"plan", "apply", "land", "reconcile"} {
+					remote, dir := t.TempDir(), t.TempDir()
+					sh(t, remote, "git init -q -b main . && git commit -q --allow-empty -m one && git commit -q --allow-empty -m two")
+					checkout := "git clone -q " + depth + " file://" + remote + " ."
+					if event == "pull_request" {
+						checkout += " && git checkout -q --detach && git branch -D -q main"
+					}
+					sh(t, dir, checkout)
+					sh(t, remote, "git commit -q --allow-empty -m three")
+					a := newAction(t, command)
+					a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"], a.env["GITHUB_BASE_REF"] = dir, base, ""
+					out, code := a.run()
+					args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "
+					if depth != "" && (command == "plan" || command == "apply") {
+						// A plan compares with the base, and asks for the whole history.
+						if code != 1 || !strings.Contains(out, "the checkout is shallow") {
+							t.Errorf("%s %s, base %s, %s: exit %d\n%s", event, depth, base, command, code, out)
+						}
+						continue
+					}
+					fetched := sh(t, dir, "git rev-parse refs/remotes/origin/main") == sh(t, remote, "git rev-parse refs/heads/main")
+					if base == "main" {
+						// The name is for tfbraid: the branch of origin as
+						// the clone has it, or the local one of a push. A
+						// landing does not go by that.
+						if refused := code == 1 && strings.Contains(out, "write origin/NAME"); fetched || refused != (command == "land") || !refused && (code != 0 || !strings.Contains(args, " -base main ")) {
+							t.Errorf("%s %s, base %s, %s: exit %d, fetched %t, arguments %q\n%s", event, depth, base, command, code, fetched, args, out)
+						}
+						continue
+					}
+					if code != 0 || !strings.Contains(args, " -base refs/remotes/origin/main ") || strings.Contains(out, "warning") {
+						t.Errorf("%s %s, base %s, %s: exit %d, arguments %q\n%s", event, depth, base, command, code, args, out)
+					}
+					if fetched != (command != "reconcile") {
+						t.Errorf("%s %s, base %s, %s: the branch was fetched: %t\n%s", event, depth, base, command, fetched, out)
+					}
+				}
+			}
+		}
+	}
+}
+
+// The whole ID of a commit has the length of the IDs of the repository: with
+// another length it is a name that a ref can have.
+func TestRunTakesAWholeIDOfTheRepository(t *testing.T) {
+	for base, taken := range map[string]bool{strings.Repeat("a", 64): true, strings.Repeat("a", 40): false} {
+		a := newAction(t, "land")
+		dir := t.TempDir()
+		if out, err := exec.Command("git", "-C", dir, "init", "-q", "--object-format=sha256").CombinedOutput(); err != nil {
+			t.Skipf("this git makes no repository of SHA-256: %s", out)
+		}
+		a.env["INPUT_WORKING_DIRECTORY"], a.env["INPUT_BASE"] = dir, base
+		out, code := a.run()
+		if args := strings.ReplaceAll(a.read("args"), "\n", " ") + " "; taken != (code == 0 && strings.Contains(args, " -base "+base+" ")) || !taken && (code != 1 || args != " ") {
+			t.Errorf("base of %d digits: exit %d, arguments %q\n%s", len(base), code, args, out)
+		}
 	}
 }

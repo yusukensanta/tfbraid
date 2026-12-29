@@ -18,7 +18,7 @@ func TestRunAsksGitInOnePlace(t *testing.T) {
 	found := 0
 	for _, line := range strings.Split(string(script), "\n") {
 		if strings.Contains(line, "git -") {
-			if found++; !strings.HasPrefix(line, "git_in_dir() { git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C ") {
+			if found++; !strings.HasPrefix(line, "git_in_dir() { git --no-replace-objects -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C ") {
 				t.Errorf("%s", line)
 			}
 		}

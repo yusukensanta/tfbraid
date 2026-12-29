@@ -30,9 +30,19 @@ unset INPUT_GITHUB_TOKEN
 # one can have left such a file where a runner is kept. Below /dev/null there
 # is none.
 jq() { HOME=/dev/null command jq "$@"; }
+# matches VALUE EXPRESSION: whether the value fits the extended regular
+# expression. A range such as [a-f] is by the order of the locale, and in some
+# locales it has capital letters and letters with accents in it. So every such
+# test of this script is made in the locale C, whatever the job has set, and
+# only here: the variable is local, and what the script starts keeps the
+# locale of the job.
+matches() {
+  local LC_ALL=C
+  [[ $1 =~ $2 ]]
+}
 # The login that the token writes comments as: only its comments are replaced.
 comment_author=${INPUT_COMMENT_AUTHOR:-github-actions[bot]}
-[[ $comment_author =~ ^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$ ]] ||
+matches "$comment_author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
   fail "comment-author must be the login that the token writes comments as: github-actions[bot] for the token of the job, the name of a GitHub App with [bot], or a user"
 
 cmd=$INPUT_COMMAND
@@ -53,7 +63,16 @@ dir=$INPUT_WORKING_DIRECTORY
 # Every git command of this script that is about the repository. Only a .git
 # entry makes one, not the files of a directory (git 2.38 and newer). No hook
 # and no monitor of files is started: the clone can name some in the checkout.
-git_in_dir() { git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" "$@"; }
+# No object stands for another one: the history is as it was fetched.
+git_in_dir() { git --no-replace-objects -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -C "$dir" "$@"; }
+
+# quoted TEXT: prints a text that is not this script's own. Until the token
+# is printed, the runner takes none of it for a workflow command.
+quoted() {
+  local token
+  token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  printf '%s\n' "::stop-commands::$token" "$1" "::$token::"
+}
 
 # Asks tfbraid whether the directory is one to run git in, with the command $1,
 # before this script does. No is exit code 10, and $2 says what that means. Any
@@ -61,11 +80,10 @@ git_in_dir() { git -c safe.bareRepository=explicit -c core.fsmonitor=false -c co
 # that it does not know. Its message is printed as the output of the command is,
 # further down.
 ask_tfbraid() {
-  local said token code=0
+  local said code=0
   said=$("$TFBRAID_BIN" "$1" "$dir" 2>&1) || code=$?
   [ "$code" != 0 ] || return 0
-  token=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
-  printf '%s\n' "::stop-commands::$token" "$said" "::$token::"
+  quoted "$said"
   case $code in
     10) fail "$2; see the message above" ;;
     1) fail "the tfbraid of this job is older than this action, which cannot use its answer to $1; see the message above. An earlier step installed it, with the action at another commit: pin every use of the action in a job to the same commit" ;;
@@ -108,7 +126,7 @@ if [ -z "$pr" ] && [ -n "${PR_NUMBER:-}" ]; then pr="$GITHUB_REPOSITORY#$PR_NUMB
 
 # The comment goes to the pull request that the transaction belongs to, which
 # need not be the one of the event: a person may start a run and name one.
-if [[ $pr =~ ^"$GITHUB_REPOSITORY"#([0-9]+)$ ]]; then PR_NUMBER=${BASH_REMATCH[1]}; else PR_NUMBER=""; fi
+if [[ $pr == "$GITHUB_REPOSITORY#"* ]] && matches "${pr#"$GITHUB_REPOSITORY#"}" '^[0-9]+$'; then PR_NUMBER=${pr#"$GITHUB_REPOSITORY#"}; else PR_NUMBER=""; fi
 
 args=()
 [ -z "$coordinator" ] || args+=(-coordinator "$coordinator")
@@ -147,34 +165,84 @@ add_approval() {
 # clone is as old as the checkout of the job. On a base commit from before a
 # transaction landed, tfbraid plans nothing (STALE_BASE), and a landing that
 # is given such a commit records one that is too old. So a base that is a
-# branch of origin is fetched first. With the refspec written out,
-# origin/<branch> moves whatever the clone is set up to fetch, and no name of
-# a branch is taken for an option. If the fetch fails, as without the
-# credentials of the checkout, the job goes on: the check of tfbraid is what
-# protects, and the fetch only saves a run that would be refused.
-fetch_base() {
-  local branch fetched
+# branch of origin is fetched first.
+#
+# What a name stands for is the rule of tfbraid alone (DESIGN.md 13.7, "Which
+# commit a name stands for"), and this script has no copy of it. It knows one
+# thing: origin/NAME, remotes/origin/NAME, and refs/remotes/origin/NAME, with
+# nothing behind the name of the branch, are the branch NAME of origin. Only
+# these are fetched, and they are passed on by the whole name of the ref,
+# which no other ref has. Every other base is passed on as it is.
+#
+# base_for BASE [fetch|must]: sets base_arg to what tfbraid is given for BASE.
+# With "fetch" the branch is fetched first, and the job goes on if that fails:
+# the check of tfbraid is what protects, and the fetch only saves a run that
+# would be refused. With "must" the job fails where the base is not known to
+# be as origin has it now: a landing records the commit that it is given, and
+# one from before the merge would be recorded as the commit that has the
+# change. Without, the branch is as the clone has it.
+base_for() {
+  local mode=${2:-} branch="" said=""
+  base_arg=$1
   case $1 in
-    origin/?*)
-      branch=${1#origin/}
-      if git check-ref-format "refs/heads/$branch" &&
-        ! fetched=$(git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>&1); then
-        printf '%s\n' "$fetched" | sed 's/^/  git: /'
-        # A landing records the commit that it is given. One from before the
-        # merge would be recorded as the commit that has the change.
-        [ "${2:-}" != must ] || fail "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
-        echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
-      fi
-      ;;
+    refs/remotes/origin/?*) branch=${1#refs/remotes/origin/} ;;
+    remotes/origin/?*) branch=${1#remotes/origin/} ;;
+    origin/?*) branch=${1#origin/} ;;
   esac
+  if [ -z "$branch" ] || ! git check-ref-format "refs/heads/$branch" 2>/dev/null; then
+    # The whole ID of a commit is the same commit at any time. It has the
+    # length of the IDs of this repository: with another one it is a name
+    # that a ref can have.
+    if [ -z "$mode" ] || whole_id "$1"; then return 0; fi
+    [ "$mode" != must ] ||
+      fail "base is not a branch of origin in the form origin/NAME, and not the whole ID of a commit. A landing records the commit of the base branch as origin has it now, and only a base of that form is fetched: write origin/NAME, as origin/main"
+    echo "tfbraid: base is not of the form origin/NAME, so nothing was fetched for it, and tfbraid takes it as this clone has it"
+    return 0
+  fi
+  base_arg=refs/remotes/origin/$branch
+  [ -n "$mode" ] || return 0
+  if said=$(fetch_branch "$branch" 2>&1); then
+    keeps_fetch_head || echo "tfbraid: this git is older than 2.29, and the fetch of the base branch wrote FETCH_HEAD"
+    return 0
+  fi
+  # What git says can have text of the remote in it: no control characters.
+  [ -z "$said" ] || quoted "$(printf '%s\n' "$said" | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/  git: /')"
+  [ "$mode" != must ] || fail "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
+  echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
 }
 
-# The ref that fetch_base fetches, by its whole name, which no other ref has.
-in_full() {
-  case $1 in
-    origin/?*) if git check-ref-format "refs/heads/${1#origin/}"; then printf 'refs/remotes/%s\n' "$1"; else printf '%s\n' "$1"; fi ;;
-    *) printf '%s\n' "$1" ;;
-  esac
+whole_id() {
+  local digits=40
+  [ "$(git_in_dir rev-parse --show-object-format 2>/dev/null)" != sha256 ] || digits=64
+  matches "$1" "^[0-9a-f]{$digits}\$"
+}
+
+# from_origin REFSPEC: fetches that, and nothing else changes: no tag, no ref
+# that the clone is set up to fetch along (--refmap=), not origin/HEAD, which
+# git makes by itself from 2.48, and not FETCH_HEAD, which can be the base of
+# a later step, where git can leave it (2.29). It fetches only from a remote
+# that is configured.
+from_origin() {
+  local keep=()
+  if [ -z "$(git_in_dir config --get remote.origin.url 2>/dev/null)" ]; then
+    echo "this clone has no remote that is called origin" >&2
+    return 1
+  fi
+  ! keeps_fetch_head || keep=(--no-write-fetch-head)
+  git_in_dir -c remote.origin.followRemoteHEAD=never fetch --quiet --no-tags --no-recurse-submodules --refmap= ${keep[@]+"${keep[@]}"} origin "$1"
+}
+keeps_fetch_head() { [[ $(git_in_dir fetch -h 2>&1 || true) == *write-fetch-head* ]]; }
+
+# fetch_branch BRANCH: fetches the branch of origin into its ref of the clone.
+# A fetch into a symbolic ref would write the ref that it points to, as
+# origin/HEAD points to origin/main, so such a ref is not fetched, and no
+# branch that is called HEAD.
+fetch_branch() {
+  if [ "$1" = HEAD ] || git_in_dir symbolic-ref -q "refs/remotes/origin/$1" >/dev/null 2>&1; then
+    echo "the ref is symbolic, as origin/HEAD is, and is not fetched: name the branch that it stands for" >&2
+    return 1
+  fi
+  from_origin "+refs/heads/$1:refs/remotes/origin/$1"
 }
 
 # A landing looks whether the base branch has the commit that was applied, and
@@ -186,7 +254,7 @@ in_full() {
 fetch_head() {
   [ -n "$PR_NUMBER" ] || return 0
   [ "$(git_in_dir rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
-  git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head" >/dev/null 2>&1 || true
+  from_origin "refs/pull/$PR_NUMBER/head" >/dev/null 2>&1 || true
 }
 
 # A job that is run again checks out the commit of its first run. If the
@@ -202,7 +270,7 @@ newer_base() {
   branch=${branch#refs/heads/}
   git check-ref-format "refs/heads/$branch" || return 0
   [ "$(git_in_dir rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
-  git_in_dir fetch --quiet --no-tags --no-recurse-submodules origin "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null 2>&1 || return 0
+  fetch_branch "$branch" >/dev/null 2>&1 || return 0
   git_in_dir merge-base --is-ancestor HEAD "refs/remotes/origin/$branch" 2>/dev/null ||
     fail "the job is run again, and the branch that was pushed no longer has the commit that is checked out: its history was rewritten since. A landing would record a commit that the base branch lacks. Land by hand, with base set to the base branch"
   echo "tfbraid: the job is run again: the landing records the base branch as it is now"
@@ -217,7 +285,7 @@ case $cmd in
     if [ "$(git_in_dir rev-parse --is-shallow-repository)" = true ]; then
       fail "the checkout is shallow, so the base branch is missing: set fetch-depth: 0 on actions/checkout"
     fi
-    fetch_base "$base"
+    base_for "$base" fetch
     if [ "$cmd" = apply ] && [ -n "$INPUT_DIGEST" ] && [ "$INPUT_AUTO_APPROVE" != true ]; then
       # A digest is the approval of one commit, and whoever approved says
       # which: the plan shows it beside the digest. Nothing stands in for it
@@ -225,13 +293,13 @@ case $cmd in
       # event has it, are the commit of now, which can be another one than
       # was approved, and tfbraid would plan it, with the credentials of this
       # job, before the digest could tell.
-      [[ $INPUT_HEAD =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+      matches "$INPUT_HEAD" '^([0-9a-f]{40}|[0-9a-f]{64})$' ||
         fail "with digest, set head to the commit that the approved plan was made of, with all 40 or 64 digits of its ID: the comment of the plan shows it beside the digest, and its report has it as head_sha. A branch, HEAD, or the head of the pull request can be another commit by now."
       head=$INPUT_HEAD
     else
       head=${INPUT_HEAD:-${PR_HEAD_SHA:-HEAD}}
     fi
-    args+=(-dir "$dir" -base "$(in_full "$base")" -head "$head")
+    args+=(-dir "$dir" -base "$base_arg" -head "$head")
     [ -z "$engine" ] || args+=(-engine "$engine")
     [ -z "$pr" ] || args+=(-pr "$pr")
     add_inputs
@@ -271,12 +339,13 @@ case $cmd in
     [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
     [ "${INPUT_UNFINISHED:-false}" != true ] || args+=(-unfinished)
     [ "${INPUT_UNMERGED:-false}" != true ] || args+=(-unmerged)
+    add_actor
     # The commit that is recorded as the one of the base branch that has the
     # change is what is checked out, unless base names it: for a job whose
     # checkout is not the base branch.
     if [ -n "$INPUT_BASE" ]; then
-      fetch_base "$INPUT_BASE" must
-      args+=(-base "$(in_full "$INPUT_BASE")")
+      base_for "$INPUT_BASE" must
+      args+=(-base "$base_arg")
     fi
     if [ -z "$INPUT_BASE" ]; then newer_base; fi
     fetch_head
@@ -289,7 +358,10 @@ case $cmd in
     # The commit that is compared is HEAD, unless base names another: run it
     # in a checkout of the base branch.
     args+=(-dir "$dir")
-    [ -z "$INPUT_BASE" ] || args+=(-base "$(in_full "$INPUT_BASE")")
+    if [ -n "$INPUT_BASE" ]; then
+      base_for "$INPUT_BASE"
+      args+=(-base "$base_arg")
+    fi
     [ -z "$engine" ] || args+=(-engine "$engine")
     add_inputs
     if [ "${INPUT_APPLY_BASE:-false}" = true ]; then
@@ -362,10 +434,10 @@ if [ "$cmd" = plan ] || [ "$cmd" = apply ]; then
   commit=$(jq -r '.head_sha // ""' <<<"$report_json" 2>/dev/null || true)
 fi
 # Only values of the expected form become outputs.
-[[ $result =~ ^[a-z_]+$ ]] || result=error
-[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || digest=""
-[[ $transaction =~ ^[0-9A-Za-z]+$ ]] || transaction=""
-[[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || commit=""
+matches "$result" '^[a-z_]+$' || result=error
+matches "$digest" '^sha256:[0-9a-f]{64}$' || digest=""
+matches "$transaction" '^[0-9A-Za-z]+$' || transaction=""
+matches "$commit" '^([0-9a-f]{40}|[0-9a-f]{64})$' || commit=""
 {
   echo "result=$result"
   echo "exit-code=$code"
@@ -386,7 +458,7 @@ case $result in
   *) said="$said not known" ;;
 esac
 status=$(jq -r '.transaction.status // ""' <<<"$report_json" 2>/dev/null) || status=""
-if [[ $transaction =~ ^[0-9A-HJKMNP-TV-Z]{26}$ ]]; then
+if matches "$transaction" '^[0-9A-HJKMNP-TV-Z]{26}$'; then
   case $status in
     PLANNED | WAITING | RESERVED | APPLYING | APPLIED | COMMITTED | PARTIAL | QUARANTINED | LANDED | ABORTED)
       said="$said, transaction $transaction $status" ;;
@@ -396,7 +468,7 @@ fi
 if [ "$cmd" = reconcile ]; then
   for count in checked drifted repaired config_differences applied skipped; do
     number=$(jq -r --arg count "$count" '.reconciliation[$count] // "" | tostring' <<<"$report_json" 2>/dev/null) || number=""
-    if [[ $number =~ ^[0-9]{1,12}$ ]]; then said="$said, $count $number"; fi
+    if matches "$number" '^[0-9]{1,12}$'; then said="$said, $count $number"; fi
   done
 fi
 echo "$said"
@@ -424,7 +496,7 @@ if [ -n "$comment_text" ]; then
           .[] | select(.user.login == $author and (.body | type == "string" and startswith($marker))) | .id' |
         tail -n 1) || id=""
       # An ID is a number, and becomes a part of a path below.
-      [[ $id =~ ^[0-9]+$ ]] || id=""
+      matches "$id" '^[0-9]+$' || id=""
       if [ -n "$id" ]; then
         printf '%s\n%s\n' "$marker" "$comment_text" |
           GH_TOKEN=$comment_token gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@-" --silent ||
@@ -455,7 +527,7 @@ if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
     # What blocks has a code, and only something of that form is printed: here
     # the runner takes a line for a command again.
     codes=$(jq -r '[.findings[]? | select(.blocking == true) | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
-    if [[ $codes =~ ^[A-Z_]+(,\ [A-Z_]+)*$ ]]; then
+    if matches "$codes" '^[A-Z_]+(, [A-Z_]+)*$'; then
       echo "tfbraid: blocked by $codes; see the report, and docs/usage.md, \"When something goes wrong\""
     else
       echo "tfbraid: blocked: another transaction is in the way, or the base branch is behind; see the report"

@@ -2441,17 +2441,20 @@ func (opt RecoverOptions) recordReleased(ctx context.Context, tx registry.Tx) (e
 // ran the command that typ names. What cannot be recorded is not done: the
 // answer to "who released this" must not depend on luck.
 func (opt RecoverOptions) recordActor(ctx context.Context, id, typ string) error {
-	who := opt.Actor
+	err := recordActor(ctx, opt.Coordinator, id, typ, opt.Actor, PlanOptions{Now: opt.Now}.now())
+	crash("recover:asked")
+	return err
+}
+
+// recordActor adds to the journal of the transaction id that who ran the
+// command that typ names (coord.Asked), at the time at.
+func recordActor(ctx context.Context, c coord.Coordinator, id, typ string, who registry.Actor, at time.Time) error {
 	if who == (registry.Actor{}) {
 		// The command always names somebody. A caller that does not is on
 		// record all the same, so that every run leaves the same journal.
 		who = registry.Actor{Kind: "system", Name: "unknown"}
 	}
-	err := opt.Coordinator.AppendEvent(ctx, id, coord.Event{
-		At: PlanOptions{Now: opt.Now}.now(), Type: typ, IDKey: coord.EventActor, IDValue: who.Kind + ":" + who.Name,
-	})
-	crash("recover:asked")
-	return err
+	return c.AppendEvent(ctx, id, coord.Event{At: at, Type: typ, IDKey: coord.EventActor, IDValue: who.Kind + ":" + who.Name})
 }
 
 // pendingChanges returns the addresses among targets that a plan without
