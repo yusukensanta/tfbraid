@@ -172,7 +172,8 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD AUTO_MERGE V2 X-1; do git update-ref
 
 	// What git keeps under such a name is what the name stands for, as before:
 	// it is not refused, and it is not the branch.
-	script(t, repo, "git update-ref FETCH_HEAD HEAD && git update-ref ORIG_HEAD HEAD~1")
+	// Written as a fetch writes it: a newer git updates no such ref by hand.
+	script(t, repo, "printf '%s\\t\\tbranch main of origin\\n' \"$(git rev-parse HEAD)\" > \"$(git rev-parse --git-dir)/FETCH_HEAD\" && git update-ref ORIG_HEAD HEAD~1")
 	check("with refs of git's own", map[string]string{"FETCH_HEAD": three, "ORIG_HEAD": two, "MERGE_HEAD": "none"})
 	script(t, repo, ": > \"$(git rev-parse --git-dir)/FETCH_HEAD\"")
 	check("with an empty FETCH_HEAD", map[string]string{"FETCH_HEAD": "none"})
@@ -217,7 +218,7 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD AUTO_MERGE V2 X-1; do git update-ref
 		t.Fatal(err)
 	}
 	noted := strings.TrimSpace(string(out))
-	check("with a tag of the form of an ID", map[string]string{long: "ambiguous", three: three, noted: "ambiguous"})
+	check("with a tag of the form of an ID", map[string]string{long: "ambiguous", three: three, noted: "ambiguous", strings.ToUpper(noted): "ambiguous", strings.ToUpper(three): three})
 
 	// The first digits of the ID of an object: whoever brings a commit into
 	// the clone chooses those. A branch of that name is not taken for them,

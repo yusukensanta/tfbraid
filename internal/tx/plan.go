@@ -441,15 +441,19 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if rep.BaseSHA, err = config.ResolveCommit(ctx, repo, opt.Base); err != nil {
 		return p, err
 	}
-	if rep.HeadSHA, err = config.ResolveCommit(ctx, repo, opt.Head); err != nil {
+	rep.HeadSHA, err = config.ResolveCommit(ctx, repo, opt.Head)
+	// A name of the form of an ID that is another object is an error of its
+	// own there, and for an approval it is the finding below.
+	another := opt.exactHead && errors.Is(err, config.ErrNotThatCommit)
+	if err != nil && !another {
 		return p, err
 	}
-	if opt.exactHead && rep.HeadSHA != opt.Head {
+	if another || opt.exactHead && rep.HeadSHA != opt.Head {
 		// This is the resolution that the plan is made of, so it is the one
 		// that has to give the approved ID: a tag of the name of an ID can
 		// have appeared since the apply was let in. Nothing of the commit
 		// was read yet, and the report does not name it.
-		logf("the head of an apply with -digest has to be the ID of a commit, and git resolves %s to another object, the commit %s", opt.Head, rep.HeadSHA)
+		logf("the head of an apply with -digest has to be the ID of a commit, and git resolves %s to another object", opt.Head)
 		rep.Result, rep.BaseSHA, rep.HeadSHA, rep.Findings = report.Blocked, "", "", []report.Finding{unnamedCommit()}
 		return p, nil
 	}

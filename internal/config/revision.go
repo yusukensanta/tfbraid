@@ -15,6 +15,10 @@ import (
 // a ref has it which is not the one that the name is for.
 var ErrAmbiguous = errors.New("the name of the commit is not clear")
 
+// ErrNotThatCommit is the ErrAmbiguous of a name that has the form of the
+// whole ID of a commit and stands for another object.
+var ErrNotThatCommit = fmt.Errorf("%w", ErrAmbiguous)
+
 // ResolveCommit returns the ID of the commit that a person named, in the
 // repository that dir is in. Every name of a commit goes through here.
 //
@@ -40,9 +44,9 @@ func ResolveCommit(ctx context.Context, dir, rev string) (string, error) {
 	// The form of an ID is not enough. In a repository of SHA-1, 64 digits
 	// are a name that a tag or a branch can have, and the ID of an annotated
 	// tag stands for the commit that the tag points to.
-	if err == nil && wholeID.MatchString(rev) && id != rev {
+	if err == nil && wholeID.MatchString(strings.ToLower(rev)) && !strings.EqualFold(id, rev) { // git reads capitals as well
 		return "", errtext.Errorf("%w: %s has the form of the whole ID of a commit, and git resolves it to another object: "+
-			"it is the name of a tag or a branch, or the ID of an annotated tag. Name the commit by its own ID", ErrAmbiguous, errtext.Name(rev))
+			"it is the name of a tag or a branch, or the ID of an annotated tag. Name the commit by its own ID", ErrNotThatCommit, errtext.Name(rev))
 	}
 	return id, err
 }
