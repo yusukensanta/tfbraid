@@ -43,8 +43,8 @@ matches "$comment_author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
 
 cmd=$INPUT_COMMAND
 case $cmd in
-  plan | apply | land | status | reconcile | export | recover) ;;
-  *) fail "command must be plan, apply, land, status, reconcile, export, recover, comment, approval, or merge" ;;
+  plan | apply | land | status | reconcile | export | recover | rollback) ;;
+  *) fail "command must be plan, apply, land, status, reconcile, export, recover, rollback, comment, approval, or merge" ;;
 esac
 
 # pull_request_target runs with the secrets of the base repository. A plan runs
@@ -178,13 +178,18 @@ add_approval() {
 # one from before the merge would be recorded as the commit that has the
 # change; a recover goes by the settings and the backend of the commit that
 # it is given, and checks the work tree against it, which says nothing if the
-# commit is from before the state was moved. Without, the branch is as the
-# clone has it.
+# commit is from before the state was moved; a rollback applies the commit
+# that it is given without the change, and one from before a later merge
+# would undo that merge with it. Without, the branch is as the clone has it.
 must_form="A landing records the commit of the base branch as origin has it now"
 must_fetch="a landing must not record a commit of it that may be old"
 if [ "$cmd" = recover ]; then
   must_form="A recover goes by the settings and the backend of the base branch as origin has it now"
   must_fetch="a recover must not go by a commit of it that may be old"
+fi
+if [ "$cmd" = rollback ]; then
+  must_form="A rollback applies the base branch as origin has it now, without the change of the transaction"
+  must_fetch="a rollback must not apply a commit of it that may be old"
 fi
 base_for() {
   local mode=${2:-} branch="" said=""
@@ -379,41 +384,68 @@ case $cmd in
       fail "for reconcile, digest and auto-approve approve what apply-base does: set apply-base to \"true\" with them"
     fi
     ;;
-  recover)
+  recover | rollback)
     # For one transaction, in a run that was started by hand or through the
     # API (workflow_dispatch) and no other: a run that an event or a schedule
-    # starts has nobody who looked at what the transaction left. Who may
-    # start such a run is not the gate: the reviewers of the environment of
-    # the job are. A recover as a step behind an apply, in the run of another
-    # event, is refused with it, which was decided: docs/DESIGN.md, 13.11.
+    # starts has nobody who looked at what the transaction left, or who asked
+    # for it to be undone. Who may start such a run is not the gate: the
+    # reviewers of the environment of the job are. A recover as a step behind
+    # an apply, in the run of another event, is refused with it, which was
+    # decided: docs/DESIGN.md, 13.11. The command is one of the two words here.
     [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] ||
-      fail "recover is for a run started by hand or through the API: the workflow runs on workflow_dispatch and takes the ID of the transaction as its input. A recover as a step in the run of another event is refused"
+      fail "$cmd is for a run started by hand or through the API: the workflow runs on workflow_dispatch and takes the ID of the transaction as its input. A $cmd as a step in the run of another event is refused"
     # The form that tfbraid asks of an ID (registry.ValidID): letters and
     # digits, 40 at most. So it is one argument that is no option, and it is
     # printed nowhere by this script.
     tx=${INPUT_TX:-}
+    to="to recover"
+    [ "$cmd" != rollback ] || to="to roll back"
     matches "$tx" '^[0-9A-Za-z]{1,40}$' ||
-      fail "set tx: the ID of the transaction to recover, as tfbraid status shows it. It has letters and digits only, 40 at most"
+      fail "set tx: the ID of the transaction $to, as tfbraid status shows it. It has letters and digits only, 40 at most"
+    if [ "$cmd" = rollback ]; then
+      # The approval of a rollback from the action is the digest of its plan,
+      # and nothing else: without one, tfbraid plans the rollback, applies
+      # nothing, and gives the digest. So there is no word here that applies
+      # whatever the plan is, and what looks like one is refused and not
+      # passed over: whoever set it expects an apply. A digest has the form
+      # of one, and what it was given is printed nowhere.
+      [ "${INPUT_AUTO_APPROVE:-false}" != true ] ||
+        fail "a rollback from the action is approved by the digest of its plan only, and nothing was run: take auto-approve out of the step. A run without digest plans the rollback and gives the digest as its output"
+      [ -z "${INPUT_DIGEST:-}" ] || matches "$INPUT_DIGEST" '^sha256:[0-9a-f]{64}$' ||
+        fail "digest is not the digest of a plan, which is sha256: and 64 digits, and nothing was run: give the output digest of the run that planned the rollback"
+    fi
     # Recover makes a checkout of the commit that was applied, merged into
-    # the commit that it was planned on.
+    # the commit that it was planned on, and a rollback takes the difference
+    # of the two out of the base branch.
     if [ "$(git_in_dir rev-parse --is-shallow-repository)" = true ]; then
       fail "the checkout is shallow, so the commits of the transaction are missing: set fetch-depth: 0 on actions/checkout"
     fi
     args+=(-dir "$dir")
     [ -z "$engine" ] || args+=(-engine "$engine")
+    # A rollback plans, so it takes the files that git does not track, as an
+    # apply does. Recover takes those that the transaction recorded.
+    [ "$cmd" != rollback ] || add_inputs
     add_actor
     # The settings and the backend are those of HEAD, unless base names the
     # base branch. Recover then also checks that the work tree has the
     # backend of that commit, which finds a checkout from before the state
-    # was moved, so the commit has to be the branch as it is now.
+    # was moved, so the commit has to be the branch as it is now. For a
+    # rollback it is the commit that is applied without the change.
     if [ -n "$INPUT_BASE" ]; then
       base_for "$INPUT_BASE" must
       args+=(-base "$base_arg")
     fi
+    if [ "$cmd" = rollback ]; then
+      [ -z "${INPUT_DIGEST:-}" ] || args+=(-digest "$INPUT_DIGEST")
+      [ -z "${INPUT_WAIT:-}" ] || args+=(-wait "$INPUT_WAIT")
+    fi
     # Nothing else of recover has an input: not -release, which ends a
     # transaction without looking, not -forget-base, and not -state, whose
-    # file is on the machine of the apply. The commits of the transaction
-    # have to be in the clone, and tfbraid says so where they are not.
+    # file is on the machine of the apply. Nor of rollback: not what applies
+    # without an approval, not -accept-loss, which is the word of a person at
+    # a machine about what an undo loses, and no place for a state on a runner
+    # that is gone with its job. The commits of the transaction have to be in
+    # the clone, and tfbraid says so where they are not.
     args+=("$tx")
     ;;
 esac
@@ -507,8 +539,9 @@ if matches "$transaction" '^[0-9A-HJKMNP-TV-Z]{26}$'; then
     *) said="$said, transaction $transaction" ;;
   esac
 fi
-# What a recover found: the codes of its findings, which are words of tfbraid.
-if [ "$cmd" = recover ]; then
+# What a recover found, and what a rollback says of its plan or of what it
+# did: the codes of the findings, which are words of tfbraid.
+if [ "$cmd" = recover ] || [ "$cmd" = rollback ]; then
   codes=$(jq -r '[.findings[]? | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
   if matches "$codes" '^[A-Z_]+(, [A-Z_]+)*$'; then said="$said, findings $codes"; fi
 fi
@@ -524,7 +557,7 @@ if [ -n "$comment_text" ]; then
   printf '%s\n' "$comment_text" >>"$GITHUB_STEP_SUMMARY"
   # These are about no pull request, or write no comment: their report is
   # the summary.
-  if [ "$INPUT_COMMENT" = true ] && [ -n "${PR_NUMBER:-}" ] && [[ ! $cmd =~ ^(status|reconcile|export|recover)$ ]]; then
+  if [ "$INPUT_COMMENT" = true ] && [ -n "${PR_NUMBER:-}" ] && [[ ! $cmd =~ ^(status|reconcile|export|recover|rollback)$ ]]; then
     if [ -z "$comment_token" ]; then
       # A job that is given no token posts nothing, which is the default.
       # Its comment is the file of the output comment-file, for a job that
@@ -568,12 +601,25 @@ fail_on_blocked=$INPUT_FAIL_ON_BLOCKED
 # A recover has no blocked result, and does not use the input
 # (action/inputs.txt): whatever it ends with is the end of the step.
 if [ "$cmd" = recover ]; then fail_on_blocked=true; fi
+# A rollback that is given no digest was asked for a plan and its digest, and
+# tfbraid answers with them as blocked: that is what the run was for, and no
+# failure. Blocked without a digest is a rollback that tfbraid refuses, as
+# for a later transaction that builds on this one, and with a digest the run
+# is an apply.
+waits_for_approval=false
+if [ "$cmd" = rollback ] && [ -z "${INPUT_DIGEST:-}" ] && [ -n "$digest" ]; then
+  # And nothing else blocks: the one finding that does asks for the approval.
+  blocking=$(jq -r '[.findings[]? | select(.blocking == true) | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || blocking=""
+  [ "$blocking" != PLAN_CHANGED ] || waits_for_approval=true
+fi
 if [ -z "$fail_on_blocked" ]; then
-  if [ "$cmd" = plan ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
+  if [ "$cmd" = plan ] || [ "$waits_for_approval" = true ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi
 if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
   if [ "$cmd" = land ]; then
     echo "tfbraid: blocked: the change is not merged, or its apply is not finished; see the report"
+  elif [ "$waits_for_approval" = true ]; then
+    echo "tfbraid: the rollback is planned, and nothing is reserved or applied: it waits for its approval. The summary shows what it would write, and the output digest is what a run with the input digest applies"
   else
     # What blocks has a code, and only something of that form is printed: here
     # the runner takes a line for a command again.

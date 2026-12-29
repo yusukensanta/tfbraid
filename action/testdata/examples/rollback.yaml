@@ -1,0 +1,71 @@
+concurrency: tfbraid-rollback-${{ inputs.tx }}
+jobs:
+    apply:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-apply
+        if: ${{ needs.plan.outputs.digest != '' }}
+        needs: plan
+        permissions:
+            contents: read
+            id-token: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+            - run: terraform init
+            - id: rollback
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                base: origin/main
+                command: rollback
+                digest: ${{ needs.plan.outputs.digest }}
+                tx: ${{ inputs.tx }}
+                wait: 15m
+            - if: ${{ !cancelled() && steps.rollback.outputs.report != '' }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                name: tfbraid-rollback
+                path: |
+                    ${{ steps.rollback.outputs.report }}
+                    ${{ steps.rollback.outputs.comment-file }}
+                retention-days: 30
+    plan:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-base
+        outputs:
+            digest: ${{ steps.plan.outputs.digest }}
+        permissions:
+            contents: read
+            id-token: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+            - run: terraform init
+            - id: plan
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                base: origin/main
+                command: rollback
+                tx: ${{ inputs.tx }}
+            - if: ${{ !cancelled() && steps.plan.outputs.report != '' }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                name: tfbraid-rollback-plan
+                path: |
+                    ${{ steps.plan.outputs.report }}
+                    ${{ steps.plan.outputs.comment-file }}
+                retention-days: 30
+name: tfbraid rollback
+"on":
+    workflow_dispatch:
+        inputs:
+            tx:
+                description: ID of the transaction to undo, as tfbraid status and the report of its apply show it
+                required: true
+permissions: {}
+run-name: roll back transaction ${{ inputs.tx }}

@@ -76,7 +76,7 @@ func TestInputsTableIsThatOfTheAction(t *testing.T) {
 	}
 	rows := inputsTable(t)
 	all := rows[0].commands
-	if want := []string{"plan", "apply", "land", "status", "reconcile", "export", "recover", "comment", "approval", "merge"}; !slices.Equal(all, want) {
+	if want := []string{"plan", "apply", "land", "status", "reconcile", "export", "recover", "rollback", "comment", "approval", "merge"}; !slices.Equal(all, want) {
 		t.Errorf("the commands of the table are %v, want %v", all, want)
 	}
 	// The commands as the description of the input names them.
@@ -225,7 +225,7 @@ func TestInputsWarnAboutWhatDiffersFromTheDefault(t *testing.T) {
 // run it, and nothing is said about its inputs here: its name would be text
 // of the workflow in an annotation.
 func TestInputsWarnAboutNoUnknownCommand(t *testing.T) {
-	for _, command := range []string{"", "Plan", "plan ", "plan apply", "*", "rollback", "Recover", "plan\n::error::x", "command"} {
+	for _, command := range []string{"", "Plan", "plan ", "plan apply", "*", "show", "Rollback", "Recover", "plan\n::error::x", "command"} {
 		a := newInputs(t, command)
 		a.env["INPUT_DIGEST"], a.env["INPUT_WAIT"] = approvedDigest, "15m"
 		if out, code := a.run(); code != 0 || out != "" {
@@ -310,9 +310,10 @@ func TestExamplesGiveNoInputThatIsNotUsed(t *testing.T) {
 			yamlBlocks++
 		}
 	}
-	// As many as docs/usage.md had as one page, and the workflow that recovers.
-	if yamlBlocks != 25 {
-		t.Errorf("the pages have %d blocks of YAML, and 25 are known", yamlBlocks)
+	// As many as docs/usage.md had as one page, the workflow that recovers,
+	// and the one that rolls back.
+	if yamlBlocks != 26 {
+		t.Errorf("the pages have %d blocks of YAML, and 26 are known", yamlBlocks)
 	}
 	steps := 0
 	for name, text := range texts {

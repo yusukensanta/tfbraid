@@ -15,7 +15,7 @@ This document describes the design, and not all of it is built. As of December
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`, `mode`; `status -actor` and `-pr` list transactions that have ended, too; `show` prints the whole record of a transaction, with a schema of its own. The comment of a plan without writes that holds the whole state says so; not built: moves in the JSON report. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write of a type without a rule also claims the type as a whole, for strict mode. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. A name and an ARN give one key where the rule has an `arn_name`, for functions, KMS keys, ECS clusters, secrets, database instances, and S3 buckets. The policy is the built-in one, with rules for 201 AWS types ([policy-aws.md](policy-aws.md)). `e2e/predicted` compares the calls of the AWS provider with the keys, against an emulator, before every release; its `types.txt` has the exceptions. `.tfbraid/policy.yaml` of the base commit goes over the built-in one. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
-| Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. A change of a provider alias is undone, too, also where it wrote nothing. A write that can meet another object than the state has, because the provider has other settings or another alias, is refused until it is accepted by its address. Tested with the built-in resource and a stand-in for a provider only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. Not built: dependents by real object, undoing side effects, the action |
+| Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. A change of a provider alias is undone, too, also where it wrote nothing. A write that can meet another object than the state has, because the provider has other settings or another alias, is refused until it is accepted by its address. Tested with the built-in resource and a stand-in for a provider only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. The GitHub Action runs it for one transaction, in a run started by hand or through the API, and applies it by the digest of its plan only (`command: rollback`, 13.11); `-accept-loss` and `-auto-approve` are for a person at a machine, and so are the push of the revert commit and the landing of the rollback. Not built: dependents by real object, undoing side effects |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. After a merge without an apply that gave a provider other settings, it reads with the earlier ones as well, and keeps and reports what is still there or cannot be looked for, until a person says `-accept-loss`; a squash of such a change with other commits before it can leave entries kept (13.9). `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`, which also counts the differences that the runs of reconcile put down to `outside`, for each run and in sum; no rate and no switch uses that number. Strict mode is built: `reconcile` switches it on when the drift repair rate passes the threshold, and a person switches it off with `tfbraid mode aggressive`. Not built: opening a repair pull request |
 | `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, `lfs`, `mode`, and `allow_untested_engine`, read from the base commit. `apply_on: merge` and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus, with the differences from outside that reconcile found |
 | Log tables `tx_writes`, `tx_api_calls`, `verifications`, `attempts` | 13.3 | Every coordinator stores all but `tx_api_calls`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`, with what the drift repair rate is computed from. The journal says with which inputs an attempt ran, by path. Every apply and rollback leaves one row in `attempts` when it ends (SQLite schema version 5). `tx_api_calls` needs the proxy. Transactions leave the registry a day after they end, and the history keeps them |
@@ -3633,8 +3633,8 @@ The script of the action has no copy of this rule (`action/run.sh`): tfbraid
 is the only one that says what a name stands for. The script knows one thing
 about its input `base`. `origin/NAME`, `remotes/origin/NAME`, and
 `refs/remotes/origin/NAME`, with the name of a branch and nothing behind it,
-are the branch of `origin`. Only these are fetched, for plan, apply, land, and
-recover, and they are passed on as `refs/remotes/origin/NAME`, the whole name of the
+are the branch of `origin`. Only these are fetched, for plan, apply, land,
+recover, and rollback, and they are passed on as `refs/remotes/origin/NAME`, the whole name of the
 ref, which no other ref has. The fetch changes nothing else: no tag, no ref
 that the clone is set up to fetch along, and not `FETCH_HEAD`, where git can
 leave it (2.29); a symbolic ref, as `origin/HEAD`, is not fetched, because
@@ -3652,7 +3652,9 @@ the same way, and for the same kind of reason: recover goes by the settings
 and the backend of the commit that it is given, and with a base it checks
 that the work tree has the backend of that commit ("The backend of a change
 and of the work tree"), which says nothing if the commit is from before the
-state was moved. For every other command any other
+state was moved. `command: rollback` does as well: a rollback applies the
+commit that it is given without the change of the transaction, and a commit
+from before a later merge would undo that merge with it. For every other command any other
 value is passed on as it is, with nothing fetched, and tfbraid decides by the
 rule above on what the clone has; plan and apply say in the log that nothing
 was fetched.
@@ -7433,7 +7435,7 @@ findings that block, and nothing else of the report.
 
 **The GitHub Action and recover.** `command: recover` runs `tfbraid recover <tx>`
 for the transaction that the input `tx` names (issue 221, decided on 27 December
-2026: recover first, then rollback, which the action does not have yet). The
+2026: recover first, then rollback, which the next paragraph has). The
 script takes the ID only in the form that tfbraid asks of one, letters and
 digits and 40 at most, before it starts tfbraid, so the ID is one argument
 that is no option, and the script prints it nowhere; what the log line of the
@@ -7465,6 +7467,51 @@ refuses a shallow clone, and it writes no comment: the report is the summary
 of the run and the file of the output `report`. The last line of the step in
 the log has the exit code, the result, the transaction with its status, and
 the codes of the findings, each only in its known form.
+
+**The GitHub Action and rollback.** `command: rollback` runs
+`tfbraid rollback <tx>`, the second half of issue 221, with the approval by
+digest that an apply has (13.2). It takes the transaction, the event, the
+clone, and the base as recover does: the ID in the form of one, a run on
+`workflow_dispatch` and no other, no shallow clone, and a base that is
+`origin/NAME`, fetched first, or the whole ID of a commit. There are two runs
+of it. Without the input `digest` the script passes none, tfbraid plans the
+rollback and answers blocked with exit code 3 and the digest of the plan
+(13.8), nothing is reserved or applied, and the outputs `digest`, `result`,
+and `report` and the summary of the run say what would be undone. That answer
+is what the run was asked for, so it does not fail the step unless
+`fail-on-blocked` is `true`. A blocked answer without a digest is a rollback
+that tfbraid refuses, and fails the step as it does for an apply, and so does
+every blocked answer of a run with a digest; `fail-on-blocked` set to `false`
+takes the failure away for all of them. With `digest` the script passes
+`-digest`, and tfbraid applies the plan only if it is that one. The script
+takes a digest only as `sha256:` and 64 digits and prints nothing of another
+value. Decided (29 December 2026): nothing that the action is given applies a
+rollback without a digest. The script has no `-auto-approve` for it, and the
+input `auto-approve` set to `true` ends the step before tfbraid is started,
+since whoever set it expects an apply and would get a plan. Nor does it pass
+`-accept-loss`: the input of that name is for plan and apply, where it means
+an object that was not found, and the first step refuses it with any other
+command; what an undo loses is accepted by a person at a machine. It passes
+`-dir`, `-coordinator` and `-engine` where they are given, `-input` for the
+input `inputs`, since a rollback plans, `-actor` as for an apply, `-base`,
+`-digest`, and `-wait`, and nothing else: no `-keep-state`, for which the
+action has no input, and no `-allow-untested-engine`. It writes no comment:
+a rollback has no pull request of its own. The log line of the step is that
+of a recover, with the transaction of the rollback.
+
+The example has two jobs. The first plans and gives the digest as an output
+of the job; the second needs it, names the environment of the applies, and
+passes that digest, so the reviewers approve after the plan is there to read,
+and what is applied is the plan of the first job and not a value that a
+person typed. The first job is not without an environment and not with a role
+that only reads: `rollback` opens the coordinator as a command that writes,
+also where it only plans (13.6, "Commands that only read"). It names the
+environment of the landing and of reconcile, without reviewers and for the
+default branch only, whose role reads what a full plan reads. Not built, and
+so left to a person at a machine: the push of the revert commit, which is in
+the checkout of the job alone and which a job that may only read the
+repository cannot push, and `tfbraid land <rollback>`, since `command: land`
+takes the pull request of a transaction and a rollback has none.
 
 **`keep_state`** is a directory, and has no default and no variable: a state
 on disk is not encrypted, so one is kept only where someone said so (13.10).

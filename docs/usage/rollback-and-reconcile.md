@@ -28,6 +28,13 @@ report ([example](../spec/examples/rollback.json)). The repository needs
 the commits of the transaction; for a pull request whose branch is gone:
 `git fetch origin pull/<number>/head`.
 
+From GitHub, the workflow [roll back by hand](github-actions.md#roll-back-by-hand)
+runs the same two steps: one job plans the rollback, and a second applies the
+digest of that plan after the reviewers of the applies said yes. It has no
+`-auto-approve` and no `-accept-loss`, it does not push the commit that the
+base branch needs, and it does not land the rollback: those stay with a
+person at a machine.
+
 What it does depends on where the change is:
 
 - **Merged.** tfbraid builds the base branch without the change, as a commit
