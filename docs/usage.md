@@ -108,6 +108,14 @@ branch ──plan──▶ review ──apply──▶ merge ──land
    as `upstream/main`, are never taken for a branch of `origin`. A name that
    is no commit is an error, and the log says where tfbraid looked for it.
 
+   `-base` and `-head` take a ref, a name that git keeps for itself, or the
+   ID of a commit, and behind it only steps from that commit, as in `main~1`.
+   So some of what git takes is no name here, and ends with that error: what
+   `git describe` prints, such as `v1.2-3-gabc1234`, a path behind a colon,
+   as in `main:dir`, and, behind a ref that is named in full, a date or
+   `@{upstream}`, as in `refs/heads/main@{yesterday}`. Name the commit by its
+   ID instead.
+
 2. **Apply** what was reviewed, with the commit and the digest of the plan.
    The report of the plan has both, as `head_sha` and
    `transaction.plan_digest`, and as `apply_command`; the comment shows them
