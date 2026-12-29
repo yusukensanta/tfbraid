@@ -122,8 +122,8 @@ however old, and what changed since `-since` (28 days); the first line says the
 time.
 
 **A name is no proof of identity.** `-actor` is what the job said, by default
-`human:` and `GITHUB_ACTOR` or `USER` (the GitHub Action names a bot
-`agent:`), and whoever can write the coordinator
+`human:` and `GITHUB_ACTOR` or `USER`, or `agent:` and `GITHUB_ACTOR` where that
+login ends in `[bot]` (the GitHub Action names them alike), and whoever can write the coordinator
 can write any name. Set it in your workflows, for `apply`, `land`, `rollback`,
 `reconcile -apply`, and `recover`, and treat it as a label. For who approved
 what, take the commit and the plan digest from `approval_checked` in `show`

@@ -183,12 +183,36 @@ func (c *command) engine(binary *string) {
 }
 
 // actor adds the option -actor of a command whose transaction or journal
-// records who ran it. By default it is a person: who started the workflow, or
-// who is logged in. Containers often have neither variable; the name is only
-// for the record.
+// records who ran it. Its default is what the environment names
+// (defaultActor); the name is only for the record.
 func (c *command) actor(usage string) *string {
-	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
-	return c.flags.String("actor", "human:"+name, usage)
+	return c.flags.String("actor", defaultActor(os.Getenv), usage)
+}
+
+// botLogin is how the login of an app ends on GitHub, and of no person: a
+// login has letters, digits and hyphens.
+const botLogin = "[bot]"
+
+// defaultActor is who a command records where -actor is not given: who
+// started the workflow (GITHUB_ACTOR), and else who is logged in (USER). The
+// login of a bot, which ends in "[bot]", is an agent, and every other name a
+// person: so a merge by an app is not on record as that of a person. It is
+// the one place that makes this default, and the action records alike.
+//
+// On a runner of GitHub Actions, who is logged in is the runner and nobody
+// who asked: without a login there, the name is "unknown". Containers often
+// have neither variable.
+func defaultActor(getenv func(string) string) string {
+	login := getenv("GITHUB_ACTOR")
+	switch {
+	case strings.HasSuffix(login, botLogin):
+		return "agent:" + login
+	case login != "":
+		return "human:" + login
+	case getenv("GITHUB_ACTIONS") == "true":
+		return "human:unknown"
+	}
+	return "human:" + cmp.Or(getenv("USER"), "unknown")
 }
 
 // parseActor reads what -actor said: kind:name, with one of the kinds that a
@@ -1157,12 +1181,16 @@ of the base branch keeps strict mode on, whatever this command says.`, stdout, s
 	opt := tx.ModeOptions{Log: stderr}
 	c.flags.StringVar(&opt.Reason, "reason", "", "with aggressive: `why` strict mode can end, in one line. It is kept in the coordinator, and reports show it")
 	// Who decides this is said, and not guessed from who is logged in. On
-	// GitHub it is who started the workflow.
+	// GitHub it is who started the workflow, if that is a person: a bot is
+	// an agent (defaultActor), and no agent switches, so there is no default
+	// then and the error says what to give.
 	byDefault := ""
-	if name := os.Getenv("GITHUB_ACTOR"); os.Getenv("GITHUB_ACTIONS") == "true" && name != "" {
-		byDefault = "human:" + name
+	if os.Getenv("GITHUB_ACTIONS") == "true" && os.Getenv("GITHUB_ACTOR") != "" {
+		if who := defaultActor(os.Getenv); strings.HasPrefix(who, "human:") {
+			byDefault = who
+		}
 	}
-	actor := c.flags.String("actor", byDefault, "with aggressive: who switches, as `human:name`; required outside of GitHub Actions")
+	actor := c.flags.String("actor", byDefault, "with aggressive: who switches, as `human:name`; required outside of GitHub Actions, and where a bot started the workflow")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		var err error
 		c.switches = len(rest) == 1

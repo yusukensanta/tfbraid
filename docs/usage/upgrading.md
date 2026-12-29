@@ -33,6 +33,16 @@ switches strict mode off: the actor has to be human:name". Before, an actor of t
 kind `agent` or `system` was refused after the coordinator was opened, and what was no
 actor in other words. A script that reads the text of the error has to follow.
 
+Upgrading from v0.5.0 or older, if a job runs `tfbraid` itself, without the action and
+without `-actor`, in a workflow that a bot starts: apply, land, recover, rollback, and
+`reconcile -apply` now record `agent:NAME` for a `GITHUB_ACTOR` that ends in `[bot]`,
+as the action does, where they recorded `human:NAME`. `tfbraid status -actor` finds what
+such a job ran from now on under `agent:NAME`, and what it ran before under
+`human:NAME`. `tfbraid mode aggressive` has no default actor in such a workflow any
+more: give `-actor human:name`. And on a runner of GitHub Actions without
+`GITHUB_ACTOR` the default is `human:unknown`, no longer `human:` and the user of the
+runner.
+
 Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last
 thing before the release, so a transaction that has landed is the only one that has it

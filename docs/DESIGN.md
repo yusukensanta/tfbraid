@@ -7305,7 +7305,11 @@ and `export` holds counts only and no name, which a list would end.
   what the rule above avoids. `show` of the transaction has the event. A rollback is a transaction of its own
   and is found under who asked for it.
 - **No proof of identity.** An actor is what the job said with `-actor`, or
-  what its environment names (`GITHUB_ACTOR`, `USER`). Whoever can write the
+  what its environment names (`GITHUB_ACTOR`, `USER`): a person, `human:` and the
+  name, but for a login of GitHub that ends in `[bot]`, which is `agent:` and the
+  login. The binary and the action make this default alike, and `mode aggressive`,
+  which only a person runs, has none for a bot. On a runner of GitHub Actions
+  without a login the name is `unknown`, and not who is logged in there. Whoever can write the
   coordinator can write any name. What says more is the approval: the event
   `approval_checked` names the commit and the digest that were approved, which
   can be held against the reviews of the pull request (13.10).
