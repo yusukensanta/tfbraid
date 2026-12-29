@@ -968,22 +968,17 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 		return rep, err
 	}
 	defer removeWorkspace(tmp, logf)
-	// The checkout is made and checked as for a plan (stagedRoot, supported),
-	// before the transaction is taken over and before a kept state is
-	// committed: up to here recover has changed nothing, and it says so. A
-	// transaction of a version that did not check, whose commit has a name
-	// of the private workspace or an override file with a backend, cannot be
-	// recovered by an engine in a checkout of that commit.
+	// The checkout is made and checked as for a plan (staging), before the
+	// transaction is taken over and before a kept state is committed: up to
+	// here recover has changed nothing, and it says so. A transaction of a
+	// version that did not check, whose commit has a name of the private
+	// workspace or an override file with a backend, cannot be recovered by an
+	// engine in a checkout of that commit.
 	checkout := filepath.Join(tmp, "head")
 	// What need not be there is said by the base branch, as it was when the
 	// change was planned and as the operator names it now. HEAD can be a
 	// checkout of the change, which must not say it for itself.
 	plan.LeaveLFS = leftByBase(ctx, opt.Dir, logf, tx.BaseSHA, opt.Base)
-	files, err := plan.extract(ctx, repo, tree, checkout, "the change")
-	if err != nil {
-		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
-		return rep, noContent(tx.ID, err)
-	}
 	root := filepath.Join(checkout, rootDir)
 	refuse := func(why error) error {
 		rep.Findings = append(rep.Findings, refusedFile(tx.ID, why)...)
@@ -995,24 +990,21 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 			"so it is for when the state is known to be right",
 			tx.ID, why, tx.Status, tx.ID, tx.ID)
 	}
-	if err := stagedRoot(checkout, rootDir); err != nil {
-		return rep, refuse(err)
-	}
-	if err := copyInputs(opt.Dir, root, inputs); err != nil {
-		return rep, err
-	}
 	tofu := shared.Kind == engine.OpenTofu
-	if err := supported(checkout, rootDir, tofu); err != nil {
-		return rep, refuse(err)
-	}
-	// Before init only the root module is known; the others follow below.
-	if _, err := readsPointer(checkout, rootDir, tofu); err != nil {
-		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
-		return rep, noContent(tx.ID, err)
-	}
-	if err := files.configuration(checkout, rootDir); err != nil {
-		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
-		return rep, convertedChange("recover has done nothing", tx.ID, err)
+	making := staging{opt: plan, repo: repo, rootDir: rootDir, tofu: tofu, from: opt.Dir, inputs: inputs, pointersFirst: true}
+	made, err := making.stage(ctx, tree, checkout, "the change")
+	if err != nil {
+		switch made.step {
+		case stepRoot, stepSupported:
+			return rep, refuse(err)
+		case stepFiles, stepPointers:
+			rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
+			return rep, noContent(tx.ID, err)
+		case stepConverted:
+			rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
+			return rep, convertedChange("recover has done nothing", tx.ID, err)
+		}
+		return rep, err
 	}
 	// And the state of this work tree is the one that it was applied to.
 	applied, err := backendOf(repo, checkout, rootDir, tofu)
@@ -1084,16 +1076,15 @@ func Recover(ctx context.Context, opt RecoverOptions) (report.Report, error) {
 	if kept != nil {
 		soFar = "No resource was read again. The state that the apply kept is committed, and its file stays"
 	}
-	cfg, err := readsPointer(checkout, rootDir, tofu)
+	cfg, step, err := making.load(checkout, made.converted)
 	if err != nil {
-		logf("%s", err)
 		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
+		if step == stepConverted {
+			return rep, convertedChange("the transaction is taken over, and a module of the change cannot be used. "+soFar, tx.ID, err)
+		}
+		logf("%s", err)
 		return rep, fmt.Errorf("transaction %s is taken over and has not ended: a module of the change reads %s. %s. "+
 			"Correct lfs.leave of %s on the base branch, and run recover again", tx.ID, pointerLeft, soFar, config.Path)
-	}
-	if err := files.configuration(checkout, modules(cfg)...); err != nil {
-		rep.Findings = append(rep.Findings, refusedFile(tx.ID, err)...)
-		return rep, convertedChange("the transaction is taken over, and a module of the change cannot be used. "+soFar, tx.ID, err)
 	}
 	stateFile := statePath(root, workspace)
 	// unread is the first reason why the private state could not be read. It
@@ -1802,19 +1793,6 @@ func keptEntries(addresses []string) report.Finding {
 			"So the objects may still be where the provider looked before, and the state keeps its entries. " +
 			"Where the change is applied later, what it creates takes the place of such an entry.",
 	}
-}
-
-// readsPointer refuses a configuration that reads a pointer of Git LFS in the
-// checkout. Modules count once init has recorded them.
-func readsPointer(checkout, rootDir string, tofu bool) (discover.Config, error) {
-	cfg, err := discover.Load(checkout, rootDir, tofu)
-	if err != nil {
-		return nil, err
-	}
-	if file := lfsPointerRead(checkout, cfg); file != "" {
-		return nil, unsupported{file: file, what: pointerRead}
-	}
-	return cfg, nil
 }
 
 // convertedChange is the error of a recover whose change has configuration that a

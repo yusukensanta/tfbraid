@@ -348,6 +348,25 @@ func (f *applyFixture) reconcile(opt ReconcileOptions) report.Report {
 	return rep
 }
 
+// The apply of a repair that fails part way says what a repair does then: it
+// is landed, and the next run is another one of reconcile and not an apply.
+func TestARepairThatFailsPartWay(t *testing.T) {
+	f := newApplyFixture(t)
+	f.commit(map[string]string{"n.tf": `resource "terraform_data" "n" {
+  input = "n1"
+  provisioner "local-exec" { command = "exit 1" }
+}`})
+	rep := f.reconcile(ReconcileOptions{Engine: f.bin, Apply: true, AutoApprove: true, Actor: registry.Actor{Kind: "human", Name: "ops"}})
+	fd := finding(rep, "PARTIAL_APPLY")
+	if rep.Result != report.NeedsAttention || !ended(rep) || !strings.HasSuffix(fd.Message, "until it is retried or landed. Reconcile lands it all the same: "+
+		"what it applied is the base branch, which waits for no merge. The next run finds what still differs.") {
+		t.Errorf("%+v %+v", rep, fd)
+	}
+	if want := []report.Action{{Action: "retry", Command: []string{"tfbraid", "reconcile", "-apply"}}}; !reflect.DeepEqual(fd.NextActions, want) {
+		t.Errorf("%+v", fd.NextActions)
+	}
+}
+
 func (f *applyFixture) raw() string {
 	f.t.Helper()
 	data, err := os.ReadFile(filepath.Join(f.root, "terraform.tfstate"))

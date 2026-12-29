@@ -578,26 +578,15 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	each := func(step func(context.Context, *side) error) (bool, error) { return run(len(sides), step) }
 	inTurn := func(step func(context.Context, *side) error) (bool, error) { return run(1, step) }
 	tofu := shared.Kind == engine.OpenTofu
+	making := staging{opt: opt, repo: repo, rootDir: rootDir, tofu: tofu, from: staged, inputs: inputs}
 	refused, err := each(func(ctx context.Context, s *side) error {
 		s.checkout = filepath.Join(tmp, s.name)
-		var err error // of its own: the other side runs beside this one
-		if s.converted, s.lineEnds, err = opt.extractWithLineEnds(ctx, repo, s.tree, s.checkout, s.name); err != nil {
-			return err
-		}
-		// Before anything but the commit is written there.
-		if err := stagedRoot(s.checkout, rootDir); errors.Is(err, fs.ErrNotExist) && s.name == "base" {
-			s.missing = true // the change adds this root module
-			return nil
-		} else if err != nil {
-			return err
-		}
-		if err := copyInputs(staged, filepath.Join(s.checkout, rootDir), inputs); err != nil {
-			return err
-		}
-		if err := supported(s.checkout, rootDir, tofu); err != nil {
-			return err
-		}
-		if err := s.converted.configuration(s.checkout, rootDir); err != nil {
+		made, err := making.stage(ctx, s.tree, s.checkout, s.name)
+		if s.converted, s.lineEnds = made.converted, made.lineEnds; err != nil {
+			if made.step == stepRoot && errors.Is(err, fs.ErrNotExist) && s.name == "base" {
+				s.missing = true // the change adds this root module
+				return nil
+			}
 			return err
 		}
 		s.backend, err = backendOf(repo, s.checkout, rootDir, tofu)
@@ -719,14 +708,8 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 			}
 			p.bound.fetched = p.fetchedBy.digest
 		}
-		if *s.config, err = discover.Load(s.checkout, rootDir, tofu); err != nil {
-			return err
-		}
-		if file := lfsPointerRead(s.checkout, *s.config); file != "" {
-			return unsupported{file: file, what: pointerRead}
-		}
-		// Before anything of a module runs: init has only fetched.
-		return s.converted.configuration(s.checkout, modules(*s.config)...)
+		*s.config, _, err = making.load(s.checkout, s.converted)
+		return err
 	})
 	if !refused && err == nil {
 		refused, err = each(func(ctx context.Context, s *side) (err error) {

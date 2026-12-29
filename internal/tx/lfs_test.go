@@ -120,3 +120,19 @@ func TestOutputsAreNotSettledWithAPointer(t *testing.T) {
 		t.Fatalf("[%s]", got)
 	}
 }
+
+// Reconcile refuses a base branch whose configuration reads a pointer, and
+// says in its log which file it is, as every command does that refuses one.
+func TestReconcileOfAConfigurationThatReadsAPointer(t *testing.T) {
+	f := newApplyFixture(t)
+	f.commit(map[string]string{"docs/x.txt": pointerTo("x"), "o.tf": `output "o" { value = file("${path.module}/docs/x.txt") }`})
+	before := f.raw()
+	var log strings.Builder
+	rep := f.reconcile(ReconcileOptions{Engine: f.bin, LeaveLFS: []string{"docs"}, Log: &log})
+	if fd := finding(rep, "UNSUPPORTED"); rep.Result != report.Unsupported || len(rep.Findings) != 1 || len(fd.Keys) != 1 || fd.Keys[0].Key != "cfg:file:docs/x.txt" || strings.Contains(fd.Message, "x.txt") {
+		t.Errorf("%+v", rep)
+	}
+	if !strings.Contains(log.String(), pointerRead) || !strings.Contains(log.String(), `"docs/x.txt"`) || f.raw() != before {
+		t.Errorf("%s", log.String())
+	}
+}

@@ -331,22 +331,7 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		rep.Transaction = nil
 		return rep, false, nil
 	}
-	approved := opt.AutoApprove || tx.PlanDigest == opt.Digest
-	m.planned(tx, len(p.found.Writes), opt.Digest, approved)
-	if !approved {
-		message := "The plan of the rollback is not the one that was approved. Review it and approve its digest."
-		if opt.Digest == "" {
-			message = "The rollback is planned, and nothing is reserved or applied. Review what it would write, " +
-				"then run it again with -digest and the digest of this plan."
-		}
-		rep.Result = report.Blocked
-		if len(p.found.Opaque) > 0 {
-			// As for an apply: this report is the plan that an approval is asked for.
-			rep.Findings = append(rep.Findings, opaqueNote(p.found.Opaque, p.unlike))
-		}
-		rep.Findings = append(rep.Findings, report.Finding{
-			Code: "PLAN_CHANGED", Blocking: true, NextActions: []report.Action{{Action: "reapprove"}}, Message: message,
-		})
+	if !apply.mayApply(&rep, m, p, tx, opt.Digest, opt.AutoApprove) {
 		return rep, false, nil
 	}
 
@@ -367,15 +352,9 @@ func (opt RollbackOptions) attempt(ctx context.Context, key []byte, id string, l
 		if late, err = dependents(view, current, probe, tx.ID); err != nil || len(late) > 0 {
 			return reg, registry.Decision{}, err
 		}
-		if err := checkLineage(reg, tx.Lineage); err != nil {
-			return reg, registry.Decision{}, err
-		}
-		at := now() // one reading of the clock for both, as in apply
-		next, d, err := reserveOver(reg, tx, current, opt.Wait > 0, at, opt.Registry)
-		if err != nil {
-			return reg, registry.Decision{}, err
-		}
-		return reserveAndForget(next, d, at, opt.Registry), d, nil
+		return apply.reserveIn(reg, tx, func(reg registry.Registry, tx registry.Tx, queue bool, now time.Time, opt registry.Options) (registry.Registry, registry.Decision, error) {
+			return reserveOver(reg, tx, current, queue, now, opt)
+		})
 	}, func() bool {
 		// Nothing was reserved: something builds on what the transaction
 		// wrote, or the history does not say any more whether something does.
