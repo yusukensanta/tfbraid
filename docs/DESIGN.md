@@ -3555,6 +3555,16 @@ and a tag of that name. The error says how to name the ref in full. The action
 passes a branch of `origin` on as `refs/remotes/origin/...`, which it fetched
 first for plan, apply, and land.
 
+A name that says where it is has to be that ref: one that begins with `refs/`,
+`heads/`, `tags/`, `remotes/`, or the name of a remote of the clone and a
+slash stands for the one ref that it spells, and where the clone has no such
+ref it is no commit. A name that no ref has is a commit only if git keeps the
+name for itself, as `HEAD`, or it is the digits of an ID; git is asked what a
+name is in no other case. Behind a name only steps from its commit can follow,
+`~`, `^`, `^{...}`, and `@{...}`, and behind a ref that is named in full or
+taken for the branch of `origin`, `@{...}` takes only the number of an entry
+of the log of that ref.
+
 A branch has two names, `origin/main` and the bare `main`, and every command
 of tfbraid takes both (13.11); the action is narrower, as said below. The base decides what is trusted, so the bare name has a
 narrow meaning, and every doubt is a refusal or the error from before. A bare
@@ -3588,7 +3598,7 @@ name B stands for the branch B of the remote `origin`,
   to say.
 
 Where one of (a), (b), and (d) does not hold, the name is what git takes it
-for, and the error is the one from before. A name that is no commit is an
+for, within the rule above, and the error is the one from before. A name that is no commit is an
 error that says where it was looked for: the places of git, the branch of
 `origin` if the name is bare, and the IDs of objects. The names of those refs
 are in the log and not in a report (13.10). The error for the settings of that
