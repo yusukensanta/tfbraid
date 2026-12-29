@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/yusukensanta/tfbraid/internal/coord/s3/s3test"
+	"github.com/yusukensanta/tfbraid/internal/coord/sqlite"
 	"github.com/yusukensanta/tfbraid/internal/isolate"
+	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
 
@@ -120,6 +122,66 @@ func TestSettingsOfTheJob(t *testing.T) {
 	s.run(s.repo, "git", "checkout", "-q", "brings")
 	if _, err := Plan(ctx, PlanOptions{Dir: s.root, Base: "main", Head: "later", Engine: s.bin}); !errors.As(err, new(otherBackendError)) {
 		t.Errorf("a work tree that has one from a change: %v", err)
+	}
+	s.startedNothing()
+}
+
+// The base branch has settings that name a program, and the checkout is the
+// base branch: nothing there is of a change. An apply takes that, and so does
+// the rollback of a transaction that the base branch does not have, whose plan
+// has a base that tfbraid made for it. In a checkout of the change, neither does.
+func TestRollbackTakesTheProgramsOfTheBaseBranch(t *testing.T) {
+	s := newProgramsFixture(t, `shared_config_files = ["aws.conf"]`)
+	keys, err := os.ReadFile(filepath.Join(s.root, "aws.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id, secret string
+	for line := range strings.SplitSeq(string(keys), "\n") {
+		if v, ok := strings.CutPrefix(line, "aws_access_key_id = "); ok {
+			id = v
+		} else if v, ok := strings.CutPrefix(line, "aws_secret_access_key = "); ok {
+			secret = v
+		}
+	}
+	started := filepath.Join(t.TempDir(), "started")
+	s.run(s.repo, "git", "checkout", "-q", "main")
+	s.commit(map[string]string{
+		"aws.conf": "[profile x]\ncredential_process = sh ./keys.sh\n",
+		"keys.sh":  "touch '" + started + "'\necho '{\"Version\":1,\"AccessKeyId\":\"" + id + "\",\"SecretAccessKey\":\"" + secret + "\"}'\n",
+	})
+	s.branch("later", map[string]string{"d.tf": changeOfD})
+	s.run(s.repo, "git", "checkout", "-q", "main")
+	c, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "log.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	actor := registry.Actor{Kind: "agent", Name: "test"}
+	plan := PlanOptions{Dir: s.root, Base: "main", Head: "later", Engine: s.bin, Coordinator: c, PRRef: "o/r#later"}
+
+	// In a checkout of the change, the program can be of the change.
+	s.run(s.repo, "git", "checkout", "-q", "later")
+	if _, err := Apply(ctx, ApplyOptions{PlanOptions: plan, Actor: actor, AutoApprove: true}); err == nil || !strings.Contains(err.Error(), "names a program") {
+		t.Fatalf("an apply in a checkout of the change: %v", err)
+	}
+	s.run(s.repo, "git", "checkout", "-q", "main")
+	rep, err := Apply(ctx, ApplyOptions{PlanOptions: plan, Actor: actor, AutoApprove: true})
+	if err != nil || rep.Result != report.OK || rep.Transaction == nil {
+		t.Fatalf("an apply in a checkout of the base branch: %v %+v", err, rep)
+	}
+	if _, err := os.Stat(started); err != nil {
+		t.Fatalf("the program of the base branch gave no credentials: the test tests nothing: %v", err)
+	}
+	back := RollbackOptions{Dir: s.root, Base: "main", Engine: s.bin, Coordinator: c, TxID: rep.Transaction.ID, Actor: actor, AutoApprove: true}
+	s.run(s.repo, "git", "checkout", "-q", "later")
+	if _, err := Rollback(ctx, back); err == nil || !strings.Contains(err.Error(), "names a program") {
+		t.Fatalf("a rollback in a checkout of the change: %v", err)
+	}
+	s.run(s.repo, "git", "checkout", "-q", "main")
+	undone, err := Rollback(ctx, back)
+	if err != nil || undone.Result != report.OK || undone.Rollback == nil || undone.Rollback.RevertCommit != "" {
+		t.Fatalf("a rollback in a checkout of the base branch: %v %+v", err, undone)
 	}
 	s.startedNothing()
 }
@@ -452,6 +514,9 @@ printf 'made\n' > .gitignore; git add -A; git commit -q -m base; git checkout -q
 			err := CheckSettingsOfAWS(ctx, filepath.Join(repo, "root"), "main")
 			if (err != nil) != tt.refused || err != nil && (!strings.Contains(err.Error(), "the base does not have it") && !strings.Contains(err.Error(), "names a program") || strings.Contains(err.Error(), "isolat")) {
 				t.Errorf("%v", err)
+			}
+			if tt.refused && err == nil {
+				t.Fatal("refused nothing")
 			}
 			if tt.refused && !strings.Contains(err.Error(), "to which the variable "+tt.variable+" leads") && !strings.Contains(err.Error(), "to which the home directory leads") && !strings.Contains(err.Error(), "names a program") {
 				t.Errorf("it does not say what leads there: %v", err)
