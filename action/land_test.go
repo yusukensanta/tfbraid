@@ -65,6 +65,26 @@ git update-ref refs/pull/7/head HEAD; git rev-parse HEAD; git checkout -q main`)
 	}
 }
 
+// A landing says who runs it, as an apply does: the input, or who started the
+// workflow, with a bot as an agent.
+func TestRunLandPassesTheActor(t *testing.T) {
+	for name, tt := range map[string]struct{ input, started, want string }{
+		"the input":  {"agent:lander", "someone", " -actor agent:lander"},
+		"who merged": {"", "someone", " -actor human:someone"},
+		"a bot":      {"", "merger[bot]", " -actor agent:merger[bot]"},
+	} {
+		a := newAction(t, "land")
+		a.env["INPUT_BASE"], a.env["INPUT_ACTOR"], a.env["GITHUB_ACTOR"] = "", tt.input, tt.started
+		out, code := a.run()
+		if args := a.read("args"); code != 0 || !strings.HasPrefix(args, "land ") || strings.Count(args, " -actor ") != 1 || !strings.Contains(args+" ", tt.want+" ") {
+			t.Errorf("%s: exit %d, arguments %q\n%s", name, code, args, out)
+		}
+		if strings.Contains(out, "does not use the input") {
+			t.Errorf("%s: a warning about an input that land uses:\n%s", name, out)
+		}
+	}
+}
+
 // The two words of a person reach tfbraid when they are given, and only then.
 func TestRunLandPassesTheWordOfAPerson(t *testing.T) {
 	for name, tt := range map[string]struct{ set, want string }{

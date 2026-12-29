@@ -133,6 +133,7 @@ func TestStatusQueryUsage(t *testing.T) {
 		{[]string{"status", "-actor", "agent:", "-coordinator", "x://y"}, "want kind:name"},
 		{[]string{"recover", "-help"}, "-actor kind:name"},
 		{[]string{"recover", "tx1", "-actor", "claude", "-coordinator", "x://y"}, `-actor "claude": want kind:name`},
+		{[]string{"land", "tx1", "-actor", "bot:claude", "-coordinator", "x://y"}, `-actor "bot:claude": want kind:name`},
 		{[]string{"recover", "tx1", "-actor", "robot:x", "-coordinator", "x://y"}, "want kind:name"},
 	} {
 		var stdout bytes.Buffer

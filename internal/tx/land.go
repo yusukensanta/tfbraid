@@ -46,8 +46,11 @@ type LandOptions struct {
 	// change the base branch does not have. Each is the word of a person who
 	// knows it: without, the landing is refused (check).
 	Unfinished, Unmerged bool
-	Now                  func() time.Time
-	Log                  io.Writer
+	// Actor is who runs this, for the journal of a transaction that this run
+	// ends.
+	Actor registry.Actor
+	Now   func() time.Time
+	Log   io.Writer
 }
 
 func (opt LandOptions) plan() PlanOptions { return PlanOptions{Now: opt.Now, Log: opt.Log} }
@@ -132,6 +135,10 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	} else if refused {
 		rep.Result = report.Blocked
 		return rep, nil
+	}
+	// Before anything is written: what cannot be recorded is not done.
+	if err := recordActor(ctx, opt.Coordinator, tx.ID, coord.EventLandRun, opt.Actor, opt.plan().now()); err != nil {
+		return rep, fmt.Errorf("record who lands transaction %s: %w", tx.ID, err)
 	}
 	if !opt.SkipOutputs {
 		apart, err := opt.apart(ctx, commit)

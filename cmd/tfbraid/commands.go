@@ -778,6 +778,8 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 	c.flags.StringVar(&opt.Base, "base", "", "record this `commit` as the one of the base branch that has the change, such as origin/main after a fetch (default: HEAD, what is checked out)")
 	c.flags.BoolVar(&opt.Unfinished, "unfinished", false, "land a PARTIAL transaction as it is, with what its apply did not finish left undone")
 	c.flags.BoolVar(&opt.Unmerged, "unmerged", false, "land although the base branch does not have the change that was applied, as when it was merged with edits")
+	name := cmp.Or(os.Getenv("GITHUB_ACTOR"), os.Getenv("USER"), "unknown")
+	actor := c.flags.String("actor", "human:"+name, "who runs this, as `kind:name` with kind human, agent, or system, for the record of the transaction")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if len(rest) == 1 {
 			opt.TxID = rest[0]
@@ -785,6 +787,11 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 		if opt.TxID == "" && opt.PRRef == "" {
 			return report.Report{}, errors.New("name the transaction, or its pull request with -pr")
 		}
+		kind, who, _ := strings.Cut(*actor, ":")
+		if who == "" || !slices.Contains(coord.ActorKinds, kind) {
+			return report.Report{}, fmt.Errorf("-actor %q: want kind:name, such as agent:claude", *actor)
+		}
+		opt.Actor = registry.Actor{Kind: kind, Name: who}
 		if err := c.configure(ctx, opt.Dir, cmp.Or(opt.Base, "HEAD"), &opt.Engine, nil); err != nil {
 			return report.Report{}, err
 		}

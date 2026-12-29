@@ -19,7 +19,7 @@ import (
 )
 
 func isAsked(e coord.Event) bool {
-	return e.Type == coord.EventRecoverRun || e.Type == coord.EventReleaseRun
+	return e.Type == coord.EventRecoverRun || e.Type == coord.EventReleaseRun || e.Type == coord.EventLandRun
 }
 
 // aJournalsFile is a kept state with its file and the key of its digest.
@@ -116,7 +116,7 @@ func TestAskedEventsChangeNoConclusion(t *testing.T) {
 		"a kept state": refused} {
 		want := k.conclusions(events)
 		for p := range len(events) + 1 {
-			for _, typ := range []string{coord.EventRecoverRun, coord.EventReleaseRun} {
+			for _, typ := range []string{coord.EventRecoverRun, coord.EventReleaseRun, coord.EventLandRun} {
 				got := with(events, p, typ)
 				if c := k.conclusions(got); c != want {
 					t.Errorf("%s: %s at %d changes what is concluded:\n%s\nwant\n%s", name, typ, p, c, want)
@@ -133,7 +133,7 @@ func TestAskedEventsChangeNoConclusion(t *testing.T) {
 // Random journals against the plain statement of what a mark means: of the
 // events that it settles as they are stored, those that are left are settled.
 func TestAskedEventsAndMarksAtRandom(t *testing.T) {
-	types := []string{eventJournalBegun, "apply_start", "apply_complete", eventJournalSettled, coord.EventRecoverRun, coord.EventReleaseRun}
+	types := []string{eventJournalBegun, "apply_start", "apply_complete", eventJournalSettled, coord.EventRecoverRun, coord.EventReleaseRun, coord.EventLandRun}
 	random := rand.New(rand.NewPCG(42, 7))
 	for range 20000 {
 		all := make([]coord.Event, random.IntN(12))

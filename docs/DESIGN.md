@@ -1849,7 +1849,11 @@ normative schema. Its principles:
     releases it, and if the log does not take it, it does neither. So the event
     says that somebody ran the command, not that it got through: what came of
     it is the status and the writes. That holds where the swap after it is lost
-    and where the process is killed in between. Whatever
+    and where the process is killed in between. `land_run` says the same of
+    `tfbraid land`, for a transaction that the run ends: it is appended once
+    nothing refuses the landing and before the outputs are settled, and a
+    landing that cannot append it lands nothing. A run that only corrects the
+    record of a transaction that has landed appends none. Whatever
     concludes something from the journal reads it without them
     (`attemptEvents`), because some of that goes by where an event is: that
     `state_kept` was stored last, and that the `state_base` events stand right
@@ -6796,8 +6800,9 @@ module at the base branch after the merge. It records the commit that is
 checked out as the one that has the change, or the one that `-base` names.
 It refuses a PARTIAL transaction without `-unfinished`, and one whose change
 is certainly not in the base branch without `-unmerged`; `-skip-outputs` makes
-it release without settling the outputs (13.7, "Landing"). Run again for a transaction that has landed, it corrects
-that record and does nothing else. `tfbraid recover <tx>` brings the
+it release without settling the outputs (13.7, "Landing"). `-actor kind:name` says who lands, as for an
+apply and for recover, and the journal keeps it (13.3). Run again for a transaction that has landed, it corrects
+that record and does nothing else, and writes nothing to the journal. `tfbraid recover <tx>` brings the
 state up to date for a QUARANTINED transaction (13.7); without `-input` it uses
 the inputs that the transaction recorded, `-base` names the base branch where the
 state was moved to another backend since (13.7), `-show` only reports what the journal knows, and
@@ -6909,7 +6914,7 @@ no result, no findings, and no `-markdown`, and its exit code is 0 or 1.
   - In the journal the value of the ID is printed only for the types whose
     value tfbraid made: `journal_begun`, `journal_complete`, and
     `journal_settled` (an epoch or a count), `approval_checked`, `recover_run`,
-    `release_run`, and `accept_loss` (who ran the command), and the keyed
+    `release_run`, `land_run`, and `accept_loss` (who ran the command), and the keyed
     digests of `write_planned`, `state_base`, and `state_kept`. For every other
     type, those of the engine and any that this version does not know, the
     value is left out: in JSON `id_value` is absent and `id_withheld` is true,

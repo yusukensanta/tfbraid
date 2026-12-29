@@ -271,6 +271,7 @@ case $cmd in
     [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
     [ "${INPUT_UNFINISHED:-false}" != true ] || args+=(-unfinished)
     [ "${INPUT_UNMERGED:-false}" != true ] || args+=(-unmerged)
+    add_actor
     # The commit that is recorded as the one of the base branch that has the
     # change is what is checked out, unless base names it: for a job whose
     # checkout is not the base branch.

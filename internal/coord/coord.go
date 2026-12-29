@@ -58,6 +58,7 @@ type Event struct {
 const (
 	EventRecoverRun = "recover_run" // tfbraid recover
 	EventReleaseRun = "release_run" // tfbraid recover -release
+	EventLandRun    = "land_run"    // tfbraid land, for a transaction that it ends
 	// EventAcceptLoss is about one address: -accept-loss of tfbraid reconcile
 	// and tfbraid apply.
 	EventAcceptLoss = "accept_loss"
@@ -67,7 +68,7 @@ const (
 // Asked reports whether an event of this type says who ran a command, and
 // nothing about what an attempt did.
 func Asked(typ string) bool {
-	return typ == EventRecoverRun || typ == EventReleaseRun || typ == EventAcceptLoss
+	return typ == EventRecoverRun || typ == EventReleaseRun || typ == EventLandRun || typ == EventAcceptLoss
 }
 
 // Numbered is an event with the number that the journal has it under.

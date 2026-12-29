@@ -149,7 +149,9 @@ branch ──plan──▶ review ──apply──▶ merge ──land
 
    This brings outputs up to date and releases the reservation. The job can
    be run again: landing again releases nothing more, and in the same checkout
-   it changes nothing.
+   it changes nothing. `-actor kind:name` says who lands, as for an apply: the
+   journal of the transaction keeps it as `land_run`, which `tfbraid show`
+   prints.
 
    `land` records the commit that is checked out where it runs as the commit
    of the base branch that has the change. From then on, a plan or an apply
@@ -2884,7 +2886,7 @@ time.
 **A name is no proof of identity.** `-actor` is what the job said, by default
 `human:` and `GITHUB_ACTOR` or `USER` (the GitHub Action names a bot
 `agent:`), and whoever can write the coordinator
-can write any name. Set it in your workflows, for `apply`, `rollback`,
+can write any name. Set it in your workflows, for `apply`, `land`, `rollback`,
 `reconcile -apply`, and `recover`, and treat it as a label. For who approved
 what, take the commit and the plan digest from `approval_checked` in `show`
 and hold them against the reviews of the pull request.
@@ -3145,8 +3147,8 @@ not listed: the record of such a run has no pull request. Its ID is in the
 report of that run.
 
 Who ran `tfbraid recover` or `recover -release` for it is in the journal, as
-`recover_run` and `release_run` with the name, and who accepted a loss for
-`reconcile` or an apply as `accept_loss`. Not in it: what the engine
+`recover_run` and `release_run` with the name, who landed it as `land_run`,
+and who accepted a loss for `reconcile` or an apply as `accept_loss`. Not in it: what the engine
 printed.
 
 `tfbraid status` shows the transactions that hold or wait for something,
@@ -3522,7 +3524,7 @@ action builds from source at the pinned commit.
 | `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head` |
 | `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is |
 | `wait` | apply | how long to queue, such as `15m` |
-| `actor` | apply, reconcile with `apply-base` | `kind:name`; default: who started the workflow |
+| `actor` | apply, land, reconcile with `apply-base` | `kind:name`; default: who started the workflow |
 | `isolate` | plan | `true` runs the engine apart from the job (`-isolate`): see [a plan that is kept apart](#a-plan-that-is-kept-apart). Default `false`; anything else than these two is an error |
 | `isolate-env` | plan with `isolate` | names of variables that the engine is given as well, one on each line (`-isolate-env`). A name, never a value |
 | `isolate-file` | plan with `isolate` | files and directories that the engine can read as well, one absolute path on each line (`-isolate-file`) |

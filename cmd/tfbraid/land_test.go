@@ -62,7 +62,7 @@ func TestLandOptions(t *testing.T) {
 		{nil, 3, []string{partial, unmerged}},
 		{[]string{"-unfinished"}, 3, []string{unmerged}},
 		{[]string{"-unmerged"}, 3, []string{partial}},
-		{[]string{"-unfinished", "-unmerged"}, exitOK, []string{"is `LANDED`", "**Note: PARTIAL_APPLY.**", "**Note: NOT_MERGED.**"}},
+		{[]string{"-unfinished", "-unmerged", "-actor", "agent:lander"}, exitOK, []string{"is `LANDED`", "**Note: PARTIAL_APPLY.**", "**Note: NOT_MERGED.**"}},
 	} {
 		var stdout bytes.Buffer
 		var stderr lockedBuffer
@@ -75,5 +75,15 @@ func TestLandOptions(t *testing.T) {
 				t.Errorf("%v: missing %q in:\n%s", tt.options, want, stdout.String())
 			}
 		}
+	}
+	// Who ended it is in its journal, once: a landing that was refused left
+	// nothing there.
+	if store, err = sqlite.Open(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	events, err := store.Events(ctx, "TX1")
+	if err != nil || len(events) != 1 || events[0].Type != coord.EventLandRun || events[0].IDKey != coord.EventActor || events[0].IDValue != "agent:lander" {
+		t.Errorf("the journal: %+v, %v", events, err)
 	}
 }
