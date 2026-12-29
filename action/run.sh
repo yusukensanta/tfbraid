@@ -47,8 +47,8 @@ matches "$comment_author" '^[A-Za-z0-9][A-Za-z0-9_-]*(\[bot\])?$' ||
 
 cmd=$INPUT_COMMAND
 case $cmd in
-  plan | apply | land | status | reconcile | export) ;;
-  *) fail "command must be plan, apply, land, status, reconcile, export, comment, approval, or merge" ;;
+  plan | apply | land | status | reconcile | export | recover) ;;
+  *) fail "command must be plan, apply, land, status, reconcile, export, recover, comment, approval, or merge" ;;
 esac
 
 # pull_request_target runs with the secrets of the base repository. A plan runs
@@ -180,7 +180,16 @@ add_approval() {
 # would be refused. With "must" the job fails where the base is not known to
 # be as origin has it now: a landing records the commit that it is given, and
 # one from before the merge would be recorded as the commit that has the
-# change. Without, the branch is as the clone has it.
+# change; a recover goes by the settings and the backend of the commit that
+# it is given, and checks the work tree against it, which says nothing if the
+# commit is from before the state was moved. Without, the branch is as the
+# clone has it.
+must_form="A landing records the commit of the base branch as origin has it now"
+must_fetch="a landing must not record a commit of it that may be old"
+if [ "$cmd" = recover ]; then
+  must_form="A recover goes by the settings and the backend of the base branch as origin has it now"
+  must_fetch="a recover must not go by a commit of it that may be old"
+fi
 base_for() {
   local mode=${2:-} branch="" said=""
   base_arg=$1
@@ -195,7 +204,7 @@ base_for() {
     # that a ref can have.
     if [ -z "$mode" ] || whole_id "$1"; then return 0; fi
     [ "$mode" != must ] ||
-      fail "base is not a branch of origin in the form origin/NAME, and not the whole ID of a commit. A landing records the commit of the base branch as origin has it now, and only a base of that form is fetched: write origin/NAME, as origin/main"
+      fail "base is not a branch of origin in the form origin/NAME, and not the whole ID of a commit. $must_form, and only a base of that form is fetched: write origin/NAME, as origin/main"
     echo "tfbraid: base is not of the form origin/NAME, so nothing was fetched for it, and tfbraid takes it as this clone has it"
     return 0
   fi
@@ -207,7 +216,7 @@ base_for() {
   fi
   # What git says can have text of the remote in it: no control characters.
   [ -z "$said" ] || quoted "$(printf '%s\n' "$said" | LC_ALL=C tr -d '\000-\010\013-\037\177' | sed 's/^/  git: /')"
-  [ "$mode" != must ] || fail "could not fetch the base branch from origin, and a landing must not record a commit of it that may be old"
+  [ "$mode" != must ] || fail "could not fetch the base branch from origin, and $must_fetch"
   echo "tfbraid: warning: could not fetch the base branch from origin. If a transaction has landed since the checkout, tfbraid answers STALE_BASE: run the job again."
 }
 
@@ -374,6 +383,39 @@ case $cmd in
       fail "for reconcile, digest and auto-approve approve what apply-base does: set apply-base to \"true\" with them"
     fi
     ;;
+  recover)
+    # The word of a person about one transaction: a run that an event or a
+    # schedule starts has nobody who looked at what the transaction left.
+    [ "${GITHUB_EVENT_NAME:-}" = workflow_dispatch ] ||
+      fail "recover is for a run that a person starts: the workflow runs on workflow_dispatch and takes the ID of the transaction as its input"
+    # The form that tfbraid asks of an ID (registry.ValidID): letters and
+    # digits, 40 at most. So it is one argument that is no option, and it is
+    # printed nowhere by this script.
+    tx=${INPUT_TX:-}
+    matches "$tx" '^[0-9A-Za-z]{1,40}$' ||
+      fail "set tx: the ID of the transaction to recover, as tfbraid status shows it. It has letters and digits only, 40 at most"
+    # Recover makes a checkout of the commit that was applied, merged into
+    # the commit that it was planned on.
+    if [ "$(git_in_dir rev-parse --is-shallow-repository)" = true ]; then
+      fail "the checkout is shallow, so the commits of the transaction are missing: set fetch-depth: 0 on actions/checkout"
+    fi
+    args+=(-dir "$dir")
+    [ -z "$engine" ] || args+=(-engine "$engine")
+    add_actor
+    # The settings and the backend are those of HEAD, unless base names the
+    # base branch. Recover then also checks that the work tree has the
+    # backend of that commit, which finds a checkout from before the state
+    # was moved, so the commit has to be the branch as it is now.
+    if [ -n "$INPUT_BASE" ]; then
+      base_for "$INPUT_BASE" must
+      args+=(-base "$base_arg")
+    fi
+    # Nothing else of recover has an input: not -release, which ends a
+    # transaction without looking, not -forget-base, and not -state, whose
+    # file is on the machine of the apply. The commits of the transaction
+    # have to be in the clone, and tfbraid says so where they are not.
+    args+=("$tx")
+    ;;
 esac
 # An export is no report: it has options and a format of its own.
 if [ "$cmd" = export ]; then args+=(-format json); fi
@@ -465,6 +507,11 @@ if matches "$transaction" '^[0-9A-HJKMNP-TV-Z]{26}$'; then
     *) said="$said, transaction $transaction" ;;
   esac
 fi
+# What a recover found: the codes of its findings, which are words of tfbraid.
+if [ "$cmd" = recover ]; then
+  codes=$(jq -r '[.findings[]? | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
+  if matches "$codes" '^[A-Z_]+(, [A-Z_]+)*$'; then said="$said, findings $codes"; fi
+fi
 if [ "$cmd" = reconcile ]; then
   for count in checked drifted repaired config_differences applied skipped; do
     number=$(jq -r --arg count "$count" '.reconciliation[$count] // "" | tostring' <<<"$report_json" 2>/dev/null) || number=""
@@ -475,8 +522,9 @@ echo "$said"
 
 if [ -n "$comment_text" ]; then
   printf '%s\n' "$comment_text" >>"$GITHUB_STEP_SUMMARY"
-  # These are about no pull request: their report is the summary.
-  if [ "$INPUT_COMMENT" = true ] && [ -n "${PR_NUMBER:-}" ] && [[ ! $cmd =~ ^(status|reconcile|export)$ ]]; then
+  # These are about no pull request, or write no comment: their report is
+  # the summary.
+  if [ "$INPUT_COMMENT" = true ] && [ -n "${PR_NUMBER:-}" ] && [[ ! $cmd =~ ^(status|reconcile|export|recover)$ ]]; then
     if [ -z "$comment_token" ]; then
       # A job that is given no token posts nothing, which is the default.
       # Its comment is the file of the output comment-file, for a job that

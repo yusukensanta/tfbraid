@@ -462,7 +462,7 @@ func TestExamplesAreTheRecordedOnes(t *testing.T) {
 	texts := map[string]string{"merge-and-land": mergeText(t, merge)}
 	for file, name := range map[string]string{
 		"subject": "subject of the token", "plan": "tfbraid plan", "comment-and-apply": "tfbraid comment and apply", "apply-by-comment": "tfbraid apply by comment",
-		"apply": "tfbraid apply", "land": "tfbraid land", "land-by-hand": "tfbraid land by hand", "reconcile": "tfbraid reconcile",
+		"apply": "tfbraid apply", "land": "tfbraid land", "land-by-hand": "tfbraid land by hand", "reconcile": "tfbraid reconcile", "recover": "tfbraid recover",
 	} {
 		texts[file] = exampleText(t, name)
 	}

@@ -43,7 +43,7 @@ func newInputs(t *testing.T, command string) *action {
 // An input that is given with a command that it is not for is refused, for
 // every command, and never ignored.
 func TestInputsAreRefusedWithAnotherCommand(t *testing.T) {
-	for _, command := range []string{"plan", "apply", "land", "status", "reconcile", "export", "comment", "approval", "", "Plan", "plan "} {
+	for _, command := range []string{"plan", "apply", "land", "status", "reconcile", "export", "recover", "comment", "approval", "", "Plan", "plan "} {
 		if out, code := newInputs(t, command).run(); code != 0 || out != "" {
 			t.Errorf("%q without such an input: exit %d\n%s", command, code, out)
 		}

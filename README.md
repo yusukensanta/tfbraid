@@ -143,7 +143,7 @@ says whom each can trust and what an approval of a plan means.
 | | |
 |---|---|
 | **Commands** | `plan`, `apply`, `land`, `status`, `show`, `recover`, `reconcile`, `rollback`, `export`, `mode` |
-| **In the GitHub Action** | all but `show`, `recover`, `rollback`, and `mode` |
+| **In the GitHub Action** | all but `show`, `rollback`, and `mode`; of `recover`, the recovery of one transaction |
 | **Engines** | Terraform 1.6 to 1.17, OpenTofu 1.6 to 1.13 |
 | **Coordinator** | S3; Google Cloud Storage and Azure Blob Storage, tried with emulators only; a local SQLite file for one machine |
 | **Tested with** | built-in resources, and the AWS provider against an emulator; the basic flow on a real AWS account with each engine |

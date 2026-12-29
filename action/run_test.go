@@ -149,10 +149,14 @@ func newAction(t *testing.T, command string) *action {
 		// What a job has for its providers is the job's own, and stays.
 		"AWS_SECRET_ACCESS_KEY": "of-the-job", "TF_VAR_name": "x", "HTTPS_PROXY": "http://proxy.invalid:3128",
 	}
-	if command == "land" {
+	if command == "land" || command == "recover" {
 		// A landing takes origin/NAME or the whole ID of a commit, and the
 		// clone of these tests has no origin: the commit is what is checked out.
 		a.env["INPUT_BASE"] = ""
+	}
+	if command == "recover" {
+		// A person starts it, and names the transaction.
+		a.env["GITHUB_EVENT_NAME"], a.env["INPUT_TX"], a.env["INPUT_PR"] = "workflow_dispatch", recoveredTx, ""
 	}
 	return a
 }
@@ -248,11 +252,11 @@ func (a *action) read(name string) string {
 // to the engine, and the engine to the providers, provisioners, and external
 // programs of a pull request: none of them gets the token, under any name.
 func TestRunKeepsTheTokenFromTfbraid(t *testing.T) {
-	for _, command := range []string{"plan", "apply", "land", "status", "reconcile", "export"} {
+	for _, command := range []string{"plan", "apply", "land", "status", "reconcile", "export", "recover"} {
 		t.Run(command, func(t *testing.T) {
 			a := newAction(t, command)
 			a.env["INPUT_AUTO_APPROVE"] = "true"
-			if command == "reconcile" || command == "status" || command == "export" || command == "land" {
+			if command == "reconcile" || command == "status" || command == "export" || command == "land" || command == "recover" {
 				a.env["INPUT_AUTO_APPROVE"], a.env["INPUT_BASE"] = "false", ""
 			}
 			out, code := a.run()

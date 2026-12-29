@@ -742,6 +742,9 @@ sign of life, or the `-lease` of the apply), run in the root module:
 tfbraid recover <tx>
 ```
 
+From GitHub, the workflow [recover by hand](github-actions.md#recover-by-hand)
+runs the same, in a job with the role of an apply.
+
 `tfbraid status` shows the transaction. Recover changes no real resource. It
 reads the resources of the transaction again, which covers updates and deletes,
 and imports what was created: by the ID that the apply recorded, or by the

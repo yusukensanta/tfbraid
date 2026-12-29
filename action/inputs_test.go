@@ -76,7 +76,7 @@ func TestInputsTableIsThatOfTheAction(t *testing.T) {
 	}
 	rows := inputsTable(t)
 	all := rows[0].commands
-	if want := []string{"plan", "apply", "land", "status", "reconcile", "export", "comment", "approval", "merge"}; !slices.Equal(all, want) {
+	if want := []string{"plan", "apply", "land", "status", "reconcile", "export", "recover", "comment", "approval", "merge"}; !slices.Equal(all, want) {
 		t.Errorf("the commands of the table are %v, want %v", all, want)
 	}
 	// The commands as the description of the input names them.
@@ -178,7 +178,7 @@ func TestInputsWarnAboutEachInput(t *testing.T) {
 			t.Errorf("the line %q", line)
 		}
 	}
-	want := []string{"base", "head", "pr", "digest", "auto-approve", "wait", "actor", "apply-base", "skip-outputs", "unfinished", "unmerged", "engine", "inputs",
+	want := []string{"base", "head", "pr", "digest", "auto-approve", "wait", "actor", "tx", "apply-base", "skip-outputs", "unfinished", "unmerged", "engine", "inputs",
 		"comment", "comment-author", "about", "report-file", "comment-file", "environment", "self-approval", "merge-method", "plan-workflow", "approval-comment"}
 	if code != 0 || !slices.Equal(names, want) || strings.Contains(out, given) || strings.Contains(out, "::error") {
 		t.Errorf("exit %d, warnings about %v, want %v\n%s", code, names, want, out)
@@ -225,7 +225,7 @@ func TestInputsWarnAboutWhatDiffersFromTheDefault(t *testing.T) {
 // run it, and nothing is said about its inputs here: its name would be text
 // of the workflow in an annotation.
 func TestInputsWarnAboutNoUnknownCommand(t *testing.T) {
-	for _, command := range []string{"", "Plan", "plan ", "plan apply", "*", "recover", "plan\n::error::x", "command"} {
+	for _, command := range []string{"", "Plan", "plan ", "plan apply", "*", "rollback", "Recover", "plan\n::error::x", "command"} {
 		a := newInputs(t, command)
 		a.env["INPUT_DIGEST"], a.env["INPUT_WAIT"] = approvedDigest, "15m"
 		if out, code := a.run(); code != 0 || out != "" {
@@ -305,9 +305,9 @@ func TestExamplesGiveNoInputThatIsNotUsed(t *testing.T) {
 			yamlBlocks++
 		}
 	}
-	// As many as docs/usage.md had as one page.
-	if yamlBlocks != 24 {
-		t.Errorf("the pages have %d blocks of YAML, and 24 are known", yamlBlocks)
+	// As many as docs/usage.md had as one page, and the workflow that recovers.
+	if yamlBlocks != 25 {
+		t.Errorf("the pages have %d blocks of YAML, and 25 are known", yamlBlocks)
 	}
 	steps := 0
 	for name, text := range texts {

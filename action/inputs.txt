@@ -4,24 +4,25 @@
 # command that is not on its line; a test compares it with action.yml.
 #
 # A command uses an input if its script reads it: run.sh for plan, apply,
-# land, status, reconcile, and export, then comment.sh, approval.sh, and
+# land, status, reconcile, export, and recover, then comment.sh, approval.sh, and
 # merge.sh. Every command uses the token: where a script does not, the step
 # that installs tfbraid reads the attestation of a release with it.
-command              -      plan apply land status reconcile export comment approval merge
-working-directory    .      plan apply land status reconcile export comment merge
-coordinator          -      plan apply land status reconcile export
-base                 -      plan apply land reconcile approval merge
+command              -      plan apply land status reconcile export recover comment approval merge
+working-directory    .      plan apply land status reconcile export recover comment merge
+coordinator          -      plan apply land status reconcile export recover
+base                 -      plan apply land reconcile recover approval merge
 head                 -      plan apply comment approval merge
 pr                   -      plan apply land comment approval merge
 digest               -      apply reconcile approval
 auto-approve         false  apply reconcile
 wait                 -      apply
-actor                -      apply land reconcile approval
+actor                -      apply land reconcile recover approval
+tx                   -      recover
 apply-base           false  reconcile
 skip-outputs         false  land
 unfinished           false  land
 unmerged             false  land
-engine               -      plan apply land reconcile
+engine               -      plan apply land reconcile recover
 inputs               -      plan apply reconcile
 isolate              false  plan
 isolate-env          -      plan
@@ -30,7 +31,7 @@ isolate-credentials  false  plan
 accept-loss          -      plan apply
 comment              true   plan apply land
 fail-on-blocked      -      plan apply land status reconcile export
-github-token         -      plan apply land status reconcile export comment approval merge
+github-token         -      plan apply land status reconcile export recover comment approval merge
 comment-author       github-actions[bot]  plan apply land comment merge
 about                plan   comment
 report-file          -      comment
