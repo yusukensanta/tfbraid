@@ -140,7 +140,12 @@ func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
 	if !opt.SkipOutputs {
 		apart, err := opt.apart(ctx, commit)
 		if err == nil && !apart {
-			err = opt.settle(ctx, tx)
+			// What Base names is settled with as the commit that is recorded.
+			with := ""
+			if opt.Base != "" {
+				with = commit
+			}
+			err = opt.settle(ctx, tx, with)
 		}
 		var pointer unsupported
 		if errors.As(err, &pointer) && pointer.what == pointerInTree {
@@ -369,7 +374,7 @@ func (opt LandOptions) forgotten(ctx context.Context, reg registry.Registry, not
 // commits of the transaction do not count. A clone that lands need not have
 // them, and the state can have been moved since they were applied. It must
 // be the state that the transaction was planned on, by its lineage.
-func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
+func (opt LandOptions) settle(ctx context.Context, tx registry.Tx, with string) error {
 	written := writtenAddresses(tx)
 	if len(written) == 0 {
 		return nil
@@ -383,10 +388,12 @@ func (opt LandOptions) settle(ctx context.Context, tx registry.Tx) error {
 		return err
 	}
 	tree := workTree{repo: at.Repo, rootDir: at.Dir, tofu: shared.Kind == engine.OpenTofu, logf: opt.plan().logf}
-	// By its ID: the name is what landedCommit took it for.
-	with, err := config.ResolveCommit(ctx, opt.Dir, cmpOr(opt.Base, "HEAD"))
-	if err != nil {
-		return err
+	// With what Base names, by the ID that is recorded: the name is not read
+	// a second time. Else with what is checked out.
+	if with == "" {
+		if with, err = config.ResolveCommit(ctx, opt.Dir, "HEAD"); err != nil {
+			return err
+		}
 	}
 	if err := tree.hasCommit(ctx, with, opt.Dir, tx.Inputs); err != nil {
 		return err

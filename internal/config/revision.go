@@ -36,7 +36,15 @@ func ResolveCommit(ctx context.Context, dir, rev string) (string, error) {
 		return "", errtext.Errorf("git cannot take %q for one commit of this clone: it is not there, it is no commit, or a short ID fits more than one object. "+
 			"%s. Name the commit by its whole ID, and fetch it if the clone may lack it: %w", rev, LookedFor(ctx, dir, rev), err)
 	}
-	return strings.TrimSuffix(id, "\n"), err
+	id = strings.TrimSuffix(id, "\n")
+	// The form of an ID is not enough. In a repository of SHA-1, 64 digits
+	// are a name that a tag or a branch can have, and the ID of an annotated
+	// tag stands for the commit that the tag points to.
+	if err == nil && wholeID.MatchString(rev) && id != rev {
+		return "", errtext.Errorf("%w: %s has the form of the whole ID of a commit, and git resolves it to another object: "+
+			"it is the name of a tag or a branch, or the ID of an annotated tag. Name the commit by its own ID", ErrAmbiguous, errtext.Name(rev))
+	}
+	return id, err
 }
 
 // Revision returns the name to ask git with for the commit that a person

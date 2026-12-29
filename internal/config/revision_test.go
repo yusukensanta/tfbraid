@@ -205,6 +205,20 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD AUTO_MERGE V2 X-1; do git update-ref
 	}
 	check("with a word of such digits", map[string]string{word: two, "origin/" + word: two})
 
+	// A name of the form of a whole ID is that commit, or nothing: not a tag
+	// that is called so, and not the commit that an annotated tag is on.
+	long := strings.Repeat("a", 64)
+	if len(three) == 64 {
+		long = strings.Repeat("a", 40)
+	}
+	script(t, repo, "git tag "+long+" HEAD~1 && git tag -a -m noted noted HEAD~1")
+	out, err := exec.Command("git", "-C", repo, "rev-parse", "refs/tags/noted").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	noted := strings.TrimSpace(string(out))
+	check("with a tag of the form of an ID", map[string]string{long: "ambiguous", three: three, noted: "ambiguous"})
+
 	// The first digits of the ID of an object: whoever brings a commit into
 	// the clone chooses those. A branch of that name is not taken for them,
 	// and they are not taken for the branch.
