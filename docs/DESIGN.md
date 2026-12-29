@@ -3559,11 +3559,25 @@ A name that says where it is has to be that ref: one that begins with `refs/`,
 `heads/`, `tags/`, `remotes/`, or the name of a remote of the clone and a
 slash stands for the one ref that it spells, and where the clone has no such
 ref it is no commit. A name that no ref has is a commit only if git keeps the
-name for itself, as `HEAD`, or it is the digits of an ID; git is asked what a
-name is in no other case. Behind a name only steps from its commit can follow,
+name for itself, as `HEAD`, or it is the digits of an ID; no other name is
+given to git to resolve. Git is asked about one more kind of name, and only to
+refuse it: a bare name that `origin` has a branch of and that git resolves
+without a ref ((c) below). Behind a name only steps from its commit can follow,
 `~`, `^`, `^{...}`, and `@{...}`, and behind a ref that is named in full or
 taken for the branch of `origin`, `@{...}` takes only the number of an entry
-of the log of that ref.
+of the log of that ref. Behind any other name, and with no name before it, as
+in `@{-1}` and `@{u}`, `@{...}` is what git takes it for.
+
+A name of the form of a whole ID, 40 or 64 hexadecimal digits, has to be that
+object, with steps behind it as well: a tag or a branch of such a name, the
+first digits of a longer ID, and, without steps, the ID of an annotated tag
+are refused. Only a name of the length that the IDs of the repository have is
+an ID to git before it is a ref; one of the other length goes by the rules of
+a name first. An apply on the approval of a digest asks the same rule for its
+head (`config.ExactCommit`, 13.2). A ref whose name is four or more
+hexadecimal digits, in either case, is refused as not clear where an object
+begins with those digits and the ref is on another commit: git would take the
+ref and say nothing.
 
 A branch has two names, `origin/main` and the bare `main`, and every command
 of tfbraid takes both (13.11); the action is narrower, as said below. The base decides what is trusted, so the bare name has a
@@ -3599,8 +3613,11 @@ name B stands for the branch B of the remote `origin`,
 
 Where one of (a), (b), and (d) does not hold, the name is what git takes it
 for, within the rule above, and the error is the one from before. A name that is no commit is an
-error that says where it was looked for: the places of git, the branch of
-`origin` if the name is bare, and the IDs of objects. The names of those refs
+error that says where it was looked for, and names no place where it was not:
+for a name that says where it is, the one ref that it spells; for any other,
+the places of git, the branch of `origin` if the name is bare, and the IDs of
+objects if the name is four or more hexadecimal digits. `HEAD`, a whole ID,
+and steps without a name were looked for as they are. The names of those refs
 are in the log and not in a report (13.10). The error for the settings of that
 commit and the one of `land -base` say the same.
 

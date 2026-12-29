@@ -38,28 +38,86 @@ var errNoRef = errors.New("no ref of this clone has that name, and it has not th
 // Git is asked for the commit only with a name that Revision returns: a ref
 // that the clone has, a name that git keeps for itself, or the digits of an
 // ID, and behind it nothing but steps from that commit.
+//
+// A name of the form of a whole ID has to be that object (ErrNotThatCommit),
+// with steps behind it as well.
 func ResolveCommit(ctx context.Context, dir, rev string) (string, error) {
-	ask, err := Revision(ctx, dir, rev)
-	if err != nil && !errors.Is(err, errNoRef) {
-		return "", err
-	}
-	id := ""
-	if err == nil {
-		id, err = git(ctx, dir, "rev-parse", "--verify", ask+"^{commit}")
-	}
-	if err != nil && !errors.Is(err, ErrNoRepository) {
-		return "", errtext.Errorf("git cannot take %q for one commit of this clone: it is not there, it is no commit, or a short ID fits more than one object. "+
-			"%s. Name the commit by its whole ID, and fetch it if the clone may lack it: %w", rev, LookedFor(ctx, dir, rev), err)
-	}
-	id = strings.TrimSuffix(id, "\n")
-	// The form of an ID is not enough. In a repository of SHA-1, 64 digits
-	// are a name that a tag or a branch can have, and the ID of an annotated
-	// tag stands for the commit that the tag points to.
-	if err == nil && wholeID.MatchString(strings.ToLower(rev)) && !strings.EqualFold(id, rev) { // git reads capitals as well
+	id, another, err := resolve(ctx, dir, rev)
+	if another {
 		return "", errtext.Errorf("%w: %s has the form of the whole ID of a commit, and git resolves it to another object: "+
 			"it is the name of a tag or a branch, or the ID of an annotated tag. Name the commit by its own ID", ErrNotThatCommit, errtext.Name(rev))
 	}
 	return id, err
+}
+
+// WholeID reports whether s has the form of the whole ID of an object as git
+// prints it, of SHA-1 or of SHA-256. The form says nothing about what git
+// takes s for (ExactCommit).
+func WholeID(s string) bool { return wholeID.MatchString(s) }
+
+// ExactCommit is the rule for a name that has to be a commit itself, as the
+// head of an approval is: exact reports whether rev is the whole ID of a
+// commit as git prints it, and git resolves it to that very commit. A name of
+// that form that is another object, such as a tag of that name or the ID of
+// an annotated tag, is not, and neither is any other name of a commit. id is
+// the commit that git takes rev for, where that is known. An error is of a
+// name that is resolved to nothing.
+func ExactCommit(ctx context.Context, dir, rev string) (id string, exact bool, err error) {
+	id, another, err := resolve(ctx, dir, rev)
+	return id, err == nil && !another && id == rev, err
+}
+
+// resolve is ResolveCommit. another says that rev has the form of a whole ID
+// and is not that object; id is then the commit that git takes it for, or ""
+// where refs of that name do not agree on one.
+func resolve(ctx context.Context, dir, rev string) (id string, another bool, err error) {
+	ofAnID := WholeID(strings.ToLower(nameOf(rev))) // git reads capitals as well
+	ask, err := Revision(ctx, dir, rev)
+	if ofAnID && errors.Is(err, ErrAmbiguous) {
+		return "", true, nil // refs have that name, or the first digits of an object are these
+	}
+	if err != nil && !errors.Is(err, errNoRef) {
+		return "", false, err
+	}
+	if err == nil {
+		id, err = git(ctx, dir, "rev-parse", "--verify", ask+"^{commit}")
+	}
+	if err != nil && !errors.Is(err, ErrNoRepository) {
+		return "", false, errtext.Errorf("git cannot take %q for one commit of this clone: it is not there, it is no commit, or a short ID fits more than one object. "+
+			"%s. Name the commit by its whole ID, and fetch it if the clone may lack it: %w", rev, LookedFor(ctx, dir, rev), err)
+	}
+	id = strings.TrimSuffix(id, "\n")
+	if err != nil || !ofAnID {
+		return id, false, err
+	}
+	// The form of an ID is not enough. In a repository of SHA-1, 64 digits
+	// are a name that a tag or a branch can have, and the ID of an annotated
+	// tag stands for the commit that the tag points to. With steps behind it,
+	// the name is asked for alone: the steps lead on from whatever it is.
+	if name := nameOf(rev); name != rev {
+		is, err := git(ctx, dir, "rev-parse", "--verify", nameOf(ask))
+		if err != nil {
+			return "", false, err
+		}
+		return id, !strings.EqualFold(strings.TrimSuffix(is, "\n"), name), nil
+	}
+	return id, !strings.EqualFold(id, rev), nil
+}
+
+// ofThisRepository reports whether name is the whole ID of an object by the
+// length that the IDs of this repository have. Git takes such a name for the
+// object before any ref, in capitals as well. One of the other length is a
+// name like any other to git: a ref can have it, and it can be the first
+// digits of an ID.
+func ofThisRepository(ctx context.Context, dir, name string) bool {
+	if !WholeID(strings.ToLower(name)) {
+		return false
+	}
+	length := 40
+	if format, err := git(ctx, dir, "rev-parse", "--show-object-format"); err == nil && strings.TrimSpace(format) == "sha256" {
+		length = 64
+	}
+	return len(name) == length
 }
 
 // Revision returns the name to ask git with for the commit that a person
@@ -71,12 +129,17 @@ func ResolveCommit(ctx context.Context, dir, rev string) (string, error) {
 // A name that says where it is, as refs/remotes/origin/main, origin/main, or
 // heads/main do, has to be that ref: it is returned as the whole name of the
 // ref, which the clone has. A name that no ref has is returned only if git
-// keeps it for itself or it has the form of an ID. Any other name is an error,
-// so git is never left to say what such a name can be beside a ref.
+// keeps it for itself or it has the form of an ID. Any other name is an error:
+// it is not returned for git to resolve. Git is asked about one such name, and
+// only to refuse it: the bare name of a branch of origin that git resolves
+// without a ref (ofARemote).
 //
 // Behind the name only steps from its commit can follow: ~, ^, ^{...}, and
-// @{...}. Behind a ref that is named in full, @{...} is an entry of the log
-// of that ref by its number, and nothing that leads to another ref.
+// @{...}. Behind a ref that is named in full, or that the bare name of a
+// branch of origin was taken for, @{...} is an entry of the log of that ref
+// by its number, and nothing that leads to another ref. Behind any other
+// name, and with no name before it, as in @{-1} and @{u}, @{...} is what git
+// takes it for.
 func Revision(ctx context.Context, dir, rev string) (string, error) {
 	// git would take a name with a dash for an option, ^ for "without this
 	// commit", and : for a path, or for a search in every message.
@@ -113,17 +176,35 @@ func nameOf(rev string) string {
 // LookedFor says where a name of a commit was looked for, as a sentence
 // without its full stop, for the error of a name that is none. The names of
 // the refs are for the log: a report says that they are there.
+//
+// It says what unambiguous and ofARemote do. A name that says where it is
+// (spelt) was looked for as that one ref. Any other was looked for in the
+// places of git, as the branch of origin if it is a bare name, and as the ID
+// of an object only if it is digits that git can read as one.
 func LookedFor(ctx context.Context, dir, rev string) errtext.Text {
 	name := nameOf(rev)
-	if name == "" || name == "HEAD" || name == "@" || wholeID.MatchString(name) || strings.ContainsRune("-^:", rune(rev[0])) {
+	if name == "" || name == "HEAD" || name == "@" || strings.ContainsRune("-^:", rune(rev[0])) || ofThisRepository(ctx, dir, name) {
 		return errtext.Own("It was looked for as it is, and under no other name")
 	}
-	list := func(names []string) errtext.Text { return errtext.Aside(errtext.Plain(strings.Join(names, ", "))) }
-	said := errtext.Own("It was looked for where git looks for a ref of that name").Then(list(places(name)))
-	if bare(ctx, dir, name) {
-		said = said.Then(errtext.Own(", as the branch of origin")).Then(list([]string{originBranch + name}))
+	list := func(names ...string) errtext.Text { return errtext.Aside(errtext.Plain(strings.Join(names, ", "))) }
+	if ref, err := spelt(ctx, dir, name); err == nil && ref != "" {
+		return errtext.Own("It was looked for as the one ref that it spells").Then(list(ref)).Then(errtext.Own(", and nowhere else"))
 	}
-	return said.Then(errtext.Own(", and as the ID of an object"))
+	more := []errtext.Text{}
+	if bare(ctx, dir, name) {
+		more = append(more, errtext.Own("as the branch of origin").Then(list(originBranch+name)))
+	}
+	if digitsOfID.MatchString(name) {
+		more = append(more, errtext.Own("as the ID of an object"))
+	}
+	said := errtext.Own("It was looked for where git looks for a ref of that name").Then(list(places(name)...))
+	for i, m := range more {
+		if i == len(more)-1 {
+			m = errtext.Own("and ").Then(m)
+		}
+		said = said.Then(errtext.Own(", ")).Then(m)
+	}
+	return said
 }
 
 // places are where git looks for a name, in its order (gitrevisions(7)).
@@ -213,7 +294,6 @@ func ofOrigin(ctx context.Context, dir, name string) (string, error) {
 
 var (
 	wholeID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
-	shortID = regexp.MustCompile(`^[0-9a-f]{7,63}$`)
 	// anyID is what git can take for the first digits of an ID: four or more.
 	anyID = regexp.MustCompile(`^[0-9a-f]{4,64}$`)
 	// rootRef is a name that git can keep a ref under outside of refs/: git
@@ -236,7 +316,7 @@ var (
 // by the places where git looks for a name (gitrevisions(7)). It returns the
 // name to ask git with: name, or the whole name of the branch of a remote.
 func unambiguous(ctx context.Context, dir, name string) (string, error) {
-	if name == "" || name == "HEAD" || name == "@" || wholeID.MatchString(name) {
+	if name == "" || name == "HEAD" || name == "@" || ofThisRepository(ctx, dir, name) {
 		return name, nil // git looks for these before any other ref
 	}
 	// What the name has to be, if it says where it is.
@@ -284,8 +364,10 @@ func unambiguous(ctx context.Context, dir, name string) (string, error) {
 	switch {
 	case len(slices.Compact(slices.Sorted(slices.Values(commits)))) > 1:
 		return "", fmt.Errorf("%w: %q can be %s, which are different commits. Name the one that is meant in full, such as refs/remotes/origin/main", ErrAmbiguous, name, strings.Join(refs, " or "))
-	case shortID.MatchString(name):
-		if ids, err := git(ctx, dir, "rev-parse", "--disambiguate="+name); err != nil || strings.TrimSpace(ids) != "" && !strings.HasPrefix(commits[0], name) {
+	case digitsOfID.MatchString(name):
+		// Git takes the ref and says nothing. As few as four digits and
+		// capitals are the first digits of an ID to it as well.
+		if ids, err := git(ctx, dir, "rev-parse", "--disambiguate="+name); err != nil || strings.TrimSpace(ids) != "" && !strings.HasPrefix(commits[0], strings.ToLower(name)) {
 			return "", errors.Join(err, fmt.Errorf("%w: %q begins the ID of an object, and %s has that name, too. Name the commit with its whole ID, or the ref in full", ErrAmbiguous, name, refs[0]))
 		}
 	}

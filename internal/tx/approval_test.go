@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yusukensanta/tfbraid/internal/config"
 	"github.com/yusukensanta/tfbraid/internal/registry"
 	"github.com/yusukensanta/tfbraid/internal/report"
 )
@@ -217,7 +218,7 @@ echo two > a; git commit -q -a -m two
 		// and with the commit that git made of it where it is one; the
 		// report says the rule and repeats nothing of it.
 		given := strconv.Quote(c.opt.Head)
-		if commitID.MatchString(c.opt.Head) {
+		if config.WholeID(c.opt.Head) {
 			given = "git resolves " + c.opt.Head + " to another object, the commit " + one
 		}
 		if said := strings.Contains(log.String(), "the head of an apply with -digest has to be") && strings.Contains(log.String(), given); said != refused {

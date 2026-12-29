@@ -441,14 +441,19 @@ func prepare(ctx context.Context, opt PlanOptions, tmp, command string) (*prepar
 	if rep.BaseSHA, err = config.ResolveCommit(ctx, repo, opt.Base); err != nil {
 		return p, err
 	}
-	rep.HeadSHA, err = config.ResolveCommit(ctx, repo, opt.Head)
-	// A name of the form of an ID that is another object is an error of its
-	// own there, and for an approval it is the finding below.
-	another := opt.exactHead && errors.Is(err, config.ErrNotThatCommit)
-	if err != nil && !another {
+	// For an approval the head has to be the commit itself, by the rule that
+	// RefuseHead asked with. A name of the form of an ID that is another
+	// object is an error elsewhere, and here it is the finding below.
+	exact := true
+	if opt.exactHead {
+		rep.HeadSHA, exact, err = config.ExactCommit(ctx, repo, opt.Head)
+	} else {
+		rep.HeadSHA, err = config.ResolveCommit(ctx, repo, opt.Head)
+	}
+	if err != nil {
 		return p, err
 	}
-	if another || opt.exactHead && rep.HeadSHA != opt.Head {
+	if !exact {
 		// This is the resolution that the plan is made of, so it is the one
 		// that has to give the approved ID: a tag of the name of an ID can
 		// have appeared since the apply was let in. Nothing of the commit

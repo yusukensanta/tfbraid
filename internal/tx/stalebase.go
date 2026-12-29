@@ -122,12 +122,7 @@ func shortSHA(sha string) string {
 
 // fullSHA reports whether s is the full name of a git object, in SHA-1 or
 // SHA-256.
-func fullSHA(s string) bool {
-	if len(s) != 40 && len(s) != 64 {
-		return false
-	}
-	return strings.Trim(s, "0123456789abcdef") == ""
-}
+func fullSHA(s string) bool { return config.WholeID(s) }
 
 // maxForgotten is how many commits the report of ForgetBase names.
 const maxForgotten = 10

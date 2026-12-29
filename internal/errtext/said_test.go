@@ -219,7 +219,7 @@ var said = []group{
 	}},
 	{"the name of a commit or a branch that the caller gave, and the refs of the clone that it can stand for", []string{
 		`internal/config.Load: rev`,
-		`internal/config.ResolveCommit: rev`,
+		`internal/config.resolve: rev`,
 		`internal/config.Revision: rev`,
 		// A Text of this package already: the test does not see what a call returns.
 		`internal/config: LookedFor(ctx, dir, rev)`,

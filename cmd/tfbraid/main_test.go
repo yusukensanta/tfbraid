@@ -784,7 +784,7 @@ git update-ref refs/remotes/fork/theirs pr && git update-ref refs/remotes/origin
 				args[4] = base
 				got := tfbraid(t, exitError, args...)
 				if !strings.Contains(got, `the commit "`+base+`", which is not in the repository. It was looked for where git looks for a ref of that name (`+base+`, refs/`+base+`, `) ||
-					strings.Contains(got, "as the branch of origin (refs/remotes/origin/"+base+"), and as the ID of an object") != branch || strings.Contains(got, "fork") {
+					strings.Contains(got, "and as the branch of origin (refs/remotes/origin/"+base+")") != branch || strings.Contains(got, "as the ID of an object") || strings.Contains(got, "fork") {
 					t.Errorf("%s -base %s: %s", args[0], base, got)
 				}
 			}

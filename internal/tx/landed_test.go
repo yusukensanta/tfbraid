@@ -1068,7 +1068,7 @@ func TestLandTakesBothNamesOfTheBase(t *testing.T) {
 	}
 	tx, err := land("NONE", "nowhere")
 	if err == nil || tx.Status != registry.Committed || !strings.Contains(err.Error(), `-base "nowhere" names no commit`) ||
-		!strings.Contains(err.Error(), "as the branch of origin (refs/remotes/origin/nowhere), and as the ID of an object") {
+		!strings.Contains(err.Error(), "and as the branch of origin (refs/remotes/origin/nowhere)") || strings.Contains(err.Error(), "as the ID of an object") {
 		t.Errorf("%+v, %v", tx, err)
 	}
 	// Only origin is asked: a branch that another remote has is no commit,

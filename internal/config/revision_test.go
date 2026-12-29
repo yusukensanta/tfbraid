@@ -219,6 +219,21 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD AUTO_MERGE V2 X-1; do git update-ref
 	}
 	noted := strings.TrimSpace(string(out))
 	check("with a tag of the form of an ID", map[string]string{long: "ambiguous", three: three, noted: "ambiguous", strings.ToUpper(noted): "ambiguous", strings.ToUpper(three): three})
+	// With steps behind it as well: they lead on from the tag, and from
+	// nothing else than the object of an ID.
+	check("with steps behind such a name", map[string]string{
+		long + "~0": "ambiguous", long + "^{commit}": "ambiguous", strings.ToUpper(long) + "~0": "none",
+		three + "~0": three, three + "~1": two, strings.ToUpper(three) + "^": two, noted + "^{commit}": two, noted + "~0": two,
+	})
+	for rev, want := range map[string]bool{three: true, strings.ToUpper(three): false, three[:10]: false, "HEAD": false, long: false, noted: false, three + "~0": false} {
+		id, exact, err := ExactCommit(context.Background(), repo, rev)
+		if err != nil || exact != want || exact && id != three {
+			t.Errorf("%s as the commit itself: %q, %v, %v", rev, id, exact, err)
+		}
+	}
+	if _, exact, err := ExactCommit(context.Background(), repo, strings.Repeat("1", len(three))); err == nil || exact {
+		t.Errorf("an ID that the clone does not have: %v, %v", exact, err)
+	}
 
 	// The first digits of the ID of an object: whoever brings a commit into
 	// the clone chooses those. A branch of that name is not taken for them,
@@ -242,19 +257,42 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD AUTO_MERGE V2 X-1; do git update-ref
 func TestErrorSaysWhatWasLookedFor(t *testing.T) {
 	repo := t.TempDir()
 	script(t, repo, `git init -q -b work . && git commit -q --allow-empty -m one && git remote add origin /nowhere && git remote add fork /nowhere`)
+	// The form of a whole ID, by the length of this repository and by the other.
+	head, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, other := strings.Repeat("1", 40), strings.Repeat("a", 64)
+	if len(strings.TrimSpace(string(head))) == 64 {
+		whole, other = strings.Repeat("1", 64), strings.Repeat("a", 40)
+	}
 	for rev, want := range map[string]string{
+		// A bare name: the places of git, and the branch of origin. It is no ID.
 		"main": `It was looked for where git looks for a ref of that name (main, refs/main, refs/tags/main, refs/heads/main, refs/remotes/main, refs/remotes/main/HEAD), ` +
-			`as the branch of origin (refs/remotes/origin/main), and as the ID of an object.`,
-		"origin/main~2": `It was looked for where git looks for a ref of that name (origin/main, refs/origin/main, refs/tags/origin/main, refs/heads/origin/main, ` +
-			`refs/remotes/origin/main, refs/remotes/origin/main/HEAD), and as the ID of an object.`,
-		"refs/heads/gone":       `(refs/heads/gone, refs/refs/heads/gone, refs/tags/refs/heads/gone, refs/heads/refs/heads/gone, refs/remotes/refs/heads/gone, refs/remotes/refs/heads/gone/HEAD), and as the ID of an object.`,
-		strings.Repeat("1", 40): "It was looked for as it is, and under no other name.",
+			`and as the branch of origin (refs/remotes/origin/main).`,
+		// One that can be the first digits of an ID.
+		"cafe": `It was looked for where git looks for a ref of that name (cafe, refs/cafe, refs/tags/cafe, refs/heads/cafe, refs/remotes/cafe, refs/remotes/cafe/HEAD), ` +
+			`as the branch of origin (refs/remotes/origin/cafe), and as the ID of an object.`,
+		"CAFE1": `It was looked for where git looks for a ref of that name (CAFE1, refs/CAFE1, refs/tags/CAFE1, refs/heads/CAFE1, refs/remotes/CAFE1, refs/remotes/CAFE1/HEAD), ` +
+			`and as the ID of an object.`,
+		// A name that says where it is: that ref, and nothing else.
+		"origin/main~2":    `It was looked for as the one ref that it spells (refs/remotes/origin/main), and nowhere else.`,
+		"fork/main":        `It was looked for as the one ref that it spells (refs/remotes/fork/main), and nowhere else.`,
+		"refs/heads/gone":  `It was looked for as the one ref that it spells (refs/heads/gone), and nowhere else.`,
+		"tags/v1^{commit}": `It was looked for as the one ref that it spells (refs/tags/v1), and nowhere else.`,
+		"origin/cafe":      `It was looked for as the one ref that it spells (refs/remotes/origin/cafe), and nowhere else.`,
+		"MERGE_HEAD":       `It was looked for where git looks for a ref of that name (MERGE_HEAD, refs/MERGE_HEAD, refs/tags/MERGE_HEAD, refs/heads/MERGE_HEAD, refs/remotes/MERGE_HEAD, refs/remotes/MERGE_HEAD/HEAD).`,
+		whole:              "It was looked for as it is, and under no other name.",
+		whole + "~1":       "It was looked for as it is, and under no other name.",
+		"HEAD~9":           "It was looked for as it is, and under no other name.",
+		"@{-1}":            "It was looked for as it is, and under no other name.",
+		other:              `(` + other + `, refs/` + other + `, refs/tags/` + other + `, refs/heads/` + other + `, refs/remotes/` + other + `, refs/remotes/` + other + `/HEAD), as the branch of origin (refs/remotes/origin/` + other + `), and as the ID of an object.`,
 	} {
 		_, err := ResolveCommit(context.Background(), repo, rev)
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v\nwant %s", rev, err, want)
 		}
-		if brief := errtext.Public(err); strings.Contains(brief, "refs/tags/") || strings.Contains(brief, "(refs/remotes/origin/main)") || !strings.Contains(brief, "It was looked for") {
+		if brief := errtext.Public(err); strings.Contains(brief, "refs/tags/") || strings.Contains(brief, "(refs/") || strings.Contains(brief, "refs/remotes/origin/main") || !strings.Contains(brief, "It was looked for") {
 			t.Errorf("%s: the report has %q", rev, brief)
 		}
 		want = strings.TrimSuffix(want, ".")
@@ -396,4 +434,102 @@ git tag origin/x-g`+digits+` HEAD~2`)
 	// The log of a ref by number is the ref that was named.
 	script(t, repo, "git -c core.logAllRefUpdates=always update-ref -m moved refs/remotes/origin/logged HEAD~2 && git -c core.logAllRefUpdates=always update-ref -m moved refs/remotes/origin/logged HEAD")
 	check("with a log", map[string]string{"origin/logged": three, "origin/logged@{0}": three, "origin/logged@{1}": one, "refs/remotes/origin/logged@{1}~0": one, "logged@{1}": one})
+}
+
+// Git takes a ref before the first digits of an ID and says nothing, from four
+// digits on and in capitals as well. A ref of such a name beside an object that
+// begins so is not clear, as with seven digits.
+func TestRefOfTheDigitsOfAnID(t *testing.T) {
+	repo := t.TempDir()
+	script(t, repo, `git init -q -b main . && git commit -q --allow-empty -m one && git commit -q --allow-empty -m two`)
+	id := func(rev string) string {
+		out, err := exec.Command("git", "-C", repo, "rev-parse", "--verify", rev).Output()
+		if err != nil {
+			t.Fatalf("%s: %v", rev, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	one, two := id("HEAD~1"), id("HEAD")
+	free := "cafe" // digits that no object begins with
+	for _, word := range []string{"beef", "f00d", "dead"} {
+		if out, err := exec.Command("git", "-C", repo, "rev-parse", "--disambiguate="+free).Output(); err == nil && len(out) == 0 {
+			break
+		}
+		free = word
+	}
+	if one[:4] == two[:4] {
+		t.Skip("both commits begin alike")
+	}
+	script(t, repo, "git tag "+two[:4]+" HEAD~1 && git tag "+strings.ToUpper(two[:7])+" HEAD~1 && git tag "+two[:5]+" HEAD~1 && git tag "+two[:12]+" HEAD~1"+
+		" && git tag "+one[:4]+" HEAD~1 && git tag "+strings.ToUpper(one[:6])+" HEAD~1 && git tag "+free+" HEAD~1 && git tag "+strings.ToUpper(free)+" HEAD")
+	for rev, want := range map[string]string{
+		// A tag on another commit than the one that begins so.
+		two[:4]: "", strings.ToUpper(two[:7]): "", two[:5]: "", two[:12]: "", two[:4] + "~0": "", strings.ToUpper(two[:7]) + "^{commit}": "",
+		// A tag on the commit that begins so: both say the same.
+		one[:4]: one, strings.ToUpper(one[:6]): one,
+		// No object begins so: it is the tag.
+		free: one, strings.ToUpper(free): two,
+		// Digits that no ref has are the object, as before.
+		two[:8]: two, strings.ToUpper(two[:8]): two, two: two,
+	} {
+		got, err := ResolveCommit(context.Background(), repo, rev)
+		if want == "" && (!errors.Is(err, ErrAmbiguous) || got != "") || want != "" && (err != nil || got != want) {
+			t.Errorf("%s is %q, %v; want %q", rev, got, err, want)
+		}
+	}
+}
+
+// A name of the form of a whole ID is that object or nothing, in a repository
+// of either length of IDs, and with steps behind it.
+func TestWholeIDOfTheOtherLength(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			repo := t.TempDir()
+			if out, err := exec.Command("git", "init", "-q", "-b", "main", "--object-format="+format, repo).CombinedOutput(); err != nil {
+				t.Skipf("this git makes no repository of %s: %s", format, out)
+			}
+			script(t, repo, `git commit -q --allow-empty -m one && git commit -q --allow-empty -m two && git remote add origin /nowhere`)
+			out, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD", "HEAD~1").Output()
+			ids := strings.Fields(string(out))
+			if err != nil || len(ids) != 2 {
+				t.Fatal(err, ids)
+			}
+			two, one := ids[0], ids[1]
+			if !ofThisRepository(context.Background(), repo, two) || !ofThisRepository(context.Background(), repo, strings.ToUpper(two)) {
+				t.Fatalf("%s is not taken for an ID of this repository", two)
+			}
+			// The other length: a tag of such a name, a branch of origin of
+			// one, and the first digits of an ID.
+			length := 104 - len(two)
+			tag, branch, both := strings.Repeat("a", length), strings.Repeat("b", length), strings.Repeat("c", length)
+			script(t, repo, "git tag "+tag+" HEAD~1 && git update-ref refs/remotes/origin/"+branch+" HEAD~1 && git tag "+both+" HEAD && git branch "+both+" HEAD~1")
+			refused := []string{tag, tag + "~0", tag + "^{commit}", "origin/" + tag, branch, branch + "~0", both, both + "^"}
+			if length < len(two) {
+				refused = append(refused, two[:length], two[:length]+"~1")
+			}
+			for _, rev := range refused {
+				if ofThisRepository(context.Background(), repo, nameOf(rev)) {
+					t.Errorf("%s is taken for an ID of this repository", rev)
+				}
+				got, err := ResolveCommit(context.Background(), repo, rev)
+				if rev == "origin/"+tag {
+					if err == nil || errors.Is(err, ErrAmbiguous) || got != "" {
+						t.Errorf("%s is %q, %v", rev, got, err)
+					}
+					continue
+				}
+				if !errors.Is(err, ErrNotThatCommit) || got != "" {
+					t.Errorf("%s is %q, %v", rev, got, err)
+				}
+				if _, exact, err := ExactCommit(context.Background(), repo, rev); exact || err != nil {
+					t.Errorf("%s as the commit itself: %v, %v", rev, exact, err)
+				}
+			}
+			for rev, want := range map[string]string{two: two, two + "~1": one, two + "~0": two, "refs/tags/" + tag + "~0": one, "tags/" + tag: one, "origin/" + branch: one} {
+				if got, err := ResolveCommit(context.Background(), repo, rev); err != nil || got != want {
+					t.Errorf("%s is %q, %v; want %s", rev, got, err, want)
+				}
+			}
+		})
+	}
 }
