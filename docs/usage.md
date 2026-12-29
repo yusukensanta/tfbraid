@@ -5,8 +5,8 @@ the same time, as long as they do not touch or depend on the same things. It
 runs the unmodified `terraform` or `tofu` binary and keeps your backend.
 
 Status: plan, apply, land, status, show, recover, reconcile, rollback, mode, and export work.
-Tested with the built-in `terraform_data` resource on Terraform 1.6 to 1.17 and
-OpenTofu 1.6 to 1.13, and with the AWS provider against an emulator; the basic
+Tested with the built-in `terraform_data` resource on Terraform 1.6 and its
+three newest minors, 1.15 to 1.17, and on OpenTofu 1.6 and 1.11 to 1.13, and with the AWS provider against an emulator; the basic
 flow also on a real AWS account; rollback with the built-in resource only. Try it
 on a state you can afford to repair.
 

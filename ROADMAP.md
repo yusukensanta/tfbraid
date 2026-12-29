@@ -49,7 +49,8 @@ Built:
       and text for pull request comments
 - [x] GitHub Action, built from source
 - [x] Release workflow: binaries and an image without an engine
-- [x] Tests on Terraform 1.6 to 1.17 and OpenTofu 1.6 to 1.13, random pairs of
+- [x] Tests on Terraform 1.6 and its three newest minors, 1.15 to 1.17 today,
+      and on OpenTofu 1.6 and 1.11 to 1.13, random pairs of
       changes checked against the engine, and an end-to-end test with the AWS
       provider against an emulator
 - [x] A crash at every state transition, with a real process killed
