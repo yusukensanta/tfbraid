@@ -204,6 +204,8 @@ func unambiguous(ctx context.Context, dir, name string) (string, error) {
 	meant := ""
 	if strings.HasPrefix(name, "refs/") {
 		meant = name
+	} else if strings.HasPrefix(name, "heads/") || strings.HasPrefix(name, "tags/") || strings.HasPrefix(name, "remotes/") {
+		meant = "refs/" + name // a tag that is called heads/main is not the branch
 	} else if remotes, err := git(ctx, dir, "remote"); err != nil {
 		return "", err
 	} else {

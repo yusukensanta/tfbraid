@@ -184,12 +184,41 @@ for name in FETCH_HEAD ORIG_HEAD MERGE_HEAD AUTO_MERGE V2 X-1; do git update-ref
 	script(t, repo, "git tag main HEAD")
 	check("with a local branch and a tag that differ", map[string]string{"main": "ambiguous"})
 
+	// A name that begins as a place does is only the ref that it spells: a
+	// tag that is called heads/x or tags/x is not it.
+	script(t, repo, "git tag heads/x HEAD && git tag tags/x HEAD && git tag remotes/x HEAD && git tag tags/y HEAD && git tag y HEAD~1 && git branch x HEAD~1")
+	check("with tags that are named as places are", map[string]string{
+		"heads/x": "ambiguous", "tags/x": "ambiguous", "remotes/x": "ambiguous", "tags/y": "ambiguous", "refs/heads/x": two, "refs/tags/tags/x": three, "heads/none": "none",
+	})
+	script(t, repo, "git branch -D -q x")
+	check("with such a tag and no branch", map[string]string{"heads/x": "ambiguous"})
+
+	// A word of digits of an ID is the branch of origin only where no object
+	// begins with it.
+	word := "cafe"
+	if strings.HasPrefix(one, word) || strings.HasPrefix(two, word) || strings.HasPrefix(three, word) {
+		word = "beef"
+	}
+	script(t, repo, "git update-ref refs/remotes/origin/"+word+" HEAD~1")
+	if out, err := exec.Command("git", "-C", repo, "rev-parse", "--disambiguate="+word).Output(); err != nil || len(out) != 0 {
+		t.Skipf("an object of this clone begins with %s: %s, %v", word, out, err)
+	}
+	check("with a word of such digits", map[string]string{word: two, "origin/" + word: two})
+
 	// The first digits of the ID of an object: whoever brings a commit into
 	// the clone chooses those. A branch of that name is not taken for them,
 	// and they are not taken for the branch.
 	short := three[:7]
 	script(t, repo, "git update-ref refs/remotes/origin/"+short+" HEAD~2 && git update-ref refs/remotes/origin/"+three[:4]+" HEAD~2")
-	check("with the name of an ID", map[string]string{short: "ambiguous", three[:4]: "ambiguous", "origin/" + short: one, three: three})
+	// Digits alone are a name that is never the branch: git takes them for
+	// the object, as before.
+	is := func(digits string) string {
+		if rootRef.MatchString(digits) {
+			return three
+		}
+		return "ambiguous"
+	}
+	check("with the name of an ID", map[string]string{short: is(short), three[:4]: is(three[:4]), "origin/" + short: one, three: three})
 }
 
 // The error for a name that is no commit says where it was looked for, and
