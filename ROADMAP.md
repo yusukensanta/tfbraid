@@ -210,12 +210,12 @@ Less to set up and less to wait for in CI.
 - [ ] What the check of the whole repository found and what can wait ([#217](https://github.com/yusukensanta/tfbraid/issues/217))
 - [x] Settings of AWS that the change brings refused without `-isolate` as well ([#232](https://github.com/yusukensanta/tfbraid/issues/232))
 - [x] The same options in every command: `land -actor`, `export -json`, both forms of `base` ([#220](https://github.com/yusukensanta/tfbraid/issues/220))
-- [ ] `recover`, then `rollback`, from the action ([#221](https://github.com/yusukensanta/tfbraid/issues/221)).
-      Built: `command: recover` and `command: rollback`, each for one
-      transaction, in a run that a person starts; a rollback is planned, and
-      applied by the digest of that plan. Left: landing a rollback from the
-      action (`command: land` needs `pr`; a land by transaction ID), and
-      bringing the revert commit of a change that was merged to the base branch
+- [x] `recover`, then `rollback`, from the action ([#221](https://github.com/yusukensanta/tfbraid/issues/221)).
+      `command: recover` and `command: rollback`, each for one transaction, in
+      a run that a person starts; a rollback is planned, and applied by the
+      digest of that plan, and lands by its ID (`command: land` with `tx`).
+      By design, people bring the revert commit of a change that was merged
+      to the base branch, with a pull request, before the rollback lands
 - [x] A warning for an input that a command of the action does not use ([#222](https://github.com/yusukensanta/tfbraid/issues/222))
 - [ ] Merge and land after an approval by a comment ([#223](https://github.com/yusukensanta/tfbraid/issues/223))
 - [ ] `coordinator: auto` for the backends `gcs` and `azurerm`, after a trial on real accounts ([#224](https://github.com/yusukensanta/tfbraid/issues/224))

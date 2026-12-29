@@ -48,7 +48,7 @@ inputs:
       only that form or the whole ID of a commit. Any other name is passed on unfetched. For reconcile, the commit whose configuration is
       compared, which defaults to HEAD. For land, the commit to record as the one of the base
       branch that has the change, which defaults to HEAD: set it where the checkout of the job
-      is not the base branch. For approval it is required: the branch that
+      is not the base branch; with tx it is required. For approval it is required: the branch that
       pull requests are applied for, such as main or origin/main; for merge as well. For recover,
       the base branch, whose settings and backend recover then goes by, and which defaults to
       HEAD: it is fetched first, and only origin/NAME or the whole ID of a commit is taken. For
@@ -68,7 +68,7 @@ inputs:
       For merge it is required, too: the commit that was applied, and no other is merged.
     default: ""
   pr:
-    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event, but for approval and merge, which need it. An approval by a comment takes none.
+    description: Pull request of the change, as owner/repo#number. Defaults to the pull request of the event, but for approval and merge, which need it. An approval by a comment takes none. Land takes pr or tx, and not both.
     default: ""
   digest:
     description: >-
@@ -92,7 +92,10 @@ inputs:
   tx:
     description: >-
       For recover and rollback, the ID of the transaction, as tfbraid status and the report of
-      its apply show it: letters and digits. Required there.
+      its apply show it: letters and digits. Required there. For land, in place of pr, the ID of
+      the transaction to land, for one that has no pull request: a rollback, by the output
+      transaction of its run. Only in a run started by hand or through the API, with base, and
+      without unfinished and unmerged.
     default: ""
   apply-base:
     description: >-
@@ -107,12 +110,13 @@ inputs:
     description: >-
       For land, "true" lands a transaction whose apply did not finish (PARTIAL), with what is
       left undone. It is the word of a person about one transaction: leave it out of a workflow
-      that runs by itself.
+      that runs by itself. Refused with tx.
     default: "false"
   unmerged:
     description: >-
       For land, "true" lands although the base branch does not have the change that was applied,
-      as when it was merged with edits. Like unfinished, for a person and one transaction.
+      as when it was merged with edits. Like unfinished, for a person and one transaction, and
+      refused with tx.
     default: "false"
   engine:
     description: >-

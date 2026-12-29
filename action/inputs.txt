@@ -17,7 +17,7 @@ digest               -      apply reconcile rollback approval
 auto-approve         false  apply reconcile
 wait                 -      apply rollback
 actor                -      apply land reconcile recover rollback approval
-tx                   -      recover rollback
+tx                   -      land recover rollback
 apply-base           false  reconcile
 skip-outputs         false  land
 unfinished           false  land

@@ -463,7 +463,7 @@ func TestExamplesAreTheRecordedOnes(t *testing.T) {
 	for file, name := range map[string]string{
 		"subject": "subject of the token", "plan": "tfbraid plan", "comment-and-apply": "tfbraid comment and apply", "apply-by-comment": "tfbraid apply by comment",
 		"apply": "tfbraid apply", "land": "tfbraid land", "land-by-hand": "tfbraid land by hand", "reconcile": "tfbraid reconcile", "recover": "tfbraid recover",
-		"rollback": "tfbraid rollback",
+		"rollback": "tfbraid rollback", "land-a-rollback": "tfbraid land a rollback",
 	} {
 		texts[file] = exampleText(t, name)
 	}
