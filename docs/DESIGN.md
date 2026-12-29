@@ -6631,7 +6631,10 @@ what is stored: a merge would then undo a switch without a word about it.
 - *Switching back.* `tfbraid mode aggressive -actor human:<name> -reason <why>` is for a person who
   has looked at the transactions that the record names. The reason is one line
   of at most 200 printable characters. An actor of another kind than `human`
-  is refused; that is a statement and no proof, and what protects the mode is
+  is refused, and so is what is no actor: by the command, before it reads a setting
+  or opens the coordinator, and by the registry, for whoever calls it, in the same
+  words (`registry.ErrNotAPerson`). A switch that the registry has on record for
+  another kind is read as it is. That is a statement and no proof, and what protects the mode is
   who may write the coordinator (13.10). Where the stored mode is aggressive
   already, nothing is written.
 - *The count starts anew* at the position of the switch back: only transactions

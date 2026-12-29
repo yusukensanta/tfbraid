@@ -344,7 +344,8 @@ tfbraid mode aggressive -actor human:alice -reason "both ran one script"   # swi
 `tfbraid mode` lists the last switches, with the transactions that were named as
 causes. Look at them first (`tfbraid show <tx>`): they usually have in common a
 type that needs a rule, or a script. Switching back is for a person: `-actor`
-has to be `human:<name>`. In GitHub Actions it is by default who started the
+has to be `human:<name>`. Anything else, `agent:` and `system:` included, is refused
+before the coordinator is opened. In GitHub Actions it is by default who started the
 workflow, and anywhere else it has to be given. `-reason`,
 one line, is kept in the coordinator and shown in reports. The role of the
 command needs the right to write the coordinator, so it can be run by hand

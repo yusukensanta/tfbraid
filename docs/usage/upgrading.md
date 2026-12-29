@@ -27,6 +27,12 @@ these commands do in its own job. The job has to fetch the base branch first
 these commands ends with an error, where before only a repository with settings of AWS
 in it did. See [Settings in the repository](settings.md#settings-in-the-repository).
 
+Upgrading from v0.5.0 or older: `tfbraid mode aggressive` refuses an `-actor` that is
+not `human:name` before it opens the coordinator, and in one wording: "only a person
+switches strict mode off: the actor has to be human:name". Before, an actor of the
+kind `agent` or `system` was refused after the coordinator was opened, and what was no
+actor in other words. A script that reads the text of the error has to follow.
+
 Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
 the transaction, as an event `land_run` that older versions do not know. It is the last
 thing before the release, so a transaction that has landed is the only one that has it

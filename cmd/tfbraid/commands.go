@@ -203,6 +203,23 @@ func parseActor(value string) (registry.Actor, error) {
 	return registry.Actor{Kind: kind, Name: who}, nil
 }
 
+// switcher reads what -actor of "mode aggressive" said: human:name, and
+// nothing else. An option that was not given, where there is no default, is
+// told what to give.
+func switcher(value string) (registry.Actor, error) {
+	if value == "" {
+		return registry.Actor{}, fmt.Errorf("-actor is required, as -actor human:name: %w", registry.ErrNotAPerson)
+	}
+	actor, err := parseActor(value)
+	if err == nil {
+		err = registry.MaySwitchBack(actor)
+	}
+	if err != nil {
+		return registry.Actor{}, fmt.Errorf("-actor %q: %w", value, registry.ErrNotAPerson)
+	}
+	return actor, nil
+}
+
 // configure settles what the options leave open: the environment, then
 // .tfbraid/config.yaml, then the defaults (DESIGN.md 13.11). The file is read
 // from the commit rev of the repository that dir is in, never from the work
@@ -1147,6 +1164,7 @@ of the base branch keeps strict mode on, whatever this command says.`, stdout, s
 	}
 	actor := c.flags.String("actor", byDefault, "with aggressive: who switches, as `human:name`; required outside of GitHub Actions")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
+		var err error
 		c.switches = len(rest) == 1
 		switch {
 		case c.switches && rest[0] != "aggressive":
@@ -1154,13 +1172,14 @@ of the base branch keeps strict mode on, whatever this command says.`, stdout, s
 		case !c.switches && opt.Reason != "":
 			return report.Report{}, errors.New("-reason is why strict mode ends: give it with \"tfbraid mode aggressive\"")
 		}
-		// Only a switch has an actor. Which kind may switch is for the registry
-		// to say; what is no actor at all is said here, in the words of this
-		// command: it has no default, and "agent:claude" is no example for it.
+		// Only a switch has an actor, and only a person switches: said here,
+		// before a setting is read or the coordinator is opened, in the words
+		// that the registry has for whoever calls it (registry.ErrNotAPerson).
+		// What is no actor at all is refused in the same words: "agent:claude"
+		// is no example for this command.
 		if c.switches {
-			var err error
-			if opt.Actor, err = parseActor(*actor); err != nil {
-				return report.Report{}, fmt.Errorf("-actor %q: say who switches, as human:name", *actor)
+			if opt.Actor, err = switcher(*actor); err != nil {
+				return report.Report{}, err
 			}
 		}
 		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {

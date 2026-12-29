@@ -94,8 +94,27 @@ func (reg Registry) CountFrom() int64 {
 	return 0
 }
 
+// ErrNotAPerson is what everything says that refuses to switch strict mode
+// off for another actor than a person: the command, before it opens the
+// coordinator, and SwitchMode, for whoever calls it.
+var ErrNotAPerson = errors.New("only a person switches strict mode off: the actor has to be human:name")
+
+// MaySwitchBack says whether actor may switch strict mode off: a person with
+// a name, and nobody else (ErrNotAPerson). An agent or the system is refused
+// whatever it is called. What the registry has recorded is not asked: a
+// switch that an older version or another program recorded for another kind
+// is read as it is (Mode).
+func MaySwitchBack(actor Actor) error {
+	if actor.Kind != "human" || actor.Name == "" {
+		return ErrNotAPerson
+	}
+	return nil
+}
+
 // SwitchMode records a switch of the stored mode at the current position of
-// the log. Only a person switches back to aggressive, and says why.
+// the log. Only a person switches back to aggressive, and says why
+// (MaySwitchBack). Strict mode is switched on by whoever finds the reason for
+// it, which is reconcile: that way is the safe one.
 func SwitchMode(reg Registry, change ModeChange) (Registry, error) {
 	now, err := reg.Mode()
 	switch {
@@ -105,12 +124,12 @@ func SwitchMode(reg Registry, change ModeChange) (Registry, error) {
 		return reg, errtext.Errorf("unknown mode %q", errtext.Name(change.To))
 	case change.To == now:
 		return reg, fmt.Errorf("the mode is %s already", now)
+	case change.To == Aggressive && MaySwitchBack(change.Actor) != nil:
+		return reg, MaySwitchBack(change.Actor)
 	case !slices.Contains(ActorKinds, change.Actor.Kind) || change.Actor.Name == "":
 		return reg, fmt.Errorf("invalid actor %q", change.Actor.Kind+":"+change.Actor.Name)
 	case oneLine(change.Actor.Name, maxActor) != nil:
 		return reg, fmt.Errorf("the name of the actor %w", oneLine(change.Actor.Name, maxActor))
-	case change.To == Aggressive && change.Actor.Kind != "human":
-		return reg, errors.New("only a person switches strict mode off: the actor has to be of the kind human")
 	case change.To == Aggressive:
 		if err := CheckReason(change.Reason); err != nil {
 			return reg, err

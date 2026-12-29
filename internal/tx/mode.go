@@ -2,7 +2,6 @@ package tx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -237,8 +236,8 @@ func SwitchBack(ctx context.Context, opt ModeOptions) (report.Report, error) {
 	if err := registry.CheckReason(opt.Reason); err != nil {
 		return rep, fmt.Errorf("-reason: %w", err)
 	}
-	if opt.Actor.Kind != "human" {
-		return rep, errors.New("only a person switches strict mode off: -actor has to be of the kind human")
+	if err := registry.MaySwitchBack(opt.Actor); err != nil {
+		return rep, fmt.Errorf("-actor: %w", err)
 	}
 	switched := false
 	reg, err := coord.Update(ctx, opt.Coordinator, func(reg registry.Registry) (registry.Registry, error) {

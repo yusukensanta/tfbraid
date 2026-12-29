@@ -48,11 +48,12 @@ echo .terraform > .gitignore && git add -A && git commit -q -m base`)
 	}
 	strict()
 	// Who is logged in is not taken for who decides.
-	if _, stderr := mode(exitError, "mode", "aggressive", "-reason", "x"); !strings.Contains(stderr, "say who switches, as human:name") {
+	const required = "-actor is required, as -actor human:name: only a person switches strict mode off: the actor has to be human:name"
+	if _, stderr := mode(exitError, "mode", "aggressive", "-reason", "x"); !strings.Contains(stderr, required) {
 		t.Error(stderr)
 	}
 	t.Setenv("GITHUB_ACTOR", "alice")
-	if _, stderr := mode(exitError, "mode", "aggressive", "-reason", "x"); !strings.Contains(stderr, "say who switches, as human:name") {
+	if _, stderr := mode(exitError, "mode", "aggressive", "-reason", "x"); !strings.Contains(stderr, required) {
 		t.Error(stderr)
 	}
 	t.Setenv("GITHUB_ACTIONS", "true")
@@ -66,10 +67,11 @@ echo .terraform > .gitignore && git add -A && git commit -q -m base`)
 		t.Error(out)
 	}
 	for want, args := range map[string][]string{
-		"a reason is required":             {"mode", "aggressive"},
-		"without control characters":       {"mode", "aggressive", "-reason", "a\nb"},
-		"only a person switches":           {"mode", "aggressive", "-reason", "x", "-actor", "agent:claude"},
-		"say who switches":                 {"mode", "aggressive", "-reason", "x", "-actor", "alice"},
+		"a reason is required":       {"mode", "aggressive"},
+		"without control characters": {"mode", "aggressive", "-reason", "a\nb"},
+		`-actor "agent:claude": only a person switches strict mode off: the actor has to be human:name`: {"mode", "aggressive", "-reason", "x", "-actor", "agent:claude"},
+		`-actor "system:ci": only a person switches strict mode off: the actor has to be human:name`:    {"mode", "aggressive", "-reason", "x", "-actor", "system:ci"},
+		`-actor "alice": only a person switches strict mode off: the actor has to be human:name`:        {"mode", "aggressive", "-reason", "x", "-actor", "alice"},
 		`mode "strict": only "aggressive"`: {"mode", "strict", "-reason", "x"},
 		"-reason is why strict mode ends":  {"mode", "-reason", "x"},
 		`unexpected argument "now"`:        {"mode", "aggressive", "now", "-reason", "x"},

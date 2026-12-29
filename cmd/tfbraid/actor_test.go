@@ -63,15 +63,24 @@ func TestEveryCommandRefusesAnUnknownActor(t *testing.T) {
 			got := ran(append(args, "-actor", actor))
 			want := `-actor "` + actor + `": want kind:name with kind human, agent, or system, such as agent:claude`
 			if strings.HasPrefix(name, "mode") {
-				want = `-actor "` + actor + `": say who switches, as human:name`
+				want = `-actor "` + actor + `": only a person switches strict mode off: the actor has to be human:name`
 			}
 			if !strings.Contains(got, want) || strings.Contains(got, noCoordinator) {
 				t.Errorf("%s -actor %s: %s", name, actor, got)
 			}
 		}
 		// An actor gets as far as the coordinator, whatever kind it is of.
+		// A switch of the mode is for a person alone, and says so as early,
+		// in the words of the registry.
 		for _, actor := range []string{"human:alice", "agent:claude", "system:ci"} {
-			if got := ran(append(args, "-actor", actor)); !strings.Contains(got, noCoordinator) || strings.Contains(got, "-actor") {
+			got := ran(append(args, "-actor", actor))
+			if strings.HasPrefix(name, "mode") && actor != "human:alice" {
+				if want := `-actor "` + actor + `": ` + registry.ErrNotAPerson.Error(); !strings.Contains(got, want) || strings.Contains(got, noCoordinator) {
+					t.Errorf("%s -actor %s: %s", name, actor, got)
+				}
+				continue
+			}
+			if !strings.Contains(got, noCoordinator) || strings.Contains(got, "-actor") {
 				t.Errorf("%s -actor %s: %s", name, actor, got)
 			}
 		}
