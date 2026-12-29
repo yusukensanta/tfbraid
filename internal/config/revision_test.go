@@ -378,10 +378,20 @@ git tag origin/x-g`+digits+` HEAD~2`)
 		"origin/v1-2-g" + digits: one, "origin/main-g" + digits: one, "origin/main-3-g" + digits: one,
 		// A bare name that only origin has, and that git can read without a
 		// ref, is not taken for the branch, as before.
-		"main-g" + digits: "ambiguous", "main-g" + digits + "^{commit}": "ambiguous", "main-3-g" + digits: "ambiguous",
+		"main-3-g" + digits: "ambiguous",
 		// The ref is there under another remote only, or under none.
 		"origin/v1-g" + digits: "none", "fork/main-g" + digits: "none", "refs/remotes/x-g" + digits: "none", "v1-g" + digits: "none",
 	})
+
+	// Whether git can read such a name without a ref depends on its version:
+	// where it can, the name is not clear, and where it cannot, the name is
+	// the branch. It is never the object of the digits.
+	for _, rev := range []string{"main-g" + digits, "main-g" + digits + "^{commit}"} {
+		got, err := ResolveCommit(context.Background(), repo, rev)
+		if !(errors.Is(err, ErrAmbiguous) && got == "") && !(err == nil && got == one) {
+			t.Errorf("%s is %q, %v", rev, got, err)
+		}
+	}
 
 	// The log of a ref by number is the ref that was named.
 	script(t, repo, "git -c core.logAllRefUpdates=always update-ref -m moved refs/remotes/origin/logged HEAD~2 && git -c core.logAllRefUpdates=always update-ref -m moved refs/remotes/origin/logged HEAD")
