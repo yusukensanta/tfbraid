@@ -6845,8 +6845,10 @@ format 0.0.4. `-since` is the window up to now, such as `28d`, the default, or
 `72h`; Go has no unit for days, so `d` is added to what its durations know. It
 finds the coordinator as `status` does, with `-coordinator` and `-dir`, only
 reads it, and needs no engine. For a place without a log it prints no numbers
-and ends with 1 (13.6, "Commands that only read"). It is no report, so it has neither `-json` nor
-`-markdown`, and its exit code is 0 or 1.
+and ends with 1 (13.6, "Commands that only read"). It is no report, so it has no
+`-markdown`, and its exit code is 0 or 1. `-json` is taken as another word for
+`-format json`, because every command with a report has it: it changes
+nothing, and together with `-format prometheus` it is an error.
 - The JSON has the window, the three rates, and for each kind of transaction
   its rates, the attempts by outcome and by kind of actor, and how long
   attempts waited, planned, and applied: count, sum, median, and 95th

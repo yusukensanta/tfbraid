@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -141,6 +142,19 @@ func TestExportCommand(t *testing.T) {
 			}
 			if e := decode(export("-since", "90m", "-format", "json")); e.Rates.Block.Denominator != 1 || e.Window.Seconds != 5400 {
 				t.Errorf("the last 90 minutes: %+v", e)
+			}
+			// -json is another word for the default, as every command with a
+			// report has it. The window ends now, so only what stays is compared.
+			for _, args := range [][]string{{"-json"}, {"-json", "-format", "json"}, {"-json=false"}} {
+				if got := decode(export(args...)); !reflect.DeepEqual(got.Rates, e.Rates) || got.SchemaVersion != e.SchemaVersion || got.Window.Seconds != e.Window.Seconds {
+					t.Errorf("%v: %+v, want what no option gives: %+v", args, got, e)
+				}
+			}
+			var refused bytes.Buffer
+			var said lockedBuffer
+			if code := run(context.Background(), []string{"export", "-coordinator", where, "-json", "-format", "prometheus"}, &refused, &said); code != exitError ||
+				refused.Len() != 0 || !strings.Contains(said.String(), "-json and -format prometheus name two formats") {
+				t.Errorf("-json with -format prometheus: exit code %d\n%s%s", code, refused.String(), said.String())
 			}
 			text := export("-format", "prometheus")
 			for _, want := range []string{

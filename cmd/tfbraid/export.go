@@ -62,6 +62,9 @@ with the numbers behind them. It only reads, and what it prints has counts and
 times but no name, address, or ID.`, stdout, stderr)
 	dir := c.flags.String("dir", ".", "root module `directory`: without -coordinator, its repository and backend say where the coordinator is")
 	format := c.flags.String("format", "json", "`json` (docs/spec/export.schema.json) or prometheus, the text format for its textfile collector or push gateway")
+	// An export is JSON unless -format says otherwise. Every command with a
+	// report has -json, so whoever writes it here means the same.
+	asJSON := c.flags.Bool("json", false, "the same as -format json, as the other commands have it")
 	since := span(28 * day)
 	c.flags.Var(&since, "since", "count what happened in this `time` up to now, such as 28d or 72h")
 	if err := c.flags.Parse(args); err != nil {
@@ -76,6 +79,9 @@ times but no name, address, or ID.`, stdout, stderr)
 		}
 		if *format != "json" && *format != "prometheus" {
 			return "", fmt.Errorf("-format %q: want json or prometheus", *format)
+		}
+		if *asJSON && *format != "json" {
+			return "", fmt.Errorf("-json and -format %s name two formats: give one of them", *format)
 		}
 		if err := c.configure(ctx, *dir, "HEAD", nil, nil); err != nil {
 			return "", err

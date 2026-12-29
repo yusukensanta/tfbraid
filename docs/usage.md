@@ -2769,7 +2769,7 @@ In a bucket or a container, a run of reconcile reads one object for each transac
 ## Measuring
 
 ```bash
-tfbraid export                                 # JSON, the last 28 days
+tfbraid export                                 # JSON, the last 28 days; -json says the same
 tfbraid export -since 72h -format prometheus   # text for Prometheus
 ```
 
@@ -2838,7 +2838,9 @@ What to know when you read the numbers:
   for a position, so a run that found the log where an earlier run had left it
   is not there, and neither is a run with `-dry-run`.
 
-`-since` takes hours, minutes, and days (`d`). `-coordinator` and `-dir` are as
+`-since` takes hours, minutes, and days (`d`). `-json` is another word for
+`-format json`, the default: export takes it because every other command has
+it, and refuses it together with `-format prometheus`. `-coordinator` and `-dir` are as
 for `tfbraid status`. Export only reads, so in a bucket or a container read access to the
 coordinator is enough, and it needs no engine. tfbraid sends the numbers
 nowhere: for
