@@ -75,7 +75,9 @@ inputs:
     description: For apply, how long to queue while another transaction is in the way, such as 15m.
     default: ""
   actor:
-    description: Who asks, as kind:name with kind human, agent, or system. Defaults to the user who started the workflow.
+    description: >-
+      Who asks, as kind:name with kind human, agent, or system. Defaults to the login that started
+      the workflow: as human:NAME, or as agent:NAME where the login ends in [bot].
     default: ""
   tx:
     description: >-
