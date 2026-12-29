@@ -343,3 +343,76 @@ func TestExamplesGiveNoInputThatIsNotUsed(t *testing.T) {
 		t.Errorf("found %d steps that use the action, which is fewer than there are", steps)
 	}
 }
+
+// The table of inputs in docs/usage/github-actions.md names, for each input,
+// the commands that inputs.txt has for it, and no other. A row of the page is
+// an input or several in code spans, then what it is for, then the meaning.
+// What it is for is a list with commas, and each entry begins with a command
+// or is "all"; what follows the command, such as "with `digest`", narrows it
+// and is not compared.
+func TestInputsOfTheGuideAreThoseOfTheTable(t *testing.T) {
+	rows := inputsTable(t)
+	all := rows[0].commands
+	data, err := os.ReadFile(filepath.Join("..", "docs", "usage", "github-actions.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, found := strings.Cut(string(data), "\n| Input | For | Meaning |\n|---|---|---|\n")
+	if !found {
+		t.Fatal("docs/usage/github-actions.md has no table that begins with | Input | For | Meaning |")
+	}
+	guide := map[string][]string{}
+	for _, line := range strings.Split(table, "\n") {
+		if !strings.HasPrefix(line, "|") {
+			break
+		}
+		cells := strings.SplitN(strings.TrimPrefix(line, "|"), "|", 3)
+		if len(cells) != 3 {
+			t.Fatalf("the row %q has no three cells", line)
+		}
+		// The names: every other piece between backticks, and commas between.
+		pieces := strings.Split(strings.TrimSpace(cells[0]), "`")
+		var names []string
+		for i, piece := range pieces {
+			switch {
+			case i%2 == 1:
+				names = append(names, piece)
+			case i == 0 && piece != "", i == len(pieces)-1 && piece != "", i > 0 && i < len(pieces)-1 && piece != ", ":
+				t.Fatalf("the row %q: its first cell is not inputs in code spans with commas between", line)
+			}
+		}
+		if len(names) == 0 || len(pieces)%2 == 0 {
+			t.Fatalf("the row %q names no input", line)
+		}
+		var commands []string
+		for _, entry := range strings.Split(cells[1], ",") {
+			words := strings.Fields(entry)
+			switch {
+			case len(words) == 1 && words[0] == "all":
+				commands = append(commands, all...)
+			case len(words) > 0 && slices.Contains(all, words[0]):
+				commands = append(commands, words[0])
+			default:
+				t.Fatalf("the row %q: %q does not begin with a command of the action", line, entry)
+			}
+		}
+		for _, name := range names {
+			guide[name] = append(guide[name], commands...)
+		}
+	}
+	for _, row := range rows {
+		for _, command := range all {
+			inGuide, inTable := slices.Contains(guide[row.name], command), slices.Contains(row.commands, command)
+			if inGuide && !inTable {
+				t.Errorf("the guide says that %s is for %s, and action/inputs.txt does not", row.name, command)
+			}
+			if inTable && !inGuide {
+				t.Errorf("action/inputs.txt says that %s is for %s, and no row of the guide does", row.name, command)
+			}
+		}
+		delete(guide, row.name)
+	}
+	for name := range guide {
+		t.Errorf("the guide has a row for %s, which is no input of action/inputs.txt", name)
+	}
+}

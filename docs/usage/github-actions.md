@@ -87,6 +87,7 @@ action builds from source at the pinned commit.
 | `isolate-credentials` | plan with `isolate` | `true` gives the engine AWS credentials of its own (`-isolate-credentials`), from the three variables `TFBRAID_ISOLATED_AWS_*` in `env` of the step. Default `false`; anything else than these two is an error |
 | `accept-loss` | plan, apply | addresses of resources that were not found and whose loss a person accepts, one on each line (`-accept-loss`): see [a loss that a person accepts](#a-loss-that-a-person-accepts) |
 | `github-token` | plan, apply, land | default: none, and no comment is written. With a token the job that ran tfbraid writes the comment itself: see [one job with a token](#one-job-with-a-token) |
+| `github-token` | status, reconcile, export | writes nothing. As for every command that installs tfbraid, the step that downloads a release reads its attestation with it; default: the token of the job |
 | `comment` | plan, apply, land | with a `github-token`: `false` writes no comment, and the step that runs tfbraid is then given no token |
 | `about` | comment | the command whose report is posted: `plan` (the default), `apply`, or `land`. The report must say the same |
 | `report-file`, `comment-file` | comment | the two files of the job that ran tfbraid, its outputs `report` and `comment-file`, as that job uploaded them: download them into a new directory of the runner. Neither a file nor a directory on the way to it may be a symbolic link |
@@ -94,6 +95,7 @@ action builds from source at the pinned commit.
 | `approval-comment` | comment about a plan | `true` says that a comment approves the plan: the first paragraph then ends with the line to copy. Not together with `environment` or `merge-method`; default `false` |
 | `head` | comment | required: the commit that the report is about, with all 40 or 64 digits, from the event or from what the workflow was given. Never from the report |
 | `pr` | comment | default: the pull request of the event |
+| `pr` | land | the pull request whose transaction lands, as `owner/repo#number`; default: the pull request of the event. A run on a push or one that a person starts has none: without `pr` the step then ends with an error and lands nothing |
 | `working-directory` | comment | the root module that the report is of, as the job that ran tfbraid had it: each root module has a comment of its own, and this names which one is replaced. Nothing is read there |
 | `working-directory` | merge | as for comment: it names which comment on a refusal is replaced. Nothing is read there |
 | `github-token` | comment | required: a token with `pull-requests: write` |
