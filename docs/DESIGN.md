@@ -16,8 +16,8 @@ This document describes the design, and not all of it is built. As of December
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write of a type without a rule also claims the type as a whole, for strict mode. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. A name and an ARN give one key where the rule has an `arn_name`, for functions, KMS keys, ECS clusters, secrets, database instances, and S3 buckets. The policy is the built-in one, with rules for 201 AWS types ([policy-aws.md](policy-aws.md)). `e2e/predicted` compares the calls of the AWS provider with the keys, against an emulator, before every release; its `types.txt` has the exceptions. `.tfbraid/policy.yaml` of the base commit goes over the built-in one. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
 | Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. A change of a provider alias is undone, too, also where it wrote nothing. A write that can meet another object than the state has, because the provider has other settings or another alias, is refused until it is accepted by its address. Tested with the built-in resource and a stand-in for a provider only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. Not built: dependents by real object, undoing side effects, the action |
-| Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. After a merge without an apply that gave a provider other settings, it reads with the earlier ones as well, and keeps and reports what is still there or cannot be looked for, until a person says `-accept-loss`; a squash of such a change with other commits before it can leave entries kept (13.9). `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`. Strict mode is built: `reconcile` switches it on when the drift repair rate passes the threshold, and a person switches it off with `tfbraid mode aggressive`. Not built: opening a repair pull request |
-| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, `lfs`, `mode`, and `allow_untested_engine`, read from the base commit. `apply_on: merge` and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus |
+| Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. After a merge without an apply that gave a provider other settings, it reads with the earlier ones as well, and keeps and reports what is still there or cannot be looked for, until a person says `-accept-loss`; a squash of such a change with other commits before it can leave entries kept (13.9). `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`, which also counts the differences that the runs of reconcile put down to `outside`, for each run and in sum; no rate and no switch uses that number. Strict mode is built: `reconcile` switches it on when the drift repair rate passes the threshold, and a person switches it off with `tfbraid mode aggressive`. Not built: opening a repair pull request |
+| `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, `lfs`, `mode`, and `allow_untested_engine`, read from the base commit. `apply_on: merge` and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus, with the differences from outside that reconcile found |
 | Log tables `tx_writes`, `tx_api_calls`, `verifications`, `attempts` | 13.3 | Every coordinator stores all but `tx_api_calls`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`, with what the drift repair rate is computed from. The journal says with which inputs an attempt ran, by path. Every apply and rollback leaves one row in `attempts` when it ends (SQLite schema version 5). `tx_api_calls` needs the proxy. Transactions leave the registry a day after they end, and the history keeps them |
 
 What that means for the guarantees of 3.8: G1 and G2 hold as built. G3 holds as
@@ -6383,6 +6383,9 @@ what is stored: a merge would then undo a switch without a word about it.
   days after an upgrade such records count as they are.
 - *Not judged:* whether strict mode helps. What two transactions do to one
   object that no rule relates shows as `outside` (below) and is in no rate.
+  The export counts these differences (below), and the switch does not use
+  the count: it is decided by the drift repair rate alone, as before the
+  export had it.
 
 `tfbraid export` (13.11) computes the rates over a window of time, by default the
 last 28 days, from the attempts, the transactions, and the verifications of 13.3.
@@ -6442,6 +6445,22 @@ comes with its numerator and denominator, and there is none, neither 0 nor 1,
 if the denominator is 0. The export also says which mode there is now. The window begins after its first moment and includes
 its last, so windows that follow each other count nothing twice.
 
+**Differences from outside.** The export also has, for each verification that
+was recorded in the window, its time and the number of instances whose
+difference it put down to `outside` (the record of step 7), and the sum of
+these numbers. It is a count and no rate: there is nothing to divide it by
+that would mean something, since a change by hand and a missed conflict look
+the same. It is there because of the second: two transactions that no rule
+relates look like a write from outside, are named by no verification, and so
+are in none of the three rates. A count that is high where nobody writes by
+hand can mean a gap in the rules. The switch to strict mode does not read it
+(decided on 27 December 2026): a write by hand would then serialize
+everybody's changes, which strict mode cannot help against. What the count
+does not say: a difference that stays is counted by every verification that
+finds it, also one that an earlier run put down to a transaction; a position
+of the log has one verification, so a run at a position that has one adds
+nothing; and a dry run records none.
+
 Limits of the rates:
 - A CI job that is retried counts each time, and so does each run of an agent
   that tries again.
@@ -6457,8 +6476,9 @@ Limits of the rates:
 - A cause is what step 6 says it is. One told by position is likely, not
   proven. Two transactions that wrote one real object under unrelated addresses
   show as `outside`, so the drift repair rate can be too low exactly where a
-  conflict was missed: read it together with the differences that the reports
-  of reconcile put down to `outside`.
+  conflict was missed: read it together with the differences that reconcile
+  put down to `outside`, which the export counts (above) and the reports of
+  reconcile name.
 - A transaction that landed after the last verified position cannot have been
   named yet. The export says how many of the landed ones these are
   (`not_reconciled`): without runs of reconcile the rate is 0 and means nothing.
@@ -6827,11 +6847,16 @@ and ends with 1 (13.6, "Commands that only read"). It is no report, so it has ne
   attempts waited, planned, and applied: count, sum, median, and 95th
   percentile (the smallest duration that at least 95% are not above). Waits
   are over the attempts that waited, applies over those that started the
-  engine.
+  engine. `reconcile` has the differences from outside of 13.9: `runs`, with
+  the time and the number of each verification of the window, the oldest
+  first, and `outside`, their sum.
 - For Prometheus every metric is a gauge with the prefix `tfbraid_`, in seconds
   or as a ratio, with the label `kind`: a window moves, so no number only
   grows. A rate or a percentile of nothing has no sample. No server runs in
   tfbraid: a file for the textfile collector or a push is up to the user.
+  `tfbraid_reconcile_runs` and `tfbraid_reconcile_differences_outside` have no
+  label and are the number of verifications of the window and the sum of their
+  differences from outside; the single runs are in the JSON only.
 - The sizes of footprints are in the attempts and not in the export.
 
 The action has `command: export`: the output `report` is the JSON of the last

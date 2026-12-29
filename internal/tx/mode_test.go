@@ -24,6 +24,9 @@ type modeScene struct {
 	t *testing.T
 	c coord.Coordinator
 	n int // the transactions there were
+	// outside is how many differences every run puts down to a change from
+	// outside.
+	outside int
 }
 
 var judged = time.Date(2026, 12, 24, 3, 0, 0, 0, time.UTC)
@@ -102,7 +105,7 @@ func (s *modeScene) judge(opt ReconcileOptions, causes ...string) (report.Report
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	own := coord.Verification{Seq: s.reg().Seq, CommitSHA: "c0ffee", ByTransaction: len(causes), Transactions: causes, At: judged}
+	own := coord.Verification{Seq: s.reg().Seq, CommitSHA: "c0ffee", ByTransaction: len(causes), ByOutside: s.outside, Transactions: causes, At: judged}
 	if !opt.DryRun {
 		if _, err := recordVerification(ctx, s.c, own); err != nil {
 			s.t.Fatal(err)
@@ -158,6 +161,46 @@ func TestReconcileSwitchesToStrictMode(t *testing.T) {
 			s.want(rep, err, "strict", report.OK, false)
 			if len(s.reg().ModeChanges) != 1 {
 				t.Error("it was switched again")
+			}
+		})
+	}
+}
+
+// The differences that reconcile puts down to a change from outside are for
+// the export only: with none and with very many of them, the switch comes at
+// the same run and by the same numbers.
+func TestOutsideDoesNotDecideStrictMode(t *testing.T) {
+	for _, outside := range []int{0, 1_000_000} {
+		t.Run(fmt.Sprint(outside, " from outside"), func(t *testing.T) {
+			s := newModeScene(t)
+			s.outside = outside
+			s.land(99, judged.Add(-3*24*time.Hour))
+			rep, err := s.judge(ReconcileOptions{})
+			s.want(rep, err, "aggressive", report.OK, false)
+			if d := rep.Mode.Current; d == nil || d.Landed != 99 || d.Drifted != 0 {
+				t.Fatalf("no transaction at fault: %+v", d)
+			}
+			s.land(1, judged.Add(-2*time.Hour))
+			rep, err = s.judge(ReconcileOptions{})
+			s.want(rep, err, "aggressive", report.OK, false)
+			if d := rep.Mode.Current; d == nil || d.Landed != 100 || d.Drifted != 0 {
+				t.Fatalf("enough landed, none at fault: %+v", d)
+			}
+			s.land(1, judged.Add(-time.Hour))
+			rep, err = s.judge(ReconcileOptions{}, "T0007")
+			s.want(rep, err, "aggressive", report.OK, false)
+			if d := rep.Mode.Current; d == nil || d.Landed != 101 || d.Drifted != 1 {
+				t.Fatalf("a rate just below: %+v", d)
+			}
+			s.land(1, judged.Add(-time.Hour))
+			rep, err = s.judge(ReconcileOptions{}, "T0008")
+			s.want(rep, err, "strict", report.NeedsAttention, true)
+			if last := rep.Mode.LastChange; last == nil || last.Drift.Landed != 102 || last.Drift.Drifted != 2 || !slices.Equal(last.Drift.Causes, []string{"T0007", "T0008"}) {
+				t.Errorf("the switch: %+v", last)
+			}
+			verified, err := s.c.Verifications(ctx)
+			if err != nil || len(verified) != 4 || verified[3].ByOutside != outside {
+				t.Errorf("recorded: %+v, %v", verified, err)
 			}
 		})
 	}

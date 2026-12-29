@@ -185,5 +185,18 @@
       },
       "not_reconciled": 0
     }
+  },
+  "reconcile": {
+    "outside": 3,
+    "runs": [
+      {
+        "at": "2026-12-22T03:00:00Z",
+        "outside": 0
+      },
+      {
+        "at": "2026-12-23T03:00:00Z",
+        "outside": 3
+      }
+    ]
   }
 }

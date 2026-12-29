@@ -75,6 +75,9 @@ func (e Export) Prometheus() string {
 		count(func(k Kind) int { return k.Rates.DriftRepair.Numerator })...)
 	family("tfbraid_transactions_not_reconciled", "Landed transactions that reconcile has not looked at yet.",
 		count(func(k Kind) int { return k.NotReconciled })...)
+	runs, outside := float64(len(e.Reconcile.Runs)), float64(e.Reconcile.Outside)
+	family("tfbraid_reconcile_runs", "Runs of reconcile that recorded what they found.", sample(&runs)...)
+	family("tfbraid_reconcile_differences_outside", "Differences that these runs put down to a change from outside, all together.", sample(&outside)...)
 	for _, d := range []struct {
 		name, what string
 		of         func(Kind) Durations

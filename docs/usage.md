@@ -2789,6 +2789,14 @@ says whether [strict mode](#strict-mode) is on now ([example](spec/examples/expo
 [schema](spec/export.schema.json)). It prints no resource name, pull request,
 person, or ID.
 
+`reconcile` has the differences that the runs of `tfbraid reconcile` in the
+window put down to [`outside`](#reconcile): `runs` has each run with its time
+and its number, the oldest first, and `outside` is their sum. For Prometheus
+these are `tfbraid_reconcile_runs`, the number of runs, and
+`tfbraid_reconcile_differences_outside`, the sum; the single runs are in the
+JSON only. The number is in no rate, and the switch to
+[strict mode](#strict-mode) does not use it.
+
 What to know when you read the numbers:
 
 - An apply counts when it asks for its reservation or is refused for its
@@ -2810,6 +2818,23 @@ What to know when you read the numbers:
   or map, has no cause and does not count against the transaction that wrote
   it. Versions before this one put such a resource down to `outside` or to
   that transaction, and the records of their runs stay as they are.
+- A difference from `outside` is a change that no transaction made: by hand in
+  a console, or by another tool. Two transactions that no rule relates look
+  the same: where both wrote one real object under addresses that tfbraid does
+  not know to be one, reconcile finds the object changed after the first one
+  and names no transaction. Neither waited for the other, so the block and
+  conflict rates do not show it, and no transaction is at fault, so the drift
+  repair rate does not either. A number from `outside` that is high, or that
+  grows with the number of applies, where nobody changes resources by hand can
+  therefore mean a gap in the rules: read the reports of those runs of
+  reconcile, which name the addresses.
+- The number counts resource instances, for each run. A difference that stays
+  counts again in every run that finds it, and one that reconcile first put
+  down to a transaction is put down to `outside` by the runs after. So compare
+  single runs rather than sums over windows of different lengths.
+- A run is in the list if it recorded what it found. The log keeps one record
+  for a position, so a run that found the log where an earlier run had left it
+  is not there, and neither is a run with `-dry-run`.
 
 `-since` takes hours, minutes, and days (`d`). `-coordinator` and `-dir` are as
 for `tfbraid status`. Export only reads, so in a bucket or a container read access to the
