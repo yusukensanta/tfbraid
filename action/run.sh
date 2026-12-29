@@ -220,9 +220,14 @@ whole_id() {
 # from_origin REFSPEC: fetches that, and nothing else changes: no tag, no ref
 # that the clone is set up to fetch along (--refmap=), not origin/HEAD, which
 # git makes by itself from 2.48, and not FETCH_HEAD, which can be the base of
-# a later step, where git can leave it (2.29).
+# a later step, where git can leave it (2.29). It fetches only from a remote
+# that is configured.
 from_origin() {
   local keep=()
+  if [ -z "$(git_in_dir config --get remote.origin.url 2>/dev/null)" ]; then
+    echo "this clone has no remote that is called origin" >&2
+    return 1
+  fi
   ! keeps_fetch_head || keep=(--no-write-fetch-head)
   git_in_dir -c remote.origin.followRemoteHEAD=never fetch --quiet --no-tags --no-recurse-submodules --refmap= ${keep[@]+"${keep[@]}"} origin "$1"
 }

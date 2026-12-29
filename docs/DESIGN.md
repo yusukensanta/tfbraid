@@ -3603,7 +3603,8 @@ and they are passed on as `refs/remotes/origin/NAME`, the whole name of the
 ref, which no other ref has. The fetch changes nothing else: no tag, no ref
 that the clone is set up to fetch along, and not `FETCH_HEAD`, where git can
 leave it (2.29); a symbolic ref, as `origin/HEAD`, is not fetched, because
-that would write the ref that it points to. The fetch of the head of the pull
+that would write the ref that it points to. It is only from a remote that is
+configured under the name `origin`. The fetch of the head of the pull
 request, which a landing makes, is the same.
 
 A landing records the commit that it is given, so `command: land` takes a base

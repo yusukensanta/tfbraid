@@ -266,6 +266,8 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 	// The clone is set up to fetch every branch onto the local one, as a
 	// mirror is, and has a local branch that such a fetch would move.
 	const mirror = "git config --add remote.origin.fetch '+refs/heads/*:refs/heads/*' && git branch main HEAD && git branch other HEAD"
+	// A fetch is only from a remote that is configured.
+	const noRemote = "git remote remove origin && git update-ref refs/remotes/origin/main HEAD && git init -q --bare origin && git push -q ./origin $(git commit-tree -m other 'HEAD^{tree}'):refs/heads/main"
 	const noHead = "git remote set-head origin -d"
 	const main, mainOfOrigin = "refs/remotes/origin/main", "origin/main"
 	type row struct {
@@ -287,6 +289,9 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 		"such a clone, to land":        {"land", mainOfOrigin, mirror, main, true},
 		"a clone without origin/HEAD":  {"plan", mainOfOrigin, noHead, main, true},
 		"such a clone, for a landing":  {"land", mainOfOrigin, noHead, main, true},
+		"no remote of that name":       {"plan", mainOfOrigin, noRemote, main, false},
+		"no such remote, to land":      {"land", mainOfOrigin, noRemote, cannot, false},
+		"no such remote, to reconcile": {"reconcile", mainOfOrigin, noRemote, main, false},
 		// A symbolic ref is not fetched: that would write what it points to.
 		"origin/HEAD":                {"plan", "origin/HEAD", "", "refs/remotes/origin/HEAD", false},
 		"origin/HEAD, to land":       {"land", "origin/HEAD", "", cannot, false},
@@ -381,7 +386,7 @@ git update-ref refs/pull/7/head $(git commit-tree -m pull -p HEAD 'HEAD^{tree}')
 			if code != 0 || !strings.Contains(args, " -base "+tt.want+" ") {
 				t.Fatalf("exit %d, arguments %q\n%s", code, args, out)
 			}
-			unfetched := name == "origin/HEAD" || name == "a symbolic ref" || name == "no remote any more" || name == "what git says"
+			unfetched := name == "no remote of that name" || name == "origin/HEAD" || name == "a symbolic ref" || name == "no remote any more" || name == "what git says"
 			if warned := strings.Contains(out, "warning: could not fetch the base branch"); warned != unfetched {
 				t.Errorf("warned of a fetch: %t, want %t\n%s", warned, unfetched, out)
 			}
