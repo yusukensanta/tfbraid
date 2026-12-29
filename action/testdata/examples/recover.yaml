@@ -1,0 +1,38 @@
+concurrency: tfbraid-recover-${{ inputs.tx }}
+jobs:
+    recover:
+        env:
+            TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+        environment: tfbraid-apply
+        permissions:
+            contents: read
+            id-token: write
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+              with:
+                fetch-depth: 0
+            - run: terraform init
+            - id: recover
+              uses: yusukensanta/tfbraid@<full commit SHA>
+              with:
+                base: origin/main
+                command: recover
+                tx: ${{ inputs.tx }}
+            - if: ${{ !cancelled() && steps.recover.outputs.report != '' }}
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+              with:
+                name: tfbraid-recover
+                path: |
+                    ${{ steps.recover.outputs.report }}
+                    ${{ steps.recover.outputs.comment-file }}
+                retention-days: 30
+name: tfbraid recover
+"on":
+    workflow_dispatch:
+        inputs:
+            tx:
+                description: ID of the transaction, as tfbraid status and the report of the apply show it
+                required: true
+permissions: {}
+run-name: recover transaction ${{ inputs.tx }}

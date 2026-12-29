@@ -19,6 +19,7 @@ import (
 type handJob struct {
 	Needs, If, Environment any
 	Permissions, Outputs   map[string]string
+	Env                    map[string]string
 	Steps                  []workflowStep
 }
 
@@ -27,6 +28,7 @@ type handWorkflow struct {
 	On          map[string]any
 	Permissions map[string]string
 	Concurrency any
+	Env         map[string]string
 	Jobs        map[string]handJob
 }
 

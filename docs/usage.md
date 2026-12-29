@@ -215,7 +215,7 @@ each other's way: see [Measuring](usage/measuring.md#measuring).
 | [Settings in the repository](usage/settings.md) | `.tfbraid/config.yaml`, and what wins over it |
 | [Rules for resource types](usage/resource-types.md) | `.tfbraid/policy.yaml`: which real object a resource type stands for |
 | [Rules to keep](usage/rules-to-keep.md) | what every job and every person has to keep to |
-| [GitHub Actions](usage/github-actions.md) | the action and its inputs, whom a workflow can trust, and the workflows to copy: plan, comment and apply, merge, approve with a comment, apply by hand, land, reconcile |
+| [GitHub Actions](usage/github-actions.md) | the action and its inputs, whom a workflow can trust, and the workflows to copy: plan, comment and apply, merge, approve with a comment, apply by hand, land, reconcile, recover by hand |
 | [Running the engine apart](usage/isolation.md) | `-isolate`: what it keeps from the code of a pull request, what it needs, and other credentials for the engine |
 | [Measuring, and finding out what happened](usage/measuring.md) | the rates of `tfbraid export`; the log, the report, the comment, and the records of the coordinator |
 | [Rolling back, reconcile, and strict mode](usage/rollback-and-reconcile.md) | `tfbraid rollback`, `tfbraid reconcile` and its `-apply`, `tfbraid mode` |

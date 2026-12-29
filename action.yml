@@ -8,9 +8,12 @@ branding:
 inputs:
   command:
     description: >-
-      plan, apply, land, status, reconcile, export, comment, approval, or merge. export writes the block rate, the
+      plan, apply, land, status, reconcile, export, recover, comment, approval, or merge. export writes the block rate, the
       conflict rate, and the drift repair rate of the last 28 days to the output report and the
-      step summary. comment posts the report of a plan, an apply, or a land that another job
+      step summary. recover deals with the transaction of an apply that was cut off, which the
+      input tx names: it reads the resources again, writes the state, and changes no resource. It
+      is for a run started by hand or through the API (workflow_dispatch), in a job with the role of an apply,
+      and takes tx, base, actor, and engine. comment posts the report of a plan, an apply, or a land that another job
       made, for a job that runs no code of the pull request: it takes report-file, comment-file,
       about, head, pr, and github-token, and installs nothing. approval refuses a run that nobody
       approved: it is the first step of a job that applies after the reviewers of an environment
@@ -40,7 +43,9 @@ inputs:
       compared, which defaults to HEAD. For land, the commit to record as the one of the base
       branch that has the change, which defaults to HEAD: set it where the checkout of the job
       is not the base branch. For approval it is required: the branch that
-      pull requests are applied for, such as main or origin/main; for merge as well.
+      pull requests are applied for, such as main or origin/main; for merge as well. For recover,
+      the base branch, whose settings and backend recover then goes by, and which defaults to
+      HEAD: it is fetched first, and only origin/NAME or the whole ID of a commit is taken.
     default: ""
   head:
     description: >-
@@ -71,6 +76,11 @@ inputs:
     default: ""
   actor:
     description: Who asks, as kind:name with kind human, agent, or system. Defaults to the user who started the workflow.
+    default: ""
+  tx:
+    description: >-
+      For recover, the ID of the transaction, as tfbraid status and the report of its apply show
+      it: letters and digits. Required there.
     default: ""
   apply-base:
     description: >-
@@ -298,6 +308,7 @@ runs:
         INPUT_AUTO_APPROVE: ${{ inputs.auto-approve }}
         INPUT_WAIT: ${{ inputs.wait }}
         INPUT_ACTOR: ${{ inputs.actor }}
+        INPUT_TX: ${{ inputs.tx }}
         INPUT_APPLY_BASE: ${{ inputs.apply-base }}
         INPUT_SKIP_OUTPUTS: ${{ inputs.skip-outputs }}
         INPUT_UNFINISHED: ${{ inputs.unfinished }}
@@ -381,6 +392,7 @@ runs:
         INPUT_AUTO_APPROVE: ${{ inputs.auto-approve }}
         INPUT_WAIT: ${{ inputs.wait }}
         INPUT_ACTOR: ${{ inputs.actor }}
+        INPUT_TX: ${{ inputs.tx }}
         INPUT_APPLY_BASE: ${{ inputs.apply-base }}
         INPUT_SKIP_OUTPUTS: ${{ inputs.skip-outputs }}
         INPUT_UNFINISHED: ${{ inputs.unfinished }}

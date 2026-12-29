@@ -19,7 +19,7 @@ Before it, check out with `fetch-depth: 0`, set up credentials and Terraform or
 OpenTofu, and run `terraform init`. The setup actions may keep their wrapper
 script: tfbraid runs the binary behind it.
 
-Before `plan` and `apply`, and before `land` with `base`, the action fetches the
+Before `plan` and `apply`, and before `land` and `recover` with `base`, the action fetches the
 base branch when the base is
 a branch of `origin`, such as `origin/main`, which it is by default for a pull
 request. The checkout of a job can be minutes old by then, and tfbraid refuses
@@ -61,16 +61,18 @@ action builds from source at the pinned commit.
 
 | Input | For | Meaning |
 |---|---|---|
-| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `comment`, `approval`, or `merge` |
-| `working-directory` | plan, apply, land, status, reconcile, export | the root module, default `.` |
-| `coordinator` | plan, apply, land, status, reconcile, export | `s3://bucket/prefix`, `gcs://bucket/prefix`, or `azblob://account/container/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
-| `engine` | plan, apply, land, reconcile | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
+| `command` | all | `plan`, `apply`, `land`, `status`, `reconcile`, `export`, `recover`, `comment`, `approval`, or `merge` |
+| `working-directory` | plan, apply, land, status, reconcile, export, recover | the root module, default `.` |
+| `coordinator` | plan, apply, land, status, reconcile, export, recover | `s3://bucket/prefix`, `gcs://bucket/prefix`, or `azblob://account/container/prefix`; default `$TFBRAID_COORDINATOR`, then the file, then by the backend |
+| `engine` | plan, apply, land, reconcile, recover | the binary; default: `$TFBRAID_ENGINE`, then `engine` of the file, then `terraform` or `tofu`, whichever is installed |
 | `inputs` | plan, apply, reconcile | files and directories that the plan needs and git does not track, one path on each line, relative to `working-directory`; they add to `inputs` of the file |
 | `base`, `head`, `pr` | plan, apply | default: those of the pull request |
 | `base` | plan, apply, land, reconcile | a commit, or the base branch. Written as `origin/main` (or `remotes/origin/main`, `refs/remotes/origin/main`), it is the branch of origin: plan, apply, and land fetch it first, and that fetch changes no other ref and not `FETCH_HEAD` (git 2.29 or newer; with an older one it writes `FETCH_HEAD`, and the log says so). `origin/HEAD` and other symbolic refs are not fetched: name the branch. Land takes only that form or the whole ID of a commit, and ends with an error for anything else, as `main`, `origin/main~1`, `FETCH_HEAD`, or a tag, and where the fetch fails: it records the commit of the base branch as origin has it now. The whole ID of a commit, of the length that the IDs of the repository have, is taken as what the workflow says the base is, and is not checked to be on a branch. For plan, apply, and reconcile every other value is passed to tfbraid as it is, with nothing fetched, and means what it means for `-base` of tfbraid: the bare name `main` is the local branch if the clone has one, else the branch of origin as the clone has it, which may be old; never the branch of origin are a name of capital letters, digits, `_`, and `-` only, such as `FETCH_HEAD`, a name that begins with `refs/`, `heads/`, `tags/`, `remotes/`, or a remote, and what begins the ID of an object. A bare name that a tag or another ref has on another commit is refused, so whoever can push a tag or a branch of the name of the base can make the step fail, and cannot choose the base: write `origin/main`, or the ref in full, as `refs/heads/main` |
 | `head` | apply with `digest` | required: the commit that the approved plan was made of, with all 40 or 64 digits of its ID. No default, and no name: a branch, `HEAD`, and the head of the pull request can be another commit by now |
 | `base` | reconcile | the commit that is compared; default `HEAD` |
 | `base` | land | the commit to record as the one of the base branch that has the change (`-base`); default `HEAD`. Set it where the checkout of the job is not the base branch |
+| `base` | recover | the base branch, whose settings and backend recover goes by (`-base`); default: what is checked out. Like land, it takes only `origin/NAME`, which is fetched first, or the whole ID of a commit |
+| `tx` | recover | required: the ID of the transaction, letters and digits. See [recover by hand](#recover-by-hand) |
 | `apply-base` | reconcile | `true` applies the base branch where a resource is not as it wants it (`-apply`); without `digest` and `auto-approve` the repair is only planned |
 | `unfinished` | land | `true` lands a transaction whose apply did not finish (`-unfinished`). For a run that a person starts for one transaction |
 | `unmerged` | land | `true` lands although the base branch does not have the change that was applied (`-unmerged`). For a run that a person starts for one transaction |
@@ -78,7 +80,7 @@ action builds from source at the pinned commit.
 | `digest` | apply, reconcile with `apply-base` | the plan digest that was approved; for apply together with `head` |
 | `auto-approve` | apply, reconcile with `apply-base` | `true` applies whatever the plan is |
 | `wait` | apply | how long to queue, such as `15m` |
-| `actor` | apply, land, reconcile with `apply-base` | `kind:name`; default: who started the workflow |
+| `actor` | apply, land, reconcile with `apply-base`, recover | `kind:name`; default: who started the workflow |
 | `isolate` | plan | `true` runs the engine apart from the job (`-isolate`): see [a plan that is kept apart](#a-plan-that-is-kept-apart). Default `false`; anything else than these two is an error |
 | `isolate-env` | plan with `isolate` | names of variables that the engine is given as well, one on each line (`-isolate-env`). A name, never a value |
 | `isolate-file` | plan with `isolate` | files and directories that the engine can read as well, one absolute path on each line (`-isolate-file`) |
@@ -370,7 +372,7 @@ the landing after it in [another](../../e2e/merge/README.md). A landing on a pus
 [apply by hand](#apply-by-hand) ran in [a third](../../e2e/land/README.md), the landing without
 its environment. An [approval by a comment](#approve-with-a-comment) ran in
 [a fourth](../../e2e/approval-comment/README.md). All were without a cloud and with OpenTofu. **These were written and not run on GitHub:**
-[land](#land) by hand,
+[land](#land) by hand, [recover by hand](#recover-by-hand),
 [reconcile](rollback-and-reconcile.md#reconcile),
 [one job with a token](#one-job-with-a-token), and the examples for `isolate`,
 `isolate-credentials`, and `accept-loss`.
@@ -1565,6 +1567,141 @@ the environment of the applies, with its reviewers:
           apply-base: "true"
           digest: ${{ inputs.digest }}
 ```
+
+## Recover by hand
+
+When the job of an apply died, its transaction keeps what it reserved, and the
+report of a later plan or apply names `tfbraid recover <tx>` as the next
+action ([a job that died](troubleshooting.md#a-job-that-died)). This workflow
+runs it from GitHub, for one transaction, so that nobody needs a machine with
+rights on the cloud for it.
+
+**Who may start it.** The action runs recover only in a run started by hand
+or through the API (`workflow_dispatch`). Anyone who may write to the
+repository can start such a run, and so can a program with a token, from any
+branch, and then the file of that branch runs. So the event says little, and
+the gate that counts is the environment, as for
+[apply by hand](#apply-by-hand): the job names the environment of the applies,
+whose reviewers approve each run and which lets only the default branch
+deploy. Start it on the default branch.
+
+A recover as a step behind the apply, in the run of a pull request, a comment,
+a push, or a schedule, is refused: the step fails and tfbraid is not started.
+This was decided. Such a step would recover with nobody between the apply
+that failed and the state. So where a report says to run recover at once, as
+for `IN_DOUBT` from an apply, that means from GitHub: start this workflow now,
+and do not run the job of the apply again before it has ended.
+
+**One group for each transaction.** The `concurrency` group has the ID in it,
+so that a recover that waits for its approval is not cancelled by the recover
+of another transaction, as it would be in one group for all
+([apply by hand](#apply-by-hand) says how a group cancels). GitHub reads the
+group as a name and runs it nowhere, so the input in it is not run as code.
+
+**What the role needs.** The same role as an apply, and no other. Recover
+changes no real resource, but it reads the resources of the transaction with
+the providers of the commit that was applied, writes the state, and writes the
+coordinator. It runs code of that commit, its providers and its modules, with
+what the job holds, which is what the apply ran with. A role that could only
+read would not do, and a role of its own would be one more that can write the
+state. Give it the credentials, the region, the variables, and the inputs that
+the apply had: with those of another account recover finds nothing.
+
+```yaml
+name: tfbraid recover
+run-name: recover transaction ${{ inputs.tx }}
+on:
+  workflow_dispatch:
+    inputs:
+      tx: { description: "ID of the transaction, as tfbraid status and the report of the apply show it", required: true }
+permissions: {}
+# Two recovers of one transaction must not overlap. Those of different
+# transactions may.
+concurrency: tfbraid-recover-${{ inputs.tx }}
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    # Required reviewers, and the default branch as the only one that may
+    # deploy: the environment of the applies, and their role.
+    environment: tfbraid-apply
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
+    steps:
+      # The default branch, with the history and the branches: recover needs
+      # the commits of the transaction. With its credentials: the action
+      # fetches the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0 } # with files in Git LFS, also lfs: true
+      # ... the credentials of the apply, setup-terraform ...
+      - run: terraform init
+      - id: recover
+        uses: yusukensanta/tfbraid@<full commit SHA>
+        with:
+          command: recover
+          tx: ${{ inputs.tx }}
+          base: origin/main
+      - if: ${{ !cancelled() && steps.recover.outputs.report != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfbraid-recover
+          retention-days: 30
+          path: |
+            ${{ steps.recover.outputs.report }}
+            ${{ steps.recover.outputs.comment-file }}
+```
+
+The action runs `tfbraid recover <tx>` with `-dir`, with `-coordinator` and
+`-engine` where they are given, with `-actor` as for an apply, and with
+`-base` for the input `base`, here `-base refs/remotes/origin/main`. `-json`
+and `-markdown` write the report. It passes nothing else, and no input can
+make it. `fail-on-blocked` does nothing for recover, which has no blocked
+result. It takes the ID only in the form that tfbraid gives one, letters and
+digits, and ends with an error before it starts tfbraid otherwise. It
+fetches the base branch first and ends with an error where it cannot, or where
+`base` is neither `origin/NAME` nor the whole ID of a commit: recover goes by
+the settings and the backend of that commit, and checks that the work tree has
+its backend. Without `base` it goes by what is checked out.
+
+**What it did** is in three places. The last line of the step in the log has
+the exit code, the result, the transaction with its status, and the codes of
+the findings:
+
+```
+tfbraid recover: ended with exit code 0, result ok, transaction 01KD4M2Y1F5G8H0J3K6M9P2R4S COMMITTED
+```
+
+The summary of the run has the report as a person reads it, and the output
+`report` is the path of its JSON, which the last step keeps as an artifact.
+What the engine printed is in the log of the step and in neither of them.
+Exit code 4 fails the step: the transaction is PARTIAL, and applying the pull
+request again finishes it, or a resource is `IN_DOUBT`, and a person looks
+([a job that died](troubleshooting.md#a-job-that-died)). After a recover,
+start [reconcile](#reconcile) by hand.
+
+`run-name` helps to find the run in the list, and is the input as it was
+typed. The reviewers of the environment look the transaction up with
+`tfbraid status`, or in the report of the apply that died, before they
+approve.
+
+Three things the action does not do, and a person at a machine does them:
+
+- `tfbraid recover -release <tx>`, which ends a transaction and looks at
+  nothing. No input of the action turns it on.
+- `tfbraid recover <tx> -state <file>`, for the state that an apply kept with
+  `-keep-state`: the file is on the machine of the apply, and a runner of
+  GitHub is gone with its job
+  ([when the backend refuses the state](troubleshooting.md#when-the-backend-refuses-the-state)).
+- `tfbraid recover -show` and `-forget-base`.
+
+The commits of the transaction have to be in the clone. `fetch-depth: 0`
+brings every branch, so the commit of an open pull request of this repository
+is there. Where it is not, as after the branch was deleted, recover ends with
+an error that says so and has done nothing: add a step before the action that
+fetches the head of the pull request, `git fetch origin pull/N/head`. This
+workflow was written and not run on GitHub.
 
 ## One job with a token
 
