@@ -265,6 +265,12 @@ outputs:
       of the digest is an approval of this commit: pass both to apply, as head and digest.
       For approval, the commit that was approved; empty if it was not.
     value: ${{ steps.run.outputs.commit || steps.comment.outputs.commit || steps.approval.outputs.commit }}
+  revert-commit:
+    description: >-
+      For rollback, the commit that the rollback applies where the base branch has the change:
+      the base branch without it, by its full ID. It is in the clone of the job and on no branch.
+      Empty where the rollback applies the base branch as it is.
+    value: ${{ steps.run.outputs.revert-commit }}
   transaction:
     description: ID of the transaction. For rollback, that of the rollback itself, which is a transaction of its own.
     value: ${{ steps.run.outputs.transaction || steps.comment.outputs.transaction }}

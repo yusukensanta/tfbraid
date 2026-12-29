@@ -45,7 +45,8 @@ const maxMergeSearch = 500
 // its apply is finished, and that the commit of the base branch that will be
 // recorded has its change (DESIGN.md 13.7, "Landing"). It adds what it found
 // to the report, and refuses the landing unless the options say that the
-// person knows. What cannot be told refuses nothing.
+// person knows. What cannot be told refuses nothing, unless Checked asks for
+// that (notChecked).
 //
 // A repair of reconcile applied a commit of the base branch: there is no merge
 // to look for. It has no retry either. What it left is found by the next
@@ -72,6 +73,11 @@ func (opt LandOptions) check(ctx context.Context, rep *report.Report, tx registr
 	}
 	switch answer {
 	case mergeUnknown:
+		if opt.Checked {
+			opt.plan().logf("could not check that the change of transaction %s is merged, and -checked lands only what was checked: %s", tx.ID, why)
+			rep.Findings = append(rep.Findings, opt.notChecked(ctx, tx, commit, why))
+			break
+		}
 		opt.plan().logf("could not check that the change of transaction %s is merged: %s", tx.ID, why)
 		rep.Findings = append(rep.Findings, report.Finding{
 			Code: "NOT_MERGED", Message: "Whether the base branch has the change of transaction " + tx.ID + " could not be checked: " + why +
@@ -245,6 +251,44 @@ func (opt LandOptions) notMerged(ctx context.Context, tx registry.Tx, commit str
 		return f
 	}
 	f.Message += "If it was merged with other content than was applied, land with -unmerged; \"tfbraid reconcile\" then shows what is left to apply."
+	return f
+}
+
+// notChecked is the finding for a landing with Checked for which the clone
+// cannot tell whether the base branch has the change: it is refused, whatever
+// the clone lacks (mergeOf lists it). The ways out are to bring what is
+// missing, or the word of a person who looked, which is -unmerged.
+//
+// The fetch has a command where the clone lacks something that a fetch can
+// bring: the history of a shallow clone, or the commit that was applied, by
+// its ID. For a rollback that commit is on a branch only if someone pushed
+// it, and the command fetches the branch that pushRevert names. A rollback
+// that applied the base branch as it was has a commit of the base branch.
+func (opt LandOptions) notChecked(ctx context.Context, tx registry.Tx, commit, why string) report.Finding {
+	fetch := report.Action{Action: "fetch"}
+	if commit != "" && fullSHA(tx.HeadSHA) {
+		shallow, _ := git(ctx, opt.Dir, "rev-parse", "--is-shallow-repository")
+		code, err := gitStatus(ctx, opt.Dir, "cat-file", "-e", tx.HeadSHA+"^{commit}")
+		switch {
+		case shallow == "true":
+			fetch.Command = []string{"git", "fetch", "--unshallow", "origin"}
+		case err == nil && code != 0 && tx.Kind == "rollback" && tx.Reverts != "" && tx.HeadSHA != tx.BaseSHA:
+			// Where the push of the report of the rollback put it.
+			fetch.Command = fetchCommand("origin", revertBranch(tx.Reverts))
+		case err == nil && code != 0:
+			fetch.Command = []string{"git", "fetch", "origin", tx.HeadSHA}
+		}
+	}
+	f := report.Finding{Code: "NOT_MERGED", Blocking: true, NextActions: []report.Action{fetch, {Action: "retry"}, {Action: "ask_human"}}}
+	f.Message = "Whether the base branch has the change of transaction " + tx.ID + " could not be checked: " + why +
+		" Nothing was landed, and the transaction keeps its reservation: -checked lands only where this clone can tell. " +
+		"Bring what is missing into the clone, and land again. "
+	if tx.Kind == "rollback" && tx.HeadSHA != tx.BaseSHA {
+		f.Message += "It is a rollback, and the commit that it applied was written where the rollback ran, on no branch: " +
+			"if it was pushed to a branch, fetch that branch, and keep the branch until the rollback has landed. "
+	}
+	f.Message += "Or a person looks whether the base branch has the change, and lands at a machine with -unmerged and without -checked, " +
+		"as in \"tfbraid land -unmerged -base origin/main " + tx.ID + "\"; \"tfbraid reconcile\" then shows a difference if there is one."
 	return f
 }
 
@@ -443,5 +487,9 @@ func fetchCommand(remote, branch string) []string {
 // pushRevert puts the commit that a rollback applied on a branch of its own,
 // for a pull request into the base branch.
 func pushRevert(commit, reverts string) []string {
-	return []string{"git", "push", "origin", commit + ":refs/heads/tfbraid-rollback-" + reverts}
+	return []string{"git", "push", "origin", commit + ":refs/heads/" + revertBranch(reverts)}
 }
+
+// revertBranch is the branch of pushRevert, named by the transaction that
+// the rollback undoes.
+func revertBranch(reverts string) string { return "tfbraid-rollback-" + reverts }

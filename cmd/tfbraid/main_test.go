@@ -75,6 +75,7 @@ func TestRun(t *testing.T) {
 		{"land help has the commit to record", []string{"land", "-help"}, exitOK, "", "-base commit"},
 		{"land help has the word about the apply", []string{"land", "-help"}, exitOK, "", "-unfinished"},
 		{"land help has the word about the merge", []string{"land", "-help"}, exitOK, "", "-unmerged"},
+		{"land help has the landing that is checked", []string{"land", "-help"}, exitOK, "", "-checked"},
 		{"apply help has the place for a refused state", []string{"apply", "-help"}, exitOK, "", "-keep-state directory"},
 		{"rollback help has the place for a refused state", []string{"rollback", "-help"}, exitOK, "", "-keep-state directory"},
 		{"plan keeps no state", []string{"plan", "-base", "main", "-keep-state", "x"}, exitError, "", "not defined: -keep-state"},

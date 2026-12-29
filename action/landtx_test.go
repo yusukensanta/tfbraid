@@ -31,8 +31,9 @@ func newLandByTx(t *testing.T) *action {
 }
 
 // A landing with tx is tfbraid land with the transaction, the directory, the
-// coordinator, who asks, and the base, and nothing else: no pull request, and
-// neither of the two words that land what a check refuses. What it did is in
+// coordinator, who asks, the base, and -checked, which refuses a landing that
+// the clone cannot check, and nothing else: no pull request, and neither of
+// the two words that land what a check refuses. What it did is in
 // the log, in the summary, and in the outputs, as for every landing, and no
 // comment is written.
 func TestRunLandByTransaction(t *testing.T) {
@@ -44,7 +45,7 @@ func TestRunLandByTransaction(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	want := []string{
-		"land", "-coordinator", "s3://bucket/prefix", "-dir", a.dir, "-actor", "human:someone", "-base", approvedCommit, landedTx,
+		"land", "-coordinator", "s3://bucket/prefix", "-dir", a.dir, "-actor", "human:someone", "-checked", "-base", approvedCommit, landedTx,
 		"-json", "-markdown", filepath.Join(a.fake, "tfbraid-land-comment.md"),
 	}
 	if got := a.arguments(); !slices.Equal(got, want) {
@@ -99,7 +100,7 @@ func TestRunLandByTransactionPassesNothingElse(t *testing.T) {
 	a.env["INPUT_ACTOR"], a.env["INPUT_ENGINE"], a.env["PR_NUMBER"], a.env["PR_HEAD_SHA"] = "agent:lander", "/opt/tofu", "7", approvedCommit
 	out, code := a.run()
 	want := []string{
-		"land", "-coordinator", "true", "-dir", a.dir, "-engine", "/opt/tofu", "-skip-outputs", "-actor", "agent:lander", "-base", approvedCommit, landedTx,
+		"land", "-coordinator", "true", "-dir", a.dir, "-engine", "/opt/tofu", "-skip-outputs", "-actor", "agent:lander", "-checked", "-base", approvedCommit, landedTx,
 		"-json", "-markdown", filepath.Join(a.fake, "tfbraid-land-comment.md"),
 	}
 	if got := a.arguments(); code != 0 || !slices.Equal(got, want) {
@@ -167,8 +168,13 @@ func TestRunLandByTransactionPassesNothingElse(t *testing.T) {
 			options = append(options, strings.Fields(m[1])...)
 		}
 	}
-	if want := []string{"-engine", `"$engine"`, "-skip-outputs", "-base", `"$base_arg"`, `"$land_tx"`}; !slices.Equal(options, want) {
+	if want := []string{"-engine", `"$engine"`, "-skip-outputs", "-checked", "-base", `"$base_arg"`, `"$land_tx"`}; !slices.Equal(options, want) {
 		t.Errorf("the part of run.sh for a landing with tx gives tfbraid %q, want %q, beside the directory and who asks", options, want)
+	}
+	// -checked is an argument in that part alone, and for every landing with
+	// tx: no condition stands before it.
+	if n := strings.Count(string(script), "-checked"); n != 1 || !strings.Contains(part, "\n      args+=(-checked -base \"$base_arg\" \"$land_tx\")") {
+		t.Errorf("run.sh has -checked %d times, want once, in the part for tx and without a condition", n)
 	}
 	for _, option := range []string{"(-unfinished)", "(-unmerged)", `(-pr "$pr")`} {
 		if n := strings.Count(string(script), option); strings.Contains(part, option) || option != `(-pr "$pr")` && n != 1 {
@@ -335,8 +341,8 @@ func TestRunLandByTransactionTakesTheBaseBranchAsItIsNow(t *testing.T) {
 }
 
 // In a shallow clone tfbraid cannot tell whether the base branch has the
-// commit of the rollback, and would land without the check: the step says
-// what to change. And no head of a pull request is fetched for a landing
+// commit of the rollback, and would refuse the landing: the step says what
+// to change, before tfbraid is started. And no head of a pull request is fetched for a landing
 // with tx, whatever number the job has.
 func TestRunLandByTransactionRefusesAShallowClone(t *testing.T) {
 	remote := t.TempDir()
@@ -364,10 +370,10 @@ git checkout -q --detach; git commit -q --allow-empty -m 'a pull request'; git u
 }
 
 // How the landing of one transaction ended is in the log with the codes of
-// its findings: NOT_MERGED beside a landing that went on is all that says
-// that tfbraid could not check it. A landing that is refused fails the step,
-// unless the step is told not to fail for it. A landing with pr says what it
-// said before.
+// its findings. A landing that is refused fails the step, unless the step is
+// told not to fail for it, and then the step says what a refusal can be: the
+// base branch lacks the commit, the clone cannot tell, or the apply is not
+// finished. A landing with pr says what it said before, in both.
 func TestRunLandByTransactionSaysWhatItFound(t *testing.T) {
 	transaction := func(status string) string {
 		return `"transaction": {"id": "` + landedTx + `", "kind": "rollback", "status": "` + status + `"}`
@@ -378,7 +384,7 @@ func TestRunLandByTransactionSaysWhatItFound(t *testing.T) {
 		want                          string
 	}{
 		"landed":             {transaction("LANDED"), "ok", "", 0, 0, "result ok, transaction " + landedTx + " LANDED"},
-		"not checked":        {transaction("LANDED") + `, "findings": [{"code": "NOT_MERGED", "blocking": false}]`, "ok", "", 0, 0, "result ok, transaction " + landedTx + " LANDED, findings NOT_MERGED"},
+		"a note":             {transaction("LANDED") + `, "findings": [{"code": "NOT_MERGED", "blocking": false}]`, "ok", "", 0, 0, "result ok, transaction " + landedTx + " LANDED, findings NOT_MERGED"},
 		"not merged":         {transaction("COMMITTED") + `, "findings": [{"code": "NOT_MERGED", "blocking": true}]`, "blocked", "", 3, 3, "result blocked, transaction " + landedTx + " COMMITTED, findings NOT_MERGED"},
 		"not finished":       {transaction("PARTIAL") + `, "findings": [{"code": "PARTIAL_APPLY", "blocking": true}, {"code": "NOT_MERGED", "blocking": true}]`, "blocked", "", 3, 3, "result blocked, transaction " + landedTx + " PARTIAL, findings NOT_MERGED, PARTIAL_APPLY"},
 		"told not to fail":   {transaction("COMMITTED") + `, "findings": [{"code": "NOT_MERGED", "blocking": true}]`, "blocked", "false", 3, 0, "result blocked, transaction " + landedTx + " COMMITTED, findings NOT_MERGED"},
@@ -395,7 +401,7 @@ func TestRunLandByTransactionSaysWhatItFound(t *testing.T) {
 			if got := ended(out); code != c.exit || !slices.Equal(got, []string{want}) || strings.Contains(out, "worded") || strings.Contains(out, "::error::") {
 				t.Errorf("exit %d, the log says %q, want %q\n%s", code, got, want, out)
 			}
-			if c.failOnBlocked == "false" && !strings.Contains(out, "tfbraid: blocked: the change is not merged, or its apply is not finished; see the report") {
+			if c.failOnBlocked == "false" && !strings.Contains(out, "tfbraid: blocked: the base branch does not have the commit of the transaction, the clone of this job cannot tell whether it has, or its apply is not finished; see the report") {
 				t.Errorf("the step does not say why it was blocked:\n%s", out)
 			}
 			if !strings.Contains(a.read("output"), "exit-code="+string(rune('0'+c.code))+"\n") || a.read("summary") == "" || a.read("gh") != "" {
@@ -408,6 +414,16 @@ func TestRunLandByTransactionSaysWhatItFound(t *testing.T) {
 	out, code := a.run()
 	if got, want := ended(out), "tfbraid land: ended with exit code 0, result ok, transaction "+landedTx+" LANDED"; code != 0 || !slices.Equal(got, []string{want}) {
 		t.Errorf("with pr: exit %d, the log says %q, want %q\n%s", code, got, want, out)
+	}
+	if slices.Contains(a.arguments(), "-checked") || strings.Contains(a.read("output"), "revert-commit") {
+		t.Errorf("with pr: arguments %q, outputs %q", a.arguments(), a.read("output"))
+	}
+	a = newAction(t, "land")
+	a.stub(3)
+	a.report(`{"schema_version": "1", "command": "land", "result": "blocked", ` + transaction("COMMITTED") + `, "findings": [{"code": "NOT_MERGED", "blocking": true}]}`)
+	a.env["INPUT_FAIL_ON_BLOCKED"] = "false"
+	if out, code := a.run(); code != 0 || !strings.Contains(out, "tfbraid: blocked: the change is not merged, or its apply is not finished; see the report\n") || strings.Contains(out, "cannot tell") {
+		t.Errorf("with pr, blocked: exit %d\n%s", code, out)
 	}
 }
 

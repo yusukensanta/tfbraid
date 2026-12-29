@@ -74,7 +74,7 @@ action builds from source at the pinned commit.
 | `base` | recover | the base branch, whose settings and backend recover goes by (`-base`); default: what is checked out. Like land, it takes only `origin/NAME`, which is fetched first, or the whole ID of a commit |
 | `base` | rollback | the base branch as it is now, which the rollback applies without the change of the transaction (`-base`); default: what is checked out. Like land, it takes only `origin/NAME`, which is fetched first, or the whole ID of a commit |
 | `tx` | recover, rollback | required: the ID of the transaction, letters and digits. See [recover by hand](#recover-by-hand) and [roll back by hand](#roll-back-by-hand) |
-| `tx` | land | in place of `pr`: the ID of the transaction to land, for one that has no pull request, which is a rollback. Only in a run started by hand or through the API, with `base`, and without `unfinished` and `unmerged`. See [land a rollback by hand](#land-a-rollback-by-hand) |
+| `tx` | land | in place of `pr`: the ID of the transaction to land, for one that has no pull request, which is a rollback. Only in a run started by hand or through the API, with `base`, and without `unfinished` and `unmerged`. The action passes `-checked` with it: a landing that the clone cannot check is refused. See [land a rollback by hand](#land-a-rollback-by-hand) |
 | `apply-base` | reconcile | `true` applies the base branch where a resource is not as it wants it (`-apply`); without `digest` and `auto-approve` the repair is only planned |
 | `unfinished` | land | `true` lands a transaction whose apply did not finish (`-unfinished`). For a run that a person starts for one transaction. Refused with `tx` |
 | `unmerged` | land | `true` lands although the base branch does not have the change that was applied (`-unmerged`). For a run that a person starts for one transaction. Refused with `tx` |
@@ -138,7 +138,9 @@ command that they are not for.
 Outputs: `result`, `exit-code`, `digest` (for an approval by a comment, the one that
 was approved), `commit` (for plan and apply, the
 commit that was planned: with `digest`, what an approval names; for approval,
-the commit that was approved), `transaction`, `report` (path of the JSON),
+the commit that was approved), `revert-commit` (for rollback, the commit that
+it applies where the base branch has the change, which a later step can push:
+see [roll back by hand](#roll-back-by-hand)), `transaction`, `report` (path of the JSON),
 `comment-file`, `approvable` (for a comment with `environment` or
 `approval-comment`: whether there is something to approve), `merge-method` (for a
 comment that says that the run merges: how), `committed` (for a comment about an
@@ -1947,7 +1949,8 @@ plans is of no use later: the run that applies has another. The summary of the r
 person reads it, and the output `report` is the path of its JSON. No comment
 is written on a pull request.
 
-Three things the action does not do, and a person at a machine does them:
+Three things the action does not do. A person at a machine does them, or,
+for the third, a step of your own:
 
 - **Accept a loss.** `tfbraid rollback <tx> -accept-loss <address>` undoes a
   write although that loses something, such as the data of an object that is
@@ -1955,19 +1958,62 @@ Three things the action does not do, and a person at a machine does them:
   something else there, and is refused with rollback.
 - **Apply without a digest**, with `-auto-approve`.
 - **Put the revert on the base branch.** Where the base branch has the
-  change, the rollback applies a commit that is the base branch without it,
-  and the report names that commit (`rollback.revert_commit`, and the next
-  action of the note `CONFIG_DRIFT`). The commit is in the checkout of the
-  job `apply` and nowhere else, the job may only read the repository, and its
-  runner is gone with it. So write the revert as a pull request by hand: its
-  content is the base branch without the change. Or give the job a step that
-  pushes the commit to a branch, with the command that the report has for
-  it. That needs `contents: write` in the job that holds the role of the
-  applies, which is yours to decide, and the example does not do it. With
-  the commit on a branch of origin, the landing can check that the base
-  branch has it; without, it cannot
+  change, the rollback applies a commit that is the base branch without it.
+  The report names that commit (`rollback.revert_commit`, and the next
+  action of the note `CONFIG_DRIFT`), and so does the output `revert-commit`
+  of the step. The commit is in the checkout of the job `apply` and nowhere
+  else, the job may only read the repository, and its runner is gone with
+  it. The example leaves it so. Then the revert is written again by hand, as
+  a pull request whose content is the base branch without the change, and
+  the rollback is landed at a machine: the workflow that lands refuses a
+  rollback whose commit its clone does not have
   ([land a rollback by hand](#land-a-rollback-by-hand)).
   `tfbraid recover` of such a rollback needs the commit in its clone, too.
+
+**Option: push the commit of the rollback.** To land a rollback of a merged
+change from GitHub, give the job `apply` one more step, after the step
+`rollback`, and `contents: write` in place of `contents: read`:
+
+```yaml
+      # In the job apply, after the step rollback. The job needs
+      # permissions: { contents: write, id-token: write }.
+      - if: ${{ steps.rollback.outputs.revert-commit != '' }}
+        env:
+          COMMIT: ${{ steps.rollback.outputs.revert-commit }}
+          TX: ${{ inputs.tx }}
+        run: git push origin "$COMMIT:refs/heads/tfbraid-rollback-$TX"
+```
+
+The step runs only after a rollback that succeeded and has such a commit: one
+that applied the base branch as it is has none, and needs none. The branch is
+named by the transaction that was undone, as the push of the report names it,
+and it has one commit on top of the base branch. Open the pull request of the
+revert from it, and keep the branch until the rollback has landed, also where
+the pull request is squashed: the landing looks for the commit in its clone,
+and the branch is what brings it there. The two values reach the script as
+variables, and not as text of the script. The push uses the credentials that
+`actions/checkout` left in the clone. If the branch is there already with
+another commit, as after an earlier rollback of the same transaction on an
+older base branch, the push is refused and the step fails. The rollback is
+applied all the same, and its commit is gone with the runner: delete a
+branch of that name that an earlier run left before you start the workflow,
+or the rollback is landed at a machine.
+
+The price: the job that takes the role of the applies, and runs the
+configuration of the base branch and, for a change that was not merged, of
+that change, may then write to the repository. Code that runs in it can push
+to every branch that no rule protects, and can make tags and releases, with
+the token of the job. Protect the base branch and the tags that count, as
+[whom a workflow can trust](#whom-a-workflow-can-trust) says, before you
+give it. A step cannot push to a branch whose rules ask for a pull request,
+and this one does not try. The output `revert-commit` is written by the
+action from the report, and only the whole ID of a commit becomes one, but
+it has the limit of every output of this job, which is said above: code that
+the plan ran can have written another. What is pushed is then a commit that
+this code chose, to a branch that nobody merges without a review. The
+landing does not take the branch at its word: it compares the commit that
+the rollback recorded in the coordinator with the base branch. This step was
+written and not run on GitHub.
 
 A rollback keeps its reservation until it lands. That is a workflow of its
 own: [land a rollback by hand](#land-a-rollback-by-hand).
@@ -1997,34 +2043,59 @@ When to land depends on where the change was:
   branch without the change, and the base branch does not have that commit
   yet. Three steps, in this order:
   1. Roll back. The report names the commit (`rollback.revert_commit`, and
-     the next action of the note `CONFIG_DRIFT`).
+     the next action of the note `CONFIG_DRIFT`). With the
+     [step that pushes it](#roll-back-by-hand), the commit is on the branch
+     `tfbraid-rollback-<tx>` of origin, named by the transaction that was
+     undone.
   2. Bring the revert to the base branch, by a pull request that people
-     review and merge, as every change gets there. tfbraid does not merge
-     it, and neither does the action.
-  3. Land the rollback, with this workflow.
+     review and merge, as every change gets there: from that branch, where
+     the commit was pushed. tfbraid does not merge it, and neither does the
+     action.
+  3. Land the rollback, with this workflow where the commit was pushed, and
+     at a machine where it was not.
 
   A landing before step 2 is refused: tfbraid answers `NOT_MERGED` with exit
   code 3, lands nothing, and the rollback keeps its reservation. Without it,
   a plan from the base branch, which still has the change, could write the
   change again.
 
-**What the landing can check.** tfbraid asks git whether the base branch has
-the commit of the rollback, or a commit since the rollback that makes the
-same change, as a squash of the revert does. For that the clone of the job
-needs the commit itself. It was written in the checkout of the job `apply`,
-on no branch, and that runner is gone. So:
+**What the landing has to check, and what it needs for that.** tfbraid asks
+git whether the base branch has the commit of the rollback, or a commit since
+the rollback that makes the same change, as a squash of the revert does. For
+that the clone of the job needs the commit itself. It was written in the
+checkout of the job `apply`, on no branch, and that runner is gone. The
+action lands by `tx` only what tfbraid could check (`-checked`), so:
 
-- If the commit was pushed to a branch of origin, with the command that the
-  report of the rollback has, and that branch is still there, `fetch-depth: 0`
-  brings it, and the landing is checked: refused before the merge, done
-  after it. Keep the branch until the rollback has landed.
-- If the revert was written again by hand, or the branch is deleted, the
-  clone does not have the commit, and tfbraid cannot tell. It lands, and says
-  so: the report has `NOT_MERGED` as a note that does not block, and the last
-  line of the step in the log ends with `findings NOT_MERGED`. That the
-  revert is merged is then yours to know before you start the workflow.
+- **The commit was pushed to a branch of origin**, by the
+  [step that pushes it](#roll-back-by-hand) or by hand with the command that
+  the report of the rollback has, and that branch is still there. Then
+  `fetch-depth: 0` brings it, and the landing is checked: refused before the
+  merge, done after it. The branch need not be merged itself, and a squash
+  is enough. Keep the branch until the rollback has landed.
+- **The commit is on no branch of origin**: the revert was written again by
+  hand, or the branch was deleted. The clone does not have the commit,
+  tfbraid cannot tell, and this workflow does not land the rollback, before
+  the merge or after it. The step fails with exit code 3, nothing is landed,
+  and the rollback keeps its reservation. The report in the summary has
+  `NOT_MERGED` as a finding that blocks, with a message that begins "Whether
+  the base branch has the change of transaction ... could not be checked" and
+  names what the clone lacks, and the last line of the step in the log is:
+
+  ```
+  tfbraid land: ended with exit code 3, result blocked, transaction 01KD4N7C3W5X8Y0Z2A4B6D8F9G COMMITTED, findings NOT_MERGED
+  ```
+
+  A base branch that certainly lacks the revert gives the same line; the
+  message tells the two apart. The ways out: push the commit to a branch, if
+  a clone still has it, and start the workflow again. Or look that the revert
+  is merged, and land at a machine, in a clone of the repository with the
+  base branch fetched: `tfbraid land -unmerged -base origin/main <rollback>`.
+  That is the word of a person, and tfbraid lands without the check;
   [`tfbraid reconcile`](#reconcile) shows a difference if the base branch
   still has the change.
+
+A rollback of a change that was not merged needs no commit but the base
+branch: this workflow lands it in every clone that has the history.
 
 ```yaml
 name: tfbraid land a rollback
@@ -2045,8 +2116,9 @@ jobs:
       TFBRAID_COORDINATOR: s3://my-bucket/tfbraid/v1/prod
     steps:
       # With the history and the branches, for the check that the base branch
-      # has the commit of the rollback. With its credentials: the action
-      # fetches the base branch.
+      # has the commit of the rollback. For a change that was merged, a
+      # branch of origin has to have that commit still, or nothing is landed.
+      # With its credentials: the action fetches the base branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 } # with files in Git LFS, also lfs: true
       # ... credentials, setup-terraform ...
@@ -2071,9 +2143,12 @@ not merged.
 
 The action runs `tfbraid land <tx>` with `-dir`, with `-coordinator` and
 `-engine` where they are given, with `-actor` as for every landing, with
-`-base` for the input `base`, here `-base refs/remotes/origin/main`, and with
-`-skip-outputs` where that input is `true`. `-json` and `-markdown` write the
-report. It passes nothing else, and no input can make it. `base` is required:
+`-base` for the input `base`, here `-base refs/remotes/origin/main`, with
+`-checked` always, and with `-skip-outputs` where that input is `true`.
+`-json` and `-markdown` write the report. It passes nothing else, and no
+input can make it. `-checked` refuses a landing for which the clone cannot
+tell whether the base branch has the change, which `tfbraid land` without it
+lands with a note. `base` is required:
 the run is of no push, so the commit to record is named, in the form
 `origin/NAME`, which is fetched first, or as the whole ID of a commit. `pr`
 together with `tx` is refused, and so is a shallow clone. `unfinished` and
@@ -2081,7 +2156,8 @@ together with `tx` is refused, and so is a shallow clone. `unfinished` and
 started: a rollback that did not finish is gone on with by
 [rolling back again](#roll-back-by-hand), and one whose commit the base
 branch lacks waits for the merge. Where the revert was merged with other
-content than the rollback applied, a person lands at a machine, with
+content than the rollback applied, or no branch of origin has the commit of
+the rollback, a person lands at a machine, with
 `tfbraid land -unmerged -base origin/main <rollback>`, and `tfbraid reconcile`
 then shows what is left to apply.
 

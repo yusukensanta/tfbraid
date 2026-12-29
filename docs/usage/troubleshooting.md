@@ -193,7 +193,8 @@ command is refused although the base branch may be up to date, and the
 finding says that the history is missing (`git fetch --unshallow`, or
 `fetch-depth: 0` for `actions/checkout`). That goes for `reconcile` and
 `rollback` as for `plan` and `apply`. `land` works in a shallow clone, and
-cannot check there that the change is merged.
+cannot check there that the change is merged, unless the few commits that
+are there show it; with `-checked` it then refuses.
 
 ## A landing that is refused
 
@@ -230,6 +231,17 @@ the apply. What to do depends on why:
   for GitHub [roll back by hand](github-actions.md#roll-back-by-hand).
 - It is a rollback, and its commit is not on the base branch yet: the next
   action is the push that makes a branch of it.
+- The message begins "Whether the base branch has the change ... could not
+  be checked": the landing ran with `-checked`, as the action runs it for a
+  rollback by its ID, and the clone lacks what an answer needs. The message
+  names it: the commit that was applied, the history of a shallow clone, the
+  base commit of the apply. Fetch it, with the command of the next action
+  where there is one, and land again. The commit of a rollback is on a
+  branch of origin only if it was pushed there
+  ([land a rollback by hand](github-actions.md#land-a-rollback-by-hand)). If
+  nothing can bring it, look whether the base branch has the change, and
+  land at a machine with `-unmerged` and without `-checked`
+  ([example](../spec/examples/land-not-checked.json)).
 
 `-unmerged` and `-unfinished` are the word of a person about one transaction.
 They land it as it is, and the report has the finding as a note. Do not put

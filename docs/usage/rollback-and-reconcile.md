@@ -32,9 +32,12 @@ From GitHub, the workflow [roll back by hand](github-actions.md#roll-back-by-han
 runs the same two steps: one job plans the rollback, and a second applies the
 digest of that plan. The reviewers of the applies say yes to each of the two
 jobs. It has no
-`-auto-approve` and no `-accept-loss`, and it does not push the commit that
-the base branch needs: those stay with a person at a machine. A second
-workflow lands the rollback, by its ID:
+`-auto-approve` and no `-accept-loss`: those stay with a person at a machine.
+It does not push the commit that the base branch needs, unless you give it
+the step for that, which needs the right to write to the repository. A second
+workflow lands the rollback, by its ID. For a change that was merged it lands
+only where that commit was pushed to a branch of origin, because it refuses a
+landing that it cannot check; otherwise a person lands at a machine:
 [land a rollback by hand](github-actions.md#land-a-rollback-by-hand).
 
 What it does depends on where the change is:

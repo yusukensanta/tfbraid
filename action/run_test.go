@@ -549,6 +549,8 @@ func TestActionPassesTheTokenForTheCommentOnly(t *testing.T) {
 		"approver": "${{ steps.approval.outputs.approver }}", "approvable": "${{ steps.comment.outputs.approvable }}",
 		"commit": "${{ steps.run.outputs.commit || steps.comment.outputs.commit || steps.approval.outputs.commit }}",
 		"digest": "${{ steps.run.outputs.digest || steps.comment.outputs.digest || steps.approval.outputs.digest }}",
+		// Only a rollback has one, and only the step that runs tfbraid.
+		"revert-commit": "${{ steps.run.outputs.revert-commit }}",
 	} {
 		if action.Outputs[name].Value != want {
 			t.Errorf("the output %s is %q, want %q", name, action.Outputs[name].Value, want)

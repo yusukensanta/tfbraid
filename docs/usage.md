@@ -202,7 +202,10 @@ branch ──plan──▶ review ──apply──▶ merge ──land
      and a rebase all count, also if the same lines were changed since. If the
      change is certainly not there, the landing is refused (`NOT_MERGED`):
      see [a landing that is refused](usage/troubleshooting.md#a-landing-that-is-refused). If the clone
-     cannot tell, `land` goes on and says so.
+     cannot tell, `land` goes on and says so. With `-checked` it refuses that
+     landing as well, with the same code: that is for a job that nobody
+     watches, and the action passes it where it lands a rollback by its ID.
+     `-checked` and `-unmerged` together are an error.
 
    `-skip-outputs` releases without bringing outputs up to date, and does not
    run the engine. It is for the case that this step fails: `land` then ends

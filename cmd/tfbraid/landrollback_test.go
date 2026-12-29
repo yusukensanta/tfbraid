@@ -25,9 +25,13 @@ type landResult struct {
 	Result      string
 	Transaction struct{ ID, Kind, Status string }
 	Findings    []struct {
-		Code     string
-		Blocking bool
-		Message  string
+		Code        string
+		Blocking    bool
+		Message     string
+		NextActions []struct {
+			Action  string
+			Command []string
+		} `json:"next_actions"`
 	}
 	Rollback struct {
 		RevertCommit string `json:"revert_commit"`
@@ -199,5 +203,123 @@ func TestLandOfARollbackOfAMergedChange(t *testing.T) {
 	}
 	if commit := s.landed(id); commit != merged {
 		t.Errorf("the landing recorded %q, want the base branch with the revert, %s", commit, merged)
+	}
+}
+
+// With -checked, the landing of a rollback of a merged change is refused in a
+// clone that does not have the commit of the rollback, and nothing changes in
+// the coordinator: such a clone cannot tell whether the base branch has the
+// revert. The finding names the fetch of the branch that the report of the
+// rollback pushes the commit to. With that branch fetched, the clone can
+// tell: the landing is refused while the base branch lacks the revert, and
+// done after the squash that merges it.
+func TestLandCheckedOfARollbackOfAMergedChange(t *testing.T) {
+	s := newLandScene(t)
+	change := s.tfbraid(s.dir, exitOK, "apply", "-base", "main", "-auto-approve", "-pr", "o/r#1").Transaction.ID
+	s.sh(s.dir, "git checkout -q main && git merge -q pr")
+	s.tfbraid(s.dir, exitOK, "land", "-checked", change)
+	rolledBack := s.tfbraid(s.dir, exitOK, "rollback", "-base", "main", "-auto-approve", change)
+	revert, id := rolledBack.Rollback.RevertCommit, rolledBack.Transaction.ID
+	if rolledBack.Result != "ok" || rolledBack.Transaction.Status != "COMMITTED" || len(revert) != 40 {
+		t.Fatalf("%s", s.stdout.String())
+	}
+	held := func(when string) {
+		t.Helper()
+		if s.tfbraid(s.dir, exitOK, "status"); !strings.Contains(s.stdout.String(), id) {
+			t.Errorf("%s the rollback holds nothing: %s", when, s.stdout.String())
+		}
+		if commit := s.landed(id); commit != "" {
+			t.Errorf("%s the rollback has landed, at %s", when, commit)
+		}
+	}
+
+	// The clone of a landing job: every branch of origin, and the commit of
+	// the rollback is on none of them.
+	clone := t.TempDir()
+	s.sh(clone, "git clone -q file://"+s.dir+" . && \"$TF\" init >/dev/null")
+	land := []string{"land", "-checked", "-base", "refs/remotes/origin/main", "-skip-outputs", id}
+	got := s.tfbraid(clone, 3, land...)
+	branch := "tfbraid-rollback-" + change
+	if got.Result != "blocked" || got.Transaction.Status != "COMMITTED" || len(got.Findings) != 1 || got.Findings[0].Code != "NOT_MERGED" || !got.Findings[0].Blocking ||
+		!strings.Contains(got.Findings[0].Message, "could not be checked") || !strings.Contains(got.Findings[0].Message, "Nothing was landed") || !strings.Contains(got.Findings[0].Message, "-unmerged") {
+		t.Fatalf("-checked without the commit of the rollback: %s", s.stdout.String())
+	}
+	next := got.Findings[0].NextActions
+	fetch := []string{"git", "fetch", "origin", "+refs/heads/" + branch + ":refs/remotes/origin/" + branch}
+	if len(next) != 3 || next[0].Action != "fetch" || strings.Join(next[0].Command, " ") != strings.Join(fetch, " ") || next[1].Action != "retry" || next[2].Action != "ask_human" || next[2].Command != nil {
+		t.Errorf("next actions %+v", next)
+	}
+	held("after the refusal")
+	// Both words together land nothing either.
+	s.stdout.Reset()
+	if code := run(context.Background(), append(land, "-unmerged", "-json", "-dir", clone, "-coordinator", s.log), &s.stdout, &s.stderr); code != 1 || !strings.Contains(s.stdout.String(), "-checked and -unmerged") {
+		t.Errorf("-checked with -unmerged: exit code %d\n%s", code, s.stdout.String())
+	}
+	held("after both words")
+
+	// The commit is pushed to the branch that the report names, as the step
+	// of the example does, and the clone fetches it as the finding says.
+	// Now it can tell, and the base branch does not have the revert.
+	s.sh(s.dir, "git push -q . "+revert+":refs/heads/"+branch)
+	s.sh(clone, strings.Join(fetch, " ")+" 2>/dev/null")
+	got = s.tfbraid(clone, 3, land...)
+	if got.Result != "blocked" || len(got.Findings) != 1 || got.Findings[0].Code != "NOT_MERGED" || !got.Findings[0].Blocking ||
+		strings.Contains(got.Findings[0].Message, "could not be checked") || !strings.Contains(got.Findings[0].Message, "does not have the change") {
+		t.Errorf("-checked with the branch fetched, before the merge: %s", s.stdout.String())
+	}
+	held("before the merge")
+
+	// The pull request of that branch is squashed, and a later commit follows.
+	s.sh(s.dir, "git merge -q --squash "+branch+" && git commit -q -m 'the revert, squashed' && git commit -q --allow-empty -m later")
+	merged := s.sh(s.dir, "git rev-parse main")
+	s.sh(clone, "git fetch -q origin")
+	got = s.tfbraid(clone, exitOK, land...)
+	if got.Result != "ok" || got.Transaction.Status != "LANDED" || len(got.Findings) != 0 {
+		t.Errorf("-checked after the merge: %s", s.stdout.String())
+	}
+	if commit := s.landed(id); commit != merged {
+		t.Errorf("the landing recorded %q, want the base branch with the revert, %s", commit, merged)
+	}
+}
+
+// -checked changes nothing for a landing that the clone can check: a change
+// whose merge is there lands, and so does a rollback that applied the base
+// branch as it is, in a clone of the base branch alone. And it refuses the
+// landing of an ordinary change, too, where the clone lacks its commit, as
+// after a squash whose branch is gone.
+func TestLandCheckedOfWhatCanBeChecked(t *testing.T) {
+	s := newLandScene(t)
+	change := s.tfbraid(s.dir, exitOK, "apply", "-base", "main", "-auto-approve", "-pr", "o/r#1").Transaction.ID
+	s.sh(s.dir, "git checkout -q main && git merge -q --squash pr && git commit -q -m squashed")
+	without := t.TempDir()
+	s.sh(without, "git clone -q --single-branch --branch main file://"+s.dir+" . && \"$TF\" init >/dev/null")
+	got := s.tfbraid(without, 3, "land", "-checked", "-skip-outputs", change)
+	if got.Result != "blocked" || got.Transaction.Status != "COMMITTED" || len(got.Findings) != 1 || got.Findings[0].Code != "NOT_MERGED" || !got.Findings[0].Blocking ||
+		!strings.Contains(got.Findings[0].Message, "could not be checked") || strings.Contains(got.Findings[0].Message, "It is a rollback") {
+		t.Errorf("-checked without the commit of the change: %s", s.stdout.String())
+	}
+	if commit := s.landed(change); commit != "" {
+		t.Errorf("the change has landed, at %s", commit)
+	}
+	// Where everything is there, the landing is what it is without the option.
+	got = s.tfbraid(s.dir, exitOK, "land", "-checked", change)
+	if got.Result != "ok" || got.Transaction.Status != "LANDED" || len(got.Findings) != 0 {
+		t.Errorf("-checked with the merge: %s", s.stdout.String())
+	}
+
+	// A second change is applied and not merged, and rolled back.
+	s.sh(s.dir, `git checkout -q -b second
+echo 'resource "terraform_data" "m" { input = "more" }' > m.tf
+git add -A && git commit -q -m second`)
+	second := s.tfbraid(s.dir, exitOK, "apply", "-base", "main", "-auto-approve", "-pr", "o/r#2").Transaction.ID
+	s.sh(s.dir, "git checkout -q main")
+	rolledBack := s.tfbraid(s.dir, exitOK, "rollback", "-base", "main", "-auto-approve", second)
+	if rolledBack.Result != "ok" || rolledBack.Transaction.Status != "COMMITTED" || rolledBack.Rollback.RevertCommit != "" {
+		t.Fatalf("%s", s.stdout.String())
+	}
+	s.sh(without, "git fetch -q origin")
+	got = s.tfbraid(without, exitOK, "land", "-checked", "-base", "refs/remotes/origin/main", "-skip-outputs", rolledBack.Transaction.ID)
+	if got.Result != "ok" || got.Transaction.Status != "LANDED" || len(got.Findings) != 0 {
+		t.Errorf("-checked for a rollback that applied the base branch: %s", s.stdout.String())
 	}
 }

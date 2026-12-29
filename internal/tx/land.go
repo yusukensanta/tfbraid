@@ -47,6 +47,11 @@ type LandOptions struct {
 	// change the base branch does not have. Each is the word of a person who
 	// knows it: without, the landing is refused (check).
 	Unfinished, Unmerged bool
+	// Checked refuses a landing for which this clone cannot tell whether the
+	// base branch has the change: without it, such a landing goes on with a
+	// note. It is for a caller that nobody watches, such as a job, and it is
+	// refused together with Unmerged (Land).
+	Checked bool
 	// Actor is who runs this, for the journal of a transaction that this run
 	// is about to end (recordLanding).
 	Actor registry.Actor
@@ -93,6 +98,13 @@ func txReport(command string, now time.Time, tx registry.Tx) report.Report {
 // that has the change. For a transaction that has landed already, it only
 // puts that record right, if this run would record another commit.
 func Land(ctx context.Context, opt LandOptions) (report.Report, error) {
+	// One says that nothing lands unless the merge was checked, and the other
+	// that it lands whatever the check says. A caller that gives both gets
+	// neither: nothing guesses which of the two was meant.
+	if opt.Checked && opt.Unmerged {
+		return report.Report{}, errors.New("-checked and -unmerged are not for the same landing, and nothing was landed: " +
+			"-checked lands only where the clone can tell that the base branch has the change, and -unmerged lands without that. Give one of them")
+	}
 	// The commit that is recorded is one of this repository. Without one, a
 	// landing that touches no state goes on (landedCommit).
 	if opt.Dir != "" {

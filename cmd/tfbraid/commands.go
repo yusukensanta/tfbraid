@@ -781,8 +781,9 @@ Where that is not the base branch, -base names the commit to record.
 
 It refuses a transaction whose apply did not finish (PARTIAL), and one whose
 change is not in that commit or the history before it. Where the clone lacks
-the commits to tell, it says so and lands. -unfinished and -unmerged land all
-the same.
+the commits to tell, it says so and lands; with -checked it refuses that
+landing, too. -unfinished and -unmerged land all the same, and -unmerged is
+not given together with -checked.
 
 For a transaction that has landed already, it changes nothing but that record,
 if this run names another commit than the one that was recorded: that is how a
@@ -796,6 +797,7 @@ landing in the wrong checkout is put right.`, stdout, stderr)
 	c.flags.StringVar(&opt.Base, "base", "", "record this `commit` as the one of the base branch that has the change, such as origin/main after a fetch (default: HEAD, what is checked out)")
 	c.flags.BoolVar(&opt.Unfinished, "unfinished", false, "land a PARTIAL transaction as it is, with what its apply did not finish left undone")
 	c.flags.BoolVar(&opt.Unmerged, "unmerged", false, "land although the base branch does not have the change that was applied, as when it was merged with edits")
+	c.flags.BoolVar(&opt.Checked, "checked", false, "refuse the landing where this clone cannot tell whether the base branch has the change, as without the commit that was applied; for a job that nobody watches")
 	actor := c.actor("who runs this, as `kind:name` with kind human, agent, or system, for the record of the transaction")
 	return c.run(ctx, args, 1, func(rest []string) (report.Report, error) {
 		if len(rest) == 1 {

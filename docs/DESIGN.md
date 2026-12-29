@@ -15,7 +15,7 @@ This document describes the design, and not all of it is built. As of December
 | Reports and exit codes | 13.11 | Built for `plan`, `apply`, `land`, `status`, `recover`, `reconcile`, `rollback`, `mode`; `status -actor` and `-pr` list transactions that have ended, too; `show` prints the whole record of a transaction, with a schema of its own. The comment of a plan without writes that holds the whole state says so; not built: moves in the JSON report. A report holds nothing that an engine printed, and a plan report has the command of its apply. `export` prints numbers and no report |
 | Real IDs, shared-resource classes, policy file | 3.3 layer 1, 13.4, 13.5 | Layer 1 is built. A write of a type without a rule also claims the type as a whole, for strict mode. A write claims its object by `id` and `arn`, the parents and domains that the policy names, and its natural key. A name and an ARN give one key where the rule has an `arn_name`, for functions, KMS keys, ECS clusters, secrets, database instances, and S3 buckets. The policy is the built-in one, with rules for 201 AWS types ([policy-aws.md](policy-aws.md)). `e2e/predicted` compares the calls of the AWS provider with the keys, against an emulator, before every release; its `types.txt` has the exceptions. `.tfbraid/policy.yaml` of the base commit goes over the built-in one. Changes that run provisioners or read `external` data sources exclude each other. A rule can say that its type is another name for a type (`same_as`); a value that is unknown because the plan replaces its source needs no key; a conflict on a real object names the addresses behind it; and a plan notes a rule that does not fit the objects of its type. Not built: account and region in the scope of a key, `before_identity`, keys for what a plan reads, rules for other clouds |
 | Proxy: observe reads, guard writes | 3.3 layers 2 and 3, 13.5 | Not built |
-| Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. A change of a provider alias is undone, too, also where it wrote nothing. A write that can meet another object than the state has, because the provider has other settings or another alias, is refused until it is accepted by its address. Tested with the built-in resource and a stand-in for a provider only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. The GitHub Action runs it for one transaction, in a run started by hand or through the API, and applies it by the digest of its plan only (`command: rollback`, 13.11); `-accept-loss` and `-auto-approve` are for a person at a machine, and so is the push of the revert commit; the action lands a rollback by its ID (`command: land` with `tx`, 13.11). Not built: dependents by real object, undoing side effects |
+| Rollback | 3.5, 13.8 | Built: `tfbraid rollback` undoes a transaction as a transaction of its own, with a revert commit or the base branch as it is, refuses when later transactions depend on it (DEPENDENT_TX) or a write cannot be undone (NOT_REVERSIBLE; lossy writes need `-accept-loss`), takes over a transaction that still holds, and compares the result with the digests from before. A change of a provider alias is undone, too, also where it wrote nothing. A write that can meet another object than the state has, because the provider has other settings or another alias, is refused until it is accepted by its address. Tested with the built-in resource and a stand-in for a provider only. A repair that applied the base branch counts as a dependent and cannot be rolled back itself. The GitHub Action runs it for one transaction, in a run started by hand or through the API, and applies it by the digest of its plan only (`command: rollback`, 13.11); `-accept-loss` and `-auto-approve` are for a person at a machine, and so is the push of the revert commit, unless the workflow is given a step for it; the action lands a rollback by its ID (`command: land` with `tx`, 13.11), and refuses a landing that the clone cannot check (`land -checked`, 13.7): a rollback of a merged change lands from the action only where the revert commit was pushed to a branch of origin, and otherwise at a machine. Not built: dependents by real object, undoing side effects |
 | Reconciliation, metrics, strict mode | 3.6, 13.9 | `reconcile` is built: it brings the state up to date with reality without a cloud write, settles the outputs that follow, reports where the configuration differs, names the likely cause by the digests of the log and else by position, and records a verification with the counts that the rates need. A state that has a null value where the provider reads an empty collection is brought up to date and counted apart, as no drift and with no cause. After a merge without an apply that gave a provider other settings, it reads with the earlier ones as well, and keeps and reports what is still there or cannot be looked for, until a person says `-accept-loss`; a squash of such a change with other commits before it can leave entries kept (13.9). `reconcile -apply` applies the base branch where the configuration differs, as a transaction with approval. The three rates of 13.9 are computed from the log by `tfbraid export`, which also counts the differences that the runs of reconcile put down to `outside`, for each run and in sum; no rate and no switch uses that number. Strict mode is built: `reconcile` switches it on when the drift repair rate passes the threshold, and a person switches it off with `tfbraid mode aggressive`. Not built: opening a repair pull request |
 | `.tfbraid/config.yaml`, `export` | 13.11 | The file is built for `engine`, `coordinator` (a URL, or `auto` from the backend block, one for each workspace), `inputs`, `keep_state`, `lfs`, `mode`, and `allow_untested_engine`, read from the base commit. `apply_on: merge` and the proxy are refused in it until they are built. `export` is built, as JSON and for Prometheus, with the differences from outside that reconcile found |
 | Log tables `tx_writes`, `tx_api_calls`, `verifications`, `attempts` | 13.3 | Every coordinator stores all but `tx_api_calls`. An apply writes `tx_writes`, with digests before and after, recover completes them, and they are bound to the epoch of the transaction. Reconcile writes `verifications`, with what the drift repair rate is computed from. The journal says with which inputs an attempt ran, by path. Every apply and rollback leaves one row in `attempts` when it ends (SQLite schema version 5). `tx_api_calls` needs the proxy. Transactions leave the registry a day after they end, and the history keeps them |
@@ -4743,11 +4743,40 @@ What `land` does with the transaction that it is given:
      missing and which fetch brings it. A commit that is missing is never
      read as "not merged". A shallow clone can still prove a merge.
 
+     *`-checked`* refuses such a landing (decided on 29 December 2026): the
+     result is `blocked`, exit code 3, with `NOT_MERGED` as a finding that
+     blocks, and nothing changes in the coordinator. It covers each of the
+     seven cases alike, for a change and for a rollback, and nothing else:
+     what is merged lands, what is certainly not merged is refused as
+     without it, a head that the base contains without its change (1) stays
+     a note, and a repair is asked nothing. The note is enough where a
+     person reads it before the next step. A job reads nothing, and after a
+     landing that was not checked the reservation is gone while the base
+     branch may still have the change, so a job that lands a transaction
+     which a clone often cannot check passes the option: the action does for
+     a landing by `tx` (13.11), and not for one by `pr`, where it fetches the
+     head of the pull request first. The next actions are `fetch`, `retry`,
+     and `ask_human`. The fetch has a command where one is known:
+     `git fetch --unshallow origin` in a shallow clone, the head by its ID
+     where the clone lacks it, and for a rollback the branch
+     `tfbraid-rollback-<tx>` that the push of its report names (13.8).
+     `ask_human` has no command: a person looks whether the base branch has
+     the change, and lands at a machine with `-unmerged`. `-checked` and
+     `-unmerged` together are an error before anything is read, and nothing
+     lands: one says that nothing lands without the check, the other that it
+     lands whatever the check says, and no order between them is guessed. An
+     error is the safer answer than either reading, and `-unmerged` stays
+     what it was, the word of a person, in a command that a person types
+     without `-checked`. Not covered: a second `land` of a transaction that
+     has landed only moves the recorded commit, checks as before, and
+     releases nothing.
+
   *For a rollback* the change is the commit that takes the change of the other
   transaction out of the base branch (13.8): its transaction has that commit
   as its head, so the same question is asked. While the base branch lacks it,
   the landing is refused, and the next action pushes the commit. The commit is
-  on no branch, so a clone that never got it cannot tell. A rollback that
+  on no branch, so a clone that never got it cannot tell, and lands with the
+  note, or with `-checked` is refused. A rollback that
   applied the base branch as it was has the same commit as base and head, and
   is merged by itself. *A repair* of reconcile applied a commit of the base
   branch: there is no merge, and nothing is asked.
@@ -7283,6 +7312,7 @@ Every command but `export` and `show`, whose output is no report, takes
 [a stale base](spec/examples/stale-base.json),
 [a merged pull request](spec/examples/merged-not-applied.json),
 [a refused landing](spec/examples/land-refused.json),
+[a landing that could not be checked](spec/examples/land-not-checked.json),
 [reconcile](spec/examples/reconcile.json),
 [reconcile -apply](spec/examples/reconcile-apply.json),
 [rollback](spec/examples/rollback.json),
@@ -7538,9 +7568,10 @@ the gate of an apply. The price is two approvals, one before the plan runs
 and one when it is there to read. A run that only plans leaves nothing in
 the coordinator, no reservation, no transaction, no event, and no attempt
 (13.3), and writes no state, so a plan that nobody approves has nothing to
-expire or to recover. Not built, and so left to a person at a machine: the
-push of the revert commit, which is in the checkout of the job alone and
-which a job that may only read the repository cannot push.
+expire or to recover. Not in the example: the push of the revert commit,
+which is in the checkout of the job alone and which a job that may only read
+the repository cannot push. The page has it as an option, with its price
+(below, with the landing).
 
 **The GitHub Action and the landing of a rollback.** `command: land` takes
 the input `tx` in place of `pr`, and runs `tfbraid land <tx>` (issue 221,
@@ -7549,14 +7580,24 @@ request, which is a rollback: it holds its reservation until it lands (13.8).
 The script takes exactly one of the two. With `tx` it takes the ID in the form
 that recover takes it in, runs only where the event of the run is
 `workflow_dispatch`, and refuses a shallow clone, in which tfbraid cannot tell
-whether the base branch has the commit of the rollback and would land without
-the check (13.7, "Cannot tell"). `base` is required, in the form `origin/NAME`,
+whether the base branch has the commit of the rollback (13.7, "Cannot tell").
+`base` is required, in the form `origin/NAME`,
 fetched first, or as the whole ID of a commit, as for every landing with
 `base`: the run is of no push, so what is checked out says nothing about the
 base branch of now. The script passes `-dir`, `-coordinator` and `-engine`
 where they are given, `-actor`, `-base`, and `-skip-outputs` where that input
 is `true`, as a landing with `pr` does; outputs are settled with the
 configuration of the base branch, and no check depends on them. It passes
+`-checked` as well, always and with `tx` only (decided on 29 December 2026,
+after the first form of this landing went on with a note): a landing that
+tfbraid cannot check is refused (13.7, "Cannot tell"). The usual clone of
+such a job cannot check a rollback of a merged change, because the revert
+commit was made in the checkout of the job that rolled back and is gone with
+its runner, and a landing before the revert is merged would release the
+reservation while the base branch still has the change. Between a landing
+that a person has to finish at a machine and one that is wrong and looks
+right, the first is the smaller harm. A landing with `pr` is as it was, to
+the byte of its arguments. It passes
 nothing else. Decided with it: `unfinished` and `unmerged` set to `true` end
 the step before tfbraid is started. They are the word of a person that a
 landing may go on although a check refuses it. For a rollback that is PARTIAL
@@ -7579,14 +7620,24 @@ revert gets to the base branch by a pull request that people merge is the
 design and nothing that is left to build: it is a change of the base branch
 like any other, and tfbraid merges none. So the order is: roll back, merge
 the revert, land. Before the merge the landing is refused with `NOT_MERGED`.
-That holds where the clone of the landing has the revert commit, which is so
-where it was pushed to a branch of origin; the example checks out with the
-history and the branches. A clone that never got the commit cannot tell, and
-the landing goes on with `NOT_MERGED` as a note (13.7): after a rollback from
-the action, whose runner is gone, that is the case unless the commit was
-pushed, and whoever starts the landing then has to know that the revert is
-merged. The log line and the summary say that nothing was checked, and
-reconcile finds a base branch that still has the change (13.9). The example
+The clone of the landing can tell where it has the revert commit, which is so
+where the commit was pushed to a branch of origin that is still there; the
+example checks out with the history and the branches. A clone that never got
+the commit cannot tell, and the action then lands nothing, before the merge
+or after it: the step fails with exit code 3 and `NOT_MERGED`, and the
+message says that nothing could be checked. So from the action, a rollback of
+a merged change is landed only where the revert commit was pushed; otherwise
+a person looks that the revert is merged and lands at a machine, with
+`-unmerged`. The push is an option of the example of the rollback and not a
+part of it: one step after the rollback, which pushes the commit of the
+output `revert-commit` to the branch `tfbraid-rollback-<tx>`, without force.
+The script writes that output from `rollback.revert_commit` of the report,
+for `rollback` only, and only where the value is the whole ID of a commit. The step
+needs `contents: write` in the job that holds the role of the applies and
+runs configuration, which is why the example does not have it: code of that
+job could then push to every branch that no rule protects. Whether that is
+worth a landing from GitHub is for whoever owns the repository to decide.
+The example of the landing
 names the environment of the landings and their role, and not that of the
 applies: a landing runs the configuration of the base branch only.
 

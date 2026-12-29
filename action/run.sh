@@ -394,7 +394,8 @@ case $cmd in
       [ -n "$INPUT_BASE" ] ||
         fail "set base: a landing with tx records the base branch as origin has it now, as origin/main"
       # In a shallow clone tfbraid cannot tell whether the base branch has
-      # the commit of the rollback, and lands without the check.
+      # the commit of the rollback, and would refuse the landing: this says
+      # what to change before anything is started.
       if [ "$(git_in_dir rev-parse --is-shallow-repository)" = true ]; then
         fail "the checkout is shallow, so the commits of the transaction are missing: set fetch-depth: 0 on actions/checkout"
       fi
@@ -406,8 +407,12 @@ case $cmd in
       [ "$INPUT_SKIP_OUTPUTS" != true ] || args+=(-skip-outputs)
       add_actor
       base_for "$INPUT_BASE" must
+      # A landing that tfbraid cannot check is refused, and not done with a
+      # note: nobody reads the note before the reservation is gone. What the
+      # clone can lack for a rollback of a merged change is the commit that
+      # the rollback applied, which is on a branch only where it was pushed.
       # Nothing else of land: not -unfinished, not -unmerged, and not -pr.
-      args+=(-base "$base_arg" "$land_tx")
+      args+=(-checked -base "$base_arg" "$land_tx")
     else
       land_by_pr
     fi
@@ -573,16 +578,25 @@ commit=""
 if [ "$cmd" = plan ] || [ "$cmd" = apply ]; then
   commit=$(jq -r '.head_sha // ""' <<<"$report_json" 2>/dev/null || true)
 fi
+# The commit that a rollback applied where the base branch has the change:
+# the base branch without it, which is in the clone of this job and on no
+# branch. A later step can push it by this output.
+revert_commit=""
+if [ "$cmd" = rollback ]; then
+  revert_commit=$(jq -r '.rollback.revert_commit // ""' <<<"$report_json" 2>/dev/null || true)
+fi
 # Only values of the expected form become outputs.
 matches "$result" '^[a-z_]+$' || result=error
 matches "$digest" '^sha256:[0-9a-f]{64}$' || digest=""
 matches "$transaction" '^[0-9A-Za-z]+$' || transaction=""
 matches "$commit" '^([0-9a-f]{40}|[0-9a-f]{64})$' || commit=""
+matches "$revert_commit" '^([0-9a-f]{40}|[0-9a-f]{64})$' || revert_commit=""
 {
   echo "result=$result"
   echo "exit-code=$code"
   echo "digest=$digest"
   echo "commit=$commit"
+  [ "$cmd" != rollback ] || echo "revert-commit=$revert_commit"
   echo "transaction=$transaction"
   echo "report=$report"
   echo "comment-file=$markdown"
@@ -607,8 +621,9 @@ if matches "$transaction" '^[0-9A-HJKMNP-TV-Z]{26}$'; then
 fi
 # What a recover found, and what a rollback says of its plan or of what it
 # did: the codes of the findings, which are words of tfbraid. The landing of
-# one transaction has them, too: NOT_MERGED beside a landing that went on is
-# all that says that tfbraid could not check it.
+# one transaction has them, too: NOT_MERGED beside a landing that was refused
+# is for a base branch that lacks the commit, and for a clone that cannot
+# tell, and the report says which.
 if [ "$cmd" = recover ] || [ "$cmd" = rollback ] || [ -n "$land_tx" ]; then
   codes=$(jq -r '[.findings[]? | .code | strings] | unique | join(", ")' <<<"$report_json" 2>/dev/null) || codes=""
   if matches "$codes" '^[A-Z_]+(, [A-Z_]+)*$'; then said="$said, findings $codes"; fi
@@ -688,7 +703,9 @@ if [ -z "$fail_on_blocked" ]; then
   if [ "$cmd" = plan ] || [ "$waits_for_approval" = true ]; then fail_on_blocked=false; else fail_on_blocked=true; fi
 fi
 if [ "$code" = 3 ] && [ "$fail_on_blocked" != true ]; then
-  if [ "$cmd" = land ]; then
+  if [ -n "$land_tx" ]; then
+    echo "tfbraid: blocked: the base branch does not have the commit of the transaction, the clone of this job cannot tell whether it has, or its apply is not finished; see the report"
+  elif [ "$cmd" = land ]; then
     echo "tfbraid: blocked: the change is not merged, or its apply is not finished; see the report"
   elif [ "$waits_for_approval" = true ]; then
     echo "tfbraid: the rollback is planned, and nothing is reserved or applied: it waits for its approval. The summary shows what it would write, and the output digest is what a run with the input digest applies"
