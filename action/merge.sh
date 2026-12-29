@@ -104,7 +104,7 @@ refuse() {
   exit 1
 }
 
-amended='See "A pull request that changed after its apply" in docs/usage.md of tfbraid.'
+amended='See "A pull request that changed after its apply" in docs/usage/troubleshooting.md of tfbraid.'
 by_hand="Merge it by hand. The landing follows on the push to the base branch, if the repository has the workflow for it; otherwise start one"
 
 # look: the pull request as it is now, in one line whose first word is this

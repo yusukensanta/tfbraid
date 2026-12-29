@@ -1,6 +1,6 @@
 # The trials of a landing on a push and of an apply by hand, on GitHub
 
-Two examples of [docs/usage.md](../../docs/usage.md#github-actions) that no other
+Two examples of [docs/usage/github-actions.md](../../docs/usage/github-actions.md#github-actions) that no other
 trial covers. They ran on 27 December 2026: see [how it ended](#how-it-ended).
 Nothing of them reached a cloud, held a secret, or merged into `main`.
 
@@ -12,8 +12,8 @@ while they were there.
 | File | What it is, or was |
 |---|---|
 | `main.tf` | the root module of the landing: a value and an output |
-| `.github/workflows/trial-land.yml` | the example [Land](../../docs/usage.md#land), and after it the command of [Reconcile](../../docs/usage.md#reconcile), on a push to `trial-land`. Removed |
-| `.github/workflows/trial-apply.yml` | the example [Apply by hand](../../docs/usage.md#apply-by-hand), for a pull request that `trial-approval-plan` planned. Removed |
+| `.github/workflows/trial-land.yml` | the example [Land](../../docs/usage/github-actions.md#land), and after it the command of [Reconcile](../../docs/usage/github-actions.md#reconcile), on a push to `trial-land`. Removed |
+| `.github/workflows/trial-apply.yml` | the example [Apply by hand](../../docs/usage/github-actions.md#apply-by-hand), for a pull request that `trial-approval-plan` planned. Removed |
 
 The comment at the top of each workflow said what differed from the example and why,
 and a test compared the two while they were there.

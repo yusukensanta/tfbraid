@@ -277,7 +277,7 @@ func usesOfTheAction(node *yaml.Node, found *[]map[string]string) {
 	}
 }
 
-// The workflows of this repository and the examples of docs/usage.md give a
+// The workflows of this repository and the examples of docs/usage.md and its pages give a
 // command only inputs that it uses: none of them would get the warning.
 func TestExamplesGiveNoInputThatIsNotUsed(t *testing.T) {
 	rows := inputsTable(t)
@@ -293,17 +293,21 @@ func TestExamplesGiveNoInputThatIsNotUsed(t *testing.T) {
 		}
 		texts[filepath.Base(file)] = string(data)
 	}
-	page, err := os.ReadFile(filepath.Join("..", "docs", "usage.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	blocks := strings.Split(string(page), "\n```yaml\n")
-	for i, block := range blocks[1:] {
-		text, _, closed := strings.Cut(block, "\n```\n")
-		if !closed {
-			t.Fatalf("docs/usage.md: the block %d of YAML does not end", i+1)
+	yamlBlocks := 0
+	for _, name := range usagePages(t) {
+		blocks := strings.Split(readPage(t, name), "\n```yaml\n")
+		for i, block := range blocks[1:] {
+			text, _, closed := strings.Cut(block, "\n```\n")
+			if !closed {
+				t.Fatalf("%s: the block %d of YAML does not end", name, i+1)
+			}
+			texts[name+", block "+strings.SplitN(text, "\n", 2)[0]] = text
+			yamlBlocks++
 		}
-		texts["docs/usage.md, block "+strings.SplitN(text, "\n", 2)[0]] = text
+	}
+	// As many as docs/usage.md had as one page.
+	if yamlBlocks != 24 {
+		t.Errorf("the pages have %d blocks of YAML, and 24 are known", yamlBlocks)
 	}
 	steps := 0
 	for name, text := range texts {

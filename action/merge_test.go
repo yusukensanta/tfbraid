@@ -503,7 +503,7 @@ func TestMergeThatGitHubRefuses(t *testing.T) {
 	}
 }
 
-// The words of a refusal are those that action.yml and docs/usage.md name.
+// The words of a refusal are those that action.yml and the page of the examples name.
 func TestMergeRefusalsAreDocumented(t *testing.T) {
 	script, err := os.ReadFile("merge.sh")
 	if err != nil {
@@ -516,7 +516,7 @@ func TestMergeRefusalsAreDocumented(t *testing.T) {
 	if len(words) != 18 {
 		t.Errorf("%d words: %v", len(words), words)
 	}
-	for _, file := range []string{"action.yml", "docs/usage.md"} {
+	for _, file := range []string{"action.yml", examplesPage} {
 		text, err := os.ReadFile(filepath.Join("..", file))
 		if err != nil {
 			t.Fatal(err)
@@ -527,7 +527,7 @@ func TestMergeRefusalsAreDocumented(t *testing.T) {
 			list, _, _ = strings.Cut(list, "\n    value:")
 		}
 		for w := range words {
-			if want := map[string]string{"action.yml": w, "docs/usage.md": "\n| `" + w + "`"}[file]; !strings.Contains(list, want) {
+			if want := map[string]string{"action.yml": w, examplesPage: "\n| `" + w + "`"}[file]; !strings.Contains(list, want) {
 				t.Errorf("%s does not name %q", file, w)
 			}
 		}
@@ -741,15 +741,14 @@ func TestActionRunsTheMerge(t *testing.T) {
 	}
 }
 
-// mergeExample is what docs/usage.md adds to the example of an apply.
+// mergeExample is what the page of the examples adds to the example of an apply.
 func mergeExample(t *testing.T) (w exampleWorkflow, section string) {
 	t.Helper()
-	page, err := os.ReadFile(filepath.Join("..", "docs", "usage.md"))
-	if err != nil {
-		t.Fatal(err)
+	_, section, found := strings.Cut(readPage(t, examplesPage), "\n## Merge and land in the same run\n")
+	if !found {
+		t.Fatalf("%s has no section about a merge", examplesPage)
 	}
-	_, section, _ = strings.Cut(string(page), "\n### Merge and land in the same run\n")
-	section, _, _ = strings.Cut(section, "\n### ")
+	section, _, _ = strings.Cut(section, "\n## ")
 	if err := yaml.Unmarshal([]byte(mergeText(t, section)), &w); err != nil {
 		t.Fatalf("the example: %v", err)
 	}
@@ -762,7 +761,7 @@ func mergeText(t *testing.T, section string) string {
 	_, text, _ := strings.Cut(section, "\n```yaml\n")
 	text, _, found := strings.Cut(text, "\n```\n")
 	if !found {
-		t.Fatal("docs/usage.md has no example of a merge")
+		t.Fatalf("%s has no example of a merge", examplesPage)
 	}
 	return text + "\n"
 }
@@ -774,13 +773,13 @@ func TestMergeIsAJobOfItsOwn(t *testing.T) {
 	example, section := mergeExample(t)
 	for _, line := range []string{"`merge-method: " + method + "`", "`outputs: { committed: \"" + committed + "\" }`"} {
 		if !strings.Contains(section, line) {
-			t.Errorf("docs/usage.md does not say to add %s", line)
+			t.Errorf("%s does not say to add %s", examplesPage, line)
 		}
 	}
 	for name, c := range map[string]struct {
 		w    exampleWorkflow
 		base string
-	}{"docs/usage.md": {example, "main"}} {
+	}{examplesPage: {example, "main"}} {
 		merge, land := c.w.Jobs["merge"], c.w.Jobs["land"]
 		if !maps.Equal(merge.Permissions, map[string]string{"contents": "write", "pull-requests": "write"}) || merge.Environment != nil {
 			t.Errorf("%s: the job merge may %v, in the environment %v", name, merge.Permissions, merge.Environment)

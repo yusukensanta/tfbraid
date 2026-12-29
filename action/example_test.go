@@ -12,7 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// The example of an apply in docs/usage.md begins with a job that shows the
+// The example of an apply in docs/usage/github-actions.md begins with a job that shows the
 // reviewer what is to be applied. Its script runs here as the page has it.
 
 type exampleJob struct {

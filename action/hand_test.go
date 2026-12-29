@@ -12,7 +12,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// The examples of docs/usage.md for a landing on a push, for a reconcile, and
+// The examples of docs/usage/github-actions.md for a landing on a push, for a reconcile, and
 // for an apply by hand: what starts each, what each job may, and that each
 // step does what the page says of it.
 

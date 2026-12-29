@@ -1,0 +1,135 @@
+# Upgrading
+
+Part of [Using tfbraid](../usage.md). What to do before an upgrade, version by version.
+
+**Before every upgrade, land or recover every transaction that `tfbraid status` shows,
+and upgrade all jobs that share a coordinator at once.** What follows says why, version
+by version.
+
+Upgrading from v0.5.0 or older, if a job uses the action more than once: pin every use
+in the job to the same commit. The first one installs tfbraid for all of them, and the
+action ends with an error where that tfbraid is older than itself.
+
+Upgrading from v0.5.0 or older: `tfbraid land` now writes who landed to the journal of
+the transaction, as an event `land_run` that older versions do not know. It is the last
+thing before the release, so a transaction that has landed is the only one that has it
+as a rule, and older versions read those as before; their `show` prints the event
+without its value. One case is left. If a landing of this version is killed, or the
+coordinator refuses its release, right after the event, the transaction still holds, and
+`recover -state` of an older version then refuses the kept state as "older than what was
+applied last". Run the landing again with this version, or recover with it. A name
+`-base main` in a clone without a local branch `main` was an error and is now the branch
+of `origin`; with a tag `main` on another commit it is refused.
+
+Upgrading from v0.5.0 or older, if a job lands with the action and sets `base`:
+`command: land` with a base that is not `origin/NAME` or the whole ID of a commit now
+ends with an error. Before, such a name was passed on unfetched, and the landing could
+record an old commit of the base branch. Write `origin/` and the name of the branch.
+
+Upgrading from v0.5.0 or older, if a file of the repository has settings of AWS that
+`AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` names: a job that checks out a pull
+request which changes that file, or a branch from before the base branch changed it, ends
+with an error now. So does one whose file, or a file of the repository that its
+backend names, names a program (`credential_process`) while a change is checked out.
+And in a job for a pull request, status, show, export and mode need the base branch
+fetched (`origin/` and its name) once such a file is in the repository. See
+[Settings in the repository](settings.md#settings-in-the-repository) for the ways on. A job
+whose file is the same on the base branch goes on as before.
+
+Upgrading from v0.4.1 or older, if you use the AWS provider: a transaction that an
+older version reserved is met by what this version plans, but it lacks the claims
+that are new. So a conflict that only this version knows, such as that of the
+record `www` with a `www.example.com` that is being applied, is found once the
+older transaction has ended. The same goes for a security group without `vpc_id`
+beside one of its name in a VPC, and for an `aws_lambda_permission` that names its
+function by the name beside a function URL that names it by the ARN.
+
+Upgrading from v0.3.2 or older, if you use the AWS provider: **before you
+upgrade, end what is in flight**: land or recover every transaction that
+`tfbraid status` shows. Jobs that share a coordinator should all have one
+version. What an older version reserved also lacks the claims that are
+new in this version, such as that of a queue policy on its queue, and is
+protected as it was before. In strict mode it does not meet this version at all
+where a type has gained a rule, such as two policies of one queue: this version
+no longer claims the type as a whole for it. All of this is over when the last
+such transaction has ended.
+[policy-aws.md](../policy-aws.md) has the keys of every type.
+
+Upgrading from v0.2.8 or older: **before a scope can switch to
+[strict mode](rollback-and-reconcile.md#strict-mode), every job that uses its coordinator should have
+this version.** Older versions do not know the mode and would not obey it. So
+the run of `tfbraid reconcile` that first switches changes the format of the
+list of transactions, by itself and at a time that nobody chose, and every
+older version then stops with "registry format 4 is not supported" (only its
+`export` from a SQLite file goes on). An apply
+of an older version that is running at that moment still changes its resources
+and the state, can no longer write to the list, and is left QUARANTINED:
+`tfbraid recover <tx>` of this version ends it. Until the first switch both
+versions work with the coordinator. After it there is no way back to an older
+version, also when strict mode is off again. An older version also refuses
+`mode: strict` in `.tfbraid/config.yaml`. If one of the first runs of reconcile
+after the upgrade switches, look at the causes that `tfbraid mode` names, with
+`tfbraid show <tx>`: if the pull request of such a transaction was merged, and
+another one was merged on top of it without an apply, that is how older versions
+counted and nothing went wrong, so switch back with `tfbraid mode aggressive`.
+
+Upgrading from v0.2.7 or older, with a coordinator in S3: this version keeps an
+index of the transactions, so that reading the history no longer lists every
+event that was ever written. The first command that reads the history and may
+write, such as `land` or `rollback`, makes the index: one read and one small
+object for each transaction in the history, which takes about half a minute for
+10,000 of them, and jobs that start at the same time each do it. Both versions
+can work with the coordinator at the same time, but each apply or landing of
+the older one makes the next reader check the index again. If the role of a job
+may write or list only some of the prefixes of the coordinator, add `records/`:
+without it everything works, the history is read as slowly as before, and the
+log says so. If you ever put an older `registry.json` back, take the field
+`index` out of it first: it can say that the index is complete when it is not,
+and the history then lacks transactions without a word. The next command that
+reads the history and may write puts it right. An older `registry.json` also
+has the older mode: look at `tfbraid mode` afterwards.
+
+Upgrading from v0.2.8 or older, if the repository uses Git LFS or another
+filter of git: files are now planned as a `git checkout` gives them. A
+repository with a file in Git LFS needs `git lfs install` and credentials for
+the LFS server in every job that plans, applies, rolls back, recovers, or
+reconciles, or `lfs: leave` for the files that Terraform never needs. Without,
+these commands answer `UNSUPPORTED`, also where an older version did not mind.
+Merge `lfs: leave` only when all jobs have this version: an older one refuses
+the setting. A digest that an older version made of files that a filter
+changes, or with a git configuration that writes CR LF, matches no more: the
+apply answers `PLAN_CHANGED` and shows the digest to approve. The jobs that
+run `land` or `reconcile` need a checkout with the content (`lfs: true` for
+`actions/checkout`), or they leave the outputs as they are and say so. See
+[Rules to keep](rules-to-keep.md#rules-to-keep).
+
+Upgrading from v0.2.8 or older, if you use `-keep-state`: `recover` now writes
+in the journal who ran it, and `recover -state` of an older version then refuses
+the kept file as "older" than what was applied. Use this version for
+`recover -state`, on every machine that may run it.
+
+Upgrading from v0.2.1 or older: this version records, with each landing, the
+commit of the base branch that has the change, in the list of transactions. An
+older tfbraid does not know that record and would write the list without it.
+So the first landing by this version that records a commit, with
+`tfbraid land` or by a repair of `tfbraid reconcile -apply`, changes the
+format of the list, and every older version then stops, in every command, with
+"registry format 3 is not supported". An apply of an older version that is
+running at that moment still changes its resources and the state, can no
+longer write to the list, and is left QUARANTINED for `recover`. So let the
+applies that are running finish, and then upgrade every job that uses the same
+coordinator at the same time: the action in every workflow, and the binary
+wherever a person runs it. Until the first landing of this version, both
+versions work with the list, and the landings of the older version record no
+commit. There is no way back to an older version after that landing.
+
+Upgrading from v0.1.0, whose list kept everything: a long list gets shorter by
+up to 50 transactions with each apply. v0.1.0 cannot work with a list that is
+not complete: it stops with "registry format 2 is not supported" from the first
+apply of a newer version that takes something out of it. A coordinator that
+has a transaction that ended more than a day ago, which is every coordinator
+that was in use for longer than that, is changed by the first such apply, at
+once. An apply of v0.1.0 that is running at that moment still changes its
+resources and the state, can no longer write to the list, and is left
+QUARANTINED for `recover`. So let the applies that are running finish, and
+then upgrade every job that uses the same coordinator at the same time.

@@ -135,7 +135,7 @@ approved, and the run can merge and land the pull request afterwards.
 A plan runs code of the pull request, so the job that plans holds no token: it
 writes the report and the comment as files, and a second workflow, which runs
 no code of the pull request, posts the comment.
-[docs/usage.md](docs/usage.md#github-actions) has the workflows to copy, and
+[docs/usage/github-actions.md](docs/usage/github-actions.md#github-actions) has the workflows to copy, and
 says whom each can trust and what an approval of a plan means.
 
 ## What works today

@@ -374,7 +374,7 @@ func TestApprovalSaysWhatIsMissing(t *testing.T) {
 	out, _ := g.ask()
 	for _, want := range []string{
 		`no approval of it for the environment "tfbraid-apply"`, "no required reviewers", "never made",
-		"In a private repository, required reviewers need GitHub Enterprise.", "start the apply by hand, as docs/usage.md of tfbraid says under Apply by hand",
+		"In a private repository, required reviewers need GitHub Enterprise.", "start the apply by hand, as docs/usage/github-actions.md of tfbraid says under Apply by hand",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the refusal lacks %q:\n%s", want, out)

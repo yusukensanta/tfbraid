@@ -15,7 +15,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// The examples of docs/usage.md for a plan, and for the comment and the apply
+// The examples of docs/usage/github-actions.md for a plan, and for the comment and the apply
 // after it: what each job may, in which order the job that applies does
 // things, and that only the last commit of a pull request is offered.
 
@@ -38,18 +38,42 @@ type exampleWorkflow struct {
 	}
 }
 
-// exampleText returns the workflow of that name on the page, as it is there.
-func exampleText(t *testing.T, name string) string {
+// examplesPage is the page of docs/usage.md that has the workflows to copy.
+const examplesPage = "docs/usage/github-actions.md"
+
+// usagePages returns docs/usage.md and its pages in docs/usage, by their
+// paths from the top of the repository.
+func usagePages(t *testing.T) []string {
 	t.Helper()
-	page, err := os.ReadFile(filepath.Join("..", "docs", "usage.md"))
+	pages, err := filepath.Glob(filepath.Join("..", "docs", "usage", "*.md"))
+	if err != nil || len(pages) < 10 {
+		t.Fatalf("docs/usage has %d pages: %v", len(pages), err)
+	}
+	names := []string{"docs/usage.md"}
+	for _, page := range pages {
+		names = append(names, "docs/usage/"+filepath.Base(page))
+	}
+	return names
+}
+
+// readPage returns the text of a page, named from the top of the repository.
+func readPage(t *testing.T, name string) string {
+	t.Helper()
+	page, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(name)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(page)
+}
+
+// exampleText returns the workflow of that name on the page, as it is there.
+func exampleText(t *testing.T, name string) string {
+	t.Helper()
 	first := "name: " + name + "\n"
-	_, rest, found := strings.Cut(string(page), "\n```yaml\n"+first)
+	_, rest, found := strings.Cut(readPage(t, examplesPage), "\n```yaml\n"+first)
 	text, _, closed := strings.Cut(rest, "\n```\n")
 	if !found || !closed {
-		t.Fatalf("docs/usage.md has no workflow %q", name)
+		t.Fatalf("%s has no workflow %q", examplesPage, name)
 	}
 	return first + text + "\n"
 }
@@ -457,15 +481,18 @@ func TestExamplesAreTheRecordedOnes(t *testing.T) {
 			t.Fatal(err)
 		}
 		if string(got) != string(want) {
-			t.Errorf("the example in docs/usage.md is not the one of %s. It is now:\n%s", path, got)
+			t.Errorf("the example in %s is not the one of %s. It is now:\n%s", examplesPage, path, got)
 		}
 	}
-	// And the page has no workflow that this test does not know.
-	page, err := os.ReadFile(filepath.Join("..", "docs", "usage.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := strings.Count(string(page), "\n```yaml\nname: "); n != len(texts)-1 {
-		t.Errorf("docs/usage.md has %d workflows with a name, and %d are recorded", n, len(texts)-1)
+	// And no page has a workflow that this test does not know: all of them
+	// are on the page of the examples.
+	for _, name := range usagePages(t) {
+		n, want := strings.Count(readPage(t, name), "\n```yaml\nname: "), 0
+		if name == examplesPage {
+			want = len(texts) - 1
+		}
+		if n != want {
+			t.Errorf("%s has %d workflows with a name, and %d are recorded", name, n, want)
+		}
 	}
 }

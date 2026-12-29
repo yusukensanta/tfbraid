@@ -1,0 +1,122 @@
+# Settings in the repository
+
+Part of [Using tfbraid](../usage.md). The file `.tfbraid/config.yaml`, and what wins over it.
+
+Settings that every job shares go into `.tfbraid/config.yaml` at the top of the
+repository. Every field is optional:
+
+```yaml
+version: 1
+engine: tofu                                  # terraform | tofu | auto
+coordinator: s3://my-bucket/tfbraid/v1/prod   # or gcs://…, azblob://…, sqlite:/path/to/log.db, or auto
+allow_untested_engine: false
+inputs:                                       # what -input names, for every plan
+  - terraform.tfvars
+keep_state: /mnt/encrypted/tfbraid            # what -keep-state names; not set: nothing is kept
+mode: aggressive                              # or strict
+lfs:
+  leave: [docs/media, assets]                 # files of Git LFS there are not fetched
+```
+
+- `engine`: `terraform` or `tofu`, as found in `PATH`. `auto`, the default,
+  takes `terraform` if it is installed, else `tofu`. If a file named
+  `terraform-bin` or `tofu-bin` is beside the one that `PATH` gives, tfbraid
+  runs that: it is the engine behind the wrapper script of
+  `hashicorp/setup-terraform` and `opentofu/setup-opentofu`. The same holds for
+  a name given with `-engine` or `TFBRAID_ENGINE`; a path is used as given.
+- `coordinator`: as `-coordinator` takes it. `auto`, the default, is described
+  above.
+- `allow_untested_engine`: what `-allow-untested-engine` sets.
+- `inputs`: files and directories that every plan needs and git does not
+  track, as `-input` takes them: a list of paths relative to the root module.
+  See [Name what git ignores](rules-to-keep.md#rules-to-keep).
+- `keep_state`: a directory, as `-keep-state` of `apply` and `rollback` takes
+  it. If the changes are applied and the backend does not take the state, the
+  state of the transaction is written there, for `tfbraid recover -state`. A
+  relative path is a place in the root module, and so in the checkout: name
+  a whole path outside of it, such as one on an encrypted volume. A place in
+  the checkout that a symbolic link leads to is refused before anything is
+  planned, since the link could be one of the pull request: the result is
+  `unsupported`, exit code 5, the finding names the link as
+  `cfg:file:<path>`, and the log says where it points. Without the
+  field and the option nothing is kept. See
+  [When the backend refuses the state](troubleshooting.md#when-the-backend-refuses-the-state).
+- `lfs`: `leave` is a list of files and directories, relative to the top of the
+  repository, without patterns. It says that **neither the configuration nor a
+  provider reads them**. Files of Git LFS there are not fetched and
+  stay pointers; submodules are part of the paths. If it is wrong, tfbraid
+  refuses a pointer that the configuration reads with `file` or the like, but it
+  cannot see one that a provider opens: that plan is made from the pointer. A
+  tfbraid that does not know the field yet ends every command with
+  `unknown field "lfs"`, so update all jobs before you merge it.
+- `mode`: `strict` turns [strict mode](rollback-and-reconcile.md#strict-mode) on and keeps it on.
+  `aggressive`, the default, leaves it to the coordinator: it does not turn off
+  what tfbraid has switched on.
+- `apply_on` and `proxy` exist with one value each (`pr`, `off`). Their other
+  values are refused as not built yet.
+
+An unknown field or another `version` is an error with the number of the line;
+the log of the run names the field.
+
+**The file counts as it is on the base branch.** Plan and apply read it from
+the commit `-base`, never from the pull request or the work tree, so a pull
+request cannot change the checks that apply to itself. A change to the file
+takes effect when it is merged. Rollback, land, recover, and
+reconcile read it from their `-base`, which is `HEAD` unless you say otherwise.
+Status, show, mode, and export read it from `HEAD`:
+run them in a checkout of the base branch. One consequence: a pull request that
+changes `coordinator` is applied with the old one, so land it with
+`-coordinator` and the old value.
+
+**Settings of AWS in the repository count as the base branch has them, too.** They say
+with which account tfbraid reads a coordinator in S3 and the engine a state there, and they
+can name a program that gives the credentials (`credential_process`). So every command
+stops, before it opens the coordinator or runs an engine, if a file that
+`AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` leads to is one of the repository
+and is not the same in the base. The same goes for `~/.aws/config` and
+`~/.aws/credentials` where the home directory is in the repository. The error names the
+file and what leads to it.
+
+The base is the commit of `-base`. A command that has none, or was given none or `HEAD`,
+takes the base of the pull request where GitHub Actions names one (`GITHUB_BASE_REF`, in
+a run for `pull_request` or `pull_request_target`, as `origin/` has it), and otherwise
+what is checked out: then only what is not committed differs. So in every other job that
+checks out a change (a run for a comment or by hand, another CI), give `-base` to the
+commands that take it, and run status, show, export and mode in a checkout of the base
+branch.
+
+A file that is the same in the base can still name a program, and the program, or a file
+that it reads, can be of the change. So where another commit than the base is checked
+out, a file that the repository tracks and that names a program is refused whatever the
+base has. In plan, apply and rollback this goes for a file that the backend names, too.
+(That such a file is as the base has it is part of the comparison of the backend, which
+is older; a root module that a change adds brings its own.)
+
+What to do:
+
+- **A pull request that changes such a file** is not planned or applied from a checkout of
+  itself, which is what the examples under [GitHub Actions](github-actions.md#github-actions) check out.
+  Change the file in a pull request of its own and merge that without tfbraid. Or run
+  tfbraid in a checkout of the base branch and give plan and apply the change with
+  `-head`: then the file of the base branch is the one that is used.
+- **A branch from before the base branch changed the file** is refused where the job
+  checks out the branch itself, as the examples do for an apply. Bring the branch up to
+  date.
+- Or have a step of the job write the settings to a file that git does not track. Such a
+  file is not of the repository, wherever it lies, and nothing is asked of it.
+
+A link of the repository on the way to the file has to be the same link in the base. One
+that leads out of the repository, a file of a submodule, and a file of another
+repository that lies in the checkout are refused always, since no commit of the
+repository has what they say. A file that a repository around the checkout has, as a
+`~/.aws/config` that is kept in git with other files of a home directory, is not looked
+at: no change of this repository alters it. Nor is anything looked at where git is not
+installed, and the commands that need it fail by themselves. With
+[`-isolate`](isolation.md#running-the-engine-apart) the rule is stricter, and covers the settings of
+other tools as well.
+
+What wins: an option, then `TFBRAID_ENGINE` and `TFBRAID_COORDINATOR`, then the
+file, then the default. `auto` can be given at every level. `-input` does not
+replace `inputs` of the file: it adds to it. `-keep-state` wins over
+`keep_state`, and no variable names that place. The GitHub Action follows the same
+order: its inputs are options.
